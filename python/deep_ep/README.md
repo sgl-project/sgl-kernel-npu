@@ -49,7 +49,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 2. Build DeepEP only
 
-The `deepep` target builds only DeepEP, skips unrelated modules such as the attention kernels, and automatically detects whether the current platform is A2, A3, or A5:
+The `deepep` target builds only DeepEP, skips unrelated modules such as the attention kernels, and automatically detects whether the current platform is A2, A3, A5, or A6:
 
 ```bash
 bash build.sh -a deepep
@@ -57,6 +57,7 @@ bash build.sh -a deepep
 
 The following explicit commands remain available when automatic detection is not desired:
 
+- **A6**: `bash build.sh -a deepep Ascend960`
 - **A5**: `bash build.sh -a deepep Ascend950`
 - **A3**: `bash build.sh -a deepep`
 - **A2**: `bash build.sh -a deepep2`
@@ -365,7 +366,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 2、仅构建 DeepEP
 
-`deepep` target 仅构建 DeepEP，跳过 attentions 等无关模块，并自动识别当前平台是 A2、A3 还是 A5：
+`deepep` target 仅构建 DeepEP，跳过 attentions 等无关模块，并自动识别当前平台是 A2、A3、A5 还是 A6：
 
 ```bash
 bash build.sh -a deepep
@@ -373,6 +374,7 @@ bash build.sh -a deepep
 
 不使用自动识别时，仍可使用以下显式命令：
 
+- **A6**：`bash build.sh -a deepep Ascend960`
 - **A5**：`bash build.sh -a deepep Ascend950`
 - **A3**：`bash build.sh -a deepep Ascend910_9382`
 - **A2**：`bash build.sh -a deepep Ascend910B1`
