@@ -21,8 +21,8 @@ def _grid(tensor, tasks):
     return (min(tasks, _vector_cores(tensor.device.index)),)
 
 
-@triton.jit
-def _mix(X, G, Y, ROWS: tl.constexpr, BLOCK: tl.constexpr):
+@triton.jit(do_not_specialize=["ROWS"])
+def _mix(X, G, Y, ROWS, BLOCK: tl.constexpr):
     head = tl.arange(0, 4)
     for task in range(
         tl.program_id(0), ROWS * tl.cdiv(2560, BLOCK), tl.num_programs(0)
@@ -36,8 +36,8 @@ def _mix(X, G, Y, ROWS: tl.constexpr, BLOCK: tl.constexpr):
         tl.store(Y + row * 2560 + col, y, col < 2560)
 
 
-@triton.jit
-def _combine(B, R, G, Y, ROWS: tl.constexpr, BLOCK: tl.constexpr):
+@triton.jit(do_not_specialize=["ROWS"])
+def _combine(B, R, G, Y, ROWS, BLOCK: tl.constexpr):
     head = tl.arange(0, 4)
     for task in range(
         tl.program_id(0), ROWS * tl.cdiv(2560, BLOCK), tl.num_programs(0)
