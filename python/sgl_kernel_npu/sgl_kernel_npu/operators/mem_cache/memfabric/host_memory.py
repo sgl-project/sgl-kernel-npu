@@ -3,12 +3,10 @@
 Two registration providers map host DRAM into the device VA space, selected
 by SGLANG_HICACHE_HOST_MEM_BACKEND in the SGLang process:
 
-- ``memfabric``: an ``memfabric_hybrid.offload.Offload`` instance owns the
-  host pool; blocks allocated with ``pool.empty`` are registered with
-  ``pool.host_register`` (publish the instance once via
-  :func:`set_memfabric_pool` after ``pool.initialize``); every MF-allocated
-  host buffer must go through :meth:`register_host_memory` at allocation
-  time.
+- ``memfabric``: register each block allocated with ``pool.empty`` using
+  :func:`register_host_memory_for_pool` and its owning Offload instance.
+  Callers that publish a default instance via :func:`set_memfabric_pool`
+  can continue using :func:`register_host_memory`.
 - ``acl``: plain pageable host tensors (torch.empty) are registered with
   the standard CANN runtime ``aclrtHostRegister(ACL_HOST_REGISTER_MAPPED)``,
   which returns the NPU-accessible device pointer directly; see
@@ -19,7 +17,7 @@ resolves interior tensor views of either kind of block by byte offset.
 """
 
 import logging
-from typing import List, NamedTuple, Optional, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 import torch
 
@@ -36,17 +34,22 @@ class HostMemoryMapping(NamedTuple):
     kind: str = "memfabric"
 
 
-# Registered blocks: (base_hva, nbytes, HostMemoryMapping). The table also
-# resolves interior tensor views to device pointer + byte offset.
-_G_MAPPINGS: List[Tuple[int, int, HostMemoryMapping]] = []
+class _RegisteredHostBlock(NamedTuple):
+    host_ptr: int
+    nbytes: int
+    mapping: HostMemoryMapping
+    pool: Optional[object] = None
 
 
-def _lookup_mapping(host_ptr: int) -> Tuple[Optional[HostMemoryMapping], int]:
+_G_MAPPINGS: list[_RegisteredHostBlock] = []
+
+
+def _lookup_mapping(host_ptr: int) -> Optional[_RegisteredHostBlock]:
     if host_ptr:
-        for reg_ptr, nbytes, mapping in reversed(_G_MAPPINGS):
-            if reg_ptr <= host_ptr < reg_ptr + nbytes:
-                return mapping, reg_ptr
-    return None, 0
+        for block in reversed(_G_MAPPINGS):
+            if block.host_ptr <= host_ptr < block.host_ptr + block.nbytes:
+                return block
+    return None
 
 
 def _load_offload():
@@ -55,98 +58,71 @@ def _load_offload():
     return offload
 
 
-# The Offload instance that owns the registered host pool. The memfabric
-# backend's register/get-device-pointer calls live on the instance, so the
-# pool owner (SGLang's MemfabricHostMemoryBackend) publishes it here once
-# after initialize; None falls back to the legacy module-level API.
+# Default Offload owner for the legacy registration API. Explicit registration
+# does not change this default.
 _MF_POOL = None
 
 
 def set_memfabric_pool(pool) -> None:
-    """Publish the memfabric Offload instance that owns the host pool."""
+    """Publish the default MemFabric Offload instance."""
     global _MF_POOL
     _MF_POOL = pool
 
 
 def get_memfabric_pool():
-    """Return the initialized Offload instance published by the host pool."""
+    """Return the published default Offload instance."""
     return _MF_POOL
 
 
-def _register_mf_block(host_ptr: int) -> int:
-    """Register one MF-allocated block; return 0 on success.
-
-    Prefers the published Offload instance (release/1.3 instance API,
-    idempotent on the pre-registered pool); falls back to the legacy
-    module-level ``offload.host_register`` when no pool was published.
-    """
-    if _MF_POOL is not None:
-        return int(_MF_POOL.host_register(host_ptr))
-    offload = _load_offload()
-    legacy = getattr(offload, "host_register", None)
-    if legacy is None:
-        raise RuntimeError(
-            "memfabric host_register is only available on an Offload "
-            "instance in this build; call set_memfabric_pool(pool) after "
-            "pool.initialize first"
-        )
-    return int(legacy(host_ptr))
-
-
-def _mf_device_pointer(host_ptr: int) -> int:
-    """Return the device pointer of an MF host block, 0 on failure."""
-    if _MF_POOL is not None:
-        return int(_MF_POOL.host_get_device_pointer(host_ptr))
-    offload = _load_offload()
-    legacy = getattr(offload, "host_get_device_pointer", None)
-    if legacy is None:
-        return 0
-    return int(legacy(host_ptr))
-
-
-def _uninitialize_memfabric() -> None:
-    # Verified against release/1.3: the binding still exports the module-level
-    # ``offload.uninitialize`` (process-global entry manager), so this
-    # fallback is valid for legacy builds that register blocks through the
-    # module-level API.  On release/1.3 it is unreachable, because
-    # ``host_register`` only exists on an Offload instance, so MF mappings
-    # cannot exist without a published pool.
-    if _MF_POOL is not None:
-        _MF_POOL.uninitialize()
-        return
-    _load_offload().uninitialize()
-
-
-def _register_host_block(host_ptr: int, nbytes: int) -> HostMemoryMapping:
-    """Register one MF-allocated block and return its kernel-visible DVA.
-
-    MemFabric only accepts the base pointer returned by pool.malloc/empty.
-    Registered blocks remain alive until uninitialize_host_memory().
-    """
+def _register_host_block(host_ptr: int, nbytes: int, pool) -> _RegisteredHostBlock:
+    """Register one MF-allocated block and record its owner and DVA."""
     if host_ptr <= 0 or nbytes <= 0:
         raise ValueError(
             f"host_ptr and nbytes must be positive, got {host_ptr}, {nbytes}"
         )
 
-    ret = _register_mf_block(host_ptr)
+    if pool is None:
+        pool = _load_offload()
+    register = getattr(pool, "host_register", None)
+    if register is None:
+        raise RuntimeError(
+            "memfabric host_register is only available on an Offload "
+            "instance in this build; call set_memfabric_pool(pool) or "
+            "register_host_memory_for_pool(tensor, pool) after pool.initialize"
+        )
+
+    ret = int(register(host_ptr))
     if ret != 0:
         raise RuntimeError(
             f"MF host_register failed for {hex(host_ptr)} "
             f"({nbytes} bytes): ret={ret}; allocate the tensor with "
             "pool.empty before registering it"
         )
-    device_ptr = _mf_device_pointer(host_ptr)
+    get_device_pointer = getattr(pool, "host_get_device_pointer", None)
+    device_ptr = int(get_device_pointer(host_ptr)) if get_device_pointer else 0
     if not device_ptr:
         raise RuntimeError(
             f"MF host_get_device_pointer failed for registered host block {hex(host_ptr)}"
         )
-    return HostMemoryMapping(
-        device_ptr=int(device_ptr), registered_host_ptr=int(host_ptr), owned=True
+    mapping = HostMemoryMapping(
+        device_ptr=device_ptr, registered_host_ptr=host_ptr, owned=True
     )
+    return _RegisteredHostBlock(host_ptr, nbytes, mapping, pool)
 
 
 def register_host_memory(tensor: torch.Tensor) -> HostMemoryMapping:
-    """Register an MF-allocated CPU tensor and record its DVA mapping."""
+    """Register a CPU tensor allocated by the default MemFabric pool."""
+    return _register_host_memory(tensor, _MF_POOL)
+
+
+def register_host_memory_for_pool(tensor: torch.Tensor, pool) -> HostMemoryMapping:
+    """Register a CPU tensor with its owning MemFabric Offload instance."""
+    if pool is None:
+        raise ValueError("register_host_memory_for_pool requires an Offload instance")
+    return _register_host_memory(tensor, pool)
+
+
+def _register_host_memory(tensor: torch.Tensor, pool) -> HostMemoryMapping:
     if not tensor.is_cpu:
         raise RuntimeError("register_host_memory: tensor must be host (CPU) memory")
     host_ptr = tensor.data_ptr()
@@ -154,9 +130,9 @@ def register_host_memory(tensor: torch.Tensor) -> HostMemoryMapping:
     if nbytes <= 0:
         raise RuntimeError("register_host_memory: tensor must be non-empty")
 
-    mapping = _register_host_block(host_ptr, nbytes)
-    _G_MAPPINGS.append((host_ptr, nbytes, mapping))
-    return mapping
+    block = _register_host_block(host_ptr, nbytes, pool)
+    _G_MAPPINGS.append(block)
+    return block.mapping
 
 
 # ---------------------------------------------------------------------------
@@ -309,7 +285,7 @@ def register_acl_host_memory(tensor: torch.Tensor) -> HostMemoryMapping:
         )
     # Interior views resolve against the tensor base pointer through the
     # table, so store the tensor range, not the page-aligned range.
-    _G_MAPPINGS.append((host_ptr, nbytes, mapping))
+    _G_MAPPINGS.append(_RegisteredHostBlock(host_ptr, nbytes, mapping))
     return mapping
 
 
@@ -321,10 +297,10 @@ def lookup_host_dva(tensor: torch.Tensor) -> int:
     memory (e.g. resolve through ``get_dva`` on the Offload instance).
     """
     host_ptr = tensor.data_ptr() if tensor.is_cpu else 0
-    mapping, reg_ptr = _lookup_mapping(host_ptr)
-    if mapping is None:
+    block = _lookup_mapping(host_ptr)
+    if block is None:
         return 0
-    return int(mapping.device_ptr + (host_ptr - reg_ptr))
+    return int(block.mapping.device_ptr + (host_ptr - block.host_ptr))
 
 
 def resolve_host_dva(tensor: torch.Tensor) -> int:
@@ -346,9 +322,11 @@ def resolve_host_dva(tensor: torch.Tensor) -> int:
 
 
 def uninitialize_host_memory() -> None:
-    """Release every owned mapping and invalidate the mapping table."""
+    """Release the mappings after their users have finished all transfers."""
     global _MF_POOL
-    acl_mappings = [mapping for _, _, mapping in _G_MAPPINGS if mapping.kind == "acl"]
+    acl_mappings = [
+        block.mapping for block in _G_MAPPINGS if block.mapping.kind == "acl"
+    ]
     if acl_mappings:
         try:
             acl_rt = _load_acl_rt()
@@ -372,12 +350,19 @@ def uninitialize_host_memory() -> None:
                         mapping.registered_host_ptr,
                         ret,
                     )
-    has_mf = any(mapping.kind == "memfabric" for _, _, mapping in _G_MAPPINGS)
+    pools = {
+        id(block.pool): block.pool for block in _G_MAPPINGS if block.pool is not None
+    }
+    first_error = None
     try:
-        if has_mf:
-            _uninitialize_memfabric()
+        for pool in pools.values():
+            try:
+                pool.uninitialize()
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
     finally:
         _G_MAPPINGS.clear()
-        # Drop the published pool so a later register/lookup cannot reach a
-        # stale, uninitialized Offload instance.
         _MF_POOL = None

@@ -140,13 +140,26 @@ def _get_aicpu_submit():
     return module.submit
 
 
+def _aicpu_pool(components):
+    blocks = [_lookup_mapping(host.data_ptr()) for _, host in components]
+    if all(block is None for block in blocks):
+        # Preserve explicit AICPU calls using the default pool without registration.
+        pool = get_memfabric_pool()
+        return _load_offload() if pool is None else pool
+
+    if any(block is None or block.pool is None for block in blocks):
+        raise ValueError("MemFabric AICPU transfer requires registered MF components")
+    pool = blocks[0].pool
+    if any(block.pool is not pool for block in blocks[1:]):
+        raise ValueError("MemFabric AICPU components must use the same Offload pool")
+    return pool
+
+
 def _submit_aicpu(
     components, device_indices, host_indices, page_size, direction, device
 ):
+    pool = _aicpu_pool(components)
     submit = _get_aicpu_submit()
-    pool = get_memfabric_pool()
-    if pool is None:
-        pool = _load_offload()
     submit(
         pool.sparse_copy,
         device_indices,
@@ -240,8 +253,8 @@ def transfer_kv(
         if direction == H2D:
             # The selected components share a host pool. Its K view identifies
             # the registration provider even when it starts inside a block.
-            mapping, _ = _lookup_mapping(components[0][1].data_ptr())
-            if mapping is not None and mapping.kind == "memfabric":
+            block = _lookup_mapping(components[0][1].data_ptr())
+            if block is not None and block.pool is not None:
                 backend = "memfabric_aicpu"
     elif (
         backend == "memfabric_aicpu"
