@@ -77,3 +77,16 @@ def test_l1_norm_zero_sum_classification(dtype):
         torch.isinf(result) & torch.signbit(result),
         torch.isinf(reference) & torch.signbit(reference),
     )
+
+
+@pytest.mark.parametrize("count", [0, 13, 16])
+def test_l1_norm_valid_rows(count):
+    from sgl_kernel_npu.operators.norm import l1_norm
+
+    x = generate_test_data((16, 10), 512, torch.bfloat16)
+    valid_rows = torch.tensor(count, dtype=torch.int32, device=x.device)
+    for impl in ("triton", "torch_native"):
+        expected = l1_norm(x, impl=impl)
+        expected[count:] = 0
+        actual = l1_norm(x, valid_rows=valid_rows, impl=impl)
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)

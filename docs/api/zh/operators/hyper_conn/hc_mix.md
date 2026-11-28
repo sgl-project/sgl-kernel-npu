@@ -20,7 +20,7 @@ def hc_mix(x, down, up, hc, hs, *, impl="auto"):
 
 ## 说明
 
-HC 门控混合：连续 BF16 x[R,10240]、down[320,10240]、up[10240,320]，hc=4、hs=2560。使用 FP32 投影和 SiLU(x@down.T/4)，再对四个分支做 sigmoid 门控平均，输出 BF16[R,2560]。SiLU 复用 `fused_sigmoid_mul` 的 Triton 实现。
+HC 门控混合：连续 BF16 x[R,10240]、down[320,10240]、BF16/FP32 up[10240,320]，hc=4、hs=2560。使用 FP32 投影和 SiLU(x@down.T/4)，再对四个分支做 sigmoid 门控平均，输出 BF16[R,2560]。SiLU 复用 `fused_sigmoid_mul` 的 Triton 实现。
 
 所有张量位于同一 NPU，输入不修改；零行返回空输出。
 
@@ -32,7 +32,7 @@ HC 门控混合：连续 BF16 x[R,10240]、down[320,10240]、up[10240,320]，hc=
 | --- | --- | --- | --- | --- |
 | `x` | Tensor | [R,10240], BF16 | required | 连续 NPU 输入。 |
 | `down` | Tensor | [320,10240], BF16 | required | x 同设备连续权重。 |
-| `up` | Tensor | [10240,320], BF16 | required | x 同设备连续权重。 |
+| `up` | Tensor | [10240,320], BF16/FP32 | required | x 同设备连续权重。 |
 | `hc / hs` | int | — | required | 4 / 2560。 |
 | `impl` | str | — | "auto" | 仅关键字参数：auto、triton、torch_native。 |
 

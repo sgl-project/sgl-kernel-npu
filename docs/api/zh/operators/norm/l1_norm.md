@@ -12,7 +12,7 @@
 ```python
 from sgl_kernel_npu.operators.norm import l1_norm
 
-def l1_norm(input, *, impl="auto"):
+def l1_norm(input, *, valid_rows=None, impl="auto"):
     ...
 ```
 
@@ -32,19 +32,20 @@ $$
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | `H > 0`；Triton 要求连续的 NPU tensor，且 `H` 为 2 的幂。 |
+| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | `H > 0`；Triton 要求连续的 NPU tensor。 |
+| `valid_rows` | Tensor | 单元素 | int32/int64 | `None` | 从这行起将输出置零，与输入同设备。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述 |
 | --- | --- | --- | --- | --- |
 | `output` | `torch.Tensor` | `[B, H]` | `torch.float32` | 新建输出，与输入位于同一设备，不修改输入。 |
 
-公共入口不增加输入校验或连续化。Triton 按 `row * H + column` 寻址，不读取 tensor 的行 stride；输入切片应由调用方保证满足连续布局要求。
+可选的有效行数必须是与输入同设备的单元素整数张量。Triton 按 `row * H + column` 寻址，不读取 tensor 的行 stride；输入切片应由调用方保证满足连续布局要求。
 
 ## triton 后端
 
 - 使用 `l1_norm_kernel`，按行求和并归一化，写入 FP32 输出。
-- 使用 `tl.arange(0, H)`，需要 2 的幂宽度。
+- 对 Top-10 等宽度遮住末尾的无效列。
 
 ## torch_native 后端
 

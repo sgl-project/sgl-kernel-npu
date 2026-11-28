@@ -44,7 +44,7 @@ def _hc_mix_torch(x, down, up, hc, hs):
 def hc_mix(x, down, up, hc, hs, *, impl="auto"):
     """Mix four groups using learned sigmoid gates.
 
-    x is BF16 [R,10240], down is BF16 [320,10240], and up is BF16
+    x is BF16 [R,10240], down is BF16 [320,10240], and up is BF16 or FP32
     [10240,320]. All tensors are contiguous on the same NPU. hc and hs
     are integers fixed at 4 and 2560. Compute h = SiLU(x @ down.T / 4),
     then average x * sigmoid(h @ up.T) across the four groups in FP32.

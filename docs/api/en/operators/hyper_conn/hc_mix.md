@@ -20,7 +20,7 @@ def hc_mix(x, down, up, hc, hs, *, impl="auto"):
 
 ## Description
 
-HC sigmoid-gated mixing. Contiguous BF16 x[R,10240], down[320,10240], up[10240,320], hc=4, hs=2560. Returns BF16[R,2560], using FP32 projections and SiLU(x@down.T/4). auto selects the Triton/native hybrid.
+HC sigmoid-gated mixing. Contiguous BF16 x[R,10240], down[320,10240], BF16/FP32 up[10240,320], hc=4, hs=2560. Returns BF16[R,2560], using FP32 projections and SiLU(x@down.T/4). auto selects the Triton/native hybrid.
 
 All tensors are on the same NPU. Inputs are not modified; zero rows return empty output.
 
@@ -32,7 +32,7 @@ Let `h = SiLU(x @ down.T / 4)` and `g = sigmoid(h @ up.T)`. Reshape x and g to `
 | --- | --- | --- | --- | --- |
 | `x` | Tensor | [R,10240], BF16 | required | Contiguous NPU input. |
 | `down` | Tensor | [320,10240], BF16 | required | Contiguous on x.device. |
-| `up` | Tensor | [10240,320], BF16 | required | Contiguous on x.device. |
+| `up` | Tensor | [10240,320], BF16/FP32 | required | Contiguous on x.device. |
 | `hc / hs` | int | — | required | 4 / 2560. |
 | `impl` | str | — | "auto" | Keyword-only: auto, triton, torch_native. |
 

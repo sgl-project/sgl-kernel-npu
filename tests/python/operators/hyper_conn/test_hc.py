@@ -103,6 +103,14 @@ def test_hc_graph_input_and_weight_updates(op, rows):
     _check_graph_updates(OPERATORS[op], args, updates, standard=STANDARD)
 
 
+def test_hc_mix_resident_up_weight():
+    args = list(generate_data("mix", 32))
+    expected = hc_mix(*args)
+    args[2] = args[2].float()
+    torch.testing.assert_close(hc_mix(*args), expected, atol=0, rtol=0)
+    _check_graph_updates(hc_mix, args, [lambda: args[2].neg_()], standard=STANDARD)
+
+
 @pytest.mark.extra_checks
 @pytest.mark.parametrize("op", ["mix", "combine"])
 @pytest.mark.parametrize("bad", ["dtype", "shape", "layout", "hc"])
