@@ -79,12 +79,20 @@ def test_l1_norm_zero_sum_classification(dtype):
     )
 
 
-@pytest.mark.parametrize("count", [0, 13, 16])
-def test_l1_norm_valid_rows(count):
+@pytest.mark.parametrize(
+    "count,shape",
+    [
+        pytest.param(0, (), id="all-padding"),
+        pytest.param(13, (), id="partial"),
+        pytest.param(13, (1, 1), id="partial-singleton-matrix"),
+        pytest.param(16, (), id="all-valid"),
+    ],
+)
+def test_l1_norm_valid_rows(count, shape):
     from sgl_kernel_npu.operators.norm import l1_norm
 
     x = generate_test_data((16, 10), 512, torch.bfloat16)
-    valid_rows = torch.tensor(count, dtype=torch.int32, device=x.device)
+    valid_rows = torch.tensor(count, dtype=torch.int32, device=x.device).reshape(shape)
     for impl in ("triton", "torch_native"):
         expected = l1_norm(x, impl=impl)
         expected[count:] = 0

@@ -1,4 +1,4 @@
-"""Grouped LayerNorm/RMSNorm and SiLU gating on prepared tensor views."""
+"""Grouped LayerNorm/RMSNorm with optional SiLU or sigmoid gating."""
 
 import torch
 
@@ -14,8 +14,9 @@ def layer_norm_fwd(
     eps,
     norm_before_gate,
     is_rms_norm,
-    sigmoid_gate=False,
+    activation=None,
 ):
+    sigmoid_gate = activation == "sigmoid"
     values = x.float()
     gate = None
     if z is not None:

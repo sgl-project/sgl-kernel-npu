@@ -8,5 +8,5 @@ def l1_norm(input, valid_rows=None):
     result = torch.from_numpy(output).to(device=input.device)
     if valid_rows is not None:
         rows = torch.arange(result.shape[0], device=result.device)
-        result.masked_fill_((rows >= valid_rows).unsqueeze(1), 0)
+        result.masked_fill_((rows >= valid_rows.reshape(())).unsqueeze(1), 0)
     return result

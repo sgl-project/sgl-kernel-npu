@@ -2,7 +2,7 @@ from .add_rms_norm import add_rms_norm
 from .add_rmsnorm_bias import add_rmsnorm_bias
 from .fused_split_qk_norm import fused_split_qk_norm
 from .gemma_rmsnorm import gemma_rmsnorm
-from .grouped_gemma_rmsnorm import grouped_gemma_rmsnorm
+from .grouped_gemma_rmsnorm import can_use_grouped_gemma_rmsnorm, grouped_gemma_rmsnorm
 from .l1_norm import l1_norm
 from .l2norm_fwd import l2norm_fwd
 from .layer_norm import layer_norm, layernorm
@@ -31,6 +31,7 @@ __all__ = [
     "fused_split_qk_norm",
     "fused_variance",
     "gemma_rmsnorm",
+    "can_use_grouped_gemma_rmsnorm",
     "grouped_gemma_rmsnorm",
     "l1_norm",
     "l2norm_fwd",

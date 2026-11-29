@@ -82,7 +82,7 @@ def _torch_native_impl(
         eps,
         norm_before_gate,
         is_rms_norm,
-        sigmoid_gate=activation == "sigmoid",
+        activation,
     )
     return output, mean, rstd
 
@@ -146,4 +146,6 @@ def layer_norm_fwd(
     )
 
 
+# TODO: Drop this marker and SGLang's check once SGLang requires a kernel version
+# with sigmoid gating.
 layer_norm_fwd.supports_sigmoid_gate = True

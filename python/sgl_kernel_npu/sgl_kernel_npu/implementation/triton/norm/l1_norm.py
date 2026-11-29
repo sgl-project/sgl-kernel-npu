@@ -35,6 +35,8 @@ def l1_norm_kernel(
 
 
 def l1_norm(input, valid_rows=None):
+    if not input.is_contiguous():
+        raise ValueError("Triton l1_norm requires a contiguous input")
     batch_size = input.shape[0]
     hidden_size = input.shape[1]
     output = torch.empty(

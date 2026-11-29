@@ -165,7 +165,9 @@ def test_sigmoid_gate_matches_separate_bf16_operations(norm_first):
     weight = torch.randn(128, device=x.device, dtype=x.dtype)
     gate = z.float().sigmoid()
     norm_input = x if norm_first else (x.float() * gate).to(x.dtype)
-    expected, _, _ = layer_norm_fwd(norm_input, weight, None, 1e-6, is_rms_norm=True)
+    values = norm_input.float()
+    inv_rms = torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + 1e-6)
+    expected = (values * inv_rms * weight.float()).to(x.dtype)
     if norm_first:
         expected = (expected.float() * gate).to(x.dtype)
     for impl in ("triton", "torch_native"):
