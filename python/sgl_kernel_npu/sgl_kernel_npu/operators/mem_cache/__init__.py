@@ -3,6 +3,7 @@ from .alloc_extend_indices import alloc_extend_indices
 from .assign_cache_op import assign_cache_op
 from .cache_locations import cache_loc_assign, cache_loc_update
 from .checksum import adler32_strided_checksum
+from .gather_strided_block_table import gather_strided_block_table
 from .get_npu_kv_quant_path import NPU_KV_QUANT_PATH, get_npu_kv_quant_path
 from .indexer_quant_cache import indexer_quant_cache
 from .kpool_assemble_softmax_rotate_write_cache import (
@@ -40,6 +41,7 @@ __all__ = [
     "cache_loc_update",
     "create_shm_tensor",
     "free_shm",
+    "gather_strided_block_table",
     "get_npu_kv_quant_path",
     "indexer_quant_cache",
     "kpool_assemble_softmax_rotate_write_cache",
