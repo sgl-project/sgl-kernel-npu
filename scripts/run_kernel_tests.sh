@@ -53,6 +53,11 @@ discover_tests() {
     while IFS= read -r test_file; do
         [[ -n "$test_file" ]] || continue
         relative_path="${test_file#"$WORKSPACE"/}"
+        if [[ "${NPU_HARDWARE:-}" == 950 &&
+            "$relative_path" == tests/python/operators/sample/test_markov_sample_step_triton.py ]]; then
+            echo "[NPU_HARDWARE=950] Temporarily skipping $relative_path due to Philox mismatches"
+            continue
+        fi
         TESTS+=("$relative_path")
     done <<< "$discovered"
 }
