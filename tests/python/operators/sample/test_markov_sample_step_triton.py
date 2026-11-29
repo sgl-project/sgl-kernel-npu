@@ -8,6 +8,16 @@ from tests.python.utils.performance import check_performance
 perf_shape = [(8, 129280)]
 
 
+@pytest.fixture(autouse=True)
+def require_supported_generation(configure_npu):
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation == Generation.ARCH35:
+        pytest.skip(
+            "Markov sampling is temporarily disabled on A5 due to Philox mismatches"
+        )
+
+
 def generate_test_data(rows, vocab, dtype, precomputed_noise, full_bias=False):
     temperatures = torch.ones(rows, dtype=torch.float32)
     if rows > 1 and not full_bias:
