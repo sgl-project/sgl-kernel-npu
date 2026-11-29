@@ -7,7 +7,7 @@ from .l1_norm import l1_norm
 from .l2norm_fwd import l2norm_fwd
 from .layer_norm import layer_norm, layernorm
 from .layer_norm_fwd import layer_norm_fwd
-from .qsa_rmsnorm_mrope import qsa_rmsnorm_mrope
+from .qsa_rmsnorm_mrope import can_use_qsa_rmsnorm_mrope, qsa_rmsnorm_mrope
 from .rms_norm import rms_norm
 from .rmsnorm_bias import rmsnorm_bias
 from .rmsnorm_split import fused_rsqrt_mul, fused_variance
@@ -39,6 +39,7 @@ __all__ = [
     "layer_norm_fwd",
     "layernorm",
     "rmsnorm_bias",
+    "can_use_qsa_rmsnorm_mrope",
     "qsa_rmsnorm_mrope",
     "split_qkv_rmsnorm_mrope",
     "split_qkv_rmsnorm_rope",

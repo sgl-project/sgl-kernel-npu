@@ -137,8 +137,6 @@ def qsa_rmsnorm_mrope(
 ) -> torch.Tensor:
     if tensor.ndim != 3:
         raise ValueError("QSA norm+RoPE input must be [tokens, heads, head_dim]")
-    if tensor.dtype != torch.bfloat16 or weight.dtype != tensor.dtype:
-        raise ValueError("QSA norm+RoPE requires BF16 input and weight")
     if (
         tensor.stride(-1) != 1
         or weight.ndim != 1
@@ -149,15 +147,13 @@ def qsa_rmsnorm_mrope(
         )
     if cos_sin.ndim not in (2, 3) or cos_sin.shape[-1] != rope_dim:
         raise ValueError("QSA norm+RoPE received an invalid rotary cache view")
-    if rope_dim <= 0 or rope_dim > tensor.shape[-1] or rope_dim % 2:
-        raise ValueError("QSA norm+RoPE requires an even rotary width")
+    if rope_dim > tensor.shape[-1]:
+        raise ValueError("QSA norm+RoPE rotary width exceeds the head dimension")
     if positions is None and cos_sin.shape[-2] != tensor.shape[0]:
         raise ValueError("QSA norm+RoPE token and rotary rows must match")
 
     if weight.stride(0) != 1 or cos_sin.stride(-1) != 1:
         raise ValueError("weight and rotary values must have unit last stride")
-    if rope_dim & (rope_dim - 1):
-        raise ValueError("rotary width must be a power of two")
     if cos_sin.dtype not in (torch.bfloat16, torch.float32):
         raise ValueError("rotary values must be BF16 or FP32")
     if tensor.device != weight.device or tensor.device != cos_sin.device:
