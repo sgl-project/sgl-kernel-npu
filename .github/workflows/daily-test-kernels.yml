@@ -57,6 +57,10 @@ jobs:
       - name: Set up Triton-Ascend and kernel test dependencies
         run: bash scripts/prepare_kernel_tests.sh
 
+      - name: Install MemFabric kernels
+        if: ${{ matrix.npu_hardware == 'a3' }}
+        run: mfcli kernel install --soc-version A3
+
       - name: Run all kernel operator tests
         timeout-minutes: 180
         env:
