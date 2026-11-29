@@ -512,8 +512,12 @@ def _fused_gdn_verify_s2_kernel(
     off_btd = offs_16[:, None] * D + offs_d[None, :]
     off_a = offs_16[:, None] * 16 + offs_16[None, :]
 
-    b_w = tl.load(W_ptr + (i_b * NV + i_vh) * (16 * D) + off_btd)
-    b_u = tl.load(U_ptr + (i_b * NV + i_vh) * (16 * D) + off_btd).to(tl.float32)
+    b_w = tl.load(
+        W_ptr + (i_b * NV + i_vh) * (16 * D) + off_btd, mask=mask_t[:, None], other=0.0
+    )
+    b_u = tl.load(
+        U_ptr + (i_b * NV + i_vh) * (16 * D) + off_btd, mask=mask_t[:, None], other=0.0
+    ).to(tl.float32)
     b_attn = tl.load(ATTN_ptr + (i_b * NV + i_vh) * 256 + off_a)
     b_q = tl.load(
         Q_ptr
@@ -526,6 +530,401 @@ def _fused_gdn_verify_s2_kernel(
     b_g = tl.load(
         REC_G_ptr + (i_b * K_VER + offs_16) * NV + i_vh, mask=mask_t, other=0.0
     ).to(tl.float32)
+
+    state_off = (safe_slot * NV + i_vh) * (D * D) + offs_dd
+    b_h0 = tl.load(SSM_ptr + state_off, mask=valid_slot, other=0.0)
+    b_h0_t = tl.trans(b_h0)
+    b_wh = tl.dot(b_w, b_h0_t)
+    b_qh = tl.dot(b_q, b_h0_t)
+
+    b_v_new = tl.where(mask_t[:, None], b_u - b_wh, 0.0).to(tl.bfloat16)
+    rec_v_off = (i_b * K_VER + offs_16[:, None]) * (NV * D) + i_vh * D + offs_d[None, :]
+    tl.store(REC_V_ptr + rec_v_off, b_v_new, mask=mask_t[:, None])
+
+    b_o = (b_qh * tl.exp(b_g)[:, None] + tl.dot(b_attn, b_v_new)) * scale
+    tl.store(O_ptr + rec_v_off, b_o.to(O_ptr.dtype.element_ty), mask=mask_t[:, None])
+
+
+@triton.jit(do_not_specialize=["B", "kk_b_stride"])
+def _s1b_k8_kk_only_kernel(
+    K_ptr,  # [MAX_BS, 8, NK, D] bf16
+    KK_ptr,  # [NK, 28, KK_B_STRIDE] fp32
+    B,
+    kk_b_stride,
+    NK: tl.constexpr,
+    D: tl.constexpr,
+    B_BLK: tl.constexpr,
+):
+    """Pure-AIV lower-triangular K@K^T for K_VER=8 (computed once per K head)."""
+    task = tl.program_id(0)
+    i_bg = task // NK
+    i_kh = task - i_bg * NK
+    offs_b = tl.arange(0, B_BLK)
+    offs_d = tl.arange(0, D)
+    b_idx = i_bg * B_BLK + offs_b
+    mask_b = b_idx < B
+    m_bd = mask_b[:, None]
+    base_rk = (b_idx[:, None] * 8) * (NK * D) + i_kh * D + offs_d[None, :]
+
+    k0 = tl.load(K_ptr + base_rk + 0 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k1 = tl.load(K_ptr + base_rk + 1 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k2 = tl.load(K_ptr + base_rk + 2 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k3 = tl.load(K_ptr + base_rk + 3 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k4 = tl.load(K_ptr + base_rk + 4 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k5 = tl.load(K_ptr + base_rk + 5 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k6 = tl.load(K_ptr + base_rk + 6 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k7 = tl.load(K_ptr + base_rk + 7 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+
+    kk_base = i_kh * (28 * kk_b_stride) + b_idx
+    tl.store(KK_ptr + kk_base + 0 * kk_b_stride, tl.sum(k1 * k0, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 1 * kk_b_stride, tl.sum(k2 * k0, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 2 * kk_b_stride, tl.sum(k2 * k1, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 3 * kk_b_stride, tl.sum(k3 * k0, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 4 * kk_b_stride, tl.sum(k3 * k1, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 5 * kk_b_stride, tl.sum(k3 * k2, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 6 * kk_b_stride, tl.sum(k4 * k0, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 7 * kk_b_stride, tl.sum(k4 * k1, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 8 * kk_b_stride, tl.sum(k4 * k2, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 9 * kk_b_stride, tl.sum(k4 * k3, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 10 * kk_b_stride, tl.sum(k5 * k0, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 11 * kk_b_stride, tl.sum(k5 * k1, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 12 * kk_b_stride, tl.sum(k5 * k2, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 13 * kk_b_stride, tl.sum(k5 * k3, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 14 * kk_b_stride, tl.sum(k5 * k4, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 15 * kk_b_stride, tl.sum(k6 * k0, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 16 * kk_b_stride, tl.sum(k6 * k1, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 17 * kk_b_stride, tl.sum(k6 * k2, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 18 * kk_b_stride, tl.sum(k6 * k3, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 19 * kk_b_stride, tl.sum(k6 * k4, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 20 * kk_b_stride, tl.sum(k6 * k5, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 21 * kk_b_stride, tl.sum(k7 * k0, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 22 * kk_b_stride, tl.sum(k7 * k1, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 23 * kk_b_stride, tl.sum(k7 * k2, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 24 * kk_b_stride, tl.sum(k7 * k3, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 25 * kk_b_stride, tl.sum(k7 * k4, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 26 * kk_b_stride, tl.sum(k7 * k5, axis=1), mask=mask_b)
+    tl.store(KK_ptr + kk_base + 27 * kk_b_stride, tl.sum(k7 * k6, axis=1), mask=mask_b)
+
+
+@triton.jit(do_not_specialize=["B", "kk_b_stride"])
+def _s1b_k8_wu_only_split_kernel(
+    K_ptr,  # [MAX_BS, 8, NK, D] bf16
+    VB_ptr,  # [MAX_BS, 8, NV, D] bf16
+    REC_G_ptr,  # [MAX_BS, 8, NV] fp32
+    BETA_ptr,  # [MAX_BS, 8, NV] fp32
+    KK_ptr,  # [NK, 28, KK_B_STRIDE] fp32
+    W_OUT_ptr,  # [MAX_BS, NV, 16, D] bf16 (rows 8..15 zero-initialized)
+    U_OUT_ptr,  # [MAX_BS, NV, 16, D] bf16 (rows 8..15 zero-initialized)
+    B,
+    kk_b_stride,
+    NK: tl.constexpr,
+    NV: tl.constexpr,
+    GQA: tl.constexpr,
+    D: tl.constexpr,
+    B_BLK: tl.constexpr,
+):
+    """Pure-AIV forward substitution solving (I+L)W=K_scaled and (I+L)U=V_b for K_VER=8.
+
+    Even programs solve W and odd programs solve U (``grid=(2 * n_b * NV,)``),
+    halving per-program UB pressure so ``B_BLK=16`` fits without spilling.
+    """
+    task = tl.program_id(0)
+    is_u = task & 1
+    t = task >> 1
+    vh = t % NV
+    i_bg = t // NV
+    i_kh = vh // GQA
+    offs_b = tl.arange(0, B_BLK)
+    offs_d = tl.arange(0, D)
+    b_idx = i_bg * B_BLK + offs_b
+    mask_b = b_idx < B
+    m_bd = mask_b[:, None]
+
+    ab0 = (b_idx * 8) * NV + vh
+    g0 = tl.load(REC_G_ptr + ab0 + 0 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g1 = tl.load(REC_G_ptr + ab0 + 1 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g2 = tl.load(REC_G_ptr + ab0 + 2 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g3 = tl.load(REC_G_ptr + ab0 + 3 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g4 = tl.load(REC_G_ptr + ab0 + 4 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g5 = tl.load(REC_G_ptr + ab0 + 5 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g6 = tl.load(REC_G_ptr + ab0 + 6 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g7 = tl.load(REC_G_ptr + ab0 + 7 * NV, mask=mask_b, other=0.0).to(tl.float32)
+
+    b0 = tl.load(BETA_ptr + ab0 + 0 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b1 = tl.load(BETA_ptr + ab0 + 1 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b2 = tl.load(BETA_ptr + ab0 + 2 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b3 = tl.load(BETA_ptr + ab0 + 3 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b4 = tl.load(BETA_ptr + ab0 + 4 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b5 = tl.load(BETA_ptr + ab0 + 5 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b6 = tl.load(BETA_ptr + ab0 + 6 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b7 = tl.load(BETA_ptr + ab0 + 7 * NV, mask=mask_b, other=0.0).to(tl.float32)
+
+    d1 = tl.exp(g1 - g0)
+    d2 = tl.exp(g2 - g1)
+    d3 = tl.exp(g3 - g2)
+    d4 = tl.exp(g4 - g3)
+    d5 = tl.exp(g5 - g4)
+    d6 = tl.exp(g6 - g5)
+    d7 = tl.exp(g7 - g6)
+
+    eg10 = d1
+    eg21 = d2
+    eg20 = d2 * eg10
+    eg32 = d3
+    eg31 = d3 * eg21
+    eg30 = d3 * eg20
+    eg43 = d4
+    eg42 = d4 * eg32
+    eg41 = d4 * eg31
+    eg40 = d4 * eg30
+    eg54 = d5
+    eg53 = d5 * eg43
+    eg52 = d5 * eg42
+    eg51 = d5 * eg41
+    eg50 = d5 * eg40
+    eg65 = d6
+    eg64 = d6 * eg54
+    eg63 = d6 * eg53
+    eg62 = d6 * eg52
+    eg61 = d6 * eg51
+    eg60 = d6 * eg50
+    eg76 = d7
+    eg75 = d7 * eg65
+    eg74 = d7 * eg64
+    eg73 = d7 * eg63
+    eg72 = d7 * eg62
+    eg71 = d7 * eg61
+    eg70 = d7 * eg60
+
+    kk_base = i_kh * (28 * kk_b_stride) + b_idx
+    l10 = (tl.load(KK_ptr + kk_base + 0 * kk_b_stride, mask=mask_b, other=0.0) * b1 * eg10)[:, None]
+    l20 = (tl.load(KK_ptr + kk_base + 1 * kk_b_stride, mask=mask_b, other=0.0) * b2 * eg20)[:, None]
+    l21 = (tl.load(KK_ptr + kk_base + 2 * kk_b_stride, mask=mask_b, other=0.0) * b2 * eg21)[:, None]
+    l30 = (tl.load(KK_ptr + kk_base + 3 * kk_b_stride, mask=mask_b, other=0.0) * b3 * eg30)[:, None]
+    l31 = (tl.load(KK_ptr + kk_base + 4 * kk_b_stride, mask=mask_b, other=0.0) * b3 * eg31)[:, None]
+    l32 = (tl.load(KK_ptr + kk_base + 5 * kk_b_stride, mask=mask_b, other=0.0) * b3 * eg32)[:, None]
+    l40 = (tl.load(KK_ptr + kk_base + 6 * kk_b_stride, mask=mask_b, other=0.0) * b4 * eg40)[:, None]
+    l41 = (tl.load(KK_ptr + kk_base + 7 * kk_b_stride, mask=mask_b, other=0.0) * b4 * eg41)[:, None]
+    l42 = (tl.load(KK_ptr + kk_base + 8 * kk_b_stride, mask=mask_b, other=0.0) * b4 * eg42)[:, None]
+    l43 = (tl.load(KK_ptr + kk_base + 9 * kk_b_stride, mask=mask_b, other=0.0) * b4 * eg43)[:, None]
+    l50 = (tl.load(KK_ptr + kk_base + 10 * kk_b_stride, mask=mask_b, other=0.0) * b5 * eg50)[:, None]
+    l51 = (tl.load(KK_ptr + kk_base + 11 * kk_b_stride, mask=mask_b, other=0.0) * b5 * eg51)[:, None]
+    l52 = (tl.load(KK_ptr + kk_base + 12 * kk_b_stride, mask=mask_b, other=0.0) * b5 * eg52)[:, None]
+    l53 = (tl.load(KK_ptr + kk_base + 13 * kk_b_stride, mask=mask_b, other=0.0) * b5 * eg53)[:, None]
+    l54 = (tl.load(KK_ptr + kk_base + 14 * kk_b_stride, mask=mask_b, other=0.0) * b5 * eg54)[:, None]
+    l60 = (tl.load(KK_ptr + kk_base + 15 * kk_b_stride, mask=mask_b, other=0.0) * b6 * eg60)[:, None]
+    l61 = (tl.load(KK_ptr + kk_base + 16 * kk_b_stride, mask=mask_b, other=0.0) * b6 * eg61)[:, None]
+    l62 = (tl.load(KK_ptr + kk_base + 17 * kk_b_stride, mask=mask_b, other=0.0) * b6 * eg62)[:, None]
+    l63 = (tl.load(KK_ptr + kk_base + 18 * kk_b_stride, mask=mask_b, other=0.0) * b6 * eg63)[:, None]
+    l64 = (tl.load(KK_ptr + kk_base + 19 * kk_b_stride, mask=mask_b, other=0.0) * b6 * eg64)[:, None]
+    l65 = (tl.load(KK_ptr + kk_base + 20 * kk_b_stride, mask=mask_b, other=0.0) * b6 * eg65)[:, None]
+    l70 = (tl.load(KK_ptr + kk_base + 21 * kk_b_stride, mask=mask_b, other=0.0) * b7 * eg70)[:, None]
+    l71 = (tl.load(KK_ptr + kk_base + 22 * kk_b_stride, mask=mask_b, other=0.0) * b7 * eg71)[:, None]
+    l72 = (tl.load(KK_ptr + kk_base + 23 * kk_b_stride, mask=mask_b, other=0.0) * b7 * eg72)[:, None]
+    l73 = (tl.load(KK_ptr + kk_base + 24 * kk_b_stride, mask=mask_b, other=0.0) * b7 * eg73)[:, None]
+    l74 = (tl.load(KK_ptr + kk_base + 25 * kk_b_stride, mask=mask_b, other=0.0) * b7 * eg74)[:, None]
+    l75 = (tl.load(KK_ptr + kk_base + 26 * kk_b_stride, mask=mask_b, other=0.0) * b7 * eg75)[:, None]
+    l76 = (tl.load(KK_ptr + kk_base + 27 * kk_b_stride, mask=mask_b, other=0.0) * b7 * eg76)[:, None]
+
+    wu_base = (b_idx[:, None] * NV + vh) * (16 * D) + offs_d[None, :]
+    if is_u == 0:
+        e0 = tl.exp(g0)
+        e1 = e0 * d1
+        e2 = e1 * d2
+        e3 = e2 * d3
+        e4 = e3 * d4
+        e5 = e4 * d5
+        e6 = e5 * d6
+        e7 = e6 * d7
+        base_rk = (b_idx[:, None] * 8) * (NK * D) + i_kh * D + offs_d[None, :]
+        w0 = tl.load(K_ptr + base_rk + 0 * (NK * D), mask=m_bd, other=0.0).to(tl.float32) * (b0 * e0)[:, None]
+        w1 = tl.load(K_ptr + base_rk + 1 * (NK * D), mask=m_bd, other=0.0).to(tl.float32) * (b1 * e1)[:, None] - l10 * w0
+        w2 = tl.load(K_ptr + base_rk + 2 * (NK * D), mask=m_bd, other=0.0).to(tl.float32) * (b2 * e2)[:, None] - l20 * w0 - l21 * w1
+        w3 = tl.load(K_ptr + base_rk + 3 * (NK * D), mask=m_bd, other=0.0).to(tl.float32) * (b3 * e3)[:, None] - l30 * w0 - l31 * w1 - l32 * w2
+        w4 = tl.load(K_ptr + base_rk + 4 * (NK * D), mask=m_bd, other=0.0).to(tl.float32) * (b4 * e4)[:, None] - l40 * w0 - l41 * w1 - l42 * w2 - l43 * w3
+        w5 = tl.load(K_ptr + base_rk + 5 * (NK * D), mask=m_bd, other=0.0).to(tl.float32) * (b5 * e5)[:, None] - l50 * w0 - l51 * w1 - l52 * w2 - l53 * w3 - l54 * w4
+        w6 = tl.load(K_ptr + base_rk + 6 * (NK * D), mask=m_bd, other=0.0).to(tl.float32) * (b6 * e6)[:, None] - l60 * w0 - l61 * w1 - l62 * w2 - l63 * w3 - l64 * w4 - l65 * w5
+        w7 = tl.load(K_ptr + base_rk + 7 * (NK * D), mask=m_bd, other=0.0).to(tl.float32) * (b7 * e7)[:, None] - l70 * w0 - l71 * w1 - l72 * w2 - l73 * w3 - l74 * w4 - l75 * w5 - l76 * w6
+        tl.store(W_OUT_ptr + wu_base + 0 * D, w0.to(tl.bfloat16), mask=m_bd)
+        tl.store(W_OUT_ptr + wu_base + 1 * D, w1.to(tl.bfloat16), mask=m_bd)
+        tl.store(W_OUT_ptr + wu_base + 2 * D, w2.to(tl.bfloat16), mask=m_bd)
+        tl.store(W_OUT_ptr + wu_base + 3 * D, w3.to(tl.bfloat16), mask=m_bd)
+        tl.store(W_OUT_ptr + wu_base + 4 * D, w4.to(tl.bfloat16), mask=m_bd)
+        tl.store(W_OUT_ptr + wu_base + 5 * D, w5.to(tl.bfloat16), mask=m_bd)
+        tl.store(W_OUT_ptr + wu_base + 6 * D, w6.to(tl.bfloat16), mask=m_bd)
+        tl.store(W_OUT_ptr + wu_base + 7 * D, w7.to(tl.bfloat16), mask=m_bd)
+    else:
+        vb_base = (b_idx[:, None] * 8) * (NV * D) + vh * D + offs_d[None, :]
+        u0 = tl.load(VB_ptr + vb_base + 0 * (NV * D), mask=m_bd, other=0.0).to(tl.float32)
+        u1 = tl.load(VB_ptr + vb_base + 1 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l10 * u0
+        u2 = tl.load(VB_ptr + vb_base + 2 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l20 * u0 - l21 * u1
+        u3 = tl.load(VB_ptr + vb_base + 3 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l30 * u0 - l31 * u1 - l32 * u2
+        u4 = tl.load(VB_ptr + vb_base + 4 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l40 * u0 - l41 * u1 - l42 * u2 - l43 * u3
+        u5 = tl.load(VB_ptr + vb_base + 5 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l50 * u0 - l51 * u1 - l52 * u2 - l53 * u3 - l54 * u4
+        u6 = tl.load(VB_ptr + vb_base + 6 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l60 * u0 - l61 * u1 - l62 * u2 - l63 * u3 - l64 * u4 - l65 * u5
+        u7 = tl.load(VB_ptr + vb_base + 7 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l70 * u0 - l71 * u1 - l72 * u2 - l73 * u3 - l74 * u4 - l75 * u5 - l76 * u6
+        tl.store(U_OUT_ptr + wu_base + 0 * D, u0.to(tl.bfloat16), mask=m_bd)
+        tl.store(U_OUT_ptr + wu_base + 1 * D, u1.to(tl.bfloat16), mask=m_bd)
+        tl.store(U_OUT_ptr + wu_base + 2 * D, u2.to(tl.bfloat16), mask=m_bd)
+        tl.store(U_OUT_ptr + wu_base + 3 * D, u3.to(tl.bfloat16), mask=m_bd)
+        tl.store(U_OUT_ptr + wu_base + 4 * D, u4.to(tl.bfloat16), mask=m_bd)
+        tl.store(U_OUT_ptr + wu_base + 5 * D, u5.to(tl.bfloat16), mask=m_bd)
+        tl.store(U_OUT_ptr + wu_base + 6 * D, u6.to(tl.bfloat16), mask=m_bd)
+        tl.store(U_OUT_ptr + wu_base + 7 * D, u7.to(tl.bfloat16), mask=m_bd)
+
+
+@triton.jit(do_not_specialize=["B"])
+def _s1b_k4_wu_only_kernel(
+    K_ptr,  # [MAX_BS, 4, NK, D] bf16
+    VB_ptr,  # [MAX_BS, 4, NV, D] bf16
+    REC_G_ptr,  # [MAX_BS, 4, NV] fp32
+    BETA_ptr,  # [MAX_BS, 4, NV] fp32
+    W_OUT_ptr,  # [MAX_BS, NV, 16, D] bf16 (rows 4..15 zero-initialized)
+    U_OUT_ptr,  # [MAX_BS, NV, 16, D] bf16 (rows 4..15 zero-initialized)
+    B,
+    NK: tl.constexpr,
+    NV: tl.constexpr,
+    GQA: tl.constexpr,
+    D: tl.constexpr,
+    B_BLK: tl.constexpr,
+):
+    """Single-launch pure-AIV forward substitution for K_VER=4 (MTP/EAGLE)."""
+    task = tl.program_id(0)
+    i_bg = task // NV
+    vh = task - i_bg * NV
+    i_kh = vh // GQA
+    offs_b = tl.arange(0, B_BLK)
+    offs_d = tl.arange(0, D)
+    b_idx = i_bg * B_BLK + offs_b
+    mask_b = b_idx < B
+    m_bd = mask_b[:, None]
+
+    base_rk = (b_idx[:, None] * 4) * (NK * D) + i_kh * D + offs_d[None, :]
+    k0 = tl.load(K_ptr + base_rk + 0 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k1 = tl.load(K_ptr + base_rk + 1 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k2 = tl.load(K_ptr + base_rk + 2 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+    k3 = tl.load(K_ptr + base_rk + 3 * (NK * D), mask=m_bd, other=0.0).to(tl.float32)
+
+    kk10 = tl.sum(k1 * k0, axis=1)
+    kk20 = tl.sum(k2 * k0, axis=1)
+    kk21 = tl.sum(k2 * k1, axis=1)
+    kk30 = tl.sum(k3 * k0, axis=1)
+    kk31 = tl.sum(k3 * k1, axis=1)
+    kk32 = tl.sum(k3 * k2, axis=1)
+
+    ab0 = (b_idx * 4) * NV + vh
+    g0 = tl.load(REC_G_ptr + ab0 + 0 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g1 = tl.load(REC_G_ptr + ab0 + 1 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g2 = tl.load(REC_G_ptr + ab0 + 2 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    g3 = tl.load(REC_G_ptr + ab0 + 3 * NV, mask=mask_b, other=0.0).to(tl.float32)
+
+    b0 = tl.load(BETA_ptr + ab0 + 0 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b1 = tl.load(BETA_ptr + ab0 + 1 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b2 = tl.load(BETA_ptr + ab0 + 2 * NV, mask=mask_b, other=0.0).to(tl.float32)
+    b3 = tl.load(BETA_ptr + ab0 + 3 * NV, mask=mask_b, other=0.0).to(tl.float32)
+
+    d1 = tl.exp(g1 - g0)
+    d2 = tl.exp(g2 - g1)
+    d3 = tl.exp(g3 - g2)
+    eg10 = d1
+    eg21 = d2
+    eg20 = d2 * eg10
+    eg32 = d3
+    eg31 = d3 * eg21
+    eg30 = d3 * eg20
+
+    l10 = (kk10 * b1 * eg10)[:, None]
+    l20 = (kk20 * b2 * eg20)[:, None]
+    l21 = (kk21 * b2 * eg21)[:, None]
+    l30 = (kk30 * b3 * eg30)[:, None]
+    l31 = (kk31 * b3 * eg31)[:, None]
+    l32 = (kk32 * b3 * eg32)[:, None]
+
+    e0 = tl.exp(g0)
+    e1 = e0 * d1
+    e2 = e1 * d2
+    e3 = e2 * d3
+    w0 = k0 * (b0 * e0)[:, None]
+    w1 = k1 * (b1 * e1)[:, None] - l10 * w0
+    w2 = k2 * (b2 * e2)[:, None] - l20 * w0 - l21 * w1
+    w3 = k3 * (b3 * e3)[:, None] - l30 * w0 - l31 * w1 - l32 * w2
+
+    wu_base = (b_idx[:, None] * NV + vh) * (16 * D) + offs_d[None, :]
+    tl.store(W_OUT_ptr + wu_base + 0 * D, w0.to(tl.bfloat16), mask=m_bd)
+    tl.store(W_OUT_ptr + wu_base + 1 * D, w1.to(tl.bfloat16), mask=m_bd)
+    tl.store(W_OUT_ptr + wu_base + 2 * D, w2.to(tl.bfloat16), mask=m_bd)
+    tl.store(W_OUT_ptr + wu_base + 3 * D, w3.to(tl.bfloat16), mask=m_bd)
+
+    vb_base = (b_idx[:, None] * 4) * (NV * D) + vh * D + offs_d[None, :]
+    u0 = tl.load(VB_ptr + vb_base + 0 * (NV * D), mask=m_bd, other=0.0).to(tl.float32)
+    u1 = tl.load(VB_ptr + vb_base + 1 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l10 * u0
+    u2 = tl.load(VB_ptr + vb_base + 2 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l20 * u0 - l21 * u1
+    u3 = tl.load(VB_ptr + vb_base + 3 * (NV * D), mask=m_bd, other=0.0).to(tl.float32) - l30 * u0 - l31 * u1 - l32 * u2
+
+    tl.store(U_OUT_ptr + wu_base + 0 * D, u0.to(tl.bfloat16), mask=m_bd)
+    tl.store(U_OUT_ptr + wu_base + 1 * D, u1.to(tl.bfloat16), mask=m_bd)
+    tl.store(U_OUT_ptr + wu_base + 2 * D, u2.to(tl.bfloat16), mask=m_bd)
+    tl.store(U_OUT_ptr + wu_base + 3 * D, u3.to(tl.bfloat16), mask=m_bd)
+
+
+@triton.jit(do_not_specialize=["scale"])
+def _s2_with_qk_kernel(
+    Q_ptr,  # [MAX_BS, K_VER, NK, D] bf16
+    K_ptr,  # [MAX_BS, K_VER, NK, D] bf16
+    W_ptr,  # [MAX_BS, NV, 16, D] bf16 (zero-padded rows K_VER..15)
+    U_ptr,  # [MAX_BS, NV, 16, D] bf16 (zero-padded rows K_VER..15)
+    REC_G_ptr,  # [MAX_BS, K_VER, NV] fp32
+    SSM_ptr,  # [NUM_SLOTS, NV, D, D] bf16 (read-only)
+    CACHE_IDX_ptr,  # [B] int32
+    O_ptr,  # [B, K_VER, NV, D] bf16
+    REC_V_ptr,  # [MAX_BS, K_VER, NV, D] bf16
+    scale,
+    K_VER: tl.constexpr,
+    NK: tl.constexpr,
+    NV: tl.constexpr,
+    GQA: tl.constexpr,
+    D: tl.constexpr,
+):
+    """Stage 2 (``grid=(B * NV,)``): computes ``b_attn = (Q@K^T)*eg`` on-the-fly
+    alongside ``W@S0^T``, ``Q@S0^T``, and ``b_attn@V_new``, eliminating all
+    ``ATTN_OUT`` HBM scatter traffic."""
+    pid = tl.program_id(0)
+    i_b = pid // NV
+    i_vh = pid - i_b * NV
+    i_kh = i_vh // GQA
+    slot = tl.load(CACHE_IDX_ptr + i_b).to(tl.int64)
+    valid_slot = slot >= 0
+    safe_slot = tl.where(valid_slot, slot, 0)
+
+    offs_16 = tl.arange(0, 16)
+    mask_t = offs_16 < K_VER
+    offs_d = tl.arange(0, D)
+    offs_dd = (offs_d[:, None] * D + offs_d[None, :]).to(tl.int64)
+    off_btd = offs_16[:, None] * D + offs_d[None, :]
+    lower_eq = (
+        (offs_16[:, None] >= offs_16[None, :]) & mask_t[:, None] & mask_t[None, :]
+    )
+
+    b_w = tl.load(
+        W_ptr + (i_b * NV + i_vh) * (16 * D) + off_btd, mask=mask_t[:, None], other=0.0
+    )
+    b_u = tl.load(
+        U_ptr + (i_b * NV + i_vh) * (16 * D) + off_btd, mask=mask_t[:, None], other=0.0
+    ).to(tl.float32)
+    rk_off = (i_b * K_VER + offs_16[:, None]) * (NK * D) + i_kh * D + offs_d[None, :]
+    b_q = tl.load(Q_ptr + rk_off, mask=mask_t[:, None], other=0.0)
+    b_k = tl.load(K_ptr + rk_off, mask=mask_t[:, None], other=0.0)
+    b_g = tl.load(
+        REC_G_ptr + (i_b * K_VER + offs_16) * NV + i_vh, mask=mask_t, other=0.0
+    ).to(tl.float32)
+
+    b_qk = tl.dot(b_q, tl.trans(b_k))
+    eg = tl.where(
+        lower_eq,
+        tl.exp(tl.where(lower_eq, b_g[:, None] - b_g[None, :], -1e9)),
+        0.0,
+    )
+    b_attn = (b_qk * eg).to(tl.bfloat16)
 
     state_off = (safe_slot * NV + i_vh) * (D * D) + offs_dd
     b_h0 = tl.load(SSM_ptr + state_off, mask=valid_slot, other=0.0)
@@ -673,6 +1072,7 @@ class FusedGDNVerifyWorkspace:
         self.w_tmp: Optional[torch.Tensor] = None
         self.u_tmp: Optional[torch.Tensor] = None
         self.a_tmp: Optional[torch.Tensor] = None
+        self.kk_tmp: Optional[torch.Tensor] = None
         self.max_bs: int = 0
         self.k_ver: int = 0
         self.num_layers: int = 0
@@ -697,6 +1097,7 @@ class FusedGDNVerifyWorkspace:
         """
         if (
             self.rec_k_all is not None
+            and self.kk_tmp is not None
             and self.rec_k_all.device == device
             and self.num_layers == num_layers
             and self.max_bs >= min_bs
@@ -744,6 +1145,7 @@ class FusedGDNVerifyWorkspace:
         self.a_tmp = torch.zeros(
             (alloc_bs, nv, 16, 16), dtype=torch.bfloat16, device=device
         )
+        self.kk_tmp = torch.empty((nk, 28, alloc_bs), dtype=torch.float32, device=device)
         self.max_bs = alloc_bs
         self.k_ver = k_ver
         self.num_layers = num_layers
@@ -810,10 +1212,12 @@ def _resolve_buffers(
     workspace: Optional[FusedGDNVerifyWorkspace],
     linear_layer_idx: int,
     need_2stage_scratch: bool,
+    need_kk_scratch: bool = False,
 ):
     if workspace is not None:
         if (
             workspace.rec_k_all is None
+            or workspace.kk_tmp is None
             or workspace.max_bs < B
             or workspace.k_ver != K_VER
             or workspace.nk != nk
@@ -834,6 +1238,7 @@ def _resolve_buffers(
             workspace.w_tmp,
             workspace.u_tmp,
             workspace.a_tmp,
+            workspace.kk_tmp,
         )
 
     q_tmp = torch.empty((B, K_VER, nk, D), dtype=torch.bfloat16, device=device)
@@ -845,10 +1250,19 @@ def _resolve_buffers(
     if need_2stage_scratch:
         w_tmp = torch.zeros((B, nv, 16, D), dtype=torch.bfloat16, device=device)
         u_tmp = torch.zeros((B, nv, 16, D), dtype=torch.bfloat16, device=device)
-        a_tmp = torch.zeros((B, nv, 16, 16), dtype=torch.bfloat16, device=device)
+        a_tmp = (
+            None
+            if K_VER in (4, 8)
+            else torch.zeros((B, nv, 16, 16), dtype=torch.bfloat16, device=device)
+        )
     else:
         w_tmp = u_tmp = a_tmp = None
-    return q_tmp, vb_tmp, beta_tmp, rec_k, rec_v, rec_g, w_tmp, u_tmp, a_tmp
+    kk_tmp = (
+        torch.empty((nk, 28, B), dtype=torch.float32, device=device)
+        if need_kk_scratch
+        else None
+    )
+    return q_tmp, vb_tmp, beta_tmp, rec_k, rec_v, rec_g, w_tmp, u_tmp, a_tmp, kk_tmp
 
 
 def _run_gdn_verify_from_prepped(
@@ -869,13 +1283,95 @@ def _run_gdn_verify_from_prepped(
     w_tmp: Optional[torch.Tensor],
     u_tmp: Optional[torch.Tensor],
     a_tmp: Optional[torch.Tensor],
+    kk_tmp: Optional[torch.Tensor],
     out_dtype: torch.dtype,
 ) -> torch.Tensor:
     GQA = nv // nk
     scale = D**-0.5
     out = torch.empty((B, K_VER, nv, D), dtype=out_dtype, device=ssm_states.device)
 
-    if B <= 8 or (16 % K_VER != 0):
+    if B > 4 and K_VER == 8:
+        bb = 16 if B >= 16 else (8 if B >= 8 else 4)
+        n_b = (B + bb - 1) // bb
+        kk_b_stride = kk_tmp.stride(1)
+        _s1b_k8_kk_only_kernel[(n_b * nk,)](
+            rec_k_layer,
+            kk_tmp,
+            B,
+            kk_b_stride,
+            NK=nk,
+            D=D,
+            B_BLK=bb,
+        )
+        _s1b_k8_wu_only_split_kernel[(2 * n_b * nv,)](
+            rec_k_layer,
+            vb_tmp,
+            rec_g_layer,
+            beta_tmp,
+            kk_tmp,
+            w_tmp,
+            u_tmp,
+            B,
+            kk_b_stride,
+            NK=nk,
+            NV=nv,
+            GQA=GQA,
+            D=D,
+            B_BLK=bb,
+            multibuffer=False,
+        )
+        _s2_with_qk_kernel[(B * nv,)](
+            q_tmp,
+            rec_k_layer,
+            w_tmp,
+            u_tmp,
+            rec_g_layer,
+            ssm_states,
+            cache_indices,
+            out,
+            rec_v_layer,
+            scale,
+            K_VER=K_VER,
+            NK=nk,
+            NV=nv,
+            GQA=GQA,
+            D=D,
+        )
+    elif B > 4 and K_VER == 4:
+        bb = 16 if B >= 16 else (8 if B >= 8 else 4)
+        n_b = (B + bb - 1) // bb
+        _s1b_k4_wu_only_kernel[(n_b * nv,)](
+            rec_k_layer,
+            vb_tmp,
+            rec_g_layer,
+            beta_tmp,
+            w_tmp,
+            u_tmp,
+            B,
+            NK=nk,
+            NV=nv,
+            GQA=GQA,
+            D=D,
+            B_BLK=bb,
+        )
+        _s2_with_qk_kernel[(B * nv,)](
+            q_tmp,
+            rec_k_layer,
+            w_tmp,
+            u_tmp,
+            rec_g_layer,
+            ssm_states,
+            cache_indices,
+            out,
+            rec_v_layer,
+            scale,
+            K_VER=K_VER,
+            NK=nk,
+            NV=nv,
+            GQA=GQA,
+            D=D,
+        )
+    elif B <= 8 or (16 % K_VER != 0):
         _fused_gdn_verify_1stage_prepped_kernel[(B * nv,)](
             q_tmp,
             rec_k_layer,
@@ -994,7 +1490,8 @@ def fused_gdn_verify(
             torch.empty((0, K_VER, num_v_heads), dtype=torch.float32, device=dev),
         )
 
-    need_2stage = B > 8 and (16 % K_VER == 0)
+    need_2stage = (B > 4 and K_VER in (4, 8)) or (B > 8 and (16 % K_VER == 0))
+    need_kk = B > 4 and K_VER == 8
     (
         q_tmp,
         vb_tmp,
@@ -1005,6 +1502,7 @@ def fused_gdn_verify(
         w_tmp,
         u_tmp,
         a_tmp,
+        kk_tmp,
     ) = _resolve_buffers(
         B=B,
         K_VER=K_VER,
@@ -1015,6 +1513,7 @@ def fused_gdn_verify(
         workspace=workspace,
         linear_layer_idx=linear_layer_idx,
         need_2stage_scratch=need_2stage,
+        need_kk_scratch=need_kk,
     )
 
     h_blk = _choose_h_blk(num_k_heads, num_v_heads, B)
@@ -1059,6 +1558,7 @@ def fused_gdn_verify(
         w_tmp=w_tmp,
         u_tmp=u_tmp,
         a_tmp=a_tmp,
+        kk_tmp=kk_tmp,
         out_dtype=mixed_qkv.dtype,
     )
     return out, rec_k_layer[:B], rec_v_layer[:B], rec_g_layer[:B]
@@ -1144,7 +1644,10 @@ def fused_conv1d_gdn_verify(
             torch.empty((0, k_ver, num_v_heads), dtype=torch.float32, device=dev),
         )
 
-    need_2stage = batch_size > 8 and (16 % k_ver == 0)
+    need_2stage = (batch_size > 4 and k_ver in (4, 8)) or (
+        batch_size > 8 and (16 % k_ver == 0)
+    )
+    need_kk = batch_size > 4 and k_ver == 8
     (
         q_tmp,
         vb_tmp,
@@ -1155,6 +1658,7 @@ def fused_conv1d_gdn_verify(
         w_tmp,
         u_tmp,
         a_tmp,
+        kk_tmp,
     ) = _resolve_buffers(
         B=batch_size,
         K_VER=k_ver,
@@ -1165,6 +1669,7 @@ def fused_conv1d_gdn_verify(
         workspace=workspace,
         linear_layer_idx=linear_layer_idx,
         need_2stage_scratch=need_2stage,
+        need_kk_scratch=need_kk,
     )
 
     h_blk = _choose_h_blk(num_k_heads, num_v_heads, batch_size)
@@ -1222,6 +1727,7 @@ def fused_conv1d_gdn_verify(
         w_tmp=w_tmp,
         u_tmp=u_tmp,
         a_tmp=a_tmp,
+        kk_tmp=kk_tmp,
         out_dtype=qkvz.dtype,
     )
     return (

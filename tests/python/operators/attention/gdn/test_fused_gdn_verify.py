@@ -45,6 +45,7 @@ def generate_data(bs, k_ver, nk, nv, with_pad_slot):
         pytest.param(32, 8, 16, 48, id="qwen38-27b-dspark-bs32"),
         pytest.param(32, 4, 16, 32, id="qwen35-9b-gqa2-bs32"),
         pytest.param(13, 4, 16, 48, id="edge-odd-bs13-rpack"),
+        pytest.param(5, 8, 16, 48, id="edge-odd-bs5-k8-turbo"),
         pytest.param(17, 8, 16, 48, id="edge-odd-bs17-rpack"),
         pytest.param(4, 3, 16, 48, id="edge-nonpow2-k3"),
         pytest.param(10, 5, 16, 32, id="edge-nonpow2-k5"),
@@ -122,3 +123,23 @@ def test_fused_gdn_verify_workspace_reuse():
     torch.testing.assert_close(rk_ws, rk_ref, atol=2e-2, rtol=2e-2)
     torch.testing.assert_close(rv_ws, rv_ref, atol=3e-2, rtol=3e-2)
     torch.testing.assert_close(rg_ws, rg_ref, atol=1e-3, rtol=1e-3)
+
+    # Reallocate same workspace for K_VER=8 (exercises kk_tmp workspace reuse path)
+    data8 = generate_data(16, 8, 16, 48, with_pad_slot=False)
+    assert ws.ensure_allocated(
+        num_layers=2,
+        min_bs=16,
+        k_ver=8,
+        nk=16,
+        nv=48,
+        head_dim=128,
+        device=data8[0].device,
+    )
+    out8_ws, rk8_ws, rv8_ws, rg8_ws = fused_gdn_verify(
+        *data8, workspace=ws, linear_layer_idx=0, impl="auto"
+    )
+    out8_ref, rk8_ref, rv8_ref, rg8_ref = fused_gdn_verify(*data8, impl="torch_native")
+    torch.testing.assert_close(out8_ws, out8_ref, atol=3e-2, rtol=3e-2)
+    torch.testing.assert_close(rk8_ws, rk8_ref, atol=2e-2, rtol=2e-2)
+    torch.testing.assert_close(rv8_ws, rv8_ref, atol=3e-2, rtol=3e-2)
+    torch.testing.assert_close(rg8_ws, rg8_ref, atol=1e-3, rtol=1e-3)
