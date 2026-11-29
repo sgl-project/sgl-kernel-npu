@@ -15,10 +15,14 @@ shaped around Ascend DMA behaviour rather than around the reduction.
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
+    get_device_properties,
+)
 
-# 8192 FP32 elements = 32 KB, the largest tile that still leaves room for the
-# double buffer the compiler allocates for the loop-carried load.
-_TILE = 8192
+# 8192 FP32 elements or 16384 BF16/FP16 elements = 32 KB per input tile, the
+# largest tile that leaves room for the double buffer in UB.
+_TILE_FP32 = 8192
+_TILE_16BIT = 16384
 
 
 @triton.jit
@@ -43,7 +47,7 @@ def _row_argmax_kernel(
         for tile in range(TILES):
             start = tile * TILE
             off = start + tl.arange(0, TILE)
-            v = tl.load(base + off, off < N, float("-inf"))
+            v = tl.load(base + off, off < N, float("-inf")).to(tl.float32)
             cur = tl.reduce(v, 0, _maximum_with_nan)
             # NaN is maximal, matching torch.argmax, and only the first is taken;
             # Explicit propagation avoids relying on backend-specific max defaults.
@@ -51,24 +55,30 @@ def _row_argmax_kernel(
             best_start = tl.where(take, start, best_start)
             best = tl.where(take, cur, best)
         idx = best_start + tl.arange(0, TILE)
-        w = tl.load(base + idx, idx < N, float("-inf"))
+        w = tl.load(base + idx, idx < N, float("-inf")).to(tl.float32)
         sel = tl.where(best != best, w != w, w == best)  # noqa: PLR0124
         tl.store(OUT + row, tl.min(tl.where(sel, idx, N), 0).to(tl.int64))
 
 
 def row_argmax(x: torch.Tensor) -> torch.Tensor:
-    """FP32 row argmax with unit column stride; ties use the first index.
+    """FP32/BF16/FP16 row argmax with unit column stride; ties use the first index.
 
     Matches ``torch.argmax(dim=-1)`` for every row count, NaN included.
     """
-    assert x.ndim == 2 and x.dtype == torch.float32 and x.stride(1) == 1
+    assert (
+        x.ndim == 2
+        and x.dtype in (torch.float32, torch.bfloat16, torch.float16)
+        and x.stride(1) == 1
+    )
     rows, n = x.shape
     assert n > 0
     out = torch.empty(rows, dtype=torch.int64, device=x.device)
     if rows == 0:
         return out
-    # Each program reduces one independent logits row to a single token index.
-    _row_argmax_kernel[(rows,)](
-        x, out, n, x.stride(0), rows, triton.cdiv(n, _TILE), TILE=_TILE
+    tile = _TILE_FP32 if x.dtype == torch.float32 else _TILE_16BIT
+    _, num_vectorcore = get_device_properties()
+    grid = (min(num_vectorcore, rows),)
+    _row_argmax_kernel[grid](
+        x, out, n, x.stride(0), rows, triton.cdiv(n, tile), TILE=tile
     )
     return out

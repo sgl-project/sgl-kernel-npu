@@ -23,6 +23,8 @@ def generate_test_data(rows, vocab, hidden, dtype):
         pytest.param(8, 4097, 32, torch.float32, id="batched-cross-tile"),
         # Model vocabulary and Markov rank; batch is an example workload.
         pytest.param(1, 129280, 256, torch.bfloat16, id="deepseek-v4-flash-b1"),
+        pytest.param(16, 248320, 256, torch.bfloat16, id="qwen38-split-b16"),
+        pytest.param(32, 248320, 256, torch.bfloat16, id="qwen38-split-b32"),
     ],
 )
 def test_markov_greedy(rows, vocab, hidden, dtype):
@@ -31,6 +33,24 @@ def test_markov_greedy(rows, vocab, hidden, dtype):
     kwargs = generate_test_data(rows, vocab, hidden, dtype)
     executor = check_accuracy(markov_greedy_step_triton, kwargs=kwargs)
     check_performance(executor, enable_perf=(rows, vocab, hidden) in perf_shape)
+
+
+@pytest.mark.parametrize(
+    "rows,vocab,dtype",
+    [
+        pytest.param(1, 513, torch.float32, id="add-argmax-b1-fp32"),
+        pytest.param(16, 248320, torch.bfloat16, id="add-argmax-b16-split-bf16"),
+        pytest.param(32, 248320, torch.bfloat16, id="add-argmax-b32-split-bf16"),
+    ],
+)
+def test_markov_greedy_add_argmax(rows, vocab, dtype):
+    from sgl_kernel_npu.operators.sample import markov_greedy_add_argmax_triton
+
+    kwargs = {
+        "base_logits": torch.randn(rows, vocab, dtype=dtype),
+        "bias": torch.randn(rows, vocab, dtype=dtype),
+    }
+    check_accuracy(markov_greedy_add_argmax_triton, kwargs=kwargs)
 
 
 @pytest.mark.extra_checks
