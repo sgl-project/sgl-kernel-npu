@@ -5,7 +5,16 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.common import skip_unless_triton_at_least
 from tests.python.utils.performance import check_performance
+
+requires_triton_3_6 = skip_unless_triton_at_least(
+    3,
+    6,
+    "paged attention sink kernels require Triton-Ascend 3.6+ (CANN 9.2.0+); "
+    "3.2.2 on CANN 9.1.0 exceeds the UB budget for the 128-row tiles",
+)
+
 
 # Profiled shapes, keyed by (batch, max_kv_len, page_size, q_heads, kv_heads,
 # head_dim): a long single-request MQA decode that takes the KV-split path and
@@ -134,6 +143,7 @@ def perf_key(case):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("sinks_mode", ["sink", "no-sink"])
 @pytest.mark.parametrize("gqa_interleave", [False, True])
+@requires_triton_3_6
 @pytest.mark.parametrize("case", CASES)
 def test_paged_attention_sink_decode(case, gqa_interleave, sinks_mode, dtype):
     from sgl_kernel_npu.operators.attention import paged_attention_sink_decode
@@ -201,6 +211,7 @@ def test_paged_attention_sink_decode_rejects_bad_metadata(mutation, message):
 
 
 @pytest.mark.extra_checks
+@requires_triton_3_6
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 def test_paged_attention_sink_decode_unaligned_tiles(dtype):
     """Non-power-of-two head_dim and GQA group (validated on arch35)."""
@@ -219,6 +230,7 @@ def test_paged_attention_sink_decode_unaligned_tiles(dtype):
 
 
 @pytest.mark.extra_checks
+@requires_triton_3_6
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 def test_paged_attention_sink_decode_long_context(dtype):
     """Long KV rows with an under-filled batch take the multi-split path."""

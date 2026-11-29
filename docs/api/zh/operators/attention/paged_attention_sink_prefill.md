@@ -10,6 +10,10 @@
 Triton 实现在 arch22 上未验证：kernel 传递的是 A5 的 CV 流水线编译选项，
 页聚合路径还依赖 Triton-Ascend 的 CANN 扩展。在 arch22 上使用前请先验证。
 
+Triton 实现要求 Triton-Ascend 3.6+（CANN 9.2.0+）。在 Triton-Ascend 3.2.2
+（CANN 9.1.0）上，128 行 FP32 累加 tile 超出 UB 预算，编译会失败，因此测试
+套件在旧工具链上跳过 kernel 用例。
+
 ## 函数签名
 
 `auto` 选择 `triton`。

@@ -10,6 +10,11 @@
 `arch22` is unverified for the Triton implementation, whose vectors are tuned
 with A5 compile options. Validate on arch22 before relying on it.
 
+The Triton implementation requires Triton-Ascend 3.6+ (CANN 9.2.0+). With
+Triton-Ascend 3.2.2 (CANN 9.1.0) the decode tiles (including the flash-decode
+partials) exceed the UB budget and compilation fails, so the test suite skips
+the kernel cases on older toolchains.
+
 ## Signature
 
 `auto` selects `triton`.

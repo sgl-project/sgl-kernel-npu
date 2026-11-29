@@ -10,6 +10,10 @@
 Triton 实现在 arch22 上未验证：其向量路径按 A5 编译选项调优。在 arch22 上
 使用前请先验证。
 
+Triton 实现要求 Triton-Ascend 3.6+（CANN 9.2.0+）。在 Triton-Ascend 3.2.2
+（CANN 9.1.0）上，decode tile（含 flash-decode 的部分结果）超出 UB 预算，
+编译会失败，因此测试套件在旧工具链上跳过 kernel 用例。
+
 ## 函数签名
 
 `auto` 选择 `triton`。

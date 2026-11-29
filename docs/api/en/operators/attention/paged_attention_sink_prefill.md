@@ -11,6 +11,11 @@
 CV-pipeline compile options, and the page-aggregation path requires the
 Triton-Ascend CANN extension. Validate on arch22 before relying on it.
 
+The Triton implementation requires Triton-Ascend 3.6+ (CANN 9.2.0+). With
+Triton-Ascend 3.2.2 (CANN 9.1.0) the 128-row FP32 accumulator tiles exceed the
+UB budget and compilation fails, so the test suite skips the kernel cases on
+older toolchains.
+
 ## Signature
 
 `auto` selects `triton`.
