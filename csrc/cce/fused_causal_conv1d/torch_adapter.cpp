@@ -2,7 +2,6 @@
 #include <ATen/ATen.h>
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
-#include <torch_npu/csrc/core/npu/NPUCachingAllocator.h>
 #include <torch_npu/csrc/core/npu/NPUStream.h>
 #include <limits>
 #include <initializer_list>
@@ -47,8 +46,6 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
                     "invalid bias");
     auto y = at::empty_like(x);
     auto stream = c10_npu::getCurrentNPUStream(x.get_device());
-    for (const auto *t : std::initializer_list<const at::Tensor *>{&x, &weight, &state, &q, &indices, &flags, &b})
-        if (t->defined()) c10_npu::NPUCachingAllocator::recordStream(t->storage().data_ptr(), stream);
     auto half = [](const at::Tensor &t) { return t.defined() ? (const uint16_t *)t.data_ptr() : nullptr; };
     auto meta = [](const at::Tensor &t) { return t.defined() ? t.data_ptr<int64_t>() : nullptr; };
     auto status =
