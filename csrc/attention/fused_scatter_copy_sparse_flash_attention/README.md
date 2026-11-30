@@ -37,14 +37,21 @@ and `SGLANG_NPU_ENABLE_FUSED_LIM_COPYSFA=1`.
 python -m pytest tests/python/operators/attention/test_copy_sfa_split_hbm_resident.py
 ```
 
-These tests require a matching native extension, a registered host-memory
-allocator, and an available Ascend NPU. They cover split host inputs, graph
+These tests require a matching native extension, CANN host-memory
+registration, and an available Ascend NPU. They cover split host inputs, graph
 replay, causal current KV, request reuse and resident refresh.
 
-## Upstream provenance
+The resident tests use explicit PyTorch oracles to inspect both the physical
+HBM writes and the attention result after the native launch. They check which
+rows came from registered host memory and which came from current KV, including
+after graph replay. The eager `torch_native` backend takes host tensors and
+provides a separate reference for attention and cache updates.
+
+The eager Q4 first-fill and source-aware miss cases use the operator test
+framework to measure performance after their accuracy checks pass.
+
+## Upstream source
 
 The inherited MLA implementation originates from `vllm-project/vllm-ascend`
 commit `85910cd528e2e260848e58e6337adf35cfd5d982`, under the
-[CANN Open Software License Agreement 2.0](https://github.com/hicann/ops-transformer/blob/91de0d9959ab57be7fcbef8b0592d16c242c5955/LICENSE). `UPSTREAM_PROVENANCE.json` is a source audit record. It maps
-retained files to their upstream paths and hashes the original bytes. The
-operator build and runtime do not consume it. Source copyright and license notices remain with the files.
+[CANN Open Software License Agreement 2.0](https://github.com/hicann/ops-transformer/blob/91de0d9959ab57be7fcbef8b0592d16c242c5955/LICENSE).
