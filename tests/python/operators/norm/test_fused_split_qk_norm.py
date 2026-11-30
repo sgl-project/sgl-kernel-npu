@@ -54,7 +54,14 @@ def test_fused_split_qk_norm_production(
 # Supplementary checks are excluded by the repository's default marker expression.
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(
-    "shape", [(0, 32, 16, 8), (1, 1, 1, 1), (7, 96, 48, 12), (33, 1536, 512, 64)]
+    "shape",
+    [
+        (0, 32, 16, 8),
+        (1, 1, 1, 1),
+        (7, 96, 48, 12),
+        (33, 1536, 512, 64),
+        (128, 96, 48, 12),
+    ],
 )
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
 @pytest.mark.parametrize("bias_mode", ["none", "q", "k", "both"])
