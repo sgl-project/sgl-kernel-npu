@@ -12,9 +12,12 @@ Complete the following functions:
 follow gpu kernel: https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/layers/attention/mamba/mamba_state_scatter_triton.py
 """
 
+from __future__ import annotations
+
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 
 @triton.jit
@@ -357,7 +360,16 @@ def _conv_state_rollback_kernel(
             tl.store(dst_ptr, data, mask=d_mask)
 
 
-@triton.jit(do_not_specialize=["B", "NUM_LAYERS", "DRAFT_NUM"])
+@triton.jit(
+    do_not_specialize=[
+        "B",
+        "NUM_LAYERS",
+        "DRAFT_NUM",
+        "layer_stride",
+        "slot_stride",
+        "win_stride",
+    ]
+)
 def _conv_state_rollback_persistent_kernel(
     CONV_ptr,
     STATE_IDX_ptr,
@@ -476,15 +488,19 @@ def conv_state_rollback(
     num_layers = conv_states.shape[0]
     conv_window_size = conv_states.shape[2]
     num_dims = conv_states.shape[3]
+    if num_layers == 0 or conv_states.numel() == 0:
+        return conv_states
     tail_val = 0 if active_tail is None else min(active_tail, conv_window_size)
 
     state_indices = state_indices.to(torch.int32).contiguous()
     step_indices = step_indices.to(torch.int32).contiguous()
 
     if conv_states.is_contiguous():
-        block_d = min(8192, triton.next_power_of_2(max(1, num_dims)))
+        max_block_d = 4096 if conv_states.element_size() >= 4 else 8192
+        block_d = min(max_block_d, triton.next_power_of_2(max(1, num_dims)))
         n_d = (num_dims + block_d - 1) // block_d
-        grid = (min(56, num_layers * num_requests * n_d),)
+        _, num_vectorcore = get_device_properties()
+        grid = (min(num_vectorcore, num_layers * num_requests * n_d),)
         _conv_state_rollback_persistent_kernel[grid](
             conv_states,
             state_indices,
@@ -522,7 +538,9 @@ def conv_state_rollback(
     return conv_states
 
 
-@triton.jit(do_not_specialize=["NUM_LAYERS", "B", "ROW_ELEMS"])
+@triton.jit(
+    do_not_specialize=["NUM_LAYERS", "B", "ROW_ELEMS", "layer_stride", "slot_stride"]
+)
 def _copy_tracked_conv_states_kernel(
     CONV_ptr,
     SRC_SLOTS_ptr,
@@ -577,7 +595,7 @@ def copy_tracked_conv_states(
     B = dst_slots.shape[0]
     if src_slots.shape[0] != B or track_steps.shape[0] != B:
         raise ValueError("src_slots, dst_slots, and track_steps must have equal length")
-    if B == 0:
+    if B == 0 or conv_states.numel() == 0:
         return conv_states
     if not conv_states.is_contiguous():
         valid = (
@@ -597,7 +615,8 @@ def copy_tracked_conv_states(
     src_c = src_slots.contiguous()
     dst_c = dst_slots.contiguous()
     steps_c = track_steps.contiguous()
-    grid = (min(56, num_layers * B),)
+    _, num_vectorcore = get_device_properties()
+    grid = (min(num_vectorcore, num_layers * B),)
     _copy_tracked_conv_states_kernel[grid](
         conv_states,
         src_c,
