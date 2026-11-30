@@ -19,6 +19,7 @@ from typing import Optional, Tuple
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 
 @triton.jit(do_not_specialize=["B"])
@@ -1228,6 +1229,10 @@ def _resolve_buffers(
                 "workspace is uninitialized or incompatible with verify shape; "
                 "call workspace.ensure_allocated(...) first"
             )
+        if not (0 <= linear_layer_idx < workspace.num_layers):
+            raise IndexError(
+                f"linear_layer_idx={linear_layer_idx} out of range [0, {workspace.num_layers})"
+            )
         return (
             workspace.q_tmp,
             workspace.vb_tmp,
@@ -1518,7 +1523,8 @@ def fused_gdn_verify(
 
     h_blk = _choose_h_blk(num_k_heads, num_v_heads, B)
     tasks_per_req = (2 * num_k_heads + num_v_heads) // h_blk
-    grid = (min(56, B * tasks_per_req),)
+    _, num_vectorcore = get_device_properties()
+    grid = (min(num_vectorcore, B * tasks_per_req),)
     _s1a_norm_gate_vb_ab_kernel[grid](
         mixed_qkv,
         a,
@@ -1674,7 +1680,8 @@ def fused_conv1d_gdn_verify(
 
     h_blk = _choose_h_blk(num_k_heads, num_v_heads, batch_size)
     tasks_per_req = (2 * num_k_heads + num_v_heads) // h_blk
-    grid = (min(56, batch_size * tasks_per_req),)
+    _, num_vectorcore = get_device_properties()
+    grid = (min(num_vectorcore, batch_size * tasks_per_req),)
     has_qsl = (
         query_start_loc is not None
         and query_start_loc.ndim == 1
@@ -1771,7 +1778,7 @@ def fused_gdn_commit(
     ):
         raise ValueError("dst_slots and last_steps must be 1D tensors of equal length")
     B = dst_slots.shape[0]
-    if B == 0:
+    if B == 0 or num_layers == 0:
         return ssm_states_all
     if (
         rec_k_all.shape[0] != num_layers
@@ -1793,7 +1800,8 @@ def fused_gdn_commit(
     trk_steps_c = track_steps.contiguous() if has_track else dst_c
 
     total_tasks = num_layers * B * nv
-    grid = (min(total_tasks, 28),)
+    num_cube, _ = get_device_properties()
+    grid = (min(total_tasks, num_cube),)
     _fused_gdn_commit_kernel[grid](
         ssm_states_all,
         rec_k_all,

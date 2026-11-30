@@ -5,6 +5,12 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    get_test_impls,
+    require_distinct_impls,
+    require_test_impl,
+)
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -44,6 +50,7 @@ def generate_data(bs, k_ver, nk, nv, with_pad_slot):
         pytest.param(1, 8, 16, 48, id="qwen38-27b-dspark-bs1"),
         pytest.param(32, 8, 16, 48, id="qwen38-27b-dspark-bs32"),
         pytest.param(32, 4, 16, 32, id="qwen35-9b-gqa2-bs32"),
+        pytest.param(13, 2, 16, 48, id="edge-odd-bs13-k2-rpack"),
         pytest.param(13, 4, 16, 48, id="edge-odd-bs13-rpack"),
         pytest.param(5, 8, 16, 48, id="edge-odd-bs5-k8-turbo"),
         pytest.param(17, 8, 16, 48, id="edge-odd-bs17-rpack"),
@@ -99,6 +106,12 @@ def test_fused_gdn_verify_workspace_reuse():
         fused_gdn_verify,
     )
 
+    impl, impl_ref = get_test_impls()
+    if get_skip_acc_check() is True:
+        require_test_impl(fused_gdn_verify, impl)
+    else:
+        require_distinct_impls(fused_gdn_verify, impl, impl_ref)
+
     ws = create_gdn_verify_workspace()
     data = generate_data(16, 4, 16, 32, with_pad_slot=False)
     mixed_qkv = data[0]
@@ -112,17 +125,18 @@ def test_fused_gdn_verify_workspace_reuse():
         device=mixed_qkv.device,
     )
     out_ws, rk_ws, rv_ws, rg_ws = fused_gdn_verify(
-        *data, workspace=ws, linear_layer_idx=1, impl="auto"
+        *data, workspace=ws, linear_layer_idx=1, impl=impl
     )
     assert rk_ws.data_ptr() == ws.rec_k_all[1].data_ptr()
     assert rv_ws.data_ptr() == ws.rec_v_all[1].data_ptr()
     assert rg_ws.data_ptr() == ws.rec_g_all[1].data_ptr()
 
-    out_ref, rk_ref, rv_ref, rg_ref = fused_gdn_verify(*data, impl="torch_native")
-    torch.testing.assert_close(out_ws, out_ref, atol=3e-2, rtol=3e-2)
-    torch.testing.assert_close(rk_ws, rk_ref, atol=2e-2, rtol=2e-2)
-    torch.testing.assert_close(rv_ws, rv_ref, atol=3e-2, rtol=3e-2)
-    torch.testing.assert_close(rg_ws, rg_ref, atol=1e-3, rtol=1e-3)
+    if get_skip_acc_check() is not True:
+        out_ref, rk_ref, rv_ref, rg_ref = fused_gdn_verify(*data, impl=impl_ref)
+        torch.testing.assert_close(out_ws, out_ref, atol=3e-2, rtol=3e-2)
+        torch.testing.assert_close(rk_ws, rk_ref, atol=2e-2, rtol=2e-2)
+        torch.testing.assert_close(rv_ws, rv_ref, atol=3e-2, rtol=3e-2)
+        torch.testing.assert_close(rg_ws, rg_ref, atol=1e-3, rtol=1e-3)
 
     # Reallocate same workspace for K_VER=8 (exercises kk_tmp workspace reuse path)
     data8 = generate_data(16, 8, 16, 48, with_pad_slot=False)
