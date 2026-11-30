@@ -14,7 +14,7 @@ def _vector_cores(device):
     return max(1, int(properties["num_vectorcore"]))
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS"])
 def _grouped_gemma_rmsnorm_kernel(X, W, Y, ROWS, EPS: tl.constexpr):
     cols = tl.arange(0, 4096)
     mask = cols < 2560

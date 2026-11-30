@@ -15,6 +15,12 @@ from sgl_kernel_npu.operators.hyper_conn import hc_combine, hc_mix
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    get_test_impls,
+    require_distinct_impls,
+    require_test_impl,
+)
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -135,20 +141,28 @@ def test_hc_combine_cancellation():
 
 @pytest.mark.parametrize("rows", [0, 1, 8, 32, 512, 8193])
 def test_hc_combine_with_norm_accuracy(rows):
+    impl, impl_ref = get_test_impls()
+    if get_skip_acc_check() is True:
+        require_test_impl(hc_combine, impl)
+    else:
+        require_distinct_impls(hc_combine, impl, impl_ref)
     args = generate_data("combine", rows)
     generator = torch.Generator(device="cpu").manual_seed(97)
     norm_weight = (
         (torch.randn(10240, generator=generator, device="cpu") * 0.1)
         .to(torch.bfloat16)
-        .to("npu")
+        .to(args[0].device)
     )
-    out, out_norm = hc_combine(*args, norm_weight=norm_weight, norm_eps=1e-6)
-    ref, ref_norm = hc_combine(
-        *args, norm_weight=norm_weight, norm_eps=1e-6, impl="torch_native"
+    out, out_norm = hc_combine(
+        *args, norm_weight=norm_weight, norm_eps=1e-6, impl=impl
     )
     assert out.is_contiguous() and out_norm.is_contiguous()
-    assert_accuracy(out, ref, STANDARD)
-    assert_accuracy(out_norm, ref_norm, STANDARD)
+    if get_skip_acc_check() is not True:
+        ref, ref_norm = hc_combine(
+            *args, norm_weight=norm_weight, norm_eps=1e-6, impl=impl_ref
+        )
+        assert_accuracy(out, ref, STANDARD)
+        assert_accuracy(out_norm, ref_norm, STANDARD)
 
 
 def _tensors(args):

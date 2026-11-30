@@ -294,6 +294,7 @@ def _compile_down_silu_cube(
                             )
                     T.dual_copy(c_l0c, c_ub)
                     with T.SimdVF():
+                        assert BN == 16, f"PAT_VL16 requires BN == 16, got {BN}"
                         m_bn = S.pset(32, "PAT_VL16")
                         one_v = S.vdup(T.float32(1.0), "float32", m_bn)
                         for r in range(ROWS):

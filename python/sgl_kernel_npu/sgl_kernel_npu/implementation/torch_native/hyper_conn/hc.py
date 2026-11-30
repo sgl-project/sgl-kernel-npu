@@ -3,6 +3,8 @@
 Explicit reference only: host transfers are outside capture.
 """
 
+import math
+
 import torch
 
 
@@ -37,6 +39,20 @@ def mix(x, down, up, hc, hs):
 
 
 def combine(block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6):
+    if norm_weight is not None:
+        if (
+            not isinstance(norm_weight, torch.Tensor)
+            or norm_weight.ndim != 1
+            or norm_weight.shape != (hc * hs,)
+            or norm_weight.dtype != torch.bfloat16
+            or norm_weight.device != block.device
+            or not norm_weight.is_contiguous()
+        ):
+            raise ValueError(
+                f"norm_weight must be contiguous 1D bfloat16 tensor of shape ({hc * hs},) on {block.device}"
+            )
+        if not (isinstance(norm_eps, (int, float)) and math.isfinite(norm_eps) and norm_eps > 0):
+            raise ValueError(f"norm_eps must be a positive finite float, got {norm_eps!r}")
     combined = _ref_hc("combine", (block, residual, normed, weight, hc, hs))
     if norm_weight is None:
         return combined.to(block.device)

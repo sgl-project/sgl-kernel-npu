@@ -287,7 +287,7 @@ def _grouped_partials(
     )
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS"])
 def _scan_active_tiles(
     Slots,
     ActiveTiles,

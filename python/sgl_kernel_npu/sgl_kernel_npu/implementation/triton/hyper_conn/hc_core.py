@@ -19,7 +19,10 @@ def _grid(tensor, tasks):
     return (min(tasks, _vector_cores(tensor.device.index)),)
 
 
-@triton.jit
+from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+
+@triton.jit(do_not_specialize=["TOTAL"])
 def _silu_quarter_bf16(X, Y, TOTAL, BLOCK: tl.constexpr):
     for start in range(tl.program_id(0) * BLOCK, TOTAL, tl.num_programs(0) * BLOCK):
         offs = start + tl.arange(0, BLOCK)
@@ -44,7 +47,7 @@ def _mix(X, G, Y, ROWS: tl.constexpr, BLOCK: tl.constexpr):
         tl.store(Y + row * 2560 + col, y, col < 2560)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS"])
 def _combine_gate_splitk(
     Normed, W, Part, ROWS, SPLITS: tl.constexpr, CHUNK: tl.constexpr
 ):
@@ -62,7 +65,7 @@ def _combine_gate_splitk(
         tl.store(Part + (row * SPLITS + sp) * 4 + heads, tl.sum(w * n[None, :], axis=1))
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS"])
 def _combine_gate_full(Normed, W, Out, ROWS, BLOCK_K: tl.constexpr):
     offs = tl.arange(0, BLOCK_K)
     heads = tl.arange(0, 4)
@@ -104,7 +107,7 @@ def _combine(B, R, G, Y, ROWS: tl.constexpr, BLOCK: tl.constexpr, SPLITS: tl.con
         tl.store(Y + offset, y, col[None, :] < 2560)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS"])
 def _combine_and_norm(
     B, R, G, NW, Y, YN, ROWS, SPLITS: tl.constexpr, EPS: tl.constexpr
 ):
@@ -176,7 +179,10 @@ def _combine_gates_fp32(normed, weight):
     elif rows <= 7:
         splits, chunk = 8, 2048
     elif rows <= 16:
-        splits, chunk = 4, 4096
+        if get_hardware().generation == Generation.ARCH35:
+            splits, chunk = 4, 4096
+        else:
+            splits, chunk = 8, 2048
     else:
         gates = torch.empty((rows, 4), dtype=torch.float32, device=normed.device)
         _combine_gate_full[_grid(normed, rows)](
