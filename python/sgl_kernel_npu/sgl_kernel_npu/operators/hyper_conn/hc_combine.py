@@ -2,7 +2,9 @@
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
+from ..utils.tilelang_utils import tilelang_available
 
+_hc_combine_tilelang_fn = None
 _hc_combine_triton_fn = None
 _hc_combine_torch_fn = None
 
@@ -10,7 +12,63 @@ _hc_combine_torch_fn = None
 @register_impl(
     "hyper_conn.hc_combine",
     "auto",
-    supported_generations={Generation.ARCH22, Generation.ARCH35},
+    supported_generations={Generation.ARCH35},
+)
+def _hc_combine_auto_arch35(
+    block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6
+):
+    if tilelang_available():
+        return _hc_combine_tilelang(
+            block,
+            residual,
+            normed,
+            weight,
+            hc,
+            hs,
+            norm_weight=norm_weight,
+            norm_eps=norm_eps,
+        )
+    return _hc_combine_triton(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        norm_weight=norm_weight,
+        norm_eps=norm_eps,
+    )
+
+
+@register_impl(
+    "hyper_conn.hc_combine",
+    "tilelang",
+    supported_generations={Generation.ARCH35},
+)
+def _hc_combine_tilelang(
+    block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6
+):
+    global _hc_combine_tilelang_fn
+    if _hc_combine_tilelang_fn is None:
+        from ...implementation.tilelang.hyper_conn.hc import combine
+
+        _hc_combine_tilelang_fn = combine
+    return _hc_combine_tilelang_fn(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        norm_weight=norm_weight,
+        norm_eps=norm_eps,
+    )
+
+
+@register_impl(
+    "hyper_conn.hc_combine",
+    "auto",
+    supported_generations={Generation.ARCH22},
 )
 @register_impl(
     "hyper_conn.hc_combine",
@@ -85,7 +143,8 @@ def hc_combine(
     Return a new BF16 [R,10240] tensor. When optional norm_weight (BF16 [10240])
     is provided, also fuse the next-layer 4x2560 Grouped Gemma RMSNorm on the
     BF16 combined residual and return (out, out_normed). Inputs are unchanged.
-    impl defaults to auto, selecting the Triton/native hybrid.
+    impl defaults to auto, preferring TileLang on arch35 when available and
+    falling back to the Triton implementation.
 
     torch_native is an independent accuracy reference for use outside graph
     capture; it is never selected automatically after a failure.

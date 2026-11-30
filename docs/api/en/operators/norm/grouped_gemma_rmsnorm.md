@@ -4,12 +4,14 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` / `auto` | Supported | Supported |
+| `tilelang` | Unsupported | Supported |
+| `triton` | Supported | Supported |
+| `auto` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
 ## Signature
 
-`auto` → `triton`.
+`auto` → `tilelang` on `arch35` when `tilelang` is installed, otherwise `triton`.
 
 ```python
 from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
@@ -34,7 +36,7 @@ Each group computes `x * rsqrt(mean(x*x) + eps) * (1 + weight)` with FP32 statis
 | `weight` | Tensor | [10240], BF16 | required | Contiguous on x.device; add 1 in FP32. |
 | `group_size` | int | — | required | 2560; four independent groups. |
 | `eps` | float | — | required | Finite and positive. |
-| `impl` | str | — | "auto" | Keyword-only: auto, triton, torch_native. |
+| `impl` | str | — | "auto" | Keyword-only: auto, tilelang, triton, torch_native. |
 
 | Return | Type | Shape | Dtype | Device / layout |
 | --- | --- | --- | --- | --- |

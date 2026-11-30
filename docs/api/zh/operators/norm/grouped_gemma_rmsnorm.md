@@ -4,12 +4,14 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` / `auto` | 支持 | 支持 |
+| `tilelang` | 不支持 | 支持 |
+| `triton` | 支持 | 支持 |
+| `auto` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
 ## 签名
 
-`auto` → `triton`.
+`auto` → 在 `arch35` 且已安装 `tilelang` 时选择 `tilelang`，否则选择 `triton`。
 
 ```python
 from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
@@ -34,7 +36,7 @@ def grouped_gemma_rmsnorm(x, weight, group_size, eps, *, impl="auto"):
 | `weight` | Tensor | [10240], BF16 | required | x 同设备连续权重；在 FP32 中加 1。 |
 | `group_size` | int | — | required | 2560；四个独立分组。 |
 | `eps` | float | — | required | 有限正数。 |
-| `impl` | str | — | "auto" | 仅关键字参数：auto、triton、torch_native。 |
+| `impl` | str | — | "auto" | 仅关键字参数：auto、tilelang、triton、torch_native。 |
 
 | 返回值 | 类型 | 形状 | 类型 | 设备 / 布局 |
 | --- | --- | --- | --- | --- |

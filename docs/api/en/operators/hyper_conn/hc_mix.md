@@ -4,12 +4,14 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` / `auto` | Supported | Supported |
+| `tilelang` | Unsupported | Supported |
+| `triton` | Supported | Supported |
+| `auto` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
 ## Signature
 
-`auto` → `triton`.
+`auto` → `tilelang` on `arch35` when `tilelang` is installed, otherwise `triton`.
 
 ```python
 from sgl_kernel_npu.operators.hyper_conn import hc_mix
@@ -34,7 +36,7 @@ Let `h = SiLU(x @ down.T / 4)` and `g = sigmoid(h @ up.T)`. Reshape x and g to `
 | `down` | Tensor | [320,10240], BF16 | required | Contiguous on x.device. |
 | `up` | Tensor | [10240,320], BF16 | required | Contiguous on x.device. |
 | `hc / hs` | int | — | required | 4 / 2560. |
-| `impl` | str | — | "auto" | Keyword-only: auto, triton, torch_native. |
+| `impl` | str | — | "auto" | Keyword-only: auto, tilelang, triton, torch_native. |
 
 | Return | Type | Shape | Dtype | Device / layout |
 | --- | --- | --- | --- | --- |

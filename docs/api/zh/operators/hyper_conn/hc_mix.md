@@ -4,12 +4,14 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` / `auto` | 支持 | 支持 |
+| `tilelang` | 不支持 | 支持 |
+| `triton` | 支持 | 支持 |
+| `auto` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
 ## 签名
 
-`auto` → `triton`.
+`auto` → 在 `arch35` 且已安装 `tilelang` 时选择 `tilelang`，否则选择 `triton`。
 
 ```python
 from sgl_kernel_npu.operators.hyper_conn import hc_mix
@@ -34,7 +36,7 @@ HC 门控混合：连续 BF16 x[R,10240]、down[320,10240]、up[10240,320]，hc=
 | `down` | Tensor | [320,10240], BF16 | required | x 同设备连续权重。 |
 | `up` | Tensor | [10240,320], BF16 | required | x 同设备连续权重。 |
 | `hc / hs` | int | — | required | 4 / 2560。 |
-| `impl` | str | — | "auto" | 仅关键字参数：auto、triton、torch_native。 |
+| `impl` | str | — | "auto" | 仅关键字参数：auto、tilelang、triton、torch_native。 |
 
 | 返回值 | 类型 | 形状 | 类型 | 设备 / 布局 |
 | --- | --- | --- | --- | --- |

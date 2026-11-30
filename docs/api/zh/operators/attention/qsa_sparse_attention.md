@@ -4,12 +4,14 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` / `auto` | 支持 | 支持 |
+| `tilelang` | 不支持 | 支持 |
+| `triton` | 支持 | 支持 |
+| `auto` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
 ## 签名
 
-`auto` → `triton`.
+`auto` → 在 `arch35` 且已安装 `tilelang` 时选择 `tilelang`，否则选择 `triton`。
 
 ```python
 from sgl_kernel_npu.operators.attention import qsa_sparse_attention
@@ -34,7 +36,7 @@ def qsa_sparse_attention(q, k, v, slots, softmax_scale=None, *, impl="auto"):
 | `k / v` | Tensor | [N,Hkv,256], BF16 | required | q 同设备连续缓存；允许存储偏移。 |
 | `slots` | Tensor | [R,S], int32 | required | 同设备、列连续；负数为 padding，非负值必须小于 N。 |
 | `softmax_scale` | float or None | — | None | None 和数值零均使用 1/16。 |
-| `impl` | str | — | "auto" | 仅关键字参数：auto、triton、torch_native。 |
+| `impl` | str | — | "auto" | 仅关键字参数：auto、tilelang、triton、torch_native。 |
 
 | 返回值 | 类型 | 形状 | 类型 | 设备 / 布局 |
 | --- | --- | --- | --- | --- |

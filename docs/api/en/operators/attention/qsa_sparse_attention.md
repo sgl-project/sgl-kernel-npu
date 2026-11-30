@@ -4,12 +4,14 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` / `auto` | Supported | Supported |
+| `tilelang` | Unsupported | Supported |
+| `triton` | Supported | Supported |
+| `auto` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
 ## Signature
 
-`auto` → `triton`.
+`auto` → `tilelang` on `arch35` when `tilelang` is installed, otherwise `triton`.
 
 ```python
 from sgl_kernel_npu.operators.attention import qsa_sparse_attention
@@ -34,7 +36,7 @@ For each query head, select its GQA key/value head and the keys named by slots, 
 | `k / v` | Tensor | [N,Hkv,256], BF16 | required | Contiguous pools on q.device; storage offsets allowed. |
 | `slots` | Tensor | [R,S], int32 | required | Same NPU, contiguous columns; negative means padding; nonnegative values <N. |
 | `softmax_scale` | float or None | — | None | None and numeric zero select 1/16. |
-| `impl` | str | — | "auto" | Keyword-only: auto, triton, torch_native. |
+| `impl` | str | — | "auto" | Keyword-only: auto, tilelang, triton, torch_native. |
 
 | Return | Type | Shape | Dtype | Device / layout |
 | --- | --- | --- | --- | --- |
