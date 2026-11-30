@@ -5,7 +5,11 @@ import torch
 
 pytest.importorskip("torch_npu")
 
-from sgl_kernel_npu.operators.mem_cache.prefill_plan import prefill_plan
+from sgl_kernel_npu.operators.mem_cache import prefill_plan
+
+from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.common import make_executor, require_distinct_impls
+from tests.python.utils.performance import check_performance
 
 
 @pytest.fixture(autouse=True)
@@ -32,10 +36,13 @@ def capture(fn):
     return graph, outputs
 
 
-@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
-@pytest.mark.parametrize("padded", [False, True])
+@pytest.mark.parametrize(
+    "dtype", [torch.int32, torch.int64], ids=["int32-table", "int64-table"]
+)
+@pytest.mark.parametrize(
+    "padded", [False, True], ids=["compact-current", "padded-current"]
+)
 def test_prefill_plan_current_replay(dtype, padded):
-    torch.npu.set_device(0)
     table = torch.arange(80, device="npu", dtype=dtype).reshape(5, 16)
     requests = torch.tensor([1, 0, -1, 2], device="npu", dtype=dtype)
     lengths = torch.tensor([4, 2, 0, 3], device="npu", dtype=dtype)
@@ -47,19 +54,14 @@ def test_prefill_plan_current_replay(dtype, padded):
     current_valid = torch.ones(sum(widths), device="npu", dtype=torch.bool)
     current_valid[starts[3] + 1] = False
 
-    def candidate():
-        return prefill_plan(
-            requests,
-            lengths,
-            table,
-            9,
-            4,
-            5,
-            16,
-            current_metadata=metadata,
-            current_valid=current_valid,
-            max_current_width=max(widths),
-        )
+    inputs = (requests, lengths, table, 9, 4, 5, 16)
+    kwargs = dict(
+        current_metadata=metadata,
+        current_valid=current_valid,
+        max_current_width=max(widths),
+    )
+    candidate = make_executor(prefill_plan, inputs, kwargs=kwargs)
+    require_distinct_impls(prefill_plan, candidate.impl, candidate.impl_ref)
 
     def check(result):
         source, destination, valid, mapping = result
@@ -86,8 +88,14 @@ def test_prefill_plan_current_replay(dtype, padded):
                     expected.append(100 + req * 16 + pos)
         torch.testing.assert_close(actual.cpu(), torch.tensor(expected), rtol=0, atol=0)
 
-    check(candidate())
-    graph, outputs = capture(candidate)
+    result = candidate()
+    assert_accuracy(result, prefill_plan(*inputs, **kwargs, impl=candidate.impl_ref))
+    check(result)
+    candidate.accuracy_checked = True
+    check_performance(candidate, enable_perf=padded and dtype == torch.int32)
+    graph, outputs = capture(
+        make_executor(prefill_plan, inputs, kwargs=kwargs, impl="triton")
+    )
     current_valid.logical_not_()
     metadata[4] = 3
     metadata[8] = 1
