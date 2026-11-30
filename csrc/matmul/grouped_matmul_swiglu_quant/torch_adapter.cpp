@@ -58,8 +58,9 @@ std::tuple<at::Tensor, at::Tensor> grouped_matmul_swiglu_quant(
     const auto k = x.size(1);
     const auto experts = weight.size(0);
     const auto n = weight.size(2) * (w4a8 ? 8 : 1);
+    const auto n_alignment = w4a8 ? 64 : 32;
     TORCH_CHECK(k > 0 && k < (w4a8 ? 20000 : 65536) && k == weight.size(1) && n > 0 && n <= 10240 &&
-                    n % 2 == 0, "Unsupported GMM dimensions");
+                    n % n_alignment == 0, "Unsupported GMM dimensions: N must be a multiple of ", n_alignment);
     TORCH_CHECK(xScale.scalar_type() == at::kFloat && xScale.dim() == 1 && xScale.size(0) == rows,
                 "GMM activation scales must be FP32 [R]");
     TORCH_CHECK(groupList.scalar_type() == at::kLong && groupList.dim() == 1 && groupList.size(0) <= experts,

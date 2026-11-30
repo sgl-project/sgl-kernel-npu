@@ -1,37 +1,80 @@
-# A2/A3 W8A8 和 W4A8 分组矩阵乘、SwiGLU 与量化融合算子
+# 分组矩阵乘、SwiGLU 和量化融合算子
 
-该算子由仓库原生 CANN 和 Torch 构建链编入 A2/A3 wheel。可单独构建该算子的 wheel
+## 硬件支持
 
-```bash
-python setup.py --arch-version 2201 --ops grouped_matmul_swiglu_quant --without-third-party -j8
-```
+| 实现 | Ascend A2/A3 |
+| --- | --- |
+| `ascendc` | 支持，需要 CANN 9.2 原生算子 |
+| `torch_native` | 支持，用于 eager 参考计算 |
+
+## 函数签名
 
 ```python
 from sgl_kernel_npu.operators.moe import grouped_matmul_swiglu_quant
+
+grouped_matmul_swiglu_quant(
+    x, weight, weight_scale, x_scale, group_list, swiglu_limit=0.0,
+    *, weight_assist_matrix=None, impl="auto",
+)
 ```
 
-`grouped_matmul_swiglu_quant(x, weight, weight_scale, x_scale, group_list, swiglu_limit=0.0, *, weight_assist_matrix=None, impl="auto")`
-支持 `auto`/`ascendc`（A2/A3 CANN）或 `torch_native`（独立 eager 参考实现）。
+## 计算公式
 
-该算子融合分组矩阵乘、反量化、SwiGLU 和逐 token 动态量化。
+设第 `r` 行属于专家 `e`，`j` 是 SwiGLU 前的输出通道索引，
+`sx[r]` 为激活 scale，`W` 为解包后的整数权重。
 
-- `x`：INT8 `[R,K]` 激活。
-- `weight`：W8A8 使用 INT8 NZ `[E,K,N]`，W4A8 使用打包后的 INT32 NZ `[E,K,N/8]`。
-- `weight_scale`：W8A8 使用 BF16 `[E,N]`。W4A8 使用 INT64 张量存储 UINT64 scale 位模式，形状为 `[E,N]` 或 `[E,K_groups,N]`。
-- `weight_assist_matrix`：W4A8 需要的 FP32 `[E,N]` 激活偏移补偿矩阵。W8A8 省略此参数。
-- `x_scale`：FP32 `[R]` 激活反量化 scale。
-- `group_list`：设备上的 INT64 `[E]` 专家累计结束位置。
-- `swiglu_limit`：正值将 gate 上界限制为 swiglu_limit、up 限制为 `[-swiglu_limit,swiglu_limit]`；0 表示不截断。
+- W8A8 的结果为 `z[r,j] = sx[r] * weight_scale[e,j] * sum_k(x[r,k] * W[e,k,j])`。
+- W4A8 先计算 `W_deq[e,k,j] = W[e,k,j] * scale[e,group(k),j]`，再计算
+  `z[r,j] = sx[r] * (sum_k((x[r,k] - 8) * W_deq[e,k,j]) + B[e,j])`。
+  `B[e,j] = 8 * sum_k(W_deq[e,k,j])` 用于抵消激活偏移。
 
-返回 INT8 `[R,N/2]` 和 FP32 `[R]` 反量化 scale。动态量化按每行绝对值最大值
-除以 127 计算 scale，再舍入和饱和到 INT8。只有 `group_list[-1]` 之前的行有效，
-填充行内容未定义。同一次调用的张量必须位于同一 NPU。
+沿通道维将 `z` 拆为 `gate` 与 `up`。截断阈值为正时，将 `gate` 的上界
+限制为 `limit`，将 `up` 限制在 `[-limit, limit]`。计算
+`v = silu(gate) * up` 和 `y_scale[r] = max_j(abs(v[r,j])) / 127`，
+再将 `v` 除以逐行 scale，经舍入、饱和得到 INT8。
 
-使用 PyTorch 准备 NZ 权重时，需在 `torch_npu.npu_format_cast(weight, 29)` 前启用
-`torch.npu.config.allow_internal_format = True`。W4A8 与 SGLang ModelSlim 加载方式一致，
-先把打包的 INT8 `[E,K,N/2]` 权重转换为 NZ，再将其视作 INT32。
-原生算子支持图捕获及输入变化后的重放。eager 参考实现会回读专家边界，应在捕获之外运行。
+## 参数
 
-数值测试比较有效行反量化输出与 eager 参考实现，W8A8 和 W4A8 的相对 RMS 容差分别
-为 0.01 和 0.02。测试覆盖空专家、不均匀专家分布，以及图重放时修改激活和专家边界。
-W4A8 测试覆盖 per-channel 和 per-group scale。
+所有张量须位于同一 NPU。`R` 为分配的行数，`E` 为权重的专家数，
+`N` 为 SwiGLU 前的解包通道宽度。
+
+| 名称 | 数据类型和形状 | 默认值 | 约束 |
+| --- | --- | --- | --- |
+| `x` | INT8 `[R,K]` | 必填 | ND 激活 |
+| `weight` | W8A8 INT8 `[E,K,N]` 或 W4A8 打包 INT32 `[E,K,N/8]` | 必填 | Fractal NZ。原生入口要求 `0 < N <= 10240`，W8A8 的 `N` 按 32 对齐，W4A8 按 64 对齐。 |
+| `weight_scale` | W8A8 FP32、FP16 或 BF16 `[E,N]`。W4A8 INT64 `[E,N]` 或 `[E,K_groups,N]`。 | 必填 | W4A8 每个 scale 占一个 64 位无符号字，低 32 位保存 FP32 位模式，高位填零。按位重解释 FP32，分组沿 `K` 连续等分。 |
+| `x_scale` | FP32 `[R]` | 必填 | 激活反量化 scale |
+| `group_list` | INT64 `[G]` | 必填 | 设备上的专家累计结束位置，单调非减。`G <= E`，末值不超过 `R`。重复位置表示空专家。 |
+| `swiglu_limit` | Float | `0.0` | 正值启用截断，零关闭截断。 |
+| `weight_assist_matrix` | FP32 `[E,N]` | `None` | W4A8 必须提供补偿矩阵 `B`，W8A8 省略。 |
+| `impl` | String | `"auto"` | `auto` 选择 `ascendc`，可显式选用 `torch_native` 参考实现。 |
+
+## 返回值
+
+| 名称 | 数据类型和形状 | 含义 |
+| --- | --- | --- |
+| `y` | INT8 `[R,N/2]` | 量化后的 SwiGLU 输出 |
+| `y_scale` | FP32 `[R]` | 逐行反量化 scale |
+
+累计结束位置之前为有效行。专家列表为空时有效行数为零，其余输出行内容未定义。
+
+## Ascend C
+
+原生实现支持 NPU 图捕获及输入变化后的重放。向量转换用
+`CAST_RINT` 依次将 FP32 转为 FP16、将 FP16 转为 INT8。用 `torch_npu`
+准备权重时先启用内部格式，再转为 Fractal NZ（格式 29）。W4A8
+先将相邻的有符号 INT4 值打包到 INT8 的低、高半字节，转 NZ 后再视作 INT32。
+
+## Torch native
+
+eager 参考实现会回读专家边界。在饱和前按
+`floor(v / max(y_scale, 1e-30) + 0.5)` 舍入。
+舍入边界附近的整数值可能不同，可比较有效行的反量化结果。
+
+## 示例
+
+安装原生算子后，在仓库根目录运行[共用示例](../../../examples/grouped_matmul_swiglu_quant.py)。
+
+```bash
+python docs/api/examples/grouped_matmul_swiglu_quant.py --quant w4a8 --impl ascendc
+```

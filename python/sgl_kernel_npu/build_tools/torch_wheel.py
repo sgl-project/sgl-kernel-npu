@@ -89,6 +89,11 @@ def build_torch(
         source_root,
         arch_version,
     )
+    if "grouped_matmul_swiglu_quant" in native_build.cann_operators:
+        shutil.copy2(
+            source_root / "csrc/matmul/grouped_matmul_swiglu_quant/LICENSE",
+            package / "operators/moe/LICENSE.grouped_matmul_swiglu_quant",
+        )
     from build_tools.third_party import stage_dependencies
 
     third_party = stage_dependencies(dependencies, package)
