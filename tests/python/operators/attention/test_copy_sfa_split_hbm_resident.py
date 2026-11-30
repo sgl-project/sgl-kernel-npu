@@ -9,6 +9,8 @@ from tests.python.operators.attention.copy_sfa_test_helpers import (
     _DynamicTndCase,
     _require_npu,
 )
+from tests.python.utils.common import make_executor
+from tests.python.utils.performance import check_performance
 
 
 @pytest.fixture(autouse=True)
@@ -25,15 +27,24 @@ def _split_copy_sfa(*args, **kwargs):
     fused_scatter_copy_sparse_flash_attention_split(*args, **kwargs)
 
 
-@pytest.mark.parametrize("width", [1, 4])
-@pytest.mark.parametrize("old_end", [-1, 124, 127])
-@pytest.mark.parametrize("graph", [False, True])
+@pytest.mark.parametrize("width", [1, 4], ids=["q1-decode", "q4-mtp"])
+@pytest.mark.parametrize(
+    "old_end", [-1, 124, 127], ids=["cold", "mid-page", "page-tail"]
+)
+@pytest.mark.parametrize("graph", [False, True], ids=["eager", "graph-replay"])
 def test_split_hbm_short_resident_current_and_history(width, old_end, graph):
+    _check_short_resident(width, old_end, graph, first=129)
+
+
+def test_split_hbm_fully_resident_q4_uses_topk():
+    _check_short_resident(4, -1, False, first=3068)
+
+
+def _check_short_resident(width, old_end, graph, *, first):
     ops = _require_npu()
     device_id = torch.npu.current_device()
     device = torch.device("npu", device_id)
-    capacity = context = host_rows = 2048
-    first = 129
+    capacity = context = host_rows = 8192 if first > 2048 else 2048
     length = first + width
     generator = torch.Generator().manual_seed(20261103 + width)
     dtype = torch.bfloat16
@@ -60,7 +71,8 @@ def test_split_hbm_short_resident_current_and_history(width, old_end, graph):
         hbm = torch.full(
             (2 * capacity // 128, 128, 1, 576), -91, dtype=dtype, device=device
         )
-        physical_pages = torch.arange(31, 15, -1, dtype=torch.int32)
+        pages = capacity // 128
+        physical_pages = torch.arange(2 * pages - 1, pages - 1, -1, dtype=torch.int32)
         if old_end >= 0:
             for pos in range(old_end):
                 hbm[physical_pages[pos // 128], pos % 128, 0].copy_(
@@ -87,12 +99,19 @@ def test_split_hbm_short_resident_current_and_history(width, old_end, graph):
         zero = npu(torch.zeros(1, dtype=torch.int32))
         sources = npu(torch.full((width, 2048), -1, dtype=torch.int32))
         indices_cpu = torch.full((width, 2048), -1, dtype=torch.int32)
-        indices_cpu[:, :length] = torch.arange(length, dtype=torch.int32)
+        # The synthetic LIM selection keeps every other row, then fills the remainder.
+        # This distinguishes the selected set from any contiguous 2048-token span.
+        for route in range(width):
+            visible = first + route + 1
+            selected = torch.arange(visible, dtype=torch.int32)
+            if visible > 2048:
+                selected = torch.cat((selected[::2], selected[1::2]))[:2048]
+            indices_cpu[route, : selected.numel()] = selected
         indices = npu(indices_cpu)
         topk_misses = npu(torch.zeros(width, dtype=torch.int32))
         misses = npu(torch.full((1, 32768), -1, dtype=torch.int32))
         hbm_table = npu(physical_pages.view(1, -1))
-        dram_table = npu(torch.zeros((1, 16), dtype=torch.int32))
+        dram_table = npu(torch.zeros((1, pages), dtype=torch.int32))
         scale = 1 / math.sqrt(576)
 
         def run():
@@ -148,8 +167,10 @@ def test_split_hbm_short_resident_current_and_history(width, old_end, graph):
         )
         torch.testing.assert_close(actual_cache[:length].cpu(), logical, atol=0, rtol=0)
         expected_hbm = initial_hbm.cpu().clone()
-        for pos in range(length):
-            expected_hbm[physical_pages[pos // 128], pos % 128, 0] = logical[pos]
+        positions_cpu = torch.arange(length)
+        expected_hbm[physical_pages[positions_cpu // 128], positions_cpu % 128, 0] = (
+            logical
+        )
         torch.testing.assert_close(hbm.cpu(), expected_hbm, atol=0, rtol=0)
         assert end.cpu().tolist() == [-1, length]
         actual = output.cpu().float()
@@ -157,7 +178,8 @@ def test_split_hbm_short_resident_current_and_history(width, old_end, graph):
         errors = []
         expected_rows = []
         for route in range(width):
-            visible = logical[: first + route + 1].float()
+            selected = indices_cpu[route]
+            visible = logical[selected[selected >= 0].long()].float()
             scores = (
                 q_cpu[route] @ visible[:, :512].T + qr_cpu[route] @ visible[:, 512:].T
             ) * scale
@@ -231,8 +253,13 @@ def _check_long_first_fill(width, graph, missing_current_page=False):
         host_k.copy_(host_rows[:, :512])
         host_rope.copy_(host_rows[:, 512:])
 
-        def run():
-            _split_copy_sfa(
+        from sgl_kernel_npu.operators.attention import (
+            fused_scatter_copy_sparse_flash_attention_split,
+        )
+
+        run = make_executor(
+            fused_scatter_copy_sparse_flash_attention_split,
+            (
                 case.query,
                 case.query_rope,
                 hbm_k,
@@ -251,6 +278,8 @@ def _check_long_first_fill(width, graph, missing_current_page=False):
                 host_ptr,
                 case.output,
                 case.scale,
+            ),
+            kwargs=dict(
                 full_visible=True,
                 current=current,
                 positions=positions,
@@ -260,7 +289,9 @@ def _check_long_first_fill(width, graph, missing_current_page=False):
                 resident_end=end,
                 host_token_capacity=case.dram.numel() // 576,
                 dram_rope_dev_ptr=rope_ptr,
-            )
+            ),
+            impl="ascendc",
+        )
 
         if graph:
             run()
@@ -293,12 +324,23 @@ def _check_long_first_fill(width, graph, missing_current_page=False):
             rtol=0,
         )
         assert end.cpu().tolist() == [-1, -1, -1]
+        if width == 4 and not graph and not missing_current_page:
+            query = case.query[:width].cpu().float()
+            query_rope = case.query_rope[:width].cpu().float()
+            kv = expected.float()
+            scores = (query @ kv[:, :512].T + query_rope @ kv[:, 512:].T) * case.scale
+            attention = scores.softmax(dim=-1) @ kv[:, :512]
+            torch.testing.assert_close(
+                case.output[:width].cpu().float(), attention, atol=0.003, rtol=0.02
+            )
+            run.accuracy_checked = True
+            check_performance(run, enable_perf=True)
     finally:
         case.close()
 
 
-@pytest.mark.parametrize("width", [1, 4])
-@pytest.mark.parametrize("graph", [False, True])
+@pytest.mark.parametrize("width", [1, 4], ids=["q1-decode", "q4-mtp"])
+@pytest.mark.parametrize("graph", [False, True], ids=["eager", "graph-replay"])
 def test_long_first_fill_uses_current_for_overlapping_sources(width, graph):
     _check_long_first_fill(width, graph)
 
@@ -307,8 +349,10 @@ def test_first_fill_current_does_not_require_dram_page():
     _check_long_first_fill(4, False, missing_current_page=True)
 
 
-@pytest.mark.parametrize("graph", [False, True])
-@pytest.mark.parametrize("strong_signal", [False, True])
+@pytest.mark.parametrize("graph", [False, True], ids=["eager", "graph-replay"])
+@pytest.mark.parametrize(
+    "strong_signal", [False, True], ids=["random-scores", "strong-scores"]
+)
 def test_long_source_aware_current_ignores_poisoned_host(graph, strong_signal):
     width = 4
     case = _DynamicTndCase(
@@ -367,8 +411,13 @@ def test_long_source_aware_current_ignores_poisoned_host(graph, strong_signal):
         host_k.copy_(host_rows[:, :512])
         host_rope.copy_(host_rows[:, 512:])
 
-        def run():
-            _split_copy_sfa(
+        from sgl_kernel_npu.operators.attention import (
+            fused_scatter_copy_sparse_flash_attention_split,
+        )
+
+        run = make_executor(
+            fused_scatter_copy_sparse_flash_attention_split,
+            (
                 case.query,
                 case.query_rope,
                 hbm_k,
@@ -387,6 +436,8 @@ def test_long_source_aware_current_ignores_poisoned_host(graph, strong_signal):
                 host_ptr,
                 case.output,
                 case.scale,
+            ),
+            kwargs=dict(
                 full_visible=True,
                 resident_refresh_tail=True,
                 current=current,
@@ -397,7 +448,9 @@ def test_long_source_aware_current_ignores_poisoned_host(graph, strong_signal):
                 resident_end=end,
                 host_token_capacity=case.dram.numel() // 576,
                 dram_rope_dev_ptr=rope_ptr,
-            )
+            ),
+            impl="ascendc",
+        )
 
         if graph:
             run()
@@ -451,11 +504,14 @@ def test_long_source_aware_current_ignores_poisoned_host(graph, strong_signal):
             atol=0.003,
             rtol=0.02,
         )
+        if not graph and not strong_signal:
+            run.accuracy_checked = True
+            check_performance(run, enable_perf=True)
     finally:
         case.close()
 
 
-@pytest.mark.parametrize("graph", [False, True])
+@pytest.mark.parametrize("graph", [False, True], ids=["eager", "graph-replay"])
 def test_mixed_short_first_fill_and_padding(graph):
     width, capacity, first = 4, 2048, 127
     case = _DynamicTndCase(

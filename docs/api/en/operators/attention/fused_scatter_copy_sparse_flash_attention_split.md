@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | Verified on Ascend A3 | Unsupported |
-| `torch_native` | Eager CPU reference | Unsupported |
+| `ascendc` | Supported | Unsupported |
+| `torch_native` | Supported | Unsupported |
 
 ## Signature
 
@@ -32,14 +32,15 @@ def fused_scatter_copy_sparse_flash_attention_split(
 ## Description
 
 This operator consumes a LIM plan, copies missing KV to the split HBM cache and
-computes sparse attention. `impl="auto"` selects `"ascendc"` on ARCH22 with the
+computes sparse attention. Fully resident queries use the LIM-selected slots
+when their visible length exceeds 2048, with zero copy misses. `impl="auto"` selects `"ascendc"` on ARCH22 with the
 native operator included in the wheel.
 
 ## Parameters and return value
 
 | Arguments | Contract |
 | --- | --- |
-| `query`, `query_rope`, `attention_out` | FP16 or BF16 TND tensors, shapes `[T,H,512]`, `[T,H,64]`, `[T,H,512]`. |
+| `query`, `query_rope`, `attention_out` | FP16 or BF16 TND tensors, shapes `[T,H,512]`, `[T,H,64]`, `[T,H,512]`. Native limits: `B <= T <= 16*B` and `1 <= H <= 64` or `H == 128`. |
 | `hbm_ckv`, `hbm_rope` | Mutable paged caches, shapes `[P,128,1,512]` and `[P,128,1,64]`, with the query dtype. |
 | `actual_seq_lengths_query`, `actual_seq_lengths_kv`, `num_cache_tokens` | Int32 `[B]` cumulative query ends, request-local KV lengths and cache capacities. |
 | `topk_src_ids`, `topk_dst_slots`, `topk_miss_counts` | Int32 `[T,2048]`, `[T,2048]` and `[T]` query plans. |
@@ -48,7 +49,7 @@ native operator included in the wheel.
 | `dram_kv_dev_ptr`, `dram_rope_dev_ptr` | Registered NPU-accessible addresses for CKV and KPE in host memory. |
 | `scale_value` | Attention scale. |
 | `full_visible`, `resident_refresh_tail` | Full-visible mode and optional overlap for a LIM refresh suffix. Both default to `False`. |
-| `current`, `positions`, `valid`, `request_slots`, `req_to_token`, `resident_end`, `host_token_capacity` | Optional full-visible resident staging group. See the native contract for shapes and bounds. |
+| `current`, `positions`, `valid`, `request_slots`, `req_to_token`, `resident_end`, `host_token_capacity` | Supply together in full-visible mode. `current` has query dtype and shape `[N,1,576]` with `N >= T`. `positions` and `valid` are int64 and bool vectors of length at least T. `request_slots`, `req_to_token` and `resident_end` are int32 `[B]`, `[rows,context]` and `[rows]`. `0 < host_token_capacity <= 2**32 - 1`. |
 
 The operator returns `None` and mutates the HBM caches, `attention_out` and the
 optional `resident_end`. See the [native contract](../../../../../csrc/attention/fused_scatter_copy_sparse_flash_attention/README.md)
@@ -61,7 +62,7 @@ The reference computes expected KV updates and attention for verification. The p
 
 ## torch_native backend
 
-For `impl="torch_native"`, pass the host payload as `dram_ckv` and `dram_rope` tensors with trailing dimensions 512 and 64 and pass 0 for both device pointers. The eager reference updates the split resident cache, `resident_end`, and attention output. It completes the miss and refresh copies before computing attention. Use `ascendc` for NPU graph replay.
+For `impl="torch_native"`, pass the host payload as `dram_ckv` and `dram_rope` tensors with trailing dimensions 512 and 64 and pass 0 for both device pointers. The eager CPU reference updates the split resident cache, `resident_end`, and attention output. It completes the miss and refresh copies before computing attention. Use `ascendc` for NPU graph replay.
 
 ## Runnable example
 

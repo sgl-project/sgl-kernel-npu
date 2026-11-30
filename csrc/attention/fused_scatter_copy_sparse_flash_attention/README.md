@@ -45,5 +45,6 @@ replay, causal current KV, request reuse and resident refresh.
 
 The inherited MLA implementation originates from `vllm-project/vllm-ascend`
 commit `85910cd528e2e260848e58e6337adf35cfd5d982`, under the
-[CANN Open Software License Agreement 2.0](https://github.com/hicann/ops-transformer/blob/91de0d9959ab57be7fcbef8b0592d16c242c5955/LICENSE). `UPSTREAM_PROVENANCE.json` records original source hashes
-and retained paths. Source copyright and license notices remain with the files.
+[CANN Open Software License Agreement 2.0](https://github.com/hicann/ops-transformer/blob/91de0d9959ab57be7fcbef8b0592d16c242c5955/LICENSE). `UPSTREAM_PROVENANCE.json` is a source audit record. It maps
+retained files to their upstream paths and hashes the original bytes. The
+operator build and runtime do not consume it. Source copyright and license notices remain with the files.

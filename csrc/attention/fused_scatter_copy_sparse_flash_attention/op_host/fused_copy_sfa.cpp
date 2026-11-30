@@ -81,7 +81,6 @@ FusedCopySfaImpl(const at::Tensor &query, const at::Tensor &query_rope, at::Tens
                     "invalid resident extent or host capacity");
         for (const auto *tensor : {&*current, &*positions, &*valid, &*request_slots, &*req_to_token, &*resident_end}) {
             CheckNpuTensor(*tensor, query, "resident input");
-            tensor->record_stream(c10_npu::getCurrentNPUStream());
         }
     }
     TORCH_CHECK(totalQueryTokens >= batchSize && totalQueryTokens <= batchSize * kMaxQueriesPerRequest,

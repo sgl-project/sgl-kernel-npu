@@ -165,3 +165,47 @@ def test_torch_native_restores_short_history_and_stages_current_in_split_cache()
         torch.testing.assert_close(
             attention[1], torch.full_like(attention[1], 10 / 129)
         )
+
+
+def test_fully_resident_q4_attention_uses_topk():
+    from sgl_kernel_npu.operators.attention import (
+        fused_scatter_copy_sparse_flash_attention_split as copy_sfa,
+    )
+
+    with torch.device("cpu"):
+        width, length, capacity = 4, 3072, 8192
+        ckv = torch.zeros((capacity // 128, 128, 1, 512), dtype=torch.float16)
+        rope = torch.zeros((*ckv.shape[:-1], 64), dtype=ckv.dtype)
+        ckv.view(-1, 512)[2048:length, 0] = 3
+        query = torch.zeros((width, 8, 512), dtype=ckv.dtype)
+        query_rope = torch.zeros((width, 8, 64), dtype=ckv.dtype)
+        output = torch.empty_like(query)
+        selected = torch.arange(2048, dtype=torch.int32).repeat(width, 1)
+        misses = torch.zeros(1, dtype=torch.int32)
+        plan = torch.full((1, 1), -1, dtype=torch.int32)
+        copy_sfa(
+            query,
+            query_rope,
+            ckv,
+            rope,
+            torch.tensor([width], dtype=torch.int32),
+            torch.tensor([length], dtype=torch.int32),
+            misses,
+            selected,
+            selected,
+            misses.expand(width).contiguous(),
+            plan,
+            plan,
+            misses,
+            torch.arange(capacity // 128, dtype=torch.int32)[None],
+            torch.zeros((1, 1), dtype=torch.int32),
+            0,
+            output,
+            1.0,
+            full_visible=True,
+            dram_ckv=torch.zeros((128, 512), dtype=ckv.dtype),
+            dram_rope=torch.zeros((128, 64), dtype=ckv.dtype),
+            impl="torch_native",
+        )
+        assert ckv.view(-1, 512)[:length, 0].float().mean().item() == 1
+        torch.testing.assert_close(output, torch.zeros_like(output), atol=0, rtol=0)
