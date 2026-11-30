@@ -262,7 +262,7 @@ def _launch_partial(
         has_sampled_rows is not False,
         exp_noise is not None,
         _PHILOX_ROUNDS,
-        softcap is not None,
+        softcap is not None and softcap > 0,
         vocab_limit is not None,
         num_warps=1,
     )

@@ -98,7 +98,7 @@ def markov_sample_step_torch(
     value = base_logits.to(torch.float32, copy=True)
     value[:, :width] += bias.float()
     value = value.to(step_dtype).float()
-    if softcap is not None:
+    if softcap is not None and softcap > 0:
         value = (torch.tanh(value / softcap) * softcap).to(step_dtype).float()
     if vocab_limit is not None:
         columns = vocab_start + torch.arange(value.shape[1], device=value.device)
