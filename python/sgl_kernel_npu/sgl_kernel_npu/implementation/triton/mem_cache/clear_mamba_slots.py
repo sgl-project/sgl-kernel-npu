@@ -1,6 +1,7 @@
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 
 @triton.jit(do_not_specialize=["num_idx", "layer_stride", "slot_stride", "feat_len"])
@@ -29,7 +30,7 @@ def _clear_mamba_slots_1d_kernel(
         lid = (rem % NUM_LAYERS).to(tl.int64)
         iid = rem // NUM_LAYERS
         slot = tl.load(INDICES_ptr + iid).to(tl.int64)
-        cols = (blk * BLOCK).to(tl.int64) + offs
+        cols = blk.to(tl.int64) * BLOCK + offs
         base = BUF_ptr + lid * ls + slot * ss
         tl.store(base + cols, zeros, mask=cols < fl)
 
@@ -59,7 +60,8 @@ def clear_mamba_slots(buf: torch.Tensor, indices: torch.Tensor) -> None:
     feat_len = int(buf[0, 0].numel())
     block = 8192
     n_blocks = (feat_len + block - 1) // block
-    grid = (min(56, max(1, num_idx * num_layers * n_blocks)),)
+    _, num_vectorcore = get_device_properties()
+    grid = (min(num_vectorcore, max(1, num_idx * num_layers * n_blocks)),)
     _clear_mamba_slots_1d_kernel[grid](
         buf,
         indices,
