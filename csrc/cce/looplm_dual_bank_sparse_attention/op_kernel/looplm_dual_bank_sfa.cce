@@ -11,11 +11,13 @@
 // more; every tile feeds the same (row max, denominator, L0C PV accumulator)
 // recurrence, so no cross-bank merge exists anywhere in the kernel.
 //
-// Softmax frame: the exp reference is the FIRST bank-1 tile's row max m0
-// (fixed-reference online softmax), guarded to 0 when that tile is fully
-// masked so later tiles never see exp(x - (-FLT_MAX)) = inf. Per-tile row
+// Softmax frame: the exp reference is the row max of the first tile with any
+// valid candidate (fixed-reference online softmax), tracked per row through
+// a sentinel-initialized slot so an empty leading tile can never turn the
+// reference into 0 and expose exp() to raw |score| overflow. Per-tile row
 // maxima are parked and folded into the global max at job end; the
-// denominator is converted into the global-max frame for the sum output.
+// denominator is converted into the global-max frame for the sum output
+// (the conversion exponent is <= 0 whenever the row has a valid candidate).
 // Masked candidates carry a -FLT_MAX bias, hence a fully masked row yields
 // out=0 / max=-inf / sum=0. Logits are assumed to stay within ~80 of the
 // reference (bf16 inputs, scale ~1/16): exp() overflow past fp32 range is
@@ -24,13 +26,17 @@
 // Gather is paged: logical position i of request b resolves to the physical
 // pool row block_table[b, i/Bs]*Bs + i%Bs; out-of-range positions read the
 // reserved pool row 0 and are masked by the softmax bias. Request b(t) comes
-// from a scan of the query-length prefix sum (TND varlen).
+// from a scan of the query-length prefix sum (TND varlen). Rows past the real
+// token count (t >= q_prefix[batch], DP/graph padding) are legal inputs: they
+// run the pipeline with clamped reads and are forced fully masked, yielding
+// out=0 / max=-inf / sum=0.
 //
 // Layout mechanics (NZ fractals, MTE2 scatter staging, event pairing, the
 // cube/vector subcore handshake) follow the repository's production SFA
 // patterns; the code below is written fresh for this operator.
 #include <acl/acl.h>
 #include <cstdint>
+#include <limits>
 
 #ifndef CCE_D_LATENT
 #define CCE_D_LATENT 512
@@ -122,8 +128,9 @@ constexpr int kRepairCols = (CCE_D_ROPE > kHalfCand ? CCE_D_ROPE : kHalfCand) / 
 
 // Row t belongs to the request b with q_prefix[b] <= t < q_prefix[b+1]. A
 // linear scan is enough: B is small and the loads hit L2. Padding rows past
-// the last prefix entry clamp to the final request; their outputs are
-// discarded by the caller, so reads only need to stay in range.
+// the last prefix entry (t >= q_prefix[batch], e.g. DP/graph padding) clamp
+// to the final request so every gather read stays in range; their outputs
+// are masked by forcing the softmax bias fully masked (see the bias loop).
 [aicore] inline int find_request(__gm__ int32_t* q_prefix, int batch, int token) {
     int b = 0;
     while (b + 1 < batch && q_prefix[b + 1] <= token) ++b;
@@ -181,8 +188,10 @@ template <int kWidth>
     auto b = (__cb__ bfloat16_t*)get_imm(0);
     load_cbuf_to_ca(a, prob_l1 + half * (kHalfCand / 16) * kHeadTile * 16,
         0, 0, kHeadTile / 16, kHalfCand / 16, kHeadTile / 16, kHeadTile / 16, 0);
+    // The transposed V load strides the latent fractal columns (CCE_D_LATENT/16
+    // of them), NOT the candidate rows; SFA hardcodes this stride as 32.
     load_cbuf_to_cb(b, v_l1 + half * kSlotHalf,
-        0, 0, kHalfCand / 16, CCE_D_LATENT / 16, kHalfCand / 16, kHalfCand / 16, true);
+        0, 0, kHalfCand / 16, CCE_D_LATENT / 16, kHalfCand / 16, CCE_D_LATENT / 16, true);
     pipe_barrier(PIPE_ALL);
     mad(pv, a, b, kHeadTile, kHalfCand, CCE_D_LATENT, 0, false, false, initialize);
     pipe_barrier(PIPE_ALL);
@@ -269,14 +278,22 @@ template <int kWidth>
 }
 
 // Fixed-reference softmax over one tile. scores holds the two 64-column
-// halves as [kSubRows, 64] blocks. The exp reference is the first tile's row
-// max (guarded to 0 for a fully masked first tile); later tiles reload it.
-// Probabilities are cast to bf16 for the PV MAD; the denominator accumulates
-// the fp32 exponentials. The unguarded tile max is parked for the job-end
-// fold (a fully masked tile parks the -FLT_MAX sentinel).
+// halves as [kSubRows, 64] blocks. The exp reference is the row max of the
+// FIRST tile that has any valid candidate: refs[r] starts at the -FLT_MAX
+// sentinel ("unset") and the first non-empty tile stores its own max, which
+// every later tile reloads. Tiles before that point are fully masked, so
+// their reference is irrelevant (probabilities are exp(-FLT_MAX) = 0) and 0
+// is used purely to keep the subtract finite. Anchoring the reference to a
+// real row max keeps the exp argument a within-row score range — the same
+// overflow envelope as the normal first-tile-max path — instead of |score|,
+// which a zero reference would expose to exp overflow past ~88. The
+// denominator accumulates the fp32 exponentials (>= 1 for every non-empty
+// row: the reference tile's own max contributes exp(0)); probabilities are
+// cast to bf16 for the PV MAD. The unguarded tile max is parked for the
+// job-end fold (a fully masked tile parks the sentinel).
 __simd_vf__ inline void softmax_tile(__ubuf__ float* scores, __ubuf__ float* bias,
     __ubuf__ float* tile_max, int tile, __ubuf__ float* denoms, __ubuf__ float* refs,
-    __ubuf__ bfloat16_t* probability, float scale, bool first_tile) {
+    __ubuf__ bfloat16_t* probability, float scale) {
     auto mask = pset_b32(__cce_simd::PAT_ALL);
     vector_f32 x0, off0, m, mc, ref, den, factor, zero;
     vector_bf16 packed;
@@ -302,17 +319,20 @@ __simd_vf__ inline void softmax_tile(__ubuf__ float* scores, __ubuf__ float* bia
         vcmax(mc, x1, mask);
         vdup(mc, mc, mask, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
         vmax(m, m, mc, mask);
-        if (first_tile) {
-            // Empty-tile guard: reference 0 keeps exp() finite for later tiles.
-            vector_f32 sent;
-            vector_bool empty;
-            vbr(sent, kMaskedBias);
-            vcmp_eq(empty, m, sent, mask);
-            vsel(ref, zero, m, empty);
-            vsts(ref, refs + r, 0, __cce_simd::ONEPT_B32, mask);
-        } else {
-            vlds(ref, refs + r, 0, __cce_simd::BRC_B32);
-        }
+        // Reference state machine (per row, branchless): unset = sentinel.
+        //   ref_for_tile = unset ? (empty ? 0 : m) : stored
+        //   stored'      = unset ? (empty ? sentinel : m) : stored
+        vector_f32 ref_cur, cand, tmp, sent;
+        vector_bool ref_unset, tile_empty;
+        vbr(sent, kMaskedBias);
+        vlds(ref_cur, refs + r, 0, __cce_simd::BRC_B32);
+        vcmp_eq(ref_unset, ref_cur, sent, mask);
+        vcmp_eq(tile_empty, m, sent, mask);
+        vsel(tmp, zero, m, tile_empty);
+        vsel(ref, tmp, ref_cur, ref_unset);
+        vsel(cand, sent, m, tile_empty);
+        vsel(cand, cand, ref_cur, ref_unset);
+        vsts(cand, refs + r, 0, __cce_simd::ONEPT_B32, mask);
         vsts(m, tile_max + r * 64 + tile, 0, __cce_simd::ONEPT_B32, mask);
         vlds(den, denoms + r, 0, __cce_simd::BRC_B32);
         vsub(x0, x0, ref, mask);
@@ -333,9 +353,10 @@ __simd_vf__ inline void softmax_tile(__ubuf__ float* scores, __ubuf__ float* bia
 
 // Job-end statistics: fold the parked per-tile maxima into the global row
 // max, convert the denominator from the reference frame into the global-max
-// frame (den *= exp(ref - m_g), exponent <= 0 for a non-empty first tile),
-// and normalize a fully masked row to max=-inf / sum=0. The exp(+inf) an
-// empty row would produce is killed by the select, never reaching the denom.
+// frame (den *= exp(ref - m_g); ref is the first non-empty tile's max, so the
+// exponent is <= 0 for every non-empty row), and normalize a fully masked
+// row to max=-inf / sum=0. A fully masked row still has ref == sentinel, so
+// the conversion exp(0) = 1 is harmless and the empty select forces 0.
 __simd_vf__ inline void finalize_stats(__ubuf__ float* tile_max, __ubuf__ float* maxima,
     __ubuf__ float* denoms, __ubuf__ float* refs) {
     auto mask = pset_b32(__cce_simd::PAT_ALL);
@@ -343,7 +364,7 @@ __simd_vf__ inline void finalize_stats(__ubuf__ float* tile_max, __ubuf__ float*
     vector_bool empty;
     vbr(sent, kMaskedBias);
     vbr(zero, 0.0f);
-    vbr(ninf, -__builtin_huge_valf());
+    vbr(ninf, -std::numeric_limits<float>::infinity());
     for (int r = 0; r < kSubRows; ++r) {
         vlds(x, tile_max + r * 64, 0, __cce_simd::NORM);
         vcmax(mc, x, mask);
@@ -461,8 +482,16 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
         auto tile_max = (__ubuf__ float*)get_imm(U_TILEMAX);
         int request = find_request(q_prefix, batch, token);
         int kv_len = kv_lens[request];
+        // Trailing rows past the real token count are padding (DP/graph
+        // padding): they run the full pipeline with safely clamped reads,
+        // but every candidate is masked, so the empty-row path yields
+        // out=0 / max=-inf / sum=0 for them.
+        const bool padding = token >= q_prefix[batch];
         __gm__ int32_t* bt_row = block_table + (int64_t)request * max_pages;
-        for (int r = 0; r < kSubRows; ++r) denoms[r] = 0.0f;
+        for (int r = 0; r < kSubRows; ++r) {
+            denoms[r] = 0.0f;
+            refs[r] = kMaskedBias;  // reference "unset"; first non-empty tile sets it
+        }
         gather_tile(0, token, kv1, kr1, ids1, kv2, kr2, ids2,
             bt_row, kv_len, max_pages, page_size);
         for (int t = 0; t < kTiles; ++t) {
@@ -471,19 +500,21 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
                     bt_row, kv_len, max_pages, page_size);
             wait_intra_block(PIPE_S, 0);
             // Mask bias: 0 for a valid candidate, -FLT_MAX otherwise. The same
-            // bound decides the physical read in paged_row.
+            // bound decides the physical read in paged_row. Padding rows are
+            // forced fully masked here, which routes them through the
+            // empty-row path (out=0 / max=-inf / sum=0).
             const bool second = t >= kTilesBank1;
             __gm__ int32_t* row_ids = second ? ids2 + (int64_t)token * CCE_WINDOW
                                              : ids1 + (int64_t)token * CCE_TOPK;
             const int first = (second ? t - kTilesBank1 : t) * kCandTile;
             for (int j = 0; j < kCandTile; ++j) {
                 int idx = row_ids[first + j];
-                scratch[j] = (idx >= 0 && idx < kv_len) ? 0.0f : kMaskedBias;
+                scratch[j] = (!padding && idx >= 0 && idx < kv_len) ? 0.0f : kMaskedBias;
             }
             set_flag(PIPE_S, PIPE_V, EVENT_ID0);
             wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
             softmax_tile(shared, scratch, tile_max, t, denoms, refs,
-                (__ubuf__ bfloat16_t*)prob, scale, t == 0);
+                (__ubuf__ bfloat16_t*)prob, scale);
             set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
             wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
             if (t + 1 < kTiles) set_intra_block(PIPE_V, 5);
