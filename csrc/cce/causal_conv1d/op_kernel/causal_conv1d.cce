@@ -1,4 +1,4 @@
-#include "fused_causal_conv1d.h"
+#include "causal_conv1d.h"
 // Native BF16 path. Integer unpack/round avoids assumptions about vcvt PART layout.
 #ifndef CCE_FCC1D_BF16_ROWS
 #define CCE_FCC1D_BF16_ROWS 8

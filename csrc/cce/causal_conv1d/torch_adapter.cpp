@@ -1,11 +1,11 @@
-#ifdef SGL_CPP_CCE_FUSED_CAUSAL_CONV1D
+#ifdef SGL_CPP_CCE_CAUSAL_CONV1D
 #include <ATen/ATen.h>
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
 #include <torch_npu/csrc/core/npu/NPUStream.h>
 #include <limits>
 #include <initializer_list>
-#include "op_kernel/fused_causal_conv1d.h"
+#include "op_kernel/causal_conv1d.h"
 namespace {
 at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at::Tensor &state,
                          const c10::optional<at::Tensor> &bias, const c10::optional<at::Tensor> &query,
