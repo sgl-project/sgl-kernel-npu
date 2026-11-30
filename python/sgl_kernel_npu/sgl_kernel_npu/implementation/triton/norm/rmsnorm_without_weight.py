@@ -17,12 +17,12 @@ def fused_rmsnorm_without_weight_kernel(
     num_tokens,
     hidden_size: tl.constexpr,
     block_l: tl.constexpr,
-    kernel_num: tl.constexpr,
 ):
     pid = tl.program_id(0)
+    num_programs = tl.num_programs(0)
     total_tasks = tl.cdiv(num_tokens, block_l)
 
-    for task_id in range(pid, total_tasks, kernel_num):
+    for task_id in tl.range(pid, total_tasks, num_programs):
         token_offsets = task_id * block_l + tl.arange(0, block_l)
         dim_offsets = tl.arange(0, hidden_size)
 
@@ -33,7 +33,8 @@ def fused_rmsnorm_without_weight_kernel(
         mask_dim = dim_offsets[None, :] < hidden_size
         mask = mask_token & mask_dim
 
-        # Accumulate in FP32 to match the reference and prevent FP16 sum-of-squares overflow.
+        # Accumulate in FP32 to match the reference and prevent FP16
+        # sum-of-squares overflow.
         x = tl.load(x_ptr + offsets, mask=mask, other=0.0).to(tl.float32)
         x_sq = x * x
         var = tl.sum(x_sq, axis=1) * (1.0 / hidden_size)
@@ -64,7 +65,6 @@ def fused_rmsnorm_without_weight(x, eps):
         num_tokens,
         C,
         block_l=block_l,
-        kernel_num=num_programs,
     )
 
     return output
