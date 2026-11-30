@@ -1,25 +1,17 @@
 # A2/A3 W8A8 和 W4A8 分组矩阵乘、SwiGLU 与量化融合算子
 
-该 CANN 9.2 算子为 A2/A3 注册，复用现有 `ops_transformer` profile、
-固定版本的 CANN 源码、vendor 打包和 `OpBuilder`，不依赖 vLLM 源码或安装包。
+该算子由仓库原生 CANN 和 Torch 构建链编入 A2/A3 wheel。可单独构建该算子的 wheel
 
 ```bash
-python setup.py --arch-version 2201 --ops apply_token_bitmask --third-party ops_transformer -j8
+python setup.py --arch-version 2201 --ops grouped_matmul_swiglu_quant --without-third-party -j8
 ```
-
-该 profile 增加一个隔离的 GMM vendor，同时打包 `ascend910b`、`ascend910_93` 内核。
-固定版本的上游接口尚无限幅参数，因此通过补丁补齐 clipped SwiGLU，使用私有
-算子名和 ACLNN 符号保留工具包原有 ABI。已有普通和 experimental vendor 的版本不变。
-
-Torch 绑定沿用已有 CANN `OpBuilder` 流程，首次调用可能编译并写入共享 Torch 扩展缓存。
-与其他 CANN 算子一样，应先预热再捕获图；图重放不会编译绑定。
 
 ```python
 from sgl_kernel_npu.operators.moe import grouped_matmul_swiglu_quant
 ```
 
 `grouped_matmul_swiglu_quant(x, weight, weight_scale, x_scale, group_list, swiglu_limit=0.0, *, weight_assist_matrix=None, impl="auto")`
-支持 `auto`/`cann_ops_transformers_cann920`（A3 CANN）或 `torch_native`（独立 eager 参考实现）。
+支持 `auto`/`ascendc`（A2/A3 CANN）或 `torch_native`（独立 eager 参考实现）。
 
 该算子融合分组矩阵乘、反量化、SwiGLU 和逐 token 动态量化。
 

@@ -1,28 +1,17 @@
 # A2/A3 fused W8A8 and W4A8 grouped matmul, SwiGLU and quantization
 
-This CANN 9.2 operator is registered for A2/A3. It reuses the existing
-`ops_transformer` profile, pinned CANN source, vendor packaging and `OpBuilder`.
-No vLLM source or installation is required.
+The A2/A3 operator is built into the wheel by the repository's native CANN and Torch targets. A wheel containing only this operator can be built with
 
 ```bash
-python setup.py --arch-version 2201 --ops apply_token_bitmask --third-party ops_transformer -j8
+python setup.py --arch-version 2201 --ops grouped_matmul_swiglu_quant --without-third-party -j8
 ```
-
-The profile adds an isolated GMM vendor containing both `ascend910b` and
-`ascend910_93` kernels. A small patch supplies clipped SwiGLU, which the pinned
-upstream operator lacks. Private operator and ACLNN names preserve the toolkit ABI.
-Existing mainline/experimental vendors retain their own source revisions.
-
-The Torch bridge follows the existing CANN `OpBuilder` flow: the first call may
-compile it into the shared Torch extension cache. Warm up before graph capture,
-as for the other CANN operators; graph replay does not compile the bridge.
 
 ```python
 from sgl_kernel_npu.operators.moe import grouped_matmul_swiglu_quant
 ```
 
 `grouped_matmul_swiglu_quant(x, weight, weight_scale, x_scale, group_list, swiglu_limit=0.0, *, weight_assist_matrix=None, impl="auto")`
-accepts `auto`/`cann_ops_transformers_cann920` (A2/A3 CANN) or `torch_native` (independent eager reference).
+accepts `auto`/`ascendc` (A2/A3 CANN) or `torch_native` (independent eager reference).
 
 The operator fuses grouped matrix multiplication, dequantization, SwiGLU and
 per-token dynamic quantization:

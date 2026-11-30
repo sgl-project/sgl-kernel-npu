@@ -12,8 +12,6 @@ from build_tools.third_party import extract_python, read_json, resolve_soc_versi
 
 from third_party.opapi import isolate_staged_opapis
 
-GMM_SOURCE = Path(__file__).with_name("sgl_grouped_matmul_swiglu_quant")
-
 
 def configure(config, jobs):
     """Resolve ops-transformer's names and command placeholders."""
@@ -26,13 +24,6 @@ def configure(config, jobs):
         raise ValueError("python_bindings must be a boolean")
     values = dict(config, jobs=jobs or 8)
     values["ops"] = ",".join(config["ops"])
-    if GMM_SOURCE.name in config["ops"]:
-        digest = hashlib.sha256()
-        for path in sorted(GMM_SOURCE.rglob("*")):
-            if path.is_file():
-                digest.update(path.relative_to(GMM_SOURCE).as_posix().encode() + b"\0")
-                digest.update(hashlib.sha256(path.read_bytes()).digest())
-        config["gmm_sources_sha256"] = digest.hexdigest()
     config["commands"] = [
         [arg.format(**values) for arg in command] for command in config["commands"]
     ]
@@ -179,8 +170,6 @@ def _isolate_mhc_pre_sinkhorn(source):
 
 
 def build(item, source, directory):
-    if GMM_SOURCE.name in item["ops"]:
-        shutil.copytree(GMM_SOURCE, source / "gmm" / GMM_SOURCE.name)
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
     for index, command in enumerate(item["commands"]):

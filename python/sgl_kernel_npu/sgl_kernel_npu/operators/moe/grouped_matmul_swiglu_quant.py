@@ -5,7 +5,6 @@ import torch
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
-_cann_fn = None
 _torch_native_fn = None
 
 
@@ -14,22 +13,13 @@ _torch_native_fn = None
 )
 @register_impl(
     "moe.grouped_matmul_swiglu_quant",
-    "cann_ops_transformers_cann920",
+    "ascendc",
     supported_generations={Generation.ARCH22},
 )
 def _cann_impl(
     x, weight, weight_scale, x_scale, group_list, swiglu_limit, weight_assist_matrix
 ):
-    global _cann_fn
-    if _cann_fn is None:
-        from ..._third_party.sgl_ops_transformer_gmm.ops.gmm.sgl_grouped_matmul_swiglu_quant import (
-            SglGroupedMatmulSwigluQuantOpBuilder,
-        )
-
-        _cann_fn = (
-            SglGroupedMatmulSwigluQuantOpBuilder().load().grouped_matmul_swiglu_quant
-        )
-    return _cann_fn(
+    return torch.ops.npu.grouped_matmul_swiglu_quant(
         x, weight, weight_scale, x_scale, group_list, swiglu_limit, weight_assist_matrix
     )
 

@@ -1,16 +1,13 @@
 """A3 fused GMM accuracy and changed-input graph replay through the public API."""
 
 import pytest
-import sgl_kernel_npu
+import sgl_kernel_npu  # noqa: F401
 import torch
 import torch_npu
 from sgl_kernel_npu.operators.moe import grouped_matmul_swiglu_quant
 
 pytestmark = pytest.mark.skipif(
-    not any(
-        "sgl_grouped_matmul_swiglu_quant" in item["ops"]
-        for item in getattr(sgl_kernel_npu, "_manifest", {}).get("third_party", ())
-    ),
+    not hasattr(torch.ops.npu, "grouped_matmul_swiglu_quant"),
     reason="GroupedMatmulSwigluQuant wheel required",
 )
 
