@@ -168,14 +168,19 @@ def test_qsa_sparse_attention_accuracy(rows, attn_tp, width, mode):
 
 
 @pytest.mark.parametrize(
-    "rows,width",
+    "rows,attn_tp,width",
     [
-        pytest.param(8, 2051, id="qwen3-8-flash-next-tp8-decode-r8-s2051"),
-        pytest.param(32, 2051, id="qwen3-8-flash-next-tp8-mtp-r32-s2051"),
+        pytest.param(8, 8, 2051, id="qwen3-8-flash-next-tp8-decode-r8-s2051"),
+        pytest.param(32, 8, 2051, id="qwen3-8-flash-next-tp8-mtp-r32-s2051"),
+        pytest.param(8, 1, 2051, id="qwen3-8-flash-next-tp1-decode-r8-q24-kv2"),
+        pytest.param(32, 1, 2051, id="qwen3-8-flash-next-tp1-mtp-r32-q24-kv2"),
+        pytest.param(4, 2, 2051, id="qwen3-8-flash-next-tp2-verify-r4-q12-kv1"),
+        pytest.param(3, 4, 2051, id="qwen3-8-flash-next-tp4-decode-r3-q6-kv1"),
     ],
 )
-def test_qsa_sparse_attention_graph_updates(rows, width):
-    args = generate_data(rows, width=width, mode="short")
+def test_qsa_sparse_attention_graph_updates(rows, attn_tp, width):
+    heads, kv_heads = 24 // attn_tp, max(1, 2 // attn_tp)
+    args = generate_data(rows, heads, kv_heads, width=width, mode="short")
 
     def update_slots():
         args[1][0] = 0.5
