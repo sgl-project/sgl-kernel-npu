@@ -56,6 +56,31 @@ def prepare_copy_sfa_metadata(
     query_width is the number of queries per row, and impl selects auto,
     triton or torch_native. Returns None.
     """
+    if query_width <= 0:
+        raise ValueError("query_width must be positive")
+    if source_ids.ndim != 2 or hbm_block_table.ndim != 2:
+        raise ValueError("source_ids and hbm_block_table must be two-dimensional")
+    batch, hbm_pages = hbm_block_table.shape
+    rows, topk = source_ids.shape
+    if batch <= 0 or rows != batch * query_width:
+        raise ValueError("source_ids must have batch * query_width rows with batch > 0")
+    if hbm_pages <= 0 or topk < hbm_pages or topk & (topk - 1):
+        raise ValueError(
+            "source_ids width must be a power of two >= the positive HBM page count"
+        )
+    for name, tensor, dtype, shape in (
+        ("source_ids", source_ids, torch.int32, (rows, topk)),
+        ("valid_rows", valid_rows, torch.bool, (batch,)),
+        ("sparse_rows", sparse_rows, torch.bool, (batch,)),
+        ("request_slots", request_slots, torch.int32, (batch,)),
+        ("seq_lens", seq_lens, torch.int32, (batch,)),
+        ("actual_seq_lengths_kv", actual_seq_lengths_kv, torch.int32, (batch,)),
+        ("hbm_block_table", hbm_block_table, torch.int32, (batch, hbm_pages)),
+    ):
+        if tensor.shape != shape or tensor.dtype != dtype:
+            raise ValueError(f"{name} must have shape {shape} and dtype {dtype}")
+        if not tensor.is_contiguous() or tensor.device != source_ids.device:
+            raise ValueError(f"{name} must be contiguous and on the source_ids device")
     return get_impl_by_name("attention.prepare_copy_sfa_metadata", impl)(
         source_ids=source_ids,
         valid_rows=valid_rows,

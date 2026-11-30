@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| triton | Unverified | Unverified |
-| torch_native | Unverified | Unverified |
+| triton | Supported | Unverified |
+| torch_native | Supported | Unverified |
 
 ## Signature
 
