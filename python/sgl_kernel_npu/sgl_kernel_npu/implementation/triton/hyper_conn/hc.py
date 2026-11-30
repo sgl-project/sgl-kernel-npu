@@ -1,9 +1,11 @@
-"""BF16 HC wrappers: validate model shapes and bound FP32 projection scratch.
+"""BF16 HC wrappers: validate model shapes and bound projection scratch.
 
-Mix reuses the Triton sigmoid multiplication implementation.
+Mix fuses the quarter-scaled SiLU activation in Triton between BF16 projections.
 Mix/combine use direct execution through 8192 rows and 4096-row chunks above it.
-All conversions are per call, including during graph capture.
+Weights are read live on every call, including during graph replay.
 """
+
+import math
 
 import torch
 
@@ -41,9 +43,12 @@ def mix(x, down, up, hc, hs):
     return implementation(x, down, up, hc, hs)
 
 
-def combine(block, residual, normed, weight, hc, hs):
+def combine(block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6):
     _dimensions(hc, hs)
-    _tensors((block, residual, normed, weight))
+    tensors = (block, residual, normed, weight)
+    if norm_weight is not None:
+        tensors = (*tensors, norm_weight)
+    _tensors(tensors)
     if (
         residual.ndim != 2
         or residual.shape[1] != 10240
@@ -53,6 +58,25 @@ def combine(block, residual, normed, weight, hc, hs):
     ):
         raise ValueError(
             "Expected block[R,2560], residual/normed[R,10240], weight[4,10240]"
+        )
+    if norm_weight is not None:
+        if norm_weight.shape != (10240,):
+            raise ValueError("Expected norm_weight[10240]")
+        if (
+            type(norm_eps) not in (int, float)
+            or not math.isfinite(norm_eps)
+            or norm_eps <= 0
+        ):
+            raise ValueError("Expected finite positive epsilon")
+        if residual.shape[0] == 0:
+            return torch.empty_like(residual), torch.empty_like(residual)
+        implementation = (
+            core.combine_and_norm
+            if residual.shape[0] <= core.DIRECT_ROWS
+            else core.combine_and_norm_chunked
+        )
+        return implementation(
+            block, residual, normed, weight, norm_weight, norm_eps, hc, hs
         )
     if residual.shape[0] == 0:
         return torch.empty_like(residual)

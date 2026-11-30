@@ -14,7 +14,18 @@
 ```python
 from sgl_kernel_npu.operators.hyper_conn import hc_combine
 
-def hc_combine(block, residual, normed, weight, hc, hs, *, impl="auto"):
+def hc_combine(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    *,
+    norm_weight=None,
+    norm_eps=1e-6,
+    impl="auto",
+):
     ...
 ```
 
@@ -27,7 +38,7 @@ gate = 2 * sigmoid(normed @ weight.T / 4)  # [R,4]
 output[r, h*2560+d] = residual[r, h*2560+d] + gate[r, h] * block[r, d]
 ```
 
-Here `h=0..3` and `d=0..2559`. The output is contiguous BF16 `[R,10240]`. `auto` selects the Triton/native hybrid.
+Here `h=0..3` and `d=0..2559`. The output is contiguous BF16 `[R,10240]`. When optional `norm_weight` (`BF16 [10240]`) is provided, the kernel also fuses the next-layer 4×2560 Grouped Gemma RMSNorm on the BF16 combined residual and returns `(output, output_normed)`. `auto` selects the Triton implementation.
 
 All tensors are on the same NPU. Inputs are not modified; zero rows return empty output.
 
@@ -39,11 +50,13 @@ All tensors are on the same NPU. Inputs are not modified; zero rows return empty
 | `residual / normed` | Tensor | [R,10240], BF16 | required | Contiguous on block.device. |
 | `weight` | Tensor | [4,10240], BF16 | required | Contiguous on block.device. |
 | `hc / hs` | int | — | required | 4 / 2560. |
+| `norm_weight` | Tensor \| None | [10240], BF16 | None | Optional keyword-only contiguous weight on `block.device` to fuse next-layer Grouped Gemma RMSNorm. |
+| `norm_eps` | float | — | 1e-6 | Keyword-only finite positive epsilon used when `norm_weight` is provided. |
 | `impl` | str | — | "auto" | Keyword-only: auto, triton, torch_native. |
 
 | Return | Type | Shape | Dtype | Device / layout |
 | --- | --- | --- | --- | --- |
-| `output` | Tensor | [R,10240] | BF16 | Input device; contiguous, newly allocated. |
+| `output` | Tensor \| tuple[Tensor, Tensor] | [R,10240] (or pair of [R,10240]) | BF16 | Input device; contiguous, newly allocated. Returns `(output, output_normed)` when `norm_weight` is provided. |
 
 ## triton
 

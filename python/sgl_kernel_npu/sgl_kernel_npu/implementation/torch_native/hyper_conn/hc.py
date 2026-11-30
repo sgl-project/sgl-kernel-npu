@@ -36,7 +36,17 @@ def mix(x, down, up, hc, hs):
     return _ref_hc("mix", (x, down, up, hc, hs)).to(x.device)
 
 
-def combine(block, residual, normed, weight, hc, hs):
-    return _ref_hc("combine", (block, residual, normed, weight, hc, hs)).to(
-        block.device
-    )
+def combine(block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6):
+    combined = _ref_hc("combine", (block, residual, normed, weight, hc, hs))
+    if norm_weight is None:
+        return combined.to(block.device)
+    nw = norm_weight.detach().cpu().double().reshape(1, 4, 2560) + 1.0
+    rows = combined.shape[0]
+    normed_out = torch.empty_like(combined)
+    for start in range(0, rows, 64):
+        stop = min(rows, start + 64)
+        x = combined[start:stop].double().reshape(-1, 4, 2560)
+        var = (x * x).mean(dim=-1, keepdim=True)
+        y = (x * torch.rsqrt(var + float(norm_eps)) * nw).flatten(1)
+        normed_out[start:stop] = y.to(torch.bfloat16)
+    return combined.to(block.device), normed_out.to(block.device)

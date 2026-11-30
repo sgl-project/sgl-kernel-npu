@@ -14,7 +14,18 @@
 ```python
 from sgl_kernel_npu.operators.hyper_conn import hc_combine
 
-def hc_combine(block, residual, normed, weight, hc, hs, *, impl="auto"):
+def hc_combine(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    *,
+    norm_weight=None,
+    norm_eps=1e-6,
+    impl="auto",
+):
     ...
 ```
 
@@ -27,7 +38,7 @@ gate = 2 * sigmoid(normed @ weight.T / 4)  # [R,4]
 output[r, h*2560+d] = residual[r, h*2560+d] + gate[r, h] * block[r, d]
 ```
 
-其中 `h=0..3`，`d=0..2559`。输出为连续 BF16 `[R,10240]`。`auto` 选择 Triton/native 混合实现。
+其中 `h=0..3`，`d=0..2559`。输出为连续 BF16 `[R,10240]`。当提供可选参数 `norm_weight`（`BF16 [10240]`）时，算子会在保留 BF16 combine 结果的基础上直接融合下一层 4×2560 Grouped Gemma RMSNorm 并返回 `(output, output_normed)`。`auto` 选择 Triton 实现。
 
 所有张量位于同一 NPU，输入不修改；零行返回空输出。
 
@@ -39,11 +50,13 @@ output[r, h*2560+d] = residual[r, h*2560+d] + gate[r, h] * block[r, d]
 | `residual / normed` | Tensor | [R,10240], BF16 | required | block 同设备连续输入。 |
 | `weight` | Tensor | [4,10240], BF16 | required | block 同设备连续权重。 |
 | `hc / hs` | int | — | required | 4 / 2560。 |
+| `norm_weight` | Tensor \| None | [10240], BF16 | None | 仅关键字可选参数：`block.device` 上的连续权重，用于融合下一层 Grouped Gemma RMSNorm。 |
+| `norm_eps` | float | — | 1e-6 | 仅关键字参数：提供 `norm_weight` 时使用的有限正 epsilon。 |
 | `impl` | str | — | "auto" | 仅关键字参数：auto、triton、torch_native。 |
 
 | 返回值 | 类型 | 形状 | 类型 | 设备 / 布局 |
 | --- | --- | --- | --- | --- |
-| `output` | Tensor | [R,10240] | BF16 | 输入设备；新分配的连续张量。 |
+| `output` | Tensor \| tuple[Tensor, Tensor] | [R,10240]（或一对 [R,10240]） | BF16 | 输入设备；新分配的连续张量。提供 `norm_weight` 时返回 `(output, output_normed)`。 |
 
 ## triton
 

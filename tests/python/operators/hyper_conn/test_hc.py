@@ -133,6 +133,24 @@ def test_hc_combine_cancellation():
     check_accuracy(hc_combine, args=args, standard=STANDARD)
 
 
+@pytest.mark.parametrize("rows", [0, 1, 8, 32, 512, 8193])
+def test_hc_combine_with_norm_accuracy(rows):
+    args = generate_data("combine", rows)
+    generator = torch.Generator(device="cpu").manual_seed(97)
+    norm_weight = (
+        (torch.randn(10240, generator=generator, device="cpu") * 0.1)
+        .to(torch.bfloat16)
+        .to("npu")
+    )
+    out, out_norm = hc_combine(*args, norm_weight=norm_weight, norm_eps=1e-6)
+    ref, ref_norm = hc_combine(
+        *args, norm_weight=norm_weight, norm_eps=1e-6, impl="torch_native"
+    )
+    assert out.is_contiguous() and out_norm.is_contiguous()
+    assert_accuracy(out, ref, STANDARD)
+    assert_accuracy(out_norm, ref_norm, STANDARD)
+
+
 def _tensors(args):
     return [value for value in args if isinstance(value, torch.Tensor)]
 
