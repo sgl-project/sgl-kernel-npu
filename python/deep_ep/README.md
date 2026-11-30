@@ -270,6 +270,26 @@ For detailed A2 usage, see [A2_DEEPEP](doc/A2_DEEPEP.md).
 - **Must set** `HCCL_INTRA_PCIE_ENABLE=1` and `HCCL_INTRA_ROCE_ENABLE=0` for hierarchical communication.
 - **Performance limits**: normal up to `bs=4096`, low_latency up to `bs=512`.
 
+#### A2 low-latency combine packing
+
+For A2 `low_latency_combine` with the `default` strategy, `DEEP_EP_COMBINE_AIV_NUM` accepts only `20` or `40`. Leaving it unset or setting it to `40` selects the original 40-core layout. The 20-core layout requires hierarchical, unquantized BF16 communication on 2–8 nodes (8 EP ranks per node). To use its default packing split, set only the total.
+
+```bash
+export DEEP_EP_COMBINE_AIV_NUM=20
+```
+
+Each rank uses one AIV per destination node (including its own) to submit communication. With `S = ep_world_size / 8`, the other `20 - S` AIVs pack data. By default the kernel splits them evenly between local and remote packing, assigning any odd AIV to remote packing and reserving at least one per remote node. EP16 uses 9 local and 9 remote packing AIVs. EP32 uses 8 of each.
+
+To customize the 20-core layout, set both packing counts to positive integers with `local + remote = 20 - S` and `remote >= S - 1`. The remote count covers all remote nodes combined. For example, EP16 can use 14 local packing AIVs, 4 remote packing AIVs and 2 submitters.
+
+```bash
+export DEEP_EP_COMBINE_AIV_NUM=20
+export DEEP_EP_COMBINE_LOCAL_PACK_AIV_NUM=14
+export DEEP_EP_COMBINE_REMOTE_PACK_AIV_NUM=4
+```
+
+Use the same settings on every rank before launch and restart the processes when changing configurations.
+
 #### A3
 
 - Pure HCCS communication for both intranode and internode. No hierarchical implementation needed.
@@ -573,6 +593,26 @@ MegaMoe 测试统一使用 `tests/python/deepep/test_mega_moe.py`：原有 A3 W4
 - **Normal 模式不支持量化**（A2 双机使用 BF16 `quant_mode`）。
 - **必须设置** `HCCL_INTRA_PCIE_ENABLE=1` 和 `HCCL_INTRA_ROCE_ENABLE=0` 启用分层通信。
 - **性能上限**：normal 最大 `bs=4096`，low_latency 最大 `bs=512`。
+
+#### A2 low-latency combine 打包核数
+
+A2 的 `default` 策略执行 `low_latency_combine` 时，`DEEP_EP_COMBINE_AIV_NUM` 只接受 `20` 或 `40`。未设置或设为 `40` 时使用原有的 40 核布局。20 核布局适用于 2～8 个节点（每节点 8 个 EP rank）的分层、非量化 BF16 通信。只设置总数为 `20` 即可使用默认打包配比。
+
+```bash
+export DEEP_EP_COMBINE_AIV_NUM=20
+```
+
+每个 rank 为每个目的节点（含本机）分配一个通信提交核。设节点数 `S = ep_world_size / 8`，其余 `20 - S` 个核负责打包。默认在本机和远端之间均分打包核，奇数时远端多分一个，并保证每个远端节点至少分到一个核。EP16 默认本机 9 核、远端合计 9 核，EP32 默认各 8 核。
+
+要自定义 20 核布局，需同时指定本机和远端的打包核数。两者都是正整数，满足 `local + remote = 20 - S` 和 `remote >= S - 1`。其中 `remote` 是所有远端节点合计的打包核数。下例在 EP16 上使用 14 个本机打包核、4 个远端打包核和 2 个提交核。
+
+```bash
+export DEEP_EP_COMBINE_AIV_NUM=20
+export DEEP_EP_COMBINE_LOCAL_PACK_AIV_NUM=14
+export DEEP_EP_COMBINE_REMOTE_PACK_AIV_NUM=4
+```
+
+启动前在所有 rank 上设置相同的配置，调整配置后重启进程。
 
 #### A3
 

@@ -105,9 +105,22 @@ public:
 private:
     __aicore__ inline void BuffInit();
     __aicore__ inline void SplitCoreCal();
+    // Align the UB allocation to 32 bytes and read only the valid elements from GM to avoid reading past the metadata.
+    template <typename T>
+    __aicore__ inline void CopyMetadata(const LocalTensor<T> &dst, const GlobalTensor<T> &src, uint32_t count)
+    {
+        if (count == 0U) {
+            return;
+        }
+        DataCopyExtParams params{1, static_cast<uint32_t>(count * sizeof(T)), 0, 0, 0};
+        DataCopyPadExtParams<T> noPad{};
+        DataCopyPad(dst, src, params, noPad);
+    }
+
     __aicore__ inline void GM2IPC();
     __aicore__ inline void WaitIPC();
     __aicore__ inline void SumToWindow();
+    __aicore__ inline void PackAdaptiveBF16();
     __aicore__ inline void WaitDispatch();
     __aicore__ inline void AlltoAllServerDispatch();
     __aicore__ inline void SumToServer();
@@ -222,7 +235,11 @@ private:
     uint32_t offsetIndex{0};
     uint32_t maxLocalBs{0};
     uint32_t stepCoreNum{0};
+    uint32_t remotePackLanes_{0};
+    uint32_t tokenFlagStride_{FLAG_TOTAL_SIZE};
     uint64_t magicValue{0};
+    uint64_t arrivedTag_{0};
+    uint64_t endTag_{0};
     LocalTensor<int32_t> offsetReduceLocal_;
     LocalTensor<int32_t> countReduceLocal_;
     LocalTensor<int32_t> countPerServerReduceLocal_;
@@ -403,6 +420,17 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
     coreIdx_ = GetBlockIdx();
 
     serverNum = worldSize_ / SERVER_RANK_SIZE;
+    if constexpr (std::is_same<ExpandXType, bfloat16_t>::value &&
+                  std::is_same<ExpandXTransType, bfloat16_t>::value) {
+        if (aivNum_ == 20U) {
+            remotePackLanes_ = static_cast<uint32_t>(tilingData.moeDistributeCombineV2Info.reserved[0]);
+        }
+        if (remotePackLanes_ != 0U || serverNum == 8U) {
+            // The stock stride places destination 7 at Dispatch's IPC flag (1 MiB).
+            // The compact stride fits 512 tokens and one END per packing lane per destination.
+            tokenFlagStride_ = 2U * MAX_BS_NUM * FLAG_SINGLE_CNT;
+        }
+    }
     expandXGlobal_.SetGlobalBuffer((__gm__ ExpandXType *)expandX);
     expertIdsGlobal_.SetGlobalBuffer((__gm__ ExpandIdxType *)expertIds);
     expandIdxGlobal_.SetGlobalBuffer((__gm__ ExpandIdxType *)expandIdx);
@@ -492,6 +520,14 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
     }
     magicGlobal_.SetGlobalBuffer((__gm__ uint64_t *)(shareAddreRank[rankId_ % SERVER_RANK_SIZE]));
     magicValue = magicGlobal_.GetValue(MAGIC_OFFSET / sizeof(uint64_t));
+    arrivedTag_ = RDMA_TOKEN_ARRIVED_FLAG + magicValue;
+    endTag_ = RDMA_TOKEN_END_FLAG + magicValue;
+    if (tokenFlagStride_ != FLAG_TOTAL_SIZE) {
+        // Distinguish the compact flag layout from stock flags and earlier rounds.
+        const uint64_t epoch = (1ULL << 63U) | (magicValue << 2U);
+        arrivedTag_ = epoch | 1ULL;
+        endTag_ = epoch | 2ULL;
+    }
     PipeBarrier<PIPE_ALL>();
 }
 
@@ -615,9 +651,92 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
     SyncAll<true>();
 }
 
+// Adaptive packing cores read BF16 expert output rows from intra-node IPC windows and write them to this rank's output
+// window in Dispatch order.
+// Each destination has one submitter that consumes rows from its window partition in token order.
+template <TemplateMC2TypeA2layeredClass>
+__aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFunc>::PackAdaptiveBF16()
+{
+    const uint32_t localServer = rankId_ / SERVER_RANK_SIZE;
+    const uint32_t localLanes = stepCoreNum - remotePackLanes_;
+    uint32_t dest = localServer;
+    uint32_t lane = coreIdx_;
+    uint32_t stride = localLanes;
+    if (coreIdx_ >= localLanes) {
+        const uint32_t remoteServers = serverNum - 1U;
+        const uint32_t remoteLane = coreIdx_ - localLanes;
+        // Assign remote packing cores to remote nodes in round-robin order. Each core starts at its lane and advances
+        // by the number of cores assigned to that node.
+        const uint32_t peer = remoteLane % remoteServers;
+        dest = (localServer + 1U + peer) % serverNum;
+        lane = remoteLane / remoteServers;
+        stride = remotePackLanes_ / remoteServers + (peer < remotePackLanes_ % remoteServers);
+    }
+    const uint32_t target = rankId_ % SERVER_RANK_SIZE + dest * SERVER_RANK_SIZE;
+
+    const uint32_t countSize = RoundUp(maxLocalBs, B16_PER_BLOCK);
+    const uint32_t offsetSize = RoundUp(maxLocalBs * axisK_, B32_PER_BLOCK);
+    auto counts = tBuf.GetWithOffset<int16_t>(countSize, 0);
+    auto offsets = tBuf.GetWithOffset<int32_t>(offsetSize, countSize * sizeof(int16_t));
+    auto row = tBuf.GetWithOffset<ExpandXType>(axisH_, countSize * sizeof(int16_t) + offsetSize * sizeof(int32_t));
+    CopyMetadata(counts, countInnerGlobal_[globalBs * dest], maxLocalBs);
+    CopyMetadata(offsets, offsetInnerGlobal_[globalBs * axisK_ * dest], maxLocalBs * axisK_);
+    SyncFunc<HardEvent::MTE2_S>();
+
+    const uint64_t out = reinterpret_cast<uint64_t>(hccl_.GetWindowsOutAddr(rankId_) + halfWinSize_ * bufferId_) +
+                         dest * rankSizeOnWin_ * SERVER_RANK_SIZE;
+    localOutWindow_.SetGlobalBuffer(reinterpret_cast<__gm__ ExpandXTransType *>(out));
+    auto flag = statusBuf_.Get<uint64_t>();
+    const uint32_t flagBase = (dest + 1U) * tokenFlagStride_;
+    uint32_t token = lane;
+    for (; token < maxLocalBs; token += stride) {
+        // counts holds cumulative row counts for this destination. Adjacent counts delimit this token's rows [begin,
+        // end) in offsets and the output window.
+        const int32_t begin = token == 0 ? 0 : counts.GetValue(token - 1U);
+        const int32_t end = counts.GetValue(token);
+        if (end <= begin) {
+            break;
+        }
+        for (int32_t index = begin; index < end; ++index) {
+            // Dispatch encodes the source rank and row in one offset. Decode it to read the row from that rank's IPC
+            // slice.
+            const uint32_t packed = static_cast<uint32_t>(offsets.GetValue(index));
+            const uint32_t ipcRank = packed / (globalBs * axisK_);
+            const uint32_t sourceRow = packed % (globalBs * axisK_);
+            shareMemGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ ExpandXType *>(
+                shareAddreRank[ipcRank % SERVER_RANK_SIZE] + target * ipcSliceSize + IPC_DATA_OFFSET));
+            SyncFunc<HardEvent::MTE3_MTE2>();
+            DataCopy(row, shareMemGlobal_[sourceRow * axisH_], axisH_);
+            SyncFunc<HardEvent::MTE2_MTE3>();
+            DataCopy(localOutWindow_[index * axisH_], row, axisH_);
+        }
+        // Publish READY after writing all rows for this token. Include the row count so the submitter can determine the
+        // transfer length.
+        SyncFunc<HardEvent::MTE3_S>();
+        flag(0) = arrivedTag_;
+        flag(1) = static_cast<uint64_t>(end - begin);
+        SyncFunc<HardEvent::S_MTE3>();
+        DataCopy(shareFlagGlobal_[flagBase + token * FLAG_SINGLE_CNT], flag, FLAG_SINGLE_CNT);
+    }
+    // Valid tokens are contiguous in this destination's list. Each packing core writes END at its first invalid
+    // position. The submitter stops at the first END.
+    SyncFunc<HardEvent::MTE3_S>();
+    flag(0) = endTag_;
+    SyncFunc<HardEvent::S_MTE3>();
+    DataCopy(shareFlagGlobal_[flagBase + token * FLAG_SINGLE_CNT], flag, FLAG_SINGLE_CNT);
+    SyncAll<true>();
+}
+
 template <TemplateMC2TypeA2layeredClass>
 __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFunc>::SumToWindow()
 {
+    if constexpr (std::is_same<ExpandXType, bfloat16_t>::value &&
+                  std::is_same<ExpandXTransType, bfloat16_t>::value) {
+        if (remotePackLanes_ != 0U) {
+            PackAdaptiveBF16();
+            return;
+        }
+    }
     // 32core流水并行
     uint32_t coreNumPerServer = stepCoreNum / serverNum;
     uint32_t serverId_ = coreIdx_ / coreNumPerServer;
@@ -671,9 +790,8 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
     baseBuffOffset += sizeof(float) * (axisH_);  // 复用sumFloatLocal，但是offset要加上sumFloatLocal大小
     LocalTensor<float> reduceMaxTensorFloat = tBuf.GetWithOffset<float>(scaleNum, baseBuffOffset);
 
-    DataCopy(countReduceLocal, countInnerGlobal_[globalBs * serverId_], RoundUp(maxLocalBs, B16_PER_BLOCK));
-    DataCopy(offsetReduceLocal, offsetInnerGlobal_[globalBs * axisK_ * serverId_],
-             RoundUp(maxLocalBs * axisK_, B32_PER_BLOCK));
+    CopyMetadata(countReduceLocal, countInnerGlobal_[globalBs * serverId_], maxLocalBs);
+    CopyMetadata(offsetReduceLocal, offsetInnerGlobal_[globalBs * axisK_ * serverId_], maxLocalBs * axisK_);
     PipeBarrier<PIPE_ALL>();
     SyncFunc<AscendC::HardEvent::MTE2_S>();
     uint64_t rdmaAddr = (uint64_t)(hccl_.GetWindowsOutAddr(rankId_) + halfWinSize_ * bufferId_ +
@@ -681,133 +799,96 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
     scaleOutWindow_.SetGlobalBuffer((__gm__ ExpandXType *)rdmaAddr);  // 16bit
     localOutWindow_.SetGlobalBuffer((__gm__ ExpandXType *)rdmaAddr);
     LocalTensor<uint64_t> rdmaFlagLocal = statusBuf_.Get<uint64_t>();
-    rdmaFlagLocal(0) = RDMA_TOKEN_ARRIVED_FLAG + magicValue;
+    rdmaFlagLocal(0) = arrivedTag_;
     PipeBarrier<PIPE_ALL>();
-    int offsetPre = 0;
-    offsetIndex = 0U;
-
-    // 计算offsetIndex,copyNum,dataOffset,scaleOffset
-    uint32_t listLen = 64;  // maxLocalBs / coreNumPerServer;
-    uint32_t offsetIndexs[65];
-    uint32_t copyNums[65];
-    uint32_t dataOffsets[65];
-    uint32_t scaleOffsets[65];
-    uint32_t totalCopyLen = 0;
-    uint32_t processNum_ = 0;
-    // 每个核使用的链路要岔开，不能有冲突
-    for (uint32_t i = 0U; i < maxLocalBs; i++) {
-        if ((i % coreNumPerServer) == (coreIdx_ % coreNumPerServer)) {
-            int offsetCur = static_cast<int32_t>(countReduceLocal.GetValue(i));
-            uint32_t dataOffset = i * (axisH_ / 2U + scaleNumAlign);  // uint8的数据
-            if (i != 0U) {
-                offsetPre = static_cast<int32_t>(countReduceLocal.GetValue(i - 1));
-            }
-            int copyNum = offsetCur - offsetPre;
-            if (copyNum <= 0) {
-                break;
-            }
-            offsetIndex = static_cast<uint32_t>(offsetPre);
-
-            offsetIndexs[processNum_] = offsetIndex;
-            copyNums[processNum_] = static_cast<uint32_t>(copyNum);
-            dataOffsets[processNum_] = dataOffset;
-            totalCopyLen += static_cast<uint32_t>(copyNum);
-            processNum_++;
+    // The fixed layout interleaves tokens across cores. Use adjacent prefix counts to get each row range without
+    // buffering the entire token list.
+    // For example, EP64 assigns four packing cores to each destination, so each core handles at most 128 of the 512
+    // tokens.
+    uint32_t tokenOffset = coreIdx_ % coreNumPerServer;
+    for (; tokenOffset < maxLocalBs; tokenOffset += coreNumPerServer) {
+        const int32_t begin = tokenOffset == 0U ? 0 : countReduceLocal.GetValue(tokenOffset - 1U);
+        const int32_t end = countReduceLocal.GetValue(tokenOffset);
+        const int32_t copyNum = end - begin;
+        if (copyNum <= 0) {
+            break;
         }
-    }
+        for (int32_t offsetIndex = begin; offsetIndex < end; ++offsetIndex) {
+            uint32_t targetIpcRank = offsetReduceLocal.GetValue(offsetIndex) / (globalBs * axisK_);
+            uint32_t targetIpcOffset = offsetReduceLocal.GetValue(offsetIndex) % (globalBs * axisK_) * axisH_;
+            uint64_t copyAddr = shareAddreRank[targetIpcRank % SERVER_RANK_SIZE] +
+                                static_cast<uint64_t>(targetRankId_ * ipcSliceSize) +
+                                static_cast<uint64_t>(IPC_DATA_OFFSET);
+            shareMemGlobal_.SetGlobalBuffer((__gm__ ExpandXType *)copyAddr);
+            SyncFunc<AscendC::HardEvent::MTE3_MTE2>();
+            DataCopy(dataInLocal, shareMemGlobal_[targetIpcOffset], axisH_);
+            SyncFunc<AscendC::HardEvent::MTE2_MTE3>();
+            DataCopy(localOutWindow_[offsetIndex * axisH_], dataInLocal, axisH_);
+            SyncFunc<HardEvent::MTE3_S>();
+        }
+        const uint32_t dataOffset = tokenOffset * (axisH_ / 2U + scaleNumAlign);
+        if constexpr (DynamicQuant && std::is_same<ExpandXTransType, int8_t>::value) {
+            if constexpr (std::is_same<ExpandXType, half>::value) {
+                PipeBarrier<PIPE_V>();
+                Cast(sumHalfLocal, sumFloatLocal, AscendC::RoundMode::CAST_RINT, axisH_);
+                PipeBarrier<PIPE_V>();
+                Abs(absScaleTensor, sumHalfLocal, axisH_);
+                PipeBarrier<PIPE_V>();
+                BlockReduceMax(reduceMaxOutTensor, absScaleTensor, repeatNum, mask, 1, 1, 8);  // g16
+                PipeBarrier<PIPE_V>();
+                SyncFunc<AscendC::HardEvent::MTE3_V>();
+                Muls(scaleData, reduceMaxOutTensor, scaleMulVal, scaleNum);  // 1/scale = dmax / 127
+                PipeBarrier<PIPE_V>();
+                Brcb(absScaleTensor, scaleData, repeatNum, {1, 8});  // Fill the scale values.
+                PipeBarrier<PIPE_V>();
 
-    uint32_t processTokenNum = 0;
-    uint32_t offsetIndexStart = offsetIndexs[processTokenNum];
-    offsetIndex = offsetIndexs[processTokenNum];
-    uint32_t copyNum = copyNums[processTokenNum];
-    uint32_t dataOffset = dataOffsets[processTokenNum];
+                Div(sumHalfLocal, sumHalfLocal, absScaleTensor, axisH_);  // data_fp16/(1/scale)
+                PipeBarrier<PIPE_V>();
+                Cast(castDataInt8, sumHalfLocal, RoundMode::CAST_RINT, axisH_);  // Convert fp16 to int8, rounding to nearest with ties to even.
+                PipeBarrier<PIPE_V>();
 
-    uint32_t tokenOffset = 0;
-    for (uint32_t i = 0U; i < totalCopyLen; i++) {
-        uint32_t targetIpcRank = offsetReduceLocal.GetValue(offsetIndex) / (globalBs * axisK_);
-        uint32_t targetIpcOffset = offsetReduceLocal.GetValue(offsetIndex) % (globalBs * axisK_) * axisH_;
-        uint64_t copyAddr = shareAddreRank[targetIpcRank % SERVER_RANK_SIZE] +
-                            static_cast<uint64_t>(targetRankId_ * ipcSliceSize) +
-                            static_cast<uint64_t>(IPC_DATA_OFFSET);
-        shareMemGlobal_.SetGlobalBuffer((__gm__ ExpandXType *)copyAddr);
-        SyncFunc<AscendC::HardEvent::MTE3_MTE2>();
-        DataCopy(dataInLocal, shareMemGlobal_[targetIpcOffset], axisH_);
-        SyncFunc<AscendC::HardEvent::MTE2_MTE3>();
-        DataCopy(localOutWindow_[offsetIndex * axisH_], dataInLocal, axisH_);
-        SyncFunc<HardEvent::MTE3_S>();
-
-        offsetIndex += 1U;
-        if ((offsetIndex - offsetIndexStart) == copyNum) {
-            tokenOffset = coreNumPerServer * processTokenNum + coreIdx_ % coreNumPerServer;
-            if constexpr (DynamicQuant && std::is_same<ExpandXTransType, int8_t>::value) {
-                if constexpr (std::is_same<ExpandXType, half>::value) {
-                    PipeBarrier<PIPE_V>();
-                    Cast(sumHalfLocal, sumFloatLocal, AscendC::RoundMode::CAST_RINT, axisH_);
-                    PipeBarrier<PIPE_V>();
-                    Abs(absScaleTensor, sumHalfLocal, axisH_);
-                    PipeBarrier<PIPE_V>();
-                    BlockReduceMax(reduceMaxOutTensor, absScaleTensor, repeatNum, mask, 1, 1, 8);  // g16
-                    PipeBarrier<PIPE_V>();
-                    SyncFunc<AscendC::HardEvent::MTE3_V>();
-                    Muls(scaleData, reduceMaxOutTensor, scaleMulVal, scaleNum);  // 1/scale = dmax / 127
-                    PipeBarrier<PIPE_V>();
-                    Brcb(absScaleTensor, scaleData, repeatNum, {1, 8});  // 填充scale值
-                    PipeBarrier<PIPE_V>();
-
-                    Div(sumHalfLocal, sumHalfLocal, absScaleTensor, axisH_);  // data_fp16/(1/scale)
-                    PipeBarrier<PIPE_V>();
-                    Cast(castDataInt8, sumHalfLocal, RoundMode::CAST_RINT, axisH_);  // fp16->int8 四舍六入五成双
-                    PipeBarrier<PIPE_V>();
-
-                    SyncFunc<AscendC::HardEvent::V_MTE3>();
-                    DataCopy(localOutWindow_[dataOffset], dataInLocal, axisH_ / 2 + scaleNumAlign);  // int8数据+scale值
-                    PipeBarrier<PIPE_MTE3>();
-                    DataCopy(shareFlagGlobal_[(serverId_ + 1) * FLAG_TOTAL_SIZE + tokenOffset * FLAG_SINGLE_CNT],
-                             rdmaFlagLocal, FLAG_SINGLE_CNT);
-                } else {
-                    PipeBarrier<PIPE_V>();
-                    Abs(castInFloatLocal, sumFloatLocal, axisH_);  // 求fp32张量的绝对值
-                    PipeBarrier<PIPE_V>();
-                    BlockReduceMax(reduceMaxTensorFloat, castInFloatLocal, repeatNum, mask, 1, 1, 8);  // fp32的g16
-                    PipeBarrier<PIPE_V>();
-                    Muls(reduceMaxTensorFloat, reduceMaxTensorFloat, scaleMulVal, scaleNum);  // scale = dmax * 1/127
-                    PipeBarrier<PIPE_V>();
-                    Brcb(castInFloatLocal, reduceMaxTensorFloat, repeatNum, {1, 8});  // 填充fp32的scale值
-                    PipeBarrier<PIPE_V>();
-                    Div(sumFloatLocal, sumFloatLocal, castInFloatLocal, axisH_);  // data_fp32/(1/scale)
-                    PipeBarrier<PIPE_V>();
-                    SyncFunc<AscendC::HardEvent::MTE3_V>();
-                    Cast(scaleData, reduceMaxTensorFloat, RoundMode::CAST_RINT, scaleNum);  // 1/scale从fp32量化成bf16
-                    PipeBarrier<PIPE_V>();
-                    Cast(halfLocal, sumFloatLocal, RoundMode::CAST_RINT, axisH_);  // token数据fp32->bf16 四舍六入五成双
-                    PipeBarrier<PIPE_V>();
-                    Cast(castDataInt8, halfLocal, RoundMode::CAST_RINT, axisH_);  // token数据bf16->int8 四舍六入五成双
-                    PipeBarrier<PIPE_V>();
-                    SyncFunc<AscendC::HardEvent::V_MTE3>();
-                    DataCopy(localOutWindow_[dataOffset], dataInLocal, axisH_ / 2 + scaleNumAlign);  // int8数据+scale值
-                    PipeBarrier<PIPE_MTE3>();
-                    DataCopy(shareFlagGlobal_[(serverId_ + 1) * FLAG_TOTAL_SIZE + tokenOffset * FLAG_SINGLE_CNT],
-                             rdmaFlagLocal, FLAG_SINGLE_CNT);
-                }
-            } else {
-                rdmaFlagLocal(1) = (uint64_t)copyNum;
-                SyncFunc<HardEvent::S_MTE3>();
-                DataCopy(shareFlagGlobal_[(serverId_ + 1) * FLAG_TOTAL_SIZE + tokenOffset * FLAG_SINGLE_CNT],
-                         rdmaFlagLocal, FLAG_SINGLE_CNT);
+                SyncFunc<AscendC::HardEvent::V_MTE3>();
+                DataCopy(localOutWindow_[dataOffset], dataInLocal, axisH_ / 2 + scaleNumAlign);  // int8 data and scales
                 PipeBarrier<PIPE_MTE3>();
+                DataCopy(shareFlagGlobal_[(serverId_ + 1) * tokenFlagStride_ + tokenOffset * FLAG_SINGLE_CNT],
+                         rdmaFlagLocal, FLAG_SINGLE_CNT);
+            } else {
+                PipeBarrier<PIPE_V>();
+                Abs(castInFloatLocal, sumFloatLocal, axisH_);  // Absolute values of the fp32 tensor
+                PipeBarrier<PIPE_V>();
+                BlockReduceMax(reduceMaxTensorFloat, castInFloatLocal, repeatNum, mask, 1, 1, 8);  // fp32 g16
+                PipeBarrier<PIPE_V>();
+                Muls(reduceMaxTensorFloat, reduceMaxTensorFloat, scaleMulVal, scaleNum);  // scale = dmax * 1/127
+                PipeBarrier<PIPE_V>();
+                Brcb(castInFloatLocal, reduceMaxTensorFloat, repeatNum, {1, 8});  // Fill the fp32 scales.
+                PipeBarrier<PIPE_V>();
+                Div(sumFloatLocal, sumFloatLocal, castInFloatLocal, axisH_);  // data_fp32/(1/scale)
+                PipeBarrier<PIPE_V>();
+                SyncFunc<AscendC::HardEvent::MTE3_V>();
+                Cast(scaleData, reduceMaxTensorFloat, RoundMode::CAST_RINT, scaleNum);  // Quantize 1/scale from fp32 to bf16.
+                PipeBarrier<PIPE_V>();
+                Cast(halfLocal, sumFloatLocal, RoundMode::CAST_RINT, axisH_);  // Convert token data from fp32 to bf16, rounding to nearest with ties to even.
+                PipeBarrier<PIPE_V>();
+                Cast(castDataInt8, halfLocal, RoundMode::CAST_RINT, axisH_);  // Convert bf16 to int8, rounding to nearest with ties to even.
+                PipeBarrier<PIPE_V>();
+                SyncFunc<AscendC::HardEvent::V_MTE3>();
+                DataCopy(localOutWindow_[dataOffset], dataInLocal, axisH_ / 2 + scaleNumAlign);  // int8 data and scales
+                PipeBarrier<PIPE_MTE3>();
+                DataCopy(shareFlagGlobal_[(serverId_ + 1) * tokenFlagStride_ + tokenOffset * FLAG_SINGLE_CNT],
+                         rdmaFlagLocal, FLAG_SINGLE_CNT);
             }
-            processTokenNum++;
-            copyNum = copyNums[processTokenNum];
-            dataOffset = dataOffsets[processTokenNum];
-            offsetIndex = offsetIndexs[processTokenNum];
-            offsetIndexStart = offsetIndex;
+        } else {
+            rdmaFlagLocal(1) = (uint64_t)copyNum;
+            SyncFunc<HardEvent::S_MTE3>();
+            DataCopy(shareFlagGlobal_[(serverId_ + 1) * tokenFlagStride_ + tokenOffset * FLAG_SINGLE_CNT],
+                     rdmaFlagLocal, FLAG_SINGLE_CNT);
+            PipeBarrier<PIPE_MTE3>();
         }
     }
     PipeBarrier<PIPE_ALL>();
-    rdmaFlagLocal(0) = RDMA_TOKEN_END_FLAG + magicValue;
-    tokenOffset = coreNumPerServer * processTokenNum + coreIdx_ % coreNumPerServer;
+    rdmaFlagLocal(0) = endTag_;
     SyncFunc<HardEvent::S_MTE3>();
-    DataCopy(shareFlagGlobal_[(serverId_ + 1) * FLAG_TOTAL_SIZE + tokenOffset * FLAG_SINGLE_CNT], rdmaFlagLocal,
+    DataCopy(shareFlagGlobal_[(serverId_ + 1) * tokenFlagStride_ + tokenOffset * FLAG_SINGLE_CNT], rdmaFlagLocal,
              FLAG_SINGLE_CNT);
     SyncAll<true>();
 }
@@ -843,19 +924,21 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
                                       checkServer * rankSizeOnWin_ * SERVER_RANK_SIZE);
     uint64_t dstrdmaAddr = (uint64_t)(hccl_.GetWindowsInAddr(tragRankId) + halfWinSize_ * bufferId_ +
                                       (rankId_ / SERVER_RANK_SIZE) * rankSizeOnWin_ * SERVER_RANK_SIZE);
+    // Each submitter polls one destination. copySum identifies the next token. READY permits the transfer and END stops
+    // polling for this round.
     while (!stopFlag) {
         copyOnceNum = 0;
         while (true) {
-            DataCopy(checkRdmaLocal[64],
-                     shareFlagGlobal_[(checkServer + 1) * FLAG_TOTAL_SIZE + copySum * FLAG_SINGLE_CNT],
+            DataCopy(checkRdmaLocal,
+                     shareFlagGlobal_[(checkServer + 1) * tokenFlagStride_ + copySum * FLAG_SINGLE_CNT],
                      FLAG_SINGLE_CNT);
             SyncFunc<HardEvent::MTE2_S>();
-            uint64_t rdmaFlag = checkRdmaLocal.GetValue(64);
-            if (rdmaFlag == (RDMA_TOKEN_ARRIVED_FLAG + magicValue)) {
+            uint64_t rdmaFlag = checkRdmaLocal.GetValue(0);
+            if (rdmaFlag == arrivedTag_) {
                 copySum++;
-                copyOnceNum = checkRdmaLocal.GetValue(65);
+                copyOnceNum = checkRdmaLocal.GetValue(1);
                 break;
-            } else if (rdmaFlag == (RDMA_TOKEN_END_FLAG + magicValue)) {
+            } else if (rdmaFlag == endTag_) {
                 stopFlag = true;
                 break;
             }
@@ -971,11 +1054,11 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
     baseBuffOffset += sizeof(ExpandIdxType) * RoundUp(processNum * axisK_, B32_PER_BLOCK);
     preloadOffset = baseBuffOffset;
 
-    DataCopy(countReduceLocal_, countOuterGlobal_, RoundUp(axisBS_, B32_PER_BLOCK));
-    DataCopy(offsetReduceLocal_, offsetOuterGlobal_, RoundUp(axisBS_ * serverNum, B32_PER_BLOCK));
-    DataCopy(countPerServerReduceLocal_, countPerServerOuterGlobal_, RoundUp(axisBS_ * serverNum, B32_PER_BLOCK));
-    DataCopy(expandScalesLocal_, expandScalesGlobal_[startBs * axisK_], RoundUp(processNum * axisK_, B32_PER_BLOCK));
-    DataCopy(expertIdsLocal_, expertIdsGlobal_[startBs * axisK_], RoundUp(processNum * axisK_, B32_PER_BLOCK));
+    CopyMetadata(countReduceLocal_, countOuterGlobal_, axisBS_);
+    CopyMetadata(offsetReduceLocal_, offsetOuterGlobal_, axisBS_ * serverNum);
+    CopyMetadata(countPerServerReduceLocal_, countPerServerOuterGlobal_, axisBS_ * serverNum);
+    CopyMetadata(expandScalesLocal_, expandScalesGlobal_[startBs * axisK_], processNum * axisK_);
+    CopyMetadata(expertIdsLocal_, expertIdsGlobal_[startBs * axisK_], processNum * axisK_);
     SyncFunc<AscendC::HardEvent::MTE2_S>();
     offsetIndex = 0U;
     if (startBs != 0U) {
@@ -1186,10 +1269,12 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
     if ASCEND_IS_AIV {
         GM2IPC();  // 前 worldSize个核执行：1. 重排token；2.通过IPC通信将token拷贝到目标rank的共享内存上；
         WaitIPC();  // 前8个核执行，通过IPC接收机内其他rank发来的status
-        stepCoreNum = IPC_REDUCE_USED_CORE_NUM;
-        if (coreIdx_ < stepCoreNum) {
+        stepCoreNum = remotePackLanes_ != 0U ? aivNum_ - serverNum : IPC_REDUCE_USED_CORE_NUM;
+        // The stock layout gives each destination the same number of packing cores. Spare cores only synchronize.
+        const uint32_t packCores = remotePackLanes_ != 0U ? stepCoreNum : (stepCoreNum / serverNum) * serverNum;
+        if (coreIdx_ < packCores) {
             SumToWindow();
-        } else if (coreIdx_ < (stepCoreNum + serverNum)) {
+        } else if (coreIdx_ >= stepCoreNum && coreIdx_ < stepCoreNum + serverNum) {
             AlltoAllServerDispatch();
         } else {
             SyncAll<true>();
