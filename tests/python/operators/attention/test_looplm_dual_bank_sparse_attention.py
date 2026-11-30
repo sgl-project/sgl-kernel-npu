@@ -198,14 +198,18 @@ def test_scale_boundaries(kv_len):
     # (1M). Expectations use independent per-index Python arithmetic.
     bs = 128
     npages = pages_for_length(kv_len, bs)
-    block_table = torch.randperm(npages, generator=torch.Generator().manual_seed(42))
+    # Pin to CPU: the public-interface conftest switches the default device to
+    # NPU, and a CPU generator is not valid for an NPU randperm. This is a
+    # pure index-arithmetic test, so keep every tensor on CPU explicitly.
+    gen = torch.Generator(device="cpu").manual_seed(42)
+    block_table = torch.randperm(npages, generator=gen, device="cpu")
     block_table = block_table.to(torch.int32).unsqueeze(0)
     probes = [0, kv_len - 1, kv_len, kv_len + 127, -1]
     rows, valid = resolve_paged_indices(
-        torch.tensor([probes], dtype=torch.int32),
+        torch.tensor([probes], dtype=torch.int32, device="cpu"),
         block_table,
-        torch.tensor([0]),
-        torch.tensor([kv_len]),
+        torch.tensor([0], device="cpu"),
+        torch.tensor([kv_len], device="cpu"),
         bs,
     )
     assert valid[0].tolist() == [True, True, False, False, False]
@@ -276,6 +280,7 @@ def generate_dual_bank_data(
     page_size=4,
     seed=42,
     mask_all_rows=(),
+    pad_rows=0,
     dtype=torch.bfloat16,
 ):
     """Random dual-bank inputs on a shared NON-identity page table.
@@ -283,6 +288,9 @@ def generate_dual_bank_data(
     ``mask_all_rows`` lists row ids whose top-k AND window indices are all
     -1 (fully masked). Window indices come from the public helper applied to
     each row's sequence position (the last q_len positions of its request).
+    ``pad_rows`` appends DP/graph-style padding rows past the real token
+    count: their index rows hold plausible values (valid-looking top-k, a
+    window ending at position 0) that the operator must mask away.
     """
     torch.manual_seed(seed)
     batch, tokens = len(q_lens), sum(q_lens)
@@ -328,6 +336,21 @@ def generate_dual_bank_data(
     for t in mask_all_rows:
         window_indices[t] = -1
     data["window_indices"] = window_indices
+    if pad_rows:
+        # Padding rows: garbage-but-plausible content. The top-k rows hold
+        # valid-looking zeros and the window rows end at position 0, so an
+        # operator that failed to mask them would produce normal-looking
+        # attention over the last request's first tokens.
+        pad_query = torch.randn(pad_rows, heads, d, dtype=dtype)
+        pad_rope = torch.randn(pad_rows, heads, dr, dtype=dtype)
+        pad_topk = torch.zeros(pad_rows, 1, topk, dtype=torch.int32)
+        pad_window = build_loop_window_indices(
+            torch.zeros(pad_rows, dtype=torch.long), window
+        )
+        data["query"] = torch.cat([data["query"], pad_query])
+        data["query_rope"] = torch.cat([data["query_rope"], pad_rope])
+        data["topk_indices"] = torch.cat([data["topk_indices"], pad_topk])
+        data["window_indices"] = torch.cat([data["window_indices"], pad_window])
     return data
 
 
@@ -348,7 +371,10 @@ def _naive_union_softmax(data, banks):
     out = torch.zeros(tokens, heads, d)
     maxs = torch.full((tokens, heads), float("-inf"))
     sums = torch.zeros(tokens, heads)
+    real_rows = int(data["actual_seq_qlen"].sum())
     for t in range(tokens):
+        if t >= real_rows:
+            continue  # padding row: stays out=0 / max=-inf / sum=0
         b = int(request_of_row[t])
         keys, values = [], []
         for kv, kr, indices in banks:
@@ -534,6 +560,38 @@ def test_structure_rejections():
         _call_public({**data, "scale": -1.0})
 
 
+def test_padding_rows_masked():
+    # DP/graph-padded TND buffer: trailing rows past sum(actual_seq_qlen) are
+    # legal inputs; every impl computes them with clamped reads and masks
+    # their outputs to out=0 / max=-inf / sum=0.
+    data = generate_dual_bank_data(
+        q_lens=[2, 2], kv_lens=[11, 6], page_size=4, pad_rows=3
+    )
+    assert data["query"].shape[0] == 7
+    assert int(data["actual_seq_qlen"].sum()) == 4
+    out, m, s = _call_public(data)
+    assert_accuracy((out, m, s), _naive_dual(data), standard=_STD)
+    assert out[4:].abs().max().item() == 0
+    assert s[0, 4:].abs().max().item() == 0
+    assert torch.isinf(m[0, 4:]).all() and (m[0, 4:] < 0).all()
+    # Real rows are unaffected by the padding. Compared within tolerance
+    # rather than bitwise: the batched kernels may tile T=7 and T=4
+    # differently on device, which is legal and unrelated to masking.
+    real = generate_dual_bank_data(q_lens=[2, 2], kv_lens=[11, 6], page_size=4)
+    out_real, m_real, s_real = _call_public(real)
+    assert_accuracy(
+        (out[:4], m[:, :4], s[:, :4]), (out_real, m_real, s_real), standard=_STD
+    )
+
+
+def test_structure_allows_trailing_padding():
+    # sum(actual_seq_qlen) < T is legal (padding); sum > T still raises.
+    data = generate_dual_bank_data(q_lens=[2], kv_lens=[6], pad_rows=2)
+    _call_public(data)  # must not raise
+    with pytest.raises(ValueError, match="actual_seq_qlen"):
+        _call_public({**data, "actual_seq_qlen": torch.tensor([6], dtype=torch.int32)})
+
+
 # ---------------------------------------------------------------------------
 # Kernel-frame model: bit-faithful CPU validation of the fused kernel's
 # fixed-reference softmax algorithm (no NPU required).
@@ -545,8 +603,10 @@ _MASKED_BIAS = -3.402823466e38  # -FLT_MAX, the kernel's masked-candidate bias
 def _kernel_frame_model(data, tile):
     """CPU model of the fused kernel's online-softmax frame, tile by tile.
 
-    Replicates the device algorithm exactly: the exp reference is the first
-    bank-1 tile's row max (guarded to 0 when that tile is fully masked),
+    Replicates the device algorithm exactly: the exp reference is the row max
+    of the first tile with any valid candidate (tracked per row through a
+    sentinel-initialized slot; tiles before it are fully masked and use 0,
+    which is safe because their probabilities are all exp(-FLT_MAX) = 0),
     masked candidates carry the -FLT_MAX bias, probabilities are cast to
     bf16 before the PV accumulation while the denominator keeps fp32, and
     the job-end fold converts the denominator into the global-max frame.
@@ -565,22 +625,24 @@ def _kernel_frame_model(data, tile):
     out = torch.zeros(tokens, heads, d)
     maxs = torch.full((tokens, heads), float("-inf"))
     sums = torch.zeros(tokens, heads)
+    real_rows = int(data["actual_seq_qlen"].sum())
     for t in range(tokens):
         b = int(request_of_row[t])
+        padding = t >= real_rows  # kernel forces the bias fully masked
         banks = [
             (data["prefix_kv"], data["prefix_kr"], data["topk_indices"][t, 0]),
             (data["current_kv"], data["current_kr"], data["window_indices"][t, 0]),
         ]
         kv_flat = [kv.reshape(-1, kv.shape[-1]).float() for kv, _, _ in banks]
         kr_flat = [kr.reshape(-1, kr.shape[-1]).float() for _, kr, _ in banks]
-        ref = None
+        ref_state = torch.full((heads,), _MASKED_BIAS)  # sentinel = unset
         den = torch.zeros(heads)
         acc = torch.zeros(heads, d)
         tile_maxes = []
         for bank, (_, _, indices) in enumerate(banks):
             for start in range(0, indices.numel(), tile):
                 idx = indices[start : start + tile].long()
-                valid = (idx >= 0) & (idx < kv_lens[b])
+                valid = (idx >= 0) & (idx < kv_lens[b]) & (not padding)
                 rows = torch.zeros(idx.numel(), dtype=torch.long)
                 if valid.any():
                     page = (idx[valid] // page_size).clamp(max=block_table.shape[1] - 1)
@@ -592,11 +654,19 @@ def _kernel_frame_model(data, tile):
                 x = torch.where(valid.unsqueeze(0), x, torch.full_like(x, _MASKED_BIAS))
                 tile_max = x.amax(dim=-1)
                 tile_maxes.append(tile_max)
-                if ref is None:
-                    # Empty-first-tile guard: reference 0 keeps exp() finite.
-                    ref = torch.where(
-                        tile_max == _MASKED_BIAS, torch.zeros_like(tile_max), tile_max
-                    )
+                # Reference state machine: the first non-empty tile's row max
+                # becomes the reference; tiles before it are fully masked, so
+                # their reference (0) never produces a nonzero probability.
+                tile_empty = tile_max == _MASKED_BIAS
+                ref_unset = ref_state == _MASKED_BIAS
+                ref = torch.where(
+                    ref_unset,
+                    torch.where(tile_empty, torch.zeros_like(tile_max), tile_max),
+                    ref_state,
+                )
+                ref_state = torch.where(
+                    ref_unset, torch.where(tile_empty, ref_state, tile_max), ref_state
+                )
                 p = torch.exp(x - ref.unsqueeze(-1))
                 den = den + p.sum(dim=-1)
                 acc = acc + p.to(torch.bfloat16).float() @ kv_flat[bank][rows]
@@ -605,7 +675,9 @@ def _kernel_frame_model(data, tile):
         rcp = torch.where(den > 0, 1.0 / den, torch.zeros_like(den))
         out[t] = acc * rcp.unsqueeze(-1)
         maxs[t] = torch.where(empty, torch.full_like(m_g, float("-inf")), m_g)
-        sums[t] = torch.where(empty, torch.zeros_like(den), den * torch.exp(ref - m_g))
+        sums[t] = torch.where(
+            empty, torch.zeros_like(den), den * torch.exp(ref_state - m_g)
+        )
     return out.to(query.dtype), maxs.unsqueeze(0), sums.unsqueeze(0)
 
 
@@ -694,6 +766,64 @@ def test_kernel_frame_model_empty_bank1():
     assert_accuracy(_kernel_frame_model(data, 4), _call_public(data), standard=_STD)
 
 
+def test_kernel_frame_model_padding_rows():
+    # The model replicates the kernel's forced-fully-masked bias for padding
+    # rows; both must agree with the reference on a padded batch.
+    data = generate_dual_bank_data(
+        q_lens=[2, 1],
+        kv_lens=[10, 7],
+        heads=4,
+        d=32,
+        dr=16,
+        topk=8,
+        window=4,
+        page_size=2,
+        pad_rows=2,
+    )
+    assert_accuracy(_kernel_frame_model(data, 4), _call_public(data), standard=_STD)
+
+
+def test_kernel_frame_model_large_logits_empty_bank1():
+    # Overflow stress: bank 1 fully masked AND window logits beyond exp()
+    # range. A zero reference would compute exp(logit) = inf -> NaN; the
+    # first-non-empty-tile reference keeps the frame exact. The reference
+    # max asserts the fixture really exceeds the fp32 exp range (~88).
+    data = generate_dual_bank_data(
+        q_lens=[1],
+        kv_lens=[200],
+        heads=4,
+        d=512,
+        dr=64,
+        topk=8,
+        window=4,
+        page_size=4,
+    )
+    data["topk_indices"] = torch.full_like(data["topk_indices"], -1)
+    data["query"] = (data["query"].float() * 60).to(data["query"].dtype)
+    assert _call_public(data)[1].max().item() > 88
+    assert_accuracy(_kernel_frame_model(data, 4), _call_public(data), standard=_STD)
+
+
+def test_kernel_frame_model_large_logits_scattered_padding():
+    # Tile 0 fully masked while later bank-1 tiles hold valid candidates
+    # (scattered -1 padding, not left-aligned): the reference must come from
+    # the first non-empty tile, not from a degenerate 0.
+    data = generate_dual_bank_data(
+        q_lens=[1],
+        kv_lens=[600],
+        heads=4,
+        d=512,
+        dr=64,
+        topk=16,
+        window=4,
+        page_size=4,
+    )
+    data["topk_indices"][:, :, :8] = -1  # valid entries start in tile 1
+    data["query"] = (data["query"].float() * 60).to(data["query"].dtype)
+    assert _call_public(data)[1].max().item() > 88
+    assert_accuracy(_kernel_frame_model(data, 8), _call_public(data), standard=_STD)
+
+
 # ---------------------------------------------------------------------------
 # Fused CCE kernel on NPU (arch35): public-interface accuracy/performance.
 # ---------------------------------------------------------------------------
@@ -759,6 +889,16 @@ def _to_npu(data):
             ),
             id="masked-rows",
         ),
+        pytest.param(
+            dict(
+                q_lens=[2, 1],
+                kv_lens=[3000, 2600],
+                page_size=128,
+                pad_rows=2,
+                **CCE_DIMS,
+            ),
+            id="padded-batch",
+        ),
     ],
 )
 def test_cce_matches_torch_native(cfg):
@@ -786,6 +926,28 @@ def test_cce_empty_bank1():
         )
     )
     data["topk_indices"] = torch.full_like(data["topk_indices"], -1)
+    check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs=data,
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_NPU,
+    )
+
+
+@requires_npu
+def test_cce_large_logits_empty_bank1():
+    """Empty bank 1 with window logits beyond the fp32 exp range: the
+    first-non-empty-tile reference must keep exp() finite (a zero reference
+    would overflow to inf and produce NaN)."""
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    data = _to_npu(
+        generate_dual_bank_data(q_lens=[1], kv_lens=[2000], page_size=128, **CCE_DIMS)
+    )
+    data["topk_indices"] = torch.full_like(data["topk_indices"], -1)
+    data["query"] = (data["query"].float() * 60).to(data["query"].dtype)
+    assert data["query"].float().abs().max().item() > 100  # fixture sanity
     check_accuracy(
         looplm_dual_bank_sparse_attention,
         kwargs=data,
@@ -884,7 +1046,8 @@ def test_cce_rejections():
 
 @requires_npu
 def test_cce_performance():
-    """Decode-shaped baseline: CCE kernel vs the torch_native combination."""
+    """Decode-shaped baseline: profiles both the CCE kernel and the
+    torch_native combination on the same inputs (one CSV row per impl)."""
     from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
 
     data = _to_npu(
@@ -895,14 +1058,15 @@ def test_cce_performance():
             **CCE_DIMS,
         )
     )
-    executor = check_accuracy(
-        looplm_dual_bank_sparse_attention,
-        kwargs=data,
-        impl="cce",
-        impl_ref="torch_native",
-        standard=_STD_NPU,
-    )
-    check_performance(executor, enable_perf=True)
+    for impl, impl_ref in (("cce", "torch_native"), ("torch_native", "cce")):
+        executor = check_accuracy(
+            looplm_dual_bank_sparse_attention,
+            kwargs=data,
+            impl=impl,
+            impl_ref=impl_ref,
+            standard=_STD_NPU,
+        )
+        check_performance(executor, enable_perf=True)
 
 
 def test_shared_indexer_indices_deterministic():

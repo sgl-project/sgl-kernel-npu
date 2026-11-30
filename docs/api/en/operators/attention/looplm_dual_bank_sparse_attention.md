@@ -72,6 +72,13 @@ Returns `(out, softmax_max, softmax_sum)`;
 `softmax_max + log(softmax_sum)` is the natural-log LSE. A fully masked row
 returns `out=0`, `softmax_max=-inf` and `softmax_sum=0`.
 
+Trailing DP/graph padding rows (`t >= sum(actual_seq_qlen)`) are legal in a
+TND buffer: every implementation computes them with clamped reads and masks
+their outputs to `out=0`, `softmax_max=-inf`, `softmax_sum=0` — the same
+encoding as a fully masked row — so no meaningless values reach downstream
+collectives. Callers may also slice the padding away before or after the
+call.
+
 ## Parameters and returns
 
 `T` is the total number of packed TND query tokens, `B` the batch (request)
@@ -90,7 +97,7 @@ page count and `Bs` the page size.
 | `topk_indices` | `[T, 1, K]` | INT32 | Bank-1 logical positions, `-1` masked. |
 | `window_indices` | `[T, 1, W]` | INT32 | Bank-2 logical positions (causal window), `-1` masked. |
 | `block_table` | `[B, max_pages]` | INT32 | Request-to-page mapping shared by both banks. |
-| `actual_seq_qlen` | `[B]` | INT32 | Per-request query lengths (TND varlen). |
+| `actual_seq_qlen` | `[B]` | INT32 | Per-request query lengths (TND varlen); the sum must not exceed T, trailing rows are padding. |
 | `actual_seq_lengths_kv` | `[B]` | INT32 | Per-request valid KV lengths. |
 | `scale` | — | float | Softmax scale, finite and positive. |
 | `impl` | — | `"auto"` | Keyword-only: `auto`, `cce`, `torch_native`. |
@@ -131,6 +138,12 @@ cross-bank merge. Input contract:
 
 For anything outside this contract, call `torch_native` instead. FP8 KV is
 not supported in this iteration.
+
+Numerical note: the softmax uses a fixed-reference online frame whose
+reference is the row max of the first tile with any valid candidate (leading
+fully-masked tiles never degenerate the reference to 0); logits exceeding
+that reference by ~88 or more overflow exp() (unreachable for bf16 inputs
+at scale~1/16).
 
 ## Example
 

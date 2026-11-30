@@ -5,7 +5,9 @@ reads the paired cycle-0 slot's paged pool at ``topk_indices``; bank 2 reads
 the current layer's paged pool at ``window_indices`` (the causal sliding
 window). Both index sets hold logical token positions resolved through
 ``block_table``. Returns ``(out, softmax_max, softmax_sum)``; the LSE is
-``softmax_max + log(softmax_sum)``.
+``softmax_max + log(softmax_sum)``. Trailing TND rows past
+``sum(actual_seq_qlen)`` are padding: computed with clamped reads and masked
+to out=0 / max=-inf / sum=0 by every impl.
 
 Implementation notes:
 - ``cce`` is the fused CCE kernel (arch35 only): one online pass over both
@@ -78,8 +80,8 @@ def _check_structure(
     batch = block_table.shape[0]
     if actual_seq_qlen.numel() != batch or actual_seq_lengths_kv.numel() != batch:
         raise ValueError("sequence lengths must have one entry per block_table row")
-    if int(actual_seq_qlen.sum()) != tokens:
-        raise ValueError("sum(actual_seq_qlen) must equal the query token count")
+    if int(actual_seq_qlen.sum()) > tokens:
+        raise ValueError("sum(actual_seq_qlen) must not exceed the query token count")
 
 
 @register_impl(_OP, "auto", supported_generations={Generation.ARCH35})
@@ -204,6 +206,12 @@ def looplm_dual_bank_sparse_attention(
     ``query``/``query_rope`` are bf16 TND rows; pools are PA_BSND bf16;
     indices are int32 logical positions (-1 masked); ``scale`` is a finite
     positive float. forward-only; T=0 returns empty tensors without work.
+
+    Trailing rows past ``sum(actual_seq_qlen)`` are DP/graph padding: every
+    impl computes them with clamped reads and masks their outputs to
+    out=0 / softmax_max=-inf / softmax_sum=0, so padded buffers are legal
+    inputs and no garbage reaches downstream collectives. Callers may also
+    slice the padding away before or after the call.
     """
     _check_structure(
         query,
