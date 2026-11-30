@@ -5,7 +5,6 @@ import pytest
 torch = pytest.importorskip("torch")
 import torch.nn.functional as F
 
-from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
     get_test_impls,
@@ -13,7 +12,6 @@ from tests.python.utils.common import (
     require_test_impl,
 )
 from tests.python.utils.performance import check_performance
-from tests.python.utils.standards import AccuracyStandard
 
 # Production Qwen3.8-27B (16/48, GQA=3) and Qwen3.5-9B / Qwen3.6-35B-A3B (16/32, GQA=2)
 perf_shape = [
@@ -169,14 +167,22 @@ def test_fused_gdn_prefill(nk, nv, seq_lens, pad_extra, with_ckpt):
             o_ref[:total_valid].float().flatten(),
             dim=0,
         ).item()
+        rel_o = (o_act[:total_valid].float() - o_ref[:total_valid].float()).norm().item() / max(
+            o_ref[:total_valid].float().norm().item(), 1e-6
+        )
         assert cos_o > 0.9998, f"Output cosine similarity too low: {cos_o}"
+        assert rel_o < 0.02, f"Output relative L2 error too high: {rel_o}"
         for slot in cache_indices.tolist():
             cos_h = F.cosine_similarity(
                 act_ssm[slot].float().flatten(),
                 ref_ssm[slot].float().flatten(),
                 dim=0,
             ).item()
+            rel_h = (act_ssm[slot].float() - ref_ssm[slot].float()).norm().item() / max(
+                ref_ssm[slot].float().norm().item(), 1e-6
+            )
             assert cos_h > 0.9998, f"Final state cosine similarity too low: {cos_h}"
+            assert rel_h < 0.02, f"Final state relative L2 error too high: {rel_h}"
         if with_ckpt:
             for dst in ckpt_dst_slots.tolist():
                 if dst >= 0:
@@ -185,9 +191,13 @@ def test_fused_gdn_prefill(nk, nv, seq_lens, pad_extra, with_ckpt):
                         ref_ssm[dst].float().flatten(),
                         dim=0,
                     ).item()
+                    rel_c = (act_ssm[dst].float() - ref_ssm[dst].float()).norm().item() / max(
+                        ref_ssm[dst].float().norm().item(), 1e-6
+                    )
                     assert (
                         cos_c > 0.9998
                     ), f"Ckpt state cosine similarity too low: {cos_c}"
+                    assert rel_c < 0.02, f"Ckpt state relative L2 error too high: {rel_c}"
 
     warmup, active = 3, 5
     states = None

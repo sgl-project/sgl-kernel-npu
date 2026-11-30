@@ -15,7 +15,6 @@ def _fused_conv1d_decode_packed_gating_kernel(
     MIXED_OUT,  # [B, QKV_DIM]
     G_OUT,  # [B, NV] fp32
     BETA_OUT,  # [B, NV] bf16/fp16
-    B,
     QKVZ_DIM: tl.constexpr,
     QKV_DIM: tl.constexpr,
     NV: tl.constexpr,
@@ -115,6 +114,20 @@ def fused_conv1d_decode_gating(
         raise ValueError(
             f"conv_state.shape[2] ({conv_state.shape[2]}) != qkv_dim ({qkv_dim})"
         )
+    if qkvz_dim < qkv_dim:
+        raise ValueError(f"qkvz_dim ({qkvz_dim}) must be >= qkv_dim ({qkv_dim})")
+    if cache_indices.shape[0] != bs:
+        raise ValueError(
+            f"cache_indices length ({cache_indices.shape[0]}) != batch size ({bs})"
+        )
+    if A_log.ndim != 1 or A_log.shape[0] != num_v_heads or not A_log.is_contiguous():
+        raise ValueError(f"A_log must be contiguous 1D [{num_v_heads}]")
+    if (
+        dt_bias.ndim != 1
+        or dt_bias.shape[0] != num_v_heads
+        or not dt_bias.is_contiguous()
+    ):
+        raise ValueError(f"dt_bias must be contiguous 1D [{num_v_heads}]")
     if projected_states_ba.shape != (bs, 2 * num_v_heads):
         raise ValueError(
             f"projected_states_ba shape {tuple(projected_states_ba.shape)} != {(bs, 2 * num_v_heads)}"
@@ -149,7 +162,6 @@ def fused_conv1d_decode_gating(
         mixed_out,
         g_out,
         beta_out,
-        bs,
         qkvz_dim,
         qkv_dim,
         num_v_heads,

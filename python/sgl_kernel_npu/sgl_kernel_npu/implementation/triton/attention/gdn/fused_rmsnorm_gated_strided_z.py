@@ -1,6 +1,7 @@
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 
 @triton.jit(do_not_specialize=["T"])
@@ -78,17 +79,22 @@ def fused_rmsnorm_gated_strided_z(
     if T == 0 or v_dim == 0:
         return out
 
-    if T >= 56 and num_v_heads <= 64:
-        hpp = num_v_heads
-    elif T <= 4 and num_v_heads % 4 == 0:
+    _, num_vectorcore = get_device_properties()
+    if T <= 4 and num_v_heads % 4 == 0:
         hpp = 4
     elif T <= 16 and num_v_heads % 8 == 0:
         hpp = 8
     elif num_v_heads % 16 == 0:
         hpp = 16
+    elif num_v_heads % 8 == 0:
+        hpp = 8
+    elif num_v_heads % 4 == 0:
+        hpp = 4
+    elif num_v_heads % 2 == 0:
+        hpp = 2
     else:
         hpp = 1
-    grid = min(56, max(1, T * (num_v_heads // hpp)))
+    grid = min(num_vectorcore, max(1, T * (num_v_heads // hpp)))
     _fused_rmsnorm_gated_strided_z_kernel[(grid,)](
         core_attn_out,
         projected_states_qkvz,

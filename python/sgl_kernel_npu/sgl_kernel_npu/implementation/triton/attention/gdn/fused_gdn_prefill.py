@@ -30,6 +30,7 @@ from typing import Optional, Tuple
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 
 @triton.jit(do_not_specialize=["T", "rows_per_prog"])
@@ -192,12 +193,12 @@ def _fused_gdn_prepare_gqa3_950pr_kernel(
         other=0.0,
     ).to(tl.float32)
     gc0 = tl.cumsum(g0, axis=0)
-    tl.store(GCUM_ptr + (pid_t * NV + v0) * BT + offs_bt, gc0)
+    tl.store(GCUM_ptr + (pid_t.to(tl.int64) * NV + v0) * BT + offs_bt, gc0)
     eg0 = tl.where(
         lower_eq, tl.exp(tl.where(lower_eq, gc0[:, None] - gc0[None, :], -1e9)), 0.0
     )
     tl.store(
-        ATTN_ptr + (pid_t * NV + v0) * (BT * BT) + offs_bt2,
+        ATTN_ptr + (pid_t.to(tl.int64) * NV + v0) * (BT * BT) + offs_bt2,
         (b_qk * eg0).to(ATTN_ptr.dtype.element_ty),
     )
     l0 = tl.where(strict_lower, b_kkt * beta0[:, None] * eg0, 0.0)
@@ -215,12 +216,12 @@ def _fused_gdn_prepare_gqa3_950pr_kernel(
         other=0.0,
     ).to(tl.float32)
     gc1 = tl.cumsum(g1, axis=0)
-    tl.store(GCUM_ptr + (pid_t * NV + v1) * BT + offs_bt, gc1)
+    tl.store(GCUM_ptr + (pid_t.to(tl.int64) * NV + v1) * BT + offs_bt, gc1)
     eg1 = tl.where(
         lower_eq, tl.exp(tl.where(lower_eq, gc1[:, None] - gc1[None, :], -1e9)), 0.0
     )
     tl.store(
-        ATTN_ptr + (pid_t * NV + v1) * (BT * BT) + offs_bt2,
+        ATTN_ptr + (pid_t.to(tl.int64) * NV + v1) * (BT * BT) + offs_bt2,
         (b_qk * eg1).to(ATTN_ptr.dtype.element_ty),
     )
     l1 = tl.where(strict_lower, b_kkt * beta1[:, None] * eg1, 0.0)
@@ -238,12 +239,12 @@ def _fused_gdn_prepare_gqa3_950pr_kernel(
         other=0.0,
     ).to(tl.float32)
     gc2 = tl.cumsum(g2, axis=0)
-    tl.store(GCUM_ptr + (pid_t * NV + v2) * BT + offs_bt, gc2)
+    tl.store(GCUM_ptr + (pid_t.to(tl.int64) * NV + v2) * BT + offs_bt, gc2)
     eg2 = tl.where(
         lower_eq, tl.exp(tl.where(lower_eq, gc2[:, None] - gc2[None, :], -1e9)), 0.0
     )
     tl.store(
-        ATTN_ptr + (pid_t * NV + v2) * (BT * BT) + offs_bt2,
+        ATTN_ptr + (pid_t.to(tl.int64) * NV + v2) * (BT * BT) + offs_bt2,
         (b_qk * eg2).to(ATTN_ptr.dtype.element_ty),
     )
     l2 = tl.where(strict_lower, b_kkt * beta2[:, None] * eg2, 0.0)
@@ -285,13 +286,13 @@ def _fused_gdn_prepare_gqa3_950pr_kernel(
     w1 = tl.dot(a1_bf, (bk_f32 * (beta1 * tl.exp(gc1))[:, None]).to(tl.bfloat16))
     w2 = tl.dot(a2_bf, (bk_f32 * (beta2 * tl.exp(gc2))[:, None]).to(tl.bfloat16))
     tl.store(
-        W_ptr + (pid_t * NV + v0) * (BT * D) + offs_btd, w0.to(W_ptr.dtype.element_ty)
+        W_ptr + (pid_t.to(tl.int64) * NV + v0) * (BT * D) + offs_btd, w0.to(W_ptr.dtype.element_ty)
     )
     tl.store(
-        W_ptr + (pid_t * NV + v1) * (BT * D) + offs_btd, w1.to(W_ptr.dtype.element_ty)
+        W_ptr + (pid_t.to(tl.int64) * NV + v1) * (BT * D) + offs_btd, w1.to(W_ptr.dtype.element_ty)
     )
     tl.store(
-        W_ptr + (pid_t * NV + v2) * (BT * D) + offs_btd, w2.to(W_ptr.dtype.element_ty)
+        W_ptr + (pid_t.to(tl.int64) * NV + v2) * (BT * D) + offs_btd, w2.to(W_ptr.dtype.element_ty)
     )
 
     v_base = MIXED_QKV_ptr + bos * QKV_DIM + Q_DIM + K_DIM
@@ -309,13 +310,13 @@ def _fused_gdn_prepare_gqa3_950pr_kernel(
     u1 = tl.dot(a1_bf, (bv1 * beta1[:, None]).to(tl.bfloat16))
     u2 = tl.dot(a2_bf, (bv2 * beta2[:, None]).to(tl.bfloat16))
     tl.store(
-        U_ptr + (pid_t * NV + v0) * (BT * D) + offs_btd, u0.to(U_ptr.dtype.element_ty)
+        U_ptr + (pid_t.to(tl.int64) * NV + v0) * (BT * D) + offs_btd, u0.to(U_ptr.dtype.element_ty)
     )
     tl.store(
-        U_ptr + (pid_t * NV + v1) * (BT * D) + offs_btd, u1.to(U_ptr.dtype.element_ty)
+        U_ptr + (pid_t.to(tl.int64) * NV + v1) * (BT * D) + offs_btd, u1.to(U_ptr.dtype.element_ty)
     )
     tl.store(
-        U_ptr + (pid_t * NV + v2) * (BT * D) + offs_btd, u2.to(U_ptr.dtype.element_ty)
+        U_ptr + (pid_t.to(tl.int64) * NV + v2) * (BT * D) + offs_btd, u2.to(U_ptr.dtype.element_ty)
     )
 
 
@@ -397,12 +398,12 @@ def _fused_gdn_prepare_gqa2x2_950pr_kernel(
         other=0.0,
     ).to(tl.float32)
     gc0 = tl.cumsum(g0, axis=0)
-    tl.store(GCUM_ptr + (pid_t * NV + v0) * BT + offs_bt, gc0)
+    tl.store(GCUM_ptr + (pid_t.to(tl.int64) * NV + v0) * BT + offs_bt, gc0)
     eg0 = tl.where(
         lower_eq, tl.exp(tl.where(lower_eq, gc0[:, None] - gc0[None, :], -1e9)), 0.0
     )
     tl.store(
-        ATTN_ptr + (pid_t * NV + v0) * (BT * BT) + offs_bt2,
+        ATTN_ptr + (pid_t.to(tl.int64) * NV + v0) * (BT * BT) + offs_bt2,
         (qk0 * eg0).to(ATTN_ptr.dtype.element_ty),
     )
     l0 = tl.where(strict_lower, kkt0 * b0[:, None] * eg0, 0.0)
@@ -420,12 +421,12 @@ def _fused_gdn_prepare_gqa2x2_950pr_kernel(
         other=0.0,
     ).to(tl.float32)
     gc1 = tl.cumsum(g1, axis=0)
-    tl.store(GCUM_ptr + (pid_t * NV + v1) * BT + offs_bt, gc1)
+    tl.store(GCUM_ptr + (pid_t.to(tl.int64) * NV + v1) * BT + offs_bt, gc1)
     eg1 = tl.where(
         lower_eq, tl.exp(tl.where(lower_eq, gc1[:, None] - gc1[None, :], -1e9)), 0.0
     )
     tl.store(
-        ATTN_ptr + (pid_t * NV + v1) * (BT * BT) + offs_bt2,
+        ATTN_ptr + (pid_t.to(tl.int64) * NV + v1) * (BT * BT) + offs_bt2,
         (qk0 * eg1).to(ATTN_ptr.dtype.element_ty),
     )
     l1 = tl.where(strict_lower, kkt0 * b1[:, None] * eg1, 0.0)
@@ -443,12 +444,12 @@ def _fused_gdn_prepare_gqa2x2_950pr_kernel(
         other=0.0,
     ).to(tl.float32)
     gc2 = tl.cumsum(g2, axis=0)
-    tl.store(GCUM_ptr + (pid_t * NV + v2) * BT + offs_bt, gc2)
+    tl.store(GCUM_ptr + (pid_t.to(tl.int64) * NV + v2) * BT + offs_bt, gc2)
     eg2 = tl.where(
         lower_eq, tl.exp(tl.where(lower_eq, gc2[:, None] - gc2[None, :], -1e9)), 0.0
     )
     tl.store(
-        ATTN_ptr + (pid_t * NV + v2) * (BT * BT) + offs_bt2,
+        ATTN_ptr + (pid_t.to(tl.int64) * NV + v2) * (BT * BT) + offs_bt2,
         (qk1 * eg2).to(ATTN_ptr.dtype.element_ty),
     )
     l2 = tl.where(strict_lower, kkt1 * b2[:, None] * eg2, 0.0)
@@ -466,12 +467,12 @@ def _fused_gdn_prepare_gqa2x2_950pr_kernel(
         other=0.0,
     ).to(tl.float32)
     gc3 = tl.cumsum(g3, axis=0)
-    tl.store(GCUM_ptr + (pid_t * NV + v3) * BT + offs_bt, gc3)
+    tl.store(GCUM_ptr + (pid_t.to(tl.int64) * NV + v3) * BT + offs_bt, gc3)
     eg3 = tl.where(
         lower_eq, tl.exp(tl.where(lower_eq, gc3[:, None] - gc3[None, :], -1e9)), 0.0
     )
     tl.store(
-        ATTN_ptr + (pid_t * NV + v3) * (BT * BT) + offs_bt2,
+        ATTN_ptr + (pid_t.to(tl.int64) * NV + v3) * (BT * BT) + offs_bt2,
         (qk1 * eg3).to(ATTN_ptr.dtype.element_ty),
     )
     l3 = tl.where(strict_lower, kkt1 * b3[:, None] * eg3, 0.0)
@@ -523,16 +524,16 @@ def _fused_gdn_prepare_gqa2x2_950pr_kernel(
     w2 = tl.dot(a2_bf, (bk1_f32 * (b2 * tl.exp(gc2))[:, None]).to(tl.bfloat16))
     w3 = tl.dot(a3_bf, (bk1_f32 * (b3 * tl.exp(gc3))[:, None]).to(tl.bfloat16))
     tl.store(
-        W_ptr + (pid_t * NV + v0) * (BT * D) + offs_btd, w0.to(W_ptr.dtype.element_ty)
+        W_ptr + (pid_t.to(tl.int64) * NV + v0) * (BT * D) + offs_btd, w0.to(W_ptr.dtype.element_ty)
     )
     tl.store(
-        W_ptr + (pid_t * NV + v1) * (BT * D) + offs_btd, w1.to(W_ptr.dtype.element_ty)
+        W_ptr + (pid_t.to(tl.int64) * NV + v1) * (BT * D) + offs_btd, w1.to(W_ptr.dtype.element_ty)
     )
     tl.store(
-        W_ptr + (pid_t * NV + v2) * (BT * D) + offs_btd, w2.to(W_ptr.dtype.element_ty)
+        W_ptr + (pid_t.to(tl.int64) * NV + v2) * (BT * D) + offs_btd, w2.to(W_ptr.dtype.element_ty)
     )
     tl.store(
-        W_ptr + (pid_t * NV + v3) * (BT * D) + offs_btd, w3.to(W_ptr.dtype.element_ty)
+        W_ptr + (pid_t.to(tl.int64) * NV + v3) * (BT * D) + offs_btd, w3.to(W_ptr.dtype.element_ty)
     )
 
     v_base = MIXED_QKV_ptr + bos * QKV_DIM + Q_DIM + K_DIM
@@ -554,16 +555,16 @@ def _fused_gdn_prepare_gqa2x2_950pr_kernel(
     u2 = tl.dot(a2_bf, (bv2 * b2[:, None]).to(tl.bfloat16))
     u3 = tl.dot(a3_bf, (bv3 * b3[:, None]).to(tl.bfloat16))
     tl.store(
-        U_ptr + (pid_t * NV + v0) * (BT * D) + offs_btd, u0.to(U_ptr.dtype.element_ty)
+        U_ptr + (pid_t.to(tl.int64) * NV + v0) * (BT * D) + offs_btd, u0.to(U_ptr.dtype.element_ty)
     )
     tl.store(
-        U_ptr + (pid_t * NV + v1) * (BT * D) + offs_btd, u1.to(U_ptr.dtype.element_ty)
+        U_ptr + (pid_t.to(tl.int64) * NV + v1) * (BT * D) + offs_btd, u1.to(U_ptr.dtype.element_ty)
     )
     tl.store(
-        U_ptr + (pid_t * NV + v2) * (BT * D) + offs_btd, u2.to(U_ptr.dtype.element_ty)
+        U_ptr + (pid_t.to(tl.int64) * NV + v2) * (BT * D) + offs_btd, u2.to(U_ptr.dtype.element_ty)
     )
     tl.store(
-        U_ptr + (pid_t * NV + v3) * (BT * D) + offs_btd, u3.to(U_ptr.dtype.element_ty)
+        U_ptr + (pid_t.to(tl.int64) * NV + v3) * (BT * D) + offs_btd, u3.to(U_ptr.dtype.element_ty)
     )
 
 
@@ -629,7 +630,7 @@ def _fused_gdn_prepare_950pr_kernel(
     b_g = tl.load(G_T_ptr + g_off, mask=mask_t, other=0.0).to(tl.float32)
     b_beta = tl.load(BETA_T_ptr + g_off, mask=mask_t, other=0.0).to(tl.float32)
     b_g_cum = tl.cumsum(b_g, axis=0)
-    tl.store(GCUM_ptr + (pid_t * NV + i_vh) * BT + offs_bt, b_g_cum)
+    tl.store(GCUM_ptr + (pid_t.to(tl.int64) * NV + i_vh) * BT + offs_bt, b_g_cum)
 
     eg = tl.where(
         lower_eq,
@@ -637,7 +638,7 @@ def _fused_gdn_prepare_950pr_kernel(
         0.0,
     )
     tl.store(
-        ATTN_ptr + (pid_t * NV + i_vh) * (BT * BT) + offs_bt2,
+        ATTN_ptr + (pid_t.to(tl.int64) * NV + i_vh) * (BT * BT) + offs_bt2,
         (b_qk * eg).to(ATTN_ptr.dtype.element_ty),
     )
 
@@ -662,7 +663,7 @@ def _fused_gdn_prepare_950pr_kernel(
     )
     b_w = tl.dot(a_inv_bf, k_scaled)
     tl.store(
-        W_ptr + (pid_t * NV + i_vh) * (BT * D) + offs_btd,
+        W_ptr + (pid_t.to(tl.int64) * NV + i_vh) * (BT * D) + offs_btd,
         b_w.to(W_ptr.dtype.element_ty),
     )
 
@@ -675,7 +676,7 @@ def _fused_gdn_prepare_950pr_kernel(
     v_scaled = (b_v * b_beta[:, None]).to(tl.bfloat16)
     b_u = tl.dot(a_inv_bf, v_scaled)
     tl.store(
-        U_ptr + (pid_t * NV + i_vh) * (BT * D) + offs_btd,
+        U_ptr + (pid_t.to(tl.int64) * NV + i_vh) * (BT * D) + offs_btd,
         b_u.to(U_ptr.dtype.element_ty),
     )
 
@@ -728,7 +729,10 @@ def _fused_gdn_fwd_ho_950pr_kernel(
     offs_d = tl.arange(0, D)
     offs_dd = (offs_d[:, None] * D + offs_d[None, :]).to(tl.int64)
     state_off = (slot_idx * NV + i_vh) * (D * D) + offs_dd
-    b_h = tl.load(H0_ptr + state_off).to(tl.float32)
+    if slot_idx >= 0:
+        b_h = tl.load(H0_ptr + state_off).to(tl.float32)
+    else:
+        b_h = tl.zeros((D, D), dtype=tl.float32)
 
     offs_bt = tl.arange(0, BT)
     offs_btd = offs_bt[:, None] * D + offs_d[None, :]
@@ -744,7 +748,7 @@ def _fused_gdn_fwd_ho_950pr_kernel(
                 ckpt_off = (ckpt_slot * NV + i_vh) * (D * D) + offs_dd
                 tl.store(H_CKPT_ptr + ckpt_off, b_h.to(H_CKPT_ptr.dtype.element_ty))
 
-        c_id = boh + i_t
+        c_id = (boh + i_t).to(tl.int64)
         offs_t = i_t * BT + offs_bt
         mask_t = offs_t < seq_len
         t_nd_k = offs_t.to(tl.int64)[:, None] * (NK * D) + offs_d[None, :].to(tl.int64)
@@ -776,7 +780,8 @@ def _fused_gdn_fwd_ho_950pr_kernel(
         b_v_gated = (b_v_new * b_decay[:, None]).to(tl.bfloat16)
         b_h = b_h * tl.exp(b_g_last) + tl.dot(tl.trans(b_v_gated), b_k)
 
-    tl.store(HT_ptr + state_off, b_h.to(HT_ptr.dtype.element_ty))
+    if slot_idx >= 0:
+        tl.store(HT_ptr + state_off, b_h.to(HT_ptr.dtype.element_ty))
 
 
 def build_gdn_prefill_chunk_meta(
@@ -880,7 +885,8 @@ def fused_gdn_prefill(
     k_norm = torch.empty((T, NK, D), dtype=torch.bfloat16, device=dev)
     g_T = torch.empty((NV, T), dtype=torch.float32, device=dev)
     beta_T = torch.empty((NV, T), dtype=torch.bfloat16, device=dev)
-    grid_row = min(56, max(1, T))
+    _, num_vectorcore = get_device_properties()
+    grid_row = min(num_vectorcore, max(1, T))
     rpp = (T + grid_row - 1) // grid_row
     _fused_qk_l2norm_gating_row_kernel[(grid_row,)](
         mixed_qkv,
