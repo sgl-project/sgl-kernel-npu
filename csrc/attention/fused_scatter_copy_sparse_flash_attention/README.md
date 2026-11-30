@@ -49,9 +49,3 @@ provides a separate reference for attention and cache updates.
 
 The eager Q4 first-fill and source-aware miss cases use the operator test
 framework to measure performance after their accuracy checks pass.
-
-## Upstream source
-
-The inherited MLA implementation originates from `vllm-project/vllm-ascend`
-commit `85910cd528e2e260848e58e6337adf35cfd5d982`, under the
-[CANN Open Software License Agreement 2.0](https://github.com/hicann/ops-transformer/blob/91de0d9959ab57be7fcbef8b0592d16c242c5955/LICENSE).
