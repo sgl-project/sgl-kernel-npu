@@ -34,8 +34,8 @@ def _prepare_decode_gates(
     rounded = 1.0 + u
     log1p = tl.log(rounded) + (u - (rounded - 1.0)) / rounded
     sp = tl.where(z > threshold, x, (tl.maximum(z, 0.0) + log1p) / beta)
-    alog = tl.load(A + head).to(tl.float32)
-    decay = tl.exp(-tl.exp(alog) * sp)
+    log_scale = tl.load(A + head).to(tl.float32)
+    decay = tl.exp(-tl.exp(log_scale) * sp)
     bv = tl.load(b + idx, mask=mask, other=0).to(tl.float32)
     sigmoid = 1.0 / (1.0 + tl.exp(-bv))
     tl.store(out + idx, decay, mask=mask)
