@@ -6,7 +6,9 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(
+    do_not_specialize=["SRC_COLS", "DST_COLS", "SRC_S0", "SRC_S1", "DST_S0", "DST_S1"]
+)
 def _prepare_kernel(
     seq_ptr,
     positions_ptr,
@@ -29,12 +31,13 @@ def _prepare_kernel(
     CAPACITY: tl.constexpr,
     QUERY_WIDTH: tl.constexpr,
     HAS_POSITIONS: tl.constexpr,
-    SRC_COLS: tl.constexpr,
-    DST_COLS: tl.constexpr,
-    SRC_S0: tl.constexpr,
-    SRC_S1: tl.constexpr,
-    DST_S0: tl.constexpr,
-    DST_S1: tl.constexpr,
+    SRC_COLS,
+    DST_COLS,
+    SRC_S0,
+    SRC_S1,
+    DST_S0,
+    DST_S1,
+    SEPARATE_RESIDENT_SLOTS: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     tile = tl.program_id(0).to(tl.int32)
@@ -43,15 +46,12 @@ def _prepare_kernel(
 
     # Every destination column is assigned once: preserve every source column,
     # including PAD columns, and zero only the destination's trailing columns.
-    if tile * BLOCK < DST_COLS:
-        value = tl.load(
-            src_table_ptr + row * SRC_S0 + cols * SRC_S1,
-            mask=(cols < SRC_COLS) & (cols < DST_COLS),
-            other=0,
-        ).to(tl.int32)
-        tl.store(
-            out_table_ptr + row * DST_S0 + cols * DST_S1, value, mask=cols < DST_COLS
-        )
+    value = tl.load(
+        src_table_ptr + row * SRC_S0 + cols * SRC_S1,
+        mask=(cols < SRC_COLS) & (cols < DST_COLS),
+        other=0,
+    ).to(tl.int32)
+    tl.store(out_table_ptr + row * DST_S0 + cols * DST_S1, value, mask=cols < DST_COLS)
 
     if tile == 0:
         raw_slot = tl.load(slot_ptr + row).to(tl.int64)
@@ -87,7 +87,8 @@ def _prepare_kernel(
         state = tl.where(sparse, tl.where(warm, -1, -2), -3).to(tl.int32)
         next_prefix = tl.where(sparse, length, -1).to(tl.int32)
         cache_size = tl.where(sparse, CAPACITY, 0).to(tl.int32)
-        tl.store(safe_slot_ptr + row, safe_slot)
+        if SEPARATE_RESIDENT_SLOTS:
+            tl.store(safe_slot_ptr + row, safe_slot)
         tl.store(resident_slot_ptr + row, safe_resident)
         tl.store(length_ptr + row, length)
         tl.store(sparse_ptr + row, sparse)
@@ -151,6 +152,7 @@ def fused_prepare_lim_metadata(
         block_table.stride(1),
         out_block_table.stride(0),
         out_block_table.stride(1),
+        resident_safe_slots is not None,
         block,
     )
 
