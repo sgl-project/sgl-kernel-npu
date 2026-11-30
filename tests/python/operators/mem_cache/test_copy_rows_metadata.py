@@ -5,18 +5,17 @@ import torch
 
 pytest.importorskip("torch_npu")
 
-from sgl_kernel_npu.operators.mem_cache.copy_rows_metadata import copy_rows_metadata
+from sgl_kernel_npu.operators.mem_cache import copy_rows_metadata
+
+from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.common import make_executor, require_distinct_impls
+from tests.python.utils.performance import check_performance
 
 
 @pytest.fixture(autouse=True)
 def cpu_reference_device():
     with torch.device("cpu"):
         yield
-
-
-def exact(actual, expected):
-    for got, want in zip(actual, expected):
-        torch.testing.assert_close(got.cpu(), want.cpu(), rtol=0, atol=0)
 
 
 def capture(fn):
@@ -32,9 +31,19 @@ def capture(fn):
     return graph, outputs
 
 
-@pytest.mark.parametrize("size", [31, 32, 33, 64, 65])
+@pytest.mark.parametrize(
+    "size",
+    [0, 31, 32, 33, 64, 65],
+    ids=[
+        "empty",
+        "before-tile",
+        "one-tile",
+        "after-tile",
+        "two-tiles",
+        "after-two-tiles",
+    ],
+)
 def test_split_descriptors_replay(size):
-    torch.npu.set_device(0)
     sources = [
         torch.empty((32, 1, width), device="npu", dtype=torch.bfloat16)
         for width in (512, 64)
@@ -44,32 +53,20 @@ def test_split_descriptors_replay(size):
     destination_rows = source_rows.flip(0).long()
     valid = torch.arange(size, device="npu") % 3 != 0
 
-    def reference():
-        sr = torch.where(valid, source_rows, 0).long()
-        dr = torch.where(valid, destination_rows, 0).long()
-        src, dst, lengths = [], [], []
-        for source, destination in zip(sources, destinations):
-            width = source.shape[-1] * source.element_size()
-            src.append(source.data_ptr() + sr * width)
-            dst.append(destination.data_ptr() + dr * width)
-            lengths.append(valid.int() * width)
-        return (
-            torch.cat(src),
-            torch.cat(dst),
-            torch.cat(lengths),
-            torch.tensor([2 * size], device="npu", dtype=torch.int32),
-        )
+    inputs = sources, destinations, source_rows, destination_rows, valid
+    candidate = make_executor(copy_rows_metadata, inputs)
+    require_distinct_impls(copy_rows_metadata, candidate.impl, candidate.impl_ref)
+    reference = make_executor(copy_rows_metadata, inputs, impl=candidate.impl_ref)
+    assert_accuracy(candidate(), reference())
+    if not size:
+        return
+    candidate.accuracy_checked = True
+    check_performance(candidate, enable_perf=size == 64)
 
-    def candidate():
-        return copy_rows_metadata(
-            sources, destinations, source_rows, destination_rows, valid
-        )
-
-    exact(candidate(), reference())
-    graph, outputs = capture(candidate)
+    graph, outputs = capture(make_executor(copy_rows_metadata, inputs, impl="triton"))
     source_rows.add_(1).remainder_(32)
     destination_rows.add_(3).remainder_(32)
     valid.logical_not_()
     graph.replay()
     torch.npu.synchronize()
-    exact(outputs, reference())
+    assert_accuracy(outputs, reference())

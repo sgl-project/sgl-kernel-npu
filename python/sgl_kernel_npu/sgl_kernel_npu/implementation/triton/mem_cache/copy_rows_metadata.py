@@ -1,4 +1,4 @@
-"""Triton implementation for sparse KV copy rows metadata metadata."""
+"""Triton implementation for sparse KV row copy metadata."""
 
 from __future__ import annotations
 
@@ -62,14 +62,14 @@ def _copy_rows_metadata_kernel(
 
 def copy_rows_metadata(sources, destinations, source_rows, destination_rows, valid):
     """Build split CKV/KPE byte descriptors without touching host KV."""
-    if len(sources) != 2 or len(destinations) != 2:
-        raise ValueError("Fused MF descriptors require two split KV components")
     n = source_rows.numel()
     device = source_rows.device
     src = torch.empty(n * len(sources), dtype=torch.int64, device=device)
     dst = torch.empty_like(src)
     lengths = torch.empty(src.shape, dtype=torch.int32, device=device)
     count = torch.empty(1, dtype=torch.int32, device=device)
+    if not n:
+        return src, dst, lengths, count.zero_()
     # Keep component boundaries aligned to the 32-byte int32 output cache line.
     component_grid = n % 8 == 0
     grid = (triton.cdiv(n, 32), 2) if component_grid else (triton.cdiv(2 * n, 32),)
