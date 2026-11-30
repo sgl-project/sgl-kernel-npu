@@ -17,7 +17,7 @@
 
 #include "sgl_grouped_matmul_swiglu_quant_utils_kernel.h"
 namespace SGL_GROUPED_MATMUL_SWIGLU_QUANT {
-/** @brief intenal computation class
+/** @brief internal computation class
  */
 
 template <class mmType, bool sync = false, typename CHANNELDTYPE = float>

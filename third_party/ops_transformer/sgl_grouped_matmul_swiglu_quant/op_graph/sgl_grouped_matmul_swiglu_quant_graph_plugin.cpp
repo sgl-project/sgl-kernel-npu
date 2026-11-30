@@ -10,5 +10,5 @@
 
 /*!
  * \file sgl_grouped_matmul_swiglu_quant_graph_plugin.cpp
- * \brief sgl_grouped_matmul_swiglu_quant operater graph plugin resource
+ * \brief sgl_grouped_matmul_swiglu_quant operator graph plugin resource
  */
