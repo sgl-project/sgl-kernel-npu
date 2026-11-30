@@ -6,6 +6,15 @@ import unittest
 import pytest
 import torch
 
+pytest.importorskip("torch_npu")
+
+from sgl_kernel_npu.implementation.triton.mem_cache import npu_allocator
+from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
+
+from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.common import make_executor
+from tests.python.utils.performance import check_performance
+
 
 @pytest.fixture(autouse=True)
 def cpu_reference_device():
@@ -15,10 +24,6 @@ def cpu_reference_device():
 
 class TestNpuPagedAllocator(unittest.TestCase):
     def test_mapping_and_specialization(self):
-        from sgl_kernel_npu.implementation.triton.mem_cache.npu_allocator import (
-            alloc_extend_kernel,
-        )
-
         for page_size in (96, 128):
             for dtype in (torch.int32, torch.int64):
                 hashes = set()
@@ -80,7 +85,7 @@ class TestNpuPagedAllocator(unittest.TestCase):
                     out_base = torch.full(
                         (len(expected) + 64,), -99, dtype=torch.int64, device="npu"
                     )
-                    compiled = alloc_extend_kernel[(batch,)](
+                    compiled = npu_allocator.alloc_extend_kernel[(batch,)](
                         pre,
                         seq,
                         last_base[last_shift:],
@@ -101,3 +106,28 @@ class TestNpuPagedAllocator(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize(
+    "page_size",
+    [
+        pytest.param(96, id="non-power-of-two"),
+        pytest.param(128, id="serving-page-size"),
+    ],
+)
+def test_alloc_extend_indices_small_page(page_size):
+    pre = torch.tensor([0, page_size - 3], dtype=torch.int64, device="npu")
+    seq = torch.tensor([page_size + 3, page_size + 2], dtype=torch.int64, device="npu")
+    last = torch.tensor([-1, 3 * page_size - 4], dtype=torch.int64, device="npu")
+    pages = torch.tensor([10, 11, 12], dtype=torch.int64, device="npu")
+    actual = torch.empty(page_size + 8, dtype=torch.int64, device="npu")
+    expected = torch.empty_like(actual)
+    inputs = pre, seq, last, pages, page_size
+    executor = make_executor(
+        alloc_extend_indices, (*inputs, actual, page_size + 3), impl="triton_small_page"
+    )
+    alloc_extend_indices(*inputs, expected, page_size + 3, impl="torch_native")
+    executor()
+    assert_accuracy(actual, expected)
+    executor.accuracy_checked = True
+    check_performance(executor, enable_perf=page_size == 128)

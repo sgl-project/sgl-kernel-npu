@@ -4,8 +4,11 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
+| `triton_small_page` | Supported | Unverified |
 | `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
+
+`triton_small_page` is an explicit opt-in for batches that need fewer than 200 new pages. It supports positive page sizes including 96 and derives growth from the length tensors, without specializing on batch size or the alignment of the free-page and last-location pointers. `auto` keeps the default Triton backend.
 
 ## Signature
 
