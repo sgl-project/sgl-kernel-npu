@@ -1,3 +1,5 @@
+import sys
+
 import sgl_kernel_npu
 import torch
 import torch_npu
@@ -68,8 +70,8 @@ def build_group_list(group_sizes, device):
     prefix_sum = []
     running = 0
     for group_m in group_sizes:
-        if group_m <= 0:
-            raise ValueError(f"group size must be positive, got {group_m}")
+        if group_m < 0:
+            raise ValueError(f"group size must be non-negative, got {group_m}")
         running += group_m
         prefix_sum.append(running)
     return torch.tensor(prefix_sum, dtype=torch.int64, device=device)
@@ -80,6 +82,8 @@ def group_matmul(a_bf16, b_bf16, group_sizes):
     ret = []
     start = 0
     for group_idx, group_m in enumerate(group_sizes):
+        if group_m == 0:
+            continue
         end = start + group_m
         c = a_bf16[start:end, :].to(torch.float32) @ b_bf16[group_idx].to(torch.float32)
         ret.append(c)
@@ -233,6 +237,14 @@ if __name__ == "__main__":
         ([17, 23, 29], 877, 447),
         ([32, 31, 48], 913, 703),
         ([256, 512, 256], 4096, 4096),
+        # Skewed load with zero-token experts (LPT descending-M + 2-stage StripReuse)
+        ([0, 512, 0, 16, 1024, 0, 128, 384], 4096, 4096),
+        # Large-K skewed load (1-stage StripReuse, 4096 < K <= 8192)
+        ([0, 256, 512, 32, 0, 1024], 4096, 7168),
+        # 128-expert Qwen3-MoE decode pattern with sparse active experts
+        ([4 if i % 4 == 0 else 0 for i in range(128)], 1536, 2048),
+        # Non-aligned skewed MoE with zero-token experts
+        ([0, 13, 257, 0, 513, 1], 1535, 2049),
     ]
     pass_cnt = 0
     fail_cnt = 0
@@ -255,3 +267,4 @@ if __name__ == "__main__":
         print("Failed cases:")
         for case in failed_cases:
             print(f"  group_sizes,N,K={case}")
+        sys.exit(1)

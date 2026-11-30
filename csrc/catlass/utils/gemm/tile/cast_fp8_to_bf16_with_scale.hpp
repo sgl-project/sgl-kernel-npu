@@ -37,7 +37,7 @@ struct TileCastFp8ToBf16WithScaleDequant {
                   "Unsupported layout, only can be Row/Column Major.");
     static_assert(std::is_same_v<LayoutDst, LayoutSrc>, "layout src and dst must be the same.");
 
-    static const uint32_t Alignment = 256;
+    static const uint32_t Alignment = 64;
 
     struct Params {
         half scalar;
@@ -60,43 +60,42 @@ struct TileCastFp8ToBf16WithScaleDequant {
     CATLASS_DEVICE
     TileCastFp8ToBf16WithScaleDequant(Arch::Resource<ArchTag> const &resource, Params const &params_) : params(params_)
     {
-        bufferOffset = 0;
-        for (uint32_t i = 0; i < BUFFER_NUM; i++) {
-            inputBuffer[i] = resource.ubBuf.template GetBufferByByte<ElementSrc>(bufferOffset * sizeof(ElementSrc));
-            bufferOffset += COMPUTE_LENGTH;
-        }
-        for (uint32_t i = 0; i < BUFFER_NUM; i++) {
-            outputBuffer[i] = (resource.ubBuf.template GetBufferByByte<ElementSrc>(bufferOffset * sizeof(ElementSrc)))
-                                  .template ReinterpretCast<bfloat16_t>();
-            bufferOffset += COMPUTE_LENGTH * 2;
-        }
-        for (uint32_t i = 0; i < BUFFER_NUM; i++) {
-            workspace[i] = (resource.ubBuf.template GetBufferByByte<ElementSrc>(bufferOffset * sizeof(ElementSrc)))
-                               .template ReinterpretCast<half>();
-            bufferOffset += COMPUTE_LENGTH * 2;
-        }
-        for (uint32_t i = 0; i < BUFFER_NUM; i++) {
-            tmpFp32[i] = (resource.ubBuf.template GetBufferByByte<ElementSrc>(bufferOffset * sizeof(ElementSrc)))
-                             .template ReinterpretCast<float>();
-            bufferOffset += COMPUTE_LENGTH * 4;
-        }
+        if constexpr (g_coreType == AscendC::AIV) {
+            bufferOffset = 0;
+            for (uint32_t i = 0; i < BUFFER_NUM; i++) {
+                inputBuffer[i] = resource.ubBuf.template GetBufferByByte<ElementSrc>(bufferOffset);
+                bufferOffset += COMPUTE_LENGTH * sizeof(ElementSrc);
+            }
+            for (uint32_t i = 0; i < BUFFER_NUM; i++) {
+                outputBuffer[i] = resource.ubBuf.template GetBufferByByte<bfloat16_t>(bufferOffset);
+                bufferOffset += COMPUTE_LENGTH * sizeof(bfloat16_t);
+            }
+            tmpFp32 = resource.ubBuf.template GetBufferByByte<float>(bufferOffset);
+            bufferOffset += COMPUTE_LENGTH * sizeof(float);
 
-        InitLocalMaskVec(resource, bufferOffset);
+            maskVec = resource.ubBuf.template GetBufferByByte<int16_t>(bufferOffset);
+            bufferOffset += 128 * sizeof(int16_t);
 
-        scaleCacheBuffer = (resource.ubBuf.template GetBufferByByte<int8_t>(bufferOffset * sizeof(int8_t)))
-                               .template ReinterpretCast<float>();
-        for (uint32_t i = 0; i < BUFFER_NUM; ++i) {
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EventIdBuffer[i]);
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EventIdBuffer[i]);
+            scaleCacheBuffer = resource.ubBuf.template GetBufferByByte<float>(bufferOffset);
+
+            AscendC::Duplicate<int16_t>(maskVec, static_cast<int16_t>(0xBFFF), 128);
+            pipe_barrier(PIPE_V);
+
+            for (uint32_t i = 0; i < BUFFER_NUM; ++i) {
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EventIdBuffer[i]);
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EventIdBuffer[i]);
+            }
         }
     }
 
     CATLASS_DEVICE
     ~TileCastFp8ToBf16WithScaleDequant()
     {
-        for (uint32_t i = 0; i < BUFFER_NUM; ++i) {
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EventIdBuffer[i]);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EventIdBuffer[i]);
+        if constexpr (g_coreType == AscendC::AIV) {
+            for (uint32_t i = 0; i < BUFFER_NUM; ++i) {
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EventIdBuffer[i]);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EventIdBuffer[i]);
+            }
         }
     }
 
@@ -105,9 +104,7 @@ struct TileCastFp8ToBf16WithScaleDequant {
                     AscendC::GlobalTensor<ElementSrc> gmSrc, LayoutSrc const &layoutSrc,
                     LayoutScale const &layoutScalePerGroup, uint32_t const &groupSize, uint32_t const OffsetK)
     {
-        uint32_t scaleTileRows = layoutScalePerGroup.shape(0);
         uint32_t scaleTileCols = layoutScalePerGroup.shape(1);
-        uint32_t scaleStride = layoutScalePerGroup.stride(0);
         uint32_t scaleTileColsUB = RoundUp<32 / sizeof(ElementScale), uint32_t>(scaleTileCols);
 
         uint32_t tilesNum, tileLen, srcStride, dstStride;
@@ -123,212 +120,154 @@ struct TileCastFp8ToBf16WithScaleDequant {
             dstStride = layoutDst.stride(1);
         }
 
-        uint32_t tilesPerAiv = tilesNum / AscendC::GetSubBlockNum();
-        uint32_t tilesRemain = tilesNum % AscendC::GetSubBlockNum();
-        if (AscendC::GetSubBlockIdx() < tilesRemain) {
+        uint32_t subBlockNum = AscendC::GetSubBlockNum();
+        uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
+        uint32_t tilesPerAiv = tilesNum / subBlockNum;
+        uint32_t tilesRemain = tilesNum % subBlockNum;
+        if (subBlockIdx < tilesRemain) {
             tilesPerAiv++;
         }
 
-        uint64_t taskSrcOffset = AscendC::GetSubBlockIdx() * tilesPerAiv * srcStride;
-        uint64_t taskDstOffset = AscendC::GetSubBlockIdx() * tilesPerAiv * dstStride;
-        if (AscendC::GetSubBlockIdx() >= tilesRemain) {
+        uint64_t taskSrcOffset = subBlockIdx * tilesPerAiv * srcStride;
+        uint64_t taskDstOffset = subBlockIdx * tilesPerAiv * dstStride;
+        if (subBlockIdx >= tilesRemain) {
             taskSrcOffset += tilesRemain * srcStride;
             taskDstOffset += tilesRemain * dstStride;
         }
 
-        uint32_t baseTileStart = OffsetK + AscendC::GetSubBlockIdx() * tilesPerAiv;
-        if (AscendC::GetSubBlockIdx() >= tilesRemain) {
+        uint32_t baseTileStart = OffsetK + subBlockIdx * tilesPerAiv;
+        if (subBlockIdx >= tilesRemain) {
             baseTileStart += tilesRemain;
         }
 
-        uint32_t totalLoops = 0;
-        uint32_t loopsPerTile, tilesInALoop;
+        if (tilesPerAiv == 0 || tileLen == 0) {
+            return;
+        }
+
         uint32_t tileLenRoundFp8 = RoundUp<Alignment, uint32_t>(tileLen);
-        if (tileLenRoundFp8 > COMPUTE_LENGTH / 2) {
-            // One single tile length is bigger than COMPUTE_LENGTH, which should be clipped.
-            loopsPerTile = CeilDiv(tileLen, COMPUTE_LENGTH);
-            totalLoops = tilesPerAiv * loopsPerTile;
-        } else if (tileLenRoundFp8 != 0) {
-            // COMPUTE_LENGTH is bigger than tile length, such that more than one tiles can be arranged together.
-            tilesInALoop = COMPUTE_LENGTH / tileLenRoundFp8;
-            totalLoops = CeilDiv(tilesPerAiv, tilesInALoop);
-        }  // tileLenRoundFp8 == 0 --> totalLoops = 0
+        uint32_t tilesInALoop = COMPUTE_LENGTH / tileLenRoundFp8;
+        if (tilesInALoop == 0) {
+            tilesInALoop = 1;
+        }
+        uint32_t totalLoops = CeilDiv(tilesPerAiv, tilesInALoop);
 
-        uint32_t tileTailLen = tileLen % COMPUTE_LENGTH;
-        uint64_t srcProcessOffset, dstProcessOffset;
-        uint32_t loadLen = COMPUTE_LENGTH, storeLen, loadRepeat = 1, storeRepeat = 1;
+        const bool isContigDst = (tileLen == tileLenRoundFp8) && (dstStride == tileLen);
+        const bool isContigSrc = (tileLen == tileLenRoundFp8) && (srcStride == tileLen);
+        const bool isAligned2DSrc = !isContigSrc && ((tileLen & 31u) == 0) && ((srcStride & 31u) == 0) &&
+                                    (((srcStride - tileLen) >> 5) <= 65535u) && (tilesInALoop <= 4095u);
+        const bool hasTwoColGroups = (tileLen > groupSize);
+        const uint8_t fp32RowStrideBlk = static_cast<uint8_t>((tileLenRoundFp8 * sizeof(float)) / BYTE_PER_BLK);
 
-        uint32_t pingpong = 0;
-        for (int ldx = 0; ldx < static_cast<int>(totalLoops); ldx++) {
-            uint32_t validLen;
-            if (tileLenRoundFp8 > COMPUTE_LENGTH / 2) {
-                uint32_t fullTileRounds = ldx / loopsPerTile;
-                uint32_t residueTileRounds = ldx % loopsPerTile;
-                srcProcessOffset = taskSrcOffset + fullTileRounds * srcStride + residueTileRounds * COMPUTE_LENGTH;
-                dstProcessOffset = taskDstOffset + fullTileRounds * dstStride + residueTileRounds * COMPUTE_LENGTH;
+        // True software-pipelined MTE2 / V / MTE3 double-buffered loop:
+        // Issue MTE2 prefetch for chunk 0, then inside the loop prefetch chunk (ldx+1) before waiting on ldx.
+        IssueLoad(gmSrc, taskSrcOffset, srcStride, tileLen, tileLenRoundFp8, tilesInALoop, tilesPerAiv, totalLoops,
+                  isContigSrc, isAligned2DSrc, 0, 0);
 
-                loadLen = COMPUTE_LENGTH;
-                if ((residueTileRounds == loopsPerTile - 1) && (tileTailLen != 0)) {
-                    loadLen = tileTailLen;
-                }
-                loadRepeat = 1;
-                storeLen = loadLen;
-                storeRepeat = 1;
+        for (uint32_t ldx = 0; ldx < totalLoops; ++ldx) {
+            uint32_t cur = ldx & 1u;
+            uint32_t nxt = cur ^ 1u;
 
-                validLen = loadLen * loadRepeat;
-            } else {
-                uint32_t fullTileRounds = ldx * tilesInALoop;
-                srcProcessOffset = taskSrcOffset + fullTileRounds * srcStride;
-                dstProcessOffset = taskDstOffset + fullTileRounds * dstStride;
-
-                loadLen = tileLen;
-                storeLen = tileLen;
-                loadRepeat = tilesInALoop;
-                storeRepeat = tilesInALoop;
-
-                if ((ldx == static_cast<int>(totalLoops) - 1) && (tilesPerAiv % tilesInALoop != 0)) {
-                    loadRepeat = tilesPerAiv % tilesInALoop;
-                    storeRepeat = loadRepeat;
-                }
-
-                validLen = tileLenRoundFp8 * loadRepeat;
+            if (ldx + 1 < totalLoops) {
+                IssueLoad(gmSrc, taskSrcOffset, srcStride, tileLen, tileLenRoundFp8, tilesInALoop, tilesPerAiv,
+                          totalLoops, isContigSrc, isAligned2DSrc, ldx + 1, nxt);
             }
 
-            // GM -> UB (int8)
-            AscendC::DataCopyExtParams dataCopyParamsIn(
-                loadRepeat, loadLen * sizeof(ElementSrc), (srcStride - loadLen) * sizeof(ElementSrc),
-                (tileLenRoundFp8 - loadLen) * sizeof(ElementSrc) / BYTE_PER_BLK, 0);
-            AscendC::DataCopyPadExtParams<ElementSrc> padParams(false, 0, 0, 0);
-
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EventIdBuffer[pingpong]);
-            AscendC::DataCopyPad(inputBuffer[pingpong], gmSrc[srcProcessOffset], dataCopyParamsIn, padParams);
-
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EventIdBuffer[pingpong]);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EventIdBuffer[pingpong]);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EventIdBuffer[pingpong]);
-
-            AscendC::LocalTensor<half> workspace2 = outputBuffer[pingpong].template ReinterpretCast<half>();
-
-            Dequant(inputBuffer[pingpong], workspace2, value_vector1, value_vector2, workspace[pingpong], validLen);
-
-            // fp16->fp32
-            AscendC::Cast<float, half>(tmpFp32[pingpong], workspace2, AscendC::RoundMode::CAST_NONE, validLen);
-
-            uint32_t baseRow = 0;
-            uint32_t baseCol = 0;
-
-            if (tileLenRoundFp8 > COMPUTE_LENGTH / 2) {
-                uint32_t fullTileRounds = ldx / loopsPerTile;
-                uint32_t residueTileRounds = ldx % loopsPerTile;
-                baseRow = baseTileStart + fullTileRounds;
-                baseCol = residueTileRounds * COMPUTE_LENGTH;
-            } else {
-                uint32_t fullTileRounds = ldx * tilesInALoop;
-                baseRow = baseTileStart + fullTileRounds;
-                baseCol = 0;
+            uint32_t fullTileRounds = ldx * tilesInALoop;
+            uint64_t dstOff = taskDstOffset + fullTileRounds * dstStride;
+            uint32_t loadRep = tilesInALoop;
+            if ((ldx == totalLoops - 1) && (tilesPerAiv % tilesInALoop != 0)) {
+                loadRep = tilesPerAiv % tilesInALoop;
             }
+            uint32_t validLen = tileLenRoundFp8 * loadRep;
+            uint32_t num = RoundUp<128, uint32_t>(validLen);
+            uint32_t baseRow = baseTileStart + fullTileRounds;
 
-            const uint32_t dbBytes = AscendC::GetDataBlockSizeInBytes();
-            const uint32_t rowStrideBytes = tileLenRoundFp8 * sizeof(float);
-            const uint32_t rowStrideDb = rowStrideBytes / dbBytes;
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EventIdBuffer[cur]);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EventIdBuffer[cur]);
 
-            const float k256 = 256.0f;
-            if (tileLenRoundFp8 > COMPUTE_LENGTH / 2) {
-                uint32_t sRow = baseRow / groupSize;
-                uint32_t globalCol = baseCol;
-                uint32_t localCol = 0;
-                uint32_t remainLen = loadLen;
+            AscendC::LocalTensor<half> tmpHalf = outputBuffer[cur].template ReinterpretCast<half>();
 
-                while (remainLen > 0) {
-                    uint32_t inGroup = globalCol % groupSize;
-                    uint32_t colNuminGroup = groupSize - inGroup;
-                    if (colNuminGroup > remainLen) {
-                        colNuminGroup = remainLen;
-                    }
+            // 5-op workspace-free exact E4M3FN -> FP16 (val * 2^-8, exact for normals & subnormals)
+            // All ops use Level-0 NORMAL mode (mask=128 for 16-bit, mask=64 for 32-bit) to eliminate CTRL mode
+            // switches.
+            uint8_t rep128 = static_cast<uint8_t>(num >> 7);
+            uint8_t rep64 = static_cast<uint8_t>(num >> 6);
 
-                    uint32_t sCol = globalCol / groupSize;
-                    uint32_t scaleIdx = sRow * scaleTileColsUB + sCol;
-                    float scale = scaleCacheBuffer.GetValue(scaleIdx) * k256;
+            // 1. uint8 -> half (128 elems/repeat; src stride 4 blks = 128B, dst stride 8 blks = 256B)
+            AscendC::Cast<half, uint8_t>(tmpHalf, inputBuffer[cur].template ReinterpretCast<uint8_t>(),
+                                         AscendC::RoundMode::CAST_NONE, 128, rep128, {1, 1, 8, 4});
+            // Release inputBuffer[cur] immediately so MTE2 can prefetch chunk (ldx+2) concurrently with V!
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EventIdBuffer[cur]);
+            pipe_barrier(PIPE_V);
 
-                    uint32_t off = localCol;
-                    uint32_t r = colNuminGroup;
-                    while (r > 0) {
-                        uint32_t chunk = (r >= 64) ? 64 : r;
-                        AscendC::Muls<float>(tmpFp32[pingpong][off], tmpFp32[pingpong][off], scale, (uint64_t)chunk, 1,
-                                             {1, 1, (uint8_t)rowStrideDb, (uint8_t)rowStrideDb});
-                        off += chunk;
-                        r -= chunk;
-                    }
+            // 2. +1024 places uint8 bits in low 8 bits of FP16 (0x6400 | b)
+            AscendC::Adds<half>(tmpHalf, tmpHalf, static_cast<half>(1024.0f), 128, rep128, {1, 1, 8, 8});
+            pipe_barrier(PIPE_V);
 
-                    globalCol += colNuminGroup;
-                    localCol += colNuminGroup;
-                    remainLen -= colNuminGroup;
-                }
+            // 3. ShiftLeft(8) -> [S | E(4) | M(3) | 00000000]
+            AscendC::ShiftLeft<uint16_t>(tmpHalf.template ReinterpretCast<uint16_t>(),
+                                         tmpHalf.template ReinterpretCast<uint16_t>(), static_cast<uint16_t>(8), 128,
+                                         rep128, {1, 1, 8, 8});
+            pipe_barrier(PIPE_V);
+
+            // 4. Arithmetic ShiftRight(1) -> [S | S | E(4) | M(3) | 0000000]
+            AscendC::ShiftRight<int16_t>(tmpHalf.template ReinterpretCast<int16_t>(),
+                                         tmpHalf.template ReinterpretCast<int16_t>(), static_cast<int16_t>(1), 128,
+                                         rep128, {1, 1, 8, 8});
+            pipe_barrier(PIPE_V);
+
+            // 5. Mask bit 14 -> [S | 0 | E(4) | M(3) | 0000000] = exact FP16 (fp8_val * 2^-8)
+            AscendC::And<int16_t>(tmpHalf.template ReinterpretCast<int16_t>(),
+                                  tmpHalf.template ReinterpretCast<int16_t>(), maskVec, 128, rep128,
+                                  {1, 1, 1, 8, 8, 0});
+            pipe_barrier(PIPE_V);
+
+            // 6. FP16 -> FP32 (64 elems/repeat; dst stride 8 blks = 256B, src stride 4 blks = 128B)
+            AscendC::Cast<float, half>(tmpFp32, tmpHalf, AscendC::RoundMode::CAST_NONE, 64, rep64, {1, 1, 8, 4});
+            pipe_barrier(PIPE_V);
+
+            // 7. Apply exact FP32 blockwise weight scale * 256.0f
+            uint32_t sRowStart = baseRow / groupSize;
+            uint32_t sRowEnd = (baseRow + loadRep - 1) / groupSize;
+            if (sRowStart == sRowEnd) {
+                ApplyScaleSlice(0, loadRep, validLen, tileLenRoundFp8, fp32RowStrideBlk, sRowStart, scaleTileColsUB,
+                                hasTwoColGroups);
             } else {
-                uint32_t rowsRemain = loadRepeat;
-                uint32_t localRowBase = 0;
-                uint32_t validCols = tileLen;
-
+                uint32_t rowsRemain = loadRep;
+                uint32_t localRow = 0;
                 while (rowsRemain > 0) {
-                    uint32_t curR = baseRow + localRowBase;
-                    uint32_t rowsThisSlice = groupSize - (curR % groupSize);
-                    if (rowsThisSlice > rowsRemain) {
-                        rowsThisSlice = rowsRemain;
+                    uint32_t curR = baseRow + localRow;
+                    uint32_t rowsSlice = groupSize - (curR % groupSize);
+                    if (rowsSlice > rowsRemain) {
+                        rowsSlice = rowsRemain;
                     }
-
                     uint32_t sRow = curR / groupSize;
-                    uint32_t colsRemain = validCols;
-                    uint32_t curC = 0;
-
-                    while (colsRemain > 0) {
-                        uint32_t inGroup = curC % groupSize;
-                        uint32_t colNuminGroup = groupSize - inGroup;
-                        if (colNuminGroup > colsRemain) {
-                            colNuminGroup = colsRemain;
-                        }
-
-                        uint32_t sCol = curC / groupSize;
-                        uint32_t scaleIdx = sRow * scaleTileColsUB + sCol;
-                        float scale = scaleCacheBuffer.GetValue(scaleIdx) * k256;
-
-                        uint32_t fp32Offset = localRowBase * tileLenRoundFp8 + curC;
-                        uint32_t remain = colNuminGroup;
-                        uint32_t off = fp32Offset;
-                        while (remain > 0) {
-                            uint32_t chunk = (remain >= 64) ? 64 : remain;
-                            AscendC::Muls<float>(tmpFp32[pingpong][off], tmpFp32[pingpong][off], scale, (uint64_t)chunk,
-                                                 rowsThisSlice, {1, 1, (uint8_t)rowStrideDb, (uint8_t)rowStrideDb});
-                            off += chunk;
-                            remain -= chunk;
-                        }
-                        curC += colNuminGroup;
-                        colsRemain -= colNuminGroup;
-                    }
-
-                    localRowBase += rowsThisSlice;
-                    rowsRemain -= rowsThisSlice;
+                    ApplyScaleSlice(localRow * tileLenRoundFp8, rowsSlice, rowsSlice * tileLenRoundFp8, tileLenRoundFp8,
+                                    fp32RowStrideBlk, sRow, scaleTileColsUB, hasTwoColGroups);
+                    localRow += rowsSlice;
+                    rowsRemain -= rowsSlice;
                 }
             }
             pipe_barrier(PIPE_V);
 
-            // fp32->bf16
-            outputBuffer[pingpong] = workspace2.ReinterpretCast<bfloat16_t>();
-            AscendC::Cast<bfloat16_t, float>(outputBuffer[pingpong], tmpFp32[pingpong], AscendC::RoundMode::CAST_RINT,
-                                             validLen);
-            pipe_barrier(PIPE_V);
+            // 8. FP32 -> BF16 (64 elems/repeat; dst stride 4 blks = 128B, src stride 8 blks = 256B)
+            AscendC::Cast<bfloat16_t, float>(outputBuffer[cur], tmpFp32, AscendC::RoundMode::CAST_RINT, 64, rep64,
+                                             {1, 1, 4, 8});
 
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EventIdBuffer[pingpong]);
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EventIdBuffer[pingpong]);
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EventIdBuffer[pingpong]);
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EventIdBuffer[cur]);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EventIdBuffer[cur]);
 
-            // UB -> GM
-            AscendC::DataCopyExtParams dataCopyParams(storeRepeat, storeLen * sizeof(ElementDst),
-                                                      (tileLenRoundFp8 - storeLen) * sizeof(ElementDst) / BYTE_PER_C0,
-                                                      (dstStride - storeLen) * sizeof(ElementDst), 0);
-            AscendC::DataCopyPad(gmDst[dstProcessOffset], outputBuffer[pingpong], dataCopyParams);
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EventIdBuffer[pingpong]);
-
-            pingpong = (pingpong + 1) % BUFFER_NUM;
+            // UB -> GM workspace
+            if (isContigDst) {
+                AscendC::DataCopy(gmDst[dstOff], outputBuffer[cur], validLen);
+            } else {
+                AscendC::DataCopyExtParams dataCopyParams(
+                    loadRep, tileLen * sizeof(ElementDst),
+                    (tileLenRoundFp8 - tileLen) * sizeof(ElementDst) / BYTE_PER_C0,
+                    (dstStride - tileLen) * sizeof(ElementDst), 0);
+                AscendC::DataCopyPad(gmDst[dstOff], outputBuffer[cur], dataCopyParams);
+            }
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EventIdBuffer[cur]);
         }
     }
 
@@ -346,74 +285,69 @@ struct TileCastFp8ToBf16WithScaleDequant {
 
 private:
     CATLASS_DEVICE
-    void InitLocalMaskVec(Arch::Resource<ArchTag> const &resource, int64_t &bufferOffset)
+    void ApplyScaleSlice(uint32_t elemOff, uint32_t rows, uint32_t sliceElems, uint32_t tileLenRoundFp8,
+                         uint8_t fp32RowStrideBlk, uint32_t sRow, uint32_t scaleTileColsUB, bool hasTwoColGroups)
     {
-        int16_t value_uint = 0x4000;
-        value_vector1 = (resource.ubBuf.template GetBufferByByte<ElementSrc>(bufferOffset * sizeof(ElementSrc)))
-                            .template ReinterpretCast<int16_t>();
-        bufferOffset += 256;
-        AscendC::Duplicate<int16_t>(value_vector1, value_uint, 128);
-        AscendC::PipeBarrier<PIPE_V>();
-        value_uint = 0x3FFF;
-        value_vector2 = (resource.ubBuf.template GetBufferByByte<ElementSrc>(bufferOffset * sizeof(ElementSrc)))
-                            .template ReinterpretCast<int16_t>();
-        bufferOffset += 256;
-        AscendC::Duplicate<int16_t>(value_vector2, value_uint, 128);
-        AscendC::PipeBarrier<PIPE_V>();
+        float s0 = scaleCacheBuffer.GetValue(sRow * scaleTileColsUB) * 256.0f;
+        if (!hasTwoColGroups) {
+            uint8_t rep = static_cast<uint8_t>(sliceElems >> 6);
+            AscendC::Muls<float>(tmpFp32[elemOff], tmpFp32[elemOff], s0, 64, rep, {1, 1, 8, 8});
+        } else {
+            float s1 = scaleCacheBuffer.GetValue(sRow * scaleTileColsUB + 1) * 256.0f;
+            uint8_t rep = static_cast<uint8_t>(rows);
+            AscendC::Muls<float>(tmpFp32[elemOff + 0], tmpFp32[elemOff + 0], s0, 64, rep,
+                                 {1, 1, fp32RowStrideBlk, fp32RowStrideBlk});
+            AscendC::Muls<float>(tmpFp32[elemOff + 64], tmpFp32[elemOff + 64], s0, 64, rep,
+                                 {1, 1, fp32RowStrideBlk, fp32RowStrideBlk});
+            AscendC::Muls<float>(tmpFp32[elemOff + 128], tmpFp32[elemOff + 128], s1, 64, rep,
+                                 {1, 1, fp32RowStrideBlk, fp32RowStrideBlk});
+            if (tileLenRoundFp8 > 192) {
+                AscendC::Muls<float>(tmpFp32[elemOff + 192], tmpFp32[elemOff + 192], s1, 64, rep,
+                                     {1, 1, fp32RowStrideBlk, fp32RowStrideBlk});
+            }
+        }
     }
 
     CATLASS_DEVICE
-    void Dequant(AscendC::LocalTensor<int8_t> &src, AscendC::LocalTensor<half> &dst,
-                 AscendC::LocalTensor<int16_t> &value_vector1, AscendC::LocalTensor<int16_t> &value_vector2,
-                 AscendC::LocalTensor<half> &workspace, uint32_t validLen)
+    void IssueLoad(AscendC::GlobalTensor<ElementSrc> const &gmSrc, uint64_t taskSrcOffset, uint32_t srcStride,
+                   uint32_t tileLen, uint32_t tileLenRoundFp8, uint32_t tilesInALoop, uint32_t tilesPerAiv,
+                   uint32_t totalLoops, bool isContigSrc, bool isAligned2DSrc, uint32_t ldx, uint32_t bufIdx)
     {
-        pipe_barrier(PIPE_V);
-        uint32_t num = validLen;
-        num = (num + 128 - 1) / 128 * 128;
-        AscendC::Cast<half, uint8_t>(dst.template ReinterpretCast<half>(), src.template ReinterpretCast<uint8_t>(),
-                                     AscendC::RoundMode::CAST_NONE, num);
-        pipe_barrier(PIPE_V);
-
-        AscendC::Adds<half>(dst, dst, 1024, num);
-        pipe_barrier(PIPE_V);
-
-        AscendC::ShiftLeft<uint16_t>(dst.template ReinterpretCast<uint16_t>(), dst.template ReinterpretCast<uint16_t>(),
-                                     7, num);
-        pipe_barrier(PIPE_V);
-
-        uint64_t mask = 128;
-        AscendC::And<int16_t>(workspace.template ReinterpretCast<int16_t>(), dst.template ReinterpretCast<int16_t>(),
-                              value_vector1, mask, num / 128, {1, 1, 1, 8, 8, 0});
-        pipe_barrier(PIPE_V);
-
-        AscendC::And<int16_t>(dst.template ReinterpretCast<int16_t>(), dst.template ReinterpretCast<int16_t>(),
-                              value_vector2, mask, num / 128, {1, 1, 1, 8, 8, 0});
-
-        AscendC::ShiftLeft<uint16_t>(workspace.template ReinterpretCast<uint16_t>(),
-                                     workspace.template ReinterpretCast<uint16_t>(), 1, num);
-        pipe_barrier(PIPE_V);
-
-        AscendC::Or<int16_t>(dst.template ReinterpretCast<int16_t>(), dst.template ReinterpretCast<int16_t>(),
-                             workspace.template ReinterpretCast<int16_t>(), num);
-        pipe_barrier(PIPE_V);
+        uint32_t fullTileRounds = ldx * tilesInALoop;
+        uint64_t srcOff = taskSrcOffset + fullTileRounds * srcStride;
+        uint32_t loadRep = tilesInALoop;
+        if ((ldx == totalLoops - 1) && (tilesPerAiv % tilesInALoop != 0)) {
+            loadRep = tilesPerAiv % tilesInALoop;
+        }
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EventIdBuffer[bufIdx]);
+        if (isContigSrc) {
+            AscendC::DataCopy(inputBuffer[bufIdx], gmSrc[srcOff], tileLenRoundFp8 * loadRep);
+        } else if (isAligned2DSrc) {
+            AscendC::DataCopyParams copyParams(static_cast<uint16_t>(loadRep), static_cast<uint16_t>(tileLen >> 5),
+                                               static_cast<uint16_t>((srcStride - tileLen) >> 5),
+                                               static_cast<uint16_t>((tileLenRoundFp8 - tileLen) >> 5));
+            AscendC::DataCopy(inputBuffer[bufIdx], gmSrc[srcOff], copyParams);
+        } else {
+            AscendC::DataCopyExtParams dataCopyParamsIn(
+                loadRep, tileLen * sizeof(ElementSrc), (srcStride - tileLen) * sizeof(ElementSrc),
+                (tileLenRoundFp8 - tileLen) * sizeof(ElementSrc) / BYTE_PER_BLK, 0);
+            AscendC::DataCopyPadExtParams<ElementSrc> padParams(false, 0, 0, 0);
+            AscendC::DataCopyPad(inputBuffer[bufIdx], gmSrc[srcOff], dataCopyParamsIn, padParams);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EventIdBuffer[bufIdx]);
     }
 
-private:
     static const uint32_t BUFFER_NUM = 2;
-    AscendC::LocalTensor<int8_t> inputBuffer[BUFFER_NUM];
-    AscendC::LocalTensor<int16_t> value_vector1;
-    AscendC::LocalTensor<int16_t> value_vector2;
+    AscendC::LocalTensor<ElementSrc> inputBuffer[BUFFER_NUM];
     AscendC::LocalTensor<bfloat16_t> outputBuffer[BUFFER_NUM];
-    AscendC::LocalTensor<half> workspace[BUFFER_NUM];
-    AscendC::LocalTensor<float> tmpFp32[BUFFER_NUM];
+    AscendC::LocalTensor<float> tmpFp32;
+    AscendC::LocalTensor<int16_t> maskVec;
     AscendC::LocalTensor<float> scaleCacheBuffer;
-    AscendC::TEventID EventIdBuffer[BUFFER_NUM] = {EVENT_ID0, EVENT_ID1};
-    uint32_t bufferIndexForCast{0};
-    int64_t bufferOffset{0};
+    int32_t EventIdBuffer[BUFFER_NUM] = {EVENT_ID0, EVENT_ID1};
+    uint32_t bufferOffset = 0;
 
     Params params;
 };
-
 }  // namespace Catlass::Gemm::Tile
 
 #endif  // CATLASS_GEMM_TILE_CAST_FP8_TO_BF16_WITH_SCALE_HPP

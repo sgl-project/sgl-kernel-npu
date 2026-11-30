@@ -61,13 +61,27 @@ HOST_API at::Tensor softfp8_w8a16_grouped_matmul(const at::Tensor &mat1, const a
     void *scale_ptr = scale.data_ptr();
     void *group_list_ptr = groupList.data_ptr();
 
-    auto outputDataType = TypeStrToAclDtype(outDType);
-    at::Tensor output = GetOutputTensor({m, n}, AclDtypeToTorchDtype(outputDataType));
+    at::ScalarType out_scalar_type = (outDType == "bf16" || outDType == "bfloat16")
+                                         ? at::kBFloat16
+                                         : AclDtypeToTorchDtype(TypeStrToAclDtype(outDType));
+    at::Tensor output = GetOutputTensor({m, n}, out_scalar_type);
     void *y_ptr = output.data_ptr();
 
     aclrtStream stream = c10_npu::getCurrentNPUStream().stream(false);
-    uint32_t aicCoreNum = platform_ascendc::PlatformAscendCManager::GetInstance()->GetCoreNumAic();
-    uint32_t workspace_size = 4 * 256 * 256 * sizeof(outputDataType) * aicCoreNum;
+    static const uint32_t cachedAicCoreNum = platform_ascendc::PlatformAscendCManager::GetInstance()->GetCoreNumAic();
+    uint32_t aicCoreNum = cachedAicCoreNum;
+    // Exact L2-friendly workspace matching kernel dispatch (capped at <= 96 MB to stay L2-resident):
+    // - K <= 4096: 2 ping-pong K x 256 BF16 strips per AIC core (<= 96 MB in L2).
+    // - 4096 < K <= 8192: 1 K x 256 BF16 strip per AIC core (<= 96 MB in L2, zero L2 spill + 4x heavy-expert reuse).
+    // - K > 8192: standard K-tile ping-pong (6 MB).
+    int64_t workspace_size = 0;
+    if (k64 <= 4096) {
+        workspace_size = 2LL * k64 * 256 * 2 * aicCoreNum;
+    } else if (k64 <= 8192) {
+        workspace_size = 1LL * k64 * 256 * 2 * aicCoreNum;
+    } else {
+        workspace_size = 2LL * 256 * 256 * 2 * aicCoreNum;
+    }
     auto workspace_tensor =
         at::empty({workspace_size}, at::TensorOptions().dtype(at::kByte).device(mat1.options().device()));
     void *workspace_ptr = workspace_tensor.data_ptr();
@@ -76,10 +90,6 @@ HOST_API at::Tensor softfp8_w8a16_grouped_matmul(const at::Tensor &mat1, const a
     cmd.Name("catlass_fp8w8a16_gmm_bfloat16_t");
     cmd.SetCustomHandler(
         [aicCoreNum, stream, x_ptr, w_ptr, scale_ptr, group_list_ptr, y_ptr, workspace_ptr, g, m, n, k]() -> int {
-            int device_id = 0;
-            int64_t aiv_num = 0;
-            TORCH_CHECK(aclGetDeviceCapability(device_id, ACL_DEVICE_INFO_VECTOR_CORE_NUM, &aiv_num) == ACL_SUCCESS);
-
             ACLRT_LAUNCH_KERNEL(catlass_fp8w8a16_gmm_bfloat16_t)
             (aicCoreNum, stream, x_ptr, w_ptr, scale_ptr, group_list_ptr, y_ptr, workspace_ptr, g, m, n, k);
             return 0;
