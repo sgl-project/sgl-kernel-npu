@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | Verified on Ascend910_9362 | Unsupported |
-| `torch_native` | Eager CPU reference | Unsupported |
+| `ascendc` | Supported | Unsupported |
+| `torch_native` | Supported | Unsupported |
 
 ## Signature
 

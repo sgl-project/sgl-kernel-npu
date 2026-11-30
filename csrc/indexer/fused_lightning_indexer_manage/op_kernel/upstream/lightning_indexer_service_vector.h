@@ -45,7 +45,8 @@ constexpr uint32_t LD_OUTPUT_OFFSET_INDEX = 8U;
 constexpr uint32_t LD_ROUTE_COUNT_INDEX = 9U;
 
 template <typename LIT>
-class LIVector {
+class LIVector
+{
 public:
     // =================================类型定义区=================================
     // 中间计算数据类型为float，高精度模式
@@ -61,19 +62,13 @@ public:
     __aicore__ inline void InitBuffers(TPipe *pipe);
     __aicore__ inline void InitParams(const struct LICommon::ConstInfo &constInfo,
                                       const FusedLightningIndexerManageTilingData *__restrict tilingData);
-    __aicore__ inline void InitVec1GlobalTensor(GlobalTensor<MM1_OUT_T> mm1ResGm, GlobalTensor<float> vec1ResGm,
-                                                GlobalTensor<int64_t> vec1ParamGm, GlobalTensor<K_T> weightsGm,
-                                                GlobalTensor<int32_t> indiceOutGm, GlobalTensor<K_T> valueOutGm,
-                                                GlobalTensor<int32_t> reqPoolEntriesGm,
-                                                GlobalTensor<int32_t> cacheSlotsGm,
-                                                GlobalTensor<int32_t> slotOutGm,
-                                                GlobalTensor<uint32_t> actualSeqLengthsQueryGm,
-                                                GlobalTensor<int32_t> requestStateGm,
-                                                uint32_t batchSize,
-                                                __gm__ uint8_t *unionPair0, __gm__ uint8_t *unionPair1,
-                                                __gm__ uint8_t *scoreScratch,
-                                                __gm__ uint8_t *thresholdScratch,
-                                                __gm__ uint8_t *routeMissCounts);
+    __aicore__ inline void InitVec1GlobalTensor(
+        GlobalTensor<MM1_OUT_T> mm1ResGm, GlobalTensor<float> vec1ResGm, GlobalTensor<int64_t> vec1ParamGm,
+        GlobalTensor<K_T> weightsGm, GlobalTensor<int32_t> indiceOutGm, GlobalTensor<K_T> valueOutGm,
+        GlobalTensor<int32_t> reqPoolEntriesGm, GlobalTensor<int32_t> cacheSlotsGm, GlobalTensor<int32_t> slotOutGm,
+        GlobalTensor<uint32_t> actualSeqLengthsQueryGm, GlobalTensor<int32_t> requestStateGm, uint32_t batchSize,
+        __gm__ uint8_t *unionPair0, __gm__ uint8_t *unionPair1, __gm__ uint8_t *scoreScratch,
+        __gm__ uint8_t *thresholdScratch, __gm__ uint8_t *routeMissCounts);
     __aicore__ inline void CleanInvalidOutput(int64_t invalidS1offset);
     __aicore__ inline void AllocEventID();
     __aicore__ inline void FreeEventID();
@@ -145,22 +140,18 @@ private:
     uint32_t scoreStride_ = 0;
     uint32_t batchSize_ = 0;
 
-    __aicore__ inline void PrepareChunkPayload(const LocalTensor<int32_t> &payloadLocal,
-                                               uint32_t batchIdx, int32_t sourceBase,
-                                               int32_t validLen, int32_t alignedLen,
+    __aicore__ inline void PrepareChunkPayload(const LocalTensor<int32_t> &payloadLocal, uint32_t batchIdx,
+                                               int32_t sourceBase, int32_t validLen, int32_t alignedLen,
                                                bool standardMode);
-    __aicore__ inline void TagLongIndex(const LocalTensor<float> &scoreLocal,
-                                       int32_t sourceBase, int32_t validLen);
+    __aicore__ inline void TagLongIndex(const LocalTensor<float> &scoreLocal, int32_t sourceBase, int32_t validLen);
     __aicore__ inline void DecodeTopkHitMiss(const LocalTensor<float> &pairLocal,
                                              const LocalTensor<int32_t> &indexLocal,
                                              const LocalTensor<int32_t> &slotLocal,
-                                             const LocalTensor<int32_t> &scratchLocal,
-                                             int64_t outputOffset, bool hasLongIndexTag,
-                                             uint32_t batch, uint32_t routeInBatch,
+                                             const LocalTensor<int32_t> &scratchLocal, int64_t outputOffset,
+                                             bool hasLongIndexTag, uint32_t batch, uint32_t routeInBatch,
                                              uint32_t routeCount, int64_t visibleKeyCount);
     __aicore__ inline void SortTopkBySlotIndex(const LocalTensor<float> &pairLocal,
-                                               const LocalTensor<float> &workspaceLocal,
-                                               bool hasLongIndexTag);
+                                               const LocalTensor<float> &workspaceLocal, bool hasLongIndexTag);
 };
 
 template <typename LIT>
@@ -171,10 +162,10 @@ __aicore__ inline void LIVector<LIT>::InitBuffers(TPipe *pipe)
     outNeedBufSize = reduceCacheSize > outNeedBufSize ? reduceCacheSize : outNeedBufSize;
 
     pipe->InitBuffer(inQueue_, 2,
-                     groupInner_ * s2BaseSize_ * sizeof(float) + s2BaseSize_ * sizeof(float)); // 69KB mm_out_ub
-    pipe->InitBuffer(outQueue_, 1, outNeedBufSize);                                            // 32KB  extract
-    pipe->InitBuffer(sortOutBuf_, CeilDiv(s1BaseSize_, 2) * BASE_TOPK * 2 * sizeof(float));    // 64KB
-    pipe->InitBuffer(indexBuf_, s2BaseSize_ * sizeof(int32_t));                                // 2KB
+                     groupInner_ * s2BaseSize_ * sizeof(float) + s2BaseSize_ * sizeof(float));  // 69KB mm_out_ub
+    pipe->InitBuffer(outQueue_, 1, outNeedBufSize);                                             // 32KB  extract
+    pipe->InitBuffer(sortOutBuf_, CeilDiv(s1BaseSize_, 2) * BASE_TOPK * 2 * sizeof(float));     // 64KB
+    pipe->InitBuffer(indexBuf_, s2BaseSize_ * sizeof(int32_t));                                 // 2KB
     // Two blocks are reserved for the generic TopK pair output; two disjoint
     // raw-score blocks ping-pong so an MTE3 score-scratch write can overlap
     // the current TopK sort/merge and the next route's vector work.
@@ -201,8 +192,8 @@ __aicore__ inline void LIVector<LIT>::InitBuffers(TPipe *pipe)
     LocalTensor<float> tmpfBuff = outQueue_.AllocTensor<float>();
     Duplicate(tmpfBuff.template ReinterpretCast<int32_t>(), -1, 2 * (s1BaseSize_ / 2) * paramNum_ * 2);
     SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
-    int64_t wsInfoOffset = (blockId_ / 2) * s1BaseSize_ * 2 * paramNum_ +      // 2个AIV共同地址偏移
-                           (blockId_ % 2) * (s1BaseSize_ / 2) * 2 * paramNum_; // 每个AIV的地址偏移，S1方向
+    int64_t wsInfoOffset = (blockId_ / 2) * s1BaseSize_ * 2 * paramNum_ +       // 2个AIV共同地址偏移
+                           (blockId_ % 2) * (s1BaseSize_ / 2) * 2 * paramNum_;  // 每个AIV的地址偏移，S1方向
     DataCopyPad(vec1ParamGm[wsInfoOffset], tmpfBuff.template ReinterpretCast<int64_t>(),
                 {1, static_cast<uint16_t>((s1BaseSize_ / 2) * 2 * paramNum_ * sizeof(int64_t)), 0, 0});
     SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
@@ -213,8 +204,8 @@ template <typename LIT>
 __aicore__ inline void LIVector<LIT>::InitLDBuffers(TPipe *pipe)
 {
     pipe->Reset();
-    pipe->InitBuffer(ldToBeMrgBuf_, 2 * BASE_TOPK * mrgListNum_ * sizeof(float)); // 2：value + index
-    pipe->InitBuffer(ldTmpBuf_, 2 * BASE_TOPK * mrgListNum_ * sizeof(float));     // 2：value + index
+    pipe->InitBuffer(ldToBeMrgBuf_, 2 * BASE_TOPK * mrgListNum_ * sizeof(float));  // 2：value + index
+    pipe->InitBuffer(ldTmpBuf_, 2 * BASE_TOPK * mrgListNum_ * sizeof(float));      // 2：value + index
     pipe->InitBuffer(ldOutValueBuf_, BASE_TOPK * sizeof(float));
     pipe->InitBuffer(ldOutIdxBuf_, BASE_TOPK * sizeof(int32_t));
 }
@@ -245,20 +236,13 @@ __aicore__ inline void LIVector<LIT>::InitParams(const struct LICommon::ConstInf
 }
 
 template <typename LIT>
-__aicore__ inline void
-LIVector<LIT>::InitVec1GlobalTensor(GlobalTensor<MM1_OUT_T> mm1ResGm, GlobalTensor<float> vec1ResGm,
-                                    GlobalTensor<int64_t> vec1ParamGm, GlobalTensor<K_T> weightsGm,
-                                    GlobalTensor<int32_t> indiceOutGm, GlobalTensor<K_T> valueOutGm,
-                                    GlobalTensor<int32_t> reqPoolEntriesGm,
-                                    GlobalTensor<int32_t> cacheSlotsGm,
-                                    GlobalTensor<int32_t> slotOutGm,
-                                    GlobalTensor<uint32_t> actualSeqLengthsQueryGm,
-                                    GlobalTensor<int32_t> requestStateGm,
-                                    uint32_t batchSize,
-                                    __gm__ uint8_t *unionPair0, __gm__ uint8_t *unionPair1,
-                                    __gm__ uint8_t *scoreScratch,
-                                    __gm__ uint8_t *thresholdScratch,
-                                    __gm__ uint8_t *routeMissCounts)
+__aicore__ inline void LIVector<LIT>::InitVec1GlobalTensor(
+    GlobalTensor<MM1_OUT_T> mm1ResGm, GlobalTensor<float> vec1ResGm, GlobalTensor<int64_t> vec1ParamGm,
+    GlobalTensor<K_T> weightsGm, GlobalTensor<int32_t> indiceOutGm, GlobalTensor<K_T> valueOutGm,
+    GlobalTensor<int32_t> reqPoolEntriesGm, GlobalTensor<int32_t> cacheSlotsGm, GlobalTensor<int32_t> slotOutGm,
+    GlobalTensor<uint32_t> actualSeqLengthsQueryGm, GlobalTensor<int32_t> requestStateGm, uint32_t batchSize,
+    __gm__ uint8_t *unionPair0, __gm__ uint8_t *unionPair1, __gm__ uint8_t *scoreScratch,
+    __gm__ uint8_t *thresholdScratch, __gm__ uint8_t *routeMissCounts)
 {
     this->mm1ResGm = mm1ResGm;
     this->vec1ResGm = vec1ResGm;
@@ -280,9 +264,9 @@ LIVector<LIT>::InitVec1GlobalTensor(GlobalTensor<MM1_OUT_T> mm1ResGm, GlobalTens
 }
 
 template <typename LIT>
-__aicore__ inline void LIVector<LIT>::PrepareChunkPayload(
-    const LocalTensor<int32_t> &payloadLocal, uint32_t batchIdx, int32_t sourceBase,
-    int32_t validLen, int32_t alignedLen, bool standardMode)
+__aicore__ inline void LIVector<LIT>::PrepareChunkPayload(const LocalTensor<int32_t> &payloadLocal, uint32_t batchIdx,
+                                                          int32_t sourceBase, int32_t validLen, int32_t alignedLen,
+                                                          bool standardMode)
 {
     if (standardMode) {
         // Full 512-token chunks overwrite every sort payload entry.  Only a
@@ -313,19 +297,18 @@ __aicore__ inline void LIVector<LIT>::PrepareChunkPayload(
 
     Maxs(payloadLocal, payloadLocal, constInfo_.INVALID_IDX, validLen);
     PipeBarrier<PIPE_V>();
-    ShiftLeft(payloadLocal.template ReinterpretCast<uint32_t>(),
-              payloadLocal.template ReinterpretCast<uint32_t>(), INDEX_BITS, validLen);
+    ShiftLeft(payloadLocal.template ReinterpretCast<uint32_t>(), payloadLocal.template ReinterpretCast<uint32_t>(),
+              INDEX_BITS, validLen);
     PipeBarrier<PIPE_V>();
     Add(payloadLocal, payloadLocal, globalTopkIndice_, validLen);
     PipeBarrier<PIPE_V>();
     Adds(payloadLocal, payloadLocal, sourceBase & static_cast<int32_t>((1U << INDEX_BITS) - 1U), validLen);
     PipeBarrier<PIPE_V>();
-
 }
 
 template <typename LIT>
-__aicore__ inline void LIVector<LIT>::TagLongIndex(
-    const LocalTensor<float> &scoreLocal, int32_t sourceBase, int32_t validLen)
+__aicore__ inline void LIVector<LIT>::TagLongIndex(const LocalTensor<float> &scoreLocal, int32_t sourceBase,
+                                                   int32_t validLen)
 {
     LocalTensor<uint32_t> scoreBits = scoreLocal.template ReinterpretCast<uint32_t>();
     ShiftRight(scoreBits, scoreBits, SCORE_TAG_CLEAR_SHIFT, validLen);
@@ -338,71 +321,61 @@ __aicore__ inline void LIVector<LIT>::TagLongIndex(
 }
 
 template <typename LIT>
-__aicore__ inline void LIVector<LIT>::SortTopkBySlotIndex(
-    const LocalTensor<float> &pairLocal, const LocalTensor<float> &workspaceLocal,
-    bool hasLongIndexTag)
+__aicore__ inline void LIVector<LIT>::SortTopkBySlotIndex(const LocalTensor<float> &pairLocal,
+                                                          const LocalTensor<float> &workspaceLocal,
+                                                          bool hasLongIndexTag)
 {
     constexpr int32_t HIT_KEY_BASE_BITS = static_cast<int32_t>(0x3F800000U);
     constexpr int32_t MISS_KEY_DELTA_BITS = static_cast<int32_t>(0x00800000U);
-    constexpr int32_t SHORT_INDEX_MASK =
-        static_cast<int32_t>(PACKED_SOURCE_MASK);
-    constexpr int32_t LONG_INDEX_MASK =
-        static_cast<int32_t>(LONG_SOURCE_MASK);
+    constexpr int32_t SHORT_INDEX_MASK = static_cast<int32_t>(PACKED_SOURCE_MASK);
+    constexpr int32_t LONG_INDEX_MASK = static_cast<int32_t>(LONG_SOURCE_MASK);
     LocalTensor<float> keyLocal = workspaceLocal;
     LocalTensor<uint32_t> payloadLocal = workspaceLocal[BASE_TOPK].template ReinterpretCast<uint32_t>();
     LocalTensor<int32_t> missFlagLocal = workspaceLocal[BASE_TOPK * 2].template ReinterpretCast<int32_t>();
     LocalTensor<float> sortTmpLocal = workspaceLocal[BASE_TOPK * 2];
 
     ExtractIndex(payloadLocal, pairLocal.template ReinterpretCast<uint32_t>(), BASE_TOPK);
-    ShiftLeft(keyLocal.template ReinterpretCast<uint32_t>(), payloadLocal,
-              32U - INDEX_BITS, BASE_TOPK);
+    ShiftLeft(keyLocal.template ReinterpretCast<uint32_t>(), payloadLocal, 32U - INDEX_BITS, BASE_TOPK);
     PipeBarrier<PIPE_V>();
-    ShiftRight(keyLocal.template ReinterpretCast<uint32_t>(),
-               keyLocal.template ReinterpretCast<uint32_t>(),
+    ShiftRight(keyLocal.template ReinterpretCast<uint32_t>(), keyLocal.template ReinterpretCast<uint32_t>(),
                32U - INDEX_BITS, BASE_TOPK);
     PipeBarrier<PIPE_V>();
     if (hasLongIndexTag) {
         ExtractScoreBits(missFlagLocal.template ReinterpretCast<uint32_t>(),
                          pairLocal.template ReinterpretCast<uint32_t>(), BASE_TOPK);
         ShiftLeft(missFlagLocal.template ReinterpretCast<uint32_t>(),
-                  missFlagLocal.template ReinterpretCast<uint32_t>(),
-                  SCORE_TAG_EXTRACT_SHIFT, BASE_TOPK);
+                  missFlagLocal.template ReinterpretCast<uint32_t>(), SCORE_TAG_EXTRACT_SHIFT, BASE_TOPK);
         PipeBarrier<PIPE_V>();
         ShiftRight(missFlagLocal.template ReinterpretCast<uint32_t>(),
-                   missFlagLocal.template ReinterpretCast<uint32_t>(),
-                   SCORE_TAG_EXTRACT_SHIFT, BASE_TOPK);
+                   missFlagLocal.template ReinterpretCast<uint32_t>(), SCORE_TAG_EXTRACT_SHIFT, BASE_TOPK);
         PipeBarrier<PIPE_V>();
         ShiftLeft(missFlagLocal.template ReinterpretCast<uint32_t>(),
                   missFlagLocal.template ReinterpretCast<uint32_t>(), INDEX_BITS, BASE_TOPK);
         PipeBarrier<PIPE_V>();
-        Add(keyLocal.template ReinterpretCast<int32_t>(),
-            keyLocal.template ReinterpretCast<int32_t>(), missFlagLocal, BASE_TOPK);
+        Add(keyLocal.template ReinterpretCast<int32_t>(), keyLocal.template ReinterpretCast<int32_t>(), missFlagLocal,
+            BASE_TOPK);
         PipeBarrier<PIPE_V>();
     }
-    Muls(keyLocal.template ReinterpretCast<int32_t>(),
-         keyLocal.template ReinterpretCast<int32_t>(), -1, BASE_TOPK);
+    Muls(keyLocal.template ReinterpretCast<int32_t>(), keyLocal.template ReinterpretCast<int32_t>(), -1, BASE_TOPK);
     PipeBarrier<PIPE_V>();
-    Adds(keyLocal.template ReinterpretCast<int32_t>(),
-         keyLocal.template ReinterpretCast<int32_t>(),
+    Adds(keyLocal.template ReinterpretCast<int32_t>(), keyLocal.template ReinterpretCast<int32_t>(),
          hasLongIndexTag ? LONG_INDEX_MASK : SHORT_INDEX_MASK, BASE_TOPK);
     PipeBarrier<PIPE_V>();
 
-    ShiftRight(missFlagLocal.template ReinterpretCast<uint32_t>(), payloadLocal,
-               INDEX_BITS, BASE_TOPK);
+    ShiftRight(missFlagLocal.template ReinterpretCast<uint32_t>(), payloadLocal, INDEX_BITS, BASE_TOPK);
     PipeBarrier<PIPE_V>();
     Adds(missFlagLocal, missFlagLocal, 1, BASE_TOPK);
     PipeBarrier<PIPE_V>();
-    ShiftRight(missFlagLocal.template ReinterpretCast<uint32_t>(),
-               missFlagLocal.template ReinterpretCast<uint32_t>(),
+    ShiftRight(missFlagLocal.template ReinterpretCast<uint32_t>(), missFlagLocal.template ReinterpretCast<uint32_t>(),
                INVALID_FLAG_SHIFT, BASE_TOPK);
     PipeBarrier<PIPE_V>();
     Muls(missFlagLocal, missFlagLocal, MISS_KEY_DELTA_BITS, BASE_TOPK);
     PipeBarrier<PIPE_V>();
-    Add(keyLocal.template ReinterpretCast<int32_t>(),
-        keyLocal.template ReinterpretCast<int32_t>(), missFlagLocal, BASE_TOPK);
+    Add(keyLocal.template ReinterpretCast<int32_t>(), keyLocal.template ReinterpretCast<int32_t>(), missFlagLocal,
+        BASE_TOPK);
     PipeBarrier<PIPE_V>();
-    Adds(keyLocal.template ReinterpretCast<int32_t>(),
-         keyLocal.template ReinterpretCast<int32_t>(), HIT_KEY_BASE_BITS, BASE_TOPK);
+    Adds(keyLocal.template ReinterpretCast<int32_t>(), keyLocal.template ReinterpretCast<int32_t>(), HIT_KEY_BASE_BITS,
+         BASE_TOPK);
     PipeBarrier<PIPE_V>();
 
     LocalTensor<float> sortedPair = pairLocal;
@@ -411,23 +384,22 @@ __aicore__ inline void LIVector<LIT>::SortTopkBySlotIndex(
 }
 
 template <typename LIT>
-__aicore__ inline void LIVector<LIT>::DecodeTopkHitMiss(
-    const LocalTensor<float> &pairLocal, const LocalTensor<int32_t> &indexLocal,
-    const LocalTensor<int32_t> &slotLocal, const LocalTensor<int32_t> &scratchLocal,
-    int64_t outputOffset, bool hasLongIndexTag, uint32_t batch,
-    uint32_t routeInBatch, uint32_t routeCount, int64_t visibleKeyCount)
+__aicore__ inline void LIVector<LIT>::DecodeTopkHitMiss(const LocalTensor<float> &pairLocal,
+                                                        const LocalTensor<int32_t> &indexLocal,
+                                                        const LocalTensor<int32_t> &slotLocal,
+                                                        const LocalTensor<int32_t> &scratchLocal, int64_t outputOffset,
+                                                        bool hasLongIndexTag, uint32_t batch, uint32_t routeInBatch,
+                                                        uint32_t routeCount, int64_t visibleKeyCount)
 {
-    const int32_t requestState = batch < batchSize_
-        ? requestStateGm.GetValue(batch) : 0;
-    ExtractIndex(indexLocal.template ReinterpretCast<uint32_t>(),
-                 pairLocal.template ReinterpretCast<uint32_t>(), constInfo_.sparseCount);
+    const int32_t requestState = batch < batchSize_ ? requestStateGm.GetValue(batch) : 0;
+    ExtractIndex(indexLocal.template ReinterpretCast<uint32_t>(), pairLocal.template ReinterpretCast<uint32_t>(),
+                 constInfo_.sparseCount);
     if (requestState == LIMConfig::REQUEST_STATE_NON_OFFLOAD) {
         // Causal masking changes scores to -inf, but the shared chunk payload
         // still contains later queries' source IDs.  Invalidate the fixed
         // TopK suffix when this route sees fewer than TopK keys.
         if (visibleKeyCount < constInfo_.sparseCount) {
-            const uint32_t validCount = visibleKeyCount > 0
-                ? static_cast<uint32_t>(visibleKeyCount) : 0U;
+            const uint32_t validCount = visibleKeyCount > 0 ? static_cast<uint32_t>(visibleKeyCount) : 0U;
             // Vector stores require a 32-byte-aligned start.  Fill the aligned
             // suffix in bulk, then repair the at-most-seven boundary entries.
             const uint32_t alignedCount = (validCount + 7U) & ~7U;
@@ -444,33 +416,27 @@ __aicore__ inline void LIVector<LIT>::DecodeTopkHitMiss(
         }
         // Standard payload already is the source ID (including -1 padding).
         // Preserve score order and publish the identity destination directly.
-        LIServiceVec::CopyOut(slotOutGm[outputOffset], indexLocal,
-                              constInfo_.sparseCount);
+        LIServiceVec::CopyOut(slotOutGm[outputOffset], indexLocal, constInfo_.sparseCount);
         return;
     }
-    DecodePackedSlot(slotLocal, indexLocal.template ReinterpretCast<uint32_t>(),
-                     scratchLocal, constInfo_.sparseCount);
+    DecodePackedSlot(slotLocal, indexLocal.template ReinterpretCast<uint32_t>(), scratchLocal, constInfo_.sparseCount);
     DecodePackedIndex(indexLocal.template ReinterpretCast<uint32_t>(),
-                      scratchLocal.template ReinterpretCast<uint32_t>(),
-                      constInfo_.sparseCount, false);
+                      scratchLocal.template ReinterpretCast<uint32_t>(), constInfo_.sparseCount, false);
     if (hasLongIndexTag) {
         ExtractScoreBits(scratchLocal.template ReinterpretCast<uint32_t>(),
                          pairLocal.template ReinterpretCast<uint32_t>(), constInfo_.sparseCount);
-        ShiftLeft(scratchLocal.template ReinterpretCast<uint32_t>(),
-                  scratchLocal.template ReinterpretCast<uint32_t>(),
+        ShiftLeft(scratchLocal.template ReinterpretCast<uint32_t>(), scratchLocal.template ReinterpretCast<uint32_t>(),
                   32U - INDEX_BITS - INDEX_HIGH_BITS, constInfo_.sparseCount);
         PipeBarrier<PIPE_V>();
-        ShiftRight(scratchLocal.template ReinterpretCast<uint32_t>(),
-                   scratchLocal.template ReinterpretCast<uint32_t>(),
+        ShiftRight(scratchLocal.template ReinterpretCast<uint32_t>(), scratchLocal.template ReinterpretCast<uint32_t>(),
                    32U - INDEX_HIGH_BITS, constInfo_.sparseCount);
         PipeBarrier<PIPE_V>();
         Muls(scratchLocal, scratchLocal, -1, constInfo_.sparseCount);
         PipeBarrier<PIPE_V>();
         Adds(scratchLocal, scratchLocal, (1 << INDEX_HIGH_BITS) - 1, constInfo_.sparseCount);
         PipeBarrier<PIPE_V>();
-        ShiftLeft(scratchLocal.template ReinterpretCast<uint32_t>(),
-                  scratchLocal.template ReinterpretCast<uint32_t>(), INDEX_BITS,
-                  constInfo_.sparseCount);
+        ShiftLeft(scratchLocal.template ReinterpretCast<uint32_t>(), scratchLocal.template ReinterpretCast<uint32_t>(),
+                  INDEX_BITS, constInfo_.sparseCount);
         PipeBarrier<PIPE_V>();
         Add(indexLocal, indexLocal, scratchLocal, constInfo_.sparseCount);
         PipeBarrier<PIPE_V>();
@@ -489,11 +455,9 @@ __aicore__ inline void LIVector<LIT>::DecodeTopkHitMiss(
     }
     const uint32_t routeMissCount = low;
     const uint32_t route = static_cast<uint32_t>(outputOffset / BASE_TOPK);
-    const uint64_t pairOffset = static_cast<uint64_t>(batch) * BASE_TOPK * 4U +
-                                (routeInBatch % 2U) * BASE_TOPK * 2U;
-    const bool useMaturePairUnion = batch < batchSize_ &&
-        requestState == LIMConfig::REQUEST_STATE_STEADY &&
-        routeCount >= 1U && routeCount <= LIMConfig::MATURE_UNION_MAX_ROUTES;
+    const uint64_t pairOffset = static_cast<uint64_t>(batch) * BASE_TOPK * 4U + (routeInBatch % 2U) * BASE_TOPK * 2U;
+    const bool useMaturePairUnion = batch < batchSize_ && requestState == LIMConfig::REQUEST_STATE_STEADY &&
+                                    routeCount >= 1U && routeCount <= LIMConfig::MATURE_UNION_MAX_ROUTES;
     if (routeMissCount != 0U && useMaturePairUnion) {
         // The union stage only consumes the source-sorted key word.  Preserve
         // the final route/position of every miss in the otherwise-dead payload
@@ -501,22 +465,17 @@ __aicore__ inline void LIVector<LIT>::DecodeTopkHitMiss(
         // of reading topk_src_ids back from GM and joining by source again.
         constexpr uint32_t MTP_ROUTE_POSITION_BITS = 11U;
         for (uint32_t position = 0U; position < routeMissCount; ++position) {
-            pairBits.SetValue(
-                position * 2U + 1U,
-                (static_cast<uint32_t>(routeInBatch) << MTP_ROUTE_POSITION_BITS) |
-                    position);
+            pairBits.SetValue(position * 2U + 1U,
+                              (static_cast<uint32_t>(routeInBatch) << MTP_ROUTE_POSITION_BITS) | position);
         }
         SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
         if (routeInBatch < 2U) {
-            LIServiceVec::CopyOut(unionPair0Gm[pairOffset], pairLocal,
-                                  routeMissCount * 2U);
+            LIServiceVec::CopyOut(unionPair0Gm[pairOffset], pairLocal, routeMissCount * 2U);
         } else {
-            LIServiceVec::CopyOut(unionPair1Gm[pairOffset], pairLocal,
-                                  routeMissCount * 2U);
+            LIServiceVec::CopyOut(unionPair1Gm[pairOffset], pairLocal, routeMissCount * 2U);
         }
     }
-    LIServiceVec::CopyOut(slotOutGm[outputOffset], slotLocal,
-                          constInfo_.sparseCount);
+    LIServiceVec::CopyOut(slotOutGm[outputOffset], slotLocal, constInfo_.sparseCount);
     scratchLocal.SetValue(0U, static_cast<int32_t>(routeMissCount));
     SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
     DataCopyPad(routeMissCountsGm[route * MTP_ROUTE_COUNT_STRIDE], scratchLocal,
@@ -529,13 +488,11 @@ __aicore__ inline void LIVector<LIT>::DecodeTopkHitMiss(
 
 template <typename LIT>
 __aicore__ inline void LIVector<LIT>::AllocEventID()
-{
-}
+{}
 
 template <typename LIT>
 __aicore__ inline void LIVector<LIT>::FreeEventID()
-{
-}
+{}
 
 template <typename LIT>
 __aicore__ inline void LIVector<LIT>::CleanInvalidOutput(int64_t invalidS1offset)
@@ -550,8 +507,7 @@ __aicore__ inline void LIVector<LIT>::CleanInvalidOutput(int64_t invalidS1offset
     SetWaitFlag<HardEvent::MTE3_S>(HardEvent::MTE3_S);
     idxULocal1.SetValue(0U, 0);
     SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
-    const uint64_t route =
-        static_cast<uint64_t>(invalidS1offset) / BASE_TOPK;
+    const uint64_t route = static_cast<uint64_t>(invalidS1offset) / BASE_TOPK;
     DataCopyPad(routeMissCountsGm[route * MTP_ROUTE_COUNT_STRIDE], idxULocal1,
                 {1, static_cast<uint16_t>(sizeof(int32_t)), 0, 0});
     SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
@@ -559,7 +515,7 @@ __aicore__ inline void LIVector<LIT>::CleanInvalidOutput(int64_t invalidS1offset
 
     if (constInfo_.returnValue) {
         uint16_t negInf = 0;
-        if constexpr(std::is_same<K_T, float16_t>::value) {
+        if constexpr (std::is_same<K_T, float16_t>::value) {
             negInf = 0xFC00;
         } else {
             negInf = 0xFF80;
@@ -616,19 +572,15 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
         // attenMask true场景
         cuRealAcSeq = info.actS2Size - (info.actS1Size - cuS1BeginIdxPerAiv);
     }
-    int32_t sharedS2Len = cuBaseS2Idx + s2BaseSize_ >= info.actS2Size
-                              ? info.actS2Size - cuBaseS2Idx
-                              : s2BaseSize_;
+    int32_t sharedS2Len = cuBaseS2Idx + s2BaseSize_ >= info.actS2Size ? info.actS2Size - cuBaseS2Idx : s2BaseSize_;
     LocalTensor<int32_t> payloadLocal = payloadBuf_.Get<int32_t>();
     if (sharedS2Len > 0) {
-        PrepareChunkPayload(payloadLocal, info.bIdx, cuBaseS2Idx,
-                            sharedS2Len, s2BaseSize_, info.causal);
+        PrepareChunkPayload(payloadLocal, info.bIdx, cuBaseS2Idx, sharedS2Len, s2BaseSize_, info.causal);
     }
     LocalTensor<float> reduceOutBuff = reduceOutBuf_.Get<float>();
     LocalTensor<float> brcBuf = brcBuf_.Get<float>();
-    event_t scoreMte3ToV[2] = {
-        static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V)),
-        static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V))};
+    event_t scoreMte3ToV[2] = {static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V)),
+                               static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V))};
     bool scoreWritePending[2] = {false, false};
     // LD输出S1方向偏移，保证2个Vector输出的内容连续
     uint32_t ldS1Offset = (blockId_ % 2 == 0) ? s1BaseSize_ / 2 - cuS1ProcNumPerAiv : 0;
@@ -641,15 +593,12 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
         if (cuRealAcSeq > 0 && cuS2Len > 0) {
             int32_t cuS2LenVecAlign = CeilDiv(cuS2Len, s2BaseSize_) * s2BaseSize_;
             int32_t mmUbStride = (cuS2LenVecAlign - info.actualSingleProcessSInnerSizeAlign) / B32_BLOCK_ALIGN_NUM;
-            const uint32_t scoreBufferIndex =
-                static_cast<uint32_t>(innerS1Idx) & 1U;
+            const uint32_t scoreBufferIndex = static_cast<uint32_t>(innerS1Idx) & 1U;
             if (scoreWritePending[scoreBufferIndex]) {
-                WaitFlag<HardEvent::MTE3_V>(
-                    scoreMte3ToV[scoreBufferIndex]);
+                WaitFlag<HardEvent::MTE3_V>(scoreMte3ToV[scoreBufferIndex]);
                 scoreWritePending[scoreBufferIndex] = false;
             }
-            LocalTensor<float> reduceOutInner =
-                reduceOutBuff[s2BaseSize_ * (2U + scoreBufferIndex)];
+            LocalTensor<float> reduceOutInner = reduceOutBuff[s2BaseSize_ * (2U + scoreBufferIndex)];
             PipeBarrier<PIPE_V>();
             LocalTensor<float> reduceCacheBuf = outQueue_.AllocTensor<float>();
             for (int outerGidx = 0; outerGidx < outerG; outerGidx++) {
@@ -694,8 +643,7 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
             // Tagging their float score would overwrite its low bits and can
             // perturb the order of otherwise-close TopK scores.  Packed
             // offload payloads alone need the score-side high source bits.
-            const bool hasLongIndexTag =
-                !info.causal && info.actS2Size > EXACT_PACKED_SOURCE_TOKENS;
+            const bool hasLongIndexTag = !info.causal && info.actS2Size > EXACT_PACKED_SOURCE_TOKENS;
             if (hasLongIndexTag) {
                 TagLongIndex(sortScoreUb, cuBaseS2Idx, cuS2Len);
             }
@@ -703,15 +651,13 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
             // Raw scores are consumed only by offload eviction.  Avoid the
             // full L-float GM write for state=-3.
             const uint64_t routeIndex =
-                static_cast<uint64_t>(info.indiceOutOffset) /
-                    static_cast<uint64_t>(constInfo_.sparseCount) +
+                static_cast<uint64_t>(info.indiceOutOffset) / static_cast<uint64_t>(constInfo_.sparseCount) +
                 static_cast<uint32_t>(cuS1Idx);
             if (!info.causal) {
                 SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
-                LIServiceVec::CopyOut(
-                    scoreScratchGm[static_cast<uint64_t>(routeIndex) * scoreStride_ +
-                                   static_cast<uint32_t>(cuBaseS2Idx)],
-                    reduceOutInner, cuS2LenVecAlign);
+                LIServiceVec::CopyOut(scoreScratchGm[static_cast<uint64_t>(routeIndex) * scoreStride_ +
+                                                     static_cast<uint32_t>(cuBaseS2Idx)],
+                                      reduceOutInner, cuS2LenVecAlign);
                 SetFlag<HardEvent::MTE3_V>(scoreMte3ToV[scoreBufferIndex]);
                 scoreWritePending[scoreBufferIndex] = true;
             }
@@ -721,23 +667,19 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
                 // The in-place SortAll overload consumes [score, source-id].
                 // Q<=4 passes payloadLocal to Sort directly; materialize the
                 // same source IDs in the second half for the Q=5..7 path.
-                DataCopy(
-                    reduceOutBuff[cuS2LenVecAlign]
-                        .template ReinterpretCast<int32_t>(),
-                    payloadLocal, cuS2LenVecAlign);
+                DataCopy(reduceOutBuff[cuS2LenVecAlign].template ReinterpretCast<int32_t>(), payloadLocal,
+                         cuS2LenVecAlign);
                 PipeBarrier<PIPE_V>();
                 LIServiceVec::SortAll(reduceOutBuff, tmpSortBuf,
-                                      cuS2LenVecAlign); //  cuS2LenVecAlign <= s2BaseSize_, fill -inf
+                                      cuS2LenVecAlign);  //  cuS2LenVecAlign <= s2BaseSize_, fill -inf
                 PipeBarrier<PIPE_V>();
-                LIServiceVec::MergeSortExistingFirst(
-                    globalTopkUb_[innerS1Idx * BASE_TOPK * 2], BASE_TOPK, reduceOutBuff,
-                    cuS2LenVecAlign, tmpSortBuf);
+                LIServiceVec::MergeSortExistingFirst(globalTopkUb_[innerS1Idx * BASE_TOPK * 2], BASE_TOPK,
+                                                     reduceOutBuff, cuS2LenVecAlign, tmpSortBuf);
             } else {
                 int64_t globalTopkUbCacheIdx = (info.s2Idx - blockS2StartIdx_) % 4;
                 Sort<float, true>(
                     SortedBasicBlock_[innerS1Idx * BASE_TOPK * 2 + globalTopkUbCacheIdx * s2BaseSize_ * 2],
-                    reduceOutBuff, payloadLocal.template ReinterpretCast<uint32_t>(), tmpSortBuf,
-                    cuS2LenVecAlign / 32);
+                    reduceOutBuff, payloadLocal.template ReinterpretCast<uint32_t>(), tmpSortBuf, cuS2LenVecAlign / 32);
                 // 缓存4块512或者S2结束, 需要进行精排
                 if (globalTopkUbCacheIdx == 3 || isS2End || info.isAllLoopEnd) {
                     LocalTensor<float> tt = SortedBasicBlock_[innerS1Idx * BASE_TOPK * 2];
@@ -745,7 +687,7 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
                     if (info.s2Idx - blockS2StartIdx_ < 4) {
                         MrgBasicBlock(globalTopkUb_[innerS1Idx * BASE_TOPK * 2], tt,
                                       static_cast<int64_t>(globalTopkUbCacheIdx + 1), s2BaseSize_);
-                    } else { // 后面缓存在 SortedBasicBlock_, 先精排, 再merge到globalTopkUb_
+                    } else {  // 后面缓存在 SortedBasicBlock_, 先精排, 再merge到globalTopkUb_
                         if (globalTopkUbCacheIdx > 0) {
                             MrgBasicBlock(tmpSortBuf, tt, static_cast<int64_t>(globalTopkUbCacheIdx + 1), s2BaseSize_);
                             PipeBarrier<PIPE_V>();
@@ -772,11 +714,9 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
             // the score events first so FetchEventID cannot recycle a still
             // pending ID on the final/workspace-producing iteration.
             if (needCopyOutGm || needCopyWsGm) {
-                for (uint32_t pendingIndex = 0U; pendingIndex < 2U;
-                     ++pendingIndex) {
+                for (uint32_t pendingIndex = 0U; pendingIndex < 2U; ++pendingIndex) {
                     if (scoreWritePending[pendingIndex]) {
-                        WaitFlag<HardEvent::MTE3_V>(
-                            scoreMte3ToV[pendingIndex]);
+                        WaitFlag<HardEvent::MTE3_V>(scoreMte3ToV[pendingIndex]);
                         scoreWritePending[pendingIndex] = false;
                     }
                 }
@@ -789,30 +729,22 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
                     if (!info.causal) {
                         // Threshold and slot ordering are used only by the
                         // offload eviction path.
-                        valueULocal.SetValue(
-                            0U, globalTopkUb_[innerS1Idx * BASE_TOPK * 2]
-                                    .GetValue((BASE_TOPK - 1U) * 2U));
+                        valueULocal.SetValue(0U,
+                                             globalTopkUb_[innerS1Idx * BASE_TOPK * 2].GetValue((BASE_TOPK - 1U) * 2U));
                         SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
-                        DataCopyPad(
-                            thresholdScratchGm[
-                                (static_cast<uint64_t>(info.indiceOutOffset) /
-                                     BASE_TOPK +
-                                 static_cast<uint32_t>(cuS1Idx)) *
-                                MTP_THRESHOLD_STRIDE],
-                            valueULocal,
-                            {1, static_cast<uint16_t>(sizeof(float)), 0, 0});
+                        DataCopyPad(thresholdScratchGm[(static_cast<uint64_t>(info.indiceOutOffset) / BASE_TOPK +
+                                                        static_cast<uint32_t>(cuS1Idx)) *
+                                                       MTP_THRESHOLD_STRIDE],
+                                    valueULocal, {1, static_cast<uint16_t>(sizeof(float)), 0, 0});
                         SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
-                        SortTopkBySlotIndex(globalTopkUb_[innerS1Idx * BASE_TOPK * 2], valueULocal,
-                                            hasLongIndexTag);
+                        SortTopkBySlotIndex(globalTopkUb_[innerS1Idx * BASE_TOPK * 2], valueULocal, hasLongIndexTag);
                     }
                     LocalTensor<int32_t> slotLocal = valueULocal.template ReinterpretCast<int32_t>();
                     LocalTensor<int32_t> indexLocal = valueULocal.template ReinterpretCast<int32_t>()[BASE_TOPK];
                     LocalTensor<int32_t> scratchLocal = valueULocal.template ReinterpretCast<int32_t>()[BASE_TOPK * 2];
                     int64_t outputOffset = info.indiceOutOffset + cuS1Idx * constInfo_.sparseCount;
-                    DecodeTopkHitMiss(globalTopkUb_[innerS1Idx * BASE_TOPK * 2], indexLocal,
-                                      slotLocal, scratchLocal, outputOffset,
-                                      hasLongIndexTag,
-                                      info.bIdx, static_cast<uint32_t>(cuS1Idx),
+                    DecodeTopkHitMiss(globalTopkUb_[innerS1Idx * BASE_TOPK * 2], indexLocal, slotLocal, scratchLocal,
+                                      outputOffset, hasLongIndexTag, info.bIdx, static_cast<uint32_t>(cuS1Idx),
                                       info.actS1Size, cuRealAcSeq);
                     InitSortOutBuf(globalTopkUb_[innerS1Idx * BASE_TOPK * 2], BASE_TOPK * 2);
                     outQueue_.EnQue<float>(valueULocal);
@@ -832,9 +764,9 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
                     outValueUb = outQueue_.DeQue<float>();
                     LocalTensor<int32_t> idxULocal1 = outValueUb[BASE_TOPK].template ReinterpretCast<int32_t>();
                     LIServiceVec::CopyOut(indiceOutGm[info.indiceOutOffset + cuS1Idx * constInfo_.sparseCount],
-                                        idxULocal1, constInfo_.sparseCount);
+                                          idxULocal1, constInfo_.sparseCount);
                     LIServiceVec::CopyOut(valueOutGm[info.indiceOutOffset + cuS1Idx * constInfo_.sparseCount],
-                                        valueULocal1, constInfo_.sparseCount);
+                                          valueULocal1, constInfo_.sparseCount);
                     outQueue_.FreeTensor(outValueUb);
                 }
             } else if (needCopyWsGm) {
@@ -842,12 +774,14 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
                 // vec1Param Gm = [aic, s1BaseSize_, 2, 16] int64
                 //     16 = [needFd, s2AcSeq, s2Start, s2End, isS2End, bn2idx, s1Idx, S1ProcNum, ......]
 
-                int64_t wsOffset = (blockId_ / 2) * s1BaseSize_ * 2 * 2 * BASE_TOPK +       // 2个AIV共同地址偏移
-                                   (blockId_ % 2) * (s1BaseSize_ / 2) * 2 * 2 * BASE_TOPK + // 每个AIV的地址偏移，S1方向
-                                   (ldS1Offset + innerS1Idx) * 2 * 2 * BASE_TOPK;
-                int64_t wsInfoOffset = (blockId_ / 2) * s1BaseSize_ * 2 * paramNum_ +       // 2个AIV共同地址偏移
-                                       (blockId_ % 2) * (s1BaseSize_ / 2) * 2 * paramNum_ + // 每个AIV的地址偏移，S1方向
-                                       (ldS1Offset + innerS1Idx) * 2 * paramNum_;
+                int64_t wsOffset =
+                    (blockId_ / 2) * s1BaseSize_ * 2 * 2 * BASE_TOPK +        // 2个AIV共同地址偏移
+                    (blockId_ % 2) * (s1BaseSize_ / 2) * 2 * 2 * BASE_TOPK +  // 每个AIV的地址偏移，S1方向
+                    (ldS1Offset + innerS1Idx) * 2 * 2 * BASE_TOPK;
+                int64_t wsInfoOffset =
+                    (blockId_ / 2) * s1BaseSize_ * 2 * paramNum_ +        // 2个AIV共同地址偏移
+                    (blockId_ % 2) * (s1BaseSize_ / 2) * 2 * paramNum_ +  // 每个AIV的地址偏移，S1方向
+                    (ldS1Offset + innerS1Idx) * 2 * paramNum_;
 
                 LocalTensor<int64_t> tmpiBuff = paramBuf_.Get<int64_t>();
                 SetWaitFlag<HardEvent::MTE3_S>(HardEvent::MTE3_S);
@@ -866,11 +800,11 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
                 // [head, tail]
                 // head: 与前面规约，与前后规约
                 // tail: 与后面规约
-                bool isTailReduce = blockS2StartIdx_ == 0; // 一定是isLastTile
+                bool isTailReduce = blockS2StartIdx_ == 0;  // 一定是isLastTile
                 // WS偏移规则 blockS2StartIdx_ != 0
                 // 跟前面块做规约 写到0偏移 不用做计算 blockS2StartIdx_ == 0 and !isS2End
                 // 跟后面块做规约 写到1偏移  需要 + s1BaseSize_, BASE_TOPK*2
-                if (isTailReduce) { // S2不是最后结束的数据就需要往后做规约，放入第二块ws
+                if (isTailReduce) {  // S2不是最后结束的数据就需要往后做规约，放入第二块ws
                     wsInfoOffset += paramNum_;
                     wsOffset += 2 * BASE_TOPK;
                 }
@@ -881,11 +815,9 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
                 SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
             }
         } else if (cuRealAcSeq <= 0) {
-            for (uint32_t pendingIndex = 0U; pendingIndex < 2U;
-                 ++pendingIndex) {
+            for (uint32_t pendingIndex = 0U; pendingIndex < 2U; ++pendingIndex) {
                 if (scoreWritePending[pendingIndex]) {
-                    WaitFlag<HardEvent::MTE3_V>(
-                        scoreMte3ToV[pendingIndex]);
+                    WaitFlag<HardEvent::MTE3_V>(scoreMte3ToV[pendingIndex]);
                     scoreWritePending[pendingIndex] = false;
                 }
             }
@@ -896,8 +828,7 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
     // ProcessVec may return before either ping-pong block is reused.  Drain
     // both completion events so the caller can safely recycle the TBuf and so
     // the following cross-core union barrier observes all score writes.
-    for (uint32_t scoreBufferIndex = 0U; scoreBufferIndex < 2U;
-         ++scoreBufferIndex) {
+    for (uint32_t scoreBufferIndex = 0U; scoreBufferIndex < 2U; ++scoreBufferIndex) {
         if (scoreWritePending[scoreBufferIndex]) {
             WaitFlag<HardEvent::MTE3_V>(scoreMte3ToV[scoreBufferIndex]);
         }
@@ -991,7 +922,7 @@ __aicore__ inline void LIVector<LIT>::ProcessLD()
         valueOffset = 0;
 
         // 搬入数据
-        wsOffset = tmpCubeId * s1BaseSize_ * 2 * 2 * BASE_TOPK + // 2个AIV共同地址偏移
+        wsOffset = tmpCubeId * s1BaseSize_ * 2 * 2 * BASE_TOPK +  // 2个AIV共同地址偏移
                    innerS1Idx * 2 * 2 * BASE_TOPK + 2 * BASE_TOPK;
         SetWaitFlag<HardEvent::V_MTE2>(HardEvent::V_MTE2);
         SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
@@ -1008,13 +939,12 @@ __aicore__ inline void LIVector<LIT>::ProcessLD()
         isS2End = vec1ParamGm.GetValue(wsInfoOffset + LD_IS_S2_END_INDEX);
         s1Idx = vec1ParamGm.GetValue(wsInfoOffset + LD_S1_INDEX);
         outOffset = vec1ParamGm.GetValue(wsInfoOffset + LD_OUTPUT_OFFSET_INDEX);
-        bIdx = vec1ParamGm.GetValue(wsInfoOffset + LD_BN2_INDEX) /
-               static_cast<int64_t>(constInfo_.kHeadNum);
+        bIdx = vec1ParamGm.GetValue(wsInfoOffset + LD_BN2_INDEX) / static_cast<int64_t>(constInfo_.kHeadNum);
         routeCount = vec1ParamGm.GetValue(wsInfoOffset + LD_ROUTE_COUNT_INDEX);
 
         while (needFd == 1) {
             // 搬入头规约数据
-            wsOffset = tmpCubeId * s1BaseSize_ * 2 * 2 * BASE_TOPK + // 2个AIV共同地址偏移
+            wsOffset = tmpCubeId * s1BaseSize_ * 2 * 2 * BASE_TOPK +  // 2个AIV共同地址偏移
                        innerS1Idx * 2 * 2 * BASE_TOPK;
             SetWaitFlag<HardEvent::V_MTE2>(HardEvent::V_MTE2);
             SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
@@ -1091,33 +1021,23 @@ __aicore__ inline void LIVector<LIT>::ProcessLD()
         LocalTensor<float> outValueUb = ldOutValueBuf_.Get<float>();
         LocalTensor<uint32_t> outIdxUb = ldOutIdxBuf_.Get<uint32_t>();
         if (!constInfo_.returnValue) {
-            const bool standardMode =
-                requestStateGm.GetValue(bIdx) == LIMConfig::REQUEST_STATE_NON_OFFLOAD;
+            const bool standardMode = requestStateGm.GetValue(bIdx) == LIMConfig::REQUEST_STATE_NON_OFFLOAD;
             if (!standardMode) {
                 SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
                 // The final LD owner may differ from the later eviction owner.
                 // Publish through DMA before the following outer SyncAll.
-                outValueUb.SetValue(
-                    0U, curValueIdxUb.GetValue((BASE_TOPK - 1U) * 2U));
+                outValueUb.SetValue(0U, curValueIdxUb.GetValue((BASE_TOPK - 1U) * 2U));
                 SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
-                DataCopyPad(
-                    thresholdScratchGm[
-                        (static_cast<uint64_t>(outOffset) / BASE_TOPK) *
-                        MTP_THRESHOLD_STRIDE],
-                    outValueUb,
-                    {1, static_cast<uint16_t>(sizeof(float)), 0, 0});
+                DataCopyPad(thresholdScratchGm[(static_cast<uint64_t>(outOffset) / BASE_TOPK) * MTP_THRESHOLD_STRIDE],
+                            outValueUb, {1, static_cast<uint16_t>(sizeof(float)), 0, 0});
                 SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
-                SortTopkBySlotIndex(curValueIdxUb, tmpUb,
-                                    s2ActSeq > EXACT_PACKED_SOURCE_TOKENS);
+                SortTopkBySlotIndex(curValueIdxUb, tmpUb, s2ActSeq > EXACT_PACKED_SOURCE_TOKENS);
             }
             LocalTensor<int32_t> idxULocal1 = outIdxUb.template ReinterpretCast<int32_t>();
-            DecodeTopkHitMiss(curValueIdxUb, idxULocal1,
-                              outValueUb.template ReinterpretCast<int32_t>(),
+            DecodeTopkHitMiss(curValueIdxUb, idxULocal1, outValueUb.template ReinterpretCast<int32_t>(),
                               tmpUb.template ReinterpretCast<int32_t>(), outOffset,
-                              s2ActSeq > EXACT_PACKED_SOURCE_TOKENS,
-                              static_cast<uint32_t>(bIdx),
-                              static_cast<uint32_t>(s1Idx),
-                              static_cast<uint32_t>(routeCount), s2ActSeq);
+                              s2ActSeq > EXACT_PACKED_SOURCE_TOKENS, static_cast<uint32_t>(bIdx),
+                              static_cast<uint32_t>(s1Idx), static_cast<uint32_t>(routeCount), s2ActSeq);
             SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
             SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
             DataCopyPad(indiceOutGm[outOffset], idxULocal1,
@@ -1140,5 +1060,5 @@ __aicore__ inline void LIVector<LIT>::ProcessLD()
         }
     }
 }
-} // namespace LIKernel
+}  // namespace LIKernel
 #endif

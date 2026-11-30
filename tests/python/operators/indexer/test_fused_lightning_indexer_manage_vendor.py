@@ -63,7 +63,10 @@ def _lim_case(length=LENGTH):
     ]
 
 
-@pytest.mark.parametrize("length", [16385, 64000])
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "length", [16385, 64000], ids=["partial-16k-page", "serving-64k"]
+)
 def test_q4_random_vendor_causal_selection_and_attention(length):
     if not torch.npu.is_available():
         pytest.skip("NPU is required")

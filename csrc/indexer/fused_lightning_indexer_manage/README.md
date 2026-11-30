@@ -57,8 +57,9 @@ fill may contain C misses, including residents outside the K selected tokens.
 No second residency planner may operate on the LIM slot map.
 The Torch adapter checks tensor shapes and dtypes before calling ACLNN.
 CANN tiling selects the core schedule and reports the workspace size for
-that launch. The adapter keeps the tensors and their descriptors alive on
-the current stream.
+that launch. The adapter records caller-owned tensors on the launch stream
+because the API accepts tensors allocated on another stream. It records the
+cache pool once even though that buffer appears as both input and output.
 
 ## Tests
 
@@ -68,17 +69,21 @@ python -m pytest tests/python/operators/indexer/test_fused_lightning_indexer_man
 
 The tests cover TopK/slot consistency, cold fill, steady misses, request reuse,
 short sequences, rewritten residents and graph replay on an available Ascend NPU.
+The cross-backend test compares selected source sets and miss counts and checks
+the native source-to-resident mapping independently. Slot assignment and tie
+order may differ across implementations. The vendor check is supplementary:
+`torch_npu.npu_lightning_indexer` supplies causal TopK only and does not return
+LIM's resident state, destination slots or copy plans.
 
 ## Provenance
 
 The device implementation comes from vllm-project/vllm-ascend commit
-`3326f350c0de30a5170b86ecfce851322e3216e6` (PR #16640). Four headers under
-`op_kernel/upstream/` remain byte-identical. Four adapted headers add
-full-visible causal score masking, rewritten-resident refresh, and bounded
-eviction with explicit vector-tail padding. Their upstream paths, original
-Git blob IDs and SHA256 hashes, and current LF-normalized hashes are recorded
-in `upstream.json`. The original entry hash is also verified against that
-fixed upstream commit; its launch adaptations are listed in the same file.
+`3326f350c0de30a5170b86ecfce851322e3216e6` (PR #16640). The files under
+`op_kernel/upstream/` follow the repository's formatting. Four headers also
+add full-visible causal score masking, rewritten-resident refresh, and bounded
+eviction with explicit vector-tail padding. `upstream.json` is the audit record
+for original hashes, source paths and source adaptations. The build and runtime
+do not consume it.
 The new host path replaces the aclnn adapter,
 generated operator package, and generated tiling registration. The imported files retain their copyright notices. See the
 [upstream Apache-2.0 license](https://github.com/vllm-project/vllm-ascend/blob/3326f350c0de30a5170b86ecfce851322e3216e6/LICENSE)

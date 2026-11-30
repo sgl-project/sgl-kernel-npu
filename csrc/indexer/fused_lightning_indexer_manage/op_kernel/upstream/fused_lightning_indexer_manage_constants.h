@@ -40,6 +40,6 @@ constexpr uint32_t MISS_COUNT_OUTPUT_INDEX = 5U;
 constexpr uint32_t CACHE_SLOTS_OUTPUT_INDEX = 6U;
 constexpr uint32_t OUTPUT_COUNT = 7U;
 
-} // namespace LIMConfig
+}  // namespace LIMConfig
 
 #endif

@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | 已在 Ascend910_9362 验证 | 不支持 |
-| `torch_native` | CPU 参考实现（eager） | 不支持 |
+| `ascendc` | 支持 | 不支持 |
+| `torch_native` | 支持 | 不支持 |
 
 ## 接口
 

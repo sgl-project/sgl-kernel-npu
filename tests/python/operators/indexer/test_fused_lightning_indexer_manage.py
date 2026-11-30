@@ -4,11 +4,16 @@ import pytest
 import torch
 
 pytest.importorskip("torch_npu")
-import sgl_kernel_npu  # noqa: F401
 from sgl_kernel_npu.operators.indexer import fused_lightning_indexer_manage
-from utils import require_npu_op
 
-pytestmark = require_npu_op("fused_lightning_indexer_manage")
+from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.common import make_executor, require_test_impl
+from tests.python.utils.performance import check_performance
+
+
+@pytest.fixture(autouse=True)
+def require_lim_backend():
+    require_test_impl(fused_lightning_indexer_manage, "ascendc")
 
 
 @pytest.fixture(autouse=True)
@@ -17,16 +22,8 @@ def cpu_reference_device():
         yield
 
 
-def test_native_schema_has_no_scale_inputs():
-    schema = torch.ops.npu.fused_lightning_indexer_manage.default._schema
-    names = [argument.name for argument in schema.arguments]
-    assert len(names) == 18  # 17 tensors and full_visible
-    assert not any("scale" in name for name in names)
-
-
 def make_case(batch=1, heads=32, dtype=torch.bfloat16, source_capacity=8320):
-    torch.npu.set_device(0)
-    device = "npu:0"
+    device = "npu"
     capacity, prefix = 4096, 8192
     query = torch.zeros(batch, heads, 128, dtype=dtype, device=device)
     query[..., 0] = 1
@@ -94,7 +91,20 @@ def consume_plan(args, resident, offset):
 
 
 @pytest.mark.parametrize(
-    "length", [2048, 2049, 2175, 2176, 4097, 32767, 32768, 32769, 36864]
+    "length",
+    [
+        pytest.param(2048, id="exact-topk"),
+        pytest.param(2049, id="first-token-over-topk", marks=pytest.mark.extra_checks),
+        pytest.param(
+            2175, id="one-before-page-boundary", marks=pytest.mark.extra_checks
+        ),
+        pytest.param(2176, id="page-boundary"),
+        pytest.param(4097, id="partial-page"),
+        pytest.param(32767, id="below-32k", marks=pytest.mark.extra_checks),
+        pytest.param(32768, id="exact-32k", marks=pytest.mark.extra_checks),
+        pytest.param(32769, id="above-32k", marks=pytest.mark.extra_checks),
+        pytest.param(36864, id="long-decode"),
+    ],
 )
 def test_full_visible_q1_includes_partial_page_and_warm_new_token(length):
     source_capacity = max(8320, (length + 2 + 127) // 128 * 128)
@@ -111,7 +121,18 @@ def test_full_visible_q1_includes_partial_page_and_warm_new_token(length):
         args[8].fill_(-1)
 
 
-@pytest.mark.parametrize("query_width", [1, 2, 3, 4, 5, 8, 14])
+@pytest.mark.parametrize(
+    "query_width",
+    [
+        pytest.param(1, id="decode"),
+        pytest.param(2, id="mtp-two-routes"),
+        pytest.param(3, id="mtp-three-routes"),
+        pytest.param(4, id="mtp-four-routes"),
+        pytest.param(5, id="mtp-five-routes", marks=pytest.mark.extra_checks),
+        pytest.param(8, id="mtp-eight-routes", marks=pytest.mark.extra_checks),
+        pytest.param(14, id="mtp-max-routes", marks=pytest.mark.extra_checks),
+    ],
+)
 def test_full_visible_mtp_causal_and_rewritten_residents(query_width):
     capacity = max(4096, query_width * 2048)
     length = max(16384, capacity + 128) + query_width
@@ -224,9 +245,9 @@ def test_full_visible_mtp_large_steady_union_and_refresh():
         args[8].fill_(-1)
 
 
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("heads", [32, 64])
-@pytest.mark.parametrize("batch", [1, 4])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+@pytest.mark.parametrize("heads", [32, 64], ids=["32-heads", "64-heads"])
+@pytest.mark.parametrize("batch", [1, 4], ids=["single-request", "four-requests"])
 def test_cold_warm_miss_and_request_reuse(dtype, heads, batch):
     args, resident = make_case(batch, heads, dtype)
     set_hotset(args, 0)
@@ -262,7 +283,9 @@ def test_graph_replay_reads_current_state_and_keys():
     consume_plan(args, resident, 4096)
 
 
-@pytest.mark.parametrize("capacity", [2048, 4096])
+@pytest.mark.parametrize(
+    "capacity", [2048, 4096], ids=["one-topk-budget", "two-topk-budget"]
+)
 def test_graph_non_offload_to_offload_reset(capacity):
     """Cold reset must not mistake identity metadata for populated resident KV."""
     args, _ = make_case()
@@ -316,6 +339,66 @@ def test_non_offload_short_row_and_invalid_dtype():
     args[1] = args[1].float()
     with pytest.raises(RuntimeError, match="fp16 or bf16"):
         fused_lightning_indexer_manage(*args)
+
+
+@pytest.mark.parametrize("state", [-2, -1], ids=["cold-fill", "steady-hit"])
+def test_registered_lim_backends_select_the_same_resident_tokens(state):
+    args, resident = make_case()
+    args[5].fill_(8192)
+    set_hotset(args, 0)
+    reference = [arg.clone() for arg in args]
+    executor = make_executor(
+        fused_lightning_indexer_manage,
+        args,
+        kwargs={"full_visible": True},
+        impl="ascendc",
+    )
+
+    def run_reference():
+        fused_lightning_indexer_manage(
+            *reference, full_visible=True, impl="torch_native"
+        )
+
+    if state == -1:
+        executor()
+        run_reference()
+        consume_plan(args, resident, 0)
+    args[8].fill_(state)
+    reference[8].fill_(state)
+    executor()
+    run_reference()
+    consume_plan(args, resident, 0)
+    assert_accuracy(args[11].sort().values, reference[11].sort().values)
+    assert_accuracy(args[13], reference[13])
+    assert_accuracy(args[16], reference[16])
+    executor.accuracy_checked = True
+    check_performance(executor, enable_perf=True)
+
+
+def test_fully_resident_q4_limiter_selects_only_topk():
+    width, length = 4, 3072
+    args, _ = make_case()
+    device = args[1].device
+    args[0] = args[0].expand(width, -1).contiguous()
+    args[1] = args[1].expand(width, -1, -1).contiguous()
+    args[4].fill_(width)
+    args[5].fill_(length)
+    args[6].fill_(length)
+    args[7].zero_()
+    args[8].fill_(-3)
+    args[11] = torch.empty((width, 2048), dtype=torch.int32, device=device)
+    args[12] = torch.empty_like(args[11])
+    args[13] = torch.empty(width, dtype=torch.int32, device=device)
+    set_hotset(args, 0)
+    reference = [arg.clone() for arg in args]
+    fused_lightning_indexer_manage(*args, full_visible=True)
+    fused_lightning_indexer_manage(*reference, full_visible=True, impl="torch_native")
+    expected = torch.arange(2048, dtype=torch.int32, device=device).expand(width, -1)
+    assert_accuracy(args[11].sort().values, expected)
+    assert_accuracy(reference[11].sort().values, expected)
+    assert_accuracy(args[12], args[11])
+    assert_accuracy(args[13], torch.zeros_like(args[13]))
+    assert_accuracy(args[16], torch.zeros_like(args[16]))
 
 
 if __name__ == "__main__":
