@@ -29,6 +29,15 @@ def _torch_native_impl(
     x, weight, weight_scale, x_scale, group_list, swiglu_limit, weight_assist_matrix
 ):
     global _torch_native_fn
+    if x.dtype != torch.int8:
+        raise ValueError("Fused GMM requires INT8 activations")
+    if weight.dtype == torch.int32:
+        if weight_assist_matrix is None or weight_assist_matrix.dtype != torch.float32:
+            raise ValueError("W4A8 requires a FP32 weight_assist_matrix")
+        if weight_scale.dtype != torch.int64:
+            raise ValueError("W4A8 requires UINT64 scale bits in an INT64 tensor")
+    elif weight.dtype != torch.int8 or weight_assist_matrix is not None:
+        raise ValueError("W8A8 requires INT8 weights without a weight_assist_matrix")
     if _torch_native_fn is None:
         from ...implementation.torch_native.moe.grouped_matmul_swiglu_quant import (
             grouped_matmul_swiglu_quant,
@@ -59,15 +68,6 @@ def grouped_matmul_swiglu_quant(
     matrix. group_list contains cumulative INT64 expert ends. Only rows before
     its last entry are valid. swiglu_limit=0 disables clipping.
     """
-    if x.dtype != torch.int8:
-        raise ValueError("Fused GMM requires INT8 activations")
-    if weight.dtype == torch.int32:
-        if weight_assist_matrix is None or weight_assist_matrix.dtype != torch.float32:
-            raise ValueError("W4A8 requires a FP32 weight_assist_matrix")
-        if weight_scale.dtype != torch.int64:
-            raise ValueError("W4A8 requires UINT64 scale bits in an INT64 tensor")
-    elif weight.dtype != torch.int8 or weight_assist_matrix is not None:
-        raise ValueError("W8A8 requires INT8 weights without a weight_assist_matrix")
     return get_impl_by_name("moe.grouped_matmul_swiglu_quant", impl)(
         x, weight, weight_scale, x_scale, group_list, swiglu_limit, weight_assist_matrix
     )
