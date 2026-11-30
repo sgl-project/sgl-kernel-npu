@@ -1,0 +1,916 @@
+"""Tests for looplm_dual_bank_sparse_attention.
+
+CPU coverage (runs anywhere): paged index resolution, TND row mapping, page
+arithmetic, the torch_native reference vs an independent naive oracle, and a
+bit-faithful CPU model of the fused kernel's fixed-reference softmax frame
+(validates the device algorithm before hardware runs).
+
+NPU coverage (skipif-gated, arch35): the fused CCE kernel vs torch_native
+through the public interface, edge/degeneration cases, rejections, and the
+performance baseline.
+"""
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from sgl_kernel_npu.implementation.torch_native.attention.looplm_dual_bank_sparse_attention import (
+    build_q_prefix,
+    looplm_single_bank_sparse_attention,
+    pages_for_length,
+    request_of_row_from_prefix,
+    resolve_paged_indices,
+)
+from sgl_kernel_npu.operators.attention import build_loop_window_indices
+
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
+from tests.python.utils.performance import check_performance
+from tests.python.utils.standards import AccuracyStandard
+
+
+def _scatter_pool(logical_rows, block_table, page_size, pool_pages):
+    """Write each request's logical rows into a physical pool via its page table."""
+    dim = logical_rows[0].shape[-1]
+    pool = torch.zeros(pool_pages * page_size, dim)
+    for b, rows in enumerate(logical_rows):
+        for pos in range(rows.shape[0]):
+            page = int(block_table[b, pos // page_size])
+            pool[page * page_size + pos % page_size] = rows[pos]
+    return pool
+
+
+@pytest.mark.parametrize("page_size", [1, 4, 128])
+def test_paged_matches_non_paged(page_size):
+    # Two requests with unequal lengths share one pool through a NON-identity
+    # page table: page ids are shuffled and interleaved between requests.
+    torch.manual_seed(42)
+    dim = 8
+    lens = [2 * page_size + 1, page_size + 2]
+    pages_per_req = [(length + page_size - 1) // page_size for length in lens]
+    total_pages = sum(pages_per_req)
+    perm = torch.randperm(total_pages + 1)  # +1 spare page, never mapped
+    block_table = torch.zeros(2, max(pages_per_req), dtype=torch.int32)
+    block_table[0, : pages_per_req[0]] = perm[: pages_per_req[0]].int()
+    block_table[1, : pages_per_req[1]] = perm[pages_per_req[0] : total_pages].int()
+
+    logical = [torch.randn(length, dim) for length in lens]
+    pool = _scatter_pool(logical, block_table, page_size, int(perm.numel()))
+
+    indices = torch.tensor(
+        [[0, lens[0] - 1, -1], [0, lens[1] - 1, lens[1]]], dtype=torch.int32
+    )
+    request_of_row = torch.tensor([0, 1])
+    rows, valid = resolve_paged_indices(
+        indices, block_table, request_of_row, torch.tensor(lens), page_size
+    )
+    assert valid.tolist() == [[True, True, False], [True, True, False]]
+    for t, b in enumerate(request_of_row.tolist()):
+        for j in range(indices.shape[1]):
+            if valid[t, j]:
+                assert torch.equal(pool[rows[t, j]], logical[b][indices[t, j]])
+
+
+def test_mask_rules_and_dummy_row():
+    # -1, other negatives, and positions >= kv_len resolve to row 0 + invalid.
+    block_table = torch.tensor([[3, 7, 5]], dtype=torch.int32)
+    indices = torch.tensor([[-1, -5, 9, 10, 250, 1]], dtype=torch.int32)
+    rows, valid = resolve_paged_indices(
+        indices, block_table, torch.tensor([0]), torch.tensor([10]), 4
+    )
+    assert valid.tolist() == [[False, False, True, False, False, True]]
+    assert rows[0, 0].item() == 0 and rows[0, 1].item() == 0
+    assert rows[0, 2].item() == 5 * 4 + 1  # 9 -> page 2 -> table[0,2]=5
+    assert rows[0, 3].item() == 0 and rows[0, 4].item() == 0  # dummy slot
+    assert rows[0, 5].item() == 3 * 4 + 1  # 1 -> page 0 -> table[0,0]=3
+
+
+def test_page_boundary_alignment():
+    # Indices around page boundaries map to exact physical rows.
+    block_table = torch.tensor([[5, 2, 9]], dtype=torch.int32)
+    bs = 128
+    indices = torch.tensor(
+        [[0, bs - 1, bs, bs + 1, 2 * bs - 1, 2 * bs]], dtype=torch.int32
+    )
+    rows, valid = resolve_paged_indices(
+        indices, block_table, torch.tensor([0]), torch.tensor([3 * bs]), bs
+    )
+    assert valid.all()
+    assert rows[0].tolist() == [
+        5 * bs,
+        5 * bs + bs - 1,
+        2 * bs,
+        2 * bs + 1,
+        2 * bs + bs - 1,
+        9 * bs,
+    ]
+
+
+def test_per_request_kv_len_masking():
+    # The same logical index is valid for one request and out of range for
+    # another when their KV lengths differ.
+    block_table = torch.tensor([[1, 0], [2, 0]], dtype=torch.int32)
+    indices = torch.tensor([[3, 3], [3, 3]], dtype=torch.int32)
+    rows, valid = resolve_paged_indices(
+        indices, block_table, torch.tensor([0, 1]), torch.tensor([8, 2]), 2
+    )
+    assert valid.tolist() == [[True, True], [False, False]]
+    assert rows[0].tolist() == [0 * 2 + 1, 0 * 2 + 1]  # 3 -> page 1 -> table[0,1]=0
+    assert rows[1].tolist() == [0, 0]
+
+
+def test_q_prefix_construction():
+    assert build_q_prefix(torch.tensor([3, 5])).tolist() == [0, 3, 8]
+
+
+@pytest.mark.parametrize(
+    "q_lens,expected",
+    [
+        ([5], [0, 0, 0, 0, 0]),  # batch 1
+        ([3, 5], [0, 0, 0, 1, 1, 1, 1, 1]),  # batch 2, unequal
+        ([5, 3], [0, 0, 0, 0, 0, 1, 1, 1]),  # unequal, reversed
+        ([1, 1, 1], [0, 1, 2]),  # decode without spec tokens
+        ([2, 1, 2], [0, 0, 1, 2, 2]),  # MTP-style mixed lengths
+        ([3, 0, 5], [0, 0, 0, 2, 2, 2, 2, 2]),  # zero-length request skipped
+    ],
+)
+def test_request_of_row(q_lens, expected):
+    q_prefix = build_q_prefix(torch.tensor(q_lens))
+    got = request_of_row_from_prefix(q_prefix, sum(q_lens))
+    assert got.tolist() == expected
+
+
+def test_request_of_row_padding_rows():
+    # DP padding: T exceeds sum(q_lens); padding rows clamp to the last
+    # request so reads stay in range (outputs are discarded anyway).
+    q_prefix = build_q_prefix(torch.tensor([3, 5]))
+    got = request_of_row_from_prefix(q_prefix, 10)
+    assert got.tolist() == [0, 0, 0, 1, 1, 1, 1, 1, 1, 1]
+
+
+def test_last_row_boundaries():
+    # The first/last row of every request must map to that request.
+    q_prefix = build_q_prefix(torch.tensor([3, 5, 2]))
+    got = request_of_row_from_prefix(q_prefix, 10)
+    assert got[2].item() == 0  # last row of request 0
+    assert got[3].item() == 1  # first row of request 1
+    assert got[7].item() == 1  # last row of request 1
+    assert got[8].item() == 2  # first row of request 2
+    assert got[-1].item() == 2  # last row overall
+
+
+def test_prefix_to_resolution_end_to_end():
+    # b(t) from the prefix sum feeds V1.3's resolver: each row must use its
+    # own request's page table and kv_len.
+    q_prefix = build_q_prefix(torch.tensor([2, 1]))
+    block_table = torch.tensor([[4, 0], [7, 0]], dtype=torch.int32)
+    indices = torch.tensor([[1], [1], [1]], dtype=torch.int32)
+    rows, valid = resolve_paged_indices(
+        indices,
+        block_table,
+        request_of_row_from_prefix(q_prefix, 3),
+        torch.tensor([8, 2]),
+        4,
+    )
+    assert rows.tolist() == [[4 * 4 + 1], [4 * 4 + 1], [7 * 4 + 1]]
+    assert valid.all()
+
+
+def test_pages_for_length():
+    cases = [
+        (1, 128, 1),
+        (127, 128, 1),
+        (128, 128, 1),
+        (129, 128, 2),
+        (8192, 128, 64),
+        (1048575, 128, 8192),  # 1M - 1: 8191 full pages + a 127-row tail
+        (1048576, 128, 8192),  # exactly 1M: divisible
+        (1048577, 128, 8193),
+        (1048576, 1, 1048576),  # degenerate page size
+    ]
+    for kv_len, bs, expected in cases:
+        assert pages_for_length(kv_len, bs) == expected
+
+
+@pytest.mark.parametrize("kv_len", [128, 8192, 1048576])
+def test_scale_boundaries(kv_len):
+    # Probe first/last valid and first invalid indices at three scales: one
+    # page (128), the old SFA pool ceiling (8192), and the GLM-5.4 target
+    # (1M). Expectations use independent per-index Python arithmetic.
+    bs = 128
+    npages = pages_for_length(kv_len, bs)
+    block_table = torch.randperm(npages, generator=torch.Generator().manual_seed(42))
+    block_table = block_table.to(torch.int32).unsqueeze(0)
+    probes = [0, kv_len - 1, kv_len, kv_len + 127, -1]
+    rows, valid = resolve_paged_indices(
+        torch.tensor([probes], dtype=torch.int32),
+        block_table,
+        torch.tensor([0]),
+        torch.tensor([kv_len]),
+        bs,
+    )
+    assert valid[0].tolist() == [True, True, False, False, False]
+    for j, probe in enumerate(probes[:2]):
+        expected = int(block_table[0, probe // bs]) * bs + probe % bs
+        assert rows[0, j].item() == expected
+    assert rows[0, 2:].tolist() == [0, 0, 0]
+
+
+def test_tail_page_masking():
+    # kv_len one short of a full tail page: the last page holds 127 valid
+    # rows (offsets 0..126); offset 127 and beyond are out of range.
+    bs = 128
+    kv_len = 1048575
+    block_table = torch.arange(pages_for_length(kv_len, bs), dtype=torch.int32)
+    block_table = block_table.unsqueeze(0)
+    tail_start = 8191 * bs
+    probes = [tail_start, kv_len - 1, kv_len, kv_len + 1]
+    rows, valid = resolve_paged_indices(
+        torch.tensor([probes], dtype=torch.int32),
+        block_table,
+        torch.tensor([0]),
+        torch.tensor([kv_len]),
+        bs,
+    )
+    assert valid[0].tolist() == [True, True, False, False]
+    assert rows[0, 0].item() == tail_start  # identity table: tail page start
+    assert rows[0, 1].item() == tail_start + 126
+    assert rows[0, 2:].tolist() == [0, 0]
+
+
+def test_physical_row_int32_headroom():
+    # The kernel will compute rows in 32 bits; verify the formula stays
+    # exact with page ids far beyond any realistic pool (10M pages).
+    bs = 128
+    big_page = 10_000_000
+    rows, valid = resolve_paged_indices(
+        torch.tensor([[5]], dtype=torch.int32),
+        torch.tensor([[big_page]], dtype=torch.int32),
+        torch.tensor([0]),
+        torch.tensor([bs]),
+        bs,
+    )
+    assert valid.item()
+    assert rows.item() == big_page * bs + 5
+    assert rows.item() < 2**31
+
+
+# ---------------------------------------------------------------------------
+# V2.4/V2.5: data generator, independent naive oracle, accuracy cases.
+# ---------------------------------------------------------------------------
+
+_STD = {
+    "torch.float32": AccuracyStandard(atol=1e-4, rtol=1e-4),
+    "torch.bfloat16": AccuracyStandard(atol=5e-2, rtol=5e-2),
+}
+
+
+def generate_dual_bank_data(
+    q_lens,
+    kv_lens,
+    *,
+    heads=4,
+    d=32,
+    dr=16,
+    topk=8,
+    window=4,
+    page_size=4,
+    seed=42,
+    mask_all_rows=(),
+    dtype=torch.bfloat16,
+):
+    """Random dual-bank inputs on a shared NON-identity page table.
+
+    ``mask_all_rows`` lists row ids whose top-k AND window indices are all
+    -1 (fully masked). Window indices come from the public helper applied to
+    each row's sequence position (the last q_len positions of its request).
+    """
+    torch.manual_seed(seed)
+    batch, tokens = len(q_lens), sum(q_lens)
+    pages_per_req = [pages_for_length(length, page_size) for length in kv_lens]
+    max_pages = max(pages_per_req)
+    total_pages = sum(pages_per_req) + 1  # +1 spare page, never mapped
+    perm = torch.randperm(total_pages)
+    block_table = torch.zeros(batch, max_pages, dtype=torch.int32)
+    offset = 0
+    for b in range(batch):
+        block_table[b, : pages_per_req[b]] = perm[
+            offset : offset + pages_per_req[b]
+        ].int()
+        offset += pages_per_req[b]
+    pool_pages = int(perm.numel())
+    data = {
+        "query": torch.randn(tokens, heads, d, dtype=dtype),
+        "query_rope": torch.randn(tokens, heads, dr, dtype=dtype),
+        "prefix_kv": torch.randn(pool_pages, page_size, 1, d, dtype=dtype),
+        "prefix_kr": torch.randn(pool_pages, page_size, 1, dr, dtype=dtype),
+        "current_kv": torch.randn(pool_pages, page_size, 1, d, dtype=dtype),
+        "current_kr": torch.randn(pool_pages, page_size, 1, dr, dtype=dtype),
+        "block_table": block_table,
+        "actual_seq_qlen": torch.tensor(q_lens, dtype=torch.int32),
+        "actual_seq_lengths_kv": torch.tensor(kv_lens, dtype=torch.int32),
+        "scale": 1.0 / 16.0,
+    }
+    request_of_row = request_of_row_from_prefix(
+        build_q_prefix(data["actual_seq_qlen"]), tokens
+    )
+    topk_indices = torch.full((tokens, 1, topk), -1, dtype=torch.int32)
+    for t in range(tokens):
+        if t in mask_all_rows:
+            continue
+        b = int(request_of_row[t])
+        n = min(topk, int(kv_lens[b]))
+        topk_indices[t, 0, :n] = torch.randperm(int(kv_lens[b]))[:n].int()
+    data["topk_indices"] = topk_indices
+    positions = torch.cat(
+        [torch.arange(int(kl) - int(ql), int(kl)) for ql, kl in zip(q_lens, kv_lens)]
+    )
+    window_indices = build_loop_window_indices(positions, window)
+    for t in mask_all_rows:
+        window_indices[t] = -1
+    data["window_indices"] = window_indices
+    return data
+
+
+def _naive_union_softmax(data, banks):
+    """Independent oracle: per-token single-pass softmax over the union of
+    both banks' valid KV. Python-side row resolution, no shared code with
+    the reference's resolve_paged_indices / two-pass LSE merge.
+    """
+    query, query_rope = data["query"], data["query_rope"]
+    tokens, heads, d = query.shape
+    page_size = data["prefix_kv"].shape[1]
+    kv_lens = data["actual_seq_lengths_kv"].long()
+    block_table = data["block_table"]
+    request_of_row = request_of_row_from_prefix(
+        build_q_prefix(data["actual_seq_qlen"]), tokens
+    )
+    q = torch.cat([query.float(), query_rope.float()], dim=-1)
+    out = torch.zeros(tokens, heads, d)
+    maxs = torch.full((tokens, heads), float("-inf"))
+    sums = torch.zeros(tokens, heads)
+    for t in range(tokens):
+        b = int(request_of_row[t])
+        keys, values = [], []
+        for kv, kr, indices in banks:
+            kv_flat = kv.reshape(-1, kv.shape[-1]).float()
+            kr_flat = kr.reshape(-1, kr.shape[-1]).float()
+            rows = [
+                int(block_table[b, j // page_size]) * page_size + j % page_size
+                for j in indices[t].reshape(-1).tolist()
+                if 0 <= j < int(kv_lens[b])
+            ]
+            if rows:
+                rows_t = torch.tensor(rows)
+                keys.append(torch.cat([kv_flat[rows_t], kr_flat[rows_t]], dim=-1))
+                values.append(kv_flat[rows_t])
+        if not keys:
+            continue
+        k = torch.cat(keys)
+        v = torch.cat(values)
+        scores = (q[t] @ k.T) * data["scale"]
+        m = scores.amax(dim=-1)
+        p = torch.exp(scores - m.unsqueeze(-1))
+        s = p.sum(dim=-1)
+        out[t] = (p @ v) / s.unsqueeze(-1)
+        maxs[t] = m
+        sums[t] = s
+    return out.to(query.dtype), maxs.unsqueeze(0), sums.unsqueeze(0)
+
+
+def _call_public(data, impl="torch_native"):
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    return looplm_dual_bank_sparse_attention(
+        data["query"],
+        data["query_rope"],
+        data["prefix_kv"],
+        data["prefix_kr"],
+        data["current_kv"],
+        data["current_kr"],
+        data["topk_indices"],
+        data["window_indices"],
+        data["block_table"],
+        data["actual_seq_qlen"],
+        data["actual_seq_lengths_kv"],
+        data["scale"],
+        impl=impl,
+    )
+
+
+def _naive_dual(data):
+    return _naive_union_softmax(
+        data,
+        [
+            (data["prefix_kv"], data["prefix_kr"], data["topk_indices"]),
+            (data["current_kv"], data["current_kr"], data["window_indices"]),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        pytest.param(
+            dict(
+                q_lens=[2, 3],
+                kv_lens=[9, 13],
+                heads=4,
+                d=32,
+                dr=16,
+                topk=8,
+                window=4,
+                page_size=4,
+            ),
+            id="small-mixed-batch",
+        ),
+        pytest.param(
+            dict(
+                q_lens=[1, 1],
+                kv_lens=[5, 7],
+                heads=2,
+                d=16,
+                dr=8,
+                topk=4,
+                window=2,
+                page_size=1,
+            ),
+            id="page-size-1",
+        ),
+        pytest.param(
+            dict(
+                q_lens=[2, 1],
+                kv_lens=[3000, 2600],
+                heads=64,
+                d=512,
+                dr=64,
+                topk=2048,
+                window=128,
+                page_size=128,
+            ),
+            id="production-shape",  # GLM-5.4 surrogate dims (design doc Part I)
+        ),
+    ],
+)
+def test_dual_bank_matches_naive(cfg):
+    data = generate_dual_bank_data(**cfg)
+    assert_accuracy(_call_public(data), _naive_dual(data), standard=_STD)
+
+
+def test_single_bank_matches_naive():
+    data = generate_dual_bank_data(q_lens=[2, 2], kv_lens=[11, 6], page_size=4)
+    out, m, s = looplm_single_bank_sparse_attention(
+        data["query"],
+        data["query_rope"],
+        data["prefix_kv"],
+        data["prefix_kr"],
+        data["topk_indices"],
+        data["block_table"],
+        data["actual_seq_qlen"],
+        data["actual_seq_lengths_kv"],
+        data["scale"],
+    )
+    ref = _naive_union_softmax(
+        data, [(data["prefix_kv"], data["prefix_kr"], data["topk_indices"])]
+    )
+    assert_accuracy((out, m.unsqueeze(0), s.unsqueeze(0)), ref, standard=_STD)
+
+
+def test_masked_rows_return_zero():
+    data = generate_dual_bank_data(q_lens=[3], kv_lens=[8], mask_all_rows=(1,))
+    out, m, s = _call_public(data)
+    assert_accuracy((out, m, s), _naive_dual(data), standard=_STD)
+    assert out[1].abs().max().item() == 0
+    assert s[0, 1].abs().max().item() == 0
+    assert torch.isinf(m[0, 1]).all() and (m[0, 1] < 0).all()
+
+
+def test_empty_bank2_degenerates_to_single_bank():
+    data = generate_dual_bank_data(q_lens=[2, 1], kv_lens=[10, 7], page_size=2)
+    data["window_indices"] = torch.full_like(data["window_indices"], -1)
+    out, m, s = _call_public(data)
+    single = looplm_single_bank_sparse_attention(
+        data["query"],
+        data["query_rope"],
+        data["prefix_kv"],
+        data["prefix_kr"],
+        data["topk_indices"],
+        data["block_table"],
+        data["actual_seq_qlen"],
+        data["actual_seq_lengths_kv"],
+        data["scale"],
+    )
+    assert_accuracy(
+        (out, m, s),
+        (single[0], single[1].unsqueeze(0), single[2].unsqueeze(0)),
+        standard=_STD,
+    )
+
+
+def test_window_crossing_sequence_start():
+    # positions 0..2 with window 4: every row's window has leading -1s.
+    data = generate_dual_bank_data(q_lens=[3], kv_lens=[3], window=4, page_size=2)
+    assert (data["window_indices"][0, 0, :3] == -1).all()
+    assert_accuracy(_call_public(data), _naive_dual(data), standard=_STD)
+
+
+def test_zero_tokens():
+    data = generate_dual_bank_data(q_lens=[0, 0], kv_lens=[5, 3], page_size=2)
+    out, m, s = _call_public(data)
+    assert out.shape[0] == 0 and m.shape[1] == 0 and s.shape[1] == 0
+
+
+def test_build_loop_window_indices():
+    got = build_loop_window_indices(torch.tensor([0, 5]), 4)
+    assert got.dtype == torch.int32 and got.shape == (2, 1, 4)
+    assert got[0, 0].tolist() == [-1, -1, -1, 0]
+    assert got[1, 0].tolist() == [2, 3, 4, 5]
+
+
+def test_structure_rejections():
+    data = generate_dual_bank_data(q_lens=[2], kv_lens=[6])
+    with pytest.raises(ValueError, match="actual_seq_qlen"):
+        _call_public({**data, "actual_seq_qlen": torch.tensor([3], dtype=torch.int32)})
+    with pytest.raises(ValueError, match="scale"):
+        _call_public({**data, "scale": -1.0})
+
+
+# ---------------------------------------------------------------------------
+# Kernel-frame model: bit-faithful CPU validation of the fused kernel's
+# fixed-reference softmax algorithm (no NPU required).
+# ---------------------------------------------------------------------------
+
+_MASKED_BIAS = -3.402823466e38  # -FLT_MAX, the kernel's masked-candidate bias
+
+
+def _kernel_frame_model(data, tile):
+    """CPU model of the fused kernel's online-softmax frame, tile by tile.
+
+    Replicates the device algorithm exactly: the exp reference is the first
+    bank-1 tile's row max (guarded to 0 when that tile is fully masked),
+    masked candidates carry the -FLT_MAX bias, probabilities are cast to
+    bf16 before the PV accumulation while the denominator keeps fp32, and
+    the job-end fold converts the denominator into the global-max frame.
+    Fully masked rows yield out=0 / max=-inf / sum=0. Compared against the
+    independent references to validate the algorithm before device runs.
+    """
+    query, query_rope = data["query"], data["query_rope"]
+    tokens, heads, d = query.shape
+    page_size = data["prefix_kv"].shape[1]
+    kv_lens = data["actual_seq_lengths_kv"].long()
+    block_table = data["block_table"]
+    request_of_row = request_of_row_from_prefix(
+        build_q_prefix(data["actual_seq_qlen"]), tokens
+    )
+    q = torch.cat([query.float(), query_rope.float()], dim=-1)
+    out = torch.zeros(tokens, heads, d)
+    maxs = torch.full((tokens, heads), float("-inf"))
+    sums = torch.zeros(tokens, heads)
+    for t in range(tokens):
+        b = int(request_of_row[t])
+        banks = [
+            (data["prefix_kv"], data["prefix_kr"], data["topk_indices"][t, 0]),
+            (data["current_kv"], data["current_kr"], data["window_indices"][t, 0]),
+        ]
+        kv_flat = [kv.reshape(-1, kv.shape[-1]).float() for kv, _, _ in banks]
+        kr_flat = [kr.reshape(-1, kr.shape[-1]).float() for _, kr, _ in banks]
+        ref = None
+        den = torch.zeros(heads)
+        acc = torch.zeros(heads, d)
+        tile_maxes = []
+        for bank, (_, _, indices) in enumerate(banks):
+            for start in range(0, indices.numel(), tile):
+                idx = indices[start : start + tile].long()
+                valid = (idx >= 0) & (idx < kv_lens[b])
+                rows = torch.zeros(idx.numel(), dtype=torch.long)
+                if valid.any():
+                    page = (idx[valid] // page_size).clamp(max=block_table.shape[1] - 1)
+                    rows[valid] = (
+                        block_table[b].long()[page] * page_size + idx[valid] % page_size
+                    )
+                k = torch.cat([kv_flat[bank][rows], kr_flat[bank][rows]], dim=-1)
+                x = (q[t] @ k.T) * data["scale"]
+                x = torch.where(valid.unsqueeze(0), x, torch.full_like(x, _MASKED_BIAS))
+                tile_max = x.amax(dim=-1)
+                tile_maxes.append(tile_max)
+                if ref is None:
+                    # Empty-first-tile guard: reference 0 keeps exp() finite.
+                    ref = torch.where(
+                        tile_max == _MASKED_BIAS, torch.zeros_like(tile_max), tile_max
+                    )
+                p = torch.exp(x - ref.unsqueeze(-1))
+                den = den + p.sum(dim=-1)
+                acc = acc + p.to(torch.bfloat16).float() @ kv_flat[bank][rows]
+        m_g = torch.stack(tile_maxes).amax(dim=0)
+        empty = m_g == _MASKED_BIAS
+        rcp = torch.where(den > 0, 1.0 / den, torch.zeros_like(den))
+        out[t] = acc * rcp.unsqueeze(-1)
+        maxs[t] = torch.where(empty, torch.full_like(m_g, float("-inf")), m_g)
+        sums[t] = torch.where(empty, torch.zeros_like(den), den * torch.exp(ref - m_g))
+    return out.to(query.dtype), maxs.unsqueeze(0), sums.unsqueeze(0)
+
+
+@pytest.mark.parametrize(
+    "tile,cfg",
+    [
+        pytest.param(
+            4,
+            dict(
+                q_lens=[2, 3],
+                kv_lens=[9, 13],
+                heads=4,
+                d=32,
+                dr=16,
+                topk=8,
+                window=4,
+                page_size=4,
+            ),
+            id="small-mixed-batch",
+        ),
+        pytest.param(
+            4,
+            dict(
+                q_lens=[3],
+                kv_lens=[3],
+                heads=4,
+                d=32,
+                dr=16,
+                topk=8,
+                window=4,
+                page_size=2,
+            ),
+            id="window-crosses-start",
+        ),
+        pytest.param(
+            4,
+            dict(
+                q_lens=[3],
+                kv_lens=[8],
+                heads=4,
+                d=32,
+                dr=16,
+                topk=8,
+                window=4,
+                page_size=4,
+                mask_all_rows=(1,),
+            ),
+            id="masked-row",
+        ),
+        pytest.param(
+            128,
+            dict(
+                q_lens=[2, 1],
+                kv_lens=[3000, 2600],
+                heads=64,
+                d=512,
+                dr=64,
+                topk=2048,
+                window=128,
+                page_size=128,
+            ),
+            id="production-shape",
+        ),
+    ],
+)
+def test_kernel_frame_model_matches_reference(tile, cfg):
+    data = generate_dual_bank_data(**cfg)
+    assert_accuracy(_kernel_frame_model(data, tile), _call_public(data), standard=_STD)
+
+
+def test_kernel_frame_model_empty_bank1():
+    # Every bank-1 tile fully masked: the reference falls back to 0 and the
+    # bank-2 window alone produces the softmax (the guard the fixed-reference
+    # frame needs; a naive m0 reference would overflow to inf here).
+    data = generate_dual_bank_data(
+        q_lens=[2, 1],
+        kv_lens=[10, 7],
+        heads=4,
+        d=32,
+        dr=16,
+        topk=8,
+        window=4,
+        page_size=2,
+    )
+    data["topk_indices"] = torch.full_like(data["topk_indices"], -1)
+    assert_accuracy(_kernel_frame_model(data, 4), _call_public(data), standard=_STD)
+
+
+# ---------------------------------------------------------------------------
+# Fused CCE kernel on NPU (arch35): public-interface accuracy/performance.
+# ---------------------------------------------------------------------------
+
+CCE_DIMS = dict(heads=64, d=512, dr=64, topk=2048, window=128)
+
+# Device tolerances: the kernel's vector-unit exp/sum deviates further from
+# the fp32 reference than pure-torch reordering does (SFA uses 2e-2 for its
+# LSE statistics); bf16 output keeps the shared 5e-2.
+_STD_NPU = {
+    "torch.float32": AccuracyStandard(atol=1e-3, rtol=1e-3),
+    "torch.bfloat16": AccuracyStandard(atol=5e-2, rtol=5e-2),
+}
+
+
+def _npu_available():
+    try:
+        import torch_npu  # noqa: F401
+    except Exception:
+        return False
+    try:
+        return torch.npu.is_available()
+    except Exception:
+        return False
+
+
+requires_npu = pytest.mark.skipif(
+    not _npu_available(), reason="requires an Ascend NPU (arch35)"
+)
+
+
+def _to_npu(data):
+    return {k: (v.npu() if isinstance(v, torch.Tensor) else v) for k, v in data.items()}
+
+
+@requires_npu
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        pytest.param(
+            dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS),
+            id="production",
+        ),
+        pytest.param(
+            dict(q_lens=[1, 1, 1], kv_lens=[2048, 128, 1], page_size=128, **CCE_DIMS),
+            id="kv-shorter-than-topk",
+        ),
+        pytest.param(
+            dict(q_lens=[4, 2], kv_lens=[300, 129], page_size=64, **CCE_DIMS),
+            id="page-64",
+        ),
+        pytest.param(
+            dict(q_lens=[3], kv_lens=[3], page_size=128, **CCE_DIMS),
+            id="window-crosses-start",
+        ),
+        pytest.param(
+            dict(
+                q_lens=[2, 2],
+                kv_lens=[500, 400],
+                page_size=128,
+                mask_all_rows=(1, 2),
+                **CCE_DIMS,
+            ),
+            id="masked-rows",
+        ),
+    ],
+)
+def test_cce_matches_torch_native(cfg):
+    """Fused CCE kernel vs the torch_native reference on production shapes."""
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    data = _to_npu(generate_dual_bank_data(**cfg))
+    check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs=data,
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_NPU,
+    )
+
+
+@requires_npu
+def test_cce_empty_bank1():
+    """All -1 top-k: the kernel's guarded reference must not overflow."""
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    data = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[2, 1], kv_lens=[300, 200], page_size=128, **CCE_DIMS
+        )
+    )
+    data["topk_indices"] = torch.full_like(data["topk_indices"], -1)
+    check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs=data,
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_NPU,
+    )
+
+
+@requires_npu
+def test_cce_empty_bank2_degenerates():
+    """All -1 window: bank 2 contributes nothing; result is bank-1 only."""
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    data = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[2, 2], kv_lens=[500, 400], page_size=128, **CCE_DIMS
+        )
+    )
+    data["window_indices"] = torch.full_like(data["window_indices"], -1)
+    check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs=data,
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_NPU,
+    )
+
+
+@requires_npu
+@pytest.mark.extra_checks
+def test_cce_1m_kv():
+    """GLM-5.4 ceiling: one request with a 1M-token KV (8192 pages)."""
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    data = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[1], kv_lens=[1048576], page_size=128, **CCE_DIMS
+        )
+    )
+    check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs=data,
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_NPU,
+    )
+
+
+@requires_npu
+def test_cce_rejections():
+    """Variant limits raise before launch; T=0 returns empty tensors."""
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    def call(data):
+        return looplm_dual_bank_sparse_attention(
+            data["query"],
+            data["query_rope"],
+            data["prefix_kv"],
+            data["prefix_kr"],
+            data["current_kv"],
+            data["current_kr"],
+            data["topk_indices"],
+            data["window_indices"],
+            data["block_table"],
+            data["actual_seq_qlen"],
+            data["actual_seq_lengths_kv"],
+            data["scale"],
+            impl="cce",
+        )
+
+    base = generate_dual_bank_data(q_lens=[1], kv_lens=[300], page_size=128, **CCE_DIMS)
+    with pytest.raises(ValueError, match="64 heads"):
+        call(
+            generate_dual_bank_data(
+                q_lens=[1], kv_lens=[300], page_size=128, **{**CCE_DIMS, "heads": 32}
+            )
+        )
+    with pytest.raises(ValueError, match="top-2048"):
+        call(
+            generate_dual_bank_data(
+                q_lens=[1], kv_lens=[300], page_size=128, **{**CCE_DIMS, "topk": 1024}
+            )
+        )
+    with pytest.raises(ValueError, match="128-wide"):
+        call(
+            generate_dual_bank_data(
+                q_lens=[1], kv_lens=[300], page_size=128, **{**CCE_DIMS, "window": 64}
+            )
+        )
+    with pytest.raises(ValueError, match="bf16"):
+        call({**base, "query": base["query"].half()})
+    out, m, s = call(generate_dual_bank_data(q_lens=[0], kv_lens=[8], **CCE_DIMS))
+    assert out.shape[0] == 0 and m.shape[1] == 0 and s.shape[1] == 0
+
+
+@requires_npu
+def test_cce_performance():
+    """Decode-shaped baseline: CCE kernel vs the torch_native combination."""
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    data = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[1, 1, 1, 1],
+            kv_lens=[8192, 4096, 2048, 1024],
+            page_size=128,
+            **CCE_DIMS,
+        )
+    )
+    executor = check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs=data,
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_NPU,
+    )
+    check_performance(executor, enable_perf=True)
+
+
+def test_shared_indexer_indices_deterministic():
+    # Indexer-shared scenario: every loop layer of a forward pass reuses the
+    # same top-k indices tensor. Indices are pure inputs, so reuse must be
+    # bitwise identical to a fresh call with the same values.
+    data = generate_dual_bank_data(q_lens=[2, 2], kv_lens=[11, 6], page_size=4)
+    first = _call_public(data)
+    second = _call_public(data)
+    for a, b in zip(first, second):
+        assert torch.equal(a, b)
