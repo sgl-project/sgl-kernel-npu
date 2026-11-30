@@ -1,4 +1,5 @@
 import argparse
+import math
 from dataclasses import dataclass
 
 import torch
@@ -80,6 +81,21 @@ def run_positive_case(case: CaseConfig, device: torch.device, atol: float, rtol:
     )
 
 
+def run_negative_softplus_case(device: torch.device):
+    x = torch.full((1, 8), -18.0, dtype=torch.float32, device=device)
+    a_log = torch.full((8,), 10.0, dtype=torch.float32, device=device)
+    g, _ = fused_gdn_gating_kernel_without_sigmoid(
+        a_log, x, torch.zeros_like(x), torch.zeros_like(a_log), 1.0, 20.0
+    )
+
+    expected = -math.exp(10.0) * math.log1p(math.exp(-18.0))
+    actual = g.cpu()
+    torch.testing.assert_close(
+        actual, torch.full_like(actual, expected), rtol=1e-5, atol=0.0
+    )
+    print(f"[PASS] negative_softplus: gate={actual.flatten()[0].item():.9g}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--atol", type=float, default=5e-2)
@@ -108,6 +124,7 @@ def main():
     for case in positive_cases:
         run_positive_case(case, device, args.atol, args.rtol)
 
+    run_negative_softplus_case(device)
     print("All fused_gdn_gating_kernel_without_sigmoid tests passed.")
 
 
