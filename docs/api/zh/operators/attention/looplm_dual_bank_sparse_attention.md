@@ -1,0 +1,152 @@
+# looplm_dual_bank_sparse_attention
+
+## 硬件支持
+
+| 实现 | arch22 (2201) | arch35 (3510) |
+| --- | --- | --- |
+| `cce` | 不支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
+
+## 函数签名
+
+```python
+from sgl_kernel_npu.operators.attention import (
+    build_loop_window_indices,
+    looplm_dual_bank_sparse_attention,
+)
+
+def looplm_dual_bank_sparse_attention(
+    query,
+    query_rope,
+    prefix_kv,
+    prefix_kr,
+    current_kv,
+    current_kr,
+    topk_indices,
+    window_indices,
+    block_table,
+    actual_seq_qlen,
+    actual_seq_lengths_kv,
+    scale,
+    *,
+    impl="auto",
+):
+    ...
+```
+
+`auto` 在 arch35（3510，Ascend 950）上选择 `cce`，其余架构选择
+`torch_native`；指定 `impl="cce"` 使用融合 CCE 实现，`torch_native`
+使用 PyTorch 参考实现。原实现不可用时直接报错，不会回退到其他实现。
+
+CCE 注册名为 `torch.ops.cce.looplm_dual_bank_sparse_attention`。建议使用
+上述公开函数，保留代际检查与实现选择。
+
+## 功能说明
+
+本算子面向 GLM loop transformer（LoopLM）的循环层注意力：后续循环槽位
+（loop pass）的每个 query token 同时对两个 KV bank 做一次 softmax：
+
+- **bank 1（prefix bank）**：配对 cycle-0 槽位所在层的分页 KV 池，按
+  `topk_indices` 给出的 top-K 逻辑位置读取；
+- **bank 2（current bank）**：当前层的分页 KV 池，按 `window_indices`
+  给出的因果滑窗逻辑位置读取。
+
+两个 bank 的选中 KV 做并集 softmax（V 取 latent 本身，即 absorbed MLA）：
+
+```text
+scores    = scale * (q_nope @ k_nope^T + q_rope @ k_rope^T)   # 每个选中位置
+out       = softmax(scores) @ v                                # 并集上的单次 softmax
+lse       = max(scores) + log(sum(exp(scores - max(scores))))
+```
+
+索引值为各请求内的逻辑 token 位置，经 `block_table` 解析为物理页：
+`phys = block_table[b, i // Bs] * Bs + i % Bs`；`-1` 或超出该请求有效 KV
+长度的位置被屏蔽。两个 bank 共用同一张 `block_table` 与 TND 变长元数据。
+
+返回 `(out, softmax_max, softmax_sum)`；`softmax_max + log(softmax_sum)`
+即自然对数 LSE。全部被屏蔽的行返回 `out=0`、`softmax_max=-inf`、
+`softmax_sum=0`。
+
+## 参数与返回值
+
+`T` 为 TND 打包的 query token 总数，`B` 为 batch（请求数），`H` 为
+query head 数，`D` 为 latent 维度（kv_lora_rank），`D_r` 为 rope 维度，
+`K` 为 top-k 索引数，`W` 为滑窗宽度，`P` 为池页数，`Bs` 为页大小。
+
+| 参数 | 形状 | 类型/默认值 | 说明 |
+| --- | --- | --- | --- |
+| `query` | `[T, H, D]` | BF16 | q_nope，TND 打包。 |
+| `query_rope` | `[T, H, D_r]` | BF16 | q_pe。 |
+| `prefix_kv` | `[P1, Bs, 1, D]` | BF16 | bank 1 latent 分页池（PA_BSND）。 |
+| `prefix_kr` | `[P1, Bs, 1, D_r]` | BF16 | bank 1 rope 分页池。 |
+| `current_kv` | `[P2, Bs, 1, D]` | BF16 | bank 2 latent 分页池。 |
+| `current_kr` | `[P2, Bs, 1, D_r]` | BF16 | bank 2 rope 分页池。 |
+| `topk_indices` | `[T, 1, K]` | INT32 | bank 1 逻辑位置，`-1` 屏蔽。 |
+| `window_indices` | `[T, 1, W]` | INT32 | bank 2 逻辑位置（因果滑窗），`-1` 屏蔽。 |
+| `block_table` | `[B, max_pages]` | INT32 | 请求到物理页的映射，两 bank 共用。 |
+| `actual_seq_qlen` | `[B]` | INT32 | 各请求 query 长度（TND 变长）。 |
+| `actual_seq_lengths_kv` | `[B]` | INT32 | 各请求有效 KV 长度。 |
+| `scale` | — | float | softmax 缩放系数，有限正数。 |
+| `impl` | — | `"auto"` | 仅关键字参数：`auto`、`cce`、`torch_native`。 |
+
+| 返回值 | 形状 | 类型 |
+| --- | --- | --- |
+| `attention_out` | `[T, H, D]` | 同 `query` |
+| `softmax_max` | `[1, T, H]` | FP32 |
+| `softmax_sum` | `[1, T, H]` | FP32 |
+
+### build_loop_window_indices
+
+```python
+def build_loop_window_indices(positions, window) -> Tensor
+```
+
+由 `[T]` 的序列位置构造 `[T, 1, window]` 的因果滑窗索引（INT32）：第 j
+列为 `positions[t] - (window - 1) + j`，序列起点之前的项为 `-1`。同一
+forward 内所有循环层共享同一份结果：每次 forward 构造一次，逐层复用。
+
+## CCE 后端（仅 arch35）
+
+CCE 为融合实现：kernel 内按 bank 1（K/BN 个 tile）+ bank 2（W/BN 个
+tile）的单一候选流做一次在线 softmax，无跨 bank 合并。输入范围：
+
+| 输入/设置 | CCE 要求 |
+| --- | --- |
+| `query` / `query_rope` | BF16 `[T, 64, 512]` / `[T, 64, 64]`，`T >= 1`（`T = 0` 返回空张量）。 |
+| KV 池 | BF16 PA_BSND `[P, Bs, 1, 512]` / `[P, Bs, 1, 64]`，两 bank 页大小一致。 |
+| `topk_indices` | INT32 `[T, 1, 2048]`。 |
+| `window_indices` | INT32 `[T, 1, 128]`。 |
+| 索引/页表/长度 | INT32，连续，基地址 32B 对齐。 |
+| `scale` | 有限正数（运行时标量）。 |
+| KV 长度上限 | 页表须覆盖各请求 `actual_seq_lengths_kv`（页表值与长度一致性为调用方保证）。 |
+| 反向/原地 | 仅前向。 |
+
+超出上述范围请在调用前改用 `torch_native`。fp8 KV 本期不支持。
+
+## 调用示例
+
+```python
+import torch
+from sgl_kernel_npu.operators.attention import (
+    build_loop_window_indices,
+    looplm_dual_bank_sparse_attention,
+)
+
+# decode：2 个请求各 1 个 query token，KV 长度 3000 / 2600
+positions = torch.tensor([2999, 2599], dtype=torch.int32, device="npu")
+window_indices = build_loop_window_indices(positions, 128)  # [2, 1, 128]
+
+out, softmax_max, softmax_sum = looplm_dual_bank_sparse_attention(
+    query, query_rope,            # [2, 64, 512] / [2, 64, 64] bf16
+    prefix_kv, prefix_kr,         # bank 1 池 [P, 128, 1, 512] / [P, 128, 1, 64]
+    current_kv, current_kr,       # bank 2 池，同上
+    topk_indices,                 # [2, 1, 2048] int32
+    window_indices,               # [2, 1, 128] int32
+    block_table,                  # [2, max_pages] int32
+    torch.tensor([1, 1], dtype=torch.int32, device="npu"),
+    torch.tensor([3000, 2600], dtype=torch.int32, device="npu"),
+    1.0 / 16.0,
+    impl="cce",
+)
+lse = softmax_max + torch.log(softmax_sum)
+```
