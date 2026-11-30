@@ -51,9 +51,9 @@ $$
 ## triton 后端
 
 - 使用 CANN Triton kernel，把 `B*L` 个 token 展平后按行归约，仅支持非量化输出。
-- 以 `num_tokens` 为 key 在 `block_l ∈ {64, 32, 16, 8, 4, 2}` 上自动调优，grid 为 vector core 数。
+- 根据输入形状和向量核数量选择行分块大小，不做运行时自动调优。空 token 输入不启动 kernel。
 - 归约维度直接使用 `tl.arange(0, C)`，因此要求 `C` 为 2 的幂；要求连续三维输入。
-- kernel 内 `x*x` 沿用输入 dtype，归约精度可能低于 float32 参考（bf16 归约通常由 Triton 提升到 float32），fp16 输出的数值差异会更明显。
+- 先转为 FP32 再做平方和归约，避免 FP16 溢出；归一化后转回输入 dtype。
 
 ## torch_native 后端
 

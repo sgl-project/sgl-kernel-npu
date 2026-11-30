@@ -51,9 +51,9 @@ Use finite inputs; cross-backend NaN behavior is unspecified. The public interfa
 ## triton backend
 
 - Uses a CANN Triton kernel that flattens `B*L` tokens and reduces per row; non-quantized output only.
-- Autotunes `block_l ∈ {64, 32, 16, 8, 4, 2}` keyed by `num_tokens`; the grid is the vector core count.
+- Chooses the row tile size from the input shape and vector-core count without runtime autotuning. Empty token batches return without launching a kernel.
 - Uses `tl.arange(0, C)` for the reduction dimension, so `C` must be a power of two; requires contiguous three-dimensional input.
-- `x*x` follows the input dtype, so reduction accuracy may be lower than a float32 reference (Triton usually promotes bf16 reductions to float32); fp16 outputs show larger numerical differences.
+- Casts the input to FP32 before squaring and reducing to avoid FP16 overflow, then casts the normalized values back to the input dtype.
 
 ## torch_native backend
 

@@ -5,31 +5,11 @@ from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
     get_device_properties,
 )
 
+# Cap per-program FP32 working set so block_l * hidden_size stays within AIV UB.
+_MAX_BLOCK_ELEMENTS = 16384
 
-@triton.autotune(
-    configs=[
-        triton.Config(
-            {"block_l": 64},
-        ),
-        triton.Config(
-            {"block_l": 32},
-        ),
-        triton.Config(
-            {"block_l": 16},
-        ),
-        triton.Config(
-            {"block_l": 8},
-        ),
-        triton.Config(
-            {"block_l": 4},
-        ),
-        triton.Config(
-            {"block_l": 2},
-        ),
-    ],
-    key=["num_tokens"],
-)
-@triton.jit
+
+@triton.jit(do_not_specialize=["num_tokens"])
 def fused_rmsnorm_without_weight_kernel(
     x_ptr,
     eps,
@@ -46,33 +26,45 @@ def fused_rmsnorm_without_weight_kernel(
         token_offsets = task_id * block_l + tl.arange(0, block_l)
         dim_offsets = tl.arange(0, hidden_size)
 
-        offsets = token_offsets[:, None] * hidden_size + dim_offsets[None, :]
+        offsets = (
+            token_offsets[:, None].to(tl.int64) * hidden_size + dim_offsets[None, :]
+        )
         mask_token = token_offsets[:, None] < num_tokens
         mask_dim = dim_offsets[None, :] < hidden_size
         mask = mask_token & mask_dim
 
-        x = tl.load(x_ptr + offsets, mask=mask, other=0.0)
+        # Accumulate in FP32 to match the reference and prevent FP16 sum-of-squares overflow.
+        x = tl.load(x_ptr + offsets, mask=mask, other=0.0).to(tl.float32)
         x_sq = x * x
-        var = tl.sum(x_sq, axis=1) * (1 / hidden_size)
+        var = tl.sum(x_sq, axis=1) * (1.0 / hidden_size)
         rstd = tl.math.rsqrt(var + eps)
 
-        y = x * rstd[:, None]
+        y = (x * rstd[:, None]).to(output_ptr.dtype.element_ty)
         tl.store(output_ptr + offsets, y, mask=mask)
 
 
 def fused_rmsnorm_without_weight(x, eps):
     _, num_vectorcore = get_device_properties()
     B, L, C = x.shape[0], x.shape[1], x.shape[2]
-    grid = (num_vectorcore,)
+    num_tokens = B * L
     output = torch.empty_like(x)
+    if num_tokens == 0:
+        return output
+
+    max_block_l = max(1, min(64, _MAX_BLOCK_ELEMENTS // max(C, 1)))
+    rows_per_core = triton.cdiv(num_tokens, num_vectorcore)
+    block_l = min(max_block_l, triton.next_power_of_2(rows_per_core))
+    num_programs = min(triton.cdiv(num_tokens, block_l), num_vectorcore)
+    grid = (num_programs,)
 
     fused_rmsnorm_without_weight_kernel[grid](
         x,
         eps,
         output,
-        B * L,
+        num_tokens,
         C,
-        kernel_num=num_vectorcore,
+        block_l=block_l,
+        kernel_num=num_programs,
     )
 
     return output

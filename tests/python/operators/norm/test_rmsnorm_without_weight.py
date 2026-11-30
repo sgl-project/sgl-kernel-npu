@@ -23,6 +23,8 @@ def generate_test_data(shape, dtype, mode, seed=42):
     normal: random input exercises the general reduction path.
     zero: zero input exercises eps handling and must produce a zero output.
     constant: uniform magnitude checks the normalization scale per row.
+    large_magnitude: scaled inputs where sum(x^2) exceeds FP16 max (65504),
+        verifying FP32 variance accumulation avoids silent underflow to zero.
     """
     torch.npu.manual_seed(seed)
     x = torch.randn(shape, dtype=dtype)
@@ -30,6 +32,8 @@ def generate_test_data(shape, dtype, mode, seed=42):
         x.zero_()
     elif mode == "constant":
         x.fill_(1.5)
+    elif mode == "large_magnitude":
+        x.mul_(10.0)
     elif mode != "normal":
         raise ValueError(f"Unknown data mode: {mode}")
     return x
@@ -55,6 +59,7 @@ def generate_test_data(shape, dtype, mode, seed=42):
         "normal",  # General random reduction.
         "zero",  # Zero variance must stay finite.
         "constant",  # Uniform rows check the normalization scale.
+        "large_magnitude",  # Large activations must not overflow FP16 variance.
     ],
 )
 @pytest.mark.parametrize("eps", [1e-6, 1e-5])
