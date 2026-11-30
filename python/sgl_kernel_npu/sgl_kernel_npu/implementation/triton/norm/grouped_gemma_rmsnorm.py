@@ -1,12 +1,34 @@
-"""Grouped Gemma RMSNorm using the existing normalization kernel."""
+"""Fused single-pass Triton Grouped Gemma RMSNorm for BF16 [R, 10240] (4x2560)."""
 
 import math
+from functools import lru_cache
 
 import torch
 import triton
+import triton.language as tl
 
-from ..utils.triton_utils import get_device_properties
-from .layer_norm_fwd import _layer_norm_fwd_1pass_kernel_npu
+
+@lru_cache(None)
+def _vector_cores(device):
+    properties = triton.runtime.driver.active.utils.get_device_properties(device)
+    return max(1, int(properties["num_vectorcore"]))
+
+
+@triton.jit
+def _grouped_gemma_rmsnorm_kernel(X, W, Y, ROWS, EPS: tl.constexpr):
+    cols = tl.arange(0, 4096)
+    mask = cols < 2560
+    for task in range(tl.program_id(0), ROWS * 4, tl.num_programs(0)):
+        row = (task // 4).to(tl.int64)
+        head = task % 4
+        off = row * 10240 + head * 2560 + cols
+        x = tl.load(X + off, mask=mask, other=0.0).to(tl.float32)
+        var = tl.sum(tl.where(mask, x * x, 0.0), axis=0) / 2560.0
+        rstd = 1.0 / tl.sqrt(var + EPS)
+        # Read BF16 weights live and add 1.0 in register so graph replay observes
+        # weight updates without per-call Cast/Adds kernel launches or rstd writes.
+        w = tl.load(W + head * 2560 + cols, mask=mask, other=0.0).to(tl.float32) + 1.0
+        tl.store(Y + off, (x * rstd * w).to(tl.bfloat16), mask=mask)
 
 
 def grouped_gemma_rmsnorm(x, weight, group_size, eps):
@@ -23,37 +45,12 @@ def grouped_gemma_rmsnorm(x, weight, group_size, eps):
     if type(eps) not in (int, float) or not math.isfinite(eps) or eps <= 0:
         raise ValueError("Expected finite positive epsilon")
 
-    rows, hidden = x.shape
+    rows = x.shape[0]
     out = torch.empty_like(x)
     if rows == 0:
         return out
-    groups = hidden // group_size
-    # Convert inside each invocation so graph replay sees weight updates.
-    effective_weight = weight.float() + 1.0
-    rstd = torch.empty(groups * rows, dtype=torch.float32, device=x.device)
-
-    # Width 2560 pads to 4096. Four rows exceed arch22 UB; two rows fit.
-    block_m = 2
-    block_n = triton.next_power_of_2(group_size)
-    _, num_vectorcore = get_device_properties()
-    grid = (min(triton.cdiv(rows, block_m), num_vectorcore), groups)
-    _layer_norm_fwd_1pass_kernel_npu[grid](
-        x,
-        out,
-        effective_weight,
-        None,  # no bias
-        None,  # no gate
-        None,  # RMSNorm does not produce means
-        rstd,
-        x.stride(0),
-        out.stride(0),
-        0,
-        rows,
-        group_size,
-        eps,
-        BLOCK_M=block_m,
-        BLOCK_N=block_n,
-        NORM_BEFORE_GATE=True,
-        IS_RMS_NORM=True,
+    grid = (min(rows * 4, _vector_cores(x.device.index)),)
+    _grouped_gemma_rmsnorm_kernel[grid](
+        x, weight, out, rows, float(eps), enable_fp_fusion=False
     )
     return out
