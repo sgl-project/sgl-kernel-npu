@@ -1,5 +1,7 @@
 """Sparse KV offload row metadata dispatch."""
 
+import torch
+
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
@@ -59,6 +61,48 @@ def prepare_sparse_kv_offload_rows(
     impl selects auto, triton or torch_native. Returns source, destination,
     token positions (int64) and validity (bool), each of shape [tokens].
     """
+    if tokens < 0 or query_width <= 0:
+        raise ValueError("tokens must be nonnegative and query_width must be positive")
+    batch = request_ids.numel()
+    prefill = extend_seq_lens is not None
+    if prefill:
+        if extend_prefix_lens is None:
+            raise ValueError("prefill requires an extend_prefix_lens tensor")
+        if tokens and (not batch or (not compact_prefill and tokens % batch)):
+            raise ValueError(
+                "prefill requires a nonempty batch and padded tokens divisible by batch"
+            )
+    elif tokens and positions is None:
+        raise ValueError("decode requires positions for nonempty token batches")
+
+    requested_device = torch.device(device)
+    if request_ids.device.type != requested_device.type or (
+        requested_device.index is not None and request_ids.device != requested_device
+    ):
+        raise ValueError("request_ids must be on the requested output device")
+    tensors = [
+        ("request_ids", request_ids, batch),
+        ("seq_lens", seq_lens, batch),
+        ("out_cache_loc", out_cache_loc, tokens),
+    ]
+    if positions is not None:
+        tensors.append(("positions", positions, tokens))
+    if prefill:
+        if extend_prefix_lens.numel() > batch:
+            raise ValueError("extend_prefix_lens must have at most batch entries")
+        tensors.extend(
+            (
+                ("extend_seq_lens", extend_seq_lens, batch),
+                ("extend_prefix_lens", extend_prefix_lens, extend_prefix_lens.numel()),
+            )
+        )
+    for name, tensor, size in tensors:
+        if tensor.shape != (size,) or tensor.dtype not in (torch.int32, torch.int64):
+            raise ValueError(
+                f"{name} must be an int32 or int64 tensor of shape ({size},)"
+            )
+        if tensor.device != request_ids.device:
+            raise ValueError(f"{name} must be on the request_ids device")
     fn = get_impl_by_name("mem_cache.prepare_sparse_kv_offload_rows", impl)
     return fn(
         tokens,
