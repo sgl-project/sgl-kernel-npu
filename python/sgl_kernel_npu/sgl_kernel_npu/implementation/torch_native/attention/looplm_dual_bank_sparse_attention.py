@@ -118,6 +118,27 @@ def _single_bank_attention(
     return pv / denom.unsqueeze(-1), m, s
 
 
+def _mask_padding_rows(
+    out: torch.Tensor,
+    m: torch.Tensor,
+    s: torch.Tensor,
+    q_prefix: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Mask trailing padding rows (t >= q_prefix[-1]) to the empty-row values.
+
+    DP/graph-padded TND buffers append rows that belong to no request. They
+    are computed with clamped reads (memory-safe) and masked here, matching
+    the fused kernel's forced-fully-masked bias: out=0, max=-inf, sum=0.
+    The mask is built on device; no host sync.
+    """
+    tokens = out.shape[0]
+    real = torch.arange(tokens, device=out.device) < q_prefix[-1]
+    out = torch.where(real.view(-1, 1, 1), out, torch.zeros_like(out))
+    m = torch.where(real.view(-1, 1), m, torch.full_like(m, float("-inf")))
+    s = torch.where(real.view(-1, 1), s, torch.zeros_like(s))
+    return out, m, s
+
+
 def looplm_single_bank_sparse_attention(
     query: torch.Tensor,
     query_rope: torch.Tensor,
@@ -132,11 +153,11 @@ def looplm_single_bank_sparse_attention(
     """Single-bank reference over a PA_BSND pool: (out, max, sum).
 
     Pools are [P, Bs, 1, D/Dr]; ``indices`` is [T, K] logical positions.
-    Output dtype follows the query; max/sum are fp32.
+    Output dtype follows the query; max/sum are fp32. Trailing padding rows
+    (t >= sum(actual_seq_qlen)) are masked to out=0 / max=-inf / sum=0.
     """
-    request_of_row = request_of_row_from_prefix(
-        build_q_prefix(actual_seq_qlen), query.shape[0]
-    )
+    q_prefix = build_q_prefix(actual_seq_qlen)
+    request_of_row = request_of_row_from_prefix(q_prefix, query.shape[0])
     out, m, s = _single_bank_attention(
         query,
         query_rope,
@@ -149,6 +170,7 @@ def looplm_single_bank_sparse_attention(
         kv.shape[1],
         float(scale),
     )
+    out, m, s = _mask_padding_rows(out, m, s, q_prefix)
     return out.to(query.dtype), m, s
 
 
@@ -170,26 +192,37 @@ def looplm_dual_bank_sparse_attention(
 
     Mathematically the union softmax over both banks' selected KV. The merge
     stays in fp32 and the output is cast once, matching the fused kernel's
-    single normalization. Returns (out, merged max, merged sum).
+    single normalization. Returns (out, merged max, merged sum). Trailing
+    padding rows (t >= sum(actual_seq_qlen)) are masked to
+    out=0 / max=-inf / sum=0.
     """
-    request_of_row = request_of_row_from_prefix(
-        build_q_prefix(actual_seq_qlen), query.shape[0]
-    )
+    q_prefix = build_q_prefix(actual_seq_qlen)
+    request_of_row = request_of_row_from_prefix(q_prefix, query.shape[0])
     kv_lens = actual_seq_lengths_kv.long()
     tokens = query.shape[0]
     o1, m1, s1 = _single_bank_attention(
-        query, query_rope,
+        query,
+        query_rope,
         prefix_kv.reshape(-1, prefix_kv.shape[-1]),
         prefix_kr.reshape(-1, prefix_kr.shape[-1]),
         topk_indices.reshape(tokens, topk_indices.shape[-1]),
-        block_table, request_of_row, kv_lens, prefix_kv.shape[1], float(scale),
+        block_table,
+        request_of_row,
+        kv_lens,
+        prefix_kv.shape[1],
+        float(scale),
     )
     o2, m2, s2 = _single_bank_attention(
-        query, query_rope,
+        query,
+        query_rope,
         current_kv.reshape(-1, current_kv.shape[-1]),
         current_kr.reshape(-1, current_kr.shape[-1]),
         window_indices.reshape(tokens, window_indices.shape[-1]),
-        block_table, request_of_row, kv_lens, current_kv.shape[1], float(scale),
+        block_table,
+        request_of_row,
+        kv_lens,
+        current_kv.shape[1],
+        float(scale),
     )
     m = torch.maximum(m1, m2)  # union max; -inf only when both banks are empty
     m_safe = torch.where(torch.isinf(m), torch.zeros_like(m), m)
@@ -198,4 +231,5 @@ def looplm_dual_bank_sparse_attention(
     s = a1 + a2
     denom = torch.where(s > 0, s, torch.ones_like(s))
     out = (a1.unsqueeze(-1) * o1 + a2.unsqueeze(-1) * o2) / denom.unsqueeze(-1)
+    out, m, s = _mask_padding_rows(out, m, s, q_prefix)
     return out.to(query.dtype), m, s

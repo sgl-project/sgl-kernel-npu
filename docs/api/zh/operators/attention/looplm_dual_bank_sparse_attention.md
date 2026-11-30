@@ -67,6 +67,11 @@ lse       = max(scores) + log(sum(exp(scores - max(scores))))
 即自然对数 LSE。全部被屏蔽的行返回 `out=0`、`softmax_max=-inf`、
 `softmax_sum=0`。
 
+TND buffer 末尾允许携带 DP/graph padding 行（`t ≥ sum(actual_seq_qlen)`
+的行）：所有实现都会计算这些行（读取经 clamp 保持安全）并把它们的输出
+掩码为 `out=0`、`softmax_max=-inf`、`softmax_sum=0`，与全屏蔽行一致，
+不会把无意义数值送入下游集合通信；调用方也可以在调用前后自行裁掉。
+
 ## 参数与返回值
 
 `T` 为 TND 打包的 query token 总数，`B` 为 batch（请求数），`H` 为
@@ -84,7 +89,7 @@ query head 数，`D` 为 latent 维度（kv_lora_rank），`D_r` 为 rope 维度
 | `topk_indices` | `[T, 1, K]` | INT32 | bank 1 逻辑位置，`-1` 屏蔽。 |
 | `window_indices` | `[T, 1, W]` | INT32 | bank 2 逻辑位置（因果滑窗），`-1` 屏蔽。 |
 | `block_table` | `[B, max_pages]` | INT32 | 请求到物理页的映射，两 bank 共用。 |
-| `actual_seq_qlen` | `[B]` | INT32 | 各请求 query 长度（TND 变长）。 |
+| `actual_seq_qlen` | `[B]` | INT32 | 各请求 query 长度（TND 变长）；总和 ≤ T，末尾超出行为 padding。 |
 | `actual_seq_lengths_kv` | `[B]` | INT32 | 各请求有效 KV 长度。 |
 | `scale` | — | float | softmax 缩放系数，有限正数。 |
 | `impl` | — | `"auto"` | 仅关键字参数：`auto`、`cce`、`torch_native`。 |
@@ -122,6 +127,10 @@ tile）的单一候选流做一次在线 softmax，无跨 bank 合并。输入�
 | 反向/原地 | 仅前向。 |
 
 超出上述范围请在调用前改用 `torch_native`。fp8 KV 本期不支持。
+
+数值口径：softmax 采用固定参考点在线帧，参考系为该行第一个含有效候选的
+tile 的最大分数（前导全空 tile 不会把参考系退化为 0）；同一行内分数相对
+该参考系超出约 88 以上时 exp 溢出（bf16 输入、scale≈1/16 下不可达）。
 
 ## 调用示例
 
