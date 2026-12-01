@@ -11,7 +11,13 @@ Ascend 950 is the device target. The 3510 wheel build and Meta dispatch passed.
 
 ## Signature
 
+`auto` selects `ascendc`.
+
 ```python
+from sgl_kernel_npu.operators.indexer.fused_quant_lightning_indexer_manage_full_visible import (
+    fused_quant_lightning_indexer_manage_full_visible,
+)
+
 def fused_quant_lightning_indexer_manage_full_visible(
     query,
     weights,
@@ -40,11 +46,9 @@ def fused_quant_lightning_indexer_manage_full_visible(
 
 Compute causal TopK from FP8 index keys, update the resident slot map, and publish one copy plan per request on Ascend950. Inputs use TND query rows and page-128 index keys. The operator writes the slot map, TopK routes, and miss outputs in place.
 
-`auto` selects `ascendc`. `torch_native` runs an eager PyTorch reference on CPU. It uses a deterministic order for equal scores and can choose different filler tokens or replacement slots from the kernel. The copy plan and slot map describe the same resulting allocation.
+The score for a query row and a candidate key is the key scale times the sum over heads of the positive FP8 dot product multiplied by the head weight and query scale. LIM ranks the BF16-rounded scores within the causal prefix.
 
 See the [operator contract](../../../../../csrc/attention/fused_quant_lightning_indexer_manage/README.md).
-
-The AscendC backend launches on the caller's current NPU stream. For cross-stream use, the caller must order accesses and keep the shared tensor storage alive until the operation finishes.
 
 ## Parameters and return value
 
@@ -66,7 +70,17 @@ AscendC requires all tensors on the same NPU. For `B` requests and `T` query row
 - All metadata and outputs are contiguous INT32. For `block_table[B,P]`, `1 ≤ P ≤ 16384`. The slot map has shape `[R,128P]`, with `3 ≤ R ≤ UINT32_MAX`. Request vectors have shape `[B]`.
 - TopK IDs and slots have shape `[T,2048]` with counts `[T]`. Request miss IDs and slots have shape `[B,32768]` with counts `[B]`.
 
-Returns `None`. The operation updates the supplied output tensors in place.
+| Return value | Type | Description |
+| --- | --- | --- |
+| `None` | `NoneType` | Updates `slot_pool` and the TopK and miss output tensors in place. |
+
+## ascendc backend
+
+Uses a fused FP8 score, TopK and slot-management kernel. The AscendC backend launches on the caller's current NPU stream. For cross-stream use, the caller must order accesses and keep the shared tensor storage alive until the operation finishes.
+
+## torch_native backend
+
+The eager PyTorch reference computes the scores and updates the residency plan on CPU. It uses a deterministic order for equal scores. Filler tokens and replacement slots can differ from AscendC while the copy plan and slot map remain consistent.
 
 ## Example
 

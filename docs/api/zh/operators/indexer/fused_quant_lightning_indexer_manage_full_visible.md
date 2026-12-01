@@ -11,7 +11,13 @@
 
 ## 函数签名
 
+`auto` 选择 `ascendc`。
+
 ```python
+from sgl_kernel_npu.operators.indexer.fused_quant_lightning_indexer_manage_full_visible import (
+    fused_quant_lightning_indexer_manage_full_visible,
+)
+
 def fused_quant_lightning_indexer_manage_full_visible(
     query,
     weights,
@@ -40,11 +46,9 @@ def fused_quant_lightning_indexer_manage_full_visible(
 
 在 Ascend950 上使用 FP8 索引键计算因果 TopK，更新 resident slot map，并为每个请求生成一份拷贝计划。查询采用 TND 布局，索引键每页 128 个 token。算子原地写入 slot map、TopK 和 miss 输出。
 
-`auto` 选择 `ascendc`。`torch_native` 在 CPU 上执行 eager PyTorch 参考实现。分数相同时有确定的选择顺序，补齐 token 和替换槽位可以与设备实现不同。拷贝计划和 slot map 对应同一份分配结果。
+每个候选键的分数等于其 key scale 乘以各头得分之和。每头先对 FP8 查询和键做点积并取正部，再乘以该头的权重和 query scale。LIM 在因果可见范围内按转换为 BF16 的分数排序。
 
 完整参数约定见[算子说明](../../../../../csrc/attention/fused_quant_lightning_indexer_manage/README.md)。
-
-AscendC 后端在调用方当前 NPU stream 上提交。跨流使用时，调用方须保证访问顺序，并在算子用完张量前保持其底层存储有效。
 
 ## 参数和返回值
 
@@ -66,7 +70,17 @@ AscendC 要求所有张量位于同一张 NPU 上。设请求数为 `B`、查询
 - 所有元数据和输出均为连续的 INT32 张量。块表 `block_table[B,P]` 满足 `1 ≤ P ≤ 16384`。槽位映射表形状为 `[R,128P]`，其中 `3 ≤ R ≤ UINT32_MAX`。请求向量形状为 `[B]`。
 - TopK 源 ID 和槽位形状为 `[T,2048]`，计数形状为 `[T]`。请求级缺失源 ID 和槽位形状为 `[B,32768]`，计数形状为 `[B]`。
 
-返回 `None`，原地更新调用方提供的输出张量。
+| 返回值 | 类型 | 说明 |
+| --- | --- | --- |
+| `None` | `NoneType` | 原地更新 `slot_pool` 以及 TopK 和 miss 输出张量。 |
+
+## ascendc 后端
+
+使用融合 FP8 打分、TopK 和驻留槽位管理的内核。 AscendC 后端在调用方当前 NPU stream 上提交。跨流使用时，调用方须保证访问顺序，并在算子用完张量前保持其底层存储有效。
+
+## torch_native 后端
+
+eager PyTorch 参考实现在 CPU 上计算分数并更新驻留计划。分数相同时采用确定的选择顺序，补齐 token 和替换槽位可与 AscendC 不同，拷贝计划和 slot map 对应同一份分配结果。
 
 ## 示例
 
