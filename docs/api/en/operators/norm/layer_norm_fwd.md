@@ -120,6 +120,14 @@ reference, _, _ = layer_norm_fwd(
     impl="torch_native",
 )
 
+# Output-only gated RMSNorm skips allocating and storing statistics.
+inference, mean, rstd = layer_norm_fwd(
+    x, weight, None, 1e-5,
+    z=z, group_size=32, is_rms_norm=True,
+    return_stats=False,
+)
+assert mean is None and rstd is None
+
 # Default LayerNorm returns mean and rstd; auto currently selects Triton.
 ln_output, ln_mean, ln_rstd = layer_norm_fwd(x, weight, None, 1e-5)
 ```

@@ -120,6 +120,14 @@ reference, _, _ = layer_norm_fwd(
     impl="torch_native",
 )
 
+# 推理只需归一化结果时，跳过统计量分配和写回。
+inference, mean, rstd = layer_norm_fwd(
+    x, weight, None, 1e-5,
+    z=z, group_size=32, is_rms_norm=True,
+    return_stats=False,
+)
+assert mean is None and rstd is None
+
 # 默认 LayerNorm，保留 mean 和 rstd，默认 auto 对应 Triton。
 ln_output, ln_mean, ln_rstd = layer_norm_fwd(x, weight, None, 1e-5)
 ```
