@@ -51,7 +51,10 @@ def test_alloc_extend_indices(page_size, batch, dtype):
     "page_size,batch",
     [pytest.param(96, 4, id="page-96"), pytest.param(128, 17, id="serving-page-128")],
 )
-def test_alloc_extend_indices_small_page(page_size, batch):
+@pytest.mark.parametrize(
+    "length_dtype", [torch.int32, torch.int64], ids=["int32", "int64"]
+)
+def test_alloc_extend_indices_small_page(page_size, batch, length_dtype):
     from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
 
     pre, seq, last, pages, _, out, max_extend = generate_data(
@@ -59,10 +62,13 @@ def test_alloc_extend_indices_small_page(page_size, batch):
     )
     executor = check_accuracy(
         alloc_extend_indices,
-        args=(pre, seq, last, pages, page_size),
+        args=(pre.to(length_dtype), seq.to(length_dtype), last, pages, page_size),
         kwargs={"out_indices": out, "max_num_extend_tokens": max_extend},
         impl="triton_small_page",
         impl_ref="torch_native",
         mutable_kwargs=("out_indices",),
     )
-    check_performance(executor, enable_perf=(page_size, batch) in perf_shape)
+    check_performance(
+        executor,
+        enable_perf=length_dtype == torch.int64 and (page_size, batch) in perf_shape,
+    )
