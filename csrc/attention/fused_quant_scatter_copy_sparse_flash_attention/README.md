@@ -1,9 +1,7 @@
 # A5 C8 scatter copy + sparse flash attention
 
 `fused_quant_scatter_copy_sparse_flash_attention_v2` is an A5-only
-selective CANN operator ported from [vllm-ascend #18490](https://github.com/vllm-project/vllm-ascend/pull/18490),
-commit `1b180deb840484c2fe33cbdd7abb68a615085172`. Donor source hashes and retained
-licenses are recorded in [`UPSTREAM_PROVENANCE.json`](UPSTREAM_PROVENANCE.json).
+operator that copies packed C8 KV rows and computes sparse attention.
 See the [public API and example](../../../docs/api/en/operators/attention/fused_quant_scatter_copy_sparse_flash_attention_v2.md).
 Build the Ascend950 operator independently.
 
