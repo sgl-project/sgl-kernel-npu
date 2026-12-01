@@ -44,7 +44,9 @@ def _prepare_sparse_kv_offload_kernel(
             for base in range(0, B, B_BLOCK):
                 ids = base + tl.arange(0, B_BLOCK)
                 lens = tl.load(ext + ids * EXT_S, ids < B, other=0).to(tl.int64)
-                ends = chunk_start + tl.cumsum(lens, 0)
+                # CANN 9.1 cannot lower an int64 tl.cumsum; keep only the
+                # tile-local scan in int32, then restore the int64 accumulator.
+                ends = chunk_start + tl.cumsum(lens.to(tl.int32), 0).to(tl.int64)
                 completed = (ids[None, :] < B) & (t[:, None] >= ends[None, :])
                 row += tl.sum(completed.to(tl.int32), 1)
                 start += tl.sum(tl.where(completed, lens[None, :], 0), 1)
