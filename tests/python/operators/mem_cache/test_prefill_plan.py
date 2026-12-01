@@ -7,7 +7,7 @@ pytest.importorskip("torch_npu")
 
 from sgl_kernel_npu.operators.mem_cache import prefill_plan
 
-from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import make_executor, require_distinct_impls
 from tests.python.utils.performance import check_performance
 
@@ -16,11 +16,6 @@ from tests.python.utils.performance import check_performance
 def cpu_reference_device():
     with torch.device("cpu"):
         yield
-
-
-def exact(actual, expected):
-    for got, want in zip(actual, expected):
-        torch.testing.assert_close(got.cpu(), want.cpu(), rtol=0, atol=0)
 
 
 def capture(fn):
@@ -105,28 +100,25 @@ def test_prefill_plan_current_replay(dtype, padded):
 
 
 def test_prefill_zero_total_initializes_padding():
-    torch.npu.set_device(0)
     requests = torch.tensor([0, -1], device="npu")
     lengths = torch.zeros(2, device="npu", dtype=torch.int64)
     table = torch.zeros((2, 4), device="npu", dtype=torch.int32)
     metadata = torch.tensor([0, 2, 0, 0, 0, 0, 2, 2], device="npu")
     current_valid = torch.ones(4, device="npu", dtype=torch.bool)
-    source, destination, valid, mapping = prefill_plan(
-        requests,
-        lengths,
-        table,
-        0,
-        0,
-        2,
-        4,
-        current_metadata=metadata,
-        current_valid=current_valid,
-        max_current_width=2,
+    executor = check_accuracy(
+        prefill_plan,
+        args=(requests, lengths, table, 0, 0, 2, 4),
+        kwargs=dict(
+            current_metadata=metadata,
+            current_valid=current_valid,
+            max_current_width=2,
+        ),
     )
+    source, destination, valid, mapping = executor()
     assert source.numel() == destination.numel() == valid.numel() == 0
     src, dst, current_live, host = mapping
-    exact(
-        (src, dst, current_live),
+    assert_accuracy(
+        (src.cpu(), dst.cpu(), current_live.cpu()),
         (
             torch.arange(4),
             torch.zeros(4, dtype=torch.long),
