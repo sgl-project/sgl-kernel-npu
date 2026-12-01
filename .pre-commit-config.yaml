@@ -52,7 +52,7 @@ repos:
     - id: clang-format
       types_or: [c++, cuda]
       args: [--style=file, --verbose]
-      # Preserve the upstream headers and the hashes pinned in upstream.json.
+      # Preserve formatting in the explicitly listed imported headers.
       exclude: |
         (?x)^csrc/indexer/fused_lightning_indexer_manage/op_kernel/upstream/(
         fused_lightning_indexer_manage_constants |

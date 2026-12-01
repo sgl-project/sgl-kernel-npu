@@ -58,9 +58,7 @@ They cover short/mixed requests, split host inputs, graph replay, causal current
 KV, request reuse and resident refresh. The independent planner/reference tests
 remain in `tests/test_sparsity_driven_kv_cache_planner.py`.
 
-## Upstream provenance
+## Licensing
 
-The inherited MLA implementation originates from `vllm-project/vllm-ascend`
-commit `85910cd528e2e260848e58e6337adf35cfd5d982`, under the
-[CANN Open Software License Agreement 2.0](https://github.com/hicann/ops-transformer/blob/91de0d9959ab57be7fcbef8b0592d16c242c5955/LICENSE). `UPSTREAM_PROVENANCE.json` records original source hashes
-and retained paths. Source copyright and license notices remain with the files.
+The MLA implementation is adapted from vLLM Ascend. The imported files retain
+their copyright and CANN Open Software License Agreement 2.0 notices.

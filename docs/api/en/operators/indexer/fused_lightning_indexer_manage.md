@@ -4,7 +4,7 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | Unverified | Unsupported |
+| `ascendc` | Supported | Unsupported |
 | `torch_native` | Supported | Unsupported |
 
 ## Signature

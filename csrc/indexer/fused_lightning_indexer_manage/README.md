@@ -73,18 +73,7 @@ python -m pytest tests/python/sgl_kernel_npu/test_fused_lightning_indexer_manage
 The tests cover TopK/slot consistency, cold fill, steady misses, request reuse,
 short sequences, rewritten residents and graph replay on an available Ascend NPU.
 
-## Provenance
+## Licensing
 
-The device implementation comes from vllm-project/vllm-ascend commit
-`3326f350c0de30a5170b86ecfce851322e3216e6` (PR #16640). Four headers under
-`op_kernel/upstream/` remain byte-identical. Four adapted headers add
-full-visible causal score masking, rewritten-resident refresh, and bounded
-eviction with explicit vector-tail padding. Their upstream paths, original
-Git blob IDs and SHA256 hashes, and current LF-normalized hashes are recorded
-in `upstream.json`. The original entry hash is also verified against that
-fixed upstream commit; its launch adaptations are listed in the same file.
-The new host path replaces the aclnn adapter,
-generated operator package, and generated tiling registration. The imported files retain their copyright notices. See the
-[upstream Apache-2.0 license](https://github.com/vllm-project/vllm-ascend/blob/3326f350c0de30a5170b86ecfce851322e3216e6/LICENSE)
-and the [CANN Open Software License Agreement 2.0](https://github.com/hicann/ops-transformer/blob/91de0d9959ab57be7fcbef8b0592d16c242c5955/LICENSE)
-named in the Lightning Indexer headers.
+The device implementation is adapted from vLLM Ascend. The imported files
+retain their copyright and license notices.
