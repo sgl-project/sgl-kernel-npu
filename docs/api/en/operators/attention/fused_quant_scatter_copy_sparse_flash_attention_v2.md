@@ -5,7 +5,7 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `ascendc` | Unsupported | Unverified |
-| `torch_native` | Unsupported | Eager CPU reference |
+| `torch_native` | Unsupported | Supported |
 
 Ascend 950 is the device target. The 3510 wheel build and Meta dispatch passed.
 
@@ -51,6 +51,8 @@ Stage packed C8 KV for Ascend950 sparse attention. The operator updates the HBM 
 
 See the [operator contract](../../../../../csrc/attention/fused_quant_scatter_copy_sparse_flash_attention/README.md).
 
+The AscendC backend launches on the caller's current NPU stream. For cross-stream use, the caller must order accesses and keep the shared tensor storage alive until the operation finishes.
+
 ## Parameters and return value
 
 | Parameter | Description |
@@ -65,6 +67,8 @@ See the [operator contract](../../../../../csrc/attention/fused_quant_scatter_co
 | `current`, `positions`, `current_valid`, `request_slots`, `req_to_token`, `resident_end` | Optional resident staging inputs and in-place extent. Supply all six together. |
 | `native_lim_plan` | Enable for native LIM plans with ordinary misses followed by refresh entries. |
 | `impl` | Backend selector. The default is auto. |
+
+AscendC accepts H in {8, 16, 32, 64, 128} and requires B ≤ T ≤ 16B for B requests. Block tables have 1–2048 columns. When staging resident rows, supply contiguous INT8 current [T,656], INT64 positions [T], BOOL current_valid [T], and INT32 request_slots [B], req_to_token [R,S], and resident_end [R] on the query device.
 
 Returns `None`. The operation updates the supplied output tensors in place.
 

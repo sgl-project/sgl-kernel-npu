@@ -32,6 +32,10 @@ retain registered storage throughout capture/replay and synchronize before
 releasing it. The host retains tensor owners through launch submission.
 The ACLNN workspace is allocated and reused in stream order.
 
+The operator launches on the caller's current NPU stream. When sharing tensors
+across streams, the caller must order producer and consumer work and keep
+the underlying storage alive until the launch stream is done using it.
+
 `num_cache_tokens=0` means dense, using the real sequence length. Otherwise it is
 the exposed HBM logical address-space length. `actual_seq_lengths_kv` remains
 the real source length. TopK destination slots and both physical page tables
