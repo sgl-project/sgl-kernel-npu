@@ -55,6 +55,9 @@ ARCH22 安装包含该算子的 wheel 后，`impl="auto"` 选择 `"ascendc"`。
 
 ## ascendc 后端
 
+CopySFA 在调用方当前的 NPU 流上执行。调用方需要保证跨流访问的顺序，并让张量的底层
+存储和已注册的 Host 内存在 CopySFA 完成访问前保持有效。
+
 直接调用 wheel 的 native split Copy-SFA 绑定。精度测试分配已注册的 host 缓存，并用独立的 PyTorch attention 核对输出。
 参考实现用于核对 KV 更新和 attention 输出。公开的 `auto` 和 `ascendc` 实现使用已注册的 Host 地址，原地更新 resident 缓存。
 

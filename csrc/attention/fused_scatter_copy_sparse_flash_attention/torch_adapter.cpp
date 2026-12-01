@@ -56,8 +56,6 @@ void LaunchFusedCopySfa(const at::Tensor &query, const at::Tensor &query_rope, a
     std::array<std::shared_ptr<aclTensor>, 22> desc;
     for (size_t i = 0; i < tensors.size(); ++i) {
         if (tensors[i].defined()) {
-            // These caller-owned inputs can originate on a different stream, including graph replay inputs.
-            tensors[i].record_stream(stream);
             desc[i] = sgl_cann::tensor_descriptor(tensors[i], types[i]);
         }
     }

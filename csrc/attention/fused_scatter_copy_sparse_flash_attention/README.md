@@ -20,7 +20,13 @@ CKV and KPE HBM caches, and computes sparse attention. Use
   matching suffix ordering in the LIM miss list.
 - Supplying current KV, positions, valid masks, request slots, token mappings and
   resident extents enables short-history restoration and current-KV staging
-  inside CopySFA. Keep these inputs alive until the consuming stream completes.
+  inside CopySFA.
+
+CopySFA runs on the caller's current NPU stream. For tensors shared across
+streams, the caller must order the stream accesses and keep the tensor storage
+alive until CopySFA finishes using it. The registered host allocations must
+also remain valid until the consuming stream completes.
+
 The wheel registers the split Torch schema in `torch_adapter.cpp` and
 uses ACLNN. Build the operator from the repository root:
 

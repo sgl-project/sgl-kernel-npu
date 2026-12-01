@@ -57,6 +57,10 @@ and [independent attention and replay tests](../../../../../tests/python/operato
 
 ## ascendc backend
 
+CopySFA runs on the caller's current NPU stream. The caller must order
+cross-stream accesses and keep the tensor storage and registered host
+allocations alive until CopySFA finishes using them.
+
 Uses the wheel’s native split Copy-SFA binding. The correctness suite allocates registered host buffers and compares the output with independent PyTorch attention.
 The reference computes expected KV updates and attention for verification. The public `auto` and `ascendc` implementations use registered host addresses and update resident buffers in place.
 
