@@ -54,7 +54,7 @@ def unidex_copy_inplace(
 
 ## torch_native 后端
 
-- 用 PyTorch 索引复制有效行，读写地址来自源和目标张量。
+- 用 PyTorch 索引复制有效行，读写地址来自源和目标张量。传入原始地址覆盖时请选择 AscendC。
 
 ## 示例
 
