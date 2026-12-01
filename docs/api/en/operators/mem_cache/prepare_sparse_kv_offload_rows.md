@@ -4,8 +4,10 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| triton | Supported | Unverified |
-| torch_native | Supported | Unverified |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
+
+Ascend 950DT passed all 12 functional tests with CANN 9.2.0 B050, including compact and padded prefill, decode and verification, invalid inputs, and a multi-tile compact batch.
 
 ## Signature
 
