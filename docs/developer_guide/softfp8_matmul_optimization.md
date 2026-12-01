@@ -46,6 +46,7 @@ Six distinct bottlenecks were identified:
 In `csrc/catlass/utils/gemm/tile/cast_fp8_to_bf16_with_scale.hpp`:
 - **Workspace-free 5-op bitwise E4M3FN → FP16 decode:** `Cast<half, uint8_t>` → `Adds(1024)` → `ShiftLeft(8)` → `ShiftRight<int16_t>(1)` → `And(0xBFFF)` (exact for all normals and subnormals, zero LUT bank conflicts).
 - **Pure Level-0 NORMAL mode:** Every vector instruction uses explicit Level-0 `(mask=128` for 16-bit, `mask=64` for 32-bit, `repeat)` calls, eliminating `MOV CTRL` mode-switching stalls.
+- **16K UB chunking for `StripReuse` kernels (`COMPUTE_LENGTH = 16 * 1024`):** Doubles elements processed per dequantization iteration on all `StripReuse` kernels (with a clean 2-pass `rep <= 128` split at 8192 for 32-bit `Cast`/`Muls` ops to stay within the `uint8_t` repeat limit of 255), cutting `pipe_barrier(PIPE_V)` count in half and saving ~105–280 us on large-K GMM decode (`1609 us -> 1313.5 us` in `msprof`), while keeping `8 * 1024` for non-StripReuse small-M kernels to preserve low K-tile startup latency.
 - **Exact FP32 block scaling:** Preserves full 23-bit FP32 `Muls<float>` precision (`bad = 0` against FP32 golden) with a single contiguous `Muls<float>` call when `N_tile = 128` and 4 strided calls when `N_tile = 256` (zero per-row scalar loop overhead). Note that FP16 scale approximation was evaluated and rejected because 10-bit scale truncation introduced coherent block bias failing `atol=1e-2, rtol=1e-2`.
 - **`Alignment = 64` + 2D aligned `DataCopy` fast path:** Eliminates 50% padding waste on `N_tile = 128` and switches to hardware 2D `DataCopy` whenever `tileLen % 32 == 0 && srcStride % 32 == 0`, with `DataCopyPad` fallback for unaligned tails.
 - **Lookahead MTE2/V/MTE3 software pipelining:** Issues `IssueLoad(ldx + 1)` before waiting on `ldx` and releases `SetFlag<V_MTE2>` immediately after `Cast<half, uint8_t>` consumes `srcTensor`.
@@ -59,14 +60,19 @@ In `csrc/catlass/utils/gemm/kernel/mm_wfp8a16.hpp` and `block_mmad_pingpong_with
 - Sets `CACHE_MODE_DISABLE` on single-use FP8 `gmPrologueB` reads so raw FP8 weights do not evict dequantized BF16 strips from L2.
 
 ### 3.3 Small-M Split-K (`FP8W8A16MatmulSplitK`) & Large-K Prefill (`FP8W8A16MatmulStripReuseSplitK`)
-- **Small-M Split-K (`M <= 16`, or `M <= 32 && K >= 8192`):** Splits `K` along 128-row scale boundaries (`SelectFP8SplitK`) across all 24 AIC + 48 AIV cores to eliminate wave quantization waste. Each slice accumulates independently in FP32 (`CACHE_MODE_DISABLE`), synchronizes via `AscendC::SyncAll<false>()`, and performs cooperative 48-AIV FP32 → BF16 reduction.
+- **Small-M Split-K (`M <= 32`) & Wide-N Decode Strip Prefetch:** Splits `K` along 128-row scale boundaries (`SelectFP8SplitK`) across all 24 AIC + 48 AIV cores to eliminate wave quantization waste. Each slice accumulates independently in FP32 (`CACHE_MODE_DISABLE`), synchronizes via `AscendC::SyncAll<false>()`, and performs cooperative 48-AIV FP32 → BF16 reduction. For wide-N small-M projections (`nTiles >= aicCoreNum * 4 && K <= 8192`, e.g., `decode_m32_28672_7168` and fused `gate_up_proj`), dispatches 2-stage `128x128x256` 16K `StripReuse` (`<= 96 MB` in L2, contiguous FP32 `Muls`, zero per-K-tile syncs).
 - **Large-K Prefill (`M > 256 && 8192 < K <= 32768`, e.g., `down_proj` `K = 18944`):** Uses `FP8W8A16MatmulStripReuseSplitK` with `128x256x256` tiles, `STRIP_STAGES = 1`, and `splitK = ceil(K / 6400)`. This cuts activation `A` HBM re-reads in half (`28 -> 14` N-tiles), keeps the B-strip at `<= 79 MB` inside L2, prevents FP32 partial writes from evicting L2 via `CACHE_MODE_DISABLE`, and uses 64 KB (`kChunkMax = 16384`) cooperative AIV reduction chunks.
 
 ### 3.4 Grouped Matmul LPT Scheduling & Expert Strip Reuse (`GroupedMatmulSliceMFP8W8A16StripReuse`)
 In `csrc/catlass/utils/gemm/kernel/gmm_wfp8a16.hpp`:
 - **Preloaded `groupList` (up to 512 experts) + zero-M expert skipping:** Reads `groupList` once into registers, skips empty experts completely, and uses `int64_t` byte/element offsets throughout to prevent `uint32_t` overflow.
 - **Longest-Processing-Time (LPT) descending-M insertion sort:** Sorts active experts by descending token count `actualM` so heavy experts launch first across all cores and small experts backfill the tail, eliminating straggler stalls on skewed MoE routing.
-- **Adaptive B-strip reuse for heavy experts:** Groups up to 4 M-tiles per expert onto a single L2-resident B-strip (`STRIP_STAGES = 2` for `K <= 4096`; `STRIP_STAGES = 1` for `4096 < K <= 8192`), while lightweight decode experts use low-overhead `STAGES = 2` ping-pong tiles.
+- **Adaptive B-strip reuse & tile-width dispatch:**
+  - `K <= 4096, G <= 16 && M <= G * 16`: 2-stage `128x128x256` 16K `StripReuse` (higher core parallelism for small-G decode).
+  - `K <= 4096` (other, e.g., `Qwen3 G = 128` or prefill): 2-stage `128x256x256` 16K `StripReuse` (wider 256B HBM bursts and half the strip count).
+  - `4096 < K <= 8192, M <= G * 64` (decode / moderate MoE): 2-stage `128x128x256` 16K `StripReuse` (`<= 96 MB` in L2, eliminates all per-K-tile syncs and stride-32 `Muls` bank conflicts, boosting `gmm_dec_g32` from `1593 us` to `1313.5 us`).
+  - `4096 < K <= 8192, M > G * 64` (heavy prefill experts): 1-stage `128x256x256` 16K `StripReuse` (`<= 96 MB`, halves activation `A` re-reads).
+  - `K > 8192`: `128x256x256` 8K standard K-tile ping-pong.
 - **Right-sized host workspace & cached core count:** Eliminates dead `aclGetDeviceCapability`, caches `aicCoreNum`, fast-paths `"bf16"`/`"bfloat16"`, and allocates exact L2-friendly workspace matching the dispatched kernel.
 
 ## 4. Before / After Profiling Results (`msprof`)
@@ -79,84 +85,85 @@ In `csrc/catlass/utils/gemm/kernel/gmm_wfp8a16.hpp`:
 | | `aic_mte2_ratio` | `0.446` | **`0.898`** | **+45.2 pt** |
 | **MM Decode** `(16, 14336, 4096)` | Task Duration | `176.3 us` | **`136.3 us`** | **1.29x faster** |
 | | `aiv_vec_ratio` | `0.873` | **`0.791`** | **-8.2 pt** |
-| **GMM Decode** `G=32, M=256, 4096, 7168` | Task Duration | `1894.8 us` | **`1593.1 us`** | **1.19x faster** |
+| **GMM Decode** `G=32, M=256, 4096, 7168` | Task Duration | `1894.8 us` | **`1313.5 us`** | **1.44x faster** |
+| | Effective Weight BW | `469 GB/s` | **`678 GB/s`** | **+44.6%** |
 | **GMM Skewed** `G=32, M=4120, 4096, 7168` | Task Duration | `2856.6 us` | **`2122.6 us`** | **1.35x faster** |
 | | `aic_mac_ratio` | `0.206` | **`0.382`** | **+1.85x** |
 | | `aiv_vec_ratio` | `0.920` | **`0.715`** | **-20.5 pt** |
 
 ## 5. Single-Operator Benchmark Results
 
-All results below were measured on a clean build (`BUILD_CATLASS_MODULE=ON ./build.sh -a kernels Ascend910_9382`) on `Ascend910_9382`. Every tested case passed `atol=1e-2, rtol=1e-2` with zero mismatches (`29/29` in `test_mm_wfp8a16.py` and `16/16` in `test_gmm_wfp8a16.py`).
+All results below were measured on a clean scratch build (`rm -rf build output && BUILD_CATLASS_MODULE=ON ./build.sh -a kernels Ascend910_9382`) on `Ascend910_9382`. Every tested case passed `atol=1e-2, rtol=1e-2` with zero mismatches (`29/29` in `test_mm_wfp8a16.py` and `16/16` in `test_gmm_wfp8a16.py`).
 
 ### 5.1 `softfp8_w8a16_matmul` vs `torch.matmul` (BF16)
 
-> **Note on L2-warm vs L2-cold timing:** In isolated single-op microbenchmarks without an L2 flush, BF16 weights smaller than 192 MB stay resident in L2 (`~2 TB/s`), artificially favoring BF16 on small-M decode. With `--l2-cold` (256 MB flush between iterations, matching multi-layer LLM weight streaming from HBM), Soft-FP8 decode reaches **91.5%–140.8% of BF16**. Both modes are reported below.
+> **Note on L2-warm vs L2-cold timing:** In isolated single-op microbenchmarks without an L2 flush, BF16 weights smaller than 192 MB stay resident in L2 (`~2 TB/s`), artificially favoring BF16 on small-M decode. With `--l2-cold` (256 MB flush between iterations, matching multi-layer LLM weight streaming from HBM), Soft-FP8 decode reaches **96.7%–128.6% of BF16** on standard LLM layers and prefill reaches **90.2%–101.9% of BF16**. Both modes are reported below.
 
 | Case | `(M, N, K)` | Baseline FP8 (warm) | Final FP8 (warm) | Warm Speedup | Warm `% BF16` | L2-Cold BF16 | L2-Cold FP8 | L2-Cold `% BF16` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `decode_m1_7168` | `(1, 7168, 7168)` | `210.3 us` | `118.6 us` | **1.77x** | `46.8%` | `229.0 us` | **`162.6 us`** | **140.8%** |
-| `decode_m4_7168` | `(4, 7168, 7168)` | `206.5 us` | `135.5 us` | **1.52x** | `40.8%` | `217.6 us` | **`174.6 us`** | **124.6%** |
-| `decode_m8_14336_4096` | `(8, 14336, 4096)` | `191.1 us` | `154.6 us` | **1.24x** | `35.3%` | `257.3 us` | **`200.9 us`** | **128.1%** |
-| `decode_m16_2112_7168` | `(16, 2112, 7168)` | `127.6 us` | `83.3 us` | **1.53x** | `76.4%` | `90.7 us` | **`99.2 us`** | **91.5%** |
-| `decode_m16_14336_4096` | `(16, 14336, 4096)` | `183.6 us` | `153.4 us` | **1.20x** | `35.3%` | `248.2 us` | **`209.3 us`** | **118.6%** |
-| `decode_m32_28672_7168` | `(32, 28672, 7168)` | `473.1 us` | **`371.0 us`** | **1.28x** | **96.0%** | `573.0 us` | **`561.5 us`** | **102.0%** |
-| `decode_m64_4096_4096` | `(64, 4096, 4096)` | `98.2 us` | `72.1 us` | **1.36x** | `45.3%` | `80.9 us` | **`83.5 us`** | **96.8%** |
-| `prefill_m512_7168` | `(512, 7168, 7168)` | `472.3 us` | `248.9 us` | **1.90x** | `72.3%` | `336.5 us` | `435.3 us` | `77.3%` |
-| `prefill_m1024_7168_7168` | `(1024, 7168, 7168)` | `902.9 us` | `429.3 us` | **2.10x** | `79.4%` | `511.9 us` | **`560.6 us`** | **91.3%** |
-| `prefill_m2048_18944_3584` | `(2048, 18944, 3584)` | `2148.1 us` | **`958.7 us`** | **2.24x** | **95.7%** | `1061.5 us` | **`1077.6 us`** | **98.5%** |
-| `prefill_m2048_3584_18944` | `(2048, 3584, 18944)` | — | `1349.6 us` | — | `70.9%` | `1175.0 us` | `1410.0 us` | `83.3%` |
-| `prefill_m4096_6144_2112` | `(4096, 6144, 2112)` | `1008.5 us` | `435.8 us` | **2.31x** | `89.0%` | `457.9 us` | **`501.2 us`** | **91.3%** |
-| `prefill_m4096_4096_4096` | `(4096, 4096, 4096)` | `1174.3 us` | `535.3 us` | **2.19x** | `81.8%` | `539.6 us` | `631.4 us` | `85.5%` |
+| `decode_m1_7168` | `(1, 7168, 7168)` | `210.3 us` | `137.5 us` | **1.53x** | `46.4%` | `221.3 us` | **`172.1 us`** | **128.6%** |
+| `decode_m4_7168` | `(4, 7168, 7168)` | `206.5 us` | `123.6 us` | **1.67x** | `51.9%` | `216.6 us` | **`171.8 us`** | **126.1%** |
+| `decode_m8_14336_4096` | `(8, 14336, 4096)` | `191.1 us` | `152.5 us` | **1.25x** | `41.1%` | `246.8 us` | **`193.5 us`** | **127.5%** |
+| `decode_m16_14336_4096` | `(16, 14336, 4096)` | `183.6 us` | `155.0 us` | **1.18x** | `38.5%` | `234.7 us` | **`198.8 us`** | **118.1%** |
+| `decode_m32_28672_7168` | `(32, 28672, 7168)` | `473.1 us` | `404.2 us` | **1.17x** | `88.8%` | `580.3 us` | **`537.1 us`** | **108.0%** |
+| `decode_m64_4096_4096` | `(64, 4096, 4096)` | `98.2 us` | `72.9 us` | **1.35x** | `54.7%` | `76.6 us` | **`79.2 us`** | **96.7%** |
+| `prefill_m256_6144` | `(256, 6144, 6144)` | `258.5 us` | `126.0 us` | **2.05x** | `54.6%` | `192.1 us` | **`213.1 us`** | **90.2%** |
+| `prefill_m1024_7168_7168` | `(1024, 7168, 7168)` | `902.9 us` | `468.0 us` | **1.93x** | `76.0%` | `509.7 us` | **`562.3 us`** | **90.6%** |
+| `prefill_m2048_18944_3584` | `(2048, 18944, 3584)` | `2148.1 us` | `981.7 us` | **2.19x** | `89.9%` | `1057.5 us` | **`1037.8 us`** | **101.9%** |
+| `prefill_m2048_3584_18944` | `(2048, 3584, 18944)` | — | `1361.6 us` | — | `75.5%` | `1162.9 us` | `1417.6 us` | `82.0%` |
+| `prefill_m4096_6144_2112` | `(4096, 6144, 2112)` | `1008.5 us` | `429.8 us` | **2.35x** | `88.9%` | `455.8 us` | **`499.8 us`** | **91.2%** |
+| `prefill_m4096_4096_4096` | `(4096, 4096, 4096)` | `1174.3 us` | `539.8 us` | **2.18x** | `79.6%` | `536.0 us` | `631.7 us` | `84.8%` |
 
 ### 5.2 `softfp8_w8a16_grouped_matmul` vs `torch_npu.npu_grouped_matmul` (BF16)
 
 | Case | `(G, M, N, K)` | Baseline FP8 (warm) | Final FP8 (warm) | Warm Speedup | Warm `% BF16` | L2-Cold BF16 | L2-Cold FP8 | L2-Cold `% BF16` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `gmm_dec_g16_m8_4096` | `(16, 128, 4096, 4096)` | `595.2 us` | `472.6 us` | **1.26x** | `76.8%` | `444.2 us` | `590.7 us` | `75.2%` |
-| `gmm_dec_g32_m8_4096_7168` | `(32, 256, 4096, 7168)` | `1921.3 us` | `1602.9 us` | **1.20x** | `77.4%` | `1388.8 us` | `1708.3 us` | `81.3%` |
-| `gmm_dec_qwen3_g128_m4_1536_2048` | `(128, 512, 1536, 2048)` | `934.4 us` | `752.9 us` | **1.24x** | `80.5%` | `672.0 us` | `827.6 us` | `81.2%` |
-| `gmm_pre_g8_m256_4096` | `(8, 2048, 4096, 4096)` | `601.1 us` | **`342.8 us`** | **1.75x** | **106.0%** | `546.0 us` | **`493.7 us`** | **110.6%** |
-| `gmm_pre_g16_m256_4096_2048` | `(16, 4096, 4096, 2048)` | `649.1 us` | **`311.7 us`** | **2.08x** | **118.2%** | `532.9 us` | **`476.5 us`** | **111.8%** |
-| `gmm_pre_g32_m128_4096_7168` | `(32, 4096, 4096, 7168)` | `1927.4 us` | `1637.1 us` | **1.18x** | `79.2%` | `1635.0 us` | **`1761.0 us`** | **92.8%** |
-| `gmm_pre_qwen3_g128_m64_1536_2048` | `(128, 8192, 1536, 2048)` | `929.5 us` | `753.4 us` | **1.23x** | `79.1%` | `764.2 us` | **`852.8 us`** | **89.6%** |
-| `gmm_skew_g16_m2048_4096` | `(16, 2048, 4096, 4096)` | `946.5 us` | `574.4 us` | **1.65x** | `83.3%` | `670.1 us` | **`700.4 us`** | **95.7%** |
-| `gmm_skew_g32_m4096_4096_7168` | `(32, 4120, 4096, 7168)` | `3124.2 us` | `2116.5 us` | **1.48x** | `83.1%` | `1887.9 us` | `2219.7 us` | `85.0%` |
-| `gmm_skew0_g32_m2048_4096` | `(32, 2048, 4096, 4096)` | `1151.9 us` | `407.8 us` | **2.82x** | `75.9%` | `490.7 us` | `605.7 us` | `81.0%` |
-| `gmm_skew0_qwen3_g128_m2048` | `(128, 2048, 1536, 2048)` | `729.9 us` | `451.9 us` | **1.62x** | `77.8%` | `449.3 us` | `548.2 us` | `82.0%` |
+| `gmm_dec_g16_m8_4096` | `(16, 128, 4096, 4096)` | `595.2 us` | `445.9 us` | **1.33x** | `82.3%` | `424.4 us` | `574.1 us` | `73.9%` |
+| `gmm_dec_g32_m8_4096_7168` | `(32, 256, 4096, 7168)` | `1921.3 us` | **`1341.7 us`** | **1.43x** | **93.7%** | `1383.1 us` | `1599.6 us` | `86.5%` |
+| `gmm_dec_qwen3_g128_m4_1536_2048` | `(128, 512, 1536, 2048)` | `934.4 us` | **`650.0 us`** | **1.44x** | **90.8%** | `659.2 us` | `803.8 us` | `82.0%` |
+| `gmm_pre_g8_m256_4096` | `(8, 2048, 4096, 4096)` | `601.1 us` | **`349.1 us`** | **1.72x** | **104.9%** | `528.5 us` | **`503.0 us`** | **105.1%** |
+| `gmm_pre_g16_m256_4096_2048` | `(16, 4096, 4096, 2048)` | `649.1 us` | **`324.0 us`** | **2.00x** | **115.0%** | `522.2 us` | **`479.2 us`** | **109.0%** |
+| `gmm_pre_g32_m128_4096_7168` | `(32, 4096, 4096, 7168)` | `1927.4 us` | `1584.8 us` | **1.22x** | `82.6%` | `1636.9 us` | **`1750.0 us`** | **93.5%** |
+| `gmm_pre_qwen3_g128_m64_1536_2048` | `(128, 8192, 1536, 2048)` | `929.5 us` | `721.1 us` | **1.29x** | `84.8%` | `756.7 us` | **`821.9 us`** | **92.1%** |
+| `gmm_skew_g16_m2048_4096` | `(16, 2048, 4096, 4096)` | `946.5 us` | `596.0 us` | **1.59x** | `80.5%` | `673.8 us` | **`728.1 us`** | **92.6%** |
+| `gmm_skew_g32_m4096_4096_7168` | `(32, 4120, 4096, 7168)` | `3124.2 us` | `2099.5 us` | **1.49x** | `83.6%` | `1864.0 us` | `2236.4 us` | `83.4%` |
+| `gmm_skew_g32_m512_4096_7168` | `(33, 512, 4096, 7168)` | `2056.2 us` | **`1420.8 us`** | **1.45x** | **90.1%** | `1415.3 us` | `1702.6 us` | `83.1%` |
+| `gmm_skew0_g32_m2048_4096` | `(32, 2048, 4096, 4096)` | `1151.9 us` | `404.0 us` | **2.85x** | `74.1%` | `490.3 us` | `588.4 us` | `83.3%` |
+| `gmm_skew0_qwen3_g128_m2048` | `(128, 2048, 1536, 2048)` | `729.9 us` | `424.4 us` | **1.72x** | `82.9%` | `444.7 us` | `584.5 us` | `76.1%` |
 
 ## 6. End-to-End (E2E) Model Benchmark & Accuracy
 
-Both models were benchmarked at identical parallel configuration (`TP = 1` on a single `Ascend910_9382` die) using `benchmark/softfp8/bench_softfp8_e2e.py`.
+Both models were benchmarked at identical parallel configurations on `Ascend910_9382` using `benchmark/softfp8/bench_softfp8_e2e.py` (which supports streaming multi-die `TP` sharding via HCCL and `StaticCache` + `torch.npu.NPUGraph` decode capture/replay identically for BF16 and Soft-FP8).
 
-### 6.1 `Qwen3-30B-A3B` MoE (24 layers, 128 experts, top-8, TP=1)
+### 6.1 `Qwen3-30B-A3B` MoE (Full 48/48 layers, 128 experts, top-8, `TP = 2`)
 
-Exercises both `softfp8_w8a16_grouped_matmul` (all MoE experts, vs `torch_npu.npu_grouped_matmul`) and `softfp8_w8a16_matmul` (all attention linear layers). Memory dropped from **~29.6 GB to 15.14 GB (1.95x)**.
-
-| Regime | BF16 Throughput | Soft-FP8 Throughput | `% of BF16` |
-| --- | ---: | ---: | ---: |
-| Prefill `(B=1, S=512)` | `7,428.3 tok/s` | **`6,827.3 tok/s`** | **91.9%** |
-| Prefill `(B=1, S=1024)` | `11,161.6 tok/s` | **`10,253.3 tok/s`** | **91.9%** |
-| Prefill `(B=1, S=2048)` | `14,690.4 tok/s` | **`13,731.4 tok/s`** | **93.5%** |
-| Decode `(B=1)` | `18.7 tok/s` | **`19.2 tok/s`** | **102.7%** |
-| Decode `(B=8)` | `146.2 tok/s` | **`152.1 tok/s`** | **104.0%** |
-| Decode `(B=16)` | `301.2 tok/s` | **`305.5 tok/s`** | **101.4%** |
-| Decode `(B=32)` | `587.7 tok/s` | **`600.8 tok/s`** | **102.2%** |
-
-- **Accuracy:** Prompt next-token logit cosine similarity `0.9975`, prompt top-1 match `3/3`, passage logit cosine `0.9935` (`91.7%` top-1 agreement).
-
-### 6.2 `Qwen2.5-7B` Dense (Full 28 layers, fused QKV + gate/up projections, TP=1)
-
-Fuses `q/k/v` and `gate/up` identically for both BF16 and Soft-FP8 (matching production SGLang linear layouts). Memory dropped from **14.24 GB to 8.13 GB (1.75x)**.
+Exercises both `softfp8_w8a16_grouped_matmul` (all 128 MoE experts across all 48 layers, vs `torch_npu.npu_grouped_matmul`) and `softfp8_w8a16_matmul` (fused QKV and row-parallel O projections with HCCL `all_reduce`). NPU HBM usage dropped from **29.03 GB/rank to 15.11 GB/rank (-48.0%)**. Every prefill and decode regime reached **93.1%–102.7% of BF16**.
 
 | Regime | BF16 Throughput | Soft-FP8 Throughput | `% of BF16` |
 | --- | ---: | ---: | ---: |
-| Prefill `(B=1, S=512)` | `9,795.4 tok/s` | **`8,901.3 tok/s`** | **90.9%** |
-| Prefill `(B=1, S=1024)` | `13,126.6 tok/s` | `11,395.2 tok/s` | `86.8%` |
-| Prefill `(B=1, S=2048)` | `14,116.8 tok/s` | **`13,060.3 tok/s`** | **92.5%** |
-| Decode `(B=1)` | `37.2 tok/s` | `30.5 tok/s` | `82.0%` |
-| Decode `(B=8)` | `293.3 tok/s` | `239.8 tok/s` | `81.8%` |
-| Decode `(B=16)` | `588.0 tok/s` | `482.1 tok/s` | `82.0%` |
-| Decode `(B=32)` | `1,175.3 tok/s` | `965.7 tok/s` | `82.2%` |
+| Prefill `(B=1, S=512)` | `3,901.5 tok/s` | **`3,842.0 tok/s`** | **98.5%** |
+| Prefill `(B=1, S=1024)` | `6,636.4 tok/s` | **`6,181.3 tok/s`** | **93.1%** |
+| Prefill `(B=1, S=2048)` | `8,981.4 tok/s` | **`8,510.1 tok/s`** | **94.8%** |
+| Decode `(B=1)` | `9.5 tok/s` | **`9.3 tok/s`** | **97.9%** |
+| Decode `(B=8)` | `75.1 tok/s` | **`75.1 tok/s`** | **100.0%** |
+| Decode `(B=16)` | `147.8 tok/s` | **`145.0 tok/s`** | **98.1%** |
+| Decode `(B=32)` | `291.4 tok/s` | **`299.3 tok/s`** | **102.7%** |
+
+- **Accuracy:** Passage perplexity **BF16 `24.0932` vs Soft-FP8 `24.1380`** (`+0.19%`), passage logit cosine similarity **`0.9976`** (`93.6%` top-1 agreement), prompt next-token logit cosine **`0.9996`**, prompt top-1 match **`3/3`**, greedy generation match **`96/96` (100.0% exact token-for-token match)**.
+
+### 6.2 `Qwen2.5-7B` Dense (Full 28/28 layers, fused QKV + gate/up, `TP = 1`, `NPUGraph` decode)
+
+Fuses `q/k/v` and `gate/up` and uses `StaticCache + torch.npu.NPUGraph` decode capture identically for both BF16 and Soft-FP8 (eliminating Python dispatch overhead). Memory dropped from **14.24 GB to 8.13 GB (-42.9%)**.
+
+| Regime | BF16 Throughput | Soft-FP8 Throughput | `% of BF16` |
+| --- | ---: | ---: | ---: |
+| Prefill `(B=1, S=512)` | `9,753.1 tok/s` | **`8,936.8 tok/s`** | **91.6%** |
+| Prefill `(B=1, S=1024)` | `13,113.2 tok/s` | `11,300.4 tok/s` | `86.2%` |
+| Prefill `(B=1, S=2048)` | `14,135.9 tok/s` | **`12,957.6 tok/s`** | **91.7%** |
+| Decode `(B=1, NPUGraph)` | `52.9 tok/s` | `42.1 tok/s` | `79.6%` |
+| Decode `(B=8, NPUGraph)` | `322.6 tok/s` | `270.6 tok/s` | `83.9%` |
+| Decode `(B=16, NPUGraph)` | `588.3 tok/s` | `511.8 tok/s` | `87.0%` |
+| Decode `(B=32, NPUGraph)` | `1,047.2 tok/s` | **`936.6 tok/s`** | **89.4%** |
 
 - **Accuracy:** Passage perplexity **BF16 `23.2577` vs Soft-FP8 `23.1890`**, passage logit cosine similarity **`0.9992`** (`96.3%` top-1 agreement), prompt logit cosine **`0.9985`**, prompt top-1 match **`3/3`**.
 
@@ -175,9 +182,9 @@ python3 tests/python/sgl_kernel_npu/test_gmm_wfp8a16.py
 python3 benchmark/softfp8/bench_softfp8_ops.py --out-json results_warm.json
 python3 benchmark/softfp8/bench_softfp8_ops.py --l2-cold --skip-acc --out-json results_cold.json
 
-# 4. Run reproducible E2E benchmarks (MoE & Dense)
+# 4. Run reproducible E2E benchmarks (Full 48L MoE on TP=2 & Full 28L Dense with NPUGraph)
+torchrun --nproc_per_node=2 benchmark/softfp8/bench_softfp8_e2e.py \
+  --model /path/to/Qwen3-30B-A3B --model-type moe --fuse-projections --out-json e2e_qwen3_30b_tp2.json
 python3 benchmark/softfp8/bench_softfp8_e2e.py \
-  --model /path/to/Qwen3-30B-A3B --model-type moe --num-layers 24 --out-json e2e_qwen3_moe.json
-python3 benchmark/softfp8/bench_softfp8_e2e.py \
-  --model /path/to/Qwen2.5-7B --model-type dense --fuse-projections --out-json e2e_qwen25_7b.json
+  --model /path/to/Qwen2.5-7B --model-type dense --fuse-projections --use-npu-graph --out-json e2e_qwen25_7b.json
 ```

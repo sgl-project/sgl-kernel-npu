@@ -153,10 +153,16 @@ extern "C" __global__ __aicore__ void catlass_fp8w8a16_matmul_bfloat16_t(GM_ADDR
             }
         } else {
             uint32_t splitK = Gemm::Kernel::SelectFP8SplitK(m, n, k, 256, aicCoreNum);
+            uint32_t nTiles = (n + 255u) / 256u;
             if (splitK > 1) {
                 LaunchFP8MatmulSplitKKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 8 * 1024, false>(
                     problemShape, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale,
                     layoutScale, groupSize, deviceWorkspace, splitK);
+            } else if (nTiles >= aicCoreNum * 4u && k <= 8192) {
+                LaunchFP8MatmulKernel<GemmShape<128, 128, 256>, GemmShape<128, 128, 64>, 16 * 1024,
+                                      Gemm::Block::GemmIdentityBlockSwizzle<3, 1>, true, 2>(
+                    problemShape, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale,
+                    layoutScale, groupSize, deviceWorkspace);
             } else {
                 LaunchFP8MatmulKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 8 * 1024,
                                       Gemm::Block::GemmIdentityBlockSwizzle<3, 1>, false>(
@@ -165,27 +171,27 @@ extern "C" __global__ __aicore__ void catlass_fp8w8a16_matmul_bfloat16_t(GM_ADDR
             }
         }
     } else if (m > 256 && n < 4096 && k <= 8192) {
-        LaunchFP8MatmulKernel<GemmShape<256, 128, 256>, GemmShape<256, 128, 64>, 8 * 1024,
+        LaunchFP8MatmulKernel<GemmShape<256, 128, 256>, GemmShape<256, 128, 64>, 16 * 1024,
                               Gemm::Block::GemmIdentityBlockSwizzle<3, 1>, true, 2>(
             problemShape, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale, layoutScale,
             groupSize, deviceWorkspace);
     } else if (m >= 2048 && n <= 4096 && k <= 8192) {
-        LaunchFP8MatmulKernel<GemmShape<256, 128, 256>, GemmShape<256, 128, 64>, 8 * 1024,
+        LaunchFP8MatmulKernel<GemmShape<256, 128, 256>, GemmShape<256, 128, 64>, 16 * 1024,
                               Gemm::Block::GemmIdentityBlockSwizzle<3, 1>, true, 2>(
             problemShape, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale, layoutScale,
             groupSize, deviceWorkspace);
     } else if (m >= 256 && n >= 4096 && k <= 4096) {
-        LaunchFP8MatmulKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 8 * 1024,
+        LaunchFP8MatmulKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 16 * 1024,
                               Gemm::Block::GemmIdentityBlockSwizzle<3, 1>, true, 2>(
             problemShape, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale, layoutScale,
             groupSize, deviceWorkspace);
     } else if (m == 256 && k <= 8192 && n <= aicCoreNum * 256) {
-        LaunchFP8MatmulKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 8 * 1024,
+        LaunchFP8MatmulKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 16 * 1024,
                               Gemm::Block::GemmIdentityBlockSwizzle<3, 1>, true, 1>(
             problemShape, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale, layoutScale,
             groupSize, deviceWorkspace);
     } else if (m > 256 && k <= 8192) {
-        LaunchFP8MatmulKernel<GemmShape<256, 128, 256>, GemmShape<256, 128, 64>, 8 * 1024,
+        LaunchFP8MatmulKernel<GemmShape<256, 128, 256>, GemmShape<256, 128, 64>, 16 * 1024,
                               Gemm::Block::GemmIdentityBlockSwizzle<3, 1>, true, 2>(
             problemShape, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale, layoutScale,
             groupSize, deviceWorkspace);
@@ -194,7 +200,7 @@ extern "C" __global__ __aicore__ void catlass_fp8w8a16_matmul_bfloat16_t(GM_ADDR
         if (splitK < 2u) {
             splitK = 2u;
         }
-        LaunchFP8MatmulSplitKKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 8 * 1024, true, 1>(
+        LaunchFP8MatmulSplitKKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 16 * 1024, true, 1>(
             problemShape, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale, layoutScale,
             groupSize, deviceWorkspace, splitK);
     } else if (m >= 192 || n <= 3072) {

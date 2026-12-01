@@ -92,17 +92,31 @@ extern "C" __global__ __aicore__ void catlass_fp8w8a16_gmm_bfloat16_t(GM_ADDR de
     layout::RowMajor layoutScale{scale_rows, scale_cols};
 
     // Adaptive dispatch (capped at <= 96 MB strip workspace to prevent L2 spill):
-    // - K <= 4096: 2-stage 128x256x256 L2 B-strip reuse with descending-M LPT scheduling and async prefetch.
-    // - 4096 < K <= 8192: 1-stage 128x256x256 L2 B-strip reuse (<= 96 MB, zero L2 spill, 4x heavy-expert reuse).
+    // - K <= 4096, g <= 16 && m <= g * 16: 2-stage 128x128x256 (higher core parallelism for small-G decode).
+    // - K <= 4096, other: 2-stage 128x256x256 (wider HBM row bursts & fewer strips for large-G / prefill).
+    // - 4096 < K <= 8192, m <= g * 64: 2-stage 128x128x256 (zero per-K-tile syncs, double-buffered async prefetch).
+    // - 4096 < K <= 8192, m > g * 64: 1-stage 128x256x256 (<= 96 MB, halves A re-reads for heavy experts).
     // - K > 8192: 128x256x256 standard K-tile ping-pong.
     if (k <= 4096) {
-        LaunchFP8GmmKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 8 * 1024, true, 2>(
-            problemShape, g, deviceGroupList, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale,
-            layoutScale, groupSize, deviceWorkspace);
+        if (g <= 16 && static_cast<uint64_t>(m) <= static_cast<uint64_t>(g) * 16ULL) {
+            LaunchFP8GmmKernel<GemmShape<128, 128, 256>, GemmShape<128, 128, 64>, 16 * 1024, true, 2>(
+                problemShape, g, deviceGroupList, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC,
+                deviceScale, layoutScale, groupSize, deviceWorkspace);
+        } else {
+            LaunchFP8GmmKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 16 * 1024, true, 2>(
+                problemShape, g, deviceGroupList, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC,
+                deviceScale, layoutScale, groupSize, deviceWorkspace);
+        }
     } else if (k <= 8192) {
-        LaunchFP8GmmKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 8 * 1024, true, 1>(
-            problemShape, g, deviceGroupList, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale,
-            layoutScale, groupSize, deviceWorkspace);
+        if (static_cast<uint64_t>(m) <= static_cast<uint64_t>(g) * 64ULL) {
+            LaunchFP8GmmKernel<GemmShape<128, 128, 256>, GemmShape<128, 128, 64>, 16 * 1024, true, 2>(
+                problemShape, g, deviceGroupList, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC,
+                deviceScale, layoutScale, groupSize, deviceWorkspace);
+        } else {
+            LaunchFP8GmmKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 16 * 1024, true, 1>(
+                problemShape, g, deviceGroupList, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC,
+                deviceScale, layoutScale, groupSize, deviceWorkspace);
+        }
     } else {
         LaunchFP8GmmKernel<GemmShape<128, 256, 256>, GemmShape<128, 256, 64>, 8 * 1024, false>(
             problemShape, g, deviceGroupList, deviceA, layoutA, deviceB, layoutPrologueB, deviceC, layoutC, deviceScale,

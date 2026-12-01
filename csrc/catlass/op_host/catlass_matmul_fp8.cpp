@@ -29,7 +29,7 @@ inline int64_t SelectHostFP8SplitK(int64_t m, int64_t n, int64_t k, int64_t tile
 {
     uint32_t nTiles = static_cast<uint32_t>((n + tileN - 1) / tileN);
     uint32_t kBlks = static_cast<uint32_t>((k + 127) / 128);
-    bool allowM = (m <= 16) || (m <= 32 && k >= 8192);
+    bool allowM = (m <= 32);
     bool largeWeight = (k * n >= 12LL * 1024LL * 1024LL);
     bool veryNarrowN = (nTiles < aicCoreNum / 2u);
     if (!allowM || (!largeWeight && !veryNarrowN) || nTiles >= aicCoreNum * 2u || kBlks < 8u) {
@@ -113,12 +113,15 @@ HOST_API at::Tensor softfp8_w8a16_matmul(const at::Tensor &mat1, const at::Tenso
     if (m64 <= 128) {
         int64_t tileN = (n64 <= 3072) ? 128 : 256;
         int64_t splitK = SelectHostFP8SplitK(m64, n64, k64, tileN, aicCoreNum);
-        int64_t b_work = 2LL * 256 * tileN * 2 * aicCoreNum;
+        int64_t nTiles = (n64 + tileN - 1) / tileN;
         if (splitK > 1) {
-            b_work = (b_work + 511LL) & ~511LL;
+            int64_t b_work = (2LL * 256 * tileN * 2 * aicCoreNum + 511LL) & ~511LL;
             workspace_size = b_work + splitK * m64 * n64 * 4LL;
+        } else if (nTiles >= static_cast<int64_t>(aicCoreNum) * 4 && k64 <= 8192) {
+            // Double-buffered async K x 128 B-strip prefetch (<= 96 MB in L2, contiguous FP32 Muls)
+            workspace_size = 2LL * k64 * 128 * 2 * aicCoreNum;
         } else {
-            workspace_size = b_work;
+            workspace_size = 2LL * 256 * tileN * 2 * aicCoreNum;
         }
     } else if (m64 > 256 && n64 < 4096 && k64 <= 8192) {
         workspace_size = 2LL * k64 * 128 * 2 * aicCoreNum;

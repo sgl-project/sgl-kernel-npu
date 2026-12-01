@@ -188,12 +188,10 @@ struct TileCastFp8ToBf16WithScaleDequant {
             AscendC::LocalTensor<half> tmpHalf = outputBuffer[cur].template ReinterpretCast<half>();
 
             // 5-op workspace-free exact E4M3FN -> FP16 (val * 2^-8, exact for normals & subnormals)
-            // All ops use Level-0 NORMAL mode (mask=128 for 16-bit, mask=64 for 32-bit) to eliminate CTRL mode
-            // switches.
+            // All ops use Level-0 NORMAL mode (mask=128 for 16-bit, mask=64 for 32-bit) to eliminate CTRL switches.
             uint8_t rep128 = static_cast<uint8_t>(num >> 7);
-            uint8_t rep64 = static_cast<uint8_t>(num >> 6);
 
-            // 1. uint8 -> half (128 elems/repeat; src stride 4 blks = 128B, dst stride 8 blks = 256B)
+            // 1. uint8 -> half (128 elems/repeat; src stride 4 blks, dst stride 8 blks)
             AscendC::Cast<half, uint8_t>(tmpHalf, inputBuffer[cur].template ReinterpretCast<uint8_t>(),
                                          AscendC::RoundMode::CAST_NONE, 128, rep128, {1, 1, 8, 4});
             // Release inputBuffer[cur] immediately so MTE2 can prefetch chunk (ldx+2) concurrently with V!
@@ -222,8 +220,16 @@ struct TileCastFp8ToBf16WithScaleDequant {
                                   {1, 1, 1, 8, 8, 0});
             pipe_barrier(PIPE_V);
 
-            // 6. FP16 -> FP32 (64 elems/repeat; dst stride 8 blks = 256B, src stride 4 blks = 128B)
-            AscendC::Cast<float, half>(tmpFp32, tmpHalf, AscendC::RoundMode::CAST_NONE, 64, rep64, {1, 1, 8, 4});
+            // 6. FP16 -> FP32 (64 elems/repeat; split at 8192 to stay within uint8_t repeat <= 255)
+            if (num <= 8192) {
+                uint8_t rep64 = static_cast<uint8_t>(num >> 6);
+                AscendC::Cast<float, half>(tmpFp32, tmpHalf, AscendC::RoundMode::CAST_NONE, 64, rep64, {1, 1, 8, 4});
+            } else {
+                uint8_t rep64Hi = static_cast<uint8_t>((num - 8192) >> 6);
+                AscendC::Cast<float, half>(tmpFp32, tmpHalf, AscendC::RoundMode::CAST_NONE, 64, 128, {1, 1, 8, 4});
+                AscendC::Cast<float, half>(tmpFp32[8192], tmpHalf[8192], AscendC::RoundMode::CAST_NONE, 64, rep64Hi,
+                                           {1, 1, 8, 4});
+            }
             pipe_barrier(PIPE_V);
 
             // 7. Apply exact FP32 blockwise weight scale * 256.0f
@@ -250,9 +256,18 @@ struct TileCastFp8ToBf16WithScaleDequant {
             }
             pipe_barrier(PIPE_V);
 
-            // 8. FP32 -> BF16 (64 elems/repeat; dst stride 4 blks = 128B, src stride 8 blks = 256B)
-            AscendC::Cast<bfloat16_t, float>(outputBuffer[cur], tmpFp32, AscendC::RoundMode::CAST_RINT, 64, rep64,
-                                             {1, 1, 4, 8});
+            // 8. FP32 -> BF16 (64 elems/repeat; split at 8192 to stay within uint8_t repeat <= 255)
+            if (num <= 8192) {
+                uint8_t rep64 = static_cast<uint8_t>(num >> 6);
+                AscendC::Cast<bfloat16_t, float>(outputBuffer[cur], tmpFp32, AscendC::RoundMode::CAST_RINT, 64, rep64,
+                                                 {1, 1, 4, 8});
+            } else {
+                uint8_t rep64Hi = static_cast<uint8_t>((num - 8192) >> 6);
+                AscendC::Cast<bfloat16_t, float>(outputBuffer[cur], tmpFp32, AscendC::RoundMode::CAST_RINT, 64, 128,
+                                                 {1, 1, 4, 8});
+                AscendC::Cast<bfloat16_t, float>(outputBuffer[cur][8192], tmpFp32[8192], AscendC::RoundMode::CAST_RINT,
+                                                 64, rep64Hi, {1, 1, 4, 8});
+            }
 
             AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EventIdBuffer[cur]);
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EventIdBuffer[cur]);
@@ -290,8 +305,14 @@ private:
     {
         float s0 = scaleCacheBuffer.GetValue(sRow * scaleTileColsUB) * 256.0f;
         if (!hasTwoColGroups) {
-            uint8_t rep = static_cast<uint8_t>(sliceElems >> 6);
-            AscendC::Muls<float>(tmpFp32[elemOff], tmpFp32[elemOff], s0, 64, rep, {1, 1, 8, 8});
+            if (sliceElems <= 8192) {
+                uint8_t rep = static_cast<uint8_t>(sliceElems >> 6);
+                AscendC::Muls<float>(tmpFp32[elemOff], tmpFp32[elemOff], s0, 64, rep, {1, 1, 8, 8});
+            } else {
+                uint8_t repHi = static_cast<uint8_t>((sliceElems - 8192) >> 6);
+                AscendC::Muls<float>(tmpFp32[elemOff], tmpFp32[elemOff], s0, 64, 128, {1, 1, 8, 8});
+                AscendC::Muls<float>(tmpFp32[elemOff + 8192], tmpFp32[elemOff + 8192], s0, 64, repHi, {1, 1, 8, 8});
+            }
         } else {
             float s1 = scaleCacheBuffer.GetValue(sRow * scaleTileColsUB + 1) * 256.0f;
             uint8_t rep = static_cast<uint8_t>(rows);

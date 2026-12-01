@@ -71,14 +71,24 @@ HOST_API at::Tensor softfp8_w8a16_grouped_matmul(const at::Tensor &mat1, const a
     static const uint32_t cachedAicCoreNum = platform_ascendc::PlatformAscendCManager::GetInstance()->GetCoreNumAic();
     uint32_t aicCoreNum = cachedAicCoreNum;
     // Exact L2-friendly workspace matching kernel dispatch (capped at <= 96 MB to stay L2-resident):
-    // - K <= 4096: 2 ping-pong K x 256 BF16 strips per AIC core (<= 96 MB in L2).
-    // - 4096 < K <= 8192: 1 K x 256 BF16 strip per AIC core (<= 96 MB in L2, zero L2 spill + 4x heavy-expert reuse).
+    // - K <= 4096, g <= 16 && m <= g * 16 (small-G decode): 2 ping-pong K x 128 strips/core (<= 48 MB).
+    // - K <= 4096, other: 2 ping-pong K x 256 strips/core (<= 96 MB in L2).
+    // - 4096 < K <= 8192, m <= g * 64 (decode / low-M skewed): 2 ping-pong K x 128 strips/core (<= 96 MB).
+    // - 4096 < K <= 8192, m > g * 64 (prefill / heavy skewed): 1 K x 256 strip/core (<= 96 MB).
     // - K > 8192: standard K-tile ping-pong (6 MB).
     int64_t workspace_size = 0;
     if (k64 <= 4096) {
-        workspace_size = 2LL * k64 * 256 * 2 * aicCoreNum;
+        if (g64 <= 16 && m64 <= g64 * 16LL) {
+            workspace_size = 2LL * k64 * 128 * 2 * aicCoreNum;
+        } else {
+            workspace_size = 2LL * k64 * 256 * 2 * aicCoreNum;
+        }
     } else if (k64 <= 8192) {
-        workspace_size = 1LL * k64 * 256 * 2 * aicCoreNum;
+        if (m64 <= g64 * 64LL) {
+            workspace_size = 2LL * k64 * 128 * 2 * aicCoreNum;
+        } else {
+            workspace_size = 1LL * k64 * 256 * 2 * aicCoreNum;
+        }
     } else {
         workspace_size = 2LL * 256 * 256 * 2 * aicCoreNum;
     }

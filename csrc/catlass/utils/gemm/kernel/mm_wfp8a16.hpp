@@ -441,7 +441,7 @@ uint32_t SelectFP8SplitK(uint32_t m, uint32_t n, uint32_t k, uint32_t tileN, uin
 {
     uint32_t nTiles = (n + tileN - 1) / tileN;
     uint32_t kBlks = (k + 127u) / 128u;
-    bool allowM = (m <= 16u) || (m <= 32u && k >= 8192u);
+    bool allowM = (m <= 32u);
     bool largeWeight = (static_cast<uint64_t>(k) * static_cast<uint64_t>(n) >= 12ULL * 1024ULL * 1024ULL);
     bool veryNarrowN = (nTiles < aicCoreNum / 2u);
     if (!allowM || (!largeWeight && !veryNarrowN) || nTiles >= aicCoreNum * 2u || kBlks < 8u) {
