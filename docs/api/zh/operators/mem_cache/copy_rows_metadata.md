@@ -2,10 +2,12 @@
 
 ## 硬件支持
 
-| 实现 | arch22 | arch35 |
+| 实现 | arch22 (A3) | arch35 |
 | --- | --- | --- |
 | triton | 支持 | 未验证 |
-| torch_native | 未验证 | 未验证 |
+| torch_native | 支持 | 未验证 |
+
+在 Ascend A3（`Ascend910_9362`）和 CANN 9.2.0 B050 上，6 个算子测试全部通过。用例覆盖 0、31、32、33、64 和 65 行，对拍 Triton 与 `torch_native` 生成的 CKV 和 KPE 源地址、目标地址、复制长度和描述符数量。非空用例还验证了行索引和有效掩码变化后的 Triton 图回放。
 
 ## 接口
 
