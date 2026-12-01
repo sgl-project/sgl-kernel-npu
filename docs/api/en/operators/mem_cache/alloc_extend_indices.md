@@ -61,7 +61,9 @@ All tensors must be on the same NPU device.
 
 ## triton_small_page backend
 
-SGLang selects this backend when the batch needs fewer than 200 new KV pages. This threshold is the framework's dispatch heuristic. Each request reads its growth from the length tensors. For a fixed page size and length dtype, the kernel reuses its compiled code across batch sizes, extension lengths, and offsets into the free-page and last-location tensors. Tested page sizes include 96 and 128 slots.
+The 200-page threshold comes from SGLang's NPU allocator. When the batch needs fewer than 200 new KV pages, the allocator calls this operator with `impl="triton_small_page"`. [SGLang allocator source](https://github.com/sgl-project/sglang/blob/fc74f9527cfaaebb0f3ed64237cd8518fa187775/python/sglang/srt/hardware_backend/npu/allocator_npu.py#L57-L74)
+
+Each request reads its growth from the length tensors. For a fixed page size and length dtype, the kernel reuses its compiled code across batch sizes, extension lengths, and offsets into the free-page and last-location tensors. Tested page sizes include 96 and 128 slots.
 
 ## torch_native backend
 

@@ -61,7 +61,9 @@ def alloc_extend_indices(
 
 ## triton_small_page 后端
 
-SGLang 在整个批次需要分配的新 KV 页少于 200 个时选择此后端。200 是框架选择实现的经验阈值。每个请求从长度张量读取实际追加的 token 数。页大小和长度类型固定时，不同批大小、追加长度以及空闲页和末尾位置张量的指针偏移均可复用同一份编译结果。已测试每页 96 和 128 个槽位。
+200 页这个阈值来自 SGLang 的 NPU 分配器。整个批次需要分配的新 KV 页少于 200 个时，分配器用 `impl="triton_small_page"` 调用本算子。[SGLang 分配器源码](https://github.com/sgl-project/sglang/blob/fc74f9527cfaaebb0f3ed64237cd8518fa187775/python/sglang/srt/hardware_backend/npu/allocator_npu.py#L57-L74)
+
+每个请求从长度张量读取实际追加的 token 数。页大小和长度类型固定时，不同批大小、追加长度以及空闲页和末尾位置张量的指针偏移均可复用同一份编译结果。已测试每页 96 和 128 个槽位。
 
 ## torch_native 后端
 
