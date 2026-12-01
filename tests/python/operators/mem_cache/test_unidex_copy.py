@@ -74,7 +74,14 @@ def test_unidex_copy(shape, raw_mode, dtype):
 
 
 @pytest.mark.parametrize("direction", ["h2d", "d2h"])
-def test_unidex_copy_registered_shm(direction):
+@pytest.mark.parametrize(
+    "width,dtype",
+    [
+        pytest.param(32, torch.float16, id="aligned"),
+        pytest.param(656, torch.int8, id="packed-c8"),
+    ],
+)
+def test_unidex_copy_registered_shm(direction, width, dtype):
     from sgl_kernel_npu.operators.mem_cache import (
         create_shm_tensor,
         free_shm,
@@ -86,10 +93,10 @@ def test_unidex_copy_registered_shm(direction):
     if impl not in ("auto", "ascendc"):
         pytest.skip("Registered host memory requires AscendC")
     device_id = torch.npu.current_device()
-    source_cpu = torch.arange(4 * 32, dtype=torch.float16, device="cpu").reshape(4, 32)
+    require_distinct_impls(unidex_copy_inplace, impl, "torch_native")
+    source_cpu = torch.arange(4 * width, dtype=torch.int32, device="cpu")
+    source_cpu = source_cpu.to(dtype).reshape(4, width)
     expected = torch.full_like(source_cpu, -1)
-    expected[0] = source_cpu[3]
-    expected[3] = source_cpu[0]
     host_tensor, _, address = create_shm_tensor(
         source_cpu.shape, source_cpu.dtype, device_id
     )
@@ -97,7 +104,7 @@ def test_unidex_copy_registered_shm(direction):
     try:
         if direction == "h2d":
             host_tensor.copy_(source_cpu)
-            src, dst = host_tensor, torch.full((4, 32), -1, dtype=torch.float16)
+            src, dst = host_tensor, torch.full((4, width), -1, dtype=dtype)
             pointers = {"src_ptr": address}
         else:
             host_tensor.fill_(-1)
@@ -106,6 +113,16 @@ def test_unidex_copy_registered_shm(direction):
         src_index = torch.tensor([3, 1, 0], dtype=torch.int64)
         dst_index = torch.tensor([0, 2, 3], dtype=torch.int64)
         mask = torch.tensor([True, False, True])
+        unidex_copy_inplace(
+            source_cpu,
+            expected,
+            src_index.cpu(),
+            dst_index.cpu(),
+            mask.cpu(),
+            1,
+            1,
+            impl="torch_native",
+        )
         result = unidex_copy_inplace(
             src, dst, src_index, dst_index, mask, 1, 1, impl=impl, **pointers
         )

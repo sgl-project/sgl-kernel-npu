@@ -54,7 +54,7 @@ All tensors must be contiguous. Index and mask tensors are on the same NPU. Endp
 
 ## torch_native backend
 
-- Uses PyTorch indexing to copy valid rows between Tensor-backed buffers. This implementation uses the Tensor addresses.
+- Uses PyTorch indexing to copy valid rows between Tensor-backed buffers. It uses tensor storage. Select AscendC for raw address overrides.
 
 ## Example
 

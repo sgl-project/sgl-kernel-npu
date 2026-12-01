@@ -8,7 +8,14 @@ from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_at
     fused_quant_scatter_copy_sparse_flash_attention_v2,
 )
 
-from tests.python.utils.common import require_test_impl
+from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.common import require_distinct_impls, require_test_impl
+
+
+@pytest.fixture(autouse=True)
+def cpu_reference_device():
+    with torch.device("cpu"):
+        yield
 
 
 def test_copy_sfa_schedule(tmp_path):
@@ -50,7 +57,10 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
         if not torch.npu.is_available() or acl.rt.get_device_info(0, 601) != (3510, 0):
             pytest.skip("Ascend950 required")
     impl = "ascendc" if device == "npu" else "torch_native"
-    require_test_impl(fused_quant_scatter_copy_sparse_flash_attention_v2, impl)
+    op = fused_quant_scatter_copy_sparse_flash_attention_v2
+    require_test_impl(op, impl)
+    if device == "npu":
+        require_distinct_impls(op, impl, "torch_native")
     page = 128
     rng = torch.Generator().manual_seed(197)
 
@@ -90,8 +100,8 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
         native_lim_plan=True,
     )
 
-    def attention(cache, output, **kwargs):
-        fused_quant_scatter_copy_sparse_flash_attention_v2(
+    def attention(cache, output, *, backend=impl, **kwargs):
+        inputs = (
             nope,
             rope,
             cache,
@@ -110,9 +120,13 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
             zero,
             576**-0.5,
             output,
-            impl=impl,
-            **kwargs,
         )
+        if output.device.type == "cpu":
+            inputs = tuple(
+                value.cpu() if isinstance(value, torch.Tensor) else value
+                for value in inputs
+            )
+        op(*inputs, impl=backend, **kwargs)
 
     def update(first):
         length.fill_(first + width)
@@ -145,6 +159,10 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
         assert torch.equal(hbm.view(-1, 656)[:stop], golden.view(-1, 656)[:stop])
         assert expected.isfinite().all() and expected.abs().max() > 0
         torch.testing.assert_close(result, expected, rtol=0, atol=0)
+        if device == "npu":
+            reference = torch.empty_like(result, device="cpu")
+            attention(golden.cpu(), reference, backend="torch_native")
+            assert_accuracy(result.cpu(), reference)
 
 
 def test_torch_native_c8_uses_current_rows_and_group_scales():
