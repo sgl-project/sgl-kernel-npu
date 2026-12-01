@@ -10,6 +10,7 @@ from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_at
 
 from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
+    get_skip_acc_check,
     make_executor,
     require_distinct_impls,
     require_test_impl,
@@ -71,7 +72,8 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
     impl = "ascendc" if device == "npu" else "torch_native"
     op = fused_quant_scatter_copy_sparse_flash_attention_v2
     require_test_impl(op, impl)
-    if device == "npu":
+    compare_reference = device == "npu" and not get_skip_acc_check()
+    if compare_reference:
         require_distinct_impls(op, impl, "torch_native")
     page = 128
     rng = torch.Generator().manual_seed(197)
@@ -174,7 +176,7 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
         assert torch.equal(hbm.view(-1, 656)[:stop], golden.view(-1, 656)[:stop])
         assert expected.isfinite().all() and expected.abs().max() > 0
         torch.testing.assert_close(result, expected, rtol=0, atol=0)
-        if device == "npu":
+        if compare_reference:
             reference = torch.empty_like(result, device="cpu")
             attention(golden.cpu(), reference, backend="torch_native")
             assert_accuracy(result.cpu(), reference)
@@ -187,7 +189,7 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
             kwargs=resident,
             impl=impl,
             impl_ref="torch_native",
-            accuracy_checked=True,
+            accuracy_checked=compare_reference,
         )
         check_performance(executor, enable_perf=(width, prefix) in perf_shapes)
 
