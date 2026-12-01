@@ -102,6 +102,7 @@ __global__ __aicore__ void sgl_fused_quant_scatter_copy_sparse_flash_attention(
     GM_ADDR tiling)
 {
 #if (__CCE_AICORE__ == 310)
+    REGISTER_TILING_DEFAULT(FusedQuantCopySfaResidentTilingData);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     const auto *gm = reinterpret_cast<const __gm__ FusedQuantCopySfaResidentTilingData *>(tiling);
     const bool bf16 = (gm->attention.reserved[0] & 1U) != 0;
