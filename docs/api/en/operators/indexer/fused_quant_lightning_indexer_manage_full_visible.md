@@ -59,7 +59,12 @@ The AscendC backend launches on the caller's current NPU stream. For cross-strea
 | `miss_sources`, `miss_slots`, `miss_counts` | Per-request copy plan and valid count, including retained current rows that need refresh. |
 | `impl` | Backend selector. The default is auto. |
 
-AscendC requires contiguous FP8 E4M3FN query rows with TND shape [T,H,128] and H equal to 32 or 64. For B requests, B ≤ T ≤ 14B. Weights are BF16 and scales are FP32. Metadata and output tensors are contiguous INT32 on the query device.
+AscendC requires all tensors on the same NPU. For `B` requests and `T` query rows, `B > 0`, `B ≤ T ≤ 14B`, and `T ≤ UINT32_MAX`.
+
+- `query` is contiguous FP8 E4M3FN `[T,H,128]`, with `H` equal to 32 or 64. `query_scale` is contiguous FP32 `[T,H]`. BF16 `weights[T,H]` has head stride 1 and row stride of at least `H`.
+- `key` is FP8 E4M3FN `[K,128,1,128]` and `key_scale` is FP32 `[K,128,1]`, with `K > 0`. Within a block, keys have token stride 128 and feature stride 1, and scales have token stride 1. The block strides may include padding and must be at least 16384 and 128 elements respectively. Both block strides and the weight row stride must fit in `uint32`.
+- All metadata and outputs are contiguous INT32. For `block_table[B,P]`, `1 ≤ P ≤ 16384`. The slot map has shape `[R,128P]`, with `3 ≤ R ≤ UINT32_MAX`. Request vectors have shape `[B]`.
+- TopK IDs and slots have shape `[T,2048]` with counts `[T]`. Request miss IDs and slots have shape `[B,32768]` with counts `[B]`.
 
 Returns `None`. The operation updates the supplied output tensors in place.
 
