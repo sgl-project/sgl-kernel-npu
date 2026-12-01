@@ -38,13 +38,19 @@ def _prepare_sparse_kv_offload_kernel(
     in_bounds = t < T
     if PREFILL:
         if COMPACT:
-            ids = tl.arange(0, B_BLOCK)
-            lens = tl.load(ext + ids * EXT_S, ids < B, other=0)
-            ends = tl.cumsum(lens, 0)
-            row = tl.sum(
-                tl.where((ids[None, :] < B) & (t[:, None] >= ends[None, :]), 1, 0), 1
-            )
-            start = tl.sum(tl.where(ids[None, :] < row[:, None], lens[None, :], 0), 1)
+            row = tl.full((T_BLOCK,), 0, tl.int32)
+            start = tl.full((T_BLOCK,), 0, tl.int64)
+            chunk_start = tl.full((), 0, tl.int64)
+            for base in range(0, B, B_BLOCK):
+                ids = base + tl.arange(0, B_BLOCK)
+                lens = tl.load(ext + ids * EXT_S, ids < B, other=0).to(tl.int64)
+                # CANN 9.1 cannot lower an int64 tl.cumsum; keep only the
+                # tile-local scan in int32, then restore the int64 accumulator.
+                ends = chunk_start + tl.cumsum(lens.to(tl.int32), 0).to(tl.int64)
+                completed = (ids[None, :] < B) & (t[:, None] >= ends[None, :])
+                row += tl.sum(completed.to(tl.int32), 1)
+                start += tl.sum(tl.where(completed, lens[None, :], 0), 1)
+                chunk_start += tl.sum(lens, 0)
             offset = t - start
         else:
             row = t // PAD_WIDTH
@@ -122,7 +128,7 @@ def prepare_sparse_kv_offload_rows(
             prefill,
             compact_prefill,
             tokens // batch if prefill and not compact_prefill else 1,
-            triton.next_power_of_2(batch),
+            min(32, triton.next_power_of_2(batch)) if compact_prefill else 1,
             token_block,
         )
     return source, destination, token_positions, valid

@@ -90,3 +90,57 @@ def test_prepare_sparse_kv_offload_rows(mode, q, batch):
         expected = expected_rows(data, lengths, mode, q)
         assert_accuracy(tuple(t.cpu() for t in executor()), expected)
     check_performance(executor, enable_perf=mode == "decode" and batch == 16)
+
+
+@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+@pytest.mark.parametrize(
+    "reason", ["missing-positions", "incomplete-padded-batch", "missing-extend-length"]
+)
+def test_offload_rejects_invalid_inputs(impl, reason):
+    from sgl_kernel_npu.operators.mem_cache import prepare_sparse_kv_offload_rows
+
+    requests = torch.ones(2, dtype=torch.int32)
+    dest = torch.zeros(3, dtype=torch.int64)
+    args = dict(request_rows=3, context_len=16, host_capacity=32)
+    if reason != "missing-positions":
+        args.update(extend_seq_lens=requests, extend_prefix_lens=requests)
+    if reason == "missing-extend-length":
+        args.update(extend_seq_lens=requests[:1], compact_prefill=True)
+    with pytest.raises(
+        ValueError,
+        match={
+            "missing-positions": "positions",
+            "incomplete-padded-batch": "divisible",
+            "missing-extend-length": "extend_seq_lens",
+        }[reason],
+    ):
+        prepare_sparse_kv_offload_rows(
+            3, requests.device, requests, requests, None, dest, impl=impl, **args
+        )
+
+
+@pytest.mark.extra_checks
+def test_compact_offload_spans_multiple_batch_tiles():
+    from sgl_kernel_npu.operators.mem_cache import prepare_sparse_kv_offload_rows
+
+    batch = 513
+    # Zero-length rows on tile boundaries must not receive tokens.
+    rows = torch.arange(batch, dtype=torch.int64)
+    lengths = torch.where(rows % 32 == 0, 0, 2)
+    nonempty = rows[rows % 32 != 0]
+    positions = (nonempty[:, None] + torch.arange(2)).flatten()
+    output = torch.arange(positions.numel(), dtype=torch.int64)
+    requests = torch.ones_like(lengths)
+    kwargs = dict(
+        request_rows=2,
+        context_len=batch + 2,
+        host_capacity=output.numel(),
+        extend_seq_lens=lengths,
+        extend_prefix_lens=rows,
+        compact_prefill=True,
+    )
+    args = (output.numel(), rows.device, requests, lengths, None, output)
+    result = prepare_sparse_kv_offload_rows(*args, **kwargs, impl="triton")
+    expected = (output, output, positions, torch.ones_like(output, dtype=torch.bool))
+    for got, reference in zip(result, expected, strict=True):
+        torch.testing.assert_close(got, reference, rtol=0, atol=0)
