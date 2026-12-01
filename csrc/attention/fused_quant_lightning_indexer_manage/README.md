@@ -2,12 +2,8 @@
 
 `fused_quant_lightning_indexer_manage_full_visible` runs FP8
 index scoring, per-query causal TopK, and shared request residency management
-in one Ascend950 launch. Its arch35 device code is adapted from
-[vllm-ascend #18383](https://github.com/vllm-project/vllm-ascend/pull/18383)
-at `7d5a4cd9d7e8c4e2e4f0f6415a71f0e80edcff8e`. The selective CANN entry uses
-batch scheduling and the same 216 KiB SIMT local-memory layout as the donor.
-[`UPSTREAM_PROVENANCE.json`](UPSTREAM_PROVENANCE.json) records the donor
-paths and hashes at that revision.
+in one Ascend950 launch. The arch35 kernel schedules work by batch and uses
+216 KiB of SIMT local memory.
 
 For the public Python API and usage example, see the
 [operator documentation](../../../docs/api/en/operators/indexer/fused_quant_lightning_indexer_manage_full_visible.md).
@@ -15,7 +11,7 @@ Each request has a cumulative query end, a final causal KV length, a source
 block table, a cache size and a resident row ID. The kernel uses the same
 source range for scoring and residency management. Each query clips its
 candidate range to its own causal length. The cache size is page-aligned
-and covers the maximum union of Q 脳 2048 candidates. All sparse destination
+and covers the maximum union of Q × 2048 candidates. All sparse destination
 slots are in `[0, C)`, including selected current tokens.
 
 - State `-3` emits the valid TopK and identity slots with zero misses.
