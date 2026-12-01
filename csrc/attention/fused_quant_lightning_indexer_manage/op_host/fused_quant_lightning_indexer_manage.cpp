@@ -124,9 +124,6 @@ void fused_quant_lightning_indexer_manage_full_visible(
     if (bytes) {
         workspace = at::empty({static_cast<int64_t>(bytes)}, query.options().dtype(at::kByte));
     }
-    for (const auto &tensor : tensors) {
-        tensor.record_stream(stream);
-    }
     auto aclStream = stream.stream(false);
     // Workspace reuse follows the allocation stream's submission order.
     void *workspacePtr = bytes ? workspace.data_ptr() : nullptr;

@@ -33,6 +33,10 @@ The final padding row is a metadata sentinel. Valid sparse rows start in state
 `-2` before entering state `-1`. The caller holds the source map through capture
 and replay and applies the output plan with C8 CopySFA.
 
+The operator launches on the caller's current NPU stream. When sharing tensors
+across streams, the caller must order producer and consumer work and keep
+the underlying storage alive until the launch stream is done using it.
+
 Build and test the Ascend950 operator independently.
 
 ```bash

@@ -4,7 +4,14 @@ from sgl_kernel_npu.operators.indexer.fused_quant_lightning_indexer_manage_full_
     fused_quant_lightning_indexer_manage_full_visible,
 )
 
-from tests.python.utils.common import require_distinct_impls, require_test_impl
+from tests.python.utils.common import (
+    make_executor,
+    require_distinct_impls,
+    require_test_impl,
+)
+from tests.python.utils.performance import check_performance
+
+perf_shapes = [(1, 8199), (4, 8199)]
 
 
 @pytest.fixture(autouse=True)
@@ -13,7 +20,7 @@ def cpu_reference_device():
         yield
 
 
-@pytest.mark.parametrize("width", [1, 4])
+@pytest.mark.parametrize("width", [1, 4], ids=["q1", "q4"])
 def test_torch_native_full_visible_residency(width):
     require_test_impl(fused_quant_lightning_indexer_manage_full_visible, "torch_native")
     page = 128
@@ -131,12 +138,18 @@ def test_a5_topk_parity_only_accepts_cutoff_ties():
         _assert_only_cutoff_ties({0, 2, 5}, native, scores, "above cutoff")
 
 
-@pytest.mark.parametrize("width", [1, 4])
+@pytest.mark.parametrize("width", [1, 4], ids=["q1", "q4"])
 @pytest.mark.parametrize(
     # At 140242 tokens, the steady miss scan starts at the final 978 entries.
     # The former 64-element padding requested 92 bytes in one DMA instruction.
     "long_length,graph",
-    [(8199, False), (140242, False), (140242, True)],
+    [
+        pytest.param(8199, False, id="steady-cache-eager"),
+        pytest.param(
+            140242, False, id="long-tail-eager", marks=pytest.mark.extra_checks
+        ),
+        pytest.param(140242, True, id="long-tail-graph-replay"),
+    ],
 )
 def test_a5_fused_lim_matches_torch_native_topk_and_resident_plan(
     width, long_length, graph
@@ -342,3 +355,10 @@ def test_a5_fused_lim_matches_torch_native_topk_and_resident_plan(
                 assert ordinary_count > 0
             assert misses[ordinary_count:] == rewritten
             assert set(misses[:ordinary_count]) == selected_union - previous
+
+    if not graph:
+        # Repeated calls reuse the filled pool and keep the query fixed.
+        executor = make_executor(
+            op, args, impl="ascendc", impl_ref="torch_native", accuracy_checked=True
+        )
+        check_performance(executor, enable_perf=(width, long_length) in perf_shapes)

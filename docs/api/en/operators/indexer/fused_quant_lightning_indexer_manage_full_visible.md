@@ -5,7 +5,7 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `ascendc` | Unsupported | Unverified |
-| `torch_native` | Unsupported | Eager CPU reference |
+| `torch_native` | Unsupported | Supported |
 
 Ascend 950 is the device target. The 3510 wheel build and Meta dispatch passed.
 
@@ -44,6 +44,8 @@ Compute causal TopK from FP8 index keys, update the resident slot map, and publi
 
 See the [operator contract](../../../../../csrc/attention/fused_quant_lightning_indexer_manage/README.md).
 
+The AscendC backend launches on the caller's current NPU stream. For cross-stream use, the caller must order accesses and keep the shared tensor storage alive until the operation finishes.
+
 ## Parameters and return value
 
 | Parameter | Description |
@@ -56,6 +58,8 @@ See the [operator contract](../../../../../csrc/attention/fused_quant_lightning_
 | `topk_sources`, `topk_slots`, `topk_miss_counts` | Per-query TopK source IDs, HBM slots, and ordinary miss counts. |
 | `miss_sources`, `miss_slots`, `miss_counts` | Per-request copy plan and valid count, including retained current rows that need refresh. |
 | `impl` | Backend selector. The default is auto. |
+
+AscendC requires contiguous FP8 E4M3FN query rows with TND shape [T,H,128] and H equal to 32 or 64. For B requests, B ≤ T ≤ 14B. Weights are BF16 and scales are FP32. Metadata and output tensors are contiguous INT32 on the query device.
 
 Returns `None`. The operation updates the supplied output tensors in place.
 
