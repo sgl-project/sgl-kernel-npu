@@ -1,4 +1,4 @@
-"""Native full-visible LIM plans consumed directly by combined Copy-SFA."""
+"""Native causal full-length LIM plans consumed by combined CopySFA."""
 
 import pytest
 import torch
@@ -16,6 +16,8 @@ def test_lim_copy_sfa_partial_page_padding_and_request_reuse(
         2, [1, 2, 0], torch.bfloat16, capacity=capacity, max_context_len=167936
     )
     try:
+        from sgl_kernel_npu.operators.indexer import fused_lightning_indexer_manage
+
         batch, heads, width = case.batch, 32, case.max_context_len
         device = case.device
         query = torch.zeros(batch, heads, 128, dtype=case.dtype, device=device)
@@ -45,7 +47,7 @@ def test_lim_copy_sfa_partial_page_padding_and_request_reuse(
         miss_counts = torch.zeros_like(topk_counts)
 
         def enqueue():
-            torch.ops.npu.fused_lightning_indexer_manage(
+            fused_lightning_indexer_manage(
                 torch.full((batch, heads), 1 / heads, dtype=case.dtype, device=device),
                 query,
                 key,
@@ -84,7 +86,7 @@ def test_lim_copy_sfa_partial_page_padding_and_request_reuse(
                     torch.where(valid[:, None], miss_dst[:, :capacity], -1)
                 )
                 case.miss_counts.copy_(torch.where(valid, miss_counts, 0))
-            case._copy_sfa()
+            case._copy_sfa(full_visible=True)
 
         def set_lengths(a, b, reset=False):
             lengths.copy_(torch.tensor([b, 0, a], dtype=torch.int32, device=device))

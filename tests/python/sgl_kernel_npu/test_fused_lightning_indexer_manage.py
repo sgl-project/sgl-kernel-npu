@@ -11,17 +11,35 @@ from utils import require_npu_op
 pytestmark = require_npu_op("fused_lightning_indexer_manage")
 
 
-def test_native_schema_has_no_scale_inputs():
+def test_native_schema_has_17_tensor_inputs():
     schema = torch.ops.npu.fused_lightning_indexer_manage.default._schema
     names = [argument.name for argument in schema.arguments]
-    assert len(names) == 18  # 17 tensors and full_visible
-    assert not any("scale" in name for name in names)
+    assert names == [
+        "index_weights",
+        "query",
+        "index_key_cache",
+        "index_block_table",
+        "actual_seq_lengths_query",
+        "actual_seq_lengths_key",
+        "offload_seq_lengths_key",
+        "num_cache_tokens",
+        "request_state",
+        "req_pool_entries",
+        "cache_slots_pool",
+        "topk_src_ids",
+        "topk_dst_slots",
+        "topk_miss_counts",
+        "miss_src_ids",
+        "miss_dst_slots",
+        "miss_counts",
+    ]
+    assert all(str(argument.type) == "Tensor" for argument in schema.arguments)
 
 
 def make_case(batch=1, heads=32, dtype=torch.bfloat16, source_capacity=8320):
     torch.npu.set_device(0)
     device = "npu:0"
-    capacity, prefix = 4096, 8192
+    capacity, length = 4096, 8193
     query = torch.zeros(batch, heads, 128, dtype=dtype, device=device)
     query[..., 0] = 1
     weights = torch.full((batch, heads), 1 / heads, dtype=dtype, device=device)
@@ -42,8 +60,8 @@ def make_case(batch=1, heads=32, dtype=torch.bfloat16, source_capacity=8320):
         key,
         table,
         torch.arange(1, batch + 1, dtype=torch.int32, device=device),
-        vector(prefix + 1),
-        vector(prefix),
+        vector(length),
+        vector(length),
         vector(capacity),
         vector(-2),
         torch.arange(batch, dtype=torch.int32, device=device),
@@ -90,7 +108,7 @@ def consume_plan(args, resident, offset):
 @pytest.mark.parametrize(
     "length", [2048, 2049, 2175, 2176, 4097, 32767, 32768, 32769, 36864]
 )
-def test_full_visible_q1_includes_partial_page_and_warm_new_token(length):
+def test_causal_q1_includes_partial_page_and_warm_new_token(length):
     source_capacity = max(8320, (length + 2 + 127) // 128 * 128)
     args, _ = make_case(batch=4, source_capacity=source_capacity)
     args[7].fill_(2048)
@@ -106,7 +124,7 @@ def test_full_visible_q1_includes_partial_page_and_warm_new_token(length):
 
 
 @pytest.mark.parametrize("query_width", [1, 2, 3, 4, 5, 8, 14])
-def test_full_visible_mtp_causal_and_rewritten_residents(query_width):
+def test_causal_mtp_selection_and_rewritten_residents(query_width):
     capacity = max(4096, query_width * 2048)
     length = max(16384, capacity + 128) + query_width
     source_capacity = (length + 127) // 128 * 128
@@ -131,7 +149,7 @@ def test_full_visible_mtp_causal_and_rewritten_residents(query_width):
     for step in range(3):
         # Reuse the same logical positions after a rejected speculative draft.
         keys[length - query_width : length, 1] = step + 1
-        fused_lightning_indexer_manage(*args, full_visible=True)
+        fused_lightning_indexer_manage(*args)
         torch.npu.synchronize()
         ids = args[11].cpu()
         slots = args[12].cpu()
@@ -163,7 +181,7 @@ def test_full_visible_mtp_causal_and_rewritten_residents(query_width):
         args[8].fill_(-1)
 
 
-def test_full_visible_mtp_large_steady_union_and_refresh():
+def test_causal_mtp_large_steady_union_and_refresh():
     query_width = 8
     capacity = query_width * 2048
     length = 2 * capacity + 128 + query_width
@@ -191,7 +209,7 @@ def test_full_visible_mtp_large_steady_union_and_refresh():
             keys[start : start + 2048, route] = 8
         # Ensure each current speculative source is selected and stays resident.
         keys[length - query_width : length, :query_width] = 16
-        fused_lightning_indexer_manage(*args, full_visible=True)
+        fused_lightning_indexer_manage(*args)
         torch.npu.synchronize()
         count = args[16].item()
         sources = args[14].cpu()[0, :count]
@@ -218,8 +236,17 @@ def test_full_visible_mtp_large_steady_union_and_refresh():
         args[8].fill_(-1)
 
 
-def test_full_visible_query_width_capability():
+def test_query_width_capability():
     assert torch.ops.npu.lim_full_visible_max_query_width() == 14
+
+
+def test_offload_rows_require_full_actual_length():
+    args, _ = make_case()
+    args[6].sub_(1)
+    fused_lightning_indexer_manage(*args)
+    torch.npu.synchronize()
+    assert torch.all(args[11].cpu() == -1)
+    assert args[13].item() == args[16].item() == 0
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -277,9 +304,9 @@ def test_graph_non_offload_to_offload_reset(capacity):
 
     resident = torch.full((1, capacity), -1, dtype=torch.int32)
     args[5].fill_(8193)
-    args[6].fill_(8192)
-    # SGLang records last_prefix=-1 for non-offload rows, so entry into the
-    # sparse route uses -2. Native -1 instead assumes an existing resident map.
+    args[6].fill_(8193)
+    # Entry from a non-offload row into sparse offload uses the cold-reset
+    # state -2. State -1 instead assumes an initialized resident map.
     args[8].fill_(-2)
     graph.replay()
     consume_plan(args, resident, 4096)
@@ -290,7 +317,7 @@ def test_graph_non_offload_to_offload_reset(capacity):
     args[8].fill_(-3)
     graph.replay()
     args[5].fill_(8193)
-    args[6].fill_(8192)
+    args[6].fill_(8193)
     args[8].fill_(-2)
     set_hotset(args, 0)
     resident.fill_(-1)

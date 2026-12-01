@@ -52,7 +52,6 @@ def test_torch_native_cold_fill_eviction_refresh_and_short_reset():
                 miss_sources,
                 miss_slots,
                 miss_count,
-                full_visible=True,
                 impl="torch_native",
             )
 

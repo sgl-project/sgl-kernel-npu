@@ -43,7 +43,6 @@ def fused_lightning_indexer_manage(
     miss_src_ids,
     miss_dst_slots,
     miss_counts,
-    full_visible=False,
     *,
     impl="auto",
 ) -> None:
@@ -54,11 +53,11 @@ def fused_lightning_indexer_manage(
     query and key cache use FP16 or BF16 with shapes [T, H], [T, H, 128] and
     [P, 128, 1, 128]. The other tensors use int32. The [B, L] block table
     indexes key pages. The [B] inputs specify cumulative query ends, visible
-    and previous offload lengths, cache capacities, request states and slot
+    and offload key lengths, cache capacities, request states and slot
     map rows. The operation mutates the [R, S] cache_slots_pool, [T, K] TopK
     sources and destinations, [T] TopK miss counts, [B, M] miss sources and
-    destinations, and [B] miss counts. Full-visible mode includes all
-    causally visible positions in selection. See the native contract for
+    destinations, and [B] miss counts. Each query selects from its full causal range. For
+    offloaded rows, the offload and actual key lengths must match. See the native contract for
     supported dimensions and metadata bounds.
     """
     get_impl_by_name(_OP, impl)(
@@ -79,5 +78,4 @@ def fused_lightning_indexer_manage(
         miss_src_ids,
         miss_dst_slots,
         miss_counts,
-        full_visible=full_visible,
     )

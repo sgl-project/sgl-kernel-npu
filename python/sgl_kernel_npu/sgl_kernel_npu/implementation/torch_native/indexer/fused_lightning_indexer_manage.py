@@ -12,24 +12,15 @@ _MAX_CACHE = 32640
 _INVALID_SLOT = -(1 << 31)
 
 
-def _offload_request_valid(
-    length, actual, width, capacity, source_capacity, full_visible
-):
-    full_length = (width == 1 or full_visible) and length == actual
-    stable_prefix = (
-        length % _PAGE_SIZE == 0
-        and length <= (actual - width) // _PAGE_SIZE * _PAGE_SIZE
-    )
-    minimum_cache = min(length, width * _TOPK)
+def _offload_request_valid(length, width, capacity):
     return (
-        _TOPK <= length <= min(actual, source_capacity)
-        and (full_length or stable_prefix)
-        and minimum_cache <= capacity <= min(length, _MAX_CACHE)
+        _TOPK <= length
+        and min(length, width * _TOPK) <= capacity <= min(length, _MAX_CACHE)
         and capacity % _PAGE_SIZE == 0
     )
 
 
-def _resident_plan(pool, route_sources, length, actual, capacity, cold, full_visible):
+def _resident_plan(pool, route_sources, length, capacity, cold):
     selected = set().union(*route_sources)
     if cold:
         copied = sorted(selected)
@@ -42,15 +33,6 @@ def _resident_plan(pool, route_sources, length, actual, capacity, cold, full_vis
         pool.fill_(_INVALID_SLOT)
         route_misses = route_sources
     else:
-        width = len(route_sources)
-        if (
-            length % _PAGE_SIZE == 0
-            and length <= (actual - width) // _PAGE_SIZE * _PAGE_SIZE
-            and capacity < pool.numel()
-            and int(pool[capacity]) >= capacity
-        ):
-            # Normalize the identity map produced by the non-offload route.
-            pool[capacity:].fill_(_INVALID_SLOT)
         residents = {
             source: slot
             for source, slot in enumerate(pool[:length].tolist())
@@ -69,14 +51,12 @@ def _resident_plan(pool, route_sources, length, actual, capacity, cold, full_vis
         for victim, source in zip(victims, copied):
             residents[source] = residents.pop(victim)
             pool[victim] = _INVALID_SLOT
-        if full_visible and length == actual:
-            # Retained current positions must be refreshed without counting as
-            # per-route misses. New current positions are already in the prefix.
-            copied.extend(
-                source
-                for source in range(actual - width, actual)
-                if source in residents and source not in missing
-            )
+        # Retained current positions need to be refreshed even when they are hits.
+        copied.extend(
+            source
+            for source in range(length - len(route_sources), length)
+            if source in residents and source not in missing
+        )
     copied_slots = [residents[source] for source in copied]
     if copied:
         pool[copied] = torch.tensor(copied_slots, dtype=pool.dtype, device="cpu")
@@ -102,7 +82,6 @@ def fused_lightning_indexer_manage(
     miss_src_ids,
     miss_dst_slots,
     miss_counts,
-    full_visible=False,
 ):
     """Fill the caller's state and output buffers using the eager CPU oracle."""
     if (
@@ -128,11 +107,10 @@ def fused_lightning_indexer_manage(
         for tensor in (query, index_key_cache, index_weights, index_block_table)
     )
     source_capacity = cache_slots_pool.size(1)
-    for batch, ((start, end), actual, offload, capacity, state, row) in enumerate(
+    for batch, ((start, end), length, offload, capacity, state, row) in enumerate(
         metadata
     ):
         width = end - start
-        length = actual if state == -3 else offload
         miss_counts[batch] = 0
         if not 0 <= start <= end <= query.size(0):
             continue
@@ -145,9 +123,8 @@ def fused_lightning_indexer_manage(
         if state != -3 and (
             state not in (-2, -1)
             or not row_valid
-            or not _offload_request_valid(
-                length, actual, width, capacity, source_capacity, full_visible
-            )
+            or offload != length
+            or not _offload_request_valid(length, width, capacity)
         ):
             continue
         page_ids = pages[batch, : (length + _PAGE_SIZE - 1) // _PAGE_SIZE]
@@ -163,7 +140,7 @@ def fused_lightning_indexer_manage(
             layout_query="TND",
             layout_key="PA_BSND",
             sparse_count=_TOPK,
-            sparse_mode=3 if state == -3 or full_visible else 0,
+            sparse_mode=3,
         )
         if state == -3:
             if row_valid:
@@ -181,7 +158,7 @@ def fused_lightning_indexer_manage(
         ]
         pool = cache_slots_pool[row].detach().cpu()
         residents, route_misses, copied, copied_slots = _resident_plan(
-            pool, route_sources, length, actual, capacity, state == -2, full_visible
+            pool, route_sources, length, capacity, state == -2
         )
         cache_slots_pool[row].copy_(pool)
         miss_counts[batch] = len(copied)

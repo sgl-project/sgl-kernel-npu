@@ -10,12 +10,10 @@ static ge::graphStatus TilingFusedLightningIndexerManage(gert::TilingContext *ct
     auto *q = ctx->GetInputShape(1);
     auto *table = ctx->GetInputShape(3);
     auto *pool = ctx->GetInputShape(10);
-    auto *attr = ctx->GetAttrs();
-    auto *visible = attr ? attr->GetAttrPointer<bool>(0) : nullptr;
     auto *raw = ctx->GetRawTilingData();
     auto *workspace = ctx->GetWorkspaceSizes(1);
     auto *desc = ctx->GetInputDesc(1);
-    if (!q || !table || !pool || !visible || !raw || !raw->GetData() ||
+    if (!q || !table || !pool || !raw || !raw->GetData() ||
         raw->GetCapacity() < sizeof(FusedLightningIndexerManageTilingData) || !workspace || !desc ||
         !ctx->GetPlatformInfo())
         return ge::GRAPH_FAILED;
@@ -40,7 +38,6 @@ static ge::graphStatus TilingFusedLightningIndexerManage(gert::TilingContext *ct
     t.n1Size = qs.GetDim(1);
     t.cacheSlotsSize = ps.GetDim(1);
     t.dtype = desc->GetDataType() == ge::DT_FLOAT16 ? 1U : 27U;
-    t.fullVisible = *visible ? 1U : 0U;
     std::memcpy(raw->GetData(), &t, sizeof(t));
     raw->SetDataSize(sizeof(t));
     ctx->SetBlockDim(t.usedCoreNum);
@@ -110,7 +107,6 @@ public:
                 .DataType({ge::DT_INT32, ge::DT_INT32})
                 .Format({ge::FORMAT_ND, ge::FORMAT_ND})
                 .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Attr("full_visible").AttrType(REQUIRED).Bool();
         this->SetInferShape(optiling::InferShape).SetInferDataType(optiling::InferDtype);
         this->AICore()
             .SetTiling(optiling::TilingFusedLightningIndexerManage)

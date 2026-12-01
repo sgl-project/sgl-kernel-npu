@@ -1,4 +1,4 @@
-"""Acceptance gates for full-visible Q4 LIM and exact-K CopySFA on A3.
+"""Acceptance gates for causal full-length Q4 LIM and exact-K CopySFA on A3.
 
 Run on one allocated die: pytest -q tests/test_lim_mtp_full_visible.py
 The exact-K CopySFA case requires the proposed opt-in operator argument.
@@ -12,6 +12,8 @@ import torch
 
 pytest.importorskip("torch_npu")
 pytest.importorskip("sgl_kernel_npu")
+
+from sgl_kernel_npu.operators.indexer import fused_lightning_indexer_manage
 
 from tests.test_copy_sfa_dynamic_tnd import _DynamicTndCase
 
@@ -33,8 +35,8 @@ def _lim_case(length=LENGTH):
     key_flat = key.view(-1, 128)
     key_flat[:, 0] = -8
     key_flat[:TOPK, 0] = 4
-    # Each query must select its newest visible token, including the partial
-    # page that the stable-prefix MTP policy omits. Future rows score highest.
+    # Each query must select its newest causally visible token, including the
+    # partial final page. Future rows score highest and must be excluded.
     key_flat[length - ROUTES : length, 0] = 16
 
     def vector(value):
@@ -114,10 +116,11 @@ def _check_lim(args, resident, length=LENGTH):
         )
 
 
-def test_baseline_q4_c12288_existing_abi_rejects_full_visible():
-    """Record the legacy ABI sentinel outcome without the opt-in mode."""
+def test_lim_q4_c12288_rejects_truncated_offload_length():
+    """Offloaded rows must select over the complete actual key length."""
     args = _lim_case()
-    torch.ops.npu.fused_lightning_indexer_manage(*args)
+    args[6].sub_(1)
+    fused_lightning_indexer_manage(*args)
     torch.npu.synchronize()
     assert torch.all(args[11].cpu() == -1)
     assert int(args[16].item()) == 0
@@ -125,20 +128,19 @@ def test_baseline_q4_c12288_existing_abi_rejects_full_visible():
 
 @pytest.mark.parametrize("length", [16384, 16385, 16389])
 @pytest.mark.parametrize("graph", [False, True])
-def test_lim_q4_c12288_full_visible_union_and_causal(graph, length):
+def test_lim_q4_c12288_causal_full_length_union(graph, length):
     args = _lim_case(length)
     resident = torch.full((CAPACITY,), -1, dtype=torch.int32)
-    op = torch.ops.npu.fused_lightning_indexer_manage
     if graph:
-        op(*args, full_visible=True)
+        fused_lightning_indexer_manage(*args)
         torch.npu.synchronize()
         capture = torch.npu.NPUGraph()
         with torch.npu.graph(capture):
-            op(*args, full_visible=True)
+            fused_lightning_indexer_manage(*args)
         args[8].fill_(-2)
         capture.replay()
     else:
-        op(*args, full_visible=True)
+        fused_lightning_indexer_manage(*args)
     _check_lim(args, resident, length)
     # Reusing the request after rejection must force a cold refill.
     args[8].fill_(-2)
@@ -146,16 +148,15 @@ def test_lim_q4_c12288_full_visible_union_and_causal(graph, length):
     if graph:
         capture.replay()
     else:
-        op(*args, full_visible=True)
+        fused_lightning_indexer_manage(*args)
     _check_lim(args, resident, length)
 
 
 @pytest.mark.parametrize("graph", [False, True])
-def test_lim_q4_c12288_full_visible_steady_residency(graph):
+def test_lim_q4_c12288_causal_steady_residency(graph):
     args = _lim_case()
     resident = torch.full((CAPACITY,), -1, dtype=torch.int32)
-    op = torch.ops.npu.fused_lightning_indexer_manage
-    op(*args, full_visible=True)
+    fused_lightning_indexer_manage(*args)
     _check_lim(args, resident)
     cold_pool = args[10].clone()
     keys = args[2].view(-1, 128)
@@ -166,11 +167,11 @@ def test_lim_q4_c12288_full_visible_steady_residency(graph):
     if graph:
         capture = torch.npu.NPUGraph()
         with torch.npu.graph(capture):
-            op(*args, full_visible=True)
+            fused_lightning_indexer_manage(*args)
         args[10].copy_(cold_pool)
         capture.replay()
     else:
-        op(*args, full_visible=True)
+        fused_lightning_indexer_manage(*args)
     torch.npu.synchronize()
     sources = args[11].cpu()
     slots = args[12].cpu()
@@ -213,7 +214,6 @@ def test_lim_q4_partial_chunk_preserves_live_batch_slot_ownership(graph):
         (batch + 1, source_capacity), -1, dtype=torch.int32, device=device
     )
     keys = args[2].view(batch, source_capacity, 128)
-    op = torch.ops.npu.fused_lightning_indexer_manage
 
     def configure(actual, state, tail_high):
         keys.zero_()
@@ -234,12 +234,12 @@ def test_lim_q4_partial_chunk_preserves_live_batch_slot_ownership(graph):
     if graph:
         configure(65536, "cold", True)
         saved = args[10].clone()
-        op(*args, full_visible=True)
+        fused_lightning_indexer_manage(*args)
         torch.npu.synchronize()
         args[10].copy_(saved)
         capture = torch.npu.NPUGraph()
         with torch.npu.graph(capture):
-            op(*args, full_visible=True)
+            fused_lightning_indexer_manage(*args)
         torch.npu.synchronize()
         args[10].copy_(saved)
 
@@ -262,7 +262,7 @@ def test_lim_q4_partial_chunk_preserves_live_batch_slot_ownership(graph):
         if graph:
             capture.replay()
         else:
-            op(*args, full_visible=True)
+            fused_lightning_indexer_manage(*args)
         torch.npu.synchronize()
         mapping = args[10].cpu()
         sources = args[11].cpu().reshape(batch, ROUTES, TOPK)
@@ -329,11 +329,10 @@ def test_lim_q4_partial_chunk_preserves_live_batch_slot_ownership(graph):
 def test_lim_q4_steady_hits_include_rewritten_residents():
     args = _lim_case()
     resident = torch.full((CAPACITY,), -1, dtype=torch.int32)
-    op = torch.ops.npu.fused_lightning_indexer_manage
-    op(*args, full_visible=True)
+    fused_lightning_indexer_manage(*args)
     _check_lim(args, resident)
     args[8].fill_(-1)
-    op(*args, full_visible=True)
+    fused_lightning_indexer_manage(*args)
     torch.npu.synchronize()
     count = int(args[16].item())
     assert count == ROUTES

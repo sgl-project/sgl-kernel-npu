@@ -212,7 +212,7 @@ class _CopySfaCase:
             self.capacity,
         )
 
-    def _copy_sfa(self):
+    def _copy_sfa(self, full_visible=False):
         torch.ops.npu.fused_scatter_copy_sparse_flash_attention(
             self.query,
             self.query_rope,
@@ -231,6 +231,7 @@ class _CopySfaCase:
             self.dram_dev_ptr,
             self.attention_out,
             self.scale,
+            full_visible=full_visible,
         )
 
     def poison_outputs(self):

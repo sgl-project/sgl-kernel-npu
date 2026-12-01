@@ -1,39 +1,45 @@
-"""Random BF16 Q4 full-visible LIM parity against the vendor causal indexer."""
-
-import json
-import math
+"""Compare Q4 causal TopK source IDs through the public LI and LIM operators."""
 
 import pytest
 import torch
 
-torch_npu = pytest.importorskip("torch_npu")
+pytest.importorskip("torch_npu")
 pytest.importorskip("sgl_kernel_npu")
 
-from tests.test_lim_mtp_full_visible import (  # noqa: E402
-    CAPACITY,
-    ROUTES,
-    TOPK,
-    _lim_case,
+from sgl_kernel_npu.operators.indexer import (
+    fused_lightning_indexer_manage,
+    lightning_indexer,
 )
+
+from tests.test_lim_mtp_full_visible import ROUTES, TOPK, _lim_case
 
 
 @pytest.mark.parametrize("length", [16385, 64000])
-def test_q4_random_vendor_causal_selection_and_attention(length):
+def test_q4_causal_topk_source_ids_match_lightning_indexer(length):
     if not torch.npu.is_available():
         pytest.skip("NPU is required")
     args = _lim_case(length)
-    gen = torch.Generator().manual_seed(20261028 + length)
-    q = torch.randn((ROUTES, 32, 128), generator=gen).to(torch.bfloat16)
-    keys = torch.randn((args[2].shape[0] * 128, 128), generator=gen).to(torch.bfloat16)
-    weights = torch.rand((ROUTES, 32), generator=gen).to(torch.bfloat16)
-    args[1].copy_(q)
-    args[0].copy_(weights)
-    args[2].copy_(keys.view(-1, 128, 1, 128))
-    torch.ops.npu.fused_lightning_indexer_manage(*args, full_visible=True)
-    vendor = torch_npu.npu_lightning_indexer(
-        query=args[1],
-        key=args[2],
-        weights=args[0],
+    rng = torch.Generator(device="cpu").manual_seed(20261028 + length)
+    query = torch.rand(args[1].shape, device="cpu", generator=rng) / 32
+    keys = torch.rand((args[2].shape[0] * 128, 128), device="cpu", generator=rng) / 32
+    prefix = torch.randperm(length - ROUTES, device="cpu", generator=rng)[:TOPK]
+    # The first channel gives each route a unique cutoff despite BF16 rounding.
+    # Each newly visible tail token displaces the next lowest prefix score.
+    query[..., 0] = 1
+    keys[:, 0] = -8
+    keys[prefix, 0] = 16
+    keys[prefix[-ROUTES:], 0] = torch.arange(
+        1, ROUTES + 1, device="cpu", dtype=keys.dtype
+    )
+    keys[length - ROUTES : length, 0] = 32
+    args[1].copy_(query)
+    args[2].copy_(keys.view_as(args[2]))
+
+    fused_lightning_indexer_manage(*args)
+    result = lightning_indexer(
+        args[1],
+        args[2],
+        args[0],
         actual_seq_lengths_query=args[4],
         actual_seq_lengths_key=args[5],
         block_table=args[3],
@@ -42,56 +48,10 @@ def test_q4_random_vendor_causal_selection_and_attention(length):
         sparse_count=TOPK,
         sparse_mode=3,
     )
-    vendor = vendor[0] if isinstance(vendor, (tuple, list)) else vendor
-    torch.npu.synchronize()
-    actual = args[11].cpu().long()
-    reference = vendor.cpu().view(ROUTES, TOPK).long()
-    slots = args[12].cpu().long()
-    count = int(args[16].item())
-    assert 0 < count <= CAPACITY
-    miss_sources = args[14].cpu()[0, :count].long()
-    miss_slots = args[15].cpu()[0, :count].long()
-    assert miss_slots.unique().numel() == count
-    resident = torch.full((CAPACITY,), -1, dtype=torch.long)
-    resident[miss_slots] = miss_sources
-    payload = torch.randn((length, 576), generator=gen)
-    attn_q = torch.randn((ROUTES, 4, 576), generator=gen)
-    for route in range(ROUTES):
-        visible = length - ROUTES + route + 1
-        a, b = actual[route], reference[route]
-        assert torch.all((a >= 0) & (a < visible))
-        assert torch.all((b >= 0) & (b < visible))
-        torch.testing.assert_close(resident[slots[route]], a, rtol=0, atol=0)
-        # The FP32 score oracle describes the observed TopK boundary and ties;
-        # it is diagnostic because the native BF16 reduction can round differently.
-        scores = torch.relu(q[route].float() @ keys[:visible].float().T)
-        scores = (scores * weights[route].float()[:, None]).sum(0)
-        ranked = scores.topk(TOPK + 1).values
-        cutoff, margin = float(ranked[TOPK - 1]), float(ranked[TOPK - 1] - ranked[TOPK])
-        set_a, set_b = set(a.tolist()), set(b.tolist())
-        selected_a, selected_b = payload[a], payload[b]
-        scores_a = attn_q[route] @ selected_a.T / math.sqrt(576)
-        scores_b = attn_q[route] @ selected_b.T / math.sqrt(576)
-        out_a = torch.softmax(scores_a, dim=-1) @ selected_a[:, :512]
-        out_b = torch.softmax(scores_b, dim=-1) @ selected_b[:, :512]
-        diff = out_a - out_b
-        print(
-            "LIM_VENDOR_METRICS "
-            + json.dumps(
-                {
-                    "length": length,
-                    "route": route,
-                    "intersection": len(set_a & set_b),
-                    "topk": TOPK,
-                    "fp32_boundary_margin": margin,
-                    "fp32_boundary_ties": int((scores == cutoff).sum()),
-                    "lim_below_fp32_cutoff": int((scores[a] < cutoff).sum()),
-                    "vendor_below_fp32_cutoff": int((scores[b] < cutoff).sum()),
-                    "lim_min_score_minus_cutoff": float(scores[a].min() - cutoff),
-                    "vendor_min_score_minus_cutoff": float(scores[b].min() - cutoff),
-                    "attention_max_abs": float(diff.abs().max()),
-                    "attention_rms": float(diff.square().mean().sqrt()),
-                }
-            )
-        )
-        torch.testing.assert_close(out_a, out_b, rtol=0.01, atol=0.002)
+    indices = result if isinstance(result, torch.Tensor) else result[0]
+    torch.testing.assert_close(
+        args[11].cpu().sort().values,
+        indices.reshape(ROUTES, TOPK).cpu().sort().values,
+        rtol=0,
+        atol=0,
+    )

@@ -129,7 +129,6 @@ protected:
     uint32_t aiCoreIdx = 0U;
     uint32_t usedCoreNum = 0U;
     uint32_t totalQueries = 0U;
-    bool fullVisible = false;
 
     LICommon::ConstInfo constInfo{};
     TempLoopInfo tempLoopInfo{};
@@ -142,7 +141,7 @@ protected:
                                             __gm__ uint8_t *actualSeqLengthsKey,
                                             __gm__ uint8_t *offloadSeqLengthsKey,
                                             __gm__ uint8_t *requestState);
-    __aicore__ inline bool IsCausal(uint32_t bIdx);
+    __aicore__ inline bool IsNonOffload(uint32_t bIdx);
     // ================================Split Core================================
     __aicore__ inline void SplitCore(uint32_t curCoreIdx, uint32_t &coreNum, LICommon::SplitCoreInfo &info);
     __aicore__ inline uint32_t GetS2BaseBlockNumOnMask(uint32_t s1gIdx, uint32_t actS1Size, uint32_t actS2Size);
@@ -168,7 +167,6 @@ __aicore__ inline void LIPreload<LIT>::InitTilingData(const FusedLightningIndexe
 {
     usedCoreNum = tilingData->usedCoreNum;
     totalQueries = tilingData->tSize;
-    fullVisible = tilingData->fullVisible != 0U;
     constInfo.batchSize = tilingData->bSize;
     constInfo.qHeadNum = constInfo.gSize = tilingData->n1Size;
     constInfo.kSeqSize = tilingData->s2Size;
@@ -230,7 +228,7 @@ __aicore__ inline void LIPreload<LIT>::InitActualSeqLen(__gm__ uint8_t *actualSe
 }
 
 template <typename LIT>
-__aicore__ inline bool LIPreload<LIT>::IsCausal(uint32_t bIdx)
+__aicore__ inline bool LIPreload<LIT>::IsNonOffload(uint32_t bIdx)
 {
     return requestStateGm.GetValue(bIdx) == LIMConfig::REQUEST_STATE_NON_OFFLOAD;
 }
@@ -254,9 +252,7 @@ __aicore__ inline void LIPreload<LIT>::GetS1S2ActualSeqLen(uint32_t bIdx, uint32
 {
     actS1Size = GetActualSeqLen(bIdx, constInfo.actualLenQDims, constInfo.isAccumSeqS1, actualSeqLengthsGmQ,
                                 constInfo.qSeqSize);
-    actS2Size = IsCausal(bIdx)
-                    ? actualSeqLengthsGm.GetValue(bIdx)
-                    : offloadSeqLengthsGm.GetValue(bIdx);
+    actS2Size = actualSeqLengthsGm.GetValue(bIdx);
     const uint32_t queryEnd = actualSeqLengthsGmQ.GetValue(bIdx);
     const uint32_t queryStart = bIdx == 0U ? 0U : actualSeqLengthsGmQ.GetValue(bIdx - 1U);
     const int32_t state = requestStateGm.GetValue(bIdx);
@@ -265,6 +261,7 @@ __aicore__ inline void LIPreload<LIT>::GetS1S2ActualSeqLen(uint32_t bIdx, uint32
         (state != LIMConfig::REQUEST_STATE_NON_OFFLOAD &&
          state != LIMConfig::REQUEST_STATE_FIRST_DECODE &&
          state != LIMConfig::REQUEST_STATE_STEADY) ||
+        (state != LIMConfig::REQUEST_STATE_NON_OFFLOAD && offloadSeqLengthsGm.GetValue(bIdx) != actS2Size) ||
         actS2Size > constInfo.kSeqSize || actS2Size < actS1Size) {
         actS1Size = 0U;
         actS2Size = 0U;
@@ -295,7 +292,7 @@ __aicore__ inline uint32_t LIPreload<LIT>::GetTotalBaseBlockNum()
     for (uint32_t bIdx = 0; bIdx < constInfo.batchSize; bIdx++) {
         GetS1S2ActualSeqLen(bIdx, actS1Size, actS2Size);
         s1GBaseNum = CeilDiv(actS1Size, constInfo.s1BaseSize);
-        if (!IsCausal(bIdx)) {
+        if (!IsNonOffload(bIdx)) {
             s2BaseNum = CeilDiv(actS2Size, constInfo.s2BaseSize);
             totalBlockNum += s1GBaseNum * s2BaseNum * constInfo.kHeadNum;
             continue;
@@ -340,7 +337,7 @@ __aicore__ void inline LIPreload<LIT>::SplitCore(uint32_t curCoreIdx, uint32_t &
             }
         }
         for (uint32_t gS1Idx = 0; gS1Idx < s1GBaseNum; gS1Idx++) {
-            if (IsCausal(bIdx)) {
+            if (IsNonOffload(bIdx)) {
                 s2BaseNum = GetS2BaseBlockNumOnMask(gS1Idx, actS1Size, actS2Size);
             }
             if (findLastCoreEnd && s2BaseNum == 0U) {
@@ -512,7 +509,7 @@ __aicore__ inline void LIPreload<LIT>::CalcS2LoopParams(uint32_t bN2LoopIdx, uin
 
     bool isEnd = (bN2LoopIdx == splitCoreInfo.bN2End) && (gS1LoopIdx == splitCoreInfo.gS1End);
     uint32_t s2BlockNum;
-    if (IsCausal(tempLoopInfo.bIdx)) {
+    if (IsNonOffload(tempLoopInfo.bIdx)) {
         s2BlockNum = GetS2BaseBlockNumOnMask(gS1LoopIdx, tempLoopInfo.actS1Size, tempLoopInfo.actS2Size);
     } else {
         s2BlockNum = (tempLoopInfo.actS2Size + constInfo.s2BaseSize - 1) / constInfo.s2BaseSize;
@@ -557,8 +554,7 @@ __aicore__ inline void LIPreload<LIT>::CalcRunInfo(uint32_t loop, uint32_t s2Loo
 
     runInfo.actS1Size = tempLoopInfo.actS1Size;
     runInfo.actS2Size = tempLoopInfo.actS2Size;
-    runInfo.causal = IsCausal(runInfo.bIdx);
-    runInfo.causalScore = runInfo.causal || fullVisible;
+    runInfo.nonOffload = IsNonOffload(runInfo.bIdx);
     // 计算实际基本块size
     runInfo.actMBaseSize = tempLoopInfo.actMBaseSize;
     runInfo.actualSingleProcessSInnerSize = constInfo.s2BaseSize;

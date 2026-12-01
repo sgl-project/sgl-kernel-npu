@@ -46,9 +46,9 @@ by `miss_counts` is valid. Capacity is a multiple of 128 in [2048, 32640].
 Source capacity is the block-table width times 128 and is at most 2**21.
 These device-resident metadata values must satisfy the upstream protocol.
 
-The Copy-SFA integration additionally accepts the full visible sequence as
-the candidate length for Q1..Q14 with K=2048 and C>=Q*2048. This includes a
-partial final page. Combined Copy-SFA accepts page-aligned C in [2048,32640]
+Each of the Q1..Q14 queries selects up to 2048 tokens from its full causal
+range, including the current token and a partially filled final page.
+Offloaded rows supply the same actual and offload key lengths. Combined Copy-SFA accepts page-aligned C in [2048,32640]
 while keeping attention TopK=2048. Wider unions use a bounded eviction scan;
 Q4 retains its optimized scan. Rewritten-resident refresh and causal score
 masking use the actual query width.
