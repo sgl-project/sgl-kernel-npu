@@ -11,7 +11,13 @@
 
 ## 函数签名
 
+`auto` 选择 `ascendc`。
+
 ```python
+from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+    fused_quant_scatter_copy_sparse_flash_attention_v2,
+)
+
 def fused_quant_scatter_copy_sparse_flash_attention_v2(
     query_nope,
     query_rope,
@@ -47,11 +53,9 @@ def fused_quant_scatter_copy_sparse_flash_attention_v2(
 
 在 Ascend950 上为稀疏注意力准备 packed C8 KV。算子原地更新 HBM 缓冲区、注意力输出和可选的 resident 长度。每条 656 字节的 KV 记录包含 FP8 NoPE、BF16 RoPE 和四个 FP32 scale。每条 query route 通过 HBM 页表读取调用者提供的目标槽位。
 
-`auto` 选择 `ascendc`。`torch_native` 在 CPU 上执行整份请求拷贝计划和注意力计算，直接读取 `dram_kv_bytes`。六个可选的 resident staging 张量需要一起传入。
+四个 FP32 scale 分别反量化四组各 128 个 FP8 NoPE 值。每个选中 KV 行的注意力分数为 `scale_value * (q_nope · k_nope + q_rope · k_rope)`，输出为反量化 NoPE 值的 softmax 加权和。启用驻留预置时须同时传入六个相关张量。
 
 完整参数约定见[算子说明](../../../../../csrc/attention/fused_quant_scatter_copy_sparse_flash_attention/README.md)。
-
-AscendC 后端在调用方当前 NPU stream 上提交。跨流使用时，调用方须保证访问顺序，并在算子用完张量前保持其底层存储有效。
 
 ## 参数和返回值
 
@@ -74,7 +78,17 @@ AscendC 要求所有张量连续存放。`dram_kv_bytes` 可位于查询所在�
 - 两个块表均为 INT32，形状为 `[B,P]`，各有 1–2048 列。TopK 槽位和源 ID 为 INT32，形状为 `[T,1,2048]`，计数形状为 `[T]`。请求长度、容量和缺失计数均为 INT32，形状为 `[B]`。两个请求级缺失列表均为 INT32，形状为 `[B,32768]`。
 - 驻留预置要求同时提供六个可选张量，包括 INT8 的 `current[T,656]`、INT64 的 `positions[T]`、BOOL 的 `current_valid[T]`，以及 INT32 的 `request_slots[B]`、`req_to_token[R,S]` 和 `resident_end[R]`。行列数须满足 `2 ≤ R ≤ UINT32_MAX`、`1 ≤ S ≤ UINT32_MAX`。
 
-返回 `None`，原地更新调用方提供的输出张量。
+| 返回值 | 类型 | 说明 |
+| --- | --- | --- |
+| `None` | `NoneType` | 原地更新 `hbm_kv_bytes`、`attention_out` 和传入的 `resident_end`。 |
+
+## ascendc 后端
+
+原生 LIM 计划可通过 `native_lim_plan=True` 启用按来源读取的 gather 路径。 AscendC 后端在调用方当前 NPU stream 上提交。跨流使用时，调用方须保证访问顺序，并在算子用完张量前保持其底层存储有效。
+
+## torch_native 后端
+
+eager PyTorch 参考实现执行整份请求拷贝计划并在 CPU 上计算注意力。它直接读取 `dram_kv_bytes`，无需注册后的设备地址。
 
 ## 示例
 

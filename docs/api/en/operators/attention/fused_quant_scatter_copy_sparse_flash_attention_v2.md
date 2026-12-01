@@ -11,7 +11,13 @@ Ascend 950 is the device target. The 3510 wheel build and Meta dispatch passed.
 
 ## Signature
 
+`auto` selects `ascendc`.
+
 ```python
+from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+    fused_quant_scatter_copy_sparse_flash_attention_v2,
+)
+
 def fused_quant_scatter_copy_sparse_flash_attention_v2(
     query_nope,
     query_rope,
@@ -47,11 +53,9 @@ def fused_quant_scatter_copy_sparse_flash_attention_v2(
 
 Stage packed C8 KV for Ascend950 sparse attention. The operator updates the HBM buffer, attention output, and optional resident extents in place. Each 656-byte KV record contains FP8 NoPE data, BF16 RoPE data, and four FP32 scales. The route reads the caller's destination slots through the HBM block table.
 
-`auto` selects `ascendc`. `torch_native` applies the complete request copy plan and evaluates attention on CPU. It reads `dram_kv_bytes` directly. The six optional resident-staging tensors must be supplied together.
+The four FP32 scales dequantize four groups of 128 FP8 NoPE values. For each selected KV row, the attention score is `scale_value * (q_nope · k_nope + q_rope · k_rope)`. The output is the softmax-weighted sum of the dequantized NoPE values. Supply all six resident-staging tensors together to enable resident staging.
 
 See the [operator contract](../../../../../csrc/attention/fused_quant_scatter_copy_sparse_flash_attention/README.md).
-
-The AscendC backend launches on the caller's current NPU stream. For cross-stream use, the caller must order accesses and keep the shared tensor storage alive until the operation finishes.
 
 ## Parameters and return value
 
@@ -74,7 +78,17 @@ AscendC requires contiguous tensors. All tensors reside on the query NPU except 
 - Both block tables are INT32 `[B,P]`, each with 1–2048 columns. TopK slots and source IDs are INT32 `[T,1,2048]` with counts `[T]`. Request lengths, capacities, and miss counts are INT32 `[B]`. Both request miss lists are INT32 `[B,32768]`.
 - Resident staging requires all six optional tensors together. Supply INT8 `current[T,656]`, INT64 `positions[T]`, BOOL `current_valid[T]`, and INT32 `request_slots[B]`, `req_to_token[R,S]`, and `resident_end[R]`, with `2 ≤ R ≤ UINT32_MAX` and `1 ≤ S ≤ UINT32_MAX`.
 
-Returns `None`. The operation updates the supplied output tensors in place.
+| Return value | Type | Description |
+| --- | --- | --- |
+| `None` | `NoneType` | Updates `hbm_kv_bytes`, `attention_out`, and any supplied `resident_end` in place. |
+
+## ascendc backend
+
+For native LIM plans, `native_lim_plan=True` allows the source-aware gather path. The AscendC backend launches on the caller's current NPU stream. For cross-stream use, the caller must order accesses and keep the shared tensor storage alive until the operation finishes.
+
+## torch_native backend
+
+The eager PyTorch reference applies the complete request copy plan and computes attention on CPU. It reads `dram_kv_bytes` directly, so it does not require a registered device address.
 
 ## Example
 
