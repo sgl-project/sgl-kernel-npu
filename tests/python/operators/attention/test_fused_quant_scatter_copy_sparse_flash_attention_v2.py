@@ -9,7 +9,14 @@ from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_at
 )
 
 from tests.python.utils.accuracy import assert_accuracy
-from tests.python.utils.common import require_distinct_impls, require_test_impl
+from tests.python.utils.common import (
+    make_executor,
+    require_distinct_impls,
+    require_test_impl,
+)
+from tests.python.utils.performance import check_performance
+
+perf_shapes = [(1, 0), (4, 126)]
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +52,12 @@ def test_copy_sfa_schedule(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "device,graph", [("cpu", False), ("npu", False), ("npu", True)]
+    "device,graph",
+    [
+        pytest.param("cpu", False, id="cpu-reference"),
+        pytest.param("npu", False, id="npu-eager"),
+        pytest.param("npu", True, id="npu-graph-replay"),
+    ],
 )
 @pytest.mark.parametrize("width,prefix", [(1, 0), (4, 126)], ids=["q1", "q4"])
 def test_a5_short_staging_matches_preloaded_attention(device, graph, width, prefix):
@@ -100,8 +112,8 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
         native_lim_plan=True,
     )
 
-    def attention(cache, output, *, backend=impl, **kwargs):
-        inputs = (
+    def attention_args(cache, output):
+        return (
             nope,
             rope,
             cache,
@@ -121,6 +133,9 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
             576**-0.5,
             output,
         )
+
+    def attention(cache, output, *, backend=impl, **kwargs):
+        inputs = attention_args(cache, output)
         if output.device.type == "cpu":
             inputs = tuple(
                 value.cpu() if isinstance(value, torch.Tensor) else value
@@ -163,6 +178,18 @@ def test_a5_short_staging_matches_preloaded_attention(device, graph, width, pref
             reference = torch.empty_like(result, device="cpu")
             attention(golden.cpu(), reference, backend="torch_native")
             assert_accuracy(result.cpu(), reference)
+
+    if device == "npu" and not graph:
+        # Keep the warmed resident extent and replay the final input values.
+        executor = make_executor(
+            op,
+            attention_args(hbm, result),
+            kwargs=resident,
+            impl=impl,
+            impl_ref="torch_native",
+            accuracy_checked=True,
+        )
+        check_performance(executor, enable_perf=(width, prefix) in perf_shapes)
 
 
 def test_torch_native_c8_uses_current_rows_and_group_scales():

@@ -5,7 +5,7 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `ascendc` | 不支持 | 未验证 |
-| `torch_native` | 不支持 | Eager CPU 参考实现 |
+| `torch_native` | 不支持 | 支持 |
 
 目标设备为 Ascend 950，3510 wheel 构建及 Meta 调度验证已通过。
 
@@ -51,6 +51,8 @@ def fused_quant_scatter_copy_sparse_flash_attention_v2(
 
 完整参数约定见[算子说明](../../../../../csrc/attention/fused_quant_scatter_copy_sparse_flash_attention/README.md)。
 
+AscendC 后端在调用方当前 NPU stream 上提交。跨流使用时，调用方须保证访问顺序，并在算子用完张量前保持其底层存储有效。
+
 ## 参数和返回值
 
 | 参数 | 说明 |
@@ -65,6 +67,8 @@ def fused_quant_scatter_copy_sparse_flash_attention_v2(
 | `current`, `positions`, `current_valid`, `request_slots`, `req_to_token`, `resident_end` | 可选的驻留预置输入及原地更新的驻留范围，六个张量须一同传入。 |
 | `native_lim_plan` | 用于普通缺失条目在前、刷新条目在后的原生 LIM 计划。 |
 | `impl` | 后端选择，默认 auto。 |
+
+AscendC 支持 H 为 8、16、32、64、128。B 个请求须满足 B ≤ T ≤ 16B，块表列数为 1–2048。驻留预置所用张量须在查询设备上连续存放，包括 INT8 current [T,656]、INT64 positions [T]、BOOL current_valid [T]，以及 INT32 request_slots [B]、req_to_token [R,S] 和 resident_end [R]。
 
 返回 `None`，原地更新调用方提供的输出张量。
 

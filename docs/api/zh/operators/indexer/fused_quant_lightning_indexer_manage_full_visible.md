@@ -5,7 +5,7 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `ascendc` | 不支持 | 未验证 |
-| `torch_native` | 不支持 | Eager CPU 参考实现 |
+| `torch_native` | 不支持 | 支持 |
 
 目标设备为 Ascend 950，3510 wheel 构建及 Meta 调度验证已通过。
 
@@ -44,6 +44,8 @@ def fused_quant_lightning_indexer_manage_full_visible(
 
 完整参数约定见[算子说明](../../../../../csrc/attention/fused_quant_lightning_indexer_manage/README.md)。
 
+AscendC 后端在调用方当前 NPU stream 上提交。跨流使用时，调用方须保证访问顺序，并在算子用完张量前保持其底层存储有效。
+
 ## 参数和返回值
 
 | 参数 | 说明 |
@@ -56,6 +58,8 @@ def fused_quant_lightning_indexer_manage_full_visible(
 | `topk_sources`, `topk_slots`, `topk_miss_counts` | 每个查询的 TopK 源 ID、HBM 槽位及普通缺失计数。 |
 | `miss_sources`, `miss_slots`, `miss_counts` | 每个请求的复制计划及有效条目数，包含需刷新的当前驻留行。 |
 | `impl` | 后端选择，默认 auto。 |
+
+AscendC 要求查询为连续的 FP8 E4M3FN 张量，TND 形状为 [T,H,128]，H 为 32 或 64。B 个请求须满足 B ≤ T ≤ 14B。权重为 BF16，缩放因子为 FP32。元数据和输出为查询设备上的连续 INT32 张量。
 
 返回 `None`，原地更新调用方提供的输出张量。
 

@@ -284,9 +284,6 @@ void RunAclnn(const at::Tensor &query, at::Tensor hbmKvBytes, const at::Tensor &
          {&queryRope, &current, &positions, &currentValid, &requestSlots, &reqToToken, &residentEnd}) {
         if (tensor->has_value()) owners.push_back(**tensor);
     }
-    for (const auto &tensor : owners) {
-        if (tensor.device().is_privateuseone()) tensor.record_stream(stream);
-    }
     auto aclStream = stream.stream(false);
     // Workspace reuse follows the allocation stream's submission order.
     void *workspacePtr = workspaceSize ? workspace.data_ptr() : nullptr;

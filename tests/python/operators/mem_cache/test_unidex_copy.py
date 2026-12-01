@@ -13,14 +13,18 @@ from tests.python.utils.common import (
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
-perf_shape = [(576, 2048)]
+perf_shape = [(576, 2048), (656, 2048)]
 exact = {dtype: AccuracyStandard(0, 0) for dtype in ("torch.float16", "torch.int8")}
 
 
 def generate_data(shape, dtype=torch.float16):
     width, mappings = shape
     if mappings == 2048:
-        src = torch.randn(1, mappings, 1, width, dtype=torch.float16)
+        shape = (1, mappings, 1, width)
+        if dtype == torch.int8:
+            src = torch.randint(-128, 128, shape, dtype=dtype)
+        else:
+            src = torch.randn(shape, dtype=dtype)
         dst = torch.full_like(src, -1)
         dst_index = torch.arange(mappings, dtype=torch.int64)
         return src, dst, dst_index.flip(0), dst_index, dst_index % 2 == 0, 2, 2
@@ -43,6 +47,7 @@ def generate_data(shape, dtype=torch.float16):
         pytest.param((32, 4), "dst", torch.float16, id="raw-destination"),
         pytest.param((32, 4), "both", torch.float16, id="raw-both"),
         pytest.param(perf_shape[0], None, torch.float16, id="deepseek-v3-2-mla-row"),
+        pytest.param(perf_shape[1], None, torch.int8, id="packed-c8-npu-copy"),
     ],
 )
 def test_unidex_copy(shape, raw_mode, dtype):
@@ -97,9 +102,24 @@ def test_unidex_copy_registered_shm(direction, width, dtype):
     source_cpu = torch.arange(4 * width, dtype=torch.int32, device="cpu")
     source_cpu = source_cpu.to(dtype).reshape(4, width)
     expected = torch.full_like(source_cpu, -1)
-    host_tensor, _, address = create_shm_tensor(
-        source_cpu.shape, source_cpu.dtype, device_id
-    )
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation is Generation.ARCH35:
+        from sgl_kernel_npu.operators.mem_cache.memfabric.host_memory import (
+            register_acl_host_memory,
+            uninitialize_host_memory,
+        )
+
+        host_tensor = torch.empty_like(source_cpu)
+        address = register_acl_host_memory(host_tensor).device_ptr
+        release = uninitialize_host_memory
+    else:
+        host_tensor, _, address = create_shm_tensor(
+            source_cpu.shape, source_cpu.dtype, device_id
+        )
+
+        def release():
+            free_shm(device_id)
 
     try:
         if direction == "h2d":
@@ -131,7 +151,7 @@ def test_unidex_copy_registered_shm(direction, width, dtype):
         assert_accuracy(dst.cpu(), expected, exact)
     finally:
         torch.npu.synchronize()
-        free_shm(device_id)
+        release()
 
 
 @pytest.mark.extra_checks

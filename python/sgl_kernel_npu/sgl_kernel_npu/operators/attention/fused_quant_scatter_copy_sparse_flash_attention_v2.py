@@ -7,6 +7,7 @@ from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _OP = "attention.fused_quant_scatter_copy_sparse_flash_attention_v2"
 _SUPPORTED_GENERATIONS = (Generation.ARCH35,)
+_torch_native_fn = None
 
 
 @register_impl(_OP, "auto", supported_generations=_SUPPORTED_GENERATIONS)
@@ -19,11 +20,14 @@ def _ascendc_impl(*args, **kwargs) -> None:
 
 @register_impl(_OP, "torch_native", supported_generations=_SUPPORTED_GENERATIONS)
 def _torch_native_impl(*args, **kwargs) -> None:
-    from ...implementation.torch_native.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
-        fused_quant_scatter_copy_sparse_flash_attention_v2 as reference,
-    )
+    global _torch_native_fn
+    if _torch_native_fn is None:
+        from ...implementation.torch_native.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+            fused_quant_scatter_copy_sparse_flash_attention_v2 as reference,
+        )
 
-    reference(*args, **kwargs)
+        _torch_native_fn = reference
+    _torch_native_fn(*args, **kwargs)
 
 
 @register_operator(_OP)
