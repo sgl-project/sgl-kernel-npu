@@ -7,6 +7,10 @@
 #include <acl/acl.h>
 #include <c10/core/DeviceGuard.h>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <sstream>
 #include <torch/library.h>
 #include <torch_npu/csrc/core/npu/NPUCachingAllocator.h>
 #include <torch_npu/csrc/core/npu/NPUFormat.h>
@@ -27,17 +31,89 @@ constexpr int64_t kRope = 64;
 constexpr int64_t kTopk = 2048;
 constexpr int64_t kWindow = 128;
 
+// Decode an ACL storage format for the error message. Numeric literals keep the
+// message independent of the ACL header revision the wheel was built against.
+const char *format_hint(int64_t format)
+{
+    switch (format) {
+        case 0:
+            return "NCHW";
+        case 1:
+            return "NHWC";
+        case 2:
+            return "ND";
+        case 3:
+            return "NC1HWC0";
+        case 4:
+            return "FRACTAL_Z";
+        case 29:
+            return "FRACTAL_NZ";
+        default:
+            return "other";
+    }
+}
+
+// One-shot layout dump: LOOPLM_DUAL_BANK_DEBUG=1 prints the shape, strides and
+// NPU storage format of the first launch's inputs (16 lines, then silent), so a
+// single failing run identifies every offending tensor instead of only the first
+// one that trips a check.
+void debug_dump(const char *name, const at::Tensor &tensor)
+{
+    static const bool enabled = std::getenv("LOOPLM_DUAL_BANK_DEBUG") != nullptr;
+    static int budget = 16;
+    if (!enabled || budget-- <= 0) {
+        return;
+    }
+    const auto format = static_cast<int64_t>(at_npu::native::get_npu_format(tensor));
+    std::ostringstream line;
+    line << "[looplm_dual_bank] " << name << " dtype=" << tensor.scalar_type() << " sizes=" << tensor.sizes()
+         << " strides=" << tensor.strides() << " offset=" << tensor.storage_offset() << " format=" << format << "["
+         << format_hint(format) << "] contig=" << tensor.is_contiguous()
+         << " ptr%32=" << (reinterpret_cast<uintptr_t>(tensor.data_ptr()) % 32);
+    std::cout << line.str() << std::endl;
+}
+
+// Every condition is checked on its own and reports the observed value, so a
+// failed launch names the exact cause. The previous catch-all
+// "must use contiguous base-format storage" merged the stride check and the NPU
+// format check, which made the two indistinguishable from the message alone.
 void check_input(const at::Tensor &tensor, c10::Device device, at::ScalarType dtype, const char *name)
 {
-    TORCH_CHECK(tensor.device() == device, name, " must be on the query NPU");
-    TORCH_CHECK(tensor.scalar_type() == dtype, name, " has an unsupported dtype");
-    auto format = at_npu::native::get_npu_format(tensor);
-    TORCH_CHECK(tensor.is_contiguous() && (format == ACL_FORMAT_ND || format == ACL_FORMAT_NCHW), name,
-                " must use contiguous base-format storage");
-    TORCH_CHECK(!tensor.requires_grad(), "cce::looplm_dual_bank_sparse_attention is forward-only");
+    debug_dump(name, tensor);
+    TORCH_CHECK(tensor.device() == device, name, " must be on the query NPU: got device=", tensor.device(),
+                " expected=", device);
+    TORCH_CHECK(tensor.scalar_type() == dtype, name, " has an unsupported dtype: got ", tensor.scalar_type(),
+                " expected=", dtype);
+    TORCH_CHECK(!tensor.requires_grad(), name, " must not require grad (this operator is forward-only)");
+    // A row stride wider than the innermost dimension means the tensor is a slice
+    // of a packed buffer (SGLang's MLA pool keeps one 576-wide row per token:
+    // 512 latent + 64 rope), which the kernel cannot address with its fixed row
+    // stride. Printing the strides makes that case identifiable at a glance.
+    TORCH_CHECK(tensor.is_contiguous(), name, " must be contiguous: sizes=", tensor.sizes(),
+                " strides=", tensor.strides(),
+                " (a stride wider than the last dim means a slice of a packed buffer)");
+    const auto format = static_cast<int64_t>(at_npu::native::get_npu_format(tensor));
+    TORCH_CHECK(format == ACL_FORMAT_ND || format == ACL_FORMAT_NCHW, name,
+                " must use base-format (ND/NCHW) storage: get_npu_format=", format, " [", format_hint(format),
+                "]; 29/FRACTAL_NZ needs a base-format view or an NZ-aware gather");
     const auto alignment = dtype == at::kBFloat16 ? 32 : alignof(int32_t);
-    TORCH_CHECK(reinterpret_cast<uintptr_t>(tensor.data_ptr()) % alignment == 0, name,
-                " has an unaligned base address");
+    const auto address = reinterpret_cast<uintptr_t>(tensor.data_ptr());
+    TORCH_CHECK(address % alignment == 0, name, " has an unaligned base address: data_ptr % ", alignment, " = ",
+                address % alignment);
+}
+
+// A KV/KR pool is [P, Bs, 1, width] in one of two shapes: a densely packed
+// tensor (row stride == width) or a slice of a packed row (row stride > width).
+// Reporting the per-dimension observations separates those two from a format
+// problem without another rebuild.
+void check_pool(const at::Tensor &pool, c10::Device device, int64_t width, const char *name)
+{
+    TORCH_CHECK(pool.dim() == 4, name, " must be 4-D [P,Bs,1,", width, "]: got dim=", pool.dim(),
+                " sizes=", pool.sizes());
+    TORCH_CHECK(pool.size(2) == 1, name, " must hold one KV head (size(2)==1): got sizes=", pool.sizes());
+    TORCH_CHECK(pool.size(3) == width, name, " last dim must be ", width, ": got sizes=", pool.sizes());
+    TORCH_CHECK(pool.size(1) >= 1, name, " page size (size(1)) must be >= 1: got sizes=", pool.sizes());
+    check_input(pool, device, at::kBFloat16, name);
 }
 
 std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention_npu(
@@ -48,43 +124,47 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention
 {
     const auto device = query.device();
     TORCH_CHECK(device.type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
-    TORCH_CHECK(query.dim() == 3 && query.size(0) >= 1, "query must be [T,H,D] with T>=1");
+    TORCH_CHECK(query.dim() == 3 && query.size(0) >= 1, "query must be [T,H,D] with T>=1: got sizes=",
+                query.sizes());
     const int64_t tokens = query.size(0), heads = query.size(1);
-    TORCH_CHECK(heads == kHeads, "cce backend requires 64 heads");
-    TORCH_CHECK(query.size(2) == kLatent, "cce backend requires D=512");
+    TORCH_CHECK(heads == kHeads, "cce backend requires 64 heads: got sizes=", query.sizes());
+    TORCH_CHECK(query.size(2) == kLatent, "cce backend requires D=512: got sizes=", query.sizes());
     TORCH_CHECK(query_rope.dim() == 3 && query_rope.size(0) == tokens && query_rope.size(1) == heads &&
                     query_rope.size(2) == kRope,
-                "query_rope must be [T,H,64]");
-    TORCH_CHECK(std::isfinite(scale) && scale > 0, "scale must be a positive finite number");
+                "query_rope must be [T,H,64] matching the query: got sizes=", query_rope.sizes());
+    TORCH_CHECK(std::isfinite(scale) && scale > 0, "scale must be a positive finite number: got ", scale);
     check_input(query, device, at::kBFloat16, "query");
     check_input(query_rope, device, at::kBFloat16, "query_rope");
-    for (const auto *pool : {&prefix_kv, &current_kv}) {
-        TORCH_CHECK(pool->dim() == 4 && pool->size(2) == 1 && pool->size(3) == kLatent,
-                    "kv pools must be [P,Bs,1,512]");
-        check_input(*pool, device, at::kBFloat16, "kv pool");
-    }
-    for (const auto *pool : {&prefix_kr, &current_kr}) {
-        TORCH_CHECK(pool->dim() == 4 && pool->size(2) == 1 && pool->size(3) == kRope, "kr pools must be [P,Bs,1,64]");
-        check_input(*pool, device, at::kBFloat16, "kr pool");
-    }
+    // Distinct names per pool: the old code reused "kv pool" for both latent
+    // pools, so a failure never said which bank it came from.
+    check_pool(prefix_kv, device, kLatent, "prefix_kv");
+    check_pool(current_kv, device, kLatent, "current_kv");
+    check_pool(prefix_kr, device, kRope, "prefix_kr");
+    check_pool(current_kr, device, kRope, "current_kr");
     const int64_t page_size = prefix_kv.size(1);
-    TORCH_CHECK(page_size >= 1 && current_kv.size(1) == page_size, "both banks must share one page size");
+    TORCH_CHECK(page_size >= 1 && current_kv.size(1) == page_size, "both banks must share one page size: prefix_kv=",
+                prefix_kv.sizes(), " current_kv=", current_kv.sizes());
     TORCH_CHECK(topk_indices.dim() == 3 && topk_indices.size(0) == tokens && topk_indices.size(1) == 1 &&
                     topk_indices.size(2) == kTopk,
-                "topk_indices must be [T,1,2048]");
+                "topk_indices must be [T,1,2048] with T matching the query token count (", tokens,
+                "): got sizes=", topk_indices.sizes());
     check_input(topk_indices, device, at::kInt, "topk_indices");
     TORCH_CHECK(window_indices.dim() == 3 && window_indices.size(0) == tokens && window_indices.size(1) == 1 &&
                     window_indices.size(2) == kWindow,
-                "window_indices must be [T,1,128]");
+                "window_indices must be [T,1,128] with T matching the query token count (", tokens,
+                "): got sizes=", window_indices.sizes());
     check_input(window_indices, device, at::kInt, "window_indices");
     TORCH_CHECK(block_table.dim() == 2 && block_table.size(0) >= 1 && block_table.size(1) >= 1,
-                "block_table must be [B,max_pages]");
+                "block_table must be [B,max_pages]: got sizes=", block_table.sizes());
     const int64_t batch = block_table.size(0), max_pages = block_table.size(1);
     check_input(block_table, device, at::kInt, "block_table");
-    TORCH_CHECK(actual_seq_qlen.dim() == 1 && actual_seq_qlen.numel() == batch, "actual_seq_qlen must be [B]");
+    TORCH_CHECK(actual_seq_qlen.dim() == 1 && actual_seq_qlen.numel() == batch,
+                "actual_seq_qlen must be [B] with B = block_table.size(0) (", batch, "): got sizes=",
+                actual_seq_qlen.sizes());
     check_input(actual_seq_qlen, device, at::kInt, "actual_seq_qlen");
     TORCH_CHECK(actual_seq_lengths_kv.dim() == 1 && actual_seq_lengths_kv.numel() == batch,
-                "actual_seq_lengths_kv must be [B]");
+                "actual_seq_lengths_kv must be [B] with B = block_table.size(0) (", batch, "): got sizes=",
+                actual_seq_lengths_kv.sizes());
     check_input(actual_seq_lengths_kv, device, at::kInt, "actual_seq_lengths_kv");
     // Value-level invariants (sum(actual_seq_qlen) == T, per-request
     // kv_len <= max_pages*Bs, page ids inside the pools) are caller
