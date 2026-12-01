@@ -12,6 +12,7 @@ extern "C" __global__ __aicore__ void sgl_fused_quant_lightning_indexer_manage(
     GM_ADDR missSlots, GM_ADDR missCounts, GM_ADDR slotPoolOut, GM_ADDR workspace, GM_ADDR tiling)
 {
 #if (__CCE_AICORE__ == 310)
+    REGISTER_TILING_DEFAULT(FusedQuantLightningIndexerManageTilingData);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     // The Torch adapter binds both slot pool arguments to the same storage.
     (void)slotPoolOut;
