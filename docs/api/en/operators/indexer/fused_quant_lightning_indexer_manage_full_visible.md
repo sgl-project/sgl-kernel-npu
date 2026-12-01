@@ -1,12 +1,65 @@
 # fused_quant_lightning_indexer_manage_full_visible
 
+## Hardware support
+
+| Implementation | arch22 | arch35 |
+| --- | --- | --- |
+| `ascendc` | Unsupported | Unverified |
+| `torch_native` | Unsupported | Eager CPU reference |
+
+Ascend 950 is the device target. The 3510 wheel build and Meta dispatch passed.
+
+## Signature
+
+```python
+def fused_quant_lightning_indexer_manage_full_visible(
+    query,
+    weights,
+    key,
+    query_scale,
+    key_scale,
+    block_table,
+    query_ends,
+    lengths,
+    cache_tokens,
+    request_state,
+    pool_entries,
+    slot_pool,
+    topk_sources,
+    topk_slots,
+    topk_miss_counts,
+    miss_sources,
+    miss_slots,
+    miss_counts,
+    *,
+    impl="auto",
+) -> None: ...
+```
+
+## Description
+
 Compute causal TopK from FP8 index keys, update the resident slot map, and publish one copy plan per request on Ascend950. Inputs use TND query rows and page-128 index keys. The operator writes the slot map, TopK routes, and miss outputs in place.
 
 `auto` selects `ascendc`. `torch_native` runs an eager PyTorch reference on CPU. It uses a deterministic order for equal scores and can choose different filler tokens or replacement slots from the kernel. The copy plan and slot map describe the same resulting allocation.
 
 See the [operator contract](../../../../../csrc/attention/fused_quant_lightning_indexer_manage/README.md).
 
-## Usage example
+## Parameters and return value
+
+| Parameter | Description |
+| --- | --- |
+| `query`, `weights`, `query_scale` | TND FP8 queries, per-head weights, and query scales. |
+| `key`, `key_scale`, `block_table` | Page-128 FP8 index keys, scales, and the physical page table. |
+| `query_ends`, `lengths` | Cumulative query ends and final causal KV lengths by request. |
+| `cache_tokens`, `request_state`, `pool_entries` | Page-aligned capacities, residency states, and slot-map rows by request. |
+| `slot_pool` | In-place INT32 source-to-slot map. Keep it live across graph replay. |
+| `topk_sources`, `topk_slots`, `topk_miss_counts` | Per-query TopK source IDs, HBM slots, and ordinary miss counts. |
+| `miss_sources`, `miss_slots`, `miss_counts` | Per-request copy plan and valid count, including retained current rows that need refresh. |
+| `impl` | Backend selector. The default is auto. |
+
+Returns `None`. The operation updates the supplied output tensors in place.
+
+## Example
 
 ```python
 import torch

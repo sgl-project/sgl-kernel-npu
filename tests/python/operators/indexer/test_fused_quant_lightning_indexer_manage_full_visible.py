@@ -4,7 +4,13 @@ from sgl_kernel_npu.operators.indexer.fused_quant_lightning_indexer_manage_full_
     fused_quant_lightning_indexer_manage_full_visible,
 )
 
-from tests.python.utils.common import require_test_impl
+from tests.python.utils.common import require_distinct_impls, require_test_impl
+
+
+@pytest.fixture(autouse=True)
+def cpu_reference_device():
+    with torch.device("cpu"):
+        yield
 
 
 @pytest.mark.parametrize("width", [1, 4])
@@ -191,6 +197,7 @@ def test_a5_fused_lim_matches_torch_native_topk_and_resident_plan(
     q_index = q_index_cpu.to(device)
     state = torch.tensor([-3, -2], dtype=dtype, device=device)
     op = fused_quant_lightning_indexer_manage_full_visible
+    require_distinct_impls(op, "ascendc", "torch_native")
     args = (
         q_index,
         weights,
