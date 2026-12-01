@@ -3,6 +3,7 @@
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
+_triton_small_page_fn = None
 _torch_native_fn = None
 
 
@@ -32,6 +33,28 @@ def _triton_impl(
         page_size,
         out_indices,
         max_num_extend_tokens,
+    )
+
+
+@register_impl("mem_cache.alloc_extend_indices", "triton_small_page")
+def _triton_small_page_impl(
+    pre_lens,
+    seq_lens,
+    last_loc,
+    free_pages,
+    page_size,
+    out_indices,
+    max_num_extend_tokens,
+):
+    global _triton_small_page_fn
+    if _triton_small_page_fn is None:
+        from ...implementation.triton.mem_cache.alloc_extend_indices_small_page import (
+            alloc_extend_indices,
+        )
+
+        _triton_small_page_fn = alloc_extend_indices
+    return _triton_small_page_fn(
+        pre_lens, seq_lens, last_loc, free_pages, page_size, out_indices
     )
 
 
@@ -82,10 +105,10 @@ def alloc_extend_indices(
         seq_lens (Tensor): Contiguous INT32/INT64 [batch] target lengths, at least pre_lens. Default: Required.
         last_loc (Tensor): Contiguous integer [batch] last occupied slot; -1 for empty prefixes. Default: Required.
         free_pages (Tensor): Contiguous integer [pages] free page IDs, sufficient for all extensions. Default: Required.
-        page_size (int): Positive power-of-two slots per page. Default: Required.
+        page_size (int): Number of slots per page, greater than zero. Default: Required.
         out_indices (Tensor): Writable integer [sum(seq_lens-pre_lens)] packed slots. Default: Required.
-        max_num_extend_tokens (int): Upper bound on each request's appended token count. Default: Required.
-        impl (str): auto selects triton; explicit backend selection. Default: 'auto'.
+        max_num_extend_tokens (int): Upper bound on each request's appended token count. triton_small_page reads the actual counts from the length tensors. Default: Required.
+        impl (str): auto selects triton. SGLang uses triton_small_page for batches needing fewer than 200 new pages. torch_native provides the reference implementation. Default: 'auto'.
 
     Returns:
         Writes out_indices in place.

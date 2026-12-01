@@ -4,6 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
+| `triton_small_page` | 支持 | 未验证 |
 | `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
@@ -42,10 +43,10 @@ def alloc_extend_indices(
 | `seq_lens` | Tensor | `Required` | 连续 INT32/INT64 目标长度 [batch]，不小于 pre_lens。 |
 | `last_loc` | Tensor | `Required` | 连续整数末尾占用槽 [batch]，空前缀使用 -1。 |
 | `free_pages` | Tensor | `Required` | 连续整数空闲页 ID [pages]，须满足所有追加需求。 |
-| `page_size` | int | `Required` | 每页槽数，须为正的二次幂。 |
+| `page_size` | int | `Required` | 每页的槽位数，须大于零。 |
 | `out_indices` | Tensor | `Required` | 可写整数打包槽 [sum(seq_lens-pre_lens)]。 |
-| `max_num_extend_tokens` | int | `Required` | 每个请求追加 token 数的上界。 |
-| `impl` | str | `'auto'` | auto 选择 triton；可显式选择后端。 |
+| `max_num_extend_tokens` | int | `Required` | 每个请求追加 token 数的上界，默认 Triton 后端用它确定循环次数。 |
+| `impl` | str | `'auto'` | `auto` 选择 `triton`，也可显式选择 `triton_small_page` 或 `torch_native`。 |
 
 | 返回值 | 类型 | 说明 |
 | --- | --- | --- |
@@ -54,6 +55,11 @@ def alloc_extend_indices(
 ## triton 后端
 
 - 每个请求启动一个 program，依次填充已有页的剩余位置、新的完整页及末尾部分页。
+- 已在 arch22、Triton-Ascend 3.6.0 上验证每页 96 和 128 个槽位。
+
+## triton_small_page 后端
+
+SGLang 在整个批次需要分配的新 KV 页少于 200 个时选择此后端。200 是框架选择实现的经验阈值。每个请求从长度张量读取实际追加的 token 数。页大小和长度类型固定时，不同批大小、追加长度以及空闲页和末尾位置张量的指针偏移均可复用同一份编译结果。已测试每页 96 和 128 个槽位。
 
 ## torch_native 后端
 
