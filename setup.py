@@ -34,6 +34,11 @@ def arguments(argv=None):
         help="AICORE/AICPU/HOST RUN installer or complete sgl-kernel-npu wheel",
     )
     parser.add_argument("-j", "--jobs", type=int, help="parallel compilation jobs")
+    parser.add_argument(
+        "--dcp-shmem-root",
+        type=Path,
+        help="optionally build DCP SHMEM kernels; path containing include/, src/ and lib/libshmem.so",
+    )
     third_party = parser.add_mutually_exclusive_group()
     third_party.add_argument(
         "--third-party",
@@ -59,6 +64,10 @@ def arguments(argv=None):
         help="remove this build's intermediates; used alone, clean and exit",
     )
     args = parser.parse_args(argv)
+    if args.dcp_shmem_root and (
+        args.arch_version != "2201" or args.artifact != "wheel" or args.plan
+    ):
+        parser.error("--dcp-shmem-root requires an arch2201 wheel build")
     if args.cann_version and not args.plan:
         parser.error("--cann-version is only available with --plan")
     if not args.arch_version and argv != ["--make-clean"]:
@@ -85,7 +94,7 @@ def main(argv=None):
     if (PROJECT_ROOT / "build").is_symlink():
         raise RuntimeError("Refusing a symlinked build root")
     if args.make_clean:
-        for name in ("cann", "torch", "wheel"):
+        for name in ("cann", "torch", "wheel", "dcp_shmem"):
             _remove_tree(PROJECT_ROOT / "build" / name)
         if not args.arch_version:
             print("sgl-kernel-npu intermediates removed")
@@ -134,6 +143,10 @@ def main(argv=None):
         package = build_torch(
             native_build, args.arch_version, jobs=args.jobs, dependencies=dependencies
         )
+        if args.dcp_shmem_root:
+            from build_tools.dcp_shmem import build_dcp_shmem
+
+            build_dcp_shmem(package, args.dcp_shmem_root)
         wheel = build_wheel(package)
         destination = output / wheel.name
         shutil.copy2(wheel, destination)
