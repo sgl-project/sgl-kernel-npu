@@ -13,7 +13,7 @@ from tests.python.utils.performance import check_performance
 
 @pytest.fixture(autouse=True)
 def require_lim_backend():
-    require_test_impl(fused_lightning_indexer_manage, "ascendc")
+    require_test_impl(fused_lightning_indexer_manage, "auto")
 
 
 @pytest.fixture(autouse=True)
@@ -351,7 +351,7 @@ def test_registered_lim_backends_select_the_same_resident_tokens(state):
         fused_lightning_indexer_manage,
         args,
         kwargs={"full_visible": True},
-        impl="ascendc",
+        impl="auto",
     )
 
     def run_reference():

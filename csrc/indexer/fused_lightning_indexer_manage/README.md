@@ -69,11 +69,10 @@ python -m pytest tests/python/operators/indexer/test_fused_lightning_indexer_man
 
 The tests cover TopK/slot consistency, cold fill, steady misses, request reuse,
 short sequences, rewritten residents and graph replay on an available Ascend NPU.
-The cross-backend test compares selected source sets and miss counts and checks
-the native source-to-resident mapping independently. Slot assignment and tie
-order may differ across implementations. The vendor check is supplementary:
-`torch_npu.npu_lightning_indexer` supplies causal TopK only and does not return
-LIM's resident state, destination slots or copy plans.
+Tests call the public LIM API. The cross-backend test compares selected source
+sets and miss counts against the eager LIM reference and checks the device
+source-to-resident mapping independently. Slot assignment and tie order may
+differ across implementations.
 
 ## Provenance
 
@@ -81,9 +80,8 @@ The device implementation comes from vllm-project/vllm-ascend commit
 `3326f350c0de30a5170b86ecfce851322e3216e6` (PR #16640). The files under
 `op_kernel/upstream/` follow the repository's formatting. Four headers also
 add full-visible causal score masking, rewritten-resident refresh, and bounded
-eviction with explicit vector-tail padding. `upstream.json` is the audit record
-for original hashes, source paths and source adaptations. The build and runtime
-do not consume it.
+eviction with explicit vector-tail padding. See the [original device sources](https://github.com/vllm-project/vllm-ascend/tree/3326f350c0de30a5170b86ecfce851322e3216e6/csrc/attention/fused_lightning_indexer_manage/op_kernel)
+for the imported paths and Git history.
 The new host path replaces the aclnn adapter,
 generated operator package, and generated tiling registration. The imported files retain their copyright notices. See the
 [upstream Apache-2.0 license](https://github.com/vllm-project/vllm-ascend/blob/3326f350c0de30a5170b86ecfce851322e3216e6/LICENSE)
