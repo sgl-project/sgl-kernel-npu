@@ -2,12 +2,12 @@
 
 ## Hardware support
 
-| Implementation | arch22 (A3) | arch35 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| triton | Supported | Unverified |
-| torch_native | Supported | Unverified |
+| `triton` | Supported | Unverified |
+| `torch_native` | Supported | Unverified |
 
-All six operator tests passed on Ascend A3 (`Ascend910_9362`) with CANN 9.2.0 B050. They compare CKV and KPE source and destination byte addresses, lengths, and descriptor counts between Triton and `torch_native` for 0, 31, 32, 33, 64, and 65 rows. The nonempty cases also check Triton graph replay after row indices and validity masks change.
+All six operator tests passed on Ascend A3 (`Ascend910_9362`) with CANN 9.2.0 B050. They compare CKV and KPE source and destination byte addresses, lengths, and descriptor counts between Triton and `torch_native` for 0, 31, 32, 33, 64, and 65 rows. The nonempty cases also check Triton graph replay after row indices and validity masks change. A2 remains unverified.
 
 ## Signature
 
