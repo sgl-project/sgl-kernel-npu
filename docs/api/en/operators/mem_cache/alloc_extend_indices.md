@@ -4,9 +4,11 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton_small_page` | Supported | Unverified |
+| `triton_small_page` | Supported | Supported |
 | `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
+
+The small-page Triton kernel passed all four regression cases on Ascend 950DT with CANN 9.2.0 B050, covering page sizes 96 and 128, both length dtypes, and compiler specialization reuse.
 
 ## Signature
 
