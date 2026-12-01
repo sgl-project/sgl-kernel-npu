@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | Supported | Unsupported |
-| `torch_native` | Supported | Unsupported |
+| `ascendc` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Signature
 
@@ -50,11 +50,11 @@ All tensors must be contiguous. Index and mask tensors are on the same NPU. Endp
 ## ascendc backend
 
 - Copies bytes directly between NPU buffers or between NPU and registered host memory.
-- Keep overridden addresses valid until work on the current stream completes. Use [`create_shm_tensor`](shm_allocator.md) and `free_shm` from `sgl_kernel_npu.operators.mem_cache` to manage registered shared memory.
+- Keep overridden addresses valid until work on the current stream completes. Use [`create_shm_tensor`](shm_allocator.md) and `free_shm` for registered shared memory on arch22. On arch35, supply the device-visible address of Host storage registered through ACL or MemFabric.
 
 ## torch_native backend
 
-- Uses PyTorch indexing to copy valid rows between Tensor-backed buffers. This implementation uses the Tensor addresses.
+- Uses PyTorch indexing to copy valid rows between Tensor-backed buffers. It uses tensor storage. Select AscendC for raw address overrides.
 
 ## Example
 

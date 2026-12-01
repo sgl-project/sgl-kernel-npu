@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | 支持 | 不支持 |
-| `torch_native` | 支持 | 不支持 |
+| `ascendc` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数签名
 
@@ -50,11 +50,11 @@ def unidex_copy_inplace(
 ## ascendc 后端
 
 - 直接在 NPU 缓冲区之间或 NPU 与已注册的主机内存之间按字节复制。
-- 调用者须保证覆盖地址在当前流执行完成前有效。可通过 `sgl_kernel_npu.operators.mem_cache` 中的 [`create_shm_tensor`](shm_allocator.md) 和 `free_shm` 管理注册的共享内存。
+- 原始地址须在当前流上的拷贝完成前保持有效。arch22 可使用 [`create_shm_tensor`](shm_allocator.md) 和 `free_shm` 管理注册共享内存。arch35 须传入 ACL 或 MemFabric 注册后设备可见的 Host 地址。
 
 ## torch_native 后端
 
-- 用 PyTorch 索引复制有效行，读写地址来自源和目标张量。
+- 用 PyTorch 索引复制有效行，读写地址来自源和目标张量。传入原始地址覆盖时请选择 AscendC。
 
 ## 示例
 
