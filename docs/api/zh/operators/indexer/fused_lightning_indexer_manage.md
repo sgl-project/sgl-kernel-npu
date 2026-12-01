@@ -5,7 +5,7 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `ascendc` | 未验证 | 不支持 |
-| `torch_native` | CPU 参考实现（eager） | 不支持 |
+| `torch_native` | 支持 | 不支持 |
 
 ## 接口
 
@@ -33,11 +33,11 @@ def fused_lightning_indexer_manage(
 
 | 参数 | 约定 |
 | --- | --- |
-| `index_weights`、`query`、`index_key_cache` | FP16 或 BF16 张量，形状分别为 `[T, H]`、`[T, H, 128]`、`[P, 128, 1, 128]`。 |
-| `index_block_table` | 索引 K 的页表，int32 `[B, L]`。 |
+| `index_weights`、`query`、`index_key_cache` | FP16 或 BF16 张量，形状分别为 `[T, H]`、`[T, H, 128]`、`[P, 128, 1, 128]`。原生后端要求 `H=32` 或 `H=64`，且 `B <= T <= 14*B`。 |
+| `index_block_table` | 索引 K 的页表，int32 `[B, L]`，其中 `B > 0` 且 `1 <= L <= 16384`。 |
 | `actual_seq_lengths_query`、`actual_seq_lengths_key`、`offload_seq_lengths_key` | int32 `[B]`，分别是累计查询结束位置、实际键长度和卸载键长度。卸载行的两个键长度必须相等。 |
 | `num_cache_tokens`、`request_state`、`req_pool_entries` | int32 `[B]`，分别是常驻容量、请求状态和持久槽映射的行号。 |
-| `cache_slots_pool` | 原地更新的 int32 `[R, S]` 编码槽映射。 |
+| `cache_slots_pool` | 原地更新的 int32 `[R, L*128]` 编码槽映射，其中 `R > 0`。 |
 | `topk_src_ids`、`topk_dst_slots`、`topk_miss_counts` | 原地写入的查询计划，形状为 `[T, 2048]`、`[T, 2048]`、`[T]`，均为 int32。 |
 | `miss_src_ids`、`miss_dst_slots`、`miss_counts` | 原地写入的请求搬运计划，形状为 `[B, 32768]`、`[B, 32768]`、`[B]`，均为 int32。 |
 
@@ -47,6 +47,8 @@ def fused_lightning_indexer_manage(
 ## ascendc 后端
 
 直接调用 wheel 的 native LIM 绑定。精度测试用独立的 CPU 热点集合和缓存模型核对槽位计划。
+
+LIM 在调用方当前的 NPU 流上执行。调用方需要保证跨流访问顺序，并维持张量存储的生命周期直到 LIM 用完。
 
 ## torch_native 后端
 

@@ -165,3 +165,98 @@ def test_torch_native_restores_short_history_and_stages_current_in_split_cache()
         torch.testing.assert_close(
             attention[1], torch.full_like(attention[1], 10 / 129)
         )
+
+
+@pytest.mark.parametrize(
+    "full_visible", [True, False], ids=["lim-topk", "legacy-dense"]
+)
+def test_fully_resident_q4_uses_the_selected_slots_for_lim(full_visible):
+    from sgl_kernel_npu.operators.attention import (
+        fused_scatter_copy_sparse_flash_attention_split as copy_sfa,
+    )
+    from sgl_kernel_npu.operators.indexer import fused_lightning_indexer_manage
+
+    from tests.python.utils.common import require_test_impl
+
+    require_test_impl(copy_sfa, "torch_native")
+    require_test_impl(fused_lightning_indexer_manage, "torch_native")
+    with torch.device("cpu"):
+        width, length, capacity = 4, 3072, 8192
+        query_end = torch.tensor([width], dtype=torch.int32)
+        lengths = torch.tensor([length], dtype=torch.int32)
+        zero = torch.zeros(1, dtype=torch.int32)
+        misses = torch.empty_like(zero)
+        pages = torch.arange(capacity // 128, dtype=torch.int32)[None]
+        index_query = torch.zeros((width, 32, 128), dtype=torch.float16)
+        index_query[..., 0] = 1
+        index_keys = torch.zeros(
+            (capacity // 128, 128, 1, 128), dtype=index_query.dtype
+        )
+        index_keys.view(-1, 128)[:2048, 0] = 1
+        weights = torch.ones((width, 32), dtype=index_query.dtype)
+        sources = torch.empty((width, 2048), dtype=torch.int32)
+        selected = torch.empty_like(sources)
+        topk_misses = torch.empty(width, dtype=torch.int32)
+        plan = torch.full((1, 32768), -1, dtype=torch.int32)
+        miss_slots = torch.full_like(plan, -1)
+        fused_lightning_indexer_manage(
+            weights,
+            index_query,
+            index_keys,
+            pages,
+            query_end,
+            lengths,
+            zero,
+            zero,
+            torch.tensor([-3], dtype=torch.int32),
+            zero,
+            torch.full((1, capacity), -1, dtype=torch.int32),
+            sources,
+            selected,
+            topk_misses,
+            plan,
+            miss_slots,
+            misses,
+            impl="torch_native",
+        )
+        expected_slots = torch.arange(2048, dtype=torch.int32).expand_as(selected)
+        torch.testing.assert_close(selected.sort(dim=1).values, expected_slots)
+        assert not topk_misses.any() and misses.item() == 0
+
+        ckv = torch.zeros((capacity // 128, 128, 1, 512), dtype=torch.float16)
+        rope = torch.zeros((*ckv.shape[:-1], 64), dtype=ckv.dtype)
+        ckv.view(-1, 512)[2048:length, 0] = 3
+        query = torch.zeros((width, 8, 512), dtype=ckv.dtype)
+        query_rope = torch.zeros((width, 8, 64), dtype=ckv.dtype)
+        output = torch.empty_like(query)
+        copy_sfa(
+            query,
+            query_rope,
+            ckv,
+            rope,
+            query_end,
+            lengths,
+            zero,
+            sources,
+            selected,
+            topk_misses,
+            plan,
+            miss_slots,
+            misses,
+            pages,
+            torch.zeros((1, 1), dtype=torch.int32),
+            0,
+            output,
+            1.0,
+            full_visible=full_visible,
+            dram_ckv=torch.zeros((128, 512), dtype=ckv.dtype),
+            dram_rope=torch.zeros((128, 64), dtype=ckv.dtype),
+            impl="torch_native",
+        )
+        expected = 0 if full_visible else 1
+        torch.testing.assert_close(
+            output[-1, :, 0],
+            torch.full_like(output[-1, :, 0], expected),
+            atol=0,
+            rtol=0,
+        )

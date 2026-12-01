@@ -119,7 +119,6 @@ void fused_lightning_indexer_manage(const at::Tensor &index_weights, const at::T
                                           cache_slots_pool};
     std::array<std::shared_ptr<aclTensor>, 18> d;
     for (size_t i = 0; i < tensors.size(); ++i) {
-        tensors[i].record_stream(stream);
         aclDataType dtype = i < 3 ? (query.scalar_type() == at::kHalf ? ACL_FLOAT16 : ACL_BF16) : ACL_INT32;
         d[i] = sgl_cann::tensor_descriptor(tensors[i], dtype);
     }

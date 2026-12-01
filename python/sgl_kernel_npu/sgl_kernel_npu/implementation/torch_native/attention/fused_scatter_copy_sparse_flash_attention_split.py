@@ -201,7 +201,11 @@ def fused_scatter_copy_sparse_flash_attention_split(
             if visible == 0:
                 continue
             if capacity == 0:
-                selected = torch.arange(visible, device="cpu")
+                if full_visible and visible > _TOPK:
+                    selected = slots[token]
+                    selected = selected[(selected >= 0) & (selected < visible)]
+                else:
+                    selected = torch.arange(visible, device="cpu")
             elif capacity >= _TOPK and (full_visible or visible >= capacity):
                 if not copy_union:
                     n = per_query_misses[token]

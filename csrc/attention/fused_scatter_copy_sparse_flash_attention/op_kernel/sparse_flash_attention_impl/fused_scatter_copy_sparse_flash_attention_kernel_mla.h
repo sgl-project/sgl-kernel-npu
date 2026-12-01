@@ -391,9 +391,11 @@ __aicore__ inline void FusedScatterCopySparseFlashAttentionMla<SFAT>::GetSparseA
         tempLoopInfo.tailTokenCount = 0;
         tempLoopInfo.sparseTokenCount = SFA_OFFLOAD_SPARSE_COMPUTE_COUNT;
     } else if (cacheTokenCount == 0) {
-        tempLoopInfo.tailSlotStart = 0;
-        tempLoopInfo.tailTokenCount = static_cast<uint32_t>(visibleKvLen);
-        tempLoopInfo.sparseTokenCount = 0;
+        // Fully resident LIM rows still carry a TopK plan above the sparse limit.
+        const bool useTopK = tilingData->fullVisible && visibleKvLen > SFA_OFFLOAD_SPARSE_COMPUTE_COUNT;
+        tempLoopInfo.tailSlotStart = useTopK ? -1 : 0;
+        tempLoopInfo.tailTokenCount = useTopK ? 0 : static_cast<uint32_t>(visibleKvLen);
+        tempLoopInfo.sparseTokenCount = useTopK ? SFA_OFFLOAD_SPARSE_COMPUTE_COUNT : 0;
     } else if (cacheTokenCount >= static_cast<int32_t>(SFA_OFFLOAD_SPARSE_COMPUTE_COUNT) &&
                static_cast<uint64_t>(cacheTokenCount) <= visibleKvLen) {
         tempLoopInfo.tailSlotStart = cacheTokenCount;

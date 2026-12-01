@@ -71,11 +71,6 @@ void plan_sparse_kv_cache(const at::Tensor &source_to_slot, const at::Tensor &sl
     if (workspaceSize) {
         workspace = at::empty({static_cast<int64_t>(workspaceSize)}, source_to_slot.options().dtype(at::kByte));
     }
-    // The caller's buffers can come from a different stream. The allocator
-    // ignores recordings on the allocation stream.
-    for (const auto &tensor : tensors) {
-        tensor.record_stream(stream);
-    }
     auto aclStream = stream.stream(false);
     // The workspace is allocated and used on this stream. Release its owner
     // after submission so later calls can reuse it in stream order.

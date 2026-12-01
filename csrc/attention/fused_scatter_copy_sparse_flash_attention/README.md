@@ -20,14 +20,19 @@ For separate CKV and KPE tensors in HBM, use
   contiguous `[B,M]`, with `[B]` valid counts; native LIM uses `M=32768`.
 - The caller owns page tables, resident maps, registered host storage and the
   preallocated attention output. Active IDs and mapped addresses must be valid.
-- `full_visible=True` consumes native LIM full-visible plans. Rewritten-resident
-  refresh overlap additionally requires `resident_refresh_tail=True` and the
+- `full_visible=True` consumes native LIM plans. A fully resident query with
+  more than 2048 visible tokens attends to the LIM-selected slots. Rewritten
+  resident refresh overlap also requires `resident_refresh_tail=True` and the
   matching suffix ordering in the LIM miss list.
 - Supplying current KV, positions, valid masks, request slots, token mappings and
   resident extents enables short-history restoration and current-KV staging
   inside CopySFA. Keep these inputs alive until the consuming stream completes.
 - The combined HBM entry can also consume separate registered host CKV/KPE
   addresses and token strides.
+
+The split CopySFA entry runs on the caller's current NPU stream. The caller
+orders cross-stream accesses and keeps tensor storage and registered host
+allocations alive until CopySFA finishes using them.
 
 The refactored wheel registers both Torch schemas in `torch_adapter.cpp`.
 Both use the checks in `op_host/fused_copy_sfa.cpp` and dispatch to

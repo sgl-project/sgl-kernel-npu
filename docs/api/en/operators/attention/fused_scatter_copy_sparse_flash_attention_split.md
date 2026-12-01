@@ -5,7 +5,7 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `ascendc` | Unverified | Unsupported |
-| `torch_native` | Eager CPU reference | Unsupported |
+| `torch_native` | Supported | Unsupported |
 
 ## Signature
 
@@ -32,7 +32,8 @@ def fused_scatter_copy_sparse_flash_attention_split(
 ## Description
 
 This operator consumes a LIM plan, copies missing KV to the split HBM cache and
-computes sparse attention. `impl="auto"` selects `"ascendc"` on ARCH22 with the
+computes sparse attention. In full-visible mode, fully resident queries with
+more than 2048 visible tokens use the LIM-selected slots. `impl="auto"` selects `"ascendc"` on ARCH22 with the
 native operator included in the wheel.
 
 ## Parameters and return value
@@ -57,6 +58,10 @@ and [independent attention and replay tests](../../../../../tests/test_copy_sfa_
 ## ascendc backend
 
 Uses the wheel’s native split Copy-SFA binding. The correctness suite allocates registered host buffers and compares the output with independent PyTorch attention.
+
+CopySFA runs on the caller's current NPU stream. The caller orders cross-stream
+accesses and keeps tensor storage and registered host allocations alive until
+CopySFA finishes using them.
 
 ## torch_native backend
 

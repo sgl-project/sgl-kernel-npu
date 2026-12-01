@@ -56,7 +56,10 @@ void LaunchFusedCopySfa(const at::Tensor &query, const at::Tensor &query_rope, a
     std::array<std::shared_ptr<aclTensor>, 22> desc;
     for (size_t i = 0; i < tensors.size(); ++i) {
         if (tensors[i].defined()) {
-            tensors[i].record_stream(stream);
+            // The combined-cache entry retains its existing allocator contract.
+            if (hbm_rope == nullptr) {
+                tensors[i].record_stream(stream);
+            }
             desc[i] = sgl_cann::tensor_descriptor(tensors[i], types[i]);
         }
     }

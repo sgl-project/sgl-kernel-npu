@@ -60,8 +60,9 @@ residency planner may operate on the LIM slot map.
 
 The Torch adapter checks tensor shapes and dtypes before calling ACLNN.
 CANN tiling selects the core schedule and reports the workspace size for
-that launch. The adapter keeps the tensors and their descriptors alive on
-the current stream.
+that launch. LIM runs on the caller's current NPU stream. For tensors shared
+across streams, the caller must order the stream accesses and keep their
+storage alive until LIM finishes using it.
 
 ## Tests
 

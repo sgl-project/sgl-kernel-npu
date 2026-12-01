@@ -5,7 +5,7 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `ascendc` | 未验证 | 不支持 |
-| `torch_native` | CPU 参考实现（eager） | 不支持 |
+| `torch_native` | 支持 | 不支持 |
 
 ## 接口
 
@@ -32,6 +32,7 @@ def fused_scatter_copy_sparse_flash_attention_split(
 ## 说明
 
 算子消费 LIM 搬运计划，把缺失的 KV 写入分离的 HBM 缓存并计算稀疏 attention。
+在全可见模式下，完全常驻且可见 token 超过 2048 的查询使用 LIM 选出的槽位。
 ARCH22 安装包含该算子的 wheel 后，`impl="auto"` 选择 `"ascendc"`。
 
 ## 参数及返回值
@@ -56,6 +57,8 @@ ARCH22 安装包含该算子的 wheel 后，`impl="auto"` 选择 `"ascendc"`。
 ## ascendc 后端
 
 直接调用 wheel 的 native split Copy-SFA 绑定。精度测试分配已注册的 host 缓存，并用独立的 PyTorch attention 核对输出。
+
+CopySFA 在调用方当前的 NPU 流上执行。调用方需要保证跨流访问顺序，并维持张量存储及已注册 Host 内存的生命周期直到 CopySFA 用完。
 
 ## torch_native 后端
 

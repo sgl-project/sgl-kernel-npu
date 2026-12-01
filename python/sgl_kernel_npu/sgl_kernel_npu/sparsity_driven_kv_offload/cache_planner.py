@@ -120,7 +120,11 @@ def plan_sparse_kv_cache(
     max_context_len: int,
     cache_capacity: int = 2048,
 ) -> None:
-    """Dispatch the in-place NPU cache planner into preallocated buffers."""
+    """Run the in-place planner into preallocated buffers on the current NPU stream.
+
+    The caller orders cross-stream accesses and keeps shared storage alive
+    until the planner finishes using it.
+    """
     torch.ops.npu.plan_sparse_kv_cache(
         source_to_slot,
         slot_to_source,
