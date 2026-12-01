@@ -1,12 +1,74 @@
 # fused_quant_scatter_copy_sparse_flash_attention_v2
 
+## 硬件支持
+
+| 实现 | arch22 | arch35 |
+| --- | --- | --- |
+| `ascendc` | 不支持 | 未验证 |
+| `torch_native` | 不支持 | Eager CPU 参考实现 |
+
+目标设备为 Ascend 950，3510 wheel 构建及 Meta 调度验证已通过。
+
+## 函数签名
+
+```python
+def fused_quant_scatter_copy_sparse_flash_attention_v2(
+    query_nope,
+    query_rope,
+    hbm_kv_bytes,
+    dram_kv_bytes,
+    dram_kv_dev_ptr,
+    hbm_block_table,
+    dram_block_table,
+    topk_dst_slots,
+    topk_src_ids,
+    topk_miss_counts,
+    actual_seq_lengths_query,
+    actual_seq_lengths_kv,
+    num_cache_tokens,
+    miss_src_ids,
+    miss_dst_slots,
+    miss_counts,
+    scale_value,
+    attention_out,
+    *,
+    current=None,
+    positions=None,
+    current_valid=None,
+    request_slots=None,
+    req_to_token=None,
+    resident_end=None,
+    native_lim_plan=False,
+    impl="auto",
+) -> None: ...
+```
+
+## 功能
+
 在 Ascend950 上为稀疏注意力准备 packed C8 KV。算子原地更新 HBM 缓冲区、注意力输出和可选的 resident 长度。每条 656 字节的 KV 记录包含 FP8 NoPE、BF16 RoPE 和四个 FP32 scale。每条 query route 通过 HBM 页表读取调用者提供的目标槽位。
 
 `auto` 选择 `ascendc`。`torch_native` 在 CPU 上执行整份请求拷贝计划和注意力计算，直接读取 `dram_kv_bytes`。六个可选的 resident staging 张量需要一起传入。
 
 完整参数约定见[算子说明](../../../../../csrc/attention/fused_quant_scatter_copy_sparse_flash_attention/README.md)。
 
-## 使用示例
+## 参数和返回值
+
+| 参数 | 说明 |
+| --- | --- |
+| `query_nope`, `query_rope` | 形状为 [T,H,512] 和 [T,H,64] 的 BF16 或 FP16 查询张量。 |
+| `hbm_kv_bytes`, `dram_kv_bytes`, `dram_kv_dev_ptr` | 形状为 [pages,128,1,656] 的打包 KV 缓冲区及 AscendC 使用的 Host 注册内存设备地址。 |
+| `hbm_block_table`, `dram_block_table` | 将逻辑 KV 页映射到物理页的块表。 |
+| `topk_dst_slots`, `topk_src_ids`, `topk_miss_counts` | 每个查询的目标槽位、源 ID 和缺失计数。 |
+| `actual_seq_lengths_query`, `actual_seq_lengths_kv`, `num_cache_tokens` | 累计查询结束位置、KV 调度长度和可见缓存容量。 |
+| `miss_src_ids`, `miss_dst_slots`, `miss_counts` | 每个请求的源和目标列表，形状为 [B,32768]，以及有效计数。 |
+| `scale_value`, `attention_out` | 注意力缩放因子和调用方分配的 [T,H,512] 输出。 |
+| `current`, `positions`, `current_valid`, `request_slots`, `req_to_token`, `resident_end` | 可选的驻留预置输入及原地更新的驻留范围，六个张量须一同传入。 |
+| `native_lim_plan` | 用于普通缺失条目在前、刷新条目在后的原生 LIM 计划。 |
+| `impl` | 后端选择，默认 auto。 |
+
+返回 `None`，原地更新调用方提供的输出张量。
+
+## 示例
 
 ```python
 import torch

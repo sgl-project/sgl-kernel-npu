@@ -1,12 +1,74 @@
 # fused_quant_scatter_copy_sparse_flash_attention_v2
 
+## Hardware support
+
+| Implementation | arch22 | arch35 |
+| --- | --- | --- |
+| `ascendc` | Unsupported | Unverified |
+| `torch_native` | Unsupported | Eager CPU reference |
+
+Ascend 950 is the device target. The 3510 wheel build and Meta dispatch passed.
+
+## Signature
+
+```python
+def fused_quant_scatter_copy_sparse_flash_attention_v2(
+    query_nope,
+    query_rope,
+    hbm_kv_bytes,
+    dram_kv_bytes,
+    dram_kv_dev_ptr,
+    hbm_block_table,
+    dram_block_table,
+    topk_dst_slots,
+    topk_src_ids,
+    topk_miss_counts,
+    actual_seq_lengths_query,
+    actual_seq_lengths_kv,
+    num_cache_tokens,
+    miss_src_ids,
+    miss_dst_slots,
+    miss_counts,
+    scale_value,
+    attention_out,
+    *,
+    current=None,
+    positions=None,
+    current_valid=None,
+    request_slots=None,
+    req_to_token=None,
+    resident_end=None,
+    native_lim_plan=False,
+    impl="auto",
+) -> None: ...
+```
+
+## Description
+
 Stage packed C8 KV for Ascend950 sparse attention. The operator updates the HBM buffer, attention output, and optional resident extents in place. Each 656-byte KV record contains FP8 NoPE data, BF16 RoPE data, and four FP32 scales. The route reads the caller's destination slots through the HBM block table.
 
 `auto` selects `ascendc`. `torch_native` applies the complete request copy plan and evaluates attention on CPU. It reads `dram_kv_bytes` directly. The six optional resident-staging tensors must be supplied together.
 
 See the [operator contract](../../../../../csrc/attention/fused_quant_scatter_copy_sparse_flash_attention/README.md).
 
-## Usage example
+## Parameters and return value
+
+| Parameter | Description |
+| --- | --- |
+| `query_nope`, `query_rope` | BF16 or FP16 query tensors with shapes [T,H,512] and [T,H,64]. |
+| `hbm_kv_bytes`, `dram_kv_bytes`, `dram_kv_dev_ptr` | Packed KV buffers with shape [pages,128,1,656], and the device-visible address of registered Host storage for AscendC. |
+| `hbm_block_table`, `dram_block_table` | Tables mapping logical KV pages to physical pages. |
+| `topk_dst_slots`, `topk_src_ids`, `topk_miss_counts` | Per-query destination slots, source IDs, and miss counts. |
+| `actual_seq_lengths_query`, `actual_seq_lengths_kv`, `num_cache_tokens` | Cumulative query ends, KV scheduling lengths, and exposed cache capacities. |
+| `miss_src_ids`, `miss_dst_slots`, `miss_counts` | Per-request source and destination lists of shape [B,32768] and their valid counts. |
+| `scale_value`, `attention_out` | Attention scale and caller-allocated output of shape [T,H,512]. |
+| `current`, `positions`, `current_valid`, `request_slots`, `req_to_token`, `resident_end` | Optional resident staging inputs and in-place extent. Supply all six together. |
+| `native_lim_plan` | Enable for native LIM plans with ordinary misses followed by refresh entries. |
+| `impl` | Backend selector. The default is auto. |
+
+Returns `None`. The operation updates the supplied output tensors in place.
+
+## Example
 
 ```python
 import torch
