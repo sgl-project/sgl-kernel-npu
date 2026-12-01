@@ -19,7 +19,7 @@ def fused_lightning_indexer_manage(
     actual_seq_lengths_query, actual_seq_lengths_key, offload_seq_lengths_key,
     num_cache_tokens, request_state, req_pool_entries, cache_slots_pool,
     topk_src_ids, topk_dst_slots, topk_miss_counts, miss_src_ids,
-    miss_dst_slots, miss_counts, full_visible=False, *, impl="auto",
+    miss_dst_slots, miss_counts, *, impl="auto",
 ) -> None:
     ...
 ```
@@ -30,8 +30,7 @@ LIM 将 Lightning Indexer 打分和 TopK 选择与常驻 KV 缓存管理融合�
 它将选中的源位置、对应的目标槽位和每个请求的搬运计划写入调用方提供的缓冲区，并原地更新持久的源位置到槽位映射。
 
 [Lightning Indexer](lightning_indexer.md) 返回选中的位置和可选的分数。LIM 沿用相同的打分规则。
-对于包含多个查询 token 的卸载请求，默认从稳定前缀中选取 TopK。启用 full-visible 后可纳入当前 token，
-并按每个查询的因果可见范围打分。调用方根据 LIM 的计划搬运 KV，并单独执行稀疏注意力。
+每个查询从完整的因果可见范围中选取 TopK，包括最后一个未填满页中的可见 token。调用方根据 LIM 的计划搬运 KV，并单独执行稀疏注意力。
 
 ## 参数及返回值
 
@@ -39,12 +38,11 @@ LIM 将 Lightning Indexer 打分和 TopK 选择与常驻 KV 缓存管理融合�
 | --- | --- |
 | `index_weights`、`query`、`index_key_cache` | FP16 或 BF16 张量，形状分别为 `[T, H]`、`[T, H, 128]`、`[P, 128, 1, 128]`。 |
 | `index_block_table` | 索引 K 的页表，int32 `[B, L]`。 |
-| `actual_seq_lengths_query`、`actual_seq_lengths_key`、`offload_seq_lengths_key` | int32 `[B]`，分别是累计查询结束位置、实际键长度和卸载请求的候选键长度。 |
+| `actual_seq_lengths_query`、`actual_seq_lengths_key`、`offload_seq_lengths_key` | int32 `[B]`，分别是累计查询结束位置、实际键长度和卸载键长度。卸载行的两个键长度必须相等。 |
 | `num_cache_tokens`、`request_state`、`req_pool_entries` | int32 `[B]`，分别是常驻容量、请求状态和持久槽映射的行号。 |
 | `cache_slots_pool` | 原地更新的 int32 `[R, S]` 编码槽映射。 |
 | `topk_src_ids`、`topk_dst_slots`、`topk_miss_counts` | 原地写入的查询计划，形状为 `[T, 2048]`、`[T, 2048]`、`[T]`，均为 int32。 |
 | `miss_src_ids`、`miss_dst_slots`、`miss_counts` | 原地写入的请求搬运计划，形状为 `[B, 32768]`、`[B, 32768]`、`[B]`，均为 int32。 |
-| `full_visible` | 在传入的候选范围内按各查询的因果可见范围选取 TopK。将 offload 长度设为实际键长度即可纳入当前 token，默认 `False`。 |
 
 `T` 是打包后的查询 token 数，`H` 是索引头数，`P` 是索引 K 页数，`B` 是请求数。
 张量位于同一 NPU 且连续。返回值为 `None`。算子约定与测试命令见 [native 文档](../../../../../csrc/indexer/fused_lightning_indexer_manage/README.md)。
@@ -85,7 +83,7 @@ def main():
     miss_dst = torch.empty_like(miss_src)
     miss_counts = vec(0)
     fused_lightning_indexer_manage(
-        weights, query, keys, table, vec(1), vec(8193), vec(8192), vec(4096),
+        weights, query, keys, table, vec(1), vec(8193), vec(8193), vec(4096),
         vec(-2), vec(0), pool, ids, slots, vec(0), miss_src, miss_dst, miss_counts,
     )
     torch.npu.synchronize()

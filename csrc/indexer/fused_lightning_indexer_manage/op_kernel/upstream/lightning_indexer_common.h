@@ -53,8 +53,7 @@ struct RunInfo {
     bool isFirstS2InnerLoop;
     bool isLastS2InnerLoop;
     bool isAllLoopEnd = false;
-    bool causal = false;
-    bool causalScore = false;
+    bool nonOffload = false;
 };
 
 struct ConstInfo {

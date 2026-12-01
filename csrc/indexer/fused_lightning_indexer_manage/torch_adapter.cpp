@@ -13,8 +13,7 @@ void fused_lightning_indexer_manage(const at::Tensor &index_weights, const at::T
                                     const at::Tensor &num_cache_tokens, const at::Tensor &request_state,
                                     const at::Tensor &req_pool_entries, at::Tensor cache_slots_pool,
                                     at::Tensor topk_src_ids, at::Tensor topk_dst_slots, at::Tensor topk_miss_counts,
-                                    at::Tensor miss_src_ids, at::Tensor miss_dst_slots, at::Tensor miss_counts,
-                                    bool full_visible)
+                                    at::Tensor miss_src_ids, at::Tensor miss_dst_slots, at::Tensor miss_counts)
 {
     constexpr int64_t kTopK = LIMConfig::TOPK;
     constexpr int64_t kMissCapacity = LIMConfig::MISS_CAPACITY;
@@ -134,8 +133,8 @@ void fused_lightning_indexer_manage(const at::Tensor &index_weights, const at::T
     uint64_t bytes = 0;
     aclOpExecutor *executor = nullptr;
     auto status = get(d[0].get(), d[1].get(), d[2].get(), d[3].get(), d[4].get(), d[5].get(), d[6].get(), d[7].get(),
-                      d[8].get(), d[9].get(), d[10].get(), full_visible, d[11].get(), d[12].get(), d[13].get(),
-                      d[14].get(), d[15].get(), d[16].get(), d[17].get(), &bytes, &executor);
+                      d[8].get(), d[9].get(), d[10].get(), d[11].get(), d[12].get(), d[13].get(), d[14].get(),
+                      d[15].get(), d[16].get(), d[17].get(), &bytes, &executor);
     TORCH_CHECK(status == ACL_SUCCESS, "LIM workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(bytes <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()), "LIM workspace too large");
     at::Tensor workspace;
@@ -158,7 +157,7 @@ TORCH_LIBRARY_FRAGMENT(npu, m)
         "index_block_table, Tensor actual_seq_lengths_query, Tensor actual_seq_lengths_key, Tensor "
         "offload_seq_lengths_key, Tensor num_cache_tokens, Tensor request_state, Tensor req_pool_entries, Tensor(a!) "
         "cache_slots_pool, Tensor(b!) topk_src_ids, Tensor(c!) topk_dst_slots, Tensor(d!) topk_miss_counts, Tensor(e!) "
-        "miss_src_ids, Tensor(f!) miss_dst_slots, Tensor(g!) miss_counts, bool full_visible=False) -> ()");
+        "miss_src_ids, Tensor(f!) miss_dst_slots, Tensor(g!) miss_counts) -> ()");
 }
 TORCH_LIBRARY_IMPL(npu, PrivateUse1, m)
 {

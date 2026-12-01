@@ -19,7 +19,7 @@ def fused_lightning_indexer_manage(
     actual_seq_lengths_query, actual_seq_lengths_key, offload_seq_lengths_key,
     num_cache_tokens, request_state, req_pool_entries, cache_slots_pool,
     topk_src_ids, topk_dst_slots, topk_miss_counts, miss_src_ids,
-    miss_dst_slots, miss_counts, full_visible=False, *, impl="auto",
+    miss_dst_slots, miss_counts, *, impl="auto",
 ) -> None:
     ...
 ```
@@ -32,9 +32,8 @@ source IDs, their destination slots, and a per-request copy plan into caller-own
 buffers and updates the persistent source-to-slot map in place.
 
 [Lightning Indexer](lightning_indexer.md) returns selected positions and optional
-scores. LIM shares the scoring rule. For multi-token offloaded requests, the
-default mode selects from a stable prefix. Full-visible mode can include the
-current tokens, with causal masking for each query. The caller applies the LIM
+scores. LIM applies the same scoring rule to the full causal range of each query,
+including tokens in a partially filled final page. The caller applies the LIM
 copy plan and runs sparse attention separately.
 
 ## Parameters and return value
@@ -43,12 +42,11 @@ copy plan and runs sparse attention separately.
 | --- | --- |
 | `index_weights`, `query`, `index_key_cache` | FP16 or BF16 tensors of shape `[T, H]`, `[T, H, 128]` and `[P, 128, 1, 128]`. |
 | `index_block_table` | Paged index key mapping, int32 `[B, L]`. |
-| `actual_seq_lengths_query`, `actual_seq_lengths_key`, `offload_seq_lengths_key` | Int32 `[B]` cumulative query ends, actual key lengths and candidate key lengths for offloaded requests. |
+| `actual_seq_lengths_query`, `actual_seq_lengths_key`, `offload_seq_lengths_key` | Int32 `[B]` cumulative query ends, actual key lengths and offload key lengths. For offloaded rows the two key lengths must match. |
 | `num_cache_tokens`, `request_state`, `req_pool_entries` | Int32 `[B]` resident capacities, request states and rows in the persistent slot map. |
 | `cache_slots_pool` | Mutable int32 `[R, S]` encoded source-to-slot state. |
 | `topk_src_ids`, `topk_dst_slots`, `topk_miss_counts` | Mutable int32 `[T, 2048]`, `[T, 2048]` and `[T]` query plans. |
 | `miss_src_ids`, `miss_dst_slots`, `miss_counts` | Mutable int32 `[B, 32768]`, `[B, 32768]` and `[B]` request miss plans. |
-| `full_visible` | Apply per-query causal masking to the supplied candidate range. Set the offload length to the actual key length to include the current tokens. Defaults to `False`. |
 
 `T` is the packed query length, `H` the index head count, `P` the number of key
 pages and `B` the request count. Tensors must be contiguous on the same NPU.
@@ -91,7 +89,7 @@ def main():
     miss_dst = torch.empty_like(miss_src)
     miss_counts = vec(0)
     fused_lightning_indexer_manage(
-        weights, query, keys, table, vec(1), vec(8193), vec(8192), vec(4096),
+        weights, query, keys, table, vec(1), vec(8193), vec(8193), vec(4096),
         vec(-2), vec(0), pool, ids, slots, vec(0), miss_src, miss_dst, miss_counts,
     )
     torch.npu.synchronize()

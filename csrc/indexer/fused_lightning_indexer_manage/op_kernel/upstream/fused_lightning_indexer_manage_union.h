@@ -148,7 +148,7 @@ public:
                                 GM_ADDR routeMissCounts, GM_ADDR missSources, GM_ADDR missDestinations, GM_ADDR counts,
                                 GM_ADDR topkSources, GM_ADDR topkDestinations, GM_ADDR topkMissCounts, uint32_t batch,
                                 uint32_t totalQueries, uint32_t scoreCapacity, uint32_t poolCapacity,
-                                uint32_t cacheCapacity, bool fullVisibleMode, TPipe *pipe)
+                                uint32_t cacheCapacity, TPipe *pipe)
     {
         pair0Gm.SetGlobalBuffer((__gm__ float *)pair0);
         pair1Gm.SetGlobalBuffer((__gm__ float *)pair1);
@@ -168,7 +168,6 @@ public:
         topkSourcesGm.SetGlobalBuffer((__gm__ int32_t *)topkSources);
         topkDestinationsGm.SetGlobalBuffer((__gm__ int32_t *)topkDestinations);
         topkMissCountsGm.SetGlobalBuffer((__gm__ int32_t *)topkMissCounts);
-        fullVisible = fullVisibleMode;
         batchSize = batch;
         tSize = totalQueries;
         scoreStride = ((scoreCapacity + EVICT_CHUNK - 1U) / EVICT_CHUNK) * EVICT_CHUNK;
@@ -186,11 +185,12 @@ public:
     __aicore__ inline void Process(uint32_t first, uint32_t stride)
     {
         for (uint32_t batch = first; batch < batchSize; batch += stride) {
-            if (fullVisible && requestStateGm.GetValue(batch) == LIMConfig::REQUEST_STATE_STEADY) {
+            const bool steady = requestStateGm.GetValue(batch) == LIMConfig::REQUEST_STATE_STEADY;
+            if (steady) {
                 MaskInvisibleScores(batch);
             }
             ProcessBatch(batch);
-            if (fullVisible && requestStateGm.GetValue(batch) == LIMConfig::REQUEST_STATE_STEADY) {
+            if (steady) {
                 AppendRewrittenResidents(batch);
             }
         }
@@ -859,15 +859,9 @@ private:
         const int32_t cacheValue = cacheTokensGm.GetValue(batch);
         const int32_t actualValue = actualSeqLengthsKeyGm.GetValue(batch);
         const uint32_t routes = queryEnd - queryStart;
-        // Legacy Q1 and opt-in multi-query can select over the full length.
-        // Legacy multi-query keeps the page-aligned stable-prefix contract.
-        const bool fullVisibleSelection = (routes == 1U || fullVisible) && lengthValue == actualValue;
         if (row < 0 || static_cast<uint32_t>(row) >= poolSize || lengthValue < static_cast<int32_t>(TOPK) ||
             static_cast<uint32_t>(lengthValue) > sourceCapacity || cacheValue < static_cast<int32_t>(TOPK) ||
-            cacheValue > lengthValue || actualValue < static_cast<int32_t>(routes) || lengthValue > actualValue ||
-            (!fullVisibleSelection &&
-             (static_cast<uint32_t>(lengthValue) > ((static_cast<uint32_t>(actualValue) - routes) / 128U) * 128U ||
-              (lengthValue & 127) != 0)) ||
+            cacheValue > lengthValue || actualValue < static_cast<int32_t>(routes) || lengthValue != actualValue ||
             (cacheValue & 127) != 0)
             return false;
         if ((static_cast<uint32_t>(lengthValue) <= routes * TOPK && cacheValue != lengthValue) ||
@@ -905,8 +899,6 @@ private:
         }
         const uint64_t cacheBase = static_cast<uint64_t>(row) * sourceCapacity;
         const uint64_t missBase = static_cast<uint64_t>(batch) * MISS_CAPACITY;
-        // Identity-to-offload normalization is handled once by
-        // PrepareNonOffloadRows.  Steady decode must not rescan the row.
         uint32_t missCount = 0U;
         const bool singleRoute = queryEnd - queryStart == 1U;
         if (singleRoute) {
@@ -2423,7 +2415,6 @@ private:
     TBuf<TPosition::VECCALC> pairOutBuf;
     TBuf<TPosition::VECCALC> unionSourceBuf;
     TBuf<TPosition::VECCALC> occurrenceBuf;
-    bool fullVisible = false;
     uint32_t batchSize = 0U;
     uint32_t tSize = 0U;
     uint32_t scoreStride = 0U;

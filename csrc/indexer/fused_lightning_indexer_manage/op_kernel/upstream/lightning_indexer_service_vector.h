@@ -566,16 +566,10 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
     } else if (info.loop == 0) {
         blockS2StartIdx_ = info.s2Idx;
     }
-    // cuRealAcSeq: 当前基本块S1对应的AcSeq
-    int32_t cuRealAcSeq = info.actS2Size;
-    if (info.causalScore) {
-        // attenMask true场景
-        cuRealAcSeq = info.actS2Size - (info.actS1Size - cuS1BeginIdxPerAiv);
-    }
     int32_t sharedS2Len = cuBaseS2Idx + s2BaseSize_ >= info.actS2Size ? info.actS2Size - cuBaseS2Idx : s2BaseSize_;
     LocalTensor<int32_t> payloadLocal = payloadBuf_.Get<int32_t>();
     if (sharedS2Len > 0) {
-        PrepareChunkPayload(payloadLocal, info.bIdx, cuBaseS2Idx, sharedS2Len, s2BaseSize_, info.causal);
+        PrepareChunkPayload(payloadLocal, info.bIdx, cuBaseS2Idx, sharedS2Len, s2BaseSize_, info.nonOffload);
     }
     LocalTensor<float> reduceOutBuff = reduceOutBuf_.Get<float>();
     LocalTensor<float> brcBuf = brcBuf_.Get<float>();
@@ -585,9 +579,7 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
     // LD输出S1方向偏移，保证2个Vector输出的内容连续
     uint32_t ldS1Offset = (blockId_ % 2 == 0) ? s1BaseSize_ / 2 - cuS1ProcNumPerAiv : 0;
     for (int innerS1Idx = 0; innerS1Idx < cuS1ProcNumPerAiv; innerS1Idx++) {
-        if (info.causalScore) {
-            cuRealAcSeq += 1;
-        }
+        const int32_t cuRealAcSeq = info.actS2Size - info.actS1Size + cuS1BeginIdxPerAiv + innerS1Idx + 1;
         int32_t cuS2Len = cuBaseS2Idx + s2BaseSize_ >= cuRealAcSeq ? cuRealAcSeq - cuBaseS2Idx : s2BaseSize_;
         int32_t cuS1Idx = cuS1BeginIdxPerAiv + innerS1Idx;
         if (cuRealAcSeq > 0 && cuS2Len > 0) {
@@ -643,7 +635,7 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
             // Tagging their float score would overwrite its low bits and can
             // perturb the order of otherwise-close TopK scores.  Packed
             // offload payloads alone need the score-side high source bits.
-            const bool hasLongIndexTag = !info.causal && info.actS2Size > EXACT_PACKED_SOURCE_TOKENS;
+            const bool hasLongIndexTag = !info.nonOffload && info.actS2Size > EXACT_PACKED_SOURCE_TOKENS;
             if (hasLongIndexTag) {
                 TagLongIndex(sortScoreUb, cuBaseS2Idx, cuS2Len);
             }
@@ -653,7 +645,7 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
             const uint64_t routeIndex =
                 static_cast<uint64_t>(info.indiceOutOffset) / static_cast<uint64_t>(constInfo_.sparseCount) +
                 static_cast<uint32_t>(cuS1Idx);
-            if (!info.causal) {
+            if (!info.nonOffload) {
                 SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
                 LIServiceVec::CopyOut(scoreScratchGm[static_cast<uint64_t>(routeIndex) * scoreStride_ +
                                                      static_cast<uint32_t>(cuBaseS2Idx)],
@@ -726,7 +718,7 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
                 if (!constInfo_.returnValue) {
                     SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
                     LocalTensor<float> valueULocal = outQueue_.AllocTensor<float>();
-                    if (!info.causal) {
+                    if (!info.nonOffload) {
                         // Threshold and slot ordering are used only by the
                         // offload eviction path.
                         valueULocal.SetValue(0U,
@@ -849,7 +841,7 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
         }
 
         int32_t invalidS1Num2 = info.actS1Size - info.actS2Size;
-        if (invalidS1Num2 > 0 && isS1LoopEnd && blockS2StartIdx_ == 0 && info.causal) {
+        if (invalidS1Num2 > 0 && isS1LoopEnd && blockS2StartIdx_ == 0 && info.nonOffload) {
             int32_t s1NumPerAiv = blockId_ % 2 == 0 ? CeilDiv(invalidS1Num2, 2) : (invalidS1Num2 / 2);
             int32_t s1OffsetPerAiv = (blockId_ % 2) * CeilDiv(invalidS1Num2, 2);
             for (int innerS1Idx = 0; innerS1Idx < s1NumPerAiv; innerS1Idx++) {

@@ -44,8 +44,9 @@ by `miss_counts` is valid. Capacity is a multiple of 128 in [2048, 32640].
 Source capacity is the block-table width times 128 and is at most 2**21.
 These device-resident metadata values must satisfy the upstream protocol.
 
-Full-visible mode accepts Q1..Q14 with K=2048 and C>=Q*2048, including a
-partial final page. Wider unions use a bounded eviction scan; Q4 retains its
+Each of the Q1..Q14 queries selects up to 2048 tokens from its full causal
+range, including the current token and a partially filled final page.
+Offloaded rows supply the same actual and offload key lengths. Wider unions use a bounded eviction scan; Q4 retains its
 optimized scan. Rewritten-resident refresh and causal score masking use the
 actual query width. Short/nonresident rows still use state -3; a new resident
 row must use -2.
@@ -69,7 +70,8 @@ python -m pytest tests/python/operators/indexer/test_fused_lightning_indexer_man
 
 The tests cover TopK/slot consistency, cold fill, steady misses, request reuse,
 short sequences, rewritten residents and graph replay on an available Ascend NPU.
-Tests call the public LIM API. The cross-backend test compares selected source
+The Q4 test compares the selected source IDs against public Lightning Indexer
+on inputs with a distinct TopK cutoff for each query. The cross-backend test compares selected source
 sets and miss counts against the eager LIM reference and checks the device
 source-to-resident mapping independently. Slot assignment and tie order may
 differ across implementations.

@@ -20,7 +20,6 @@ using namespace AscendC;
 
 __aicore__ inline void PrepareNonOffloadRows(__gm__ uint8_t *requestStateAddr, __gm__ uint8_t *reqPoolEntriesAddr,
                                              __gm__ uint8_t *actualSeqQueryAddr, __gm__ uint8_t *actualSeqKeyAddr,
-                                             __gm__ uint8_t *offloadSeqKeyAddr, __gm__ uint8_t *cacheTokensAddr,
                                              __gm__ uint8_t *cacheSlotsAddr, uint32_t batchSize, uint32_t totalQueries,
                                              uint32_t poolSize, uint32_t sourceCapacity, TPipe *pipe)
 {
@@ -34,43 +33,30 @@ __aicore__ inline void PrepareNonOffloadRows(__gm__ uint8_t *requestStateAddr, _
         constexpr uint32_t IDENTITY_LONG_CHUNK = 8192U;
         constexpr uint32_t IDENTITY_LONG_CUTOFF = 512U * 1024U;
         constexpr uint32_t IDENTITY_BUFFER_CAPACITY = IDENTITY_LONG_CHUNK;
-        // Keep the transition cleanup independent from the -3 identity-fill
-        // buffers.  Start with a conservative 512-entry DMA block; only a row
-        // positively identified as an identity row uses this buffer.
-        constexpr uint32_t TRANSITION_CLEANUP_CHUNK = 512U;
         GlobalTensor<int32_t> states;
         GlobalTensor<int32_t> entries;
         GlobalTensor<int32_t> slots;
         GlobalTensor<int32_t> queryEnds;
         GlobalTensor<int32_t> keyLengths;
-        GlobalTensor<int32_t> offloadLengths;
-        GlobalTensor<int32_t> cacheTokens;
         states.SetGlobalBuffer((__gm__ int32_t *)requestStateAddr);
         entries.SetGlobalBuffer((__gm__ int32_t *)reqPoolEntriesAddr);
         slots.SetGlobalBuffer((__gm__ int32_t *)cacheSlotsAddr);
         queryEnds.SetGlobalBuffer((__gm__ int32_t *)actualSeqQueryAddr);
         keyLengths.SetGlobalBuffer((__gm__ int32_t *)actualSeqKeyAddr);
-        offloadLengths.SetGlobalBuffer((__gm__ int32_t *)offloadSeqKeyAddr);
-        cacheTokens.SetGlobalBuffer((__gm__ int32_t *)cacheTokensAddr);
         const uint32_t owner = GetBlockIdx() / LIMConfig::AIVS_PER_AIC;
         // KERNEL_TYPE_MIX_AIC_1_2 exposes 2 * GetBlockNum() AIV blocks.  Even
         // AIVs therefore provide exactly GetBlockNum() independent owners.
         const uint32_t owners = GetBlockNum();
         TBuf<TPosition::VECCALC> identityBaseBuf;
         TBuf<TPosition::VECCALC> identityValuesBuf;
-        TBuf<TPosition::VECCALC> transitionInvalidBuf;
         bool identityBufferReady = false;
-        bool transitionCleanupBufferReady = false;
         // Every owner participates in every standard row.  The previous
         // batch-strided assignment left all but one owner idle for BS=1, making a
         // large identity row a single-AIV GM write.  Standard LI does not consume
         // cacheSlots, so owners can publish disjoint chunks before the outer
-        // SyncAll without introducing a data dependency.  Keep the transition
-        // cleanup on its established one-owner-per-request assignment below.
+        // SyncAll without introducing a data dependency.
         for (uint32_t batch = 0U; batch < batchSize; ++batch) {
-            const int32_t state = states.GetValue(batch);
-            if (state != LIMConfig::REQUEST_STATE_NON_OFFLOAD && state != LIMConfig::REQUEST_STATE_STEADY) continue;
-            if (state == LIMConfig::REQUEST_STATE_STEADY && batch % owners != owner) continue;
+            if (states.GetValue(batch) != LIMConfig::REQUEST_STATE_NON_OFFLOAD) continue;
             const int32_t queryEnd = queryEnds.GetValue(batch);
             const int32_t queryStart = batch == 0U ? 0 : queryEnds.GetValue(batch - 1U);
             const int32_t routes = queryEnd - queryStart;
@@ -83,65 +69,6 @@ __aicore__ inline void PrepareNonOffloadRows(__gm__ uint8_t *requestStateAddr, _
             const int32_t row = entries.GetValue(batch);
             if (row < 0 || static_cast<uint32_t>(row) >= poolSize) continue;
             const uint64_t base = static_cast<uint64_t>(row) * sourceCapacity;
-            if (state == LIMConfig::REQUEST_STATE_STEADY) {
-                const int32_t length = offloadLengths.GetValue(batch);
-                const int32_t cacheCount = cacheTokens.GetValue(batch);
-                if (length < static_cast<int32_t>(LIMConfig::TOPK) || length > keyLength ||
-                    length > static_cast<int32_t>(sourceCapacity) ||
-                    cacheCount < static_cast<int32_t>(LIMConfig::TOPK) || cacheCount > length ||
-                    (length & static_cast<int32_t>(LIMConfig::CACHE_BLOCK_SIZE - 1U)) != 0 ||
-                    (cacheCount & static_cast<int32_t>(LIMConfig::CACHE_BLOCK_SIZE - 1U)) != 0 ||
-                    (length <= routes * static_cast<int32_t>(LIMConfig::TOPK) && cacheCount != length) ||
-                    (length > routes * static_cast<int32_t>(LIMConfig::TOPK) &&
-                     (cacheCount < routes * static_cast<int32_t>(LIMConfig::TOPK) ||
-                      cacheCount > static_cast<int32_t>(LIMConfig::MAX_CACHE_TOKENS))) ||
-                    static_cast<uint32_t>(length) >
-                        ((static_cast<uint32_t>(keyLength) - static_cast<uint32_t>(routes)) /
-                         LIMConfig::CACHE_BLOCK_SIZE) *
-                            LIMConfig::CACHE_BLOCK_SIZE) {
-                    continue;
-                }
-                // A steady offload row contains only slots in [0, C) or a
-                // negative sentinel.  An identity row left by state=-3 has
-                // cacheSlots[C] == C, so only that lifecycle transition needs
-                // the full-row cleanup.  Avoid scanning the row on every decode.
-                if (static_cast<uint32_t>(cacheCount) >= sourceCapacity) {
-                    continue;
-                }
-                if (slots.GetValue(base + static_cast<uint32_t>(cacheCount)) < cacheCount) {
-                    continue;
-                }
-                // The scalar probe populated its DCache line with the identity
-                // value.  Invalidate it before DMA overwrites the suffix, or a
-                // later cache writeback could restore slot C and corrupt -1.
-                const uint32_t probeLine = static_cast<uint32_t>(cacheCount) & ~31U;
-                DataCacheCleanAndInvalid<int32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(
-                    slots[base + probeLine]);
-                if (!transitionCleanupBufferReady) {
-                    pipe->InitBuffer(transitionInvalidBuf, TRANSITION_CLEANUP_CHUNK * sizeof(int32_t));
-                    LocalTensor<float> invalidValues = transitionInvalidBuf.Get<int32_t>().ReinterpretCast<float>();
-                    // IEEE -0.0F has the INT32_MIN bit pattern; reinterpreting
-                    // the buffer produces the required invalid slot sentinel.
-                    Duplicate(invalidValues, -0.0F, TRANSITION_CLEANUP_CHUNK);
-                    PipeBarrier<PIPE_V>();
-                    transitionCleanupBufferReady = true;
-                }
-                LocalTensor<int32_t> invalidValues = transitionInvalidBuf.Get<int32_t>();
-                LIServiceVec::SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
-                // A proven identity row already has the correct initial resident
-                // mapping in [0, C).  DMA-fill only [C, N) instead of scalar
-                // scanning or vector-comparing every source slot.
-                for (uint32_t source = static_cast<uint32_t>(cacheCount); source < sourceCapacity;
-                     source += TRANSITION_CLEANUP_CHUNK) {
-                    const uint32_t valid = sourceCapacity - source < TRANSITION_CLEANUP_CHUNK
-                                               ? sourceCapacity - source
-                                               : TRANSITION_CLEANUP_CHUNK;
-                    DataCopyPad(slots[base + source], invalidValues,
-                                {1, static_cast<uint16_t>(valid * sizeof(int32_t)), 0, 0});
-                    LIServiceVec::SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
-                }
-                continue;
-            }
             const uint32_t identityChunk =
                 sourceCapacity >= IDENTITY_LONG_CUTOFF ? IDENTITY_LONG_CHUNK : IDENTITY_SHORT_CHUNK;
             const uint32_t firstSource = owner * identityChunk;
@@ -167,7 +94,7 @@ __aicore__ inline void PrepareNonOffloadRows(__gm__ uint8_t *requestStateAddr, _
                 LIServiceVec::SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
             }
         }
-        if (identityBufferReady || transitionCleanupBufferReady) {
+        if (identityBufferReady) {
             pipe->Reset();
         }
     }
@@ -220,9 +147,9 @@ __aicore__ inline bool FinalizeStandardCounts(__gm__ uint8_t *requestStateAddr, 
 
 #define INVOKE_LI_MTP_TOPK(...)                                                                                        \
     do {                                                                                                               \
-        PrepareNonOffloadRows(requestState, reqPoolEntries, actualSeqLengthsQuery, actualSeqLengthsKey,                \
-                              offloadSeqLengthsKey, cacheTokens, cacheSlots, tiling_data->bSize, tiling_data->tSize,   \
-                              tiling_data->poolSize, tiling_data->cacheSlotsSize, &tPipe);                             \
+        PrepareNonOffloadRows(requestState, reqPoolEntries, actualSeqLengthsQuery, actualSeqLengthsKey, cacheSlots,    \
+                              tiling_data->bSize, tiling_data->tSize, tiling_data->poolSize,                           \
+                              tiling_data->cacheSlotsSize, &tPipe);                                                    \
         if ASCEND_IS_AIV {                                                                                             \
             SyncAll();                                                                                                 \
         }                                                                                                              \
@@ -256,8 +183,7 @@ __aicore__ inline bool FinalizeStandardCounts(__gm__ uint8_t *requestStateAddr, 
                                  actualSeqLengthsKey, requestState, cacheSlots, cacheTokens, reqPoolEntries,           \
                                  scoreScratch, thresholdScratch, routeMissCounts, missSrcIds, missDstSlots, missCount, \
                                  topkSourceIds, topkSlots, topkMissCounts, tiling_data->bSize, tiling_data->tSize,     \
-                                 tiling_data->s2Size, tiling_data->poolSize, tiling_data->cacheSlotsSize,              \
-                                 tiling_data->fullVisible != 0U, &tPipe);                                              \
+                                 tiling_data->s2Size, tiling_data->poolSize, tiling_data->cacheSlotsSize, &tPipe);     \
                     unionOp.Process(unionOwner, unionOwners);                                                          \
                 }                                                                                                      \
             }                                                                                                          \
@@ -290,8 +216,7 @@ extern "C" __global__ __aicore__ void fused_lightning_indexer_manage(
         config->bSize,        config->tSize,     config->s2Size,
         config->usedCoreNum,  config->blockSize, config->maxBlockNumPerBatch,
         config->poolSize,     config->n1Size,    config->cacheSlotsSize,
-        config->scheduleMode, config->dtype,     config->fullVisible,
-        {0U, 0U, 0U, 0U}};
+        config->scheduleMode, config->dtype,     {}};
     const FusedLightningIndexerManageTilingData *__restrict tiling_data = &tiling_data_in;
     if (tiling_data->dtype == 1U) {
         INVOKE_LI_MTP_TOPK(half, half);
