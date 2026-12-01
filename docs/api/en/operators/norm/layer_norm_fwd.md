@@ -24,6 +24,7 @@ def layer_norm_fwd(
     is_rms_norm=False,
     activation=None,
     *,
+    return_stats=True,
     impl="auto",
 ):
     ...
@@ -60,7 +61,10 @@ The normalized values are multiplied by `weight` and added to the optional `bias
 | `norm_before_gate` | `bool` | — | — | `True` | True gates after normalization and affine transformation; False normalizes the gated input. |
 | `is_rms_norm` | `bool` | — | — | `False` | False selects LayerNorm; True selects RMSNorm. |
 | `activation` | `str` or `None` | — | — | `None` | Compatibility argument, currently ignored. Gating always uses SiLU. |
+| `return_stats` | `bool` | — | — | `True` | Keyword-only; set to `False` to skip allocating and writing the statistics. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"` or `"torch_native"`. |
+
+When `return_stats=False`, both `mean` and `rstd` are `None`.
 
 Returns `(out, mean, rstd)`:
 
@@ -68,7 +72,7 @@ Returns `(out, mean, rstd)`:
 | --- | --- | --- | --- | --- |
 | `out` | `torch.Tensor` | `[M, N]` | `x.dtype` by default; a supplied buffer uses `out.dtype` | Normalized and optionally gated output on x's device. |
 | `mean` | `torch.Tensor` or `None` | `[G * M]` or — | `torch.float32` or — | Per-group means for LayerNorm; None for RMSNorm. |
-| `rstd` | `torch.Tensor` | `[G * M]` | `torch.float32` | Per-group reciprocal standard deviations or reciprocal root mean squares. |
+| `rstd` | `torch.Tensor` / `None` | `[G * M]` | `torch.float32` | Per-group reciprocal standard deviations or reciprocal root mean squares. |
 
 Statistics use flattened group-major order: group g, row m is stored at `g * M + m`. Use `stats.view(G, M)` to inspect this layout. The public function performs shape, stride, grouping and group-width checks. It does not make contiguous copies or add dtype or device checks. Callers must provide suitable devices and dtypes. When out is omitted, x, weight, bias and z are read-only.
 
