@@ -2,12 +2,12 @@
 
 ## Hardware support
 
-| Implementation | arch22 (A3) | arch35 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| triton | Supported | Unverified |
-| torch_native | Supported | Unverified |
+| `triton` | Supported | Unverified |
+| `torch_native` | Supported | Unverified |
 
-Five operator tests passed on Ascend A3 (`Ascend910_9362`) with CANN 9.2.0 B050. They compare Triton with `torch_native` for `int32` and `int64` request tables and compact and padded current KV, and check Triton graph replay after input changes. A separate `torch_native` eager check passed for zero tokens.
+Five operator tests passed on Ascend A3 (`Ascend910_9362`) with CANN 9.2.0 B050. They compare Triton with `torch_native` for `int32` and `int64` request tables and compact and padded current KV, and check Triton graph replay after input changes. A separate `torch_native` eager check passed for zero tokens. A2 remains unverified.
 
 ## Signature
 
