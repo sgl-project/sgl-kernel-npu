@@ -6,9 +6,14 @@ bit-faithful CPU model of the fused kernel's fixed-reference softmax frame
 (validates the device algorithm before hardware runs).
 
 NPU coverage (skipif-gated, arch35): the fused CCE kernel vs torch_native
-through the public interface, edge/degeneration cases, rejections, and the
-performance baseline.
+through the public interface, edge/degeneration cases, rejections, the
+performance baseline, and accuracy/performance comparisons against the
+two-pass production pipeline (two Ascend sparse calls + npu_attention_update)
+that the fused operator replaces.
 """
+
+import json
+from pathlib import Path
 
 import pytest
 
@@ -24,7 +29,13 @@ from sgl_kernel_npu.implementation.torch_native.attention.looplm_dual_bank_spars
 from sgl_kernel_npu.operators.attention import build_loop_window_indices
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
-from tests.python.utils.performance import check_performance
+from tests.python.utils.common import get_skip_acc_check, make_executor
+from tests.python.utils.performance import (
+    benchmark_npu,
+    check_performance,
+    profile_case_name,
+    write_result,
+)
 from tests.python.utils.standards import AccuracyStandard
 
 
@@ -1067,6 +1078,393 @@ def test_cce_performance():
             standard=_STD_NPU,
         )
         check_performance(executor, enable_perf=True)
+
+
+# ---------------------------------------------------------------------------
+# Two-pass production pipeline vs the fused operator.
+#
+# sglang's forward_dual_bank_npu is not a registered operator: it runs two
+# Ascend sparse_flash_attention calls (prefix bank at the Top-K indices,
+# current bank at the causal window) and merges them with
+# npu_attention_update. The helpers below replicate that flow verbatim so the
+# fused operator (cce and torch_native) is validated against the production
+# pipeline it replaces. torch_native vs cce is covered above.
+# ---------------------------------------------------------------------------
+
+_SPARSE_INDEX_ALIGN = 128  # sglang ascend backend sparse-index row alignment
+
+
+def _build_window_indices_two_pass(positions, window, num_rows):
+    """sglang build_window_indices replica: TRAILING -1 sentinels.
+
+    The Ascend sparse kernel skips a trailing -1 run but treats a -1 that
+    follows a valid index as a terminator, so the two-pass flow cannot reuse
+    the fused op's leading--1 window layout (build_loop_window_indices).
+    """
+    pos = positions.reshape(-1)
+    if pos.numel() < num_rows:
+        pos = torch.nn.functional.pad(pos, (0, num_rows - pos.numel()))
+    else:
+        pos = pos[:num_rows]
+    valid_len = torch.clamp(pos + 1, max=window)
+    start = pos - valid_len + 1
+    offsets = torch.arange(window, dtype=pos.dtype, device=pos.device)
+    logical = start.reshape(-1, 1) + offsets.reshape(1, -1)
+    valid = offsets.reshape(1, -1) < valid_len.reshape(-1, 1)
+    return torch.where(valid, logical, torch.full_like(logical, -1)).to(torch.int32)
+
+
+def test_two_pass_window_indices_trailing_sentinel():
+    got = _build_window_indices_two_pass(torch.tensor([0, 1, 5]), 4, 4)
+    assert got.tolist() == [
+        [0, -1, -1, -1],  # window clipped at the sequence start
+        [0, 1, -1, -1],
+        [2, 3, 4, 5],
+        [0, -1, -1, -1],  # padding row reads position 0
+    ]
+    # The fused op's layout is the mirror image: leading -1s.
+    assert build_loop_window_indices(torch.tensor([0, 1, 5]), 4)[:, 0].tolist() == [
+        [-1, -1, -1, 0],
+        [-1, -1, 0, 1],
+        [2, 3, 4, 5],
+    ]
+
+
+def _lse_from_kernel(softmax_max, softmax_sum, rows):
+    """sglang _lse_from_kernel replica: natural-log LSE [rows, heads].
+
+    The Ascend kernel returns max/sum as [H, T, 1]; permute to token-major.
+    """
+    lse = softmax_max.float() + torch.log(softmax_sum.float())
+    heads = lse.numel() // rows if rows else 0
+    if lse.dim() == 3:
+        lse = lse.permute(1, 0, 2).reshape(rows, heads)
+    else:
+        lse = lse.reshape(rows, heads)
+    return lse
+
+
+def _sparse_bank_with_lse(
+    *,
+    q_nope,
+    q_pe,
+    kv,
+    kr,
+    sparse_indices,
+    block_table,
+    scale,
+    actual_seq_qlen,
+    actual_seq_lengths_kv,
+):
+    """One bank of the two-pass flow: sglang _sparse_with_lse replica.
+
+    ``actual_seq_qlen`` must be CUMULATIVE query lengths (the Ascend kernel
+    reads its last element as the total row count); ``actual_seq_lengths_kv``
+    stays raw per-request lengths. See sglang ascend_backend: cumsum for
+    prefill, arange(1, T+1) for decode.
+    """
+    from sgl_kernel_npu.operators.attention import sparse_flash_attention
+
+    out, softmax_max, softmax_sum = sparse_flash_attention(
+        query=q_nope,
+        key=kv,
+        value=kv,
+        query_rope=q_pe,
+        key_rope=kr,
+        sparse_indices=sparse_indices,
+        scale_value=scale,
+        actual_seq_lengths_query=actual_seq_qlen.to(dtype=torch.int32),
+        actual_seq_lengths_kv=actual_seq_lengths_kv.to(dtype=torch.int32),
+        block_table=block_table,
+        sparse_block_size=1,
+        layout_query="TND",
+        layout_kv="PA_BSND",
+        # The indices already encode causal visibility (Top-K / window), so no
+        # extra causal mask; the DCP sparse path uses the same mode.
+        sparse_mode=0,
+        attention_mode=2,
+        return_softmax_lse=True,
+    )
+    return out, _lse_from_kernel(softmax_max, softmax_sum, out.shape[0])
+
+
+def _merge_banks_two_pass(out_a, lse_a, out_b, lse_b):
+    """sglang _merge_banks replica: one softmax over both banks' real heads."""
+    import torch_npu
+
+    rows, heads, dim = out_a.shape
+    merged, _ = torch_npu.npu_attention_update(
+        (lse_a.reshape(-1), lse_b.reshape(-1)),
+        (
+            out_a.float().reshape(-1, dim),
+            out_b.float().reshape(-1, dim),
+        ),
+        0,
+    )
+    return merged.to(out_a.dtype).reshape(rows, heads, dim)
+
+
+def _two_pass_dual_bank(
+    query,
+    query_rope,
+    prefix_kv,
+    prefix_kr,
+    current_kv,
+    current_kr,
+    topk_indices,
+    window_indices,
+    block_table,
+    actual_seq_qlen,
+    actual_seq_lengths_kv,
+    scale,
+    *,
+    impl="two_pass",
+):
+    """sglang forward_dual_bank_npu replica (non-SWA: one shared page table).
+
+    ``window_indices`` only lends its width: the window is rebuilt from the
+    request positions with trailing -1 sentinels, which the Ascend kernel
+    requires. ``impl`` is accepted for make_executor compatibility and
+    ignored. A fully-masked row (every bank entry -1) is outside this flow's
+    contract -- production rows always keep their current position -- so
+    comparisons must not use the generator's mask_all_rows.
+    """
+    del impl
+    tokens, num_heads, latent = query.shape
+    if tokens == 0:
+        return query.new_empty((0, num_heads, latent))
+    device = query.device
+    window = window_indices.shape[-1]
+    q_lens = [int(q) for q in actual_seq_qlen.tolist()]
+    kv_lens = [int(k) for k in actual_seq_lengths_kv.tolist()]
+    real_rows = sum(q_lens)
+    # Decode-style positions: each request's rows are its last q_len
+    # positions; padding rows (past real_rows) read position 0.
+    positions = (
+        torch.cat(
+            [
+                torch.arange(kl - ql, kl, device=device)
+                for ql, kl in zip(q_lens, kv_lens)
+                if ql > 0
+            ]
+        )
+        if real_rows
+        else torch.empty(0, dtype=torch.long, device=device)
+    )
+    valid_rows = torch.arange(tokens, device=device) < real_rows
+    # The Ascend kernel takes CUMULATIVE query lengths (its last element is
+    # the total row count); raw per-request lens leave trailing rows unwritten.
+    q_cumsum = torch.cumsum(actual_seq_qlen, 0).to(torch.int32)
+
+    window_idx = _build_window_indices_two_pass(positions, window, tokens)
+    if window % _SPARSE_INDEX_ALIGN:
+        pad = _SPARSE_INDEX_ALIGN - window % _SPARSE_INDEX_ALIGN
+        window_idx = torch.nn.functional.pad(window_idx, (0, pad), value=-1)
+    window_idx = torch.where(
+        valid_rows.reshape(-1, 1), window_idx, torch.zeros_like(window_idx)
+    ).unsqueeze(1)
+
+    # The Ascend sparse kernel needs a power-of-two GQA group.
+    pad_heads = 1 << (num_heads - 1).bit_length()
+    if pad_heads != num_heads:
+        extra = pad_heads - num_heads
+        query = torch.cat(
+            (query, query[:, -1:, :].expand(-1, extra, -1)), dim=1
+        ).contiguous()
+        query_rope = torch.cat(
+            (query_rope, query_rope[:, -1:, :].expand(-1, extra, -1)), dim=1
+        ).contiguous()
+
+    prefix_out, prefix_lse = _sparse_bank_with_lse(
+        q_nope=query,
+        q_pe=query_rope,
+        kv=prefix_kv,
+        kr=prefix_kr,
+        sparse_indices=topk_indices,
+        block_table=block_table,
+        scale=scale,
+        actual_seq_qlen=q_cumsum,
+        actual_seq_lengths_kv=actual_seq_lengths_kv,
+    )
+    current_out, current_lse = _sparse_bank_with_lse(
+        q_nope=query,
+        q_pe=query_rope,
+        kv=current_kv,
+        kr=current_kr,
+        sparse_indices=window_idx,
+        block_table=block_table,
+        scale=scale,
+        actual_seq_qlen=q_cumsum,
+        actual_seq_lengths_kv=actual_seq_lengths_kv,
+    )
+    out = _merge_banks_two_pass(prefix_out, prefix_lse, current_out, current_lse)
+    if pad_heads != num_heads:
+        out = out[:, :num_heads]
+    if real_rows < tokens:
+        out = torch.where(valid_rows.reshape(-1, 1, 1), out, 0)
+    return out
+
+
+# Shared two-pass comparison configs. mask_all_rows is deliberately absent:
+# a row with every bank entry -1 is undefined for the two-pass merge
+# (npu_attention_update over two -inf LSEs), while the fused operator
+# specifies out=0/max=-inf/sum=0 there.
+_TWO_PASS_CFGS = [
+    pytest.param(
+        dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS),
+        id="production",
+    ),
+    pytest.param(
+        dict(q_lens=[1, 1, 1], kv_lens=[2048, 128, 1], page_size=128, **CCE_DIMS),
+        id="kv-shorter-than-topk",
+    ),
+    pytest.param(
+        dict(q_lens=[4, 2], kv_lens=[300, 129], page_size=64, **CCE_DIMS),
+        id="page-64",
+    ),
+    pytest.param(
+        dict(q_lens=[3], kv_lens=[3], page_size=128, **CCE_DIMS),
+        id="window-crosses-start",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            pad_rows=2,
+            **CCE_DIMS,
+        ),
+        id="padded-batch",
+    ),
+]
+
+
+@requires_npu
+@pytest.mark.parametrize("cfg", _TWO_PASS_CFGS)
+def test_torch_native_matches_two_pass(cfg):
+    """torch_native reference vs the two-pass production pipeline."""
+    data = _to_npu(generate_dual_bank_data(**cfg))
+    ref = _two_pass_dual_bank(**data)
+    out, _, _ = _call_public(data, impl="torch_native")
+    assert_accuracy(out, ref, standard=_STD_NPU, path="out")
+
+
+@requires_npu
+@pytest.mark.parametrize("cfg", _TWO_PASS_CFGS)
+def test_cce_matches_two_pass(cfg):
+    """Fused CCE kernel vs the two-pass production pipeline."""
+    data = _to_npu(generate_dual_bank_data(**cfg))
+    ref = _two_pass_dual_bank(**data)
+    out, _, _ = _call_public(data, impl="cce")
+    assert_accuracy(out, ref, standard=_STD_NPU, path="out")
+
+
+@requires_npu
+def test_two_pass_matches_naive():
+    """The two-pass replica vs the independent naive oracle (small dims).
+
+    The oracle shares no code with the fused operator or the Ascend kernel,
+    so this pins the replica itself: it must reproduce the same union
+    softmax, proving the replica is a faithful reference rather than a
+    rubber stamp for the fused operator.
+    """
+    data = generate_dual_bank_data(
+        q_lens=[2, 1],
+        kv_lens=[9, 13],
+        heads=8,
+        d=512,
+        dr=64,
+        topk=128,
+        window=128,
+        page_size=128,
+    )
+    ref = _naive_dual(data)  # independent oracle; lands on the default device
+    out = _two_pass_dual_bank(**_to_npu(data))
+    assert_accuracy(out, ref[0], standard=_STD_NPU, path="out")
+
+
+def _profile_pipeline(request, executor, *, operator_label):
+    """check_performance for a non-registered pipeline callable.
+
+    The two-pass flow is not in the operator registry, so get_op_name cannot
+    label it; this mirrors check_performance's profiling layout and CSV schema
+    with an explicit operator name.
+    """
+    cli_enable = request.config.getoption("enable_perf")
+    if not (cli_enable if cli_enable is not None else True):
+        return None
+    prof_dir = request.config.getoption("prof_dir")
+    csv_path = request.config.getoption("csv_path")
+    parameters = getattr(getattr(request.node, "callspec", None), "params", {})
+    root = (
+        Path.cwd() / "profilings"
+        if prof_dir is None
+        else Path(prof_dir).expanduser().resolve()
+    )
+    run_id = profile_case_name(parameters, executor.impl)
+    profiling_dir = root / f"prof_{executor.func.__name__}" / run_id
+    print(f"Profiling output: {profiling_dir}")
+    average_us = benchmark_npu(executor, profiling_dir)
+    result = {
+        "test_case": request.node.nodeid,
+        "operator": operator_label,
+        "impl": executor.impl,
+        "impl_ref": executor.impl_ref,
+        "accuracy_checked": executor.accuracy_checked is True,
+        "parameters": json.dumps(parameters, default=str, sort_keys=True),
+        "profiling_dir": str(profiling_dir),
+        "average_device_task_us": average_us,
+        "device": str(torch.device("npu", torch.npu.current_device())),
+        "device_name": torch.npu.get_device_name(),
+        "warmup": 5,
+        "active": 5,
+    }
+    if csv_path is not None:
+        write_result(csv_path, **result)
+    print(f"{request.node.nodeid} [{executor.impl}]: {average_us:.3f} us")
+    return result
+
+
+@requires_npu
+def test_cce_vs_two_pass_performance(request):
+    """Decode-shaped baseline: fused CCE kernel vs the two-pass production
+    pipeline on the same inputs (one CSV row per side)."""
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    data = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[1, 1, 1, 1],
+            kv_lens=[8192, 4096, 2048, 1024],
+            page_size=128,
+            **CCE_DIMS,
+        )
+    )
+    executor = check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs=data,
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_NPU,
+    )
+    # Gate the benchmark on the production-pipeline comparison as well.
+    two_pass_checked = not get_skip_acc_check()
+    if two_pass_checked:
+        assert_accuracy(
+            executor()[0], _two_pass_dual_bank(**data), standard=_STD_NPU, path="out"
+        )
+    two_pass = make_executor(
+        _two_pass_dual_bank,
+        kwargs=data,
+        impl="two_pass",
+        impl_ref="cce",
+        accuracy_checked=two_pass_checked,
+    )
+    _profile_pipeline(
+        request,
+        two_pass,
+        operator_label="two_pass.sparse_flash_attention+npu_attention_update",
+    )
+    check_performance(executor, enable_perf=True)
 
 
 def test_shared_indexer_indices_deterministic():
