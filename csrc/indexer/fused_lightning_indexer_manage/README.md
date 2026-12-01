@@ -58,9 +58,9 @@ fill may contain C misses, including residents outside the K selected tokens.
 No second residency planner may operate on the LIM slot map.
 The Torch adapter checks tensor shapes and dtypes before calling ACLNN.
 CANN tiling selects the core schedule and reports the workspace size for
-that launch. The adapter records caller-owned tensors on the launch stream
-because the API accepts tensors allocated on another stream. It records the
-cache pool once even though that buffer appears as both input and output.
+that launch. LIM runs on the caller's current NPU stream. For tensors shared
+across streams, the caller must order the stream accesses and keep their
+storage alive until LIM finishes using it.
 
 ## Tests
 

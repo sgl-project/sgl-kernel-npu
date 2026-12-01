@@ -55,7 +55,9 @@ The return value is `None`. See the [native contract and test command](../../../
 ## ascendc backend
 
 The default implementation on arch22 uses the native LIM binding bundled in the
-wheel and supports NPU graph replay.
+wheel and supports NPU graph replay. LIM runs on the caller's current NPU
+stream. For tensors shared across streams, the caller must order the stream
+accesses and keep their storage alive until LIM finishes using it.
 
 ## torch_native backend
 

@@ -50,6 +50,8 @@ LIM 将 Lightning Indexer 打分和 TopK 选择与常驻 KV 缓存管理融合�
 ## ascendc 后端
 
 arch22 上的默认实现使用 wheel 内置的 LIM 绑定，支持 NPU 图回放。
+LIM 在调用方当前的 NPU 流上执行。对于跨流使用的张量，调用方需要保证各流的访问顺序，
+并让底层存储保持有效，直到 LIM 完成对它的访问。
 
 ## torch_native 后端
 
