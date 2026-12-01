@@ -63,7 +63,9 @@ def _swiglu_quant_kernel(
             up = tl.clamp(up, -LIMIT, LIMIT)
             value = (gate * tl.sigmoid(gate)) * up
             if SCALE:
-                scale = tl.maximum(tl.max(tl.abs(value)) / DTYPE_MAX, 1e-30)
+                # torch_npu divides by a scalar via its FP32 reciprocal. A direct
+                # division can shift half-integer quantization by one INT8 level.
+                scale = tl.maximum(tl.max(tl.abs(value)) * (1.0 / DTYPE_MAX), 1e-30)
                 tl.store(scale_ptr + row_idx, scale)
                 value = tl.clamp(tl.floor(value / scale + 0.5), -128, 127)
             tl.store(

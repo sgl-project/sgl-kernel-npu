@@ -149,3 +149,28 @@ def test_clamp_before_silu_valid_rows_replay(group_list_type, capacity):
     check_rows(7)
     torch.testing.assert_close(quant[7:48], previous_quant[7:], atol=0, rtol=0)
     torch.testing.assert_close(scale[7:48], previous_scale[7:], atol=0, rtol=0)
+
+
+def test_clamp_before_silu_half_integer_rounding():
+    pytest.importorskip("torch_npu")
+    from sgl_kernel_npu.operators.activation import swiglu_quant
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation != Generation.ARCH22:
+        pytest.skip("A3 clipped SwiGLU")
+
+    # Repeated gates and signed half-sized up values exercise both INT8 ties.
+    gates = (torch.arange(-80, 81, dtype=torch.float32) / 8).reshape(-1, 1)
+    up = torch.tensor([1.0, 0.5, -0.5, -1.0]).repeat(32)
+    x = torch.cat((gates.expand(-1, up.numel()), up.expand(len(gates), -1)), dim=1)
+    x = x.to(dtype=torch.bfloat16, device="npu")
+    counts = torch.tensor([len(gates)] + [0] * 31, device="npu", dtype=torch.int64)
+    q, scale = swiglu_quant(
+        x, counts, 1, limit=10.0, clamp_before_silu=True, impl="triton"
+    )
+    gate, up = x.float().chunk(2, dim=-1)
+    values = torch.nn.functional.silu(gate) * up
+    scale_ref = (values.abs().amax(dim=-1) / 127.0).clamp_min(1e-30)
+    q_ref = (values / scale_ref[:, None] + 0.5).floor().to(torch.int8)
+    torch.testing.assert_close(q.cpu(), q_ref.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(scale.cpu(), scale_ref.cpu(), rtol=0, atol=0)
