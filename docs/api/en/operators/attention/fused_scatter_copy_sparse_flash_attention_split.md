@@ -40,7 +40,7 @@ native operator included in the wheel.
 
 | Arguments | Contract |
 | --- | --- |
-| `query`, `query_rope`, `attention_out` | FP16 or BF16 TND tensors, shapes `[T,H,512]`, `[T,H,64]`, `[T,H,512]`. Native limits: `B <= T <= 16*B` and `1 <= H <= 64` or `H == 128`. |
+| `query`, `query_rope`, `attention_out` | FP16 or BF16 TND tensors, shapes `[T,H,512]`, `[T,H,64]`, `[T,H,512]`. The native backend requires `B > 0` and `B <= T <= 16*B`. The head count must satisfy `1 <= H <= 64` or `H == 128`. |
 | `hbm_ckv`, `hbm_rope` | Mutable paged caches, shapes `[P,128,1,512]` and `[P,128,1,64]`, with the query dtype. |
 | `actual_seq_lengths_query`, `actual_seq_lengths_kv`, `num_cache_tokens` | Int32 `[B]` cumulative query ends, request-local KV lengths and cache capacities. |
 | `topk_src_ids`, `topk_dst_slots`, `topk_miss_counts` | Int32 `[T,2048]`, `[T,2048]` and `[T]` query plans. |
@@ -48,8 +48,8 @@ native operator included in the wheel.
 | `hbm_block_table`, `dram_block_table` | Int32 page tables with one row per request. |
 | `dram_kv_dev_ptr`, `dram_rope_dev_ptr` | Registered NPU-accessible addresses for CKV and KPE in host memory. |
 | `scale_value` | Attention scale. |
-| `full_visible`, `resident_refresh_tail` | Full-visible mode and optional overlap for a LIM refresh suffix. Both default to `False`. |
-| `current`, `positions`, `valid`, `request_slots`, `req_to_token`, `resident_end`, `host_token_capacity` | Supply together in full-visible mode. `current` has query dtype and shape `[N,1,576]` with `N >= T`. `positions` and `valid` are int64 and bool vectors of length at least T. `request_slots`, `req_to_token` and `resident_end` are int32 `[B]`, `[rows,context]` and `[rows]`. `0 < host_token_capacity <= 2**32 - 1`. |
+| `full_visible`, `resident_refresh_tail` | Full-visible mode and optional overlap for a LIM refresh suffix. Both default to `False`. Tail refresh requires `full_visible=True` and a native LIM suffix plan. |
+| `current`, `positions`, `valid`, `request_slots`, `req_to_token`, `resident_end`, `host_token_capacity` | Optional resident staging. To enable it, set `full_visible=True`, supply all six tensors together, and set `0 < host_token_capacity <= 2**32 - 1`. `current` has the query dtype and shape `[N,1,576]` with `N >= T`. `positions` and `valid` are int64 and bool vectors, each with length at least `T`. `request_slots`, `req_to_token`, and `resident_end` are int32 with shapes `[B]`, `[rows,context]`, and `[rows]`, with `rows > 0` and `context > 0`. |
 
 The operator returns `None` and mutates the HBM caches, `attention_out` and the
 optional `resident_end`. See the [native contract](../../../../../csrc/attention/fused_scatter_copy_sparse_flash_attention/README.md)

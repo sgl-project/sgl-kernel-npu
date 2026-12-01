@@ -38,7 +38,7 @@ ARCH22 安装包含该算子的 wheel 后，`impl="auto"` 选择 `"ascendc"`。
 
 | 参数 | 约定 |
 | --- | --- |
-| `query`、`query_rope`、`attention_out` | FP16 或 BF16 TND 张量，形状为 `[T,H,512]`、`[T,H,64]`、`[T,H,512]`。 |
+| `query`、`query_rope`、`attention_out` | FP16 或 BF16 TND 张量，形状为 `[T,H,512]`、`[T,H,64]`、`[T,H,512]`。原生后端要求 `B > 0` 且 `B <= T <= 16*B`。查询头数须满足 `1 <= H <= 64` 或 `H == 128`。 |
 | `hbm_ckv`、`hbm_rope` | 原地写入的分页 HBM 缓存，形状为 `[P,128,1,512]`、`[P,128,1,64]`，类型同 query。 |
 | `actual_seq_lengths_query`、`actual_seq_lengths_kv`、`num_cache_tokens` | int32 `[B]`，分别是累计查询结束位置、请求内 KV 长度和缓存容量。 |
 | `topk_src_ids`、`topk_dst_slots`、`topk_miss_counts` | int32 查询计划，形状为 `[T,2048]`、`[T,2048]`、`[T]`。 |
@@ -46,8 +46,8 @@ ARCH22 安装包含该算子的 wheel 后，`impl="auto"` 选择 `"ascendc"`。
 | `hbm_block_table`、`dram_block_table` | int32 页表，每个请求一行。 |
 | `dram_kv_dev_ptr`、`dram_rope_dev_ptr` | 注册后 NPU 可访问的 host CKV、KPE 地址。 |
 | `scale_value` | attention 缩放系数。 |
-| `full_visible`、`resident_refresh_tail` | 是否启用全可见模式、是否允许 LIM refresh 后缀与计算重叠，默认均为 `False`。 |
-| `current`、`positions`、`valid`、`request_slots`、`req_to_token`、`resident_end`、`host_token_capacity` | 可选的全可见常驻写入参数。形状和边界见 native 文档。 |
+| `full_visible`、`resident_refresh_tail` | 是否启用全可见模式、是否允许 LIM refresh 后缀与计算重叠，默认均为 `False`。启用尾部刷新需要 `full_visible=True` 和原生 LIM 的后缀计划。 |
+| `current`、`positions`、`valid`、`request_slots`、`req_to_token`、`resident_end`、`host_token_capacity` | 可选的常驻 KV 暂存参数。启用时设置 `full_visible=True`，同时传入这六个张量，并满足 `0 < host_token_capacity <= 2**32 - 1`。`current` 的类型与 query 相同，形状为 `[N,1,576]`，其中 `N >= T`。`positions` 和 `valid` 分别是 int64 和 bool 向量，长度各至少为 `T`。`request_slots`、`req_to_token`、`resident_end` 是 int32 张量，形状依次为 `[B]`、`[rows,context]`、`[rows]`，且 `rows > 0`、`context > 0`。 |
 
 返回值为 `None`。算子原地更新 HBM 缓存、`attention_out` 和可选的 `resident_end`。
 详细约定与验证用例见 [native 文档](../../../../../csrc/attention/fused_scatter_copy_sparse_flash_attention/README.md)
