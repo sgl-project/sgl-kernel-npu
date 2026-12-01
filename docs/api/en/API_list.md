@@ -42,7 +42,7 @@
 | [moe_gating_top_k](operators/moe/moe_gating_top_k.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
 | [inplace_partial_rotary_mul](operators/rope/inplace_partial_rotary_mul.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
 | [mhc_post_dpskv4](operators/hyper_conn/mhc_post_dpskv4.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
-| [mhc_pre_dpskv4](operators/hyper_conn/mhc_pre_dpskv4.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `cann_recipes_infer_cann920`, `torch_native` |
+| [mhc_pre_dpskv4](operators/hyper_conn/mhc_pre_dpskv4.md) | `cann_ops_transformers_cann920`, `cann_ops_transformers_cann920_v2`, `cann_recipes_infer_cann910`, `cann_recipes_infer_cann920`, `torch_native` |
 | [indexer_quant_cache](operators/mem_cache/indexer_quant_cache.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
 | [kv_compress_epilog](operators/mem_cache/kv_compress_epilog.md) | `cann_ops_transformers_cann920`, `ascendc`, `torch_native` |
 | [kv_compress_epilog_v2](operators/mem_cache/kv_compress_epilog_v2.md) | `cann_recipes_infer`, `torch_native` |
@@ -89,7 +89,7 @@
 | [kv_quant_sparse_attn_sharedkv_metadata_host](operators/attention/kv_quant_sparse_attn_sharedkv_metadata_host.md) | `host`, `torch_native` |
 | [kv_quant_sparse_flash_attention](operators/attention/kv_quant_sparse_flash_attention.md) | `ascendc`, `torch_native` |
 | [sparse_attn_sharedkv](operators/attention/sparse_attn_sharedkv.md) | `ascendc`, `torch_native` |
-| [sparse_flash_attention](operators/attention/sparse_flash_attention.md) | `ascendc`, `torch_native` |
+| [sparse_flash_attention](operators/attention/sparse_flash_attention.md) | `ascendc`, `cce`, `torch_native` |
 | [sparse_block_estimate](operators/attention/sparse_block_estimate.md) | `ascendc` (ARCH22), `torch_native` |
 | [mlaprolog_v4](operators/attention/mlaprolog_v4.md) | `cann`, `torch_native` |
 | [flash_decode_bnsd_with_gqa_share_sparse](operators/attention/flash_decode_bnsd_with_gqa_share_sparse.md) | `triton`, `ascendc`, `torch_native` |
@@ -125,7 +125,7 @@
 | [row_argmax](operators/sample/row_argmax.md) | `triton`, `torch_native` |
 | [div_argmax](operators/sample/div_argmax.md) | `triton`, `torch_native` |
 | [build_tree](operators/speculative/build_tree.md) | `ascendc`, `torch_native` |
-| [causal_conv1d](operators/mamba/causal_conv1d.md) | `ascendc`, `torch_native` |
+| [causal_conv1d](operators/mamba/causal_conv1d.md) | `ascendc`, `cce`, `torch_native` |
 | [chain_speculative_sampling](operators/speculative/chain_speculative_sampling.md) | `triton`, `torch_native` |
 | [tree_speculative_sampling_target_only](operators/speculative/tree_speculative_sampling_target_only.md) | `triton`, `torch_native` |
 | [verify_tree_greedy](operators/speculative/verify_tree_greedy.md) | `triton`, `torch_native` |
@@ -217,6 +217,8 @@ installation steps; see
 | [swiglu_oai](operators/activation/swiglu_oai.md) | `triton`, `torch_native` |
 | [attention_sinks](operators/attention/attention_sinks.md) | `triton`, `torch_native` |
 | [attention_sinks_prefill](operators/attention/attention_sinks_prefill.md) | `triton`, `torch_native` |
+| [paged_attention_sink_prefill](operators/attention/paged_attention_sink_prefill.md) | `triton`, `torch_native` |
+| [paged_attention_sink_decode](operators/attention/paged_attention_sink_decode.md) | `triton`, `torch_native` |
 | [fused_gdn_gating_without_sigmoid](operators/attention/gdn/fused_gdn_gating_without_sigmoid.md) | `triton`, `torch_native` |
 | [fused_kda_gate](operators/attention/kda/fused_kda_gate.md) | `triton`, `torch_native` |
 | [kda_target_verify](operators/attention/kda/kda_target_verify.md) | `triton`, `torch_native` |
