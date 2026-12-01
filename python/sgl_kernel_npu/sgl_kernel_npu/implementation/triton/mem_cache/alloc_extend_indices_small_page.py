@@ -21,8 +21,8 @@ def alloc_extend_kernel(
     """Allocate paged slots in the NPU small-page path.
 
     Preserve absolute length dtypes and use int32 for small growth and residues.
-    The caller selects this kernel when fewer than 200 new pages are needed.
     """
+    # Tile appended slots and the batch prefix independently of the launch shape.
     BLOCK_EXTEND: tl.constexpr = 2048
     BLOCK_BS: tl.constexpr = 256
     pid = tl.program_id(0)
@@ -85,3 +85,15 @@ def alloc_extend_kernel(
         page * page_size + offset_page,
         mask=offset_page < tail,
     )
+
+
+def alloc_extend_indices(
+    pre_lens, seq_lens, last_loc, free_pages, page_size, out_indices
+):
+    if page_size <= 0:
+        raise ValueError("page_size must be positive")
+    batch_size = pre_lens.numel()
+    if batch_size:
+        alloc_extend_kernel[(batch_size,)](
+            pre_lens, seq_lens, last_loc, free_pages, out_indices, page_size
+        )

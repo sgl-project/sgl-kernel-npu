@@ -48,15 +48,14 @@ def _triton_small_page_impl(
 ):
     global _triton_small_page_fn
     if _triton_small_page_fn is None:
-        from ...implementation.triton.mem_cache.npu_allocator import alloc_extend_kernel
-
-        _triton_small_page_fn = alloc_extend_kernel
-    if page_size <= 0:
-        raise ValueError("page_size must be positive")
-    if pre_lens.numel():
-        _triton_small_page_fn[(pre_lens.numel(),)](
-            pre_lens, seq_lens, last_loc, free_pages, out_indices, page_size
+        from ...implementation.triton.mem_cache.alloc_extend_indices_small_page import (
+            alloc_extend_indices,
         )
+
+        _triton_small_page_fn = alloc_extend_indices
+    return _triton_small_page_fn(
+        pre_lens, seq_lens, last_loc, free_pages, page_size, out_indices
+    )
 
 
 @register_impl("mem_cache.alloc_extend_indices", "torch_native")
@@ -106,10 +105,10 @@ def alloc_extend_indices(
         seq_lens (Tensor): Contiguous INT32/INT64 [batch] target lengths, at least pre_lens. Default: Required.
         last_loc (Tensor): Contiguous integer [batch] last occupied slot; -1 for empty prefixes. Default: Required.
         free_pages (Tensor): Contiguous integer [pages] free page IDs, sufficient for all extensions. Default: Required.
-        page_size (int): Positive slots per page; the default Triton backend requires a power of two. Default: Required.
+        page_size (int): Number of slots per page, greater than zero. Default: Required.
         out_indices (Tensor): Writable integer [sum(seq_lens-pre_lens)] packed slots. Default: Required.
-        max_num_extend_tokens (int): Upper bound on each request's appended token count. Default: Required.
-        impl (str): auto selects triton; select triton_small_page for fewer than 200 new pages across the batch, or torch_native. Default: 'auto'.
+        max_num_extend_tokens (int): Upper bound on each request's appended token count. triton_small_page reads the actual counts from the length tensors. Default: Required.
+        impl (str): auto selects triton. SGLang uses triton_small_page for batches needing fewer than 200 new pages. torch_native provides the reference implementation. Default: 'auto'.
 
     Returns:
         Writes out_indices in place.

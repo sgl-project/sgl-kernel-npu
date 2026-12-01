@@ -8,8 +8,6 @@
 | `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
-`triton_small_page` is an explicit opt-in for batches that need fewer than 200 new pages. It supports positive page sizes including 96 and derives growth from the length tensors, without specializing on batch size or the alignment of the free-page and last-location pointers. `auto` keeps the default Triton backend.
-
 ## Signature
 
 `auto` selects `triton`.
@@ -45,10 +43,10 @@ All tensors must be on the same NPU device.
 | `seq_lens` | Tensor | `Required` | Contiguous INT32/INT64 [batch] target lengths, at least pre_lens. |
 | `last_loc` | Tensor | `Required` | Contiguous integer [batch] last occupied slot; -1 for empty prefixes. |
 | `free_pages` | Tensor | `Required` | Contiguous integer [pages] free page IDs, sufficient for all extensions. |
-| `page_size` | int | `Required` | Positive power-of-two slots per page. |
+| `page_size` | int | `Required` | Number of slots per page, greater than zero. |
 | `out_indices` | Tensor | `Required` | Writable integer [sum(seq_lens-pre_lens)] packed slots. |
-| `max_num_extend_tokens` | int | `Required` | Upper bound on each request's appended token count. |
-| `impl` | str | `'auto'` | auto selects triton; explicit backend selection. |
+| `max_num_extend_tokens` | int | `Required` | Upper bound on each request's appended token count. The default Triton backend uses it to size its loop. |
+| `impl` | str | `'auto'` | `auto` selects `triton`. Other choices are `triton_small_page` and `torch_native`. |
 
 | Return | Type | Description |
 | --- | --- | --- |
@@ -57,6 +55,11 @@ All tensors must be on the same NPU device.
 ## triton backend
 
 - Launches one program per request to fill the remaining positions in an existing page, new full pages, and the final partial page.
+- Page sizes of 96 and 128 slots have been tested on arch22 with Triton-Ascend 3.6.0.
+
+## triton_small_page backend
+
+SGLang selects this backend when the batch needs fewer than 200 new KV pages. This threshold is the framework's dispatch heuristic. Each request reads its growth from the length tensors. For a fixed page size and length dtype, the kernel reuses its compiled code across batch sizes, extension lengths, and offsets into the free-page and last-location tensors. Tested page sizes include 96 and 128 slots.
 
 ## torch_native backend
 

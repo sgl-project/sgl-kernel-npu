@@ -2,7 +2,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
     get_test_impls,
@@ -27,7 +27,8 @@ def generate_data(page_size, batch, dtype):
 
 
 @pytest.mark.parametrize(
-    "page_size,batch,dtype", [(16, 4, torch.int64), (128, 17, torch.int64)]
+    "page_size,batch,dtype",
+    [(16, 4, torch.int64), (96, 4, torch.int64), (128, 17, torch.int64)],
 )
 def test_alloc_extend_indices(page_size, batch, dtype):
     from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
@@ -43,4 +44,25 @@ def test_alloc_extend_indices(page_size, batch, dtype):
         assert_accuracy(args[5], reference[5])
         assert_accuracy(args[:4], reference[:4])
         executor.accuracy_checked = True
+    check_performance(executor, enable_perf=(page_size, batch) in perf_shape)
+
+
+@pytest.mark.parametrize(
+    "page_size,batch",
+    [pytest.param(96, 4, id="page-96"), pytest.param(128, 17, id="serving-page-128")],
+)
+def test_alloc_extend_indices_small_page(page_size, batch):
+    from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
+
+    pre, seq, last, pages, _, out, max_extend = generate_data(
+        page_size, batch, torch.int64
+    )
+    executor = check_accuracy(
+        alloc_extend_indices,
+        args=(pre, seq, last, pages, page_size),
+        kwargs={"out_indices": out, "max_num_extend_tokens": max_extend},
+        impl="triton_small_page",
+        impl_ref="torch_native",
+        mutable_kwargs=("out_indices",),
+    )
     check_performance(executor, enable_perf=(page_size, batch) in perf_shape)
