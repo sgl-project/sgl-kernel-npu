@@ -5,6 +5,7 @@ from sgl_kernel_npu.operators.indexer.fused_quant_lightning_indexer_manage_full_
 )
 
 from tests.python.utils.common import (
+    get_skip_acc_check,
     make_executor,
     require_distinct_impls,
     require_test_impl,
@@ -210,7 +211,9 @@ def test_a5_fused_lim_matches_torch_native_topk_and_resident_plan(
     q_index = q_index_cpu.to(device)
     state = torch.tensor([-3, -2], dtype=dtype, device=device)
     op = fused_quant_lightning_indexer_manage_full_visible
-    require_distinct_impls(op, "ascendc", "torch_native")
+    compare_reference = not get_skip_acc_check()
+    if compare_reference:
+        require_distinct_impls(op, "ascendc", "torch_native")
     args = (
         q_index,
         weights,
@@ -245,7 +248,7 @@ def test_a5_fused_lim_matches_torch_native_topk_and_resident_plan(
         if step == 3:
             q_index_cpu = (-li_query).to(torch.float8_e4m3fn)
             q_index.copy_(q_index_cpu.to(device))
-        if step in (0, 3):
+        if compare_reference and step in (0, 3):
             reference_outputs = [
                 torch.empty_like(item, device="cpu") for item in args[12:]
             ]
@@ -303,34 +306,37 @@ def test_a5_fused_lim_matches_torch_native_topk_and_resident_plan(
                 assert len(set(selected)) == k
                 assert min(selected) >= 0 and max(selected) < visible
                 assert all(x == -1 for x in source_cpu[row][k:])
-                label = f"Q{width} step={step} request={request} route={route} visible={visible} graph={graph}"
-                native_ids = [
-                    source for source in reference_topk_cpu[row] if source >= 0
-                ]
-                native = set(native_ids)
-                assert len(native_ids) == len(native) == k and max(native) < visible, (
-                    f"{label}: expected {k} unique causal native IDs, "
-                    f"got {len(native)} unique of {len(native_ids)}"
-                )
-                fused = set(selected)
-                if fused != native:
-                    candidates = sorted(fused | native)
-                    # The fixture maps each request to consecutive physical
-                    # pages starting at request * src_pages.
-                    physical = torch.tensor(candidates) + request * src_pages * page
-                    keys = li_key_cpu.view(torch.int8)[physical].view(
-                        torch.float8_e4m3fn
+                if compare_reference:
+                    label = f"Q{width} step={step} request={request} route={route} visible={visible} graph={graph}"
+                    native_ids = [
+                        source for source in reference_topk_cpu[row] if source >= 0
+                    ]
+                    native = set(native_ids)
+                    assert (
+                        len(native_ids) == len(native) == k and max(native) < visible
+                    ), (
+                        f"{label}: expected {k} unique causal native IDs, "
+                        f"got {len(native)} unique of {len(native_ids)}"
                     )
-                    scores = _a5_li_score_keys(
-                        q_index_cpu[row],
-                        keys,
-                        weights_cpu[row],
-                        query_scale_cpu[row],
-                        key_scale_cpu[physical],
-                    )
-                    _assert_only_cutoff_ties(
-                        fused, native, dict(zip(candidates, scores.tolist())), label
-                    )
+                    fused = set(selected)
+                    if fused != native:
+                        candidates = sorted(fused | native)
+                        # The fixture maps each request to consecutive physical
+                        # pages starting at request * src_pages.
+                        physical = torch.tensor(candidates) + request * src_pages * page
+                        keys = li_key_cpu.view(torch.int8)[physical].view(
+                            torch.float8_e4m3fn
+                        )
+                        scores = _a5_li_score_keys(
+                            q_index_cpu[row],
+                            keys,
+                            weights_cpu[row],
+                            query_scale_cpu[row],
+                            key_scale_cpu[physical],
+                        )
+                        _assert_only_cutoff_ties(
+                            fused, native, dict(zip(candidates, scores.tolist())), label
+                        )
                 if request == 0:
                     assert slot_cpu[row] == source_cpu[row]
                 else:
@@ -359,6 +365,10 @@ def test_a5_fused_lim_matches_torch_native_topk_and_resident_plan(
     if not graph:
         # Repeated calls reuse the filled pool and keep the query fixed.
         executor = make_executor(
-            op, args, impl="ascendc", impl_ref="torch_native", accuracy_checked=True
+            op,
+            args,
+            impl="ascendc",
+            impl_ref="torch_native",
+            accuracy_checked=compare_reference,
         )
         check_performance(executor, enable_perf=(width, long_length) in perf_shapes)
