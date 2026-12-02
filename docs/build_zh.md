@@ -18,10 +18,10 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 `2201` 和 `3510` 是构建目标，请按**运行 wheel 的机器**选择。默认构建所有声明支持该架构的仓内原生算子，并把适用的第三方算子库装入 wheel。首次构建第三方依赖时需要能访问其源码仓库。上述 pip 命令使用 `--no-deps`，沿用当前环境中已装好的配套依赖。
 
-| 构建参数 | API 文档代号 | 仓内 AI Core 编译目标 | 第三方编译目标 |
-| --- | --- | --- | --- |
-| `--arch-version 2201` | `arch22` | `ascend910b`、`ascend910_93` | `ascend910_93` |
-| `--arch-version 3510` | `arch35` | `ascend950` | `ascend950` |
+| 构建参数 | API 文档代号 |
+| --- | --- |
+| `--arch-version 2201` | `arch22` |
+| `--arch-version 3510` | `arch35` |
 
 ### 只构建所需算子
 

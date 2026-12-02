@@ -18,10 +18,10 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 `2201` and `3510` are explicit build targets. Choose the architecture of the machine that will run the wheel. By default, the command builds all registered native operators that declare support for that architecture and bundles the applicable third-party profiles. The first build of an external dependency needs access to its source repository. Wheel installation with `--no-deps` uses the matching packages already installed in the Python environment.
 
-| Build argument | API documentation | Repository AI Core compiler targets | Third-party compiler target |
-| --- | --- | --- | --- |
-| `--arch-version 2201` | `arch22` | `ascend910b`, `ascend910_93` | `ascend910_93` |
-| `--arch-version 3510` | `arch35` | `ascend950` | `ascend950` |
+| Build argument | API documentation |
+| --- | --- |
+| `--arch-version 2201` | `arch22` |
+| `--arch-version 3510` | `arch35` |
 
 ### Build a subset
 
