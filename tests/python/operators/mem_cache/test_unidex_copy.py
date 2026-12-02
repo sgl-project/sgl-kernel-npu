@@ -101,7 +101,6 @@ def test_unidex_copy_registered_shm(direction, width, dtype):
     require_distinct_impls(unidex_copy_inplace, impl, "torch_native")
     source_cpu = torch.arange(4 * width, dtype=torch.int32, device="cpu")
     source_cpu = source_cpu.to(dtype).reshape(4, width)
-    expected = torch.full_like(source_cpu, -1)
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
     if get_hardware().generation is Generation.ARCH35:
@@ -133,22 +132,24 @@ def test_unidex_copy_registered_shm(direction, width, dtype):
         src_index = torch.tensor([3, 1, 0], dtype=torch.int64)
         dst_index = torch.tensor([0, 2, 3], dtype=torch.int64)
         mask = torch.tensor([True, False, True])
-        unidex_copy_inplace(
-            source_cpu,
-            expected,
-            src_index.cpu(),
-            dst_index.cpu(),
-            mask.cpu(),
-            1,
-            1,
-            impl="torch_native",
-        )
         result = unidex_copy_inplace(
             src, dst, src_index, dst_index, mask, 1, 1, impl=impl, **pointers
         )
         torch.npu.synchronize()
         assert result is dst
-        assert_accuracy(dst.cpu(), expected, exact)
+        if not get_skip_acc_check():
+            expected = torch.full_like(source_cpu, -1)
+            unidex_copy_inplace(
+                source_cpu,
+                expected,
+                src_index.cpu(),
+                dst_index.cpu(),
+                mask.cpu(),
+                1,
+                1,
+                impl="torch_native",
+            )
+            assert_accuracy(dst.cpu(), expected, exact)
     finally:
         torch.npu.synchronize()
         release()
