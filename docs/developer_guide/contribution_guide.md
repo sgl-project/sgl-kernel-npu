@@ -14,7 +14,7 @@ git switch -c feature/new-operator
 
 Prepare matching CANN, PyTorch, torch_npu, and backend dependencies using the [build and installation guide](../build.md). Build and install a wheel that includes your changes before running the tests.
 
-For native operators, see the [ELU implementation walkthrough](ascendc_operator_tutorial.md) and the [CMake declaration reference](cann_operator.md).
+For native code built from this repository's `csrc/` directory, see the [ELU implementation walkthrough](ascendc_operator_tutorial.md) and the [CMake declaration reference](csrc_operator_cmake.md).
 
 ## 1. Define the Use Case and API
 

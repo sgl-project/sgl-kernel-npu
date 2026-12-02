@@ -33,7 +33,7 @@ python3 setup.py --make-clean --arch-version 2201 \
 python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
-`--ops` 接受[原生算子构建声明](developer_guide/cann_operator_zh.md)中的 ID，可选择 AI Core、AICPU、Host C++ 和直接启动内核的 CCE 算子。比如 `--ops apply_token_bitmask,add_example,transfer_mamba_state` 会各选一个 AI Core、AICPU 和 Host C++ 算子。部分声明还会带入依赖的算子。arch 3510 的 CCE 内核使用工具包中的 `bisheng` 编译。wheel 中会包含 Python 接口、Python 实现源码和目标架构对应的 Python 模块，`--ops` 控制原生编译范围。若要调用某个编译实现，对应原生代码必须已打入 wheel。
+`--ops` 选择本仓库 `csrc/` 下登记的算子 ID。详见[`csrc` 算子的 CMake 声明](developer_guide/csrc_operator_cmake_zh.md)。可选的执行单元有 AI Core、AICPU、Host C++ 和直接启动内核的 CCE。比如 `--ops apply_token_bitmask,add_example,transfer_mamba_state` 会各选一个 AI Core、AICPU 和 Host C++ 算子。部分声明还会带入依赖的算子。arch 3510 的 CCE 内核使用工具包中的 `bisheng` 编译。wheel 中会包含 Python 接口、Python 实现源码和目标架构对应的 Python 模块，`--ops` 控制原生编译范围。若要调用某个编译实现，对应原生代码必须已打入 wheel。
 
 ### 从 attentions 插件迁移
 

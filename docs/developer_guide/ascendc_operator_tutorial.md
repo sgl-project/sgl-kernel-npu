@@ -47,7 +47,7 @@ sgl_register_operator(
 )
 ```
 
-- ELU uses `EXECUTION_UNIT AICORE`. For the fields accepted by `AICORE`, `AICPU`, `HOST` and `CCE`, see the [CMake declaration reference](cann_operator.md).
+- ELU uses `EXECUTION_UNIT AICORE`. For the fields accepted by `AICORE`, `AICPU`, `HOST` and `CCE`, see the [CMake reference for `csrc` operators](csrc_operator_cmake.md).
 - `CANN_OP_TYPE` is the operator type used by GE and by the generated ACLNN
   interface (`SglElu` produces `aclnnSglElu*` and `aclnn_sgl_elu.h`).
 - `SUPPORTED_ARCHS` controls build selection. ELU declares `2201`. Its source records a device run on arch 2201 with CANN 9.1.0.

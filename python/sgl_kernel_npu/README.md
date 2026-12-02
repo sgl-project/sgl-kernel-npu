@@ -35,6 +35,6 @@ For this operator, `auto` calls the native `ascendc` binding. Calling it require
 
 - [Build options and cleanup](../../docs/build.md#options-and-incremental-builds), [third-party selection](../../docs/build.md#third-party-libraries) and [wheel installation](../../docs/build.md#build-a-wheel).
 - <a id="building-and-installing-aicpu-operators"></a>[AICPU build and installation](../../docs/build.md#aicpu).
-- <a id="cann-and-host-c-operator-declarations"></a>[Native CMake declarations and architecture variants](../../docs/developer_guide/cann_operator.md).
+- <a id="cann-and-host-c-operator-declarations"></a>[CMake declarations and architecture variants for `csrc` operators](../../docs/developer_guide/csrc_operator_cmake.md).
 
 For operators already registered with the root build, `python3 setup.py --arch-version 2201` (or `3510`) replaces the historical `bash build.sh -a kernels` packaging command. The nested [setup.py](setup.py) belongs to that older flow. Kernel IDs for the root build come from its [registered domains](../../csrc/cmake/domains.cmake). For example, the optional [CATLASS direct binding](../../csrc/catlass/README.md) for `catlass_matmul_basic` still belongs to the [legacy CMake configuration](../../cmake/legacy_kernels.cmake). Both produce the same Python distribution name, so installing another wheel replaces the previous selection.

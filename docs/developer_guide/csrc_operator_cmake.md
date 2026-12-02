@@ -1,12 +1,16 @@
-# Declare a native operator in CMake
+# CMake build declarations for `csrc` operators
 
-[中文](cann_operator_zh.md)
+[中文](csrc_operator_cmake_zh.md)
 
-The root build uses an operator's CMake declaration to decide which sources to compile for the requested architecture and how to package them. Use this reference when adding a native operator or an architecture-specific implementation. For a first operator, the ELU tutorial follows the code from its CMake declaration to a public Python call. [ELU tutorial](ascendc_operator_tutorial.md) · [Build and installation](../build.md)
+This reference covers native operators under `csrc/` that the repository-root `setup.py --ops` can build. The build reads `sgl_register_operator()` declarations from registered domains and selects sources by operator ID and target architecture. DeepEP and the standalone `attentions` plugin use separate build targets. The legacy `build.sh -a kernels` target builds implementations listed only in `cmake/legacy_kernels.cmake`.
 
-## Register the operator
+SGLang can also call operators supplied by its CANN runtime. For example, building an arch 2201 wheel with `--ops layer_norm` compiles this repository's host C++ wrapper and Torch adapter. At runtime the wrapper calls `aclnnLayerNormWithImplMode` provided by CANN. External operator libraries bundled in the wheel are selected separately through `--third-party` profiles. [LayerNorm wrapper](../../csrc/norm/layer_norm/layer_norm.cpp) · [Third-party libraries](../build.md#third-party-libraries)
 
-Call `sgl_register_operator()` once for each operator ID. In a domain that calls `sgl_discover_operators()`, put the declaration in `csrc/<domain>/<operator>/CMakeLists.txt`. CMake finds each direct child containing a `CMakeLists.txt`. When adding a domain, register it with `sgl_add_cann_operator_domains()` for CANN or `sgl_add_host_operator_domains()` for host C++ and CCE. A domain may also declare several IDs together, as `data_move` does for its shared adapter. [Domain discovery](../../csrc/cmake/domains.cmake) · [Shared adapter example](../../csrc/data_move/CMakeLists.txt)
+For a first operator, follow the [ELU tutorial](ascendc_operator_tutorial.md) from source to a Python call. For wheel and native installer commands, see the [build guide](../build.md).
+
+## Register an operator ID for `--ops`
+
+Call `sgl_register_operator()` once for each operator ID. The repository lists its native build domains explicitly in `csrc/cmake/domains.cmake`. In a domain that calls `sgl_discover_operators()`, put the declaration in `csrc/<domain>/<operator>/CMakeLists.txt`. CMake reads declarations from the direct children of that domain. A domain may also declare several IDs together, as `data_move` does for its shared adapter. [Domain discovery](../../csrc/cmake/domains.cmake) · [Shared adapter example](../../csrc/data_move/CMakeLists.txt)
 
 Choose `EXECUTION_UNIT` according to the implementation.
 
@@ -43,7 +47,7 @@ sgl_register_operator(
 | `SUPPORTED_ARCHS` | Common | One or both of `2201` and `3510`, each listed once. The default selection includes registered operators that declare the requested architecture. An explicitly requested unsupported ID fails. |
 | `ARCH` | Variant | A single architecture listed in `SUPPORTED_ARCHS`. |
 | `EXECUTION_UNIT` | Common | One of the four execution units above. |
-| `TORCH_ADAPTER` | Common | Source registering the Torch binding. Required in every `HOST` and `CCE` declaration. The wheel build requires an adapter for every selected CANN operator. A CANN-only installer can be built without this field. |
+| `TORCH_ADAPTER` | Common | Source registering the Torch binding. Required in every `HOST` and `CCE` declaration. Required for each selected `AICORE` or `AICPU` operator when building a wheel. Optional when building only a native `.run` installer for those operators. |
 | `CANN_OP_TYPE` | Common | Required for `AICORE` and `AICPU`. Matches the OpDef or CpuKernel registration. Uses the same letter, digit and underscore syntax as `ID`. The type and its generated API aliases must be unique. |
 | `OPDEF_SOURCES` | Common | Operator definitions passed to CANN's interface generator. Required for `AICORE`, optional for `AICPU`. |
 | `INFER_SOURCES` | Common and variant | Optional handwritten shape and type inference compiled into the graph library. |
@@ -83,7 +87,7 @@ A variant can replace `MODE=1` with `MODE=2`. Within a resolved macro list, conf
 
 ## Combined host sources and code generation
 
-CANN's `npu_op_code_gen()` compiles each complete source listed in `OPDEF_SOURCES` with the shared code-generation settings. If a single file defines both `OP_ADD` and `SetTiling`, list that file in both `OPDEF_SOURCES` and `TILING_SOURCES`. Include it in `INFER_SOURCES` when it also implements shape or type inference. Keep the entire file compilable with the code generator's include paths and macros. Operator-private tiling settings apply when compiling the tiling target. The generated `sgl_operator_config.h` is available to the code generator, tiling and graph targets. [CANN build functions](../../csrc/cmake/cann_ops.cmake)
+CANN's `npu_op_code_gen()` compiles each complete source listed in `OPDEF_SOURCES` with the shared code-generation settings. If a single file defines both `OP_ADD` and `SetTiling`, list that file in both `OPDEF_SOURCES` and `TILING_SOURCES`. Include it in `INFER_SOURCES` when it also implements shape or type inference. Keep the entire file compilable with the code generator's include paths and macros. Operator-private tiling settings apply when compiling the tiling target. The generated `sgl_operator_config.h` is available to the code generator, tiling and graph targets. [Repository CMake functions for CANN](../../csrc/cmake/cann_ops.cmake)
 
 The code-generation cache tracks `.h` and `.hpp` files beneath the OpDef source directories. For a combined host file, it also tracks those headers beneath the selected kernel source directories. Use a clean build when a code-generation input outside those paths changes. [Build and cleanup options](../build.md)
 

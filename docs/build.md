@@ -33,7 +33,7 @@ python3 setup.py --make-clean --arch-version 2201 \
 python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
-`--ops` accepts the IDs in the [native operator declarations](developer_guide/cann_operator.md). It covers AI Core, AICPU, host C++ and direct-launch CCE. For example, `--ops apply_token_bitmask,add_example,transfer_mamba_state` selects one AI Core, one AICPU and one host C++ operator. Some declarations also select native dependencies. A CCE selection for arch 3510 uses the toolkit's `bisheng` compiler. The Python APIs, Python implementation sources and target-specific Python providers are staged into the wheel independently of `--ops`. A call to a compiled implementation requires its native code in the wheel.
+`--ops` selects IDs registered under `csrc/` in this repository. See the [CMake declaration reference for `csrc` operators](developer_guide/csrc_operator_cmake.md). The supported execution units are AI Core, AICPU, host C++ and direct-launch CCE. For example, `--ops apply_token_bitmask,add_example,transfer_mamba_state` selects one AI Core, one AICPU and one host C++ operator. Some declarations also select native dependencies. A CCE selection for arch 3510 uses the toolkit's `bisheng` compiler. The Python APIs, Python implementation sources and target-specific Python providers are staged into the wheel independently of `--ops`. A call to a compiled implementation requires its native code in the wheel.
 
 ### Migrated attentions operators
 

@@ -45,7 +45,7 @@ sgl_register_operator(
 )
 ```
 
-- ELU 使用 `EXECUTION_UNIT AICORE`。`AICORE`、`AICPU`、`HOST` 和 `CCE` 各自接受的字段见 [CMake 声明参考](cann_operator_zh.md)。
+- ELU 使用 `EXECUTION_UNIT AICORE`。`AICORE`、`AICPU`、`HOST` 和 `CCE` 各自接受的字段见 [`csrc` 算子的 CMake 声明](csrc_operator_cmake_zh.md)。
 - `CANN_OP_TYPE` 是 GE 与生成的 ACLNN 接口使用的算子类型（`SglElu` 会生成
   `aclnnSglElu*` 和 `aclnn_sgl_elu.h`）。
 - `SUPPORTED_ARCHS` 控制构建时的架构选择。ELU 声明 `2201`，源码中记录了 arch 2201 搭配 CANN 9.1.0 的实机测试。

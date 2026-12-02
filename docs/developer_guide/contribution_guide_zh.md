@@ -14,7 +14,7 @@ git switch -c feature/new-operator
 
 按[构建安装指南](../build_zh.md)准备匹配的 CANN、PyTorch、torch_npu 及所需后端环境。构建并安装包含本次改动的 wheel，再运行测试。
 
-接入原生算子时，可参考 [ELU 实现教程](ascendc_operator_tutorial_zh.md)和 [CMake 声明参考](cann_operator_zh.md)。
+需要从本仓库的 `csrc/` 编译原生代码时，可参考 [ELU 实现教程](ascendc_operator_tutorial_zh.md)和 [CMake 声明参考](csrc_operator_cmake_zh.md)。
 
 ## 1. 明确算子需求与接口
 

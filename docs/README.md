@@ -8,7 +8,7 @@
 | Look up a public operator, signature or backend / 按算子查询签名和后端 | [API index](api/en/API_list.md) | [API 索引](api/zh/API_list.md) |
 | Add an operator or migrate an existing implementation / 新增算子或迁移已有实现 | [Contribution guide](developer_guide/contribution_guide.md) | [贡献指南](developer_guide/contribution_guide_zh.md) |
 | Follow one native operator from kernel to Python / 以 ELU 为例，从内核走到 Python 调用 | [ELU tutorial](developer_guide/ascendc_operator_tutorial.md) | [ELU 开发实例](developer_guide/ascendc_operator_tutorial_zh.md) |
-| Declare native sources and architecture variants / 登记原生源码和架构变体 | [CMake declaration reference](developer_guide/cann_operator.md) | [CMake 声明参考](developer_guide/cann_operator_zh.md) |
+| Declare sources and architecture variants for `csrc` operators / 声明 `csrc` 算子的源码和架构变体 | [CMake declaration reference](developer_guide/csrc_operator_cmake.md) | [CMake 声明参考](developer_guide/csrc_operator_cmake_zh.md) |
 
 ## Repository layout · 源码分层
 

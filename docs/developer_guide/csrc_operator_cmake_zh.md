@@ -1,12 +1,16 @@
-# 在 CMake 中声明原生算子
+# `csrc` 算子的 CMake 构建声明
 
-[English](cann_operator.md)
+[English](csrc_operator_cmake.md)
 
-根目录的构建入口根据 CMake 声明，为目标架构选择源码并打包。新增原生算子或为已有算子增加架构变体时，可查阅下列字段。首次接入算子可从 ELU 示例开始，沿声明、实现、绑定一路看到 Python 调用。[ELU 教程](ascendc_operator_tutorial_zh.md) · [构建与安装](../build_zh.md)
+本文面向接入根目录 `setup.py --ops` 的 `csrc/` 原生算子。构建系统从已登记的领域（domain）读取 `sgl_register_operator()` 声明，再按算子 ID 和目标架构选择源码。DeepEP 和独立的 `attentions` 插件有各自的构建入口。只列在 `cmake/legacy_kernels.cmake` 中的旧实现仍由 `build.sh -a kernels` 构建。
 
-## 登记算子
+SGLang 也可以调用运行环境中 CANN 已提供的算子。例如，在 arch 2201 上选择 `--ops layer_norm` 构建 wheel 时，本仓库编译的是 Host C++ 封装和 Torch 适配代码，封装在运行时调用 CANN 提供的 `aclnnLayerNormWithImplMode`。需要随 wheel 打包的第三方算子库由 `--third-party` 和对应的 profile 单独选择。[LayerNorm 封装源码](../../csrc/norm/layer_norm/layer_norm.cpp) · [第三方算子库](../build_zh.md#第三方算子库)
 
-每个算子 ID 调用一次 `sgl_register_operator()`。若所属领域通过 `sgl_discover_operators()` 发现算子，请把声明写入 `csrc/<domain>/<operator>/CMakeLists.txt`。CMake 会查找该领域的直接子目录。新增领域时，CANN 算子领域登记到 `sgl_add_cann_operator_domains()`，主机 C++ 和 CCE 领域登记到 `sgl_add_host_operator_domains()`。领域也可以集中声明多个 ID，例如 `data_move` 的多个算子共用一个 Torch 适配文件。[领域发现逻辑](../../csrc/cmake/domains.cmake) · [共享适配文件的声明](../../csrc/data_move/CMakeLists.txt)
+首次接入算子可跟随 [ELU 教程](ascendc_operator_tutorial_zh.md)从源码走到 Python 调用。构建 wheel 或原生安装包的命令见[构建与安装指南](../build_zh.md)。
+
+## 登记供 `--ops` 选择的算子 ID
+
+每个算子 ID 调用一次 `sgl_register_operator()`。本仓库在 `csrc/cmake/domains.cmake` 中显式列出参与构建的领域目录。若所属领域调用 `sgl_discover_operators()`，请把声明写入 `csrc/<domain>/<operator>/CMakeLists.txt`，CMake 会读取该领域直接子目录中的声明。领域也可以集中声明多个 ID，例如 `data_move` 的多个算子共用一个 Torch 适配文件。[领域发现逻辑](../../csrc/cmake/domains.cmake) · [共享适配文件的声明](../../csrc/data_move/CMakeLists.txt)
 
 按计算实现选择 `EXECUTION_UNIT`。
 
@@ -43,7 +47,7 @@ sgl_register_operator(
 | `SUPPORTED_ARCHS` | 公共 | 可列 `2201`、`3510` 或两者，每个值只写一次。默认选择包含声明支持目标架构的算子。显式指定目标架构不支持的 ID 会报错。 |
 | `ARCH` | 变体 | 从 `SUPPORTED_ARCHS` 中选择一个架构。 |
 | `EXECUTION_UNIT` | 公共 | 选择上表的一个执行单元。 |
-| `TORCH_ADAPTER` | 公共 | 注册 Torch 绑定的源文件。`HOST`、`CCE` 的公共声明必填。构建 wheel 时，每个选中的 CANN 算子也必须提供。只构建 CANN 算子安装包时可省略。 |
+| `TORCH_ADAPTER` | 公共 | 注册 Torch 绑定的源文件。`HOST`、`CCE` 的公共声明必填。为选中的 `AICORE`、`AICPU` 算子构建 wheel 时也必须提供。仅为这些算子构建原生 `.run` 安装包时可省略。 |
 | `CANN_OP_TYPE` | 公共 | `AICORE`、`AICPU` 必填。与 OpDef 或 CpuKernel 注册的类型一致，字符规则同 `ID`。类型名及其派生的 API 别名必须唯一。 |
 | `OPDEF_SOURCES` | 公共 | 交给 CANN 生成接口的算子定义。`AICORE` 必填，`AICPU` 可选。 |
 | `INFER_SOURCES` | 公共、变体 | 可选的手写形状和类型推导源码，编入图原型库。 |
@@ -85,7 +89,7 @@ sgl_register_operator_variant(
 
 ## 一个主机文件承担多项职责
 
-CANN 的 `npu_op_code_gen()` 使用公共配置编译 `OPDEF_SOURCES` 中的整个源文件。如果一个文件同时包含 `OP_ADD` 和 `SetTiling`，就在 `OPDEF_SOURCES` 和 `TILING_SOURCES` 中都列出它。若还提供形状或类型推导，也列入 `INFER_SOURCES`。整个文件必须能在代码生成阶段的头文件路径和宏设置下编译。算子专用的 tiling 设置在编译 tiling 目标时使用。代码生成、tiling 和图原型库目标均可使用生成的 `sgl_operator_config.h`。[CANN 构建函数](../../csrc/cmake/cann_ops.cmake)
+CANN 的 `npu_op_code_gen()` 使用公共配置编译 `OPDEF_SOURCES` 中的整个源文件。如果一个文件同时包含 `OP_ADD` 和 `SetTiling`，就在 `OPDEF_SOURCES` 和 `TILING_SOURCES` 中都列出它。若还提供形状或类型推导，也列入 `INFER_SOURCES`。整个文件必须能在代码生成阶段的头文件路径和宏设置下编译。算子专用的 tiling 设置在编译 tiling 目标时使用。代码生成、tiling 和图原型库目标均可使用生成的 `sgl_operator_config.h`。[本仓库对接 CANN 的 CMake 函数](../../csrc/cmake/cann_ops.cmake)
 
 代码生成缓存跟踪 OpDef 源码目录及其子目录中的 `.h` 和 `.hpp`。若 OpDef 是上述多职责文件，还会跟踪选中内核源码目录下的相应头文件。更改这些路径以外的代码生成输入后，请执行干净构建。[构建与清理选项](../build_zh.md)
 
