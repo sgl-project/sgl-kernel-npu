@@ -14,7 +14,7 @@ Ascend 950 is the device target. The 3510 wheel build and Meta dispatch passed.
 `auto` selects `ascendc`.
 
 ```python
-from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+from sgl_kernel_npu.operators.attention import (
     fused_quant_scatter_copy_sparse_flash_attention_v2,
 )
 
@@ -95,7 +95,7 @@ The eager PyTorch reference applies the complete request copy plan and computes 
 ```python
 import torch
 
-from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+from sgl_kernel_npu.operators.attention import (
     fused_quant_scatter_copy_sparse_flash_attention_v2,
 )
 

@@ -1,6 +1,6 @@
 import pytest
 import torch
-from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+from sgl_kernel_npu.operators.attention import (
     fused_quant_scatter_copy_sparse_flash_attention_v2,
 )
 

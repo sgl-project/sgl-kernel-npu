@@ -14,7 +14,7 @@
 `auto` 选择 `ascendc`。
 
 ```python
-from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+from sgl_kernel_npu.operators.attention import (
     fused_quant_scatter_copy_sparse_flash_attention_v2,
 )
 
@@ -95,7 +95,7 @@ eager PyTorch 参考实现执行整份请求拷贝计划并在 CPU 上计算注�
 ```python
 import torch
 
-from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+from sgl_kernel_npu.operators.attention import (
     fused_quant_scatter_copy_sparse_flash_attention_v2,
 )
 
