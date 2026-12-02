@@ -61,7 +61,7 @@ def fused_quant_lightning_indexer_manage_full_visible(
 | `miss_sources`, `miss_slots`, `miss_counts` | 每个请求的复制计划及有效条目数，包含需刷新的当前驻留行。 |
 | `impl` | 后端选择，默认 auto。 |
 
-AscendC 要求所有张量位于同一张 NPU 上。设请求数为 `B`、查询行数为 `T`，则 `B > 0`、`B ≤ T ≤ 14B` 且 `T ≤ UINT32_MAX`。
+AscendC 要求所有张量位于同一张 NPU 上。`query` 和 `key` 都必须使用 FP8 E4M3FN，这两个输入暂不支持 BF16。设请求数为 `B`、查询行数为 `T`，则 `B > 0`、`B ≤ T ≤ 14B` 且 `T ≤ UINT32_MAX`。
 
 - `query` 为连续的 FP8 E4M3FN 张量，形状为 `[T,H,128]`，其中 `H` 为 32 或 64。`query_scale` 为连续的 FP32 张量，形状为 `[T,H]`。BF16 权重 `weights[T,H]` 的头步长为 1，行步长至少为 `H`。
 - `key` 为 FP8 E4M3FN 张量，形状为 `[K,128,1,128]`。`key_scale` 为 FP32 张量，形状为 `[K,128,1]`，其中 `K > 0`。块内键的 token 步长为 128、特征步长为 1，缩放因子的 token 步长为 1。两个张量的块步长可以包含填充，分别至少为 16384 和 128 个元素。两个块步长及权重行步长均须能用 `uint32` 表示。
