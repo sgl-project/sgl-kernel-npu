@@ -44,7 +44,7 @@ If `z` is provided and `norm_before_gate=False`, first set `u = x * SiLU(z)`; ot
 
 The normalized values are multiplied by `weight` and added to the optional `bias`. If `z` is provided and `norm_before_gate=True`, multiply the affine output by `SiLU(z)`. SiLU is `z * sigmoid(z)`.
 
-`activation` is a compatibility argument that currently does not select an implementation branch. Passing a different string does not change the gate function.
+With `activation="sigmoid"`, replace SiLU above with sigmoid. Before normalization, round the gated input to the input dtype. After normalization, round the affine result to the output dtype before gating.
 
 ## Parameters and return values
 
@@ -59,7 +59,7 @@ The normalized values are multiplied by `weight` and added to the optional `bias
 | `group_size` | `int` or `None` | — | — | `None` | Positive divisor of N. None selects N. Must not exceed `65536 // x.element_size()`. |
 | `norm_before_gate` | `bool` | — | — | `True` | True gates after normalization and affine transformation; False normalizes the gated input. |
 | `is_rms_norm` | `bool` | — | — | `False` | False selects LayerNorm; True selects RMSNorm. |
-| `activation` | `str` or `None` | — | — | `None` | Compatibility argument, currently ignored. Gating always uses SiLU. |
+| `activation` | `str` or `None` | — | — | `None` | Use `"sigmoid"` for sigmoid gating. Other values retain SiLU. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"` or `"torch_native"`. |
 
 Returns `(out, mean, rstd)`:

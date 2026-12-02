@@ -44,7 +44,7 @@ def layer_norm_fwd(
 
 随后乘 `weight`、加可选 `bias`。存在 `z` 且 `norm_before_gate=True` 时，在仿射之后乘 `SiLU(z)`。SiLU 为 `z * sigmoid(z)`。
 
-`activation` 是保留的兼容参数，当前不参与实现分支；传入不同字符串不会改变门控函数。
+传入 `activation="sigmoid"` 时，上式中的 SiLU 换为 sigmoid。门控在归一化前时，乘积先舍入到输入类型；在归一化后时，仿射结果先舍入到输出类型。
 
 ## 参数与返回值
 
@@ -59,7 +59,7 @@ def layer_norm_fwd(
 | `group_size` | `int` 或 `None` | — | — | `None` | 正整数，必须整除 N；None 表示 N。组宽不能超过 `65536 // x.element_size()`。 |
 | `norm_before_gate` | `bool` | — | — | `True` | True：归一化、仿射后门控；False：对门控后的输入归一化。 |
 | `is_rms_norm` | `bool` | — | — | `False` | False 使用 LayerNorm，True 使用 RMSNorm。 |
-| `activation` | `str` 或 `None` | — | — | `None` | 兼容参数，当前被忽略；门控始终为 SiLU。 |
+| `activation` | `str` 或 `None` | — | — | `None` | `"sigmoid"` 选择 sigmoid，其他值沿用 SiLU。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 返回 `(out, mean, rstd)`：

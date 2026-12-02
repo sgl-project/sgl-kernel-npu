@@ -2,7 +2,7 @@
 
 Mix reuses the Triton sigmoid multiplication implementation.
 Mix/combine use direct execution through 8192 rows and 4096-row chunks above it.
-All conversions are per call, including during graph capture.
+An FP32 up weight can be reused directly, including during graph capture.
 """
 
 import torch
@@ -10,14 +10,17 @@ import torch
 from . import hc_core as core
 
 
-def _tensors(values):
+def _check_tensors(*values, device=None, allow_fp32=False):
     if any(not isinstance(x, torch.Tensor) for x in values):
         raise ValueError("Expected tensors")
-    device = values[0].device
+    if device is None:
+        device = values[0].device
     if device.type != "npu" or any(x.device != device for x in values):
         raise ValueError("Expected tensors on the same NPU")
-    if any(x.dtype != torch.bfloat16 or not x.is_contiguous() for x in values):
-        raise ValueError("Expected contiguous BF16 tensors")
+    dtypes = (torch.bfloat16, torch.float32) if allow_fp32 else (torch.bfloat16,)
+    if any(x.dtype not in dtypes or not x.is_contiguous() for x in values):
+        expected = "BF16 or FP32" if allow_fp32 else "BF16"
+        raise ValueError(f"Expected contiguous {expected} tensors")
 
 
 def _dimensions(hc, hs):
@@ -27,7 +30,8 @@ def _dimensions(hc, hs):
 
 def mix(x, down, up, hc, hs):
     _dimensions(hc, hs)
-    _tensors((x, down, up))
+    _check_tensors(x, down)
+    _check_tensors(up, device=x.device, allow_fp32=True)
     if (
         x.ndim != 2
         or x.shape[1] != 10240
@@ -43,7 +47,7 @@ def mix(x, down, up, hc, hs):
 
 def combine(block, residual, normed, weight, hc, hs):
     _dimensions(hc, hs)
-    _tensors((block, residual, normed, weight))
+    _check_tensors(block, residual, normed, weight)
     if (
         residual.ndim != 2
         or residual.shape[1] != 10240
