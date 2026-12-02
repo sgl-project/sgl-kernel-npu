@@ -4,10 +4,10 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | 支持 | 未验证 |
+| `ascendc` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-ARCH35 wheel 已通过构建和原生注册加载验证。656 字节复制路径仍待真机验证。
+arch35 上的 AscendC 支持范围为 656 字节 packed C8 KV 记录。
 
 ## 函数签名
 

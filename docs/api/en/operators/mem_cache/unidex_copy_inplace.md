@@ -4,10 +4,10 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | Supported | Unverified |
+| `ascendc` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
-The ARCH35 wheel builds and loads its native registration. Device verification of the 656-byte copy path is pending.
+On arch35, AscendC support covers 656-byte packed C8 KV records.
 
 ## Signature
 
