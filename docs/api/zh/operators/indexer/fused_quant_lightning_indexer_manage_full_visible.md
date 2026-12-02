@@ -12,7 +12,7 @@
 `auto` 选择 `ascendc`。
 
 ```python
-from sgl_kernel_npu.operators.indexer.fused_quant_lightning_indexer_manage_full_visible import (
+from sgl_kernel_npu.operators.indexer import (
     fused_quant_lightning_indexer_manage_full_visible,
 )
 
@@ -85,7 +85,7 @@ eager PyTorch 参考实现在 CPU 上计算分数并更新驻留计划。分数�
 ```python
 import torch
 
-from sgl_kernel_npu.operators.indexer.fused_quant_lightning_indexer_manage_full_visible import (
+from sgl_kernel_npu.operators.indexer import (
     fused_quant_lightning_indexer_manage_full_visible,
 )
 

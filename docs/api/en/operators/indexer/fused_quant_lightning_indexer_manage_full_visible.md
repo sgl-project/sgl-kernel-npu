@@ -12,7 +12,7 @@
 `auto` selects `ascendc`.
 
 ```python
-from sgl_kernel_npu.operators.indexer.fused_quant_lightning_indexer_manage_full_visible import (
+from sgl_kernel_npu.operators.indexer import (
     fused_quant_lightning_indexer_manage_full_visible,
 )
 
@@ -85,7 +85,7 @@ The eager PyTorch reference computes the scores and updates the residency plan o
 ```python
 import torch
 
-from sgl_kernel_npu.operators.indexer.fused_quant_lightning_indexer_manage_full_visible import (
+from sgl_kernel_npu.operators.indexer import (
     fused_quant_lightning_indexer_manage_full_visible,
 )
 
