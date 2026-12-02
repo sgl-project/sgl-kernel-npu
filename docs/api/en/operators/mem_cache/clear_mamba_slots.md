@@ -4,7 +4,7 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Unverified | Supported |
+| `triton` | Unsupported | Supported |
 | `torch_native` | Unverified | Supported |
 | `tilelang` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
