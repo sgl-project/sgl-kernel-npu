@@ -7,7 +7,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["N"])
 def _copy_rows_metadata_kernel(
     source_rows,
     destination_rows,
@@ -22,7 +22,7 @@ def _copy_rows_metadata_kernel(
     destination_base_1,
     WIDTH_0: tl.constexpr,
     WIDTH_1: tl.constexpr,
-    N: tl.constexpr,
+    N,
     SRC_STRIDE: tl.constexpr,
     DST_STRIDE: tl.constexpr,
     VALID_STRIDE: tl.constexpr,
@@ -37,9 +37,9 @@ def _copy_rows_metadata_kernel(
         first = component == 0
     else:
         i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-        row = i % N
-        mask = i < 2 * N
         first = i < N
+        row = tl.where(first, i, i - N)
+        mask = i < 2 * N
     live = tl.load(valid + row * VALID_STRIDE, mask, other=0) != 0
     s = tl.load(source_rows + row * SRC_STRIDE, mask, other=0).to(tl.int64)
     d = tl.load(destination_rows + row * DST_STRIDE, mask, other=0).to(tl.int64)
