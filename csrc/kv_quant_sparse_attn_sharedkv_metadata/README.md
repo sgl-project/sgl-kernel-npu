@@ -39,8 +39,4 @@ External CANN metadata compatibility is not covered by the public API tests.
 C4/C128 compressed attention still needs end-to-end validation before changing
 SGLang operator selection in production.
 
-On an Ascend 950 machine, build the `kernels` wheel and run:
-
-```bash
-python -m pytest tests/python/operators/attention/test_kv_quant_sparse_attn_sharedkv_metadata.py --npu-device=0 --enable-perf=false -v -s
-```
+For the current arch 3510 wheel and public API test, see [Build and test in the host operator guide](../attention/kv_quant_sparse_attn_sharedkv_metadata_host/README.md#build-and-test).

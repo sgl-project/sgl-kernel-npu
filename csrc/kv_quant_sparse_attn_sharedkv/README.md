@@ -102,7 +102,7 @@ The current original-KV sparse-index path requires `TND` and does not accept
 
 ## Implementation
 
-The host entry in [`op_host/kv_quant_sparse_attn_sharedkv.cpp`](op_host/kv_quant_sparse_attn_sharedkv.cpp)
+In the original direct-launch implementation documented here, the host entry in [`op_host/kv_quant_sparse_attn_sharedkv.cpp`](op_host/kv_quant_sparse_attn_sharedkv.cpp)
 validates inputs, computes tiling, allocates workspace, and launches the AscendC
 kernel. The device entry in
 [`op_kernel/kv_quant_sparse_attn_sharedkv.cpp`](op_kernel/kv_quant_sparse_attn_sharedkv.cpp)
@@ -114,19 +114,16 @@ generates the task table on the host.
 
 ## Build and test
 
-On Ascend 950, run from the repository root:
+The wheel includes separate native operators for attention and metadata generation. In a [configured CANN environment](../../docs/build.md) for arch 3510, build both and run the public API test from the repository root.
 
 ```bash
-./build.sh -a kernels Ascend950PR_9599
-python -m pip install --force-reinstall --no-deps output/sgl_kernel_npu*.whl
-python -m pytest tests/python/operators/attention/ --npu-device=0 --enable-perf=false -v -s
+python3 setup.py --make-clean --arch-version 3510 \
+  --ops kv_quant_sparse_attn_sharedkv,kv_quant_sparse_attn_sharedkv_metadata_host --without-third-party
+python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
+python3 -m pytest tests/python/operators/attention/test_kv_quant_sparse_attn_sharedkv.py --npu-device=0 --enable-perf=false -v -s
 ```
 
-The main test packs nonzero BF16 RoPE values, FP8 NoPE values, and E8M0 scales
-into KV rows, then compares the BF16 output with an independent PyTorch
-reference. It checks noncontiguous physical slots, the `-1` terminator, and a
-selection that crosses the 128-row S2 tile boundary. The test requires Ascend
-950. The shared test framework selects the NPU using `--npu-device`.
+The test packs BF16 RoPE values, FP8 NoPE values and E8M0 scales into paged KV rows. It compares the BF16 output of original-KV sliding-window attention with the independent PyTorch reference. The wheel builds the [CANN attention implementation](../attention/kv_quant_sparse_attn_sharedkv/CMakeLists.txt) and [host metadata implementation](../attention/kv_quant_sparse_attn_sharedkv_metadata_host/README.md).
 
 The public API is documented in
 [`docs/api/en/operators/attention/kv_quant_sparse_attn_sharedkv.md`](../../docs/api/en/operators/attention/kv_quant_sparse_attn_sharedkv.md).

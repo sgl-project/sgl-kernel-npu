@@ -45,12 +45,10 @@ sgl_register_operator(
 )
 ```
 
-- `EXECUTION_UNIT` 选择执行单元：`AICORE`、`AICPU` 或 `HOST`。
+- ELU 使用 `EXECUTION_UNIT AICORE`。`AICORE`、`AICPU`、`HOST` 和 `CCE` 各自接受的字段见 [CMake 声明参考](cann_operator_zh.md)。
 - `CANN_OP_TYPE` 是 GE 与生成的 ACLNN 接口使用的算子类型（`SglElu` 会生成
   `aclnnSglElu*` 和 `aclnn_sgl_elu.h`）。
-- `SUPPORTED_ARCHS` 将算子限定为真正验证过的架构。`2201` 对应
-  `csrc/cmake/architectures.json` 中的 arch22（A2/A3）。由于没有记录 Ascend950 的
-  运行结果，因此未声明 arch35；声明但未验证的架构会声称项目无法保证的支持能力。
+- `SUPPORTED_ARCHS` 控制构建时的架构选择。ELU 声明 `2201`，源码中记录了 arch 2201 搭配 CANN 9.1.0 的实机测试。
 - `OPDEF_SOURCES`、`INFER_SOURCES` 和 `TILING_SOURCES` 可以指向同一个文件：由一份
   合并的 Host 实现同时提供 OpDef、shape 推导和 tiling 函数。
 - 对于 AICORE，`KERNEL_SOURCES` 必须且只能包含一个 Kernel 入口文件。
@@ -338,16 +336,11 @@ python -m pytest tests/python/operators/examples/test_elu.py --enable-perf=true 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
-# Build the Python wheel with this operator and its CANN artifacts.
-python3 setup.py --arch-version 2201 --ops elu --without-third-party
-
-# Or use the default behavior: build every operator supported on the
-# architecture, including the third-party operators configured for the CANN
-# version.
-python3 setup.py --arch-version 2201
+python3 setup.py --make-clean --arch-version 2201 --ops elu --without-third-party
+python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
-安装 wheel，然后运行示例：
+在可使用 arch 2201 NPU 的同一 Python 环境运行以下示例。完整构建和第三方库的选项见[构建指南](../build_zh.md)。
 
 ```python
 import torch

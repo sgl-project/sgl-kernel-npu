@@ -1,6 +1,6 @@
 # sparse_attention_score
 
-Native AscendC block-sparse attention kernel for MiniMax-M3, statically linked
+This directory documents the original direct-launch kernel for MiniMax-M3, statically linked
 into `libsgl_kernel_npu.so` and registered as `torch.ops.npu.npu_sparse_attention_score`.
 
 This is the **main attention** step (post-indexer): given a set of preselected
@@ -166,18 +166,11 @@ wrapper passing `inner_precise=0`, not the kernel — keep `4`.
 
 ## Build
 
-Registered in `csrc/CMakeLists.txt`:
-- `OP_SRCS`: `op_host/sparse_attention_score.cpp` + `op_host/tiling/sparse_attention_score_tiling.cpp`
-- `WORKSPACE_KERNEL_SRCS`: `op_kernel/sparse_attention_score.cpp`
-- `ascendc_include_directories(workspace_kernel ...)`: `op_kernel/` (for attn_infra/tla/arch headers)
-- `target_include_directories(...)`: `op_host/` + `op_host/tiling/`
-
-torch registration: `include/sgl_kenel_npu_ops.h` (declaration) +
-`csrc/pytorch_extensions.cpp` (`m.def` + `m.impl`).
+The current wheel builds the [CANN implementation](../attention/sparse_attention_score/CMakeLists.txt) for arch 2201. Its Torch adapter registers the same `torch.ops.npu.npu_sparse_attention_score` entry. From the repository root in a [configured CANN environment](../../docs/build.md), run
 
 ```bash
-source /usr/local/Ascend/cann-9.0.0/set_env.sh
-bash build.sh -a kernels Ascend910_9382
+python3 setup.py --make-clean --arch-version 2201 --ops sparse_attention_score --without-third-party
+python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
 ## Usage

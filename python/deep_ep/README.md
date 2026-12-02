@@ -3,7 +3,7 @@
 <div align="center">
 
 [![Platform](https://img.shields.io/badge/Platform-A2%20%7C%20A3%20%7C%20A5-blue)]()
-[![CANN](https://img.shields.io/badge/CANN-9.0.0%20%7C%209.1.0-green)]()
+[![CANN](https://img.shields.io/badge/CANN_CI-9.1.0%20%7C%209.2.0-green)]()
 [![Python](https://img.shields.io/badge/Python-3.9%2B-yellow)]()
 
 English | [中文](#中文)
@@ -27,12 +27,12 @@ DeepEP-Ascend uses a **strategy-based architecture** that allows flexible select
 
 ### Software and Hardware
 
-Supported Hardware Models: Atlas A2, A3 (support CANN 9.0.0 and 9.1.0), and Atlas A5 (supports CANN 9.0.0 and 9.1.0; current A5 CI covers 9.1.0).
+The DeepEP PR workflow includes arch 2201 and arch 3510 jobs. See [CI coverage](#ci-coverage-and-a2-multi-node-status) for the CANN versions configured for each job.
 
 Platform: aarch64/x86
 
 Supporting Software:
-- Driver Ascend HDK 25.1.RC1.1, CANN Community Edition 9.0.0 or 9.1.0, with firmware and dependencies matching the selected CANN release.
+- Use a CANN development environment with the driver, firmware and dependencies matching your CANN release. Earlier builds used CANN 9.0.0.
 - Python >= 3.9, Recommendation: Python 3.11
 - PyTorch >= 2.8.0, torch-npu >= 2.8.0
 
@@ -42,14 +42,16 @@ DeepEP-Ascend supports A2, A3 and A5 and needs to generate packages separately o
 
 #### Compile and Build
 
-1. Prepare the CANN environment variables (modify according to the installation path)
+Use a Linux CANN development environment with `msopgen`, CMake 3.20 or later, a C++17 compiler and `pybind11` in the Python environment containing PyTorch and `torch_npu`. On a fresh checkout, the default DeepEP-only target uses the operator sources in this repository. The `ops` build for `Ascend910_9382` and `Ascend950` also fetches a device-specific CATLASS revision into `csrc/deepep/ops/third_party/catlass`, so Git needs access to [the CATLASS repository](https://gitcode.com/cann/catlass.git). The `Ascend910B1` target uses the bundled `ops2` sources. Repository-level submodule initialization is optional for these default DeepEP builds.
+
+1. Load the CANN environment from your toolkit installation.
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 ```
 
 2. Build DeepEP only
 
-The `deepep` target builds only DeepEP, skips unrelated modules such as the attention kernels, and automatically detects whether the current platform is A2, A3, or A5:
+Run the DeepEP wheel target from the repository root. It detects the device using `npu-smi`. Without `npu-smi` it defaults to `Ascend910_9382`. Supply the target explicitly when cross-building.
 
 ```bash
 bash build.sh -a deepep
@@ -58,11 +60,10 @@ bash build.sh -a deepep
 The following explicit commands remain available when automatic detection is not desired:
 
 - **A5**: `bash build.sh -a deepep Ascend950`
-- **A3**: `bash build.sh -a deepep`
-- **A2**: `bash build.sh -a deepep2`
+- **A3**: `bash build.sh -a deepep Ascend910_9382`
+- **A2**: `bash build.sh -a deepep Ascend910B1`
+- **A2 compatibility alias**: `bash build.sh -a deepep2`
 
-> **Note**: Running `bash build.sh` without `-a` performs a full A3 build, including DeepEP, attention kernels, SGLang kernels, and torch-memory-saver.
->
 > **Tip**: Add the `-d` flag to enable debug logging (e.g., `bash build.sh -a deepep -d`).
 
 #### Installation
@@ -284,7 +285,7 @@ export DEEPEP_HYBRID_DEPLOYMENT=1
 
 #### A5
 
-- Supports CANN 9.0.0 and 9.1.0; current A5 CI validates 9.1.0.
+- See the [DeepEP CI matrix](#ci-coverage-and-a2-multi-node-status) for the CANN versions used by this platform’s jobs.
 - Build with: `bash build.sh -a deepep Ascend950`.
 - Supports scalar FP8 per-token quantization (`quant_mode="pertoken_fp8_e4m3"`), MXFP8 per-block quantization, and MXFP4 per-block quantization in normal dispatch.
 
@@ -306,9 +307,33 @@ python3 tests/python/deepep/test_normal_and_low_latency.py --num-processes=8
 bash tests/python/deepep/run_test_internode.sh
 ```
 
+### HCCS performance
+
+#### Normal mode
+
+Normal kernels were tested on an arch 2201 (A3) 384 SuperPOD, following the DeepSeek-V3/R1 pretraining setting (4096 tokens per batch, 7168 hidden size, top-8 experts, INT8 dispatching and BF16 combining).
+
+| Type      | Dispatch #EP | Bottleneck bandwidth | Combine #EP | Bottleneck bandwidth |
+| --------- | ------------ | -------------------- | ----------- | -------------------- |
+| Intranode | 8            | 146 GB/s (HCCS)      | 8           | 125 GB/s (HCCS)      |
+| Intranode | 16           | 107 GB/s (HCCS)      | 16          | 103 GB/s (HCCS)      |
+| Intranode | 32           | 102 GB/s (HCCS)      | 32          | 95 GB/s (HCCS)       |
+| Intranode | 64           | 81 GB/s (HCCS)       | 64          | 91 GB/s (HCCS)       |
+| Intranode | 128          | 57 GB/s (HCCS)       | 128         | 81 GB/s (HCCS)       |
+
+#### Low-latency mode
+
+Low-latency kernels were tested on an arch 2201 (A3) 384 SuperPOD, following a typical DeepSeek-V3/R1 production setting (128 tokens per batch, 7168 hidden size, top-8 experts, INT8 dispatching and BF16 combining).
+
+| Dispatch #EP | Latency | Bandwidth      | Combine #EP | Latency | Bandwidth       |
+| ------------ | ------- | -------------- | ----------- | ------- | --------------- |
+| 8            | 132 us  | 58 GB/s (HCCS) | 8           | 126 us  | 116 GB/s (HCCS) |
+| 16           | 139 us  | 55 GB/s (HCCS) | 16          | 135 us  | 109 GB/s (HCCS) |
+| 32           | 153 us  | 49 GB/s (HCCS) | 32          | 151 us  | 97 GB/s (HCCS)  |
+
 ### CI coverage and A2 multi-node status
 
-- The [PR workflow](../../.github/workflows/pr-test-deepep-npu.yml) validates A2/A3 on CANN 9.0.0 and 9.1.0, and A5 on 9.1.0. The [daily workflow](../../.github/workflows/daily-build-test.yml) covers A2/A3 on 9.0.0 and 9.1.0.
+- The [PR workflow](../../.github/workflows/pr-test-deepep-npu.yml) configures CANN 9.1.0 and 9.2.0 for both arch 2201 runner types and arch 3510. The [daily workflow](../../.github/workflows/daily-build-test.yml) configures the same CANN versions for its two arch 2201 runner types.
 - CANN 8.5.0 runners were retired and its test matrices removed in August 2026. Compatibility with 8.5.0 is no longer verified.
 - **A2 multi-node CI has been disabled since September 2, 2026**. The node pool shrank from four to two nodes, leaving insufficient capacity for CI. The dedicated `a2-internode-test.yml` and daily `multi-node-internode` job were removed.
 - `test_internode_a2.py`, `run_test_internode.sh`, the reusable `internode.yml`, and hierarchical/non-hierarchical communication and HCCL tuning instructions remain available for manual validation and future restoration. They do not imply active A2 multi-node CI coverage.
@@ -347,12 +372,12 @@ DeepEP-Ascend 采用**策略式架构**，通过环境变量灵活选择通信�
 
 ### 软硬件配套说明
 
-硬件型号支持：Atlas A2、A3 系列产品能适配 CANN 9.0.0 和 9.1.0，Atlas A5 适配 CANN 9.0.0 和 9.1.0（当前 A5 CI 验证 9.1.0）。
+DeepEP 的 PR 工作流配置了 arch 2201 和 arch 3510 任务，各任务所用的 CANN 版本见[CI 覆盖范围](#ci-coverage-and-a2-multi-node-status)。
 
 平台：aarch64/x86
 
 配套软件：
-- 驱动 Ascend HDK 25.1.RC1.1、CANN 社区版 9.0.0 或 9.1.0，并安装与所选版本配套的固件和依赖。
+- 使用 CANN 开发环境，并安装与所选 CANN 版本配套的驱动、固件和依赖。历史构建曾使用 CANN 9.0.0。
 - Python >= 3.9，推荐 Python 3.11
 - PyTorch >= 2.8.0, torch-npu >= 2.8.0
 
@@ -362,7 +387,9 @@ DeepEP-Ascend 支持 A2、A3 和 A5，需要在各平台上分别生成包。
 
 #### 编译构建
 
-1、准备 CANN 的环境变量（根据安装路径修改）
+使用 Linux CANN 开发环境，准备 `msopgen`、CMake 3.20 或更高版本和 C++17 编译器，并将 `pybind11` 安装在 PyTorch 与 `torch_npu` 所在的 Python 环境。首次从干净仓库单独构建 DeepEP 时，默认目标使用仓库内的算子源码。`Ascend910_9382` 和 `Ascend950` 的 `ops` 构建还会将对应设备的 CATLASS 版本拉取至 `csrc/deepep/ops/third_party/catlass`，请保证 Git 能访问 [CATLASS 仓库](https://gitcode.com/cann/catlass.git)。`Ascend910B1` 使用仓库内的 `ops2` 源码。这些默认的 DeepEP 独立构建可以直接从普通克隆开始，根目录的子模块初始化是可选步骤。
+
+1、从 CANN 安装目录加载环境变量（按实际安装位置调整路径）。
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -370,7 +397,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 2、仅构建 DeepEP
 
-`deepep` target 仅构建 DeepEP，跳过 attentions 等无关模块，并自动识别当前平台是 A2、A3 还是 A5：
+在仓库根目录执行以下命令，单独构建 DeepEP wheel。脚本通过 `npu-smi` 识别设备，没有该命令时默认使用 `Ascend910_9382`。交叉构建时请显式指定目标。
 
 ```bash
 bash build.sh -a deepep
@@ -383,9 +410,6 @@ bash build.sh -a deepep
 - **A2**：`bash build.sh -a deepep Ascend910B1`
 - **A2 兼容命令**：`bash build.sh -a deepep2`
 
-> **说明**：不带 `-a` 运行 `bash build.sh` 时，将执行面向 A3 的全量构建，包括 DeepEP、attention kernels、
-> SGLang kernels 和 torch-memory-saver。
->
 > **提示**：可加 `-d` 参数启用 DEBUG 日志（如 `bash build.sh -a deepep -d`）。
 
 #### 安装
@@ -588,7 +612,7 @@ export DEEPEP_HYBRID_DEPLOYMENT=1
 
 #### A5
 
-- 适配 CANN 9.0.0 和 9.1.0（当前 A5 CI 验证 9.1.0）。
+- 该平台的 CANN 版本配置见 [DeepEP CI 矩阵](#ci-coverage-and-a2-multi-node-status)。
 - 构建命令：`bash build.sh -a deepep Ascend950`。
 - 支持 scalar FP8 per-token 量化（`quant_mode="pertoken_fp8_e4m3"`）、MXFP8 per-block 量化和 MXFP4 per-block 量化（normal dispatch）。
 
@@ -610,9 +634,13 @@ python3 tests/python/deepep/test_normal_and_low_latency.py --num-processes=8
 bash tests/python/deepep/run_test_internode.sh
 ```
 
+### HCCS 性能
+
+普通模式和低延迟模式的测试条件、带宽及延迟见[同页性能表](#hccs-performance)。
+
 ### CI 覆盖范围与 A2 多机状态
 
-- [PR 工作流](../../.github/workflows/pr-test-deepep-npu.yml) 在 A2/A3 上验证 CANN 9.0.0、9.1.0，在 A5 上验证 9.1.0；[每日工作流](../../.github/workflows/daily-build-test.yml) 覆盖 A2/A3 的 9.0.0、9.1.0。
+- [PR 工作流](../../.github/workflows/pr-test-deepep-npu.yml)为 arch 2201 的两类运行节点和 arch 3510 节点都配置了 CANN 9.1.0、9.2.0。[每日工作流](../../.github/workflows/daily-build-test.yml)在 arch 2201 的两类节点使用相同版本。
 - CANN 8.5.0 runner 已下线，测试矩阵于 2026 年 8 月移除，不再验证 8.5.0 的兼容性。
 - **A2 多机 CI 自 2026-09-02 起停用**。节点池从 4 个缩减为 2 个，资源不足以支撑 CI，已删除独立的 `a2-internode-test.yml` 和每日流水线的 `multi-node-internode` job。
 - 保留 `test_internode_a2.py`、`run_test_internode.sh`、可复用的 `internode.yml`，以及分层/不分层通信、HCCL 调优说明，供手动验证及后续恢复使用；这些资料不代表 A2 多机仍有 CI 覆盖。
