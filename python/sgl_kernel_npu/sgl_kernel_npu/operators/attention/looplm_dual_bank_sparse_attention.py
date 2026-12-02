@@ -80,8 +80,6 @@ def _check_structure(
     batch = block_table.shape[0]
     if actual_seq_qlen.numel() != batch or actual_seq_lengths_kv.numel() != batch:
         raise ValueError("sequence lengths must have one entry per block_table row")
-    if int(actual_seq_qlen.sum()) > tokens:
-        raise ValueError("sum(actual_seq_qlen) must not exceed the query token count")
 
 
 @register_impl(_OP, "auto", supported_generations={Generation.ARCH35})
