@@ -31,3 +31,19 @@ For a concrete example, follow `apply_token_bitmask` from its [public API](../py
 - [DeepEP](../python/deep_ep/README.md) · [中文](../python/deep_ep/README.md#中文) · [HCCS benchmarks / 性能数据](../python/deep_ep/README.md#deepep-ascend-performance)
 - [Torch Memory Saver](../contrib/torch_memory_saver/README.md)
 - [Migrated attentions APIs](build.md#migrated-attentions-operators) · [attentions 算子迁移与旧插件](build_zh.md#从-attentions-插件迁移)
+
+## Update documentation · 更新文档
+
+From the repository root, install pre-commit in your Python environment and enable the Git hook once per clone. Before opening a pull request, run the last command to check all tracked files, just as the [Lint workflow](../.github/workflows/lint.yml) does.
+
+在仓库根目录执行以下命令。前两条用于首次配置开发环境，安装 pre-commit 并为当前仓库启用 Git 提交钩子。提 PR 前运行最后一条，对所有已跟踪文件执行与 CI 相同的 pre-commit 检查。
+
+```bash
+python3 -m pip install pre-commit
+pre-commit install
+pre-commit run --all-files --show-diff-on-failure
+```
+
+If a hook edits files, review the diff. Fix any remaining issues and rerun the last command until all checks pass.
+
+如果检查自动修改了文件，请先查看差异，修复剩余问题，再运行最后一条命令，直到检查全部通过。
