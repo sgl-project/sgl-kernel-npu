@@ -1,7 +1,10 @@
 # Quantized sparse shared-KV attention
 
-`torch.ops.npu.kv_quant_sparse_attn_sharedkv` computes attention over paged,
-quantized KV caches on Ascend 950. It supports sliding-window attention over
+The direct-launch attention kernel in this directory is used only by the deprecated kernel packaging path (`bash build.sh -a kernels`).
+The repository-root `setup.py --ops` command below builds this operator from [`csrc/attention/kv_quant_sparse_attn_sharedkv/`](../attention/kv_quant_sparse_attn_sharedkv/), whose [CMake declaration](../attention/kv_quant_sparse_attn_sharedkv/CMakeLists.txt) selects `AICORE` for arch 3510 only.
+
+Both builds register `torch.ops.npu.kv_quant_sparse_attn_sharedkv`, which computes attention over paged,
+quantized KV caches on arch 3510. It supports sliding-window attention over
 original KV and attention that also reads a compressed KV cache. Multiple query
 heads share one KV head. Callers can supply per-query sparse indices to select
 original-KV cache slots; the operator consumes these indices rather than

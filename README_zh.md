@@ -18,6 +18,8 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 预编译包可从[发布页](https://github.com/sgl-project/sgl-kernel-npu/releases)下载。选择时请核对 NPU、CPU 架构，以及 CANN、PyTorch 和 Python 版本。
 
+**旧 kernel 打包方式已弃用。** `bash build.sh -a kernels` 构建旧版 `sgl-kernel-npu` wheel。不带参数运行 `bash build.sh` 默认选择 `all`。该目标在 arch 2201 上会同时构建旧 wheel 和独立包，arch 3510 不支持该目标。在同一 Python 环境安装旧 wheel 会替换已安装的现行 `sgl-kernel-npu` 包。开发新算子请使用仓库根目录的 `setup.py`。旧构建在启用 `BUILD_CATLASS_MODULE=ON` 时仍会编入 `catlass_matmul_basic`。DeepEP、Torch Memory Saver 和 `attentions` 继续使用各自的 `build.sh -a` 目标。
+
 ## 仓库内的其他独立包
 
 以下组件各自生成独立的 wheel，产物位于 `output/`。在仓库根目录执行所需组件对应的命令。

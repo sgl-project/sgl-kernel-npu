@@ -4,6 +4,8 @@
 
 Use the [repository-root `setup.py`](../setup.py) to build the `sgl-kernel-npu` Python wheel or a native `.run` installer. Choose a wheel to call operators through Python or Torch. Choose `.run` to install the selected native resources, for example to call a CANN operator directly through ACLNN. The build writes the final path after `ARTIFACT:`.
 
+**Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`. DeepEP, Torch Memory Saver and `attentions` continue to use their respective `build.sh -a` targets.
+
 ## Build a wheel
 
 Start in the repository root on Linux. Initialize the CANN development toolkit installed on your build host. The example uses one common installation path. You need CMake 3.20 or newer and a C++17 compiler. For a wheel, use a Python environment with matching PyTorch and `torch_npu`, Python development headers, `setuptools` and `wheel`. The [release workflow](../.github/workflows/build_and_release.yml) shows the project's build environment and dependency setup.

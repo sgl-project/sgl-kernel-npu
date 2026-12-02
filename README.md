@@ -18,6 +18,8 @@ By default the wheel includes the Python package, all registered native operator
 
 Prebuilt packages are available on the [releases page](https://github.com/sgl-project/sgl-kernel-npu/releases). Match the archive to your NPU, CPU architecture, CANN, PyTorch and Python versions.
 
+**Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`. DeepEP, Torch Memory Saver and `attentions` continue to use their respective `build.sh -a` targets.
+
 ## Other packages in this repository
 
 These components produce separate wheels in `output/`. Run the command for the component you need from the repository root.
