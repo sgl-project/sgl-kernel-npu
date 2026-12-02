@@ -50,7 +50,11 @@ sgl_register_operator(
 - ELU uses `EXECUTION_UNIT AICORE`. For the fields accepted by `AICORE`, `AICPU`, `HOST` and `CCE`, see the [CMake reference for `csrc` operators](csrc_operator_cmake.md).
 - `CANN_OP_TYPE` is the operator type used by GE and by the generated ACLNN
   interface (`SglElu` produces `aclnnSglElu*` and `aclnn_sgl_elu.h`).
-- `SUPPORTED_ARCHS` controls build selection. ELU declares `2201`. Its source records a device run on arch 2201 with CANN 9.1.0.
+- `SUPPORTED_ARCHS` limits the operator to the architectures that were really
+  validated. `2201` is arch22 (A2/A3) from
+  `csrc/cmake/architectures.json`. arch35 is not declared because no Ascend950 run
+  has been recorded; a declared-but-unverified architecture would claim support
+  the project cannot back.
 - `OPDEF_SOURCES`, `INFER_SOURCES` and `TILING_SOURCES` can name the same file: a
   combined Host implementation that provides the OpDef, shape inference and the
   tiling function.
@@ -356,11 +360,16 @@ python -m pytest tests/python/operators/examples/test_elu.py --enable-perf=true 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
-python3 setup.py --make-clean --arch-version 2201 --ops elu --without-third-party
-python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
+# Build the Python wheel with this operator and its CANN artifacts.
+python3 setup.py --arch-version 2201 --ops elu --without-third-party
+
+# Or use the default behavior: build every operator supported on the
+# architecture, including the third-party operators configured for the CANN
+# version.
+python3 setup.py --arch-version 2201
 ```
 
-Run the example in the same Python environment on an arch 2201 NPU. See the [build guide](../build.md) to build the full wheel or include third-party libraries.
+Install the wheel, then run the example:
 
 ```python
 import torch
