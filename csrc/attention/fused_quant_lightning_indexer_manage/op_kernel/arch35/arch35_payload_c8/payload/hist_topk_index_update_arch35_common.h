@@ -5,7 +5,7 @@
  */
 
 /*!
- * \file hist_topk_index_update_a5_common.h
+ * \file hist_topk_index_update_arch35_common.h
  * \brief Common definitions for hist_topk_index_update_a5 (vectorized classify)
  */
 #ifndef VLLM_FAST_HIST_TOPK_INDEX_UPDATE_A5_COMMON_H

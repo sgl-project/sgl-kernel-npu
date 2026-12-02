@@ -5,7 +5,7 @@
  */
 
 /*!
- * \file hist_topk_index_update_a5_topk.h
+ * \file hist_topk_index_update_arch35_topk.h
  * \brief LITopk wrapper for hist_topk_index_update_a5 (vectorized classify)
  *
  * Payload-aware LITopk wrapper.  The shared temporary layout keeps two
@@ -16,7 +16,7 @@
 #define VLLM_FAST_HIST_TOPK_INDEX_UPDATE_A5_TOPK_H
 
 #include "kernel_operator.h"
-#include "hist_topk_index_update_a5_common.h"
+#include "hist_topk_index_update_arch35_common.h"
 #include "li_update_ablation_config.h"
 #include "vf_topk_16_gather.h"
 #include "lim_normalize_pool_slots_vf.h"

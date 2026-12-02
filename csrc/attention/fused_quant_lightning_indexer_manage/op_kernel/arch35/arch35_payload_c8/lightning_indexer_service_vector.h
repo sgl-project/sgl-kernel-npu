@@ -28,10 +28,10 @@
 // build_c8.sh 只 flatten C8 目录：vf 以自包含拷贝方式放在本目录 vf/ 下，
 // classify_vf.h 放在本算子 op_kernel 根，经 ../ 相对路径解析。
 #include "vf/lightning_indexer_vector1.h"
-#include "payload/hist_topk_index_update_a5_topk.h"
+#include "payload/hist_topk_index_update_arch35_topk.h"
 #include "../lim_pool_contract.h"
 #include "../fused_quant_lightning_indexer_manage_workspace.h"
-#include "payload/hist_topk_index_update_a5_evict_vf.h"
+#include "payload/hist_topk_index_update_arch35_evict_vf.h"
 // classify_vf.h 位于本算子 op_kernel 根（与 arch35_payload_c8 同级），
 // 用 ../ 相对路径解析（op_kernel 根不在 OPC 编译的 -I 路径上）。
 #include "../fused_quant_lightning_indexer_manage_classify_vf.h"

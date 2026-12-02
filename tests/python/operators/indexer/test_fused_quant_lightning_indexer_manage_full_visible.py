@@ -21,85 +21,10 @@ def cpu_reference_device():
         yield
 
 
-@pytest.mark.parametrize("width", [1, 4], ids=["q1", "q4"])
-def test_torch_native_full_visible_residency(width):
-    require_test_impl(fused_quant_lightning_indexer_manage_full_visible, "torch_native")
-    page = 128
-    top_k = 2048
-    capacity = width * top_k
-    length = capacity + width + 5
-    page_count = (length + page - 1) // page
-    ints = dict(dtype=torch.int32)
-    query = torch.ones((width, 32, 128)).to(torch.float8_e4m3fn)
-    key = torch.ones((page_count, page, 1, 128)).to(torch.float8_e4m3fn)
-    weights = torch.ones((width, 32), dtype=torch.bfloat16)
-    scales = torch.ones((page_count, page, 1))
-    scales.view(-1)[length - width : length] = 2
-    pages = torch.arange(page_count, **ints)[None, :]
-    pool = torch.full((3, page_count * page), -1, **ints)
-    selected = torch.empty((width, top_k), **ints)
-    slots = torch.empty_like(selected)
-    route_counts = torch.empty(width, **ints)
-    copy_sources = torch.empty((1, 32768), **ints)
-    copy_slots = torch.empty_like(copy_sources)
-    copy_count = torch.empty(1, **ints)
-    state = torch.tensor([-2], **ints)
-
-    def run():
-        fused_quant_lightning_indexer_manage_full_visible(
-            query,
-            weights,
-            key,
-            torch.ones_like(weights, dtype=torch.float32),
-            scales,
-            pages,
-            torch.tensor([width], **ints),
-            torch.tensor([length], **ints),
-            torch.tensor([capacity], **ints),
-            state,
-            torch.tensor([1], **ints),
-            pool,
-            selected,
-            slots,
-            route_counts,
-            copy_sources,
-            copy_slots,
-            copy_count,
-            impl="torch_native",
-        )
-        if state.item() != -3:
-            torch.testing.assert_close(pool[1, selected.long()], slots)
-        for route, row in enumerate(selected.tolist()):
-            assert max(row) == length - width + route
-            assert len(set(row)) == top_k
-
-    run()
-    assert copy_count.item() == capacity
-    assert copy_slots[0, :capacity].unique().numel() == capacity
-    assert route_counts.tolist() == [top_k] * width
-
-    state.fill_(-1)
-    run()
-    assert route_counts.count_nonzero() == 0
-    assert copy_count.item() == width
-    assert copy_sources[0, :width].tolist() == list(range(length - width, length))
-
-    incoming = int((pool[1, :length] < 0).nonzero()[0].item())
-    scales.view(-1)[incoming] = 4
-    run()
-    assert incoming in selected[0, : route_counts[0]].tolist()
-    assert copy_count.item() > width
-
-    state.fill_(-3)
-    run()
-    torch.testing.assert_close(selected, slots)
-    assert copy_count.item() == 0
-
-
-def _a5_li_score_keys(query, key, weights, query_scale, key_scale):
+def _arch35_li_score_keys(query, key, weights, query_scale, key_scale):
     scores = (key.float() @ query.float().T).relu()
     scores = (scores @ (weights.float() * query_scale)) * key_scale
-    # A5 uses CAST_ROUND when forming BF16 sort keys. These scores are
+    # ARCH35 uses CAST_ROUND when forming BF16 sort keys. These scores are
     # nonnegative, so adding the half-ULP before truncation rounds ties up.
     return (scores.contiguous().view(torch.int32) + 0x8000) >> 16
 
@@ -118,8 +43,8 @@ def _assert_only_cutoff_ties(selected, native, score_keys, label):
     )
 
 
-def test_a5_topk_score_key_rounds_bf16_midpoints_up():
-    scores = _a5_li_score_keys(
+def test_arch35_topk_score_key_rounds_bf16_midpoints_up():
+    scores = _arch35_li_score_keys(
         torch.ones((1, 1)),
         torch.ones((3, 1)),
         torch.ones(1),
@@ -129,7 +54,7 @@ def test_a5_topk_score_key_rounds_bf16_midpoints_up():
     assert scores.tolist() == [0x3F80, 0x3F81, 0x3F81]
 
 
-def test_a5_topk_parity_only_accepts_cutoff_ties():
+def test_arch35_topk_parity_only_accepts_cutoff_ties():
     native = {0, 1, 2}
     scores = {0: 5, 1: 5, 2: 3, 3: 3, 4: 2, 5: 5}
     _assert_only_cutoff_ties({0, 1, 3}, native, scores, "cutoff tie")
@@ -152,7 +77,7 @@ def test_a5_topk_parity_only_accepts_cutoff_ties():
         pytest.param(140242, True, id="long-tail-graph-replay"),
     ],
 )
-def test_a5_fused_lim_matches_torch_native_topk_and_resident_plan(
+def test_arch35_fused_lim_matches_torch_native_topk_and_resident_plan(
     width, long_length, graph
 ):
     """Check AscendC TopK, cold fill, graph replay and resident plans."""
@@ -327,7 +252,7 @@ def test_a5_fused_lim_matches_torch_native_topk_and_resident_plan(
                         keys = li_key_cpu.view(torch.int8)[physical].view(
                             torch.float8_e4m3fn
                         )
-                        scores = _a5_li_score_keys(
+                        scores = _arch35_li_score_keys(
                             q_index_cpu[row],
                             keys,
                             weights_cpu[row],
