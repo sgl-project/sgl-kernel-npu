@@ -23,7 +23,6 @@ def _prefill_plan_kernel(
     host_mask,
     HAS_CURRENT: tl.constexpr,
     CURRENT_VALID_STRIDE: tl.constexpr,
-    B: tl.constexpr,
     ROWS: tl.constexpr,
     CONTEXT: tl.constexpr,
     S0: tl.constexpr,
@@ -34,9 +33,10 @@ def _prefill_plan_kernel(
     BLOCK: tl.constexpr,
 ):
     r = tl.program_id(0)
+    batch = tl.num_programs(0)
     ids = tl.arange(0, BATCH_BLOCK)
-    reqs = tl.load(requests + ids * REQ_STRIDE, ids < B, other=-1)
-    lens = tl.load(lengths + ids * LEN_STRIDE, ids < B, other=0).to(tl.int64)
+    reqs = tl.load(requests + ids * REQ_STRIDE, ids < batch, other=-1)
+    lens = tl.load(lengths + ids * LEN_STRIDE, ids < batch, other=0).to(tl.int64)
     lens = tl.where((reqs >= 0) & (lens > 0), lens, 0)
     start = tl.sum(tl.where(ids < r, lens, 0), 0)
     req = tl.load(requests + r * REQ_STRIDE).to(tl.int64)
@@ -47,9 +47,9 @@ def _prefill_plan_kernel(
     safe_pos = tl.minimum(pos, CONTEXT - 1)
     if HAS_CURRENT:
         current_start = tl.load(metadata + r)
-        prefix = tl.load(metadata + B + r)
-        extend = tl.load(metadata + 2 * B + r)
-        width = tl.load(metadata + 3 * B + r)
+        prefix = tl.load(metadata + batch + r)
+        extend = tl.load(metadata + 2 * batch + r)
+        width = tl.load(metadata + 3 * batch + r)
         block_start = tl.program_id(1) * BLOCK
         use_device = tl.full((BLOCK,), False, tl.int1)
         if (block_start < prefix + extend) & (block_start + BLOCK > prefix):
@@ -139,7 +139,6 @@ def prefill_plan(
             host_mask,
             has_current,
             current_valid.stride(0) if has_current else 0,
-            b,
             request_rows,
             context_len,
             table.stride(0),
