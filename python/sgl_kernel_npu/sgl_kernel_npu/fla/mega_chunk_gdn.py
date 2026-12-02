@@ -7,20 +7,18 @@ HEAD_DIM = 128
 CHUNK_SIZE = 128
 
 
-@lru_cache(maxsize=1)
-def _pto_gdn_mega():
-    from pto_kernels import pto_gdn_mega
-
-    return pto_gdn_mega
-
-
-def is_available() -> bool:
-    """Whether the fused chunk-GDN kernel can be used on this install."""
+def get_mega_gdn_kernel(*, required: bool = False):
+    """Load the optional PTO kernel, raising on import failure when required."""
     try:
-        _pto_gdn_mega()
-    except ImportError:
-        return False
-    return True
+        from pto_kernels import pto_gdn_mega
+    except ImportError as exc:
+        if not required:
+            return None
+        raise ImportError(
+            "pto-kernels could not be found, which is needed for the PTO backend. "
+            "Please install with `pip install pto-kernels`."
+        ) from exc
+    return pto_gdn_mega
 
 
 def _device_key(device: torch.device) -> tuple[str, int]:
@@ -88,6 +86,8 @@ def run_mega_chunk_gdn(
     torch.Tensor,
     torch.Tensor,
 ]:
+    pto_gdn_mega = get_mega_gdn_kernel(required=True)
+
     if scale is None:
         scale = k.shape[-1] ** -0.5
 
@@ -168,7 +168,7 @@ def run_mega_chunk_gdn(
     o_workspace_gated = torch.zeros_like(o_workspace_qk)
     out = torch.empty_like(v)
 
-    _pto_gdn_mega()(
+    pto_gdn_mega(
         q=q,
         k=k,
         v=v,

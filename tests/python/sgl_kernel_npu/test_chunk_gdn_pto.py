@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 import torch_npu  # noqa: F401  makes torch.ops.npu namespace available
 from sgl_kernel_npu.fla.chunk import chunk_gated_delta_rule_native
-from sgl_kernel_npu.fla.mega_chunk_gdn import is_available, run_mega_chunk_gdn
+from sgl_kernel_npu.fla.mega_chunk_gdn import get_mega_gdn_kernel, run_mega_chunk_gdn
 
 
 def _has_npu() -> bool:
@@ -13,7 +13,9 @@ def _has_npu() -> bool:
 
 pytestmark = [
     pytest.mark.skipif(not _has_npu(), reason="NPU is required"),
-    pytest.mark.skipif(not is_available(), reason="pto-kernels wheel is not installed"),
+    pytest.mark.skipif(
+        get_mega_gdn_kernel() is None, reason="pto-kernels not available"
+    ),
 ]
 
 SUPPORTED_HEAD_CONFIGS = [

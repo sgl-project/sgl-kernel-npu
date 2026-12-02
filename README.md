@@ -106,7 +106,7 @@ git submodule update --init --recursive
 
 and optionally, enable PTO mega-kernels by setting `GDN_USE_MEGA_GDN=1` and
 ```bash
-pip install pto-kernels==0.2.0
+pip install "pto-kernels>=0.2.0"
 ```
 
 DeepEP-Ascend: Ascend Implementation of DeepEP. [README](https://github.com/sgl-project/sgl-kernel-npu/blob/main/python/deep_ep/README.md)
