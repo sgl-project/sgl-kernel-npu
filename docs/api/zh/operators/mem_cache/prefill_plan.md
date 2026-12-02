@@ -7,8 +7,6 @@
 | `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-在 Ascend A3（`Ascend910_9362`）、Ascend 950DT（`Ascend950DT_9572`）和 CANN 9.2.0 B050 上，5 个算子测试全部通过。用例覆盖 `int32` 和 `int64` 请求表、紧凑和填充的当前 KV，验证了 Triton 与 `torch_native` 的数值一致性，以及输入变化后的 Triton 图回放。另行运行的 `torch_native` eager 零 token 用例也通过。A2 未验证。
-
 ## 接口
 
 ```python
