@@ -46,7 +46,7 @@ def fused_quant_lightning_indexer_manage_full_visible(
 
 每个候选键的分数等于其 key scale 乘以各头得分之和。每头先对 FP8 查询和键做点积并取正部，再乘以该头的权重和 query scale。LIM 在因果可见范围内按转换为 BF16 的分数排序。
 
-完整参数约定见[算子说明](../../../../../csrc/attention/fused_quant_lightning_indexer_manage/README.md)。
+完整参数约定见[算子说明](../../../../../csrc/attention/fused_quant_lightning_indexer_manage_full_visible/README.md)。
 
 ## 参数和返回值
 

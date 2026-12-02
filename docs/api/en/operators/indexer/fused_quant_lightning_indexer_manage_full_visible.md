@@ -46,7 +46,7 @@ Compute causal TopK from FP8 index keys, update the resident slot map, and publi
 
 The score for a query row and a candidate key is the key scale times the sum over heads of the positive FP8 dot product multiplied by the head weight and query scale. LIM ranks the BF16-rounded scores within the causal prefix.
 
-See the [operator contract](../../../../../csrc/attention/fused_quant_lightning_indexer_manage/README.md).
+See the [operator contract](../../../../../csrc/attention/fused_quant_lightning_indexer_manage_full_visible/README.md).
 
 ## Parameters and return value
 

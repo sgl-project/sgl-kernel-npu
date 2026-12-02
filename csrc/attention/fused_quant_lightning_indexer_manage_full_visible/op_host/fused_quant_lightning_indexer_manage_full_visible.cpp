@@ -5,7 +5,7 @@
 #include "lim_launch_geometry.h"
 #include "../op_kernel/arch35/lim_simt_config.h"
 #include "aclnn_runtime.h"
-#include "aclnn_sgl_fused_quant_lightning_indexer_manage.h"
+#include "aclnn_sgl_fused_quant_lightning_indexer_manage_full_visible.h"
 #include <array>
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
@@ -107,10 +107,11 @@ void fused_quant_lightning_indexer_manage_full_visible(
     for (size_t i = 0; i < tensors.size(); ++i) {
         desc[i] = sgl_cann::tensor_descriptor(tensors[i], i < 5 ? types[i] : ACL_INT32);
     }
-    static auto get_workspace = reinterpret_cast<decltype(&aclnnSglFusedQuantLightningIndexerManageGetWorkspaceSize)>(
-        sgl_cann::op_api_symbol("aclnnSglFusedQuantLightningIndexerManageGetWorkspaceSize"));
-    static auto execute = reinterpret_cast<decltype(&aclnnSglFusedQuantLightningIndexerManage)>(
-        sgl_cann::op_api_symbol("aclnnSglFusedQuantLightningIndexerManage"));
+    static auto get_workspace =
+        reinterpret_cast<decltype(&aclnnSglFusedQuantLightningIndexerManageFullVisibleGetWorkspaceSize)>(
+            sgl_cann::op_api_symbol("aclnnSglFusedQuantLightningIndexerManageFullVisibleGetWorkspaceSize"));
+    static auto execute = reinterpret_cast<decltype(&aclnnSglFusedQuantLightningIndexerManageFullVisible)>(
+        sgl_cann::op_api_symbol("aclnnSglFusedQuantLightningIndexerManageFullVisible"));
     aclOpExecutor *executor = nullptr;
     uint64_t bytes = 0;
     auto status = get_workspace(desc[0].get(), desc[1].get(), desc[2].get(), desc[3].get(), desc[4].get(),
@@ -132,7 +133,7 @@ void fused_quant_lightning_indexer_manage_full_visible(
         TORCH_CHECK(result == ACL_SUCCESS, "A5 LIM execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglFusedQuantLightningIndexerManage", launch);
+    at_npu::native::OpCommand::RunOpApi("aclnnSglFusedQuantLightningIndexerManageFullVisible", launch);
 }
 
 TORCH_LIBRARY_FRAGMENT(npu, m)

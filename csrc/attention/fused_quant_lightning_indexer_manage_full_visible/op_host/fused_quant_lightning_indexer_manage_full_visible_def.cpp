@@ -108,10 +108,10 @@ static ge::graphStatus TilingFusedQuantLightningIndexerManageFullVisible(gert::T
 }  // namespace optiling
 
 namespace ops {
-class SglFusedQuantLightningIndexerManage : public OpDef
+class SglFusedQuantLightningIndexerManageFullVisible : public OpDef
 {
 public:
-    explicit SglFusedQuantLightningIndexerManage(const char *name) : OpDef(name)
+    explicit SglFusedQuantLightningIndexerManageFullVisible(const char *name) : OpDef(name)
     {
         this->Input("query").ParamType(REQUIRED).DataType({ge::DT_FLOAT8_E4M3FN}).Format({ge::FORMAT_ND});
         this->Input("weights").ParamType(REQUIRED).DataType({ge::DT_BF16}).Format({ge::FORMAT_ND});
@@ -130,5 +130,5 @@ public:
         this->AICore().SetTiling(optiling::TilingFusedQuantLightningIndexerManageFullVisible).AddConfig("ascend950");
     }
 };
-OP_ADD(SglFusedQuantLightningIndexerManage);
+OP_ADD(SglFusedQuantLightningIndexerManageFullVisible);
 }  // namespace ops

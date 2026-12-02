@@ -5,7 +5,7 @@
 #include "arch35/fused_quant_lightning_indexer_manage_impl.h"
 #endif
 
-extern "C" __global__ __aicore__ void sgl_fused_quant_lightning_indexer_manage(
+extern "C" __global__ __aicore__ void sgl_fused_quant_lightning_indexer_manage_full_visible(
     GM_ADDR query, GM_ADDR weights, GM_ADDR key, GM_ADDR queryScale, GM_ADDR keyScale, GM_ADDR blockTable,
     GM_ADDR queryEnds, GM_ADDR lengths, GM_ADDR cacheTokens, GM_ADDR requestState, GM_ADDR poolEntries,
     GM_ADDR slotPool, GM_ADDR topkSources, GM_ADDR topkSlots, GM_ADDR topkMissCounts, GM_ADDR missSources,
