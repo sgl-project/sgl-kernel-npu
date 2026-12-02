@@ -1,9 +1,7 @@
 # sparse_attention_score
 
-The direct-launch MiniMax-M3 kernel in this directory is used only by the deprecated kernel packaging path (`bash build.sh -a kernels`).
-The repository-root `setup.py --ops` command below builds this operator from [`csrc/attention/sparse_attention_score/`](../attention/sparse_attention_score/), whose [CMake declaration](../attention/sparse_attention_score/CMakeLists.txt) selects `AICORE` for arch 2201 only.
-
-Both builds register `torch.ops.npu.npu_sparse_attention_score`. The legacy build links the direct-launch kernel into `libsgl_kernel_npu.so`. The implementation details and measurements below describe that kernel.
+Native AscendC block-sparse attention kernel for MiniMax-M3, statically linked
+into `libsgl_kernel_npu.so` and registered as `torch.ops.npu.npu_sparse_attention_score`.
 
 This is the **main attention** step (post-indexer): given a set of preselected
 top-k KV blocks per query, it computes sparse attention only over those blocks
@@ -168,11 +166,18 @@ wrapper passing `inner_precise=0`, not the kernel — keep `4`.
 
 ## Build
 
-To build and install the current wheel, run these commands from the repository root in a [configured CANN environment](../../docs/build.md).
+Registered in `csrc/CMakeLists.txt`:
+- `OP_SRCS`: `op_host/sparse_attention_score.cpp` + `op_host/tiling/sparse_attention_score_tiling.cpp`
+- `WORKSPACE_KERNEL_SRCS`: `op_kernel/sparse_attention_score.cpp`
+- `ascendc_include_directories(workspace_kernel ...)`: `op_kernel/` (for attn_infra/tla/arch headers)
+- `target_include_directories(...)`: `op_host/` + `op_host/tiling/`
+
+torch registration: `include/sgl_kenel_npu_ops.h` (declaration) +
+`csrc/pytorch_extensions.cpp` (`m.def` + `m.impl`).
 
 ```bash
-python3 setup.py --make-clean --arch-version 2201 --ops sparse_attention_score --without-third-party
-python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
+source /usr/local/Ascend/cann-9.0.0/set_env.sh
+bash build.sh -a kernels Ascend910_9382
 ```
 
 ## Usage

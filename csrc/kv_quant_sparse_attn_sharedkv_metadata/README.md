@@ -1,9 +1,9 @@
 # Quantized shared-KV metadata
 
-The host metadata builder for the direct-launch attention kernel in this directory is used only by the deprecated kernel packaging path (`bash build.sh -a kernels`).
-The repository-root `setup.py --ops` command in the linked build guide builds this operator from [`csrc/attention/kv_quant_sparse_attn_sharedkv_metadata_host/`](../attention/kv_quant_sparse_attn_sharedkv_metadata_host/), whose [CMake declaration](../attention/kv_quant_sparse_attn_sharedkv_metadata_host/CMakeLists.txt) selects `HOST` for arch 3510 only.
-
-Both builds register `torch.ops.npu.kv_quant_sparse_attn_sharedkv_metadata_host`. It reads contiguous CPU `int32` sequence-length vectors, constructs the `int32[1024]` task table on the host and copies it to the current NPU for the separate `kv_quant_sparse_attn_sharedkv` kernel.
+`torch.ops.npu.kv_quant_sparse_attn_sharedkv_metadata_host` builds the
+`int32[1024]` task table consumed by the Ascend 950
+`kv_quant_sparse_attn_sharedkv` kernel. Sequence-length inputs are contiguous
+CPU `int32` vectors. The result is copied to the current NPU device.
 The operator also accepts SGLang's `kv_quant_mode=1`, `tile_size=64`, and
 `rope_head_dim=64` keyword arguments. Other values are rejected because this
 metadata implementation only supports that quantized A5 configuration.
@@ -39,4 +39,8 @@ External CANN metadata compatibility is not covered by the public API tests.
 C4/C128 compressed attention still needs end-to-end validation before changing
 SGLang operator selection in production.
 
-For the current arch 3510 wheel and public API test, see [Build and test in the host operator guide](../attention/kv_quant_sparse_attn_sharedkv_metadata_host/README.md#build-and-test).
+On an Ascend 950 machine, build the `kernels` wheel and run:
+
+```bash
+python -m pytest tests/python/operators/attention/test_kv_quant_sparse_attn_sharedkv_metadata.py --npu-device=0 --enable-perf=false -v -s
+```

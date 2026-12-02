@@ -16,9 +16,11 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 By default the wheel includes the Python package, all registered native operators supported on the target architecture and the third-party libraries configured for that CANN version and architecture. To compile a single operator while developing it, select its ID with `--ops`. For prerequisites, third-party selection, standalone CANN installers and a public API test, see the [build and installation guide](docs/build.md).
 
+The default arch 2201 main wheel includes all five operators from the original `attentions` plugin. Use the public APIs in `sgl_kernel_npu.operators`. Applications that still call `torch.ops.attentions.*` can use the separate plugin wheel. See the [API mapping and compatibility build](docs/build.md#migrated-attentions-operators).
+
 Prebuilt packages are available on the [releases page](https://github.com/sgl-project/sgl-kernel-npu/releases). Match the archive to your NPU, CPU architecture, CANN, PyTorch and Python versions.
 
-**Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`. DeepEP, Torch Memory Saver and `attentions` continue to use their respective `build.sh -a` targets.
+**Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`.
 
 ## Other packages in this repository
 
@@ -28,7 +30,8 @@ These components produce separate wheels in `output/`. Run the command for the c
 | --- | --- | --- |
 | [DeepEP](python/deep_ep/README.md) | Token dispatch and combine across experts for MoE models. See the component guide for its build prerequisites and target selection. | `bash build.sh -a deepep` |
 | [Torch Memory Saver](contrib/torch_memory_saver/README.md) | Pause and resume NPU allocations made inside a PyTorch region. | `bash build.sh -a memory-saver` |
-| [attentions](python/attentions/README.md) | Standalone Laser Attention plugin. | `bash build.sh -a attentions` |
+
+See the [DeepEP performance tables](python/deep_ep/README.md#deepep-ascend-performance) for the benchmark results and test conditions.
 
 ## Develop an operator
 

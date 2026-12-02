@@ -1,6 +1,5 @@
-# Helloworld kernel
-
-This example explains device and host code for the original direct-launch interface. For a new operator built through the current CANN project, follow the [ELU tutorial](../../docs/developer_guide/ascendc_operator_tutorial.md).
+##### Description of Helloworld
+This is an extremely simple example of writing an op on Ascend NPU.
 
 A typical op includes two major parts:
 * Device part which really running device, i.e. NPU

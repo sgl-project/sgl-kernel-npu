@@ -1,10 +1,10 @@
-# DeepEP custom operators
+# moe_dispatch_combine
 
-The [DeepEP component build](../../../python/deep_ep/README.md#compile-and-build) prepares the CMake preset for the target device, runs this directory’s build script and bundles the resulting `custom_opp*.run` contents into the DeepEP wheel.
+# compile
+bash build.sh
 
-For a separate installation of the generated operator package, run from this directory on a matching Linux CANN system. Set `ASCEND_HOME_PATH` to the active toolkit installation.
+# install
+./build_out/custom_opp_ubuntu_aarch64.run --install-path=/usr/local/Ascend/ascend-toolkit/latest/opp/
 
-```bash
-bash build_out/custom_opp*.run --install-path="$ASCEND_HOME_PATH/opp/"
-source "$ASCEND_HOME_PATH/opp/vendors/hwcomputing/bin/set_env.bash"
-```
+# require import env parameters before running
+source /usr/local/Ascend/ascend-toolkit/latest/opp/vendors/hwcomputing/bin/set_env.bash

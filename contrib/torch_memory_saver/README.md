@@ -77,13 +77,16 @@ torch_memory_saver.hook_mode = "torch"
 
 ## Development
 
-From the repository root, build and install the standalone wheel in your Linux CANN environment. If CANN is installed outside the default toolkit directory, set `ASCEND_HOME_PATH` to the directory containing `set_env.sh`.
+1. Before executing the engineering build script build.sh, modify `_ASCEND_INSTALL_PATH` on line 73 of build.sh according to the CANN installation path.
 
 ```bash
-bash build.sh -a memory-saver
-python3 -m pip install output/torch_memory_saver*.whl
+bash build.sh  -a memory-saver
 ```
+2. Pip install the `.whl` file into your Python environment
 
+```bash
+pip install output/torch_memory_saver*.whl
+```
 ## Test
 You can use this command for local testing:
 

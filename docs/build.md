@@ -4,7 +4,7 @@
 
 Use the [repository-root `setup.py`](../setup.py) to build the `sgl-kernel-npu` Python wheel or a native `.run` installer. Choose a wheel to call operators through Python or Torch. Choose `.run` to install the selected native resources, for example to call a CANN operator directly through ACLNN. The build writes the final path after `ARTIFACT:`.
 
-**Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`. DeepEP, Torch Memory Saver and `attentions` continue to use their respective `build.sh -a` targets.
+**Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`.
 
 ## Build a wheel
 
@@ -34,6 +34,22 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
 `--ops` accepts the IDs in the [native operator declarations](developer_guide/cann_operator.md). It covers AI Core, AICPU, host C++ and direct-launch CCE. For example, `--ops apply_token_bitmask,add_example,transfer_mamba_state` selects one AI Core, one AICPU and one host C++ operator. Some declarations also select native dependencies. A CCE selection for arch 3510 uses the toolkit's `bisheng` compiler. The Python APIs, Python implementation sources and target-specific Python providers are staged into the wheel independently of `--ops`. A call to a compiled implementation requires its native code in the wheel.
+
+### Migrated attentions operators
+
+With `--arch-version 2201 --ops all`, the main wheel includes the native implementations of all five operators from the original `attentions` plugin. Import the public functions from `sgl_kernel_npu.operators.attention` or `sgl_kernel_npu.operators.norm`. To build a subset, pass the IDs below to `--ops`. All five native IDs target arch 2201 only.
+
+| Original name in `torch.ops.attentions` | Public API under `sgl_kernel_npu.operators` | Build ID |
+| --- | --- | --- |
+| `la` | [`attention.la`](api/en/operators/attention/laser_attention.md) | `laser_attention` |
+| `ada_block_sparse_attention` | [`attention.ada_block_sparse_attention`](api/en/operators/attention/ada_block_sparse_attention.md) | `ada_block_sparse_attention` |
+| `sparse_block_estimate` | [`attention.sparse_block_estimate`](api/en/operators/attention/sparse_block_estimate.md) | `sparse_block_estimate` |
+| `rainfusionattention` | [`attention.rain_fusion_attention`](api/en/operators/attention/rain_fusion_attention.md) | `rain_fusion_attention` |
+| `layernorm` | [`norm.layer_norm`](api/en/operators/norm/layer_norm.md) | `layer_norm` |
+
+The first three IDs select AI Core kernels. The last two select host adapters that call ACLNN operators provided by CANN.
+
+Applications that still import `attentions` and call `torch.ops.attentions.*` need the separate plugin wheel. The [release workflow](../.github/workflows/build_and_release.yml) continues to build it with `bash build.sh -a attentions`.
 
 ### Check the installed wheel
 
