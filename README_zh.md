@@ -14,7 +14,7 @@ python3 setup.py --arch-version 2201
 python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
-默认 wheel 包含 Python 包、已登记且支持目标架构的全部仓内原生算子，以及当前 CANN 版本和架构配置的第三方算子库。开发单个算子时，可以通过 `--ops` 指定要编译的算子 ID。完整依赖、第三方库选择、CANN 独立安装包和公开 API 测试见[构建与安装指南](docs/build_zh.md)。
+默认 wheel 包含 Python 包、已登记且支持目标架构的全部仓内原生算子，以及当前 CANN 版本和架构配置的第三方算子库。开发单个算子时，可以通过 `--ops` 指定要编译的算子 ID。构建依赖、第三方库选择和公开 API 测试见[构建与安装指南](docs/build_zh.md)。
 
 arch 2201 的默认主 wheel 已包含原 `attentions` 插件的全部五个算子，可从 `sgl_kernel_npu.operators` 调用。仍使用 `torch.ops.attentions.*` 的应用可以继续安装独立插件。见[新旧 API 对照与兼容构建说明](docs/build_zh.md#从-attentions-插件迁移)。
 
