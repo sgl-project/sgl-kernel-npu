@@ -302,6 +302,7 @@ def test_q4_causal_topk_source_ids_match_lightning_indexer(length):
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("impl", ["auto", "torch_native"])
 def test_offloaded_row_rejects_shorter_candidate_length(impl):
     args, _ = make_case()
@@ -370,6 +371,7 @@ def test_graph_non_offload_to_offload_reset(capacity):
     consume_plan(args, resident, 0)
 
 
+@pytest.mark.extra_checks
 def test_non_offload_short_row_and_invalid_dtype():
     args, _ = make_case()
     args[5].fill_(384)
