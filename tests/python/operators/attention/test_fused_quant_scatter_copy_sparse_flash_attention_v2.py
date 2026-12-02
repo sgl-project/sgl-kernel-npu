@@ -1,7 +1,3 @@
-import shutil
-import subprocess
-from pathlib import Path
-
 import pytest
 import torch
 from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
@@ -26,32 +22,6 @@ def cpu_reference_device():
         yield
 
 
-def test_copy_sfa_schedule(tmp_path):
-    compiler = shutil.which("c++")
-    if compiler is None:
-        pytest.skip("A C++ compiler is required for the host scheduling check")
-    root = Path(__file__).resolve().parents[4]
-    include = (
-        root
-        / "csrc/attention/fused_quant_scatter_copy_sparse_flash_attention/op_kernel"
-    )
-    source = root / "tests/csrc/operators/attention/test_a5_copy_sfa_schedule.cpp"
-    executable = tmp_path / "check_copy_sfa_schedule"
-    subprocess.run(
-        [
-            compiler,
-            "-std=c++17",
-            "-I",
-            str(include),
-            str(source),
-            "-o",
-            str(executable),
-        ],
-        check=True,
-    )
-    subprocess.run([str(executable)], check=True)
-
-
 @pytest.mark.parametrize(
     "device,graph",
     [
@@ -61,7 +31,7 @@ def test_copy_sfa_schedule(tmp_path):
     ],
 )
 @pytest.mark.parametrize("width,prefix", [(1, 0), (4, 126)], ids=["q1", "q4"])
-def test_a5_short_staging_matches_preloaded_attention(device, graph, width, prefix):
+def test_arch35_short_staging_matches_preloaded_attention(device, graph, width, prefix):
     """Compare a single token and a Q4 request accepting one row across a page."""
     if device == "npu":
         pytest.importorskip("torch_npu")

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0
 
-#include "a5_copy_sfa_ops.h"
+#include "arch35_copy_sfa_ops.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_fused_quant_scatter_copy_sparse_flash_attention.h"
 #include "op_kernel/fused_quant_scatter_copy_sparse_flash_attention_contract.h"
