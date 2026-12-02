@@ -4,7 +4,7 @@
 
 | Task / 任务 | English | 中文 |
 | --- | --- | --- |
-| Build and install the main wheel / 构建并安装主 wheel | [Build guide](build.md) | [构建指南](build_zh.md) |
+| Build and install the main wheel or a native installer / 构建并安装主包或原生安装包 | [Build guide](build.md) | [构建指南](build_zh.md) |
 | Look up a public operator, signature or backend / 按算子查询签名和后端 | [API index](api/en/API_list.md) | [API 索引](api/zh/API_list.md) |
 | Add an operator or migrate an existing implementation / 新增算子或迁移已有实现 | [Contribution guide](developer_guide/contribution_guide.md) | [贡献指南](developer_guide/contribution_guide_zh.md) |
 | Follow one native operator from kernel to Python / 以 ELU 为例，从内核走到 Python 调用 | [ELU tutorial](developer_guide/ascendc_operator_tutorial.md) | [ELU 开发实例](developer_guide/ascendc_operator_tutorial_zh.md) |

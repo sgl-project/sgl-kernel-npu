@@ -2,7 +2,7 @@
 
 [English](build.md) · [仓库首页](../README_zh.md)
 
-本仓库以 Python wheel 形式交付 `sgl-kernel-npu`。使用[仓库根目录的 `setup.py`](../setup.py) 构建，终端的 `ARTIFACT:` 一行会打印 wheel 路径。
+从[仓库根目录的 `setup.py`](../setup.py) 构建 `sgl-kernel-npu`。通过 Python 或 Torch 调用算子时选择 wheel。需要安装原生产物时选择 `.run`，例如 C++ 应用可以用它部署直接通过 ACLNN 调用的 CANN 算子。构建结束后，终端的 `ARTIFACT:` 一行会打印最终文件的路径。
 
 **旧 kernel 打包方式已弃用。** `bash build.sh -a kernels` 构建旧版 `sgl-kernel-npu` wheel。不带参数运行 `bash build.sh` 默认选择 `all`。该目标在 arch 2201 上会同时构建旧 wheel 和独立包，arch 3510 不支持该目标。在同一 Python 环境安装旧 wheel 会替换已安装的现行 `sgl-kernel-npu` 包。开发新算子请使用仓库根目录的 `setup.py`。旧构建在启用 `BUILD_CATLASS_MODULE=ON` 时仍会编入 `catlass_matmul_basic`。
 
@@ -68,9 +68,31 @@ python3 -m pytest tests/python/operators/sampler/test_apply_token_bitmask.py \
 
 wheel 文件名的构建标签包括架构、`all` 或 `custom`、实际原生算子集合的哈希；捆绑第三方库时还会加上依赖指纹。各个 wheel 的发行包名称相同，安装新的子集会替换之前的子集。更换后重新启动 Python，加载新包里的动态库。各算子支持的 `impl` 名称见 [API 索引](api/zh/API_list.md)。
 
+## 生成原生安装包
+
+下面将一个 AI Core 算子打成 `.run`，安装到当前目录下的 `installed`，并在调用它的 shell 中加载该包的环境变量。
+
+```bash
+python3 setup.py --make-clean --arch-version 2201 \
+  --ops apply_token_bitmask --artifact run
+mkdir -p "$PWD/installed"
+bash output/sgl_kernel_npu-2201-custom.run --install-path="$PWD/installed"
+source "$PWD/installed/vendors/sgl_kernel_npu/bin/set_env.bash"
+```
+
+`.run` 包含选中的仓内原生产物。AI Core 和 AICPU 交付 CANN 资源。HOST 和 CCE 交付各自的静态库，构建 wheel 时再将它们和 Torch adapter 链接成 `libsgl_kernel_npu.so`。手动安装不含 AI Core 的包（含纯 HOST、纯 CCE）时，要给安装器加上 `--force`，因为这类包没有 AI Core 的 Tiling 库。[原生构建程序](../python/sgl_kernel_npu/build_tools/cann.py)也按此条件传参，随后按实际选择校验已安装文件。只包含 CANN 算子时，构建 `.run` 无需 Torch。若选入 HOST 实现，构建 `.run` 也需要 PyTorch、`torch_npu` 和 Python 开发头文件。
+
 ### AICPU
 
-构建 AICPU 算子时，CANN 开发工具包需要包含 HCC 交叉编译器、AICPU 开发头文件和静态库。[arch 2201 的默认 wheel](#构建-wheel) 包含 `add_example`。安装后，在 arch 2201 的 NPU 上运行 [AddExample](api/zh/operators/examples/add_example.md) 的精度测试。
+选择 AICPU 算子时，CANN 开发工具包需要包含 HCC 交叉编译器、AICPU 开发头文件和静态库。下面以 CANN 9.2.0 为例构建纯 AICPU 安装包。示例将产物安装到独立目录。
+
+```bash
+python3 setup.py --make-clean --arch-version 2201 --ops add_example --artifact run
+mkdir -p "$PWD/installed-aicpu"
+bash output/sgl_kernel_npu-2201-custom.run --install-path="$PWD/installed-aicpu" --force
+```
+
+如需从 Python 调用，改用 `--artifact wheel --without-third-party` 构建，再用前面的 pip 命令安装 wheel。在对应 NPU 上运行 [AddExample 公开接口](api/zh/operators/examples/add_example.md)的精度测试。
 
 ```bash
 python3 -m pytest tests/python/operators/examples/test_add_example.py \
@@ -101,6 +123,7 @@ python3 setup.py --make-clean --arch-version 3510 \
 | --- | --- | --- |
 | `--arch-version 2201` 或 `3510` | 实际构建和预览时必填 | 指定目标架构。 |
 | `--ops all` 或 `--ops ID[,ID...]` | `all` | 选择当前架构支持的仓内原生算子。构建会拒绝未知、重复、不支持的 ID 以及 `all` 和具体 ID 混用。 |
+| `--artifact wheel` 或 `run` | `wheel` | 生成 Python wheel 或原生安装包。 |
 | `-j N`、`--jobs N` | `16` | 编译并行度，取正整数。 |
 | `--third-party NAME[,NAME...]` | 所有匹配的配置 | 为 wheel 选择第三方配置文件名，名称不能重复。与 `--ops` 独立。 |
 | `--without-third-party` | 关闭 | 跳过第三方库，与 `--third-party` 互斥。 |
@@ -109,4 +132,4 @@ python3 setup.py --make-clean --arch-version 3510 \
 | `--make-clean` | 关闭 | 单独使用会清理中间产物后退出，与构建参数合用时先清理再构建。 |
 | `-h`、`--help` | 关闭 | 打印命令帮助，无需指定架构或安装工具包。 |
 
-配置相同的情况下，原生算子和 Torch 编译步骤会复用 `build/cann` 和 `build/torch` 中的 CMake 构建目录。每次构建 wheel 都会重建 `build/wheel` 并重新整理待打包文件。切换架构、原生算子集合、CANN 工具包位置或 Python/Torch 环境时，加上 `--make-clean`。它会清理这三个目录，并保留 `build/third_party`。构建 wheel 时会先移除 `output/sgl_kernel_npu-*.whl`，请在重新构建前另存需要保留的 wheel。不同构建入口共享部分目录，同一工作目录内请依次构建。
+配置相同的情况下，原生算子和 Torch 编译步骤会复用 `build/cann` 和 `build/torch` 中的 CMake 构建目录。每次构建 wheel 都会重建 `build/wheel` 并重新整理待打包文件。切换架构、原生算子集合、CANN 工具包位置或 Python/Torch 环境时，加上 `--make-clean`。它会清理这三个目录，并保留 `build/third_party`。重新构建时，程序会先移除 `output/` 下同类的旧 `sgl_kernel_npu-*.whl` 或 `sgl_kernel_npu-*.run`；需保留的产物请事先另存。不同构建入口共享部分目录，同一工作目录内请依次构建。

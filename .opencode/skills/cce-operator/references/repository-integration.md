@@ -44,6 +44,6 @@ SFA 当前使用 `TORCH_LIBRARY(cce, ...)` 建立命名空间；继续向同一�
 python setup.py --arch-version 3510 --ops cce_sparse_flash_attention --without-third-party
 ```
 
-wheel 的输出位置与安装命令见[构建指南](../../../../docs/build_zh.md)。要同时对照原生 CCE 与仓库 Ascend C SFA，构建选择必须包含两者所需算子或使用确实包含它们的包；仅构建 CCE 不代表 ascendc 绑定可用。
+默认 artifact、产物位置与安装命令以构建安装说明为准。要同时对照原生 CCE 与仓库 Ascend C SFA，构建选择必须包含两者所需算子或使用确实包含它们的包；仅构建 CCE 不代表 ascendc 绑定可用。
 
 当前 CCE 映射仅实现 dav-3510。架构声明使用 3510/2201，Python 文档与注册使用 arch35/arch22，这些名字不能混用。添加架构映射、修改公共构建/注册/测试设施需说明必要性并交维护者审查，普通算子复用现有设施即可。

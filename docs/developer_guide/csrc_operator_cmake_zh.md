@@ -6,7 +6,7 @@
 
 SGLang 也可以调用运行环境中 CANN 已提供的算子。例如，在 arch 2201 上选择 `--ops layer_norm` 构建 wheel 时，本仓库编译的是 Host C++ 封装和 Torch 适配代码，封装在运行时调用 CANN 提供的 `aclnnLayerNormWithImplMode`。需要随 wheel 打包的第三方算子库由 `--third-party` 和对应的 profile 单独选择。[LayerNorm 封装源码](../../csrc/norm/layer_norm/layer_norm.cpp) · [第三方算子库](../build_zh.md#第三方算子库)
 
-首次接入算子可跟随 [ELU 教程](ascendc_operator_tutorial_zh.md)从源码走到 Python 调用。构建和安装 wheel 的命令见[构建与安装指南](../build_zh.md)。
+首次接入算子可跟随 [ELU 教程](ascendc_operator_tutorial_zh.md)从源码走到 Python 调用。构建 wheel 或原生安装包的命令见[构建与安装指南](../build_zh.md)。
 
 ## 登记供 `--ops` 选择的算子 ID
 
@@ -47,7 +47,7 @@ sgl_register_operator(
 | `SUPPORTED_ARCHS` | 公共 | 可列 `2201`、`3510` 或两者，每个值只写一次。默认选择包含声明支持目标架构的算子。显式指定目标架构不支持的 ID 会报错。 |
 | `ARCH` | 变体 | 从 `SUPPORTED_ARCHS` 中选择一个架构。 |
 | `EXECUTION_UNIT` | 公共 | 选择上表的一个执行单元。 |
-| `TORCH_ADAPTER` | 公共 | 注册 Torch 绑定的源文件。`HOST`、`CCE` 的公共声明必填。为选中的 `AICORE`、`AICPU` 算子构建 wheel 时也必须提供。 |
+| `TORCH_ADAPTER` | 公共 | 注册 Torch 绑定的源文件。`HOST`、`CCE` 的公共声明必填。为选中的 `AICORE`、`AICPU` 算子构建 wheel 时也必须提供。仅为这些算子构建原生 `.run` 安装包时可省略。 |
 | `CANN_OP_TYPE` | 公共 | `AICORE`、`AICPU` 必填。与 OpDef 或 CpuKernel 注册的类型一致，字符规则同 `ID`。类型名及其派生的 API 别名必须唯一。 |
 | `OPDEF_SOURCES` | 公共 | 交给 CANN 生成接口的算子定义。`AICORE` 必填，`AICPU` 可选。 |
 | `INFER_SOURCES` | 公共、变体 | 可选的手写形状和类型推导源码，编入图原型库。 |

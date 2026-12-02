@@ -2,7 +2,7 @@
 
 [中文](build_zh.md) · [Repository home](../README.md)
 
-The project distributes `sgl-kernel-npu` as a Python wheel. Build it with the [repository-root `setup.py`](../setup.py). The `ARTIFACT:` line prints the path to the wheel.
+Use the [repository-root `setup.py`](../setup.py) to build the `sgl-kernel-npu` Python wheel or a native `.run` installer. Choose a wheel to call operators through Python or Torch. Choose `.run` to install the selected native resources, for example to call a CANN operator directly through ACLNN. The build writes the final path after `ARTIFACT:`.
 
 **Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`.
 
@@ -68,9 +68,31 @@ python3 -m pytest tests/python/operators/sampler/test_apply_token_bitmask.py \
 
 The wheel build tag contains the architecture, `all` or `custom`, a hash of the resolved native IDs and, when present, a fingerprint of the bundled dependencies. These wheels share one distribution name. Installing a different selection replaces the previous one. Restart Python after switching to load the new shared library. See the [API index](api/en/API_list.md) for the implementation names each operator accepts.
 
+## Native installer
+
+This builds and installs an AI Core operator into a local directory. Run `set_env.bash` in the shell that will use the installed CANN resources.
+
+```bash
+python3 setup.py --make-clean --arch-version 2201 \
+  --ops apply_token_bitmask --artifact run
+mkdir -p "$PWD/installed"
+bash output/sgl_kernel_npu-2201-custom.run --install-path="$PWD/installed"
+source "$PWD/installed/vendors/sgl_kernel_npu/bin/set_env.bash"
+```
+
+A `.run` contains the selected repository-built native artifacts. AI Core and AICPU selections supply CANN resources. HOST and CCE selections supply static archives that the wheel build links with the Torch adapters into `libsgl_kernel_npu.so`. When installing a package with no AI Core selection (including HOST-only or CCE-only), pass `--force` to the installer. These packages omit the AI Core tiling library. The [native build](../python/sgl_kernel_npu/build_tools/cann.py) uses this flag and then checks the files for the actual selection. A CANN-only `.run` can be built without Torch. A `.run` selecting a HOST implementation also needs PyTorch, `torch_npu` and the Python development headers.
+
 ### AICPU
 
-For AICPU operators, the CANN development toolkit must include the HCC cross-compiler, AICPU headers and static libraries. The [default arch 2201 wheel](#build-a-wheel) includes `add_example`. After installing it, run the [AddExample](api/en/operators/examples/add_example.md) accuracy test on an arch 2201 NPU.
+For AICPU operators, the CANN development installation must include its HCC cross-compiler, AICPU headers and static libraries. With the CANN 9.2.0 toolkit, the following builds an AICPU-only installer. This example uses a separate installation directory.
+
+```bash
+python3 setup.py --make-clean --arch-version 2201 --ops add_example --artifact run
+mkdir -p "$PWD/installed-aicpu"
+bash output/sgl_kernel_npu-2201-custom.run --install-path="$PWD/installed-aicpu" --force
+```
+
+For a Python wheel instead, use `--artifact wheel --without-third-party` and install it with the pip command above. With the matching NPU, check the [AddExample API](api/en/operators/examples/add_example.md) through its accuracy test.
 
 ```bash
 python3 -m pytest tests/python/operators/examples/test_add_example.py \
@@ -101,6 +123,7 @@ By default a release without matching profiles skips external builds. A profile 
 | --- | --- | --- |
 | `--arch-version 2201` or `3510` | Required for builds and plans | Select the target architecture. |
 | `--ops all` or `--ops ID[,ID...]` | `all` | Select supported repository native operators. Use distinct IDs. Unknown IDs, unsupported targets and mixing `all` with IDs fail a build. |
+| `--artifact wheel` or `run` | `wheel` | Choose the Python package or native installer. |
 | `-j N`, `--jobs N` | `16` | Limit parallel compilation to a positive job count. |
 | `--third-party NAME[,NAME...]` | All matching profiles | Select distinct profile names for a wheel. Independent of `--ops`. |
 | `--without-third-party` | Off | Skip external libraries. Mutually exclusive with `--third-party`. |
@@ -109,4 +132,4 @@ By default a release without matching profiles skips external builds. A profile 
 | `--make-clean` | Off | Alone, clear intermediates and exit. With build arguments, clear intermediates and rebuild. |
 | `-h`, `--help` | Off | Show the CLI options without an SDK or target architecture. |
 
-With the same configuration, the native and Torch steps reuse their CMake build trees in `build/cann` and `build/torch`. Each wheel build recreates `build/wheel` and stages the package again. If the architecture, native selection, toolkit location, or Python/Torch environment changes, add `--make-clean`. This removes all three directories and preserves `build/third_party`. A wheel build removes previous `output/sgl_kernel_npu-*.whl` files. Copy any wheels you want to keep before rebuilding. Run builds sequentially in one checkout because the build entries share directories.
+With the same configuration, the native and Torch steps reuse their CMake build trees in `build/cann` and `build/torch`. Each wheel build recreates `build/wheel` and stages the package again. If the architecture, native selection, toolkit location, or Python/Torch environment changes, add `--make-clean`. This removes all three directories and preserves `build/third_party`. Each build removes previous `output/sgl_kernel_npu-*.whl` or `output/sgl_kernel_npu-*.run` files of the requested artifact type. Copy artifacts you want to keep before rebuilding. Run builds sequentially in one checkout because the build entries share directories.

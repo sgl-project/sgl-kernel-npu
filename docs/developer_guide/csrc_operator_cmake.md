@@ -6,7 +6,7 @@ This reference covers native operators under `csrc/` that the repository-root `s
 
 SGLang can also call operators supplied by its CANN runtime. For example, building an arch 2201 wheel with `--ops layer_norm` compiles this repository's host C++ wrapper and Torch adapter. At runtime the wrapper calls `aclnnLayerNormWithImplMode` provided by CANN. External operator libraries bundled in the wheel are selected separately through `--third-party` profiles. [LayerNorm wrapper](../../csrc/norm/layer_norm/layer_norm.cpp) · [Third-party libraries](../build.md#third-party-libraries)
 
-For a first operator, follow the [ELU tutorial](ascendc_operator_tutorial.md) from source to a Python call. To build and install the wheel, see the [build guide](../build.md).
+For a first operator, follow the [ELU tutorial](ascendc_operator_tutorial.md) from source to a Python call. For wheel and native installer commands, see the [build guide](../build.md).
 
 ## Register an operator ID for `--ops`
 
@@ -47,7 +47,7 @@ sgl_register_operator(
 | `SUPPORTED_ARCHS` | Common | One or both of `2201` and `3510`, each listed once. The default selection includes registered operators that declare the requested architecture. An explicitly requested unsupported ID fails. |
 | `ARCH` | Variant | A single architecture listed in `SUPPORTED_ARCHS`. |
 | `EXECUTION_UNIT` | Common | One of the four execution units above. |
-| `TORCH_ADAPTER` | Common | Source registering the Torch binding. Required in every `HOST` and `CCE` declaration. Required for each selected `AICORE` or `AICPU` operator when building a wheel. |
+| `TORCH_ADAPTER` | Common | Source registering the Torch binding. Required in every `HOST` and `CCE` declaration. Required for each selected `AICORE` or `AICPU` operator when building a wheel. Optional when building only a native `.run` installer for those operators. |
 | `CANN_OP_TYPE` | Common | Required for `AICORE` and `AICPU`. Matches the OpDef or CpuKernel registration. Uses the same letter, digit and underscore syntax as `ID`. The type and its generated API aliases must be unique. |
 | `OPDEF_SOURCES` | Common | Operator definitions passed to CANN's interface generator. Required for `AICORE`, optional for `AICPU`. |
 | `INFER_SOURCES` | Common and variant | Optional handwritten shape and type inference compiled into the graph library. |
