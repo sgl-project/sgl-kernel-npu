@@ -4,11 +4,9 @@ from math import prod
 
 import torch
 
-from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _torch_native_fn = None
-_SUPPORTED_GENERATIONS = {Generation.ARCH22, Generation.ARCH35}
 
 
 def _infer_rows_and_block_bytes(
@@ -53,16 +51,8 @@ def _copy_geometry(
     return src_rows, dst_rows, src_block_bytes
 
 
-@register_impl(
-    "mem_cache.unidex_copy_inplace",
-    "auto",
-    supported_generations=_SUPPORTED_GENERATIONS,
-)
-@register_impl(
-    "mem_cache.unidex_copy_inplace",
-    "ascendc",
-    supported_generations=_SUPPORTED_GENERATIONS,
-)
+@register_impl("mem_cache.unidex_copy_inplace", "auto")
+@register_impl("mem_cache.unidex_copy_inplace", "ascendc")
 def _ascendc_impl(
     src,
     dst,
@@ -95,11 +85,7 @@ def _ascendc_impl(
     return dst
 
 
-@register_impl(
-    "mem_cache.unidex_copy_inplace",
-    "torch_native",
-    supported_generations=_SUPPORTED_GENERATIONS,
-)
+@register_impl("mem_cache.unidex_copy_inplace", "torch_native")
 def _torch_native_impl(
     src,
     dst,
