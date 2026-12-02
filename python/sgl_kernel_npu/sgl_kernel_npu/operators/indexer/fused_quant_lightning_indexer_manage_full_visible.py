@@ -53,7 +53,27 @@ def fused_quant_lightning_indexer_manage_full_visible(
     *,
     impl="auto",
 ) -> None:
-    """Compute causal TopK from FP8 scores and update resident slots in place.
+    """Compute causal TopK from FP8 queries and keys and update resident slots.
+
+    For T query rows and H heads (32 or 64), ``query`` is FP8 E4M3FN
+    [T, H, 128]. Per-head ``weights`` (BF16) and ``query_scale`` (FP32)
+    both have shape [T, H]. For K physical pages, ``key`` is FP8 E4M3FN
+    [K, 128, 1, 128] and ``key_scale`` is FP32 [K, 128, 1].
+
+    All metadata and output tensors are contiguous int32. For B requests
+    and P page-table columns, ``block_table[B, P]`` maps logical pages to
+    physical pages. The [B] vectors ``query_ends``, ``lengths``,
+    ``cache_tokens``, ``request_state``, and ``pool_entries`` give cumulative
+    query ends, final KV lengths, cache capacities, residency states, and
+    slot-map row indices, respectively.
+
+    The operator updates ``slot_pool[R, 128 * P]``, the R-row source-to-slot
+    map, in place. For each query it writes source IDs and slots to
+    ``topk_sources`` and ``topk_slots`` (both [T, 2048]) and the miss count
+    to ``topk_miss_counts[T]``. For each request it writes the copy plan to
+    ``miss_sources`` and ``miss_slots`` (both [B, 32768]) and the number of
+    valid entries, including refresh copies, to ``miss_counts[B]``. All
+    outputs are caller-provided. The function returns None.
 
     Both auto and ascendc select the native 3510 operator. The torch_native
     implementation computes an eager PyTorch reference on CPU.
