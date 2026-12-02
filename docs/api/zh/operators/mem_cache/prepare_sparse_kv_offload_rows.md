@@ -7,7 +7,6 @@
 | `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-在 Ascend 950DT 和 CANN 9.2.0 B050 上，12 个功能测试全部通过，覆盖紧凑和填充 prefill、decode 和验证阶段、非法输入以及跨多个 tile 的紧凑批次。
 
 ## 接口
 
