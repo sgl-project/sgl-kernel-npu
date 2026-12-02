@@ -48,6 +48,8 @@ const char *format_hint(int64_t format)
             return "FRACTAL_Z";
         case 29:
             return "FRACTAL_NZ";
+        case 30:
+            return "NCDHW";
         default:
             return "other";
     }
@@ -93,9 +95,22 @@ void check_input(const at::Tensor &tensor, c10::Device device, at::ScalarType dt
                 " strides=", tensor.strides(),
                 " (a stride wider than the last dim means a slice of a packed buffer)");
     const auto format = static_cast<int64_t>(at_npu::native::get_npu_format(tensor));
-    TORCH_CHECK(format == ACL_FORMAT_ND || format == ACL_FORMAT_NCHW, name,
-                " must use base-format (ND/NCHW) storage: get_npu_format=", format, " [", format_hint(format),
-                "]; 29/FRACTAL_NZ needs a base-format view or an NZ-aware gather");
+    // The kernel reads the tensor as a flat array of rows: element (row, col)
+    // sits at row * width + col. That holds for the base formats whose physical
+    // order is row-major over the last dimension:
+    //   ND (2)     row-major over all dims
+    //   NCHW (0)   row-major over (N, C, H, W)
+    //   NCDHW (30) row-major over (N, C, D, H, W); the SGLang MLA pool is one
+    //              5-D NCDHW tensor of (layers, pages, page_size, 1, width),
+    //              and a per-layer view is row-major within its layer
+    // NHWC (1) is deliberately NOT accepted: its physical order interleaves
+    // H/W/C, so a flat row index would not select row `row`. The blocked
+    // formats (NC1HWC0 / FRACTAL_Z / FRACTAL_NZ / NZ_C0_*) are rejected too:
+    // their storage is 16x16-tiled and padded, so the reported strides do not
+    // describe the physical layout.
+    TORCH_CHECK(format == ACL_FORMAT_ND || format == ACL_FORMAT_NCHW || format == ACL_FORMAT_NCDHW, name,
+                " must use base-format (ND/NCHW/NCDHW) storage: get_npu_format=", format, " [", format_hint(format),
+                "]; 29/FRACTAL_NZ and 3/NC1HWC0 block the elements and need a base-format view or an NZ-aware gather");
     const auto alignment = dtype == at::kBFloat16 ? 32 : alignof(int32_t);
     const auto address = reinterpret_cast<uintptr_t>(tensor.data_ptr());
     TORCH_CHECK(address % alignment == 0, name, " has an unaligned base address: data_ptr % ", alignment, " = ",
@@ -186,6 +201,24 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention
     for (const auto *input : {&query, &query_rope, &prefix_kv, &prefix_kr, &current_kv, &current_kr, &topk_indices,
                               &window_indices, &block_table, &actual_seq_qlen, &actual_seq_lengths_kv})
         c10_npu::NPUCachingAllocator::recordStream(input->storage().data_ptr(), npuStream);
+    // The kernel launcher ends with aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL),
+    // which only READS the per-thread Runtime error variable and never clears it,
+    // so one stale error makes every later launch look broken: observed as
+    // "launch failed: 107000" on every rank, while the identical call succeeded
+    // from a freshly started thread. aclrtGetLastError reads AND clears, so doing
+    // it immediately before the launch leaves the Peek afterwards reporting only
+    // this launch's own error. The stale record is a real earlier failure that
+    // this pattern would otherwise swallow forever, so report it once.
+    const auto stale = aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    if (stale != ACL_SUCCESS) {
+        static bool stale_reported = false;
+        if (!stale_reported) {
+            stale_reported = true;
+            const char *detail = aclGetRecentErrMsg();
+            std::cout << "[looplm_dual_bank] cleared a stale thread error " << stale << " before launch: "
+                      << (detail != nullptr ? detail : "(no description)") << std::endl;
+        }
+    }
     const auto status = cce_launch_looplm_sfa(
         query.data_ptr(), query_rope.data_ptr(), prefix_kv.data_ptr(), prefix_kr.data_ptr(), current_kv.data_ptr(),
         current_kr.data_ptr(), topk_indices.data_ptr(), window_indices.data_ptr(), block_table.data_ptr(),
