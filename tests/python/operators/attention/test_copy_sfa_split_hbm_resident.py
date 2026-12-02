@@ -40,6 +40,56 @@ def test_split_hbm_fully_resident_q4_uses_topk():
     _check_short_resident(4, -1, False, first=3068)
 
 
+def test_split_hbm_default_mode_copies_host_rows_and_masks_future_queries():
+    case = _DynamicTndCase(
+        query_counts=[4], heads=8, first_fill=True, poisoned_future_tail=True
+    )
+    try:
+        host_rows = case.dram.view(-1, 576)
+        ops = _require_npu()
+        host_ckv, _, ckv_ptr = ops.create_shm_tensor(
+            (host_rows.size(0), 512), case.dtype, device_id=case.device_id
+        )
+        host_rope, _, rope_ptr = ops.create_shm_tensor(
+            (host_rows.size(0), 64), case.dtype, device_id=case.device_id
+        )
+        host_ckv.copy_(host_rows[:, :512])
+        host_rope.copy_(host_rows[:, 512:])
+        hbm_ckv = case.hbm[..., :512].contiguous()
+        hbm_rope = case.hbm[..., 512:].contiguous()
+
+        _split_copy_sfa(
+            case.query,
+            case.query_rope,
+            hbm_ckv,
+            hbm_rope,
+            case.actual_q,
+            case.actual_kv,
+            case.cache_tokens,
+            case.topk_src,
+            case.sparse_slots,
+            case.topk_miss_counts,
+            case.miss_src,
+            case.miss_dst,
+            case.miss_counts,
+            case.hbm_block_table,
+            case.dram_block_table,
+            ckv_ptr,
+            case.output,
+            case.scale,
+            dram_rope_dev_ptr=rope_ptr,
+            impl="ascendc",
+        )
+        case.assert_cache_payload(
+            torch.cat((hbm_ckv, hbm_rope), -1), "default-mode CKV/RoPE copy"
+        )
+        torch.testing.assert_close(
+            case.output.cpu().float(), case.expected, atol=0.003, rtol=0.02
+        )
+    finally:
+        case.close()
+
+
 def _check_short_resident(width, old_end, graph, *, first):
     ops = _require_npu()
     device_id = torch.npu.current_device()
@@ -291,6 +341,7 @@ def _check_long_first_fill(width, graph, missing_current_page=False):
                 dram_rope_dev_ptr=rope_ptr,
             ),
             impl="ascendc",
+            impl_ref="cpu_oracle",
         )
 
         if graph:
@@ -450,6 +501,7 @@ def test_long_source_aware_current_ignores_poisoned_host(graph, strong_signal):
                 dram_rope_dev_ptr=rope_ptr,
             ),
             impl="ascendc",
+            impl_ref="cpu_oracle",
         )
 
         if graph:
