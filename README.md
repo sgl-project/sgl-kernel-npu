@@ -36,3 +36,5 @@ See the [DeepEP performance tables](python/deep_ep/README.md#deepep-ascend-perfo
 ## Develop an operator
 
 Start with the [contribution guide](docs/developer_guide/contribution_guide.md) for API registration, an independent reference and public API tests. The [documentation index](docs/README.md) maps those steps to source directories and includes a worked ELU example. The [refactor roadmap](https://github.com/sgl-project/sgl-kernel-npu/issues/887) tracks the wider migration.
+
+For an AI-generated guide to the source code, see [DeepWiki](https://deepwiki.com/sgl-project/sgl-kernel-npu).
