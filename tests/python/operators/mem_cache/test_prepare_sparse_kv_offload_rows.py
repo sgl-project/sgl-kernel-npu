@@ -92,6 +92,7 @@ def test_prepare_sparse_kv_offload_rows(mode, q, batch):
     check_performance(executor, enable_perf=mode == "decode" and batch == 16)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("impl", ["auto", "torch_native"])
 @pytest.mark.parametrize(
     "reason", ["missing-positions", "incomplete-padded-batch", "missing-extend-length"]
