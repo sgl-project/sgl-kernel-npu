@@ -420,8 +420,7 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
     coreIdx_ = GetBlockIdx();
 
     serverNum = worldSize_ / SERVER_RANK_SIZE;
-    if constexpr (std::is_same<ExpandXType, bfloat16_t>::value &&
-                  std::is_same<ExpandXTransType, bfloat16_t>::value) {
+    if constexpr (std::is_same<ExpandXType, bfloat16_t>::value && std::is_same<ExpandXTransType, bfloat16_t>::value) {
         if (aivNum_ == 20U) {
             remotePackLanes_ = static_cast<uint32_t>(tilingData.moeDistributeCombineV2Info.reserved[0]);
         }
@@ -730,8 +729,7 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
 template <TemplateMC2TypeA2layeredClass>
 __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFunc>::SumToWindow()
 {
-    if constexpr (std::is_same<ExpandXType, bfloat16_t>::value &&
-                  std::is_same<ExpandXTransType, bfloat16_t>::value) {
+    if constexpr (std::is_same<ExpandXType, bfloat16_t>::value && std::is_same<ExpandXTransType, bfloat16_t>::value) {
         if (remotePackLanes_ != 0U) {
             PackAdaptiveBF16();
             return;
@@ -844,7 +842,8 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
 
                 Div(sumHalfLocal, sumHalfLocal, absScaleTensor, axisH_);  // data_fp16/(1/scale)
                 PipeBarrier<PIPE_V>();
-                Cast(castDataInt8, sumHalfLocal, RoundMode::CAST_RINT, axisH_);  // Convert fp16 to int8, rounding to nearest with ties to even.
+                Cast(castDataInt8, sumHalfLocal, RoundMode::CAST_RINT,
+                     axisH_);  // Convert fp16 to int8, rounding to nearest with ties to even.
                 PipeBarrier<PIPE_V>();
 
                 SyncFunc<AscendC::HardEvent::V_MTE3>();
@@ -865,11 +864,14 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
                 Div(sumFloatLocal, sumFloatLocal, castInFloatLocal, axisH_);  // data_fp32/(1/scale)
                 PipeBarrier<PIPE_V>();
                 SyncFunc<AscendC::HardEvent::MTE3_V>();
-                Cast(scaleData, reduceMaxTensorFloat, RoundMode::CAST_RINT, scaleNum);  // Quantize 1/scale from fp32 to bf16.
+                Cast(scaleData, reduceMaxTensorFloat, RoundMode::CAST_RINT,
+                     scaleNum);  // Quantize 1/scale from fp32 to bf16.
                 PipeBarrier<PIPE_V>();
-                Cast(halfLocal, sumFloatLocal, RoundMode::CAST_RINT, axisH_);  // Convert token data from fp32 to bf16, rounding to nearest with ties to even.
+                Cast(halfLocal, sumFloatLocal, RoundMode::CAST_RINT,
+                     axisH_);  // Convert token data from fp32 to bf16, rounding to nearest with ties to even.
                 PipeBarrier<PIPE_V>();
-                Cast(castDataInt8, halfLocal, RoundMode::CAST_RINT, axisH_);  // Convert bf16 to int8, rounding to nearest with ties to even.
+                Cast(castDataInt8, halfLocal, RoundMode::CAST_RINT,
+                     axisH_);  // Convert bf16 to int8, rounding to nearest with ties to even.
                 PipeBarrier<PIPE_V>();
                 SyncFunc<AscendC::HardEvent::V_MTE3>();
                 DataCopy(localOutWindow_[dataOffset], dataInLocal, axisH_ / 2 + scaleNumAlign);  // int8 data and scales
@@ -929,8 +931,7 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeA2layeredFun
     while (!stopFlag) {
         copyOnceNum = 0;
         while (true) {
-            DataCopy(checkRdmaLocal,
-                     shareFlagGlobal_[(checkServer + 1) * tokenFlagStride_ + copySum * FLAG_SINGLE_CNT],
+            DataCopy(checkRdmaLocal, shareFlagGlobal_[(checkServer + 1) * tokenFlagStride_ + copySum * FLAG_SINGLE_CNT],
                      FLAG_SINGLE_CNT);
             SyncFunc<HardEvent::MTE2_S>();
             uint64_t rdmaFlag = checkRdmaLocal.GetValue(0);

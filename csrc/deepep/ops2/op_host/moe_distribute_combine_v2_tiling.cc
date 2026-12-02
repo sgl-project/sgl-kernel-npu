@@ -899,8 +899,9 @@ static ge::graphStatus SetCombinePackTiling(gert::TilingContext *context, MoeDis
     const bool layered = tilingKey == TILING_KEY_LAYERED_COMM_A2 ||
                          tilingKey == TILING_KEY_LAYERED_COMM_A2 + TILING_KEY_INT8_COMM_QUANT_A2;
     // The stock layout has eight submitter slots after the first 32 packing slots.
-    OP_TILING_CHECK(layered && servers > 8U, OP_LOGE(nodeName, "A2 layered Combine supports at most 8 servers, got %u.",
-                                                     servers), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(layered && servers > 8U,
+                    OP_LOGE(nodeName, "A2 layered Combine supports at most 8 servers, got %u.", servers),
+                    return ge::GRAPH_FAILED);
 
     const char *localEnv = std::getenv("DEEP_EP_COMBINE_LOCAL_PACK_AIV_NUM");
     const char *remoteEnv = std::getenv("DEEP_EP_COMBINE_REMOTE_PACK_AIV_NUM");
@@ -908,20 +909,23 @@ static ge::graphStatus SetCombinePackTiling(gert::TilingContext *context, MoeDis
     info.reserved[0] = 0;  // Zero selects the original packing layout.
     info.aivNum = aivs;
     if (!use20Aivs) {
-        OP_TILING_CHECK(explicitSplit, OP_LOGE(nodeName, "Custom local/remote packing requires DEEP_EP_COMBINE_AIV_NUM=20."),
+        OP_TILING_CHECK(explicitSplit,
+                        OP_LOGE(nodeName, "Custom local/remote packing requires DEEP_EP_COMBINE_AIV_NUM=20."),
                         return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
 
     const auto *input = context->GetInputDesc(EXPAND_X_INDEX);
-    OP_TILING_CHECK(tilingKey != TILING_KEY_LAYERED_COMM_A2 || servers < 2U ||
-                        input == nullptr || input->GetDataType() != ge::DT_BF16,
-                    OP_LOGE(nodeName, "20-AIV Combine requires multi-server A2 layered communication with unquantized BF16."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(info.globalBs == 0U || info.globalBs % info.epWorldSize != 0U ||
-                        info.globalBs / info.epWorldSize < info.bs,
-                    OP_LOGE(nodeName, "Invalid BF16 Combine Dispatch capacity: globalBs=%u EP=%u bs=%u.",
-                            info.globalBs, info.epWorldSize, info.bs), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tilingKey != TILING_KEY_LAYERED_COMM_A2 || servers < 2U || input == nullptr ||
+            input->GetDataType() != ge::DT_BF16,
+        OP_LOGE(nodeName, "20-AIV Combine requires multi-server A2 layered communication with unquantized BF16."),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        info.globalBs == 0U || info.globalBs % info.epWorldSize != 0U || info.globalBs / info.epWorldSize < info.bs,
+        OP_LOGE(nodeName, "Invalid BF16 Combine Dispatch capacity: globalBs=%u EP=%u bs=%u.", info.globalBs,
+                info.epWorldSize, info.bs),
+        return ge::GRAPH_FAILED);
 
     // Each destination, including the local server, needs one submitter. Give an odd packing core to the remote side.
     const uint32_t pack = aivs - servers;
@@ -930,9 +934,11 @@ static ge::graphStatus SetCombinePackTiling(gert::TilingContext *context, MoeDis
         const uint32_t local = ParsePositiveAivCount(localEnv);
         remote = ParsePositiveAivCount(remoteEnv);
         OP_TILING_CHECK(local == 0U || remote < servers - 1U || static_cast<uint64_t>(local) + remote != pack,
-                        OP_LOGE(nodeName, "Set both DEEP_EP_COMBINE_LOCAL_PACK_AIV_NUM and DEEP_EP_COMBINE_REMOTE_PACK_AIV_NUM. "
+                        OP_LOGE(nodeName,
+                                "Set both DEEP_EP_COMBINE_LOCAL_PACK_AIV_NUM and DEEP_EP_COMBINE_REMOTE_PACK_AIV_NUM. "
                                 "EP%u requires local >= 1, remote >= %u and local + remote = %u (got %u and %u).",
-                                info.epWorldSize, servers - 1U, pack, local, remote), return ge::GRAPH_FAILED);
+                                info.epWorldSize, servers - 1U, pack, local, remote),
+                        return ge::GRAPH_FAILED);
     }
     info.reserved[0] = static_cast<int8_t>(remote);
     return ge::GRAPH_SUCCESS;
@@ -1482,9 +1488,11 @@ static ge::graphStatus MoeDistributeCombineA2TilingFuncImpl(gert::TilingContext 
         std::call_once(firstAdaptiveTiling, [&]() {
             const uint32_t remote = static_cast<uint32_t>(info.reserved[0]);
             const uint32_t servers = info.epWorldSize / RANK_NUM_PER_NODE_A2;
-            std::fprintf(stderr, "[DeepEP Combine] mode=adaptive epRank=%u servers=%u aiv=%u local_pack=%u "
-                         "remote_pack=%u submit=%u blockDim=%u\n", info.epRankId, servers, info.aivNum,
-                         info.aivNum - servers - remote, remote, servers, blockDim);
+            std::fprintf(stderr,
+                         "[DeepEP Combine] mode=adaptive epRank=%u servers=%u aiv=%u local_pack=%u "
+                         "remote_pack=%u submit=%u blockDim=%u\n",
+                         info.epRankId, servers, info.aivNum, info.aivNum - servers - remote, remote, servers,
+                         blockDim);
         });
     }
     return ge::GRAPH_SUCCESS;
