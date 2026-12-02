@@ -70,29 +70,21 @@ The wheel build tag contains the architecture, `all` or `custom`, a hash of the 
 
 ## Native installer
 
-This builds and installs an AI Core operator into a local directory. Run `set_env.bash` in the shell that will use the installed CANN resources.
-
-```bash
-python3 setup.py --make-clean --arch-version 2201 \
-  --ops apply_token_bitmask --artifact run
-mkdir -p "$PWD/installed"
-bash output/sgl_kernel_npu-2201-custom.run --install-path="$PWD/installed"
-source "$PWD/installed/vendors/sgl_kernel_npu/bin/set_env.bash"
-```
+Use `--artifact run` to build a standalone native installer. Its `--install-path` option selects the installation directory. To load the installed resources, source `vendors/sgl_kernel_npu/bin/set_env.bash` under that directory in the calling shell.
 
 A `.run` contains the selected repository-built native artifacts. AI Core and AICPU selections supply CANN resources. HOST and CCE selections supply static archives that the wheel build links with the Torch adapters into `libsgl_kernel_npu.so`. When installing a package with no AI Core selection (including HOST-only or CCE-only), pass `--force` to the installer. These packages omit the AI Core tiling library. The [native build](../python/sgl_kernel_npu/build_tools/cann.py) uses this flag and then checks the files for the actual selection. A CANN-only `.run` can be built without Torch. A `.run` selecting a HOST implementation also needs PyTorch, `torch_npu` and the Python development headers.
 
-### AICPU
+## AICPU
 
-For AICPU operators, the CANN development installation must include its HCC cross-compiler, AICPU headers and static libraries. With the CANN 9.2.0 toolkit, the following builds an AICPU-only installer. This example uses a separate installation directory.
+For AICPU operators, the CANN development installation must include its HCC cross-compiler, AICPU headers and static libraries. With CANN 9.2.0, build and install an arch 2201 wheel containing `add_example`.
 
 ```bash
-python3 setup.py --make-clean --arch-version 2201 --ops add_example --artifact run
-mkdir -p "$PWD/installed-aicpu"
-bash output/sgl_kernel_npu-2201-custom.run --install-path="$PWD/installed-aicpu" --force
+python3 setup.py --make-clean --arch-version 2201 --ops add_example \
+  --artifact wheel --without-third-party
+python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
-For a Python wheel instead, use `--artifact wheel --without-third-party` and install it with the pip command above. With the matching NPU, check the [AddExample API](api/en/operators/examples/add_example.md) through its accuracy test.
+With the matching NPU, check the [AddExample API](api/en/operators/examples/add_example.md) through its accuracy test.
 
 ```bash
 python3 -m pytest tests/python/operators/examples/test_add_example.py \

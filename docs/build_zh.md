@@ -70,29 +70,21 @@ wheel 文件名的构建标签包括架构、`all` 或 `custom`、实际原生�
 
 ## 生成原生安装包
 
-下面将一个 AI Core 算子打成 `.run`，安装到当前目录下的 `installed`，并在调用它的 shell 中加载该包的环境变量。
-
-```bash
-python3 setup.py --make-clean --arch-version 2201 \
-  --ops apply_token_bitmask --artifact run
-mkdir -p "$PWD/installed"
-bash output/sgl_kernel_npu-2201-custom.run --install-path="$PWD/installed"
-source "$PWD/installed/vendors/sgl_kernel_npu/bin/set_env.bash"
-```
+使用 `--artifact run` 可构建独立的原生安装包。安装器的 `--install-path` 参数指定安装目录。在调用算子的 shell 中加载该目录下的 `vendors/sgl_kernel_npu/bin/set_env.bash`，即可使用安装的资源。
 
 `.run` 包含选中的仓内原生产物。AI Core 和 AICPU 交付 CANN 资源。HOST 和 CCE 交付各自的静态库，构建 wheel 时再将它们和 Torch adapter 链接成 `libsgl_kernel_npu.so`。手动安装不含 AI Core 的包（含纯 HOST、纯 CCE）时，要给安装器加上 `--force`，因为这类包没有 AI Core 的 Tiling 库。[原生构建程序](../python/sgl_kernel_npu/build_tools/cann.py)也按此条件传参，随后按实际选择校验已安装文件。只包含 CANN 算子时，构建 `.run` 无需 Torch。若选入 HOST 实现，构建 `.run` 也需要 PyTorch、`torch_npu` 和 Python 开发头文件。
 
-### AICPU
+## AICPU
 
-选择 AICPU 算子时，CANN 开发工具包需要包含 HCC 交叉编译器、AICPU 开发头文件和静态库。下面以 CANN 9.2.0 为例构建纯 AICPU 安装包。示例将产物安装到独立目录。
+选择 AICPU 算子时，CANN 开发工具包需要包含 HCC 交叉编译器、AICPU 开发头文件和静态库。下面使用 CANN 9.2.0 构建并安装包含 `add_example` 的 arch 2201 wheel。
 
 ```bash
-python3 setup.py --make-clean --arch-version 2201 --ops add_example --artifact run
-mkdir -p "$PWD/installed-aicpu"
-bash output/sgl_kernel_npu-2201-custom.run --install-path="$PWD/installed-aicpu" --force
+python3 setup.py --make-clean --arch-version 2201 --ops add_example \
+  --artifact wheel --without-third-party
+python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
-如需从 Python 调用，改用 `--artifact wheel --without-third-party` 构建，再用前面的 pip 命令安装 wheel。在对应 NPU 上运行 [AddExample 公开接口](api/zh/operators/examples/add_example.md)的精度测试。
+在对应 NPU 上运行 [AddExample 公开接口](api/zh/operators/examples/add_example.md)的精度测试。
 
 ```bash
 python3 -m pytest tests/python/operators/examples/test_add_example.py \
