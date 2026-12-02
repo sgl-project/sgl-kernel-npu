@@ -4,10 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | 不支持 | 未验证 |
+| `ascendc` | 不支持 | 支持 |
 | `torch_native` | 不支持 | 支持 |
-
-目标设备为 Ascend 950，3510 wheel 构建及 Meta 调度验证已通过。
 
 ## 函数签名
 
@@ -51,9 +49,9 @@ def fused_quant_scatter_copy_sparse_flash_attention_v2(
 
 ## 功能
 
-在 Ascend950 上为稀疏注意力准备 packed C8 KV。算子原地更新 HBM 缓冲区、注意力输出和可选的 resident 长度。每条 656 字节的 KV 记录包含 FP8 NoPE、BF16 RoPE 和四个 FP32 scale。每条 query route 通过 HBM 页表读取调用者提供的目标槽位。
+在 950DT 上为稀疏注意力准备 packed C8 KV。算子原地更新 HBM 缓冲区、注意力输出和可选的 resident 长度。每条 656 字节的 KV 记录包含 FP8 E4M3FN NoPE、BF16 RoPE 和四个 FP32 scale。每条 query route 通过 HBM 页表读取调用者提供的目标槽位。
 
-四个 FP32 scale 分别反量化四组各 128 个 FP8 NoPE 值。每个选中 KV 行的注意力分数为 `scale_value * (q_nope · k_nope + q_rope · k_rope)`，输出为反量化 NoPE 值的 softmax 加权和。启用驻留预置时须同时传入六个相关张量。
+每组 128 个 NoPE 值先从 FP8 转为 FP32，再乘该组的 FP32 scale，偏移为零。结果按就近舍入、中点取偶转换为查询 dtype（BF16 或 FP16）。AscendC 转换使用非饱和模式。每个选中 KV 行的注意力分数为 `scale_value * (q_nope · k_nope + q_rope · k_rope)`，输出为反量化 NoPE 值的 softmax 加权和。启用驻留预置时须同时传入六个相关张量。
 
 完整参数约定见[算子说明](../../../../../csrc/attention/fused_quant_scatter_copy_sparse_flash_attention/README.md)。
 

@@ -4,10 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | Unsupported | Unverified |
+| `ascendc` | Unsupported | Supported |
 | `torch_native` | Unsupported | Supported |
-
-Ascend 950 is the device target. The 3510 wheel build and Meta dispatch passed.
 
 ## Signature
 
@@ -51,9 +49,9 @@ def fused_quant_scatter_copy_sparse_flash_attention_v2(
 
 ## Description
 
-Stage packed C8 KV for Ascend950 sparse attention. The operator updates the HBM buffer, attention output, and optional resident extents in place. Each 656-byte KV record contains FP8 NoPE data, BF16 RoPE data, and four FP32 scales. The route reads the caller's destination slots through the HBM block table.
+Stage packed C8 KV for 950DT sparse attention. The operator updates the HBM buffer, attention output, and optional resident extents in place. Each 656-byte KV record contains FP8 E4M3FN NoPE data, BF16 RoPE data, and four FP32 scales. The route reads the caller's destination slots through the HBM block table.
 
-The four FP32 scales dequantize four groups of 128 FP8 NoPE values. For each selected KV row, the attention score is `scale_value * (q_nope · k_nope + q_rope · k_rope)`. The output is the softmax-weighted sum of the dequantized NoPE values. Supply all six resident-staging tensors together to enable resident staging.
+For each group of 128 NoPE values, dequantization converts FP8 to FP32, multiplies by the corresponding FP32 scale with zero offset, and casts to the query dtype (BF16 or FP16) using round-to-nearest, ties-to-even. The AscendC cast uses non-saturating mode. For each selected KV row, the attention score is `scale_value * (q_nope · k_nope + q_rope · k_rope)`. The output is the softmax-weighted sum of the dequantized NoPE values. Supply all six resident-staging tensors together to enable resident staging.
 
 See the [operator contract](../../../../../csrc/attention/fused_quant_scatter_copy_sparse_flash_attention/README.md).
 
