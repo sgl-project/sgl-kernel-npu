@@ -8,8 +8,6 @@
 | `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-小页 Triton 内核在 Ascend 950DT 和 CANN 9.2.0 B050 上通过全部 4 个回归用例，覆盖 96 和 128 的页大小、两种长度数据类型及编译特化复用。
-
 ## 函数签名
 
 `auto` 选择 `triton`。
