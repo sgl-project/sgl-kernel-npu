@@ -7,8 +7,6 @@
 | `ascendc` | Unsupported | Unverified |
 | `torch_native` | Unsupported | Supported |
 
-Ascend 950 is the device target. The 3510 wheel build and Meta dispatch passed.
-
 ## Signature
 
 `auto` selects `ascendc`.

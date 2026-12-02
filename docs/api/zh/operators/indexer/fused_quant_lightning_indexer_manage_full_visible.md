@@ -7,8 +7,6 @@
 | `ascendc` | 不支持 | 未验证 |
 | `torch_native` | 不支持 | 支持 |
 
-目标设备为 Ascend 950，3510 wheel 构建及 Meta 调度验证已通过。
-
 ## 函数签名
 
 `auto` 选择 `ascendc`。
