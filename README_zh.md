@@ -36,5 +36,3 @@ DeepEP 的测试条件和结果见[性能表](python/deep_ep/README.md#deepep-as
 ## 开发算子
 
 从[贡献指南](docs/developer_guide/contribution_guide_zh.md)了解如何注册公开 API、提供独立参考实现，并通过公开接口测试。[文档索引](docs/README.md)列出了各步骤对应的源码目录，以及一个完整的 ELU 开发实例。整个仓库的迁移进度记录在[重构路线图](https://github.com/sgl-project/sgl-kernel-npu/issues/887)。
-
-开发测试所需的算力可通过 [HiDevLab](https://hidevlab.huawei.com/online-develop-intro) 申请。也可以在 [DeepWiki](https://deepwiki.com/sgl-project/sgl-kernel-npu) 浏览仓库。
