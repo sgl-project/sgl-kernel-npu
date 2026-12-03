@@ -31,8 +31,8 @@ def get_npu_kv_quant_path():
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
         return CANN_9_1_NPU_KV_QUANT_PATH
-    if cann_version.startswith("9.2."):
+    if cann_version.startswith(("9.2.", "9.3.")):
         return NPU_KV_QUANT_PATH
     raise RuntimeError(
-        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )

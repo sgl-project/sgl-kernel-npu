@@ -17,10 +17,13 @@ _torch_native_fn = None
     "cann_ops_transformer",
     supported_generations={Generation.ARCH22},
 )
-def _bundled_cann_impl(*args, **kwargs):
+def _arch22_cann_impl(*args, **kwargs):
     global _bundled_cann_fn
-    if detect_cann_version() != "9.2.0":
-        raise RuntimeError("pool_key_indexer requires CANN 9.2.0")
+    version = detect_cann_version()
+    if version == "9.3.0":
+        return _system_cann_impl(*args, **kwargs)
+    if version != "9.2.0":
+        raise RuntimeError("pool_key_indexer requires CANN 9.2.0 or 9.3.0")
     if _bundled_cann_fn is None:
         from ..._third_party.sgl_ops_transformer.ops import (
             pool_key_indexer as cann_pool_key_indexer,
@@ -41,8 +44,8 @@ def _bundled_cann_impl(*args, **kwargs):
 )
 def _system_cann_impl(*args, **kwargs):
     global _system_cann_fn
-    if detect_cann_version() != "9.2.0":
-        raise RuntimeError("pool_key_indexer requires CANN 9.2.0")
+    if detect_cann_version() not in ("9.2.0", "9.3.0"):
+        raise RuntimeError("pool_key_indexer requires CANN 9.2.0 or 9.3.0")
     if _system_cann_fn is None:
         from cann_ops_transformer.ops import pool_key_indexer as cann_pool_key_indexer
 
@@ -86,9 +89,9 @@ def pool_key_indexer(
 ):
     """Select pooled top-k token indices and append the incomplete tail.
 
-    ``auto`` and ``cann_ops_transformer`` load the bundled ops-transformer binding
-    on A3 and the system CANN binding on A5. ``torch_native`` is an independent reference for
-    BSND/BSND and TND/{TND, PA_BBND} layouts.
+    ``auto`` and ``cann_ops_transformer`` use system CANN on A5 and on A3
+    with CANN 9.3.0. A3 with CANN 9.2.0 uses the bundled binding.
+    ``torch_native`` is an independent reference for BSND/BSND and TND/{TND, PA_BBND}.
     ``pool_tail_k`` requires an int64 Tensor on CPU or NPU; ``actual_seq_*``
     accept the same Tensor inputs or None when optional for the layout.
     ``actual_seq_k`` contains cumulative ends for TND or per-request pool
