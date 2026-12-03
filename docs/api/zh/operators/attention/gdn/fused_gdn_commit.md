@@ -4,14 +4,14 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 不支持 | 支持 |
-| `torch_native` | 待验证 | 支持 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 | `tilelang` | 未实现 | 未实现 |
 | `ascendc` | 未实现 | 未实现 |
 
 ## 函数原型
 
-默认选项为 `auto`，在 `Generation.ARCH35` 上与 `triton` 注册到同一入口函数。
+默认选项为 `auto`，在 `Generation.ARCH22` 与 `Generation.ARCH35` 上与 `triton` 注册到同一入口函数。
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_gdn_commit
@@ -49,7 +49,7 @@ $$S_{\text{last}} = \exp(G_{\text{last}}) \cdot S_0 + \sum_{t=0}^{\text{last}} \
 | `last_steps` | `torch.Tensor` | `[B]` | 整型 | 必填 | 每条请求的接受步索引，范围 `[0, K_VER - 1]`（`< 0` 跳过）。 |
 | `track_slots` | `torch.Tensor` 或 `None` | `[B]` | 整型 | `None` | 可选的 Radix 检查点槽位（`< 0` 跳过）。 |
 | `track_steps` | `torch.Tensor` 或 `None` | `[B]` | 整型 | `None` | 可选的 Radix 检查点步索引（`< 0` 跳过）。 |
-| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`（仅 `ARCH35`）、`"torch_native"`。 |
+| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`（`ARCH22`、`ARCH35`）、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |
 | --- | --- | --- | --- | --- |
@@ -57,7 +57,7 @@ $$S_{\text{last}} = \exp(G_{\text{last}}) \cdot S_0 + \sum_{t=0}^{\text{last}} \
 
 ## triton 后端
 
-- 仅注册于 `Generation.ARCH35`（Ascend 950），使用 `min(L * B * NV, 28)` 持久化 Cube 核全层一次提交，采用 `tl.int64` 偏移支持超大规模状态池，并兼容任意整数 `GQA = NV // NK >= 1` 与 `2 <= K_VER <= 16`。
+- 注册于 `Generation.ARCH22`（Ascend 910B，全 AIV 核持久化 GQA 共享 FP16 向量外积）与 `Generation.ARCH35`（Ascend 950，全 Cube 核持久化外积）全层一次提交，采用 `tl.int64` 偏移支持超大规模状态池，并兼容任意整数 `GQA = NV // NK >= 1` 与 `2 <= K_VER <= 16`。
 
 ## torch_native 后端
 

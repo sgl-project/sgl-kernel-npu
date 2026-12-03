@@ -4,14 +4,14 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 不支持 | 支持 |
-| `torch_native` | 待验证 | 支持 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 | `tilelang` | 未实现 | 未实现 |
 | `ascendc` | 未实现 | 未实现 |
 
 ## 函数原型
 
-默认选项为 `auto`，在 `Generation.ARCH35` 上与 `triton` 注册到同一入口函数。
+默认选项为 `auto`，在 `Generation.ARCH22` 与 `Generation.ARCH35` 上与 `triton` 注册到同一入口函数。
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import (
@@ -66,7 +66,7 @@ def fused_gdn_verify(
 | `eps` | `float` | — | — | `1e-6` | L2 归一化数值稳定项。 |
 | `workspace` | `FusedGDNVerifyWorkspace` 或 `None` | — | — | `None` | 可选的持久化静态工作区（由 `create_gdn_verify_workspace` 创建），用于 ACLGraph 零分配复用。 |
 | `linear_layer_idx` | `int` | — | — | `0` | 当前线性注意力层在 `workspace` 中的索引。 |
-| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`（仅 `ARCH35`）、`"torch_native"`。 |
+| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`（`ARCH22`、`ARCH35`）、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |
 | --- | --- | --- | --- | --- |
@@ -77,7 +77,7 @@ def fused_gdn_verify(
 
 ## triton 后端
 
-- 仅注册于 `Generation.ARCH35`（Ascend 950），支持 `2 <= K_VER <= 16`、任意整数 `GQA = NV // NK >= 1` 与 `head_dim = 128`。
+- 注册于 `Generation.ARCH22`（Ascend 910B，持久化纯 AIV 精确递推 `BV=64`）与 `Generation.ARCH35`（Ascend 950，Cube WY 分块验证），支持 `2 <= K_VER <= 16`、任意整数 `GQA = NV // NK >= 1` 与 `head_dim = 128`。
 - 当传入已预分配的 `workspace` 时，所有中间 scratch 缓冲区均静态复用，完整兼容 ACLGraph 捕获。
 
 ## torch_native 后端

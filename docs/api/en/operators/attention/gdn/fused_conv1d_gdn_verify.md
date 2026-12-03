@@ -4,14 +4,14 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Unsupported | Supported |
-| `torch_native` | Unverified | Supported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 | `tilelang` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
 ## Signature
 
-The default option is `auto`, registered to the same entry point as `triton` on `Generation.ARCH35`.
+The default option is `auto`, registered to the same entry point as `triton` on `Generation.ARCH22` and `Generation.ARCH35`.
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_conv1d_gdn_verify
@@ -67,7 +67,7 @@ For valid slots (`cache_indices[b] >= 0` and `query_start_loc[b+1] > query_start
 | `query_start_loc` | `torch.Tensor` or `None` | `[B + 1]` | `torch.int32` | `None` | Optional cumulative offsets; rows with `qsl[b+1] <= qsl[b]` skip `conv_states` writes. |
 | `workspace` | `FusedGDNVerifyWorkspace` or `None` | — | — | `None` | Optional persistent static scratch workspace. |
 | `linear_layer_idx` | `int` | — | — | `0` | Layer slot index inside `workspace`. |
-| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"triton"` (`ARCH35` only), or `"torch_native"`. |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"triton"` (`ARCH22`, `ARCH35`), or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
@@ -78,7 +78,7 @@ For valid slots (`cache_indices[b] >= 0` and `query_start_loc[b+1] > query_start
 
 ## triton backend
 
-- Registered for `Generation.ARCH35` (Ascend 950). Runs one 56-AIV fused Conv1D + L2Norm + Gating kernel followed by the same Cube WY verify pipeline as `fused_gdn_verify`.
+- Registered for `Generation.ARCH22` (Ascend 910B, persistent pure-AIV exact recurrence) and `Generation.ARCH35` (Ascend 950, Cube WY-chunk verify). Runs one persistent AIV fused Conv1D + L2Norm + Gating kernel followed by the same architecture-dispatched verify pipeline as `fused_gdn_verify`.
 
 ## torch_native backend
 

@@ -4,14 +4,14 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Unsupported | Supported |
-| `torch_native` | Unverified | Supported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 | `tilelang` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
 ## Signature
 
-The default option is `auto`, registered to the same entry point as `triton` on `Generation.ARCH35`.
+The default option is `auto`, registered to the same entry point as `triton` on `Generation.ARCH22` and `Generation.ARCH35`.
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import (
@@ -66,7 +66,7 @@ Executes Cube-accelerated Gated Delta Net (GDN) speculative target verification 
 | `eps` | `float` | — | — | `1e-6` | L2Norm epsilon. |
 | `workspace` | `FusedGDNVerifyWorkspace` or `None` | — | — | `None` | Optional persistent static scratch from `create_gdn_verify_workspace()` for ACLGraph capture. |
 | `linear_layer_idx` | `int` | — | — | `0` | Layer index inside `workspace`. |
-| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"triton"` (`ARCH35` only), or `"torch_native"`. |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"triton"` (`ARCH22`, `ARCH35`), or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
@@ -77,7 +77,7 @@ Executes Cube-accelerated Gated Delta Net (GDN) speculative target verification 
 
 ## triton backend
 
-- Registered for `Generation.ARCH35` (Ascend 950); supports `2 <= K_VER <= 16`, arbitrary integer `GQA = NV // NK >= 1`, and `head_dim = 128`.
+- Registered for `Generation.ARCH22` (Ascend 910B, persistent pure-AIV exact recurrence with `BV=64`) and `Generation.ARCH35` (Ascend 950, Cube WY-chunk verify); supports `2 <= K_VER <= 16`, arbitrary integer `GQA = NV // NK >= 1`, and `head_dim = 128`.
 - Reuses all scratch tensors statically when a pre-allocated `workspace` is supplied, keeping ACLGraph capture allocation-free.
 
 ## torch_native backend

@@ -4,14 +4,14 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 不支持 | 支持 |
-| `torch_native` | 待验证 | 支持 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 | `tilelang` | 未实现 | 未实现 |
 | `ascendc` | 未实现 | 未实现 |
 
 ## 函数原型
 
-默认选项为 `auto`，在 `Generation.ARCH35` 上与 `triton` 注册到同一入口函数。
+默认选项为 `auto`，在 `Generation.ARCH22` 与 `Generation.ARCH35` 上与 `triton` 注册到同一入口函数。
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_conv1d_gdn_verify
@@ -67,7 +67,7 @@ def fused_conv1d_gdn_verify(
 | `query_start_loc` | `torch.Tensor` 或 `None` | `[B + 1]` | `torch.int32` | `None` | 可选累积偏移；`qsl[b+1] <= qsl[b]` 的填充行跳过 `conv_states` 写回。 |
 | `workspace` | `FusedGDNVerifyWorkspace` 或 `None` | — | — | `None` | 可选静态工作区。 |
 | `linear_layer_idx` | `int` | — | — | `0` | 当前层在 `workspace` 中的索引。 |
-| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`（仅 `ARCH35`）、`"torch_native"`。 |
+| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`（`ARCH22`、`ARCH35`）、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |
 | --- | --- | --- | --- | --- |
@@ -78,7 +78,7 @@ def fused_conv1d_gdn_verify(
 
 ## triton 后端
 
-- 仅注册于 `Generation.ARCH35`（Ascend 950），单次 56-AIV 融合核完成卷积、归一化与门控，随后进入与 `fused_gdn_verify` 相同的 Cube WY 验证流水线。
+- 注册于 `Generation.ARCH22`（Ascend 910B，持久化纯 AIV 精确递推）与 `Generation.ARCH35`（Ascend 950，Cube WY 分块验证），单次持久化 AIV 融合核完成卷积、归一化与门控，随后进入与 `fused_gdn_verify` 相同的架构自适应验证流水线。
 
 ## torch_native 后端
 

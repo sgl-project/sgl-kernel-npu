@@ -1,4 +1,4 @@
-"""Public Ascend 950 (arch35) Cube-accelerated GDN speculative verify operator."""
+"""Public Ascend (arch22 / arch35) fused Triton GDN speculative verify operator."""
 
 from ...utils.generation import Generation
 from ...utils.registry import get_impl_by_name, register_impl, register_operator
@@ -17,12 +17,14 @@ def create_gdn_verify_workspace():
 
 
 @register_impl(
-    "attention.gdn.fused_gdn_verify", "auto", supported_generations={Generation.ARCH35}
+    "attention.gdn.fused_gdn_verify",
+    "auto",
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 @register_impl(
     "attention.gdn.fused_gdn_verify",
     "triton",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _triton_impl(
     mixed_qkv,
@@ -121,13 +123,12 @@ def fused_gdn_verify(
     *,
     impl="auto",
 ):
-    """Run Cube-accelerated GDN speculative verify from pre-convolved ``(mixed_qkv, a, b)``.
+    """Run fused Triton GDN speculative verify from pre-convolved ``(mixed_qkv, a, b)``.
 
-    auto selects Triton on ``Generation.ARCH35``. Computes Q/K L2 normalization, GDN
-    gating, WY chunk decomposition (single-stage for ``B <= 8`` or non-power-of-two
-    ``K_VER``; multi-request R-packed two-stage otherwise), and outputs both the
-    attention output and compact commit records ``(rec_k, rec_v, rec_g)`` without
-    mutating ``ssm_states``.
+    auto selects Triton on ``Generation.ARCH22`` (Ascend 910B, persistent pure-AIV
+    exact recurrence) and ``Generation.ARCH35`` (Ascend 950, Cube WY-chunk verify).
+    Computes Q/K L2 normalization, GDN gating, and outputs both the attention output
+    and compact commit records ``(rec_k, rec_v, rec_g)`` without mutating ``ssm_states``.
 
     Args:
         mixed_qkv (torch.Tensor): Contiguous bfloat16 ``[B, K_VER, (2*NK + NV)*D]``.
@@ -143,7 +144,7 @@ def fused_gdn_verify(
         eps (float): L2Norm epsilon. Default: 1e-6.
         workspace (FusedGDNVerifyWorkspace | None): Optional pre-allocated static workspace.
         linear_layer_idx (int): Layer slot index inside ``workspace``. Default: 0.
-        impl (str): ``"auto"``, ``"triton"`` (``ARCH35``), or ``"torch_native"``.
+        impl (str): ``"auto"``, ``"triton"`` (``ARCH22``, ``ARCH35``), or ``"torch_native"``.
 
     Returns:
         Tuple[Tensor, Tensor, Tensor, Tensor]: ``(out, rec_k, rec_v, rec_g)`` with shapes

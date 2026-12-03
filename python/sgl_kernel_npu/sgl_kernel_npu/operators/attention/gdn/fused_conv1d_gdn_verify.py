@@ -1,4 +1,4 @@
-"""Public Ascend 950 (arch35) fused Conv1D + GDN speculative verify operator."""
+"""Public Ascend (arch22 / arch35) fused Conv1D + GDN speculative verify operator."""
 
 from ...utils.generation import Generation
 from ...utils.registry import get_impl_by_name, register_impl, register_operator
@@ -10,12 +10,12 @@ _torch_native_fn = None
 @register_impl(
     "attention.gdn.fused_conv1d_gdn_verify",
     "auto",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 @register_impl(
     "attention.gdn.fused_conv1d_gdn_verify",
     "triton",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _triton_impl(
     qkvz,
@@ -134,12 +134,13 @@ def fused_conv1d_gdn_verify(
     *,
     impl="auto",
 ):
-    """Run fused strided-QKVZ causal Conv1D (kernel=4, SiLU) + Cube GDN speculative verify.
+    """Run fused strided-QKVZ causal Conv1D (kernel=4, SiLU) + GDN speculative verify.
 
-    auto selects Triton on ``Generation.ARCH35``. Reads the leading ``QKV_DIM`` columns
-    of ``qkvz`` directly, updates ``conv_states`` in place for valid non-padded slots
-    (skipping ``cache_indices[b] < 0`` or empty ``query_start_loc`` rows), and runs
-    Cube WY-chunk GDN verify without mutating ``ssm_states``.
+    auto selects Triton on ``Generation.ARCH22`` (Ascend 910B, persistent pure-AIV
+    exact recurrence) and ``Generation.ARCH35`` (Ascend 950, Cube WY-chunk verify).
+    Reads the leading ``QKV_DIM`` columns of ``qkvz`` directly, updates ``conv_states``
+    in place for valid non-padded slots (skipping ``cache_indices[b] < 0`` or empty
+    ``query_start_loc`` rows), and runs GDN verify without mutating ``ssm_states``.
 
     Args:
         qkvz (torch.Tensor): Contiguous bfloat16 ``[B * k_ver, qkvz_dim]`` with ``qkvz_dim >= QKV_DIM``.
@@ -160,7 +161,7 @@ def fused_conv1d_gdn_verify(
             rows with ``qsl[b+1] <= qsl[b]`` skip ``conv_states`` updates.
         workspace (FusedGDNVerifyWorkspace | None): Optional pre-allocated static workspace.
         linear_layer_idx (int): Layer slot index inside ``workspace``. Default: 0.
-        impl (str): ``"auto"``, ``"triton"`` (``ARCH35``), or ``"torch_native"``.
+        impl (str): ``"auto"``, ``"triton"`` (``ARCH22``, ``ARCH35``), or ``"torch_native"``.
 
     Returns:
         Tuple[Tensor, Tensor, Tensor, Tensor]: ``(out, rec_k, rec_v, rec_g)``.

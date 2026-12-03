@@ -1,4 +1,4 @@
-"""Public Ascend 950 (arch35) single-launch all-layer Cube GDN SSM commit operator."""
+"""Public Ascend (arch22 / arch35) single-launch all-layer GDN SSM commit operator."""
 
 from ...utils.generation import Generation
 from ...utils.registry import get_impl_by_name, register_impl, register_operator
@@ -8,12 +8,14 @@ _torch_native_fn = None
 
 
 @register_impl(
-    "attention.gdn.fused_gdn_commit", "auto", supported_generations={Generation.ARCH35}
+    "attention.gdn.fused_gdn_commit",
+    "auto",
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 @register_impl(
     "attention.gdn.fused_gdn_commit",
     "triton",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _triton_impl(
     ssm_states_all,
@@ -89,7 +91,9 @@ def fused_gdn_commit(
 ):
     """Commit accepted speculative GDN states in place across all layers in a single launch.
 
-    auto selects Triton on ``Generation.ARCH35``. Computes the exact post-accept state
+    auto selects Triton on ``Generation.ARCH22`` (Ascend 910B, persistent GQA-shared
+    pure-AIV vector outer products) and ``Generation.ARCH35`` (Ascend 950, Cube
+    outer products). Computes the exact post-accept state
     ``S_last = exp(g_last) * S_0 + sum_{t<=last} exp(g_last - g_t) * v_t @ k_t^T``
     from compact verify records ``(rec_k_all, rec_v_all, rec_g_all)``, optionally
     writing an earlier Radix Cache checkpoint at ``track_steps[b]`` into
@@ -104,7 +108,7 @@ def fused_gdn_commit(
         last_steps (torch.Tensor): 1D integer ``[B]`` accepted step indices in ``[0, K_VER - 1]`` (``< 0`` skips).
         track_slots (torch.Tensor | None): Optional 1D integer ``[B]`` Radix checkpoint slots (``< 0`` skips).
         track_steps (torch.Tensor | None): Optional 1D integer ``[B]`` Radix checkpoint steps (``< 0`` skips).
-        impl (str): ``"auto"``, ``"triton"`` (``ARCH35``), or ``"torch_native"``.
+        impl (str): ``"auto"``, ``"triton"`` (``ARCH22``, ``ARCH35``), or ``"torch_native"``.
 
     Returns:
         torch.Tensor: Original ``ssm_states_all`` alias updated in place.

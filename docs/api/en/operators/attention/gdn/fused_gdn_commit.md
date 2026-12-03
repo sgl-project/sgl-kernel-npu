@@ -4,14 +4,14 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Unsupported | Supported |
-| `torch_native` | Unverified | Supported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 | `tilelang` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
 ## Signature
 
-The default option is `auto`, registered to the same entry point as `triton` on `Generation.ARCH35`.
+The default option is `auto`, registered to the same entry point as `triton` on `Generation.ARCH22` and `Generation.ARCH35`.
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_gdn_commit
@@ -49,7 +49,7 @@ When `track_slots` and `track_steps` are provided, also snapshots the intermedia
 | `last_steps` | `torch.Tensor` | `[B]` | Integer | Required | Accepted step indices in `[0, K_VER - 1]` (`< 0` skips). |
 | `track_slots` | `torch.Tensor` or `None` | `[B]` | Integer | `None` | Optional Radix checkpoint slot indices (`< 0` skips). |
 | `track_steps` | `torch.Tensor` or `None` | `[B]` | Integer | `None` | Optional Radix checkpoint step indices (`< 0` skips). |
-| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"triton"` (`ARCH35` only), or `"torch_native"`. |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"triton"` (`ARCH22`, `ARCH35`), or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
@@ -57,7 +57,7 @@ When `track_slots` and `track_steps` are provided, also snapshots the intermedia
 
 ## triton backend
 
-- Registered for `Generation.ARCH35` (Ascend 950). Launches `min(L * B * NV, 28)` persistent Cube programs with `tl.int64` offsets, supporting arbitrary integer `GQA = NV // NK >= 1` and `2 <= K_VER <= 16`.
+- Registered for `Generation.ARCH22` (Ascend 910B, persistent GQA-shared pure-AIV FP16 vector outer product across all Vector cores) and `Generation.ARCH35` (Ascend 950, persistent Cube outer product across all Cube cores) with `tl.int64` offsets, supporting arbitrary integer `GQA = NV // NK >= 1` and `2 <= K_VER <= 16`.
 
 ## torch_native backend
 
