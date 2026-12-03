@@ -10,7 +10,12 @@ from sgl_kernel_npu.operators.indexer import (
 )
 
 from tests.python.utils.accuracy import assert_accuracy
-from tests.python.utils.common import make_executor, require_test_impl
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    make_executor,
+    require_distinct_impls,
+    require_test_impl,
+)
 from tests.python.utils.performance import check_performance
 
 
@@ -394,29 +399,31 @@ def test_non_offload_short_row_and_invalid_dtype():
 def test_registered_lim_backends_select_the_same_resident_tokens(state):
     args, resident = make_case()
     set_hotset(args, 0)
-    reference = [arg.clone() for arg in args]
-    executor = make_executor(
-        fused_lightning_indexer_manage,
-        args,
-        impl="auto",
-    )
-
-    def run_reference():
-        fused_lightning_indexer_manage(*reference, impl="torch_native")
+    executor = make_executor(fused_lightning_indexer_manage, args)
+    compare_reference = not get_skip_acc_check()
+    if compare_reference:
+        require_distinct_impls(
+            fused_lightning_indexer_manage, executor.impl, executor.impl_ref
+        )
+        reference = [arg.clone() for arg in args]
+    else:
+        require_test_impl(fused_lightning_indexer_manage, executor.impl)
 
     if state == -1:
         executor()
-        run_reference()
         consume_plan(args, resident, 0)
     args[8].fill_(state)
-    reference[8].fill_(state)
     executor()
-    run_reference()
     consume_plan(args, resident, 0)
-    assert_accuracy(args[11].sort().values, reference[11].sort().values)
-    assert_accuracy(args[13], reference[13])
-    assert_accuracy(args[16], reference[16])
-    executor.accuracy_checked = True
+    if compare_reference:
+        if state == -1:
+            fused_lightning_indexer_manage(*reference, impl=executor.impl_ref)
+        reference[8].fill_(state)
+        fused_lightning_indexer_manage(*reference, impl=executor.impl_ref)
+        assert_accuracy(args[11].sort().values, reference[11].sort().values)
+        assert_accuracy(args[13], reference[13])
+        assert_accuracy(args[16], reference[16])
+        executor.accuracy_checked = True
     check_performance(executor, enable_perf=True)
 
 
@@ -426,12 +433,17 @@ def test_fully_resident_q4_limiter_selects_only_topk():
     device = args[1].device
     args[8].fill_(-3)
     set_hotset(args, 0)
-    reference = [arg.clone() for arg in args]
-    fused_lightning_indexer_manage(*args)
-    fused_lightning_indexer_manage(*reference, impl="torch_native")
+    executor = make_executor(fused_lightning_indexer_manage, args)
     expected = torch.arange(2048, dtype=torch.int32, device=device).expand(width, -1)
+    if not get_skip_acc_check():
+        require_distinct_impls(
+            fused_lightning_indexer_manage, executor.impl, executor.impl_ref
+        )
+        reference = [arg.clone() for arg in args]
+        fused_lightning_indexer_manage(*reference, impl=executor.impl_ref)
+        assert_accuracy(reference[11].sort().values, expected)
+    executor()
     assert_accuracy(args[11].sort().values, expected)
-    assert_accuracy(reference[11].sort().values, expected)
     assert_accuracy(args[12], args[11])
     assert_accuracy(args[13], torch.zeros_like(args[13]))
     assert_accuracy(args[16], torch.zeros_like(args[16]))
