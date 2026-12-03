@@ -30,9 +30,8 @@ ge::graphStatus TilingFusedScatterCopySparseFlashAttentionSplit(gert::TilingCont
     const auto heads = dim(0, 1);
     const auto batch = dim(4, 0);
     const auto pages = dim(2, 0);
-    const bool combined = dim(2, 3) == 576;
-    if ((heads > 64 && heads != 128) || tokens < batch || tokens > batch * 16 || (!combined && dim(2, 3) != 512) ||
-        !HasShape(input(1), {tokens, heads, 64}) || !HasShape(input(3), {pages, 128, 1, combined ? 576 : 64}) ||
+    if ((heads > 64 && heads != 128) || tokens < batch || tokens > batch * 16 || dim(2, 3) != 512 ||
+        !HasShape(input(1), {tokens, heads, 64}) || !HasShape(input(3), {pages, 128, 1, 64}) ||
         !HasShape(input(5), {batch}) || !HasShape(input(6), {batch}) || !HasShape(input(7), {tokens, 2048}) ||
         !HasShape(input(8), {tokens, 2048}) || !HasShape(input(9), {tokens}) || !HasShape(input(10), {batch, -1}) ||
         !HasShape(input(11), {batch, dim(10, 1)}) || !HasShape(input(12), {batch}) ||
@@ -47,8 +46,8 @@ ge::graphStatus TilingFusedScatterCopySparseFlashAttentionSplit(gert::TilingCont
     const auto *refresh = attrs->GetAttrPointer<bool>(4);
     const auto *hostRows = attrs->GetAttrPointer<int64_t>(5);
     const auto *desc = ctx->GetInputDesc(0);
-    if (!scale || !ckvPtr || *ckvPtr <= 0 || !ropePtr || *ropePtr < 0 || (!combined && *ropePtr == 0) || !visible ||
-        !refresh || (*refresh && !*visible) || !hostRows || !desc)
+    if (!scale || !ckvPtr || *ckvPtr <= 0 || !ropePtr || *ropePtr <= 0 || !visible || !refresh ||
+        (*refresh && !*visible) || !hostRows || !desc)
         return ge::GRAPH_FAILED;
 
     CannCopySfaTiling record{};
@@ -117,7 +116,6 @@ ge::graphStatus TilingFusedScatterCopySparseFlashAttentionSplit(gert::TilingCont
     data.splitHost = *ropePtr != 0;
     record.dramCkvAddress = static_cast<uint64_t>(*ckvPtr);
     record.dramRopeAddress = *ropePtr != 0 ? static_cast<uint64_t>(*ropePtr) : record.dramCkvAddress + 512 * 2;
-    record.combinedHbm = combined;
     std::memcpy(raw->GetData(), &record, sizeof(record));
     raw->SetDataSize(sizeof(record));
     ctx->SetBlockDim(sfa.GetBlockDim());

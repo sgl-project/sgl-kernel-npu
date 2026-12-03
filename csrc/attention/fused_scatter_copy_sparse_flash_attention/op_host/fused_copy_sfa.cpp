@@ -31,7 +31,7 @@ void CheckNpuTensor(const at::Tensor &tensor, const at::Tensor &query, const cha
 }  // namespace
 
 static void
-FusedCopySfaImpl(const at::Tensor &query, const at::Tensor &query_rope, at::Tensor &hbm_ckv, at::Tensor *hbm_rope,
+FusedCopySfaImpl(const at::Tensor &query, const at::Tensor &query_rope, at::Tensor &hbm_ckv, at::Tensor &hbm_rope,
                  const at::Tensor &actual_seq_lengths_query, const at::Tensor &actual_seq_lengths_kv,
                  const at::Tensor &num_cache_tokens, const at::Tensor &topk_src_ids, const at::Tensor &topk_dst_slots,
                  const at::Tensor &topk_miss_counts, const at::Tensor &miss_src_ids, const at::Tensor &miss_dst_slots,
@@ -81,9 +81,6 @@ FusedCopySfaImpl(const at::Tensor &query, const at::Tensor &query_rope, at::Tens
                     "invalid resident extent or host capacity");
         for (const auto *tensor : {&*current, &*positions, &*valid, &*request_slots, &*req_to_token, &*resident_end}) {
             CheckNpuTensor(*tensor, query, "resident input");
-            if (!hbm_rope) {
-                tensor->record_stream(c10_npu::getCurrentNPUStream());
-            }
         }
     }
     TORCH_CHECK(totalQueryTokens >= batchSize && totalQueryTokens <= batchSize * kMaxQueriesPerRequest,
@@ -92,22 +89,17 @@ FusedCopySfaImpl(const at::Tensor &query, const at::Tensor &query_rope, at::Tens
                     query_rope.size(1) == query.size(1) && query_rope.size(2) == kRopeDim,
                 "query_rope must be [T, H, 64]");
     TORCH_CHECK(hbm_ckv.scalar_type() == query.scalar_type() && hbm_ckv.dim() == 4 && hbm_ckv.size(1) == kPageSize &&
-                    hbm_ckv.size(2) == 1 && hbm_ckv.size(3) == (hbm_rope ? kKvDim : kTokenStride) &&
-                    hbm_ckv.is_contiguous(),
-                hbm_rope ? "hbm_ckv must be [pages, 128, 1, 512] and match query dtype"
-                         : "hbm_ckv must be [pages, 128, 1, 576] and match query dtype");
-    if (hbm_rope) {
-        TORCH_CHECK(dram_rope_dev_ptr > 0, "split requires split registered host pointers");
-        TORCH_CHECK(hbm_rope->scalar_type() == query.scalar_type() && hbm_rope->dim() == 4 &&
-                        hbm_rope->size(0) == hbm_ckv.size(0) && hbm_rope->size(1) == kPageSize &&
-                        hbm_rope->size(2) == 1 && hbm_rope->size(3) == kRopeDim,
-                    "hbm_rope must be [pages, 128, 1, 64] and match query dtype");
-        CheckNpuTensor(*hbm_rope, query, "hbm_rope");
-    }
+                    hbm_ckv.size(2) == 1 && hbm_ckv.size(3) == kKvDim && hbm_ckv.is_contiguous(),
+                "hbm_ckv must be [pages, 128, 1, 512] and match query dtype");
+    TORCH_CHECK(dram_rope_dev_ptr > 0, "split requires split registered host pointers");
+    TORCH_CHECK(hbm_rope.scalar_type() == query.scalar_type() && hbm_rope.dim() == 4 &&
+                    hbm_rope.size(0) == hbm_ckv.size(0) && hbm_rope.size(1) == kPageSize && hbm_rope.size(2) == 1 &&
+                    hbm_rope.size(3) == kRopeDim,
+                "hbm_rope must be [pages, 128, 1, 64] and match query dtype");
+    CheckNpuTensor(hbm_rope, query, "hbm_rope");
     TORCH_CHECK(hbm_ckv.size(0) > 0, "hbm_ckv must contain at least one page");
     TORCH_CHECK(attention_out.sizes() == query.sizes() && attention_out.scalar_type() == query.scalar_type(),
                 "attention_out must match query shape and dtype");
-    TORCH_CHECK(dram_rope_dev_ptr >= 0, "dram_rope_dev_ptr must be zero or a registered host pointer");
     TORCH_CHECK(dram_kv_dev_ptr > 0, "dram_kv_dev_ptr must be a registered host pointer");
     TORCH_CHECK(hbm_block_table.dim() == 2 && hbm_block_table.size(0) == batchSize && hbm_block_table.size(1) > 0,
                 "hbm_block_table must be [B, hbm_pages_per_request]");
@@ -152,25 +144,6 @@ FusedCopySfaImpl(const at::Tensor &query, const at::Tensor &query_rope, at::Tens
                        resident_end, host_token_capacity, dram_rope_dev_ptr);
 }
 
-void fused_scatter_copy_sparse_flash_attention(
-    const at::Tensor &query, const at::Tensor &query_rope, at::Tensor &hbm_ckv,
-    const at::Tensor &actual_seq_lengths_query, const at::Tensor &actual_seq_lengths_kv,
-    const at::Tensor &num_cache_tokens, const at::Tensor &topk_src_ids, const at::Tensor &topk_dst_slots,
-    const at::Tensor &topk_miss_counts, const at::Tensor &miss_src_ids, const at::Tensor &miss_dst_slots,
-    const at::Tensor &miss_counts, const at::Tensor &hbm_block_table, const at::Tensor &dram_block_table,
-    int64_t dram_kv_dev_ptr, at::Tensor &attention_out, double scale_value, bool full_visible,
-    bool resident_refresh_tail, const c10::optional<at::Tensor> &current, const c10::optional<at::Tensor> &positions,
-    const c10::optional<at::Tensor> &valid, const c10::optional<at::Tensor> &request_slots,
-    const c10::optional<at::Tensor> &req_to_token, const c10::optional<at::Tensor> &resident_end,
-    int64_t host_token_capacity, int64_t dram_rope_dev_ptr)
-{
-    FusedCopySfaImpl(query, query_rope, hbm_ckv, nullptr, actual_seq_lengths_query, actual_seq_lengths_kv,
-                     num_cache_tokens, topk_src_ids, topk_dst_slots, topk_miss_counts, miss_src_ids, miss_dst_slots,
-                     miss_counts, hbm_block_table, dram_block_table, dram_kv_dev_ptr, attention_out, scale_value,
-                     full_visible, resident_refresh_tail, current, positions, valid, request_slots, req_to_token,
-                     resident_end, host_token_capacity, dram_rope_dev_ptr);
-}
-
 void fused_scatter_copy_sparse_flash_attention_split(
     const at::Tensor &query, const at::Tensor &query_rope, at::Tensor &hbm_ckv, at::Tensor &hbm_rope,
     const at::Tensor &actual_seq_lengths_query, const at::Tensor &actual_seq_lengths_kv,
@@ -183,7 +156,7 @@ void fused_scatter_copy_sparse_flash_attention_split(
     const c10::optional<at::Tensor> &req_to_token, const c10::optional<at::Tensor> &resident_end,
     int64_t host_token_capacity, int64_t dram_rope_dev_ptr)
 {
-    FusedCopySfaImpl(query, query_rope, hbm_ckv, &hbm_rope, actual_seq_lengths_query, actual_seq_lengths_kv,
+    FusedCopySfaImpl(query, query_rope, hbm_ckv, hbm_rope, actual_seq_lengths_query, actual_seq_lengths_kv,
                      num_cache_tokens, topk_src_ids, topk_dst_slots, topk_miss_counts, miss_src_ids, miss_dst_slots,
                      miss_counts, hbm_block_table, dram_block_table, dram_kv_dev_ptr, attention_out, scale_value,
                      full_visible, resident_refresh_tail, current, positions, valid, request_slots, req_to_token,

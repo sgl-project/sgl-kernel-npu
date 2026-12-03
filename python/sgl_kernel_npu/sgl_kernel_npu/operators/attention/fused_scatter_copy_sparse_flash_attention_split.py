@@ -7,6 +7,7 @@ from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _OP = "attention.fused_scatter_copy_sparse_flash_attention_split"
 _SUPPORTED_GENERATIONS = (Generation.ARCH22,)
+_torch_native_fn = None
 
 # Geometry fixed by the native split Copy-SFA tiling and launch ABI.
 _CKV_DIM = 512
@@ -42,11 +43,14 @@ def _ascendc_impl(*args, **kwargs) -> None:
 
 @register_impl(_OP, "torch_native", supported_generations=_SUPPORTED_GENERATIONS)
 def _torch_native_impl(*args, **kwargs) -> None:
-    from ...implementation.torch_native.attention.fused_scatter_copy_sparse_flash_attention_split import (
-        fused_scatter_copy_sparse_flash_attention_split,
-    )
+    global _torch_native_fn
+    if _torch_native_fn is None:
+        from ...implementation.torch_native.attention.fused_scatter_copy_sparse_flash_attention_split import (
+            fused_scatter_copy_sparse_flash_attention_split,
+        )
 
-    fused_scatter_copy_sparse_flash_attention_split(*args, **kwargs)
+        _torch_native_fn = fused_scatter_copy_sparse_flash_attention_split
+    _torch_native_fn(*args, **kwargs)
 
 
 @register_operator(_OP)

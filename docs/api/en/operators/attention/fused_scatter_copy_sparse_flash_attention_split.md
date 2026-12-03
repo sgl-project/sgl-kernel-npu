@@ -32,15 +32,15 @@ def fused_scatter_copy_sparse_flash_attention_split(
 ## Description
 
 This operator consumes a LIM plan, copies missing KV to the split HBM cache and
-computes sparse attention. In full-visible mode, fully resident queries with
-more than 2048 visible tokens use the LIM-selected slots. `impl="auto"` selects `"ascendc"` on ARCH22 with the
+computes sparse attention. Fully resident queries use the LIM-selected slots
+when their visible length exceeds 2048, with zero copy misses. `impl="auto"` selects `"ascendc"` on ARCH22 with the
 native operator included in the wheel.
 
 ## Parameters and return value
 
 | Arguments | Contract |
 | --- | --- |
-| `query`, `query_rope`, `attention_out` | FP16 or BF16 TND tensors, shapes `[T,H,512]`, `[T,H,64]`, `[T,H,512]`. |
+| `query`, `query_rope`, `attention_out` | FP16 or BF16 TND tensors, shapes `[T,H,512]`, `[T,H,64]`, `[T,H,512]`. The native backend requires `B > 0` and `B <= T <= 16*B`. The head count must satisfy `1 <= H <= 64` or `H == 128`. |
 | `hbm_ckv`, `hbm_rope` | Mutable paged caches, shapes `[P,128,1,512]` and `[P,128,1,64]`, with the query dtype. |
 | `actual_seq_lengths_query`, `actual_seq_lengths_kv`, `num_cache_tokens` | Int32 `[B]` cumulative query ends, request-local KV lengths and cache capacities. |
 | `topk_src_ids`, `topk_dst_slots`, `topk_miss_counts` | Int32 `[T,2048]`, `[T,2048]` and `[T]` query plans. |
@@ -48,41 +48,63 @@ native operator included in the wheel.
 | `hbm_block_table`, `dram_block_table` | Int32 page tables with one row per request. |
 | `dram_kv_dev_ptr`, `dram_rope_dev_ptr` | Registered NPU-accessible addresses for CKV and KPE in host memory. |
 | `scale_value` | Attention scale. |
-| `full_visible`, `resident_refresh_tail` | Full-visible mode and optional overlap for a LIM refresh suffix. Both default to `False`. |
-| `current`, `positions`, `valid`, `request_slots`, `req_to_token`, `resident_end`, `host_token_capacity` | Optional full-visible resident staging group. See the native contract for shapes and bounds. |
+| `full_visible`, `resident_refresh_tail` | Full-visible mode and optional overlap for a LIM refresh suffix. Both default to `False`. Tail refresh requires `full_visible=True` and a native LIM suffix plan. |
+| `current`, `positions`, `valid`, `request_slots`, `req_to_token`, `resident_end`, `host_token_capacity` | Optional resident staging. To enable it, set `full_visible=True`, supply all six tensors together, and set `0 < host_token_capacity <= 2**32 - 1`. `current` has the query dtype and shape `[N,1,576]` with `N >= T`. `positions` and `valid` are int64 and bool vectors, each with length at least `T`. `request_slots`, `req_to_token`, and `resident_end` are int32 with shapes `[B]`, `[rows,context]`, and `[rows]`, with `rows > 0` and `context > 0`. |
 
 The operator returns `None` and mutates the HBM caches, `attention_out` and the
 optional `resident_end`. See the [native contract](../../../../../csrc/attention/fused_scatter_copy_sparse_flash_attention/README.md)
-and [independent attention and replay tests](../../../../../tests/test_copy_sfa_split_hbm_resident.py).
+and [independent attention and replay tests](../../../../../tests/python/operators/attention/test_copy_sfa_split_hbm_resident.py).
 
 ## ascendc backend
 
-Uses the wheel’s native split Copy-SFA binding. The correctness suite allocates registered host buffers and compares the output with independent PyTorch attention.
+CopySFA runs on the caller's current NPU stream. The caller must order
+cross-stream accesses and keep the tensor storage and registered host
+allocations alive until CopySFA finishes using them.
 
-CopySFA runs on the caller's current NPU stream. The caller orders cross-stream
-accesses and keeps tensor storage and registered host allocations alive until
-CopySFA finishes using them.
+Uses the wheel’s native split Copy-SFA binding. The correctness suite allocates registered host buffers and compares the output with independent PyTorch attention.
+The reference computes expected KV updates and attention for verification. The public `auto` and `ascendc` implementations use registered host addresses and update resident buffers in place.
 
 ## torch_native backend
 
-For `impl="torch_native"`, pass the host payload as `dram_ckv` and `dram_rope` tensors with trailing dimensions 512 and 64 and pass 0 for both device pointers. The eager reference updates the split resident cache, `resident_end`, and attention output. It completes the miss and refresh copies before computing attention. Use `ascendc` for NPU graph replay.
+For `impl="torch_native"`, pass the host payload as `dram_ckv` and `dram_rope` tensors with trailing dimensions 512 and 64 and pass 0 for both device pointers. The eager CPU reference updates the split resident cache, `resident_end`, and attention output. It completes the miss and refresh copies before computing attention. Use `ascendc` for NPU graph replay.
 
 ## Runnable example
 
 ```python
+import ctypes
 import math
+import mmap
 import torch
 import torch_npu
 import sgl_kernel_npu
 from sgl_kernel_npu.operators.attention import fused_scatter_copy_sparse_flash_attention_split
-from sgl_kernel_npu.sparsity_driven_kv_offload.fused_shm import create_fused_shm_tensor, free_fused_shm
+
 
 torch.npu.set_device(0)
+acl = ctypes.CDLL("libascendcl.so")
+acl.aclrtHostRegister.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+acl.aclrtHostRegister.restype = ctypes.c_int
+acl.aclrtHostUnregister.argtypes = [ctypes.c_void_p]
+acl.aclrtHostUnregister.restype = ctypes.c_int
+registered = []
+
+def mapped_host(shape, dtype):
+    size = math.prod(shape) * torch.empty((), dtype=dtype).element_size()
+    memory = mmap.mmap(-1, size)
+    address = ctypes.addressof(ctypes.c_char.from_buffer(memory))
+    device_ptr = ctypes.c_void_p()
+    status = acl.aclrtHostRegister(address, size, 0, ctypes.byref(device_ptr))
+    if status:
+        memory.close()
+        raise RuntimeError(f"aclrtHostRegister failed: {status}")
+    registered.append((address, memory))
+    return torch.frombuffer(memory, dtype=dtype).view(shape), device_ptr.value
+
 device, dtype = "npu:0", torch.bfloat16
 npu = lambda value: value.to(device)
 try:
-    host_k, _, host_ptr = create_fused_shm_tensor((2048, 512), dtype, device_id=0)
-    host_rope, _, rope_ptr = create_fused_shm_tensor((2048, 64), dtype, device_id=0)
+    host_k, host_ptr = mapped_host((2048, 512), dtype)
+    host_rope, rope_ptr = mapped_host((2048, 64), dtype)
     host_k.fill_(1)
     host_rope.fill_(1)
     hbm_k = torch.zeros((16, 128, 1, 512), dtype=dtype, device=device)
@@ -113,5 +135,6 @@ try:
     assert resident_end.cpu().tolist() == [-1, 130]
 finally:
     torch.npu.synchronize()
-    free_fused_shm(0)
+    for address, memory in registered:
+        assert acl.aclrtHostUnregister(address) == 0
 ```

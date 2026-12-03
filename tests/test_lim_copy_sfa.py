@@ -1,9 +1,9 @@
-"""Native causal full-length LIM plans consumed by combined CopySFA."""
+"""Native full-visible LIM and split CopySFA across graph replay and request reuse."""
+
+import math
 
 import pytest
 import torch
-
-from tests.test_copy_sfa_combined import _CopySfaCase
 
 
 @pytest.mark.parametrize("graph_replay", [False, True])
@@ -12,19 +12,69 @@ from tests.test_copy_sfa_combined import _CopySfaCase
 def test_lim_copy_sfa_partial_page_padding_and_request_reuse(
     graph_replay, direct_plan, capacity
 ):
-    case = _CopySfaCase(
-        2, [1, 2, 0], torch.bfloat16, capacity=capacity, max_context_len=167936
-    )
-    try:
-        from sgl_kernel_npu.operators.indexer import fused_lightning_indexer_manage
+    pytest.importorskip("torch_npu")
+    if not torch.npu.is_available():
+        pytest.skip("NPU is required")
 
-        batch, heads, width = case.batch, 32, case.max_context_len
-        device = case.device
-        query = torch.zeros(batch, heads, 128, dtype=case.dtype, device=device)
-        query[..., 0] = 1
-        key = torch.zeros(
-            2 * width // 128, 128, 1, 128, dtype=case.dtype, device=device
+    from sgl_kernel_npu.operators.attention import (
+        fused_scatter_copy_sparse_flash_attention_split,
+    )
+    from sgl_kernel_npu.operators.indexer import fused_lightning_indexer_manage
+    from sgl_kernel_npu.sparsity_driven_kv_offload.fused_shm import (
+        create_fused_shm_tensor,
+        free_fused_shm,
+    )
+
+    device_id = torch.npu.current_device()
+    device = torch.device("npu", device_id)
+    dtype = torch.bfloat16
+    batch_req_ids = [1, 2, 0]
+    batch, heads, width, page_size = len(batch_req_ids), 32, 167936, 128
+    req_ids = torch.tensor(batch_req_ids, dtype=torch.int32, device=device)
+    page_count = width // page_size
+    hbm_page_count = capacity // page_size
+    logical_kv = torch.randn((2, width, 576), device="cpu").to(dtype)
+    permutation = (torch.arange(page_count, device="cpu") * 17) % page_count
+
+    try:
+        host_ckv, _, ckv_ptr = create_fused_shm_tensor(
+            (2, page_count, page_size, 512), dtype, device_id
         )
+        host_rope, _, rope_ptr = create_fused_shm_tensor(
+            (2, page_count, page_size, 64), dtype, device_id
+        )
+        logical_pages = logical_kv.view(2, page_count, page_size, 576)
+        host_ckv[:, permutation] = logical_pages[..., :512]
+        host_rope[:, permutation] = logical_pages[..., 512:]
+        # The padded request owns the last HBM region and must leave it untouched.
+        hbm_shape = (batch * hbm_page_count, page_size, 1)
+        hbm_ckv = torch.full((*hbm_shape, 512), 19, dtype=dtype, device=device)
+        hbm_rope = torch.full((*hbm_shape, 64), 19, dtype=dtype, device=device)
+        hbm_order = torch.arange(hbm_page_count, device=device, dtype=torch.int32)
+        hbm_block_table = (
+            req_ids[:, None] * hbm_page_count + (hbm_order * 7) % hbm_page_count
+        )
+        host_request = torch.where(req_ids < 2, req_ids, 0)
+        dram_block_table = (
+            host_request[:, None] * page_count
+            + permutation.to(device=device, dtype=torch.int32)
+        ).contiguous()
+
+        attention_query = torch.randn((batch, 8, 512), device=device, dtype=dtype)
+        query_rope = torch.randn((batch, 8, 64), device=device, dtype=dtype)
+        attention_out = torch.empty_like(attention_query)
+        scale = 1 / math.sqrt(576)
+        actual_q = torch.arange(1, batch + 1, dtype=torch.int32, device=device)
+        cache_tokens = (req_ids < 2).to(torch.int32) * capacity
+        topk_src = torch.empty((batch, 2048), dtype=torch.int32, device=device)
+        topk_dst = torch.empty_like(topk_src)
+        topk_miss_counts = torch.empty_like(req_ids)
+        plan_src = torch.empty((batch, capacity), dtype=torch.int32, device=device)
+        plan_dst = torch.empty_like(plan_src)
+        plan_counts = torch.empty_like(req_ids)
+        query = torch.zeros(batch, heads, 128, dtype=dtype, device=device)
+        query[..., 0] = 1
+        key = torch.zeros(2 * width // 128, 128, 1, 128, dtype=dtype, device=device)
         table = torch.stack(
             [
                 (
@@ -33,31 +83,42 @@ def test_lim_copy_sfa_partial_page_padding_and_request_reuse(
                     if req < 2
                     else torch.zeros(width // 128, dtype=torch.int32, device=device)
                 )
-                for req in case.batch_req_ids
+                for req in batch_req_ids
             ]
         )
         lengths = torch.tensor([2049, 0, 4097], dtype=torch.int32, device=device)
         states = torch.tensor([-2, -3, -2], dtype=torch.int32, device=device)
         pool = torch.full((3, width), -1, dtype=torch.int32, device=device)
-        ids = torch.full_like(case.topk_src, -1)
+        ids = torch.full_like(topk_src, -1)
         slots = torch.full_like(ids, -1)
-        topk_counts = torch.zeros_like(case.topk_miss_counts)
+        topk_counts = torch.zeros_like(topk_miss_counts)
         miss_src = torch.full((batch, 32768), -1, dtype=torch.int32, device=device)
         miss_dst = torch.full_like(miss_src, -1)
         miss_counts = torch.zeros_like(topk_counts)
 
+        selected_src, selected_dst, selected_topk_counts = (
+            (ids, slots, topk_counts)
+            if direct_plan
+            else (topk_src, topk_dst, topk_miss_counts)
+        )
+        selected_miss_src, selected_miss_dst, selected_miss_counts = (
+            (miss_src, miss_dst, miss_counts)
+            if direct_plan
+            else (plan_src, plan_dst, plan_counts)
+        )
+
         def enqueue():
             fused_lightning_indexer_manage(
-                torch.full((batch, heads), 1 / heads, dtype=case.dtype, device=device),
+                torch.full((batch, heads), 1 / heads, dtype=dtype, device=device),
                 query,
                 key,
                 table,
-                case.actual_q,
+                actual_q,
                 lengths,
                 lengths,
                 torch.full_like(lengths, capacity),
                 states,
-                case.req_ids,
+                req_ids,
                 pool,
                 ids,
                 slots,
@@ -69,24 +130,42 @@ def test_lim_copy_sfa_partial_page_padding_and_request_reuse(
             valid = lengths > 0
             if direct_plan:
                 # Keep the native 32768-wide rows contiguous at B > 1.
-                case.topk_src, case.topk_dst = ids, slots
-                case.topk_miss_counts, case.miss_counts = topk_counts, miss_counts
-                case.miss_src, case.miss_dst = miss_src, miss_dst
                 topk_counts.masked_fill_(~valid, 0)
                 miss_counts.masked_fill_(~valid, 0)
                 ids.masked_fill_(~valid[:, None], -1)
             else:
-                case.topk_src.copy_(torch.where(valid[:, None], ids, -1))
-                case.topk_dst.copy_(torch.where(valid[:, None], slots, -1))
-                case.topk_miss_counts.copy_(torch.where(valid, topk_counts, 0))
-                case.miss_src.copy_(
+                selected_src.copy_(torch.where(valid[:, None], ids, -1))
+                selected_dst.copy_(torch.where(valid[:, None], slots, -1))
+                selected_topk_counts.copy_(torch.where(valid, topk_counts, 0))
+                selected_miss_src.copy_(
                     torch.where(valid[:, None], miss_src[:, :capacity], -1)
                 )
-                case.miss_dst.copy_(
+                selected_miss_dst.copy_(
                     torch.where(valid[:, None], miss_dst[:, :capacity], -1)
                 )
-                case.miss_counts.copy_(torch.where(valid, miss_counts, 0))
-            case._copy_sfa(full_visible=True)
+                selected_miss_counts.copy_(torch.where(valid, miss_counts, 0))
+            fused_scatter_copy_sparse_flash_attention_split(
+                attention_query,
+                query_rope,
+                hbm_ckv,
+                hbm_rope,
+                actual_q,
+                lengths,
+                cache_tokens,
+                selected_src,
+                selected_dst,
+                selected_topk_counts,
+                selected_miss_src,
+                selected_miss_dst,
+                selected_miss_counts,
+                hbm_block_table,
+                dram_block_table,
+                ckv_ptr,
+                attention_out,
+                scale,
+                full_visible=True,
+                dram_rope_dev_ptr=rope_ptr,
+            )
 
         def set_lengths(a, b, reset=False):
             lengths.copy_(torch.tensor([b, 0, a], dtype=torch.int32, device=device))
@@ -122,40 +201,57 @@ def test_lim_copy_sfa_partial_page_padding_and_request_reuse(
             graph.replay() if graph is not None else enqueue()
             torch.npu.synchronize()
             expected = {0: list(range(a - 2048, a)), 1: list(range(b - 2048, b))}
+            physical = torch.cat((hbm_ckv.cpu(), hbm_rope.cpu()), dim=-1).view(
+                -1, 128, 576
+            )
             for row, req in ((0, 1), (2, 0)):
-                assert set(case.topk_src[row].cpu().tolist()) == set(expected[req])
-                physical = case.hbm.cpu().view(-1, 128, 576)
+                assert set(selected_src[row].cpu().tolist()) == set(expected[req])
                 # A cold C>K plan must publish all C payloads, not just K.
-                count = case.miss_counts[row].item()
+                count = selected_miss_counts[row].item()
                 if reset:
                     assert count == capacity
-                src = case.miss_src[row, :count].cpu().long()
-                dst = case.miss_dst[row, :count].cpu().long()
-                pages = case.hbm_block_table[row].cpu().long()[dst // 128]
+                src = selected_miss_src[row, :count].cpu().long()
+                dst = selected_miss_dst[row, :count].cpu().long()
+                pages = hbm_block_table[row].cpu().long()[dst // 128]
                 torch.testing.assert_close(
                     physical[pages, dst % 128],
-                    case.logical_kv[req, src],
+                    logical_kv[req, src],
                     atol=0,
                     rtol=0,
                 )
                 for src, slot in zip(
-                    case.topk_src[row].cpu().tolist(),
-                    case.topk_dst[row].cpu().tolist(),
+                    selected_src[row].cpu().tolist(),
+                    selected_dst[row].cpu().tolist(),
                 ):
                     n = capacity // 128
                     page = req * n + ((slot // 128) * 7) % n
                     torch.testing.assert_close(
                         physical[page, slot % 128],
-                        case.logical_kv[req, src],
+                        logical_kv[req, src],
                         atol=0,
                         rtol=0,
                     )
-            case.assert_attention(expected)
+                selected = logical_kv[req, expected[req]].float()
+                scores = (
+                    attention_query[row].cpu().float() @ selected[:, :512].T
+                    + query_rope[row].cpu().float() @ selected[:, 512:].T
+                ) * scale
+                reference = torch.softmax(scores, dim=-1) @ selected[:, :512]
+                torch.testing.assert_close(
+                    attention_out[row].cpu().float(), reference, atol=0.002, rtol=0.02
+                )
+            assert torch.count_nonzero(attention_out[1]) == 0
+            assert selected_miss_counts[1] == 0
             if not direct_plan:
-                case.assert_invalid_outputs()
-            else:
-                assert torch.count_nonzero(case.attention_out[1]) == 0
-                assert case.miss_counts[1] == 0
-            assert torch.all(case.hbm[2 * (capacity // 128) :] == 19)
+                assert selected_topk_counts[1] == 0
+                for indices in (
+                    selected_src,
+                    selected_dst,
+                    selected_miss_src,
+                    selected_miss_dst,
+                ):
+                    assert torch.all(indices[1] == -1)
+            assert torch.all(physical[2 * hbm_page_count :] == 19)
     finally:
-        case.close()
+        torch.npu.synchronize(device_id)
+        free_fused_shm(device_id)

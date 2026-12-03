@@ -490,6 +490,5 @@ python3 setup.py --arch-version 2201 --ops fused_lightning_indexer_manage,fused_
 
 LIM, Copy-SFA and the standalone cache planner use the wheel's CANN operator
 package. The HOST allocator registers CPU memory with the device and supplies
-addresses for Copy-SFA. The Copy-SFA selection includes the combined and
-split Torch entry points. See the [LIM contract](../../csrc/indexer/fused_lightning_indexer_manage/README.md)
+addresses for the separate CKV and KPE host buffers used by split Copy-SFA. See the [LIM contract](../../csrc/indexer/fused_lightning_indexer_manage/README.md)
 and the [Copy-SFA contract](../../csrc/attention/fused_scatter_copy_sparse_flash_attention/README.md).

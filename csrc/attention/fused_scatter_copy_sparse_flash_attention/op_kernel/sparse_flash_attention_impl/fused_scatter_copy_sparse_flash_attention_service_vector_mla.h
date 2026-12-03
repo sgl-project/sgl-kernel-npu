@@ -1877,7 +1877,7 @@ __aicore__ inline void SFAVectorService<SFAT>::MergeKv(const RunInfo &runInfo)
     const int64_t rangeStart = part == 0 ? 0 : s2Mid;
     const int64_t rangeEnd = part == 0 ? s2Mid : s2ProcessSize;
     if constexpr (SFAT::sourceAwareGather) {
-        // Dense requests have no TopK plan. Fully resident sparse requests have zero misses.
+        // Dense requests have no TopK plan to read. Fully resident sparse requests have zero misses.
         const int32_t missCount = runInfo.sparseTokenCount == 0 ? 0 : GetSourceAwareMissCount(runInfo);
         const int64_t virtualTileStart = static_cast<int64_t>(runInfo.s2Idx) * constInfo.s2BaseSize;
         if (virtualTileStart < runInfo.sparseTokenCount) {

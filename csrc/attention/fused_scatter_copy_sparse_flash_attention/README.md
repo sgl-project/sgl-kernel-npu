@@ -1,46 +1,37 @@
 # CopySFA for Ascend sparse KV offload
 
-The `npu::fused_scatter_copy_sparse_flash_attention` operator consumes a native
-LIM selection/copy plan, updates a combined HBM KV cache, and computes sparse
-attention. It supports registered combined host KV and separate registered CKV
-and KPE host mappings.
-
-For separate CKV and KPE tensors in HBM, use
+The split Copy-SFA operator consumes a selection/copy plan, updates separate
+CKV and KPE HBM caches, and computes sparse attention. Use
 `sgl_kernel_npu.operators.attention.fused_scatter_copy_sparse_flash_attention_split`.
 
 ## Contract
 
 - Query and RoPE query are contiguous TND `[T,H,512]` and `[T,H,64]` tensors.
   Cumulative query lengths describe each request's query window.
-- HBM KV is contiguous `[pages,128,1,576]`, with one KV head and CKV/KPE widths
-  512/64. Floating tensors use FP16 or BF16 and share one NPU.
-- The split HBM entry takes two contiguous tensors of shapes
-  `[pages,128,1,512]` and `[pages,128,1,64]` and distinct registered host pointers.
+- HBM CKV and KPE are contiguous tensors of shape
+  `[pages,128,1,512]` and `[pages,128,1,64]`. Floating tensors use FP16 or
+  BF16 and share one NPU; the host pointers refer to separate registered regions.
 - TopK source/slot tensors are `[T,2048]`. Request-union miss buffers are
   contiguous `[B,M]`, with `[B]` valid counts; native LIM uses `M=32768`.
 - The caller owns page tables, resident maps, registered host storage and the
   preallocated attention output. Active IDs and mapped addresses must be valid.
-- `full_visible=True` consumes native LIM plans. A fully resident query with
-  more than 2048 visible tokens attends to the LIM-selected slots. Rewritten
-  resident refresh overlap also requires `resident_refresh_tail=True` and the
+- `full_visible=True` consumes native LIM full-visible plans. Rewritten-resident
+  refresh overlap additionally requires `resident_refresh_tail=True` and the
   matching suffix ordering in the LIM miss list.
 - Supplying current KV, positions, valid masks, request slots, token mappings and
   resident extents enables short-history restoration and current-KV staging
-  inside CopySFA. Keep these inputs alive until the consuming stream completes.
-- The combined HBM entry can also consume separate registered host CKV/KPE
-  addresses and token strides.
+  inside CopySFA.
 
-The split CopySFA entry runs on the caller's current NPU stream. The caller
-orders cross-stream accesses and keeps tensor storage and registered host
-allocations alive until CopySFA finishes using them.
+CopySFA runs on the caller's current NPU stream. For tensors shared across
+streams, the caller must order the stream accesses and keep the tensor storage
+alive until CopySFA finishes using it. The registered host allocations must
+also remain valid until the consuming stream completes.
 
-The refactored wheel registers both Torch schemas in `torch_adapter.cpp`.
-Both use the checks in `op_host/fused_copy_sfa.cpp` and dispatch to
-`SglFusedCopySfa` through ACLNN. To build the two layouts and the registered
-host-memory allocator from the repository root:
+The wheel registers the split Torch schema in `torch_adapter.cpp` and
+uses ACLNN. Build the operator from the repository root:
 
 ```bash
-python3 setup.py --arch-version 2201 --ops fused_scatter_copy_sparse_flash_attention_split,fused_shm_allocator --without-third-party
+python3 setup.py --arch-version 2201 --ops fused_scatter_copy_sparse_flash_attention_split --without-third-party
 ```
 
 SGLang selects the fused runtime with `SGLANG_NPU_ENABLE_SPARSE_KV_OFFLOAD=1`
@@ -49,16 +40,18 @@ and `SGLANG_NPU_ENABLE_FUSED_LIM_COPYSFA=1`.
 ## Tests
 
 ```bash
-python -m pytest tests/test_copy_sfa_dynamic_tnd.py tests/test_copy_sfa_fused_resident.py
-python -m pytest tests/test_lim_copy_sfa.py tests/test_lim_mtp_full_visible.py
+python -m pytest tests/python/operators/attention/test_copy_sfa_split_hbm_resident.py
 ```
 
-These tests require a matching native extension and an available Ascend NPU.
-They cover short/mixed requests, split host inputs, graph replay, causal current
-KV, request reuse and resident refresh. The independent planner/reference tests
-remain in `tests/test_sparsity_driven_kv_cache_planner.py`.
+These tests require a matching native extension, CANN host-memory
+registration, and an available Ascend NPU. They cover split host inputs, graph
+replay, causal current KV, request reuse and resident refresh.
 
-## Licensing
+The resident tests use explicit PyTorch oracles to inspect both the physical
+HBM writes and the attention result after the native launch. They check which
+rows came from registered host memory and which came from current KV, including
+after graph replay. The eager `torch_native` backend takes host tensors and
+provides a separate reference for attention and cache updates.
 
-The MLA implementation is adapted from vLLM Ascend. The imported files retain
-their copyright and CANN Open Software License Agreement 2.0 notices.
+The eager Q4 first-fill and source-aware miss cases use the operator test
+framework to measure performance after their accuracy checks pass.

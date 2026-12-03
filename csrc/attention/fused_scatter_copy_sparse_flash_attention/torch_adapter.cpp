@@ -11,7 +11,7 @@
 
 namespace sglang::npu_kernel {
 void LaunchFusedCopySfa(const at::Tensor &query, const at::Tensor &query_rope, at::Tensor &hbm_ckv,
-                        at::Tensor *hbm_rope, const at::Tensor &actual_seq_lengths_query,
+                        at::Tensor &hbm_rope, const at::Tensor &actual_seq_lengths_query,
                         const at::Tensor &actual_seq_lengths_kv, const at::Tensor &num_cache_tokens,
                         const at::Tensor &topk_src_ids, const at::Tensor &topk_dst_slots,
                         const at::Tensor &topk_miss_counts, const at::Tensor &miss_src_ids,
@@ -30,7 +30,7 @@ void LaunchFusedCopySfa(const at::Tensor &query, const at::Tensor &query_rope, a
     std::array<at::Tensor, 22> tensors = {query,
                                           query_rope,
                                           hbm_ckv,
-                                          hbm_rope ? *hbm_rope : hbm_ckv,
+                                          hbm_rope,
                                           actual_seq_lengths_query,
                                           actual_seq_lengths_kv,
                                           num_cache_tokens,
@@ -56,10 +56,6 @@ void LaunchFusedCopySfa(const at::Tensor &query, const at::Tensor &query_rope, a
     std::array<std::shared_ptr<aclTensor>, 22> desc;
     for (size_t i = 0; i < tensors.size(); ++i) {
         if (tensors[i].defined()) {
-            // The combined-cache entry retains its existing allocator contract.
-            if (hbm_rope == nullptr) {
-                tensors[i].record_stream(stream);
-            }
             desc[i] = sgl_cann::tensor_descriptor(tensors[i], types[i]);
         }
     }
@@ -97,17 +93,6 @@ void LaunchFusedCopySfa(const at::Tensor &query, const at::Tensor &query_rope, a
 TORCH_LIBRARY_FRAGMENT(npu, m)
 {
     m.def(
-        "fused_scatter_copy_sparse_flash_attention(Tensor query, Tensor query_rope, "
-        "Tensor(a!) combined_hbm_cache, Tensor actual_seq_lengths_query, Tensor actual_seq_lengths_kv, "
-        "Tensor num_cache_tokens, Tensor topk_src_ids, Tensor topk_dst_slots, Tensor topk_miss_counts, "
-        "Tensor miss_src_ids, Tensor miss_dst_slots, Tensor miss_counts, Tensor hbm_block_table, "
-        "Tensor dram_block_table, int dram_kv_dev_ptr, Tensor(b!) attention_out, float scale_value, bool "
-        "full_visible=False, bool resident_refresh_tail=False, Tensor? current=None, Tensor? positions=None, "
-        "Tensor? valid=None, Tensor? request_slots=None, Tensor? req_to_token=None, "
-        "Tensor(c!)? resident_end=None, int host_token_capacity=0, "
-        "int dram_rope_dev_ptr=0) -> ()");
-
-    m.def(
         "fused_scatter_copy_sparse_flash_attention_split(Tensor query, Tensor query_rope, "
         "Tensor(a!) hbm_ckv, Tensor(e!) hbm_rope, Tensor actual_seq_lengths_query, Tensor actual_seq_lengths_kv, "
         "Tensor num_cache_tokens, Tensor topk_src_ids, Tensor topk_dst_slots, Tensor topk_miss_counts, "
@@ -121,7 +106,6 @@ TORCH_LIBRARY_FRAGMENT(npu, m)
 
 TORCH_LIBRARY_IMPL(npu, PrivateUse1, m)
 {
-    m.impl("fused_scatter_copy_sparse_flash_attention", &sglang::npu_kernel::fused_scatter_copy_sparse_flash_attention);
     m.impl("fused_scatter_copy_sparse_flash_attention_split",
            &sglang::npu_kernel::fused_scatter_copy_sparse_flash_attention_split);
 }

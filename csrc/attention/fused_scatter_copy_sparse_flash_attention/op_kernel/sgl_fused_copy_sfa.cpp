@@ -14,15 +14,8 @@ extern "C" __global__ __aicore__ void sgl_fused_copy_sfa(
     const auto *data = reinterpret_cast<const __gm__ CannCopySfaTiling *>(tiling);
     auto dramCkv = reinterpret_cast<GM_ADDR>(data->dramCkvAddress);
     auto dramRope = reinterpret_cast<GM_ADDR>(data->dramRopeAddress);
-    if (data->combinedHbm) {
-        RunCopySfa<true>(query, hbmCkvOut, hbmCkvOut, topkDst, cacheTokens, hbmTable, queryEnds, kvLens, queryRope,
-                         hbmCkvOut + 512 * 2, dramRope, dramCkv, dramTable, topkSrc, topkMiss, missSrc, missDst, misses,
-                         attentionOut, current, positions, valid, requestSlots, reqToToken, residentEndOut, workspace,
-                         tiling);
-    } else {
-        RunCopySfa<false>(query, hbmCkvOut, hbmCkvOut, topkDst, cacheTokens, hbmTable, queryEnds, kvLens, queryRope,
-                          hbmRopeOut, dramRope, dramCkv, dramTable, topkSrc, topkMiss, missSrc, missDst, misses,
-                          attentionOut, current, positions, valid, requestSlots, reqToToken, residentEndOut, workspace,
-                          tiling);
-    }
+    RunCopySfa<false>(query, hbmCkvOut, hbmCkvOut, topkDst, cacheTokens, hbmTable, queryEnds, kvLens, queryRope,
+                      hbmRopeOut, dramRope, dramCkv, dramTable, topkSrc, topkMiss, missSrc, missDst, misses,
+                      attentionOut, current, positions, valid, requestSlots, reqToToken, residentEndOut, workspace,
+                      tiling);
 }
