@@ -59,7 +59,8 @@ def _prepare_sparse_kv_offload_kernel(
         length = tl.load(ext + row * EXT_S, (row < B) & in_bounds, other=0)
         pre = tl.load(prefix + row * PREFIX_S, (row < PREFIX_N) & in_bounds, other=0)
         position = (pre + offset).to(tl.int64)
-        live = (req > 0) & (offset < length) & (position >= 0) & (position < CONTEXT)
+        live = (req > 0) & (req < REQ_ROWS) & (offset < length)
+        live = live & (position >= 0) & (position < CONTEXT)
     else:
         row = t // Q
         inside = (t < B * Q) & in_bounds

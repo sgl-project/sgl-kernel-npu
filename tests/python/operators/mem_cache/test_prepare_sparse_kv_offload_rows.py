@@ -12,7 +12,10 @@ def generate_data(mode, q, batch):
     tokens = (
         sum(lengths) if mode == "compact" else batch * 3 if prefill else batch * q + 2
     )
-    req = torch.tensor([1, 0, 5] + list(range(6, batch + 3)), dtype=torch.int32)
+    request_rows = 20
+    # Prefill covers the first invalid ID and the last valid ID in one batch.
+    ids = [request_rows, 0, request_rows - 1] if prefill else [1, 0, 5]
+    req = torch.tensor(ids + list(range(6, batch + 3)), dtype=torch.int32)
     seq = torch.tensor([10, 5, 8] + [9] * (batch - 3), dtype=torch.int32)
     positions = torch.arange(tokens, dtype=torch.int32) + 5
     loc = torch.arange(tokens, dtype=torch.int32) - 1
@@ -28,7 +31,7 @@ def generate_data(mode, q, batch):
             seq_lens=seq,
             positions=positions,
             out_cache_loc=loc,
-            request_rows=20,
+            request_rows=request_rows,
             context_len=20,
             host_capacity=50,
             query_width=q,
@@ -56,7 +59,11 @@ def expected_rows(data, lengths, mode, q):
             else:
                 row, offset = divmod(t, tokens // batch)
             pos = (prefix[row] if row < len(prefix) else 0) + offset
-            live = req[row] > 0 and offset < lengths[row] and 0 <= pos < 20
+            live = (
+                0 < req[row] < data["request_rows"]
+                and offset < lengths[row]
+                and 0 <= pos < 20
+            )
         else:
             row = t // q
             pos = positions[t] if row < batch else -1

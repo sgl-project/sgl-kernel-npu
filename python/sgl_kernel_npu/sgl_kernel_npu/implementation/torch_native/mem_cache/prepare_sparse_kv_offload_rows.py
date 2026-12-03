@@ -53,6 +53,7 @@ def prepare_sparse_kv_offload_rows(
         token_positions = (prefix + offset).to(torch.int64)
         valid = (
             (req > 0)
+            & (req < request_rows)
             & (offset < length)
             & (token_positions >= 0)
             & (token_positions < context_len)
