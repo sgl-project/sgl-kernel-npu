@@ -23,12 +23,12 @@ from tests.python.utils.standards import AccuracyStandard
 def _unavailable():
     """Skip outside the released CANN 9.2 channel instead of failing there."""
     try:
-        return not detect_cann_version().startswith("9.2.")
+        return not detect_cann_version().startswith(("9.2.", "9.3."))
     except RuntimeError:
         return True
 
 
-pytestmark = pytest.mark.skipif(_unavailable(), reason="requires CANN 9.2.x")
+pytestmark = pytest.mark.skipif(_unavailable(), reason="requires CANN 9.2.x or 9.3.x")
 
 # DeepSeek-V4.1 full-width KV rows: D=512, MXFP8-g32 or MXFP4-g16; synthetic batches.
 perf_shape = [(4096, 512)]
