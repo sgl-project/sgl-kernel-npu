@@ -26,19 +26,25 @@ def fused_lightning_indexer_manage(
 
 ## Description
 
-The operator selects TopK over the full causal range of each query and updates the resident slot map and the
-miss plan in place. `impl="auto"` selects `"ascendc"` on ARCH22 with the native
-operator included in the wheel.
+LIM fuses Lightning Indexer scoring and TopK selection with resident KV cache
+management for sparse decode and speculative verification. It writes selected
+source IDs, their destination slots, and a per-request copy plan into caller-owned
+buffers and updates the persistent source-to-slot map in place.
+
+[Lightning Indexer](lightning_indexer.md) returns selected positions and optional
+scores. LIM applies the same scoring rule to the full causal range of each query,
+including tokens in a partially filled final page. The caller applies the LIM
+copy plan and runs sparse attention separately.
 
 ## Parameters and return value
 
 | Arguments | Contract |
 | --- | --- |
-| `index_weights`, `query`, `index_key_cache` | FP16 or BF16 tensors of shape `[T, H]`, `[T, H, 128]` and `[P, 128, 1, 128]`. The native backend requires `H=32` or `H=64` and `B <= T <= 14*B`. |
-| `index_block_table` | Paged index key mapping, int32 `[B, L]` with `B > 0` and `1 <= L <= 16384`. |
+| `index_weights`, `query`, `index_key_cache` | FP16 or BF16 tensors of shape `[T, H]`, `[T, H, 128]` and `[P, 128, 1, 128]`. |
+| `index_block_table` | Paged index key mapping, int32 `[B, L]`. |
 | `actual_seq_lengths_query`, `actual_seq_lengths_key`, `offload_seq_lengths_key` | Int32 `[B]` cumulative query ends, actual key lengths and offload key lengths. For offloaded rows the two key lengths must match. |
 | `num_cache_tokens`, `request_state`, `req_pool_entries` | Int32 `[B]` resident capacities, request states and rows in the persistent slot map. |
-| `cache_slots_pool` | Mutable int32 `[R, L*128]` encoded source-to-slot state with `R > 0`. |
+| `cache_slots_pool` | Mutable int32 `[R, S]` encoded source-to-slot state. |
 | `topk_src_ids`, `topk_dst_slots`, `topk_miss_counts` | Mutable int32 `[T, 2048]`, `[T, 2048]` and `[T]` query plans. |
 | `miss_src_ids`, `miss_dst_slots`, `miss_counts` | Mutable int32 `[B, 32768]`, `[B, 32768]` and `[B]` request miss plans. |
 
@@ -48,10 +54,10 @@ The return value is `None`. See the [native contract and test command](../../../
 
 ## ascendc backend
 
-Uses the wheel’s native LIM binding. The correctness suite compares the emitted slot plan with an independent CPU hotset and cache model.
-
-LIM runs on the caller's current NPU stream. The caller orders cross-stream
-accesses and keeps tensor storage alive until LIM finishes using it.
+The default implementation on arch22 uses the native LIM binding bundled in the
+wheel and supports NPU graph replay. LIM runs on the caller's current NPU
+stream. For tensors shared across streams, the caller must order the stream
+accesses and keep their storage alive until LIM finishes using it.
 
 ## torch_native backend
 

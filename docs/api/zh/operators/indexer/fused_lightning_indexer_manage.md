@@ -26,18 +26,21 @@ def fused_lightning_indexer_manage(
 
 ## 说明
 
-算子在每个查询完整的因果可见范围内选取 TopK，原地更新常驻槽映射和 miss 搬运计划。ARCH22 安装包含该
-算子的 wheel 后，`impl="auto"` 选择 `"ascendc"`。
+LIM 将 Lightning Indexer 打分和 TopK 选择与常驻 KV 缓存管理融合，用于稀疏解码和推测验证。
+它将选中的源位置、对应的目标槽位和每个请求的搬运计划写入调用方提供的缓冲区，并原地更新持久的源位置到槽位映射。
+
+[Lightning Indexer](lightning_indexer.md) 返回选中的位置和可选的分数。LIM 沿用相同的打分规则。
+每个查询从完整的因果可见范围中选取 TopK，包括最后一个未填满页中的可见 token。调用方根据 LIM 的计划搬运 KV，并单独执行稀疏注意力。
 
 ## 参数及返回值
 
 | 参数 | 约定 |
 | --- | --- |
-| `index_weights`、`query`、`index_key_cache` | FP16 或 BF16 张量，形状分别为 `[T, H]`、`[T, H, 128]`、`[P, 128, 1, 128]`。原生后端要求 `H=32` 或 `H=64`，且 `B <= T <= 14*B`。 |
-| `index_block_table` | 索引 K 的页表，int32 `[B, L]`，其中 `B > 0` 且 `1 <= L <= 16384`。 |
+| `index_weights`、`query`、`index_key_cache` | FP16 或 BF16 张量，形状分别为 `[T, H]`、`[T, H, 128]`、`[P, 128, 1, 128]`。 |
+| `index_block_table` | 索引 K 的页表，int32 `[B, L]`。 |
 | `actual_seq_lengths_query`、`actual_seq_lengths_key`、`offload_seq_lengths_key` | int32 `[B]`，分别是累计查询结束位置、实际键长度和卸载键长度。卸载行的两个键长度必须相等。 |
 | `num_cache_tokens`、`request_state`、`req_pool_entries` | int32 `[B]`，分别是常驻容量、请求状态和持久槽映射的行号。 |
-| `cache_slots_pool` | 原地更新的 int32 `[R, L*128]` 编码槽映射，其中 `R > 0`。 |
+| `cache_slots_pool` | 原地更新的 int32 `[R, S]` 编码槽映射。 |
 | `topk_src_ids`、`topk_dst_slots`、`topk_miss_counts` | 原地写入的查询计划，形状为 `[T, 2048]`、`[T, 2048]`、`[T]`，均为 int32。 |
 | `miss_src_ids`、`miss_dst_slots`、`miss_counts` | 原地写入的请求搬运计划，形状为 `[B, 32768]`、`[B, 32768]`、`[B]`，均为 int32。 |
 
@@ -46,9 +49,9 @@ def fused_lightning_indexer_manage(
 
 ## ascendc 后端
 
-直接调用 wheel 的 native LIM 绑定。精度测试用独立的 CPU 热点集合和缓存模型核对槽位计划。
-
-LIM 在调用方当前的 NPU 流上执行。调用方需要保证跨流访问顺序，并维持张量存储的生命周期直到 LIM 用完。
+arch22 上的默认实现使用 wheel 内置的 LIM 绑定，支持 NPU 图回放。
+LIM 在调用方当前的 NPU 流上执行。对于跨流使用的张量，调用方需要保证各流的访问顺序，
+并让底层存储保持有效，直到 LIM 完成对它的访问。
 
 ## torch_native 后端
 

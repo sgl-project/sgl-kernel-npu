@@ -40,19 +40,20 @@ struct TempLoopInfo {
     uint32_t bIdx = 0U;
     uint32_t n2Idx = 0U;
     uint32_t gS1Idx = 0U;
-    uint32_t gS1LoopEnd = 0U;      // gS1方向循环的结束Idx
-    uint32_t s2LoopEnd = 0U;       // S2方向循环的结束Idx
-    uint32_t actS1Size = 1ULL;     // 当前Batch循环处理的S1轴的实际大小
+    uint32_t gS1LoopEnd = 0U;   // gS1方向循环的结束Idx
+    uint32_t s2LoopEnd = 0U;    // S2方向循环的结束Idx
+    uint32_t actS1Size = 1ULL;  // 当前Batch循环处理的S1轴的实际大小
     uint32_t actS2Size = 0ULL;
     bool curActSeqLenIsZero = false;
-    bool needDealActS1LessThanS1 = false; // S1的实际长度小于shape的S1长度时，是否需要清理输出
-    uint32_t actMBaseSize = 0U;    // m轴(gS1)方向实际大小
-    uint32_t mBasicSizeTail = 0U;  // gS1方向循环的尾基本块大小
-    uint32_t s2BasicSizeTail = 0U; // S2方向循环的尾基本块大小
+    bool needDealActS1LessThanS1 = false;  // S1的实际长度小于shape的S1长度时，是否需要清理输出
+    uint32_t actMBaseSize = 0U;            // m轴(gS1)方向实际大小
+    uint32_t mBasicSizeTail = 0U;          // gS1方向循环的尾基本块大小
+    uint32_t s2BasicSizeTail = 0U;         // S2方向循环的尾基本块大小
 };
 
 template <typename LIT>
-class LIPreload {
+class LIPreload
+{
 public:
     __aicore__ inline LIPreload(){};
     __aicore__ inline void Init(__gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *weights,
@@ -60,10 +61,10 @@ public:
                                 __gm__ uint8_t *actualSeqLengthsQ, __gm__ uint8_t *actualSeqLengthsKey,
                                 __gm__ uint8_t *offloadSeqLengthsKey, __gm__ uint8_t *requestState,
                                 __gm__ uint8_t *blockTable, __gm__ uint8_t *sparseIndices, __gm__ uint8_t *sparseValues,
-                                __gm__ uint8_t *unionPair0, __gm__ uint8_t *unionPair1,
-                                __gm__ uint8_t *scoreScratch, __gm__ uint8_t *thresholdScratch,
-                                __gm__ uint8_t *routeMissCounts,
-                                __gm__ uint8_t *workspace, const FusedLightningIndexerManageTilingData *__restrict tiling, TPipe *tPipe);
+                                __gm__ uint8_t *unionPair0, __gm__ uint8_t *unionPair1, __gm__ uint8_t *scoreScratch,
+                                __gm__ uint8_t *thresholdScratch, __gm__ uint8_t *routeMissCounts,
+                                __gm__ uint8_t *workspace,
+                                const FusedLightningIndexerManageTilingData *__restrict tiling, TPipe *tPipe);
     __aicore__ inline void Process();
 
     // =================================类型定义区=================================
@@ -119,9 +120,9 @@ protected:
     GlobalTensor<uint32_t> offloadSeqLengthsGm;
     GlobalTensor<int32_t> requestStateGm;
     // workspace
-    GlobalTensor<MM1_OUT_T> mm1ResGm;  // 存放S
-    GlobalTensor<float> vec1ResGm;     // 存放TopK计算中间结果
-    GlobalTensor<int64_t> vec1ParamGm; // 存放LD参数信息
+    GlobalTensor<MM1_OUT_T> mm1ResGm;   // 存放S
+    GlobalTensor<float> vec1ResGm;      // 存放TopK计算中间结果
+    GlobalTensor<int64_t> vec1ParamGm;  // 存放LD参数信息
 
     // ================================类成员变量====================================
     // aic、aiv核信息
@@ -137,10 +138,8 @@ protected:
     // ================================Init functions==================================
     __aicore__ inline void InitTilingData(const FusedLightningIndexerManageTilingData *__restrict tilingData);
     __aicore__ inline void InitBuffers();
-    __aicore__ inline void InitActualSeqLen(__gm__ uint8_t *actualSeqLengthsQ,
-                                            __gm__ uint8_t *actualSeqLengthsKey,
-                                            __gm__ uint8_t *offloadSeqLengthsKey,
-                                            __gm__ uint8_t *requestState);
+    __aicore__ inline void InitActualSeqLen(__gm__ uint8_t *actualSeqLengthsQ, __gm__ uint8_t *actualSeqLengthsKey,
+                                            __gm__ uint8_t *offloadSeqLengthsKey, __gm__ uint8_t *requestState);
     __aicore__ inline bool IsNonOffload(uint32_t bIdx);
     // ================================Split Core================================
     __aicore__ inline void SplitCore(uint32_t curCoreIdx, uint32_t &coreNum, LICommon::SplitCoreInfo &info);
@@ -163,7 +162,8 @@ protected:
 };
 
 template <typename LIT>
-__aicore__ inline void LIPreload<LIT>::InitTilingData(const FusedLightningIndexerManageTilingData *__restrict tilingData)
+__aicore__ inline void
+LIPreload<LIT>::InitTilingData(const FusedLightningIndexerManageTilingData *__restrict tilingData)
 {
     usedCoreNum = tilingData->usedCoreNum;
     totalQueries = tilingData->tSize;
@@ -179,7 +179,7 @@ __aicore__ inline void LIPreload<LIT>::InitTilingData(const FusedLightningIndexe
     constInfo.nextTokens = INT64_MAX;
     constInfo.returnValue = false;
 
-    constInfo.outputLayout = LAYOUT_T; // 输出和输入形状一致
+    constInfo.outputLayout = LAYOUT_T;  // 输出和输入形状一致
     if (LAYOUT_T == LI_LAYOUT::TND) {
         constInfo.isAccumSeqS1 = true;
     }
@@ -256,10 +256,8 @@ __aicore__ inline void LIPreload<LIT>::GetS1S2ActualSeqLen(uint32_t bIdx, uint32
     const uint32_t queryEnd = actualSeqLengthsGmQ.GetValue(bIdx);
     const uint32_t queryStart = bIdx == 0U ? 0U : actualSeqLengthsGmQ.GetValue(bIdx - 1U);
     const int32_t state = requestStateGm.GetValue(bIdx);
-    if (queryEnd <= queryStart || queryEnd > totalQueries ||
-        queryEnd - queryStart > LIMConfig::MAX_ROUTES ||
-        (state != LIMConfig::REQUEST_STATE_NON_OFFLOAD &&
-         state != LIMConfig::REQUEST_STATE_FIRST_DECODE &&
+    if (queryEnd <= queryStart || queryEnd > totalQueries || queryEnd - queryStart > LIMConfig::MAX_ROUTES ||
+        (state != LIMConfig::REQUEST_STATE_NON_OFFLOAD && state != LIMConfig::REQUEST_STATE_FIRST_DECODE &&
          state != LIMConfig::REQUEST_STATE_STEADY) ||
         (state != LIMConfig::REQUEST_STATE_NON_OFFLOAD && offloadSeqLengthsGm.GetValue(bIdx) != actS2Size) ||
         actS2Size > constInfo.kSeqSize || actS2Size < actS1Size) {
@@ -365,8 +363,8 @@ __aicore__ void inline LIPreload<LIT>::SplitCore(uint32_t curCoreIdx, uint32_t &
                             info.isLD = true;
                         }
                         // 最后一个核处理的不是最后一个Batch，表明后面的Batch为空块(S2=0), 调整终点坐标以便清理输出
-                        if (coreIdx == coreNum - 1 && info.bN2End != constInfo.batchSize -1) {
-                            info.bN2End = constInfo.batchSize -1;
+                        if (coreIdx == coreNum - 1 && info.bN2End != constInfo.batchSize - 1) {
+                            info.bN2End = constInfo.batchSize - 1;
                             info.gS1End = 0;
                             info.s2End = 0;
                         }
@@ -397,16 +395,16 @@ __aicore__ inline void LIPreload<LIT>::DealActSeqLenIsZero(uint32_t bIdx, uint32
 
             for (uint32_t s1Idx = s1Start; s1Idx < s1Count; s1Idx++) {
                 uint64_t indiceOutOffset =
-                    (tBase + s1Idx) * constInfo.kHeadNum * constInfo.sparseCount + // T轴、s1轴偏移
-                    n2Idx * constInfo.sparseCount;                                 // N2轴偏移
+                    (tBase + s1Idx) * constInfo.kHeadNum * constInfo.sparseCount +  // T轴、s1轴偏移
+                    n2Idx * constInfo.sparseCount;                                  // N2轴偏移
                 vectorService.CleanInvalidOutput(indiceOutOffset);
             }
         } else if (constInfo.outputLayout == LI_LAYOUT::BSND) {
             for (uint32_t s1Idx = s1Start; s1Idx < constInfo.qSeqSize; s1Idx++) {
                 // B,S1,N2,K
                 uint64_t indiceOutOffset = bIdx * constInfo.qSeqSize * constInfo.kHeadNum * constInfo.sparseCount +
-                                           s1Idx * constInfo.kHeadNum * constInfo.sparseCount + // B轴、S1轴偏移
-                                           n2Idx * constInfo.sparseCount;                       // N2轴偏移
+                                           s1Idx * constInfo.kHeadNum * constInfo.sparseCount +  // B轴、S1轴偏移
+                                           n2Idx * constInfo.sparseCount;                        // N2轴偏移
                 vectorService.CleanInvalidOutput(indiceOutOffset);
             }
         }
@@ -414,30 +412,24 @@ __aicore__ inline void LIPreload<LIT>::DealActSeqLenIsZero(uint32_t bIdx, uint32
 }
 
 template <typename LIT>
-__aicore__ inline void LIPreload<LIT>::Init(__gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *weights,
-                                            __gm__ uint8_t *reqPoolEntries, __gm__ uint8_t *cacheSlots,
-                                            __gm__ uint8_t *actualSeqLengthsQ,
-                                            __gm__ uint8_t *actualSeqLengthsKey,
-                                            __gm__ uint8_t *offloadSeqLengthsKey,
-                                            __gm__ uint8_t *requestState,
-                                            __gm__ uint8_t *blockTable, __gm__ uint8_t *sparseIndices, __gm__ uint8_t *sparseValues,
-                                            __gm__ uint8_t *unionPair0, __gm__ uint8_t *unionPair1,
-                                            __gm__ uint8_t *scoreScratch, __gm__ uint8_t *thresholdScratch,
-                                            __gm__ uint8_t *routeMissCounts,
-                                            __gm__ uint8_t *workspace, const FusedLightningIndexerManageTilingData *__restrict tiling,
-                                            TPipe *tPipe)
+__aicore__ inline void LIPreload<LIT>::Init(
+    __gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *weights, __gm__ uint8_t *reqPoolEntries,
+    __gm__ uint8_t *cacheSlots, __gm__ uint8_t *actualSeqLengthsQ, __gm__ uint8_t *actualSeqLengthsKey,
+    __gm__ uint8_t *offloadSeqLengthsKey, __gm__ uint8_t *requestState, __gm__ uint8_t *blockTable,
+    __gm__ uint8_t *sparseIndices, __gm__ uint8_t *sparseValues, __gm__ uint8_t *unionPair0, __gm__ uint8_t *unionPair1,
+    __gm__ uint8_t *scoreScratch, __gm__ uint8_t *thresholdScratch, __gm__ uint8_t *routeMissCounts,
+    __gm__ uint8_t *workspace, const FusedLightningIndexerManageTilingData *__restrict tiling, TPipe *tPipe)
 {
     if ASCEND_IS_AIV {
-        tmpBlockIdx = GetBlockIdx(); // vec:0-47
+        tmpBlockIdx = GetBlockIdx();  // vec:0-47
         aiCoreIdx = tmpBlockIdx / 2;
     } else {
-        tmpBlockIdx = GetBlockIdx(); // cube:0-23
+        tmpBlockIdx = GetBlockIdx();  // cube:0-23
         aiCoreIdx = tmpBlockIdx;
     }
 
     InitTilingData(tiling);
-    InitActualSeqLen(actualSeqLengthsQ, actualSeqLengthsKey,
-                     offloadSeqLengthsKey, requestState);
+    InitActualSeqLen(actualSeqLengthsQ, actualSeqLengthsKey, offloadSeqLengthsKey, requestState);
 
     // 计算分核
     SplitCore(aiCoreIdx, usedCoreNum, splitCoreInfo);
@@ -473,10 +465,9 @@ __aicore__ inline void LIPreload<LIT>::Init(__gm__ uint8_t *query, __gm__ uint8_
         slotOutGm.SetGlobalBuffer((__gm__ int32_t *)sparseValues);
         weightsGm.SetGlobalBuffer((__gm__ K_T *)weights);
         vectorService.InitVec1GlobalTensor(mm1ResGm, vec1ResGm, vec1ParamGm, weightsGm, indiceOutGm, valueOutGm,
-                                           reqPoolEntriesGm, cacheSlotsGm, slotOutGm,
-                                           actualSeqLengthsGmQ, requestStateGm,
-                                           static_cast<uint32_t>(constInfo.batchSize),
-                                           unionPair0, unionPair1, scoreScratch, thresholdScratch, routeMissCounts);
+                                           reqPoolEntriesGm, cacheSlotsGm, slotOutGm, actualSeqLengthsGmQ,
+                                           requestStateGm, static_cast<uint32_t>(constInfo.batchSize), unionPair0,
+                                           unionPair1, scoreScratch, thresholdScratch, routeMissCounts);
     } else {
         matmulService.InitParams(constInfo);
         queryGm.SetGlobalBuffer((__gm__ Q_T *)query);
@@ -576,7 +567,7 @@ __aicore__ inline void LIPreload<LIT>::CalcRunInfo(uint32_t loop, uint32_t s2Loo
         if constexpr (LAYOUT_T == LI_LAYOUT::TND) {
             actualSeqQPrefixSum = (runInfo.bIdx <= 0) ? 0 : actualSeqLengthsGmQ.GetValue(runInfo.bIdx - 1);
             actualSeqKPrefixSum = (runInfo.bIdx <= 0) ? 0 : actualSeqLengthsGm.GetValue(runInfo.bIdx - 1);
-        } else { // BSND
+        } else {  // BSND
             actualSeqQPrefixSum = (runInfo.bIdx <= 0) ? 0 : runInfo.bIdx * constInfo.qSeqSize;
             actualSeqKPrefixSum = (runInfo.bIdx <= 0) ? 0 : runInfo.bIdx * constInfo.kSeqSize;
         }
@@ -588,12 +579,12 @@ __aicore__ inline void LIPreload<LIT>::CalcRunInfo(uint32_t loop, uint32_t s2Loo
         // B,S1,N1(N2,G)/T,N1(N2,G)
         weightsCoreOffset = actualSeqQPrefixSum * constInfo.qHeadNum + runInfo.n2Idx * constInfo.gSize;
         // B,S1,N2,k/T,N2,k
-        indiceOutCoreOffset = actualSeqQPrefixSum * constInfo.kHeadNum * constInfo.sparseCount +
-                              runInfo.n2Idx * constInfo.sparseCount;
+        indiceOutCoreOffset =
+            actualSeqQPrefixSum * constInfo.kHeadNum * constInfo.sparseCount + runInfo.n2Idx * constInfo.sparseCount;
     }
     runInfo.tensorQueryOffset = queryCoreOffset;
-    runInfo.tensorKeyOffset = keyCoreOffset + runInfo.s2Idx * constInfo.s2BaseSize * constInfo.kHeadNum
-    * constInfo.headDim;
+    runInfo.tensorKeyOffset =
+        keyCoreOffset + runInfo.s2Idx * constInfo.s2BaseSize * constInfo.kHeadNum * constInfo.headDim;
     runInfo.tensorWeightsOffset = weightsCoreOffset;
     runInfo.indiceOutOffset = indiceOutCoreOffset;
 }
@@ -614,13 +605,12 @@ template <typename LIT>
 __aicore__ inline void LIPreload<LIT>::ProcessInvalid()
 {
     if ASCEND_IS_AIV {
-        uint32_t aivCoreNum = GetBlockNum() * 2; // 2 means c:v = 1:2
+        uint32_t aivCoreNum = GetBlockNum() * 2;  // 2 means c:v = 1:2
         uint64_t queryRows = totalQueries;
         if constexpr (LAYOUT_T != LI_LAYOUT::TND) {
             queryRows = constInfo.batchSize * constInfo.qSeqSize;
         }
-        uint64_t totalOutputSize =
-            queryRows * constInfo.kHeadNum * constInfo.sparseCount;
+        uint64_t totalOutputSize = queryRows * constInfo.kHeadNum * constInfo.sparseCount;
         uint64_t singleCoreSize =
             LICommon::Align((totalOutputSize + aivCoreNum - 1) / aivCoreNum, GM_ALIGN_BYTES / sizeof(OUT_T));
         uint64_t baseSize = tmpBlockIdx * singleCoreSize;
@@ -639,7 +629,7 @@ __aicore__ inline void LIPreload<LIT>::ProcessInvalid()
                 GlobalTensor<uint16_t> valueOut = valueOutGmTmp[baseSize];
 
                 uint16_t negInf = 0;
-                if constexpr(std::is_same<K_T, float16_t>::value) {
+                if constexpr (std::is_same<K_T, float16_t>::value) {
                     negInf = 0xFC00;
                 } else {
                     negInf = 0xFF80;
@@ -724,5 +714,5 @@ __aicore__ inline void LIPreload<LIT>::ProcessDecode()
         }
     }
 }
-} // namespace LIKernel
-#endif // LIGHTNING_INDEXER_KERNEL_H
+}  // namespace LIKernel
+#endif  // LIGHTNING_INDEXER_KERNEL_H

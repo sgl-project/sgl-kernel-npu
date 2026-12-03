@@ -45,23 +45,19 @@ __aicore__ inline uint64_t ScoreOffset(uint64_t blockNum, uint64_t headNum, uint
     return Pair1Offset(blockNum, headNum, batch) + batch * PAIR_CAPACITY * sizeof(float);
 }
 
-__aicore__ inline uint64_t ThresholdOffset(uint64_t blockNum, uint64_t headNum,
-                                            uint64_t batch, uint64_t totalQueries,
-                                            uint64_t sourceCapacity)
+__aicore__ inline uint64_t ThresholdOffset(uint64_t blockNum, uint64_t headNum, uint64_t batch, uint64_t totalQueries,
+                                           uint64_t sourceCapacity)
 {
-    return ScoreOffset(blockNum, headNum, batch) +
-           totalQueries * ScoreStride(sourceCapacity) * sizeof(float);
+    return ScoreOffset(blockNum, headNum, batch) + totalQueries * ScoreStride(sourceCapacity) * sizeof(float);
 }
 
-__aicore__ inline uint64_t RouteCountOffset(uint64_t blockNum, uint64_t headNum,
-                                             uint64_t batch, uint64_t totalQueries,
-                                             uint64_t sourceCapacity)
+__aicore__ inline uint64_t RouteCountOffset(uint64_t blockNum, uint64_t headNum, uint64_t batch, uint64_t totalQueries,
+                                            uint64_t sourceCapacity)
 {
-    return ThresholdOffset(blockNum, headNum, batch, totalQueries,
-                           sourceCapacity) +
+    return ThresholdOffset(blockNum, headNum, batch, totalQueries, sourceCapacity) +
            totalQueries * THRESHOLD_STRIDE * sizeof(float);
 }
 
-} // namespace MtpWorkspace
+}  // namespace MtpWorkspace
 
 #endif

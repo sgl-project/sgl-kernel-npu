@@ -116,6 +116,10 @@ def _check_lim(args, resident, length=LENGTH):
         )
 
 
+def test_query_width_capability():
+    assert torch.ops.npu.lim_full_visible_max_query_width() == 14
+
+
 def test_lim_q4_c12288_rejects_truncated_offload_length():
     """Offloaded rows must select over the complete actual key length."""
     args = _lim_case()
