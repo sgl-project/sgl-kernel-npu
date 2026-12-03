@@ -93,12 +93,14 @@ def test_unidex_copy_registered_shm(direction, width, dtype):
         unidex_copy_inplace,
     )
 
-    impl, _ = get_test_impls()
+    impl, impl_ref = get_test_impls()
     require_test_impl(unidex_copy_inplace, impl)
     if impl not in ("auto", "ascendc"):
         pytest.skip("Registered host memory requires AscendC")
+    check_acc = not get_skip_acc_check()
+    if check_acc:
+        require_distinct_impls(unidex_copy_inplace, impl, impl_ref)
     device_id = torch.npu.current_device()
-    require_distinct_impls(unidex_copy_inplace, impl, "torch_native")
     source_cpu = torch.arange(4 * width, dtype=torch.int32, device="cpu")
     source_cpu = source_cpu.to(dtype).reshape(4, width)
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
@@ -137,7 +139,7 @@ def test_unidex_copy_registered_shm(direction, width, dtype):
         )
         torch.npu.synchronize()
         assert result is dst
-        if not get_skip_acc_check():
+        if check_acc:
             expected = torch.full_like(source_cpu, -1)
             unidex_copy_inplace(
                 source_cpu,
@@ -147,7 +149,7 @@ def test_unidex_copy_registered_shm(direction, width, dtype):
                 mask.cpu(),
                 1,
                 1,
-                impl="torch_native",
+                impl=impl_ref,
             )
             assert_accuracy(dst.cpu(), expected, exact)
     finally:
