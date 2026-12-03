@@ -404,7 +404,7 @@ def _conv_state_rollback_persistent_kernel(
 
         step_idx = tl.load(STEP_IDX_ptr + i_b).to(tl.int64)
         shift = (DRAFT_NUM - 1) - step_idx
-        if step_idx >= 0 and shift > 0 and shift < WIN_LEN:
+        if (step_idx >= 0) & (shift > 0) & (shift < WIN_LEN):
             slot = tl.load(STATE_IDX_ptr + i_b).to(tl.int64)
             if slot >= 0:
                 d_idx = i_d * BLOCK_D + offs_d
@@ -566,7 +566,7 @@ def _copy_tracked_conv_states_kernel(
         if step >= 0:
             src = tl.load(SRC_SLOTS_ptr + i_b).to(tl.int64)
             dst = tl.load(DST_SLOTS_ptr + i_b).to(tl.int64)
-            if src >= 0 and dst >= 0 and src != dst:
+            if (src >= 0) & (dst >= 0) & (src != dst):
                 base = tl.cast(i_l, tl.int64) * layer_stride
                 src_base = base + src * slot_stride
                 dst_base = base + dst * slot_stride
