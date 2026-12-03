@@ -1,4 +1,4 @@
-"""Eager PyTorch reference for Ascend950 FP8 LIM."""
+"""Eager PyTorch reference for arch35 FP8 LIM."""
 
 from itertools import islice, pairwise
 

@@ -42,7 +42,7 @@ def fused_quant_lightning_indexer_manage_full_visible(
 
 ## 功能
 
-在 Ascend950 上使用 FP8 索引键计算因果 TopK，更新 resident slot map，并为每个请求生成一份拷贝计划。查询采用 TND 布局，索引键每页 128 个 token。算子原地写入 slot map、TopK 和 miss 输出。
+在 arch35 上使用 FP8 索引键计算因果 TopK，更新 resident slot map，并为每个请求生成一份拷贝计划。查询采用 TND 布局，索引键每页 128 个 token。算子原地写入 slot map、TopK 和 miss 输出。
 
 每个候选键的分数等于其 key scale 乘以各头得分之和。每头先对 FP8 查询和键做点积并取正部，再乘以该头的权重和 query scale。LIM 在因果可见范围内按转换为 BF16 的分数排序。
 

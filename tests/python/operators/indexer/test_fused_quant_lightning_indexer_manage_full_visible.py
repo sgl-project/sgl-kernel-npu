@@ -63,7 +63,7 @@ def test_arch35_fused_lim_matches_torch_native_topk_and_resident_plan(
     import acl
 
     if not torch.npu.is_available() or acl.rt.get_device_info(0, 601) != (3510, 0):
-        pytest.skip("Ascend950 required")
+        pytest.skip("arch35 required")
     device = "npu:0"
     dtype = torch.int32
     capacity, page, top_k = 8192, 128, 2048

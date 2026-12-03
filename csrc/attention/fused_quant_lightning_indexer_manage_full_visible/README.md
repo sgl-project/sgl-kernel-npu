@@ -2,7 +2,7 @@
 
 `fused_quant_lightning_indexer_manage_full_visible` runs FP8
 index scoring, per-query causal TopK, and shared request residency management
-in one Ascend950 launch. The arch35 kernel schedules work by batch and uses
+in one arch35 launch. The arch35 kernel schedules work by batch and uses
 216 KiB of SIMT local memory.
 
 For the public Python API and usage example, see the
@@ -33,7 +33,7 @@ The operator launches on the caller's current NPU stream. When sharing tensors
 across streams, the caller must order producer and consumer work and keep
 the underlying storage alive until the launch stream is done using it.
 
-Build and test the Ascend950 operator independently.
+Build and test the arch35 operator independently.
 
 ```bash
 python3 setup.py --arch-version 3510 --ops fused_quant_lightning_indexer_manage_full_visible --without-third-party

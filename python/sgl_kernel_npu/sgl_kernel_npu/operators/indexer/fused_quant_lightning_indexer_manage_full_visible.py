@@ -1,4 +1,4 @@
-"""Public Ascend950 HiSparse operator."""
+"""Public arch35 HiSparse operator."""
 
 import torch
 
