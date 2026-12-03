@@ -6,8 +6,10 @@ from sgl_kernel_npu.operators.indexer import (
 
 from tests.python.utils.common import (
     get_skip_acc_check,
+    get_test_impls,
     make_executor,
     require_distinct_impls,
+    require_test_impl,
 )
 from tests.python.utils.performance import check_performance
 
@@ -62,9 +64,18 @@ def test_arch35_fused_lim_matches_torch_native_topk_and_resident_plan(
     pytest.importorskip("torch_npu")
     import acl
 
-    if not torch.npu.is_available() or acl.rt.get_device_info(0, 601) != (3510, 0):
+    device_index = torch.npu.current_device()
+    if acl.rt.get_device_info(device_index, 601) != (3510, 0):
         pytest.skip("arch35 required")
-    device = "npu:0"
+    device = torch.device("npu", device_index)
+    impl, impl_ref = get_test_impls()
+    op = fused_quant_lightning_indexer_manage_full_visible
+    require_test_impl(op, impl)
+    if impl not in ("auto", "ascendc"):
+        pytest.skip("The device test requires AscendC")
+    compare_reference = not get_skip_acc_check()
+    if compare_reference:
+        require_distinct_impls(op, impl, impl_ref)
     dtype = torch.int32
     capacity, page, top_k = 8192, 128, 2048
     short_length = 16 if long_length < 131072 else 4097
@@ -113,10 +124,6 @@ def test_arch35_fused_lim_matches_torch_native_topk_and_resident_plan(
     q_index_cpu = li_query.to(torch.float8_e4m3fn)
     q_index = q_index_cpu.to(device)
     state = torch.tensor([-3, -2], dtype=dtype, device=device)
-    op = fused_quant_lightning_indexer_manage_full_visible
-    compare_reference = not get_skip_acc_check()
-    if compare_reference:
-        require_distinct_impls(op, "ascendc", "torch_native")
     args = (
         q_index,
         weights,
@@ -139,11 +146,11 @@ def test_arch35_fused_lim_matches_torch_native_topk_and_resident_plan(
     )
 
     if graph:
-        op(*args)
+        op(*args, impl=impl)
         torch.npu.synchronize()
         capture = torch.npu.NPUGraph()
         with torch.npu.graph(capture):
-            op(*args)
+            op(*args, impl=impl)
     resident_by_slot = {}
     for step in range(4):
         if step == 1:
@@ -169,13 +176,13 @@ def test_arch35_fused_lim_matches_torch_native_topk_and_resident_plan(
                 pool_entries.cpu(),
                 torch.full(source_map.shape, -1, dtype=dtype),
                 *reference_outputs,
-                impl="torch_native",
+                impl=impl_ref,
             )
             reference_topk_cpu = reference_outputs[0].tolist()
         if graph:
             capture.replay()
         else:
-            op(*args)
+            op(*args, impl=impl)
         short_count, count = miss_counts.tolist()
         assert short_count == 0
         assert 0 <= count <= capacity
@@ -270,8 +277,8 @@ def test_arch35_fused_lim_matches_torch_native_topk_and_resident_plan(
         executor = make_executor(
             op,
             args,
-            impl="ascendc",
-            impl_ref="torch_native",
+            impl=impl,
+            impl_ref=impl_ref,
             accuracy_checked=compare_reference,
         )
         check_performance(executor, enable_perf=(width, long_length) in perf_shapes)
