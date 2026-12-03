@@ -42,7 +42,7 @@ def fused_quant_lightning_indexer_manage_full_visible(
 
 ## Description
 
-Compute causal TopK from FP8 index keys, update the resident slot map, and publish one copy plan per request on Ascend950. Inputs use TND query rows and page-128 index keys. The operator writes the slot map, TopK routes, and miss outputs in place.
+Compute causal TopK from FP8 index keys, update the resident slot map, and publish one copy plan per request on arch35. Inputs use TND query rows and page-128 index keys. The operator writes the slot map, TopK routes, and miss outputs in place.
 
 The score for a query row and a candidate key is the key scale times the sum over heads of the positive FP8 dot product multiplied by the head weight and query scale. LIM ranks the BF16-rounded scores within the causal prefix.
 

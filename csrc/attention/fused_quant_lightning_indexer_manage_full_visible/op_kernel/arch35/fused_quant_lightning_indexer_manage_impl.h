@@ -1,5 +1,5 @@
 /**
- * Ascend950 full-visible C8 LightningIndexer and residency management.
+ * arch35 full-visible C8 LightningIndexer and residency management.
  * Short requests publish identity slots without initializing the source map.
  * Sparse requests start with first fill before entering the steady state.
  */
