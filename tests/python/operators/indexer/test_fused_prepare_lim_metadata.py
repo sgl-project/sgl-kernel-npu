@@ -92,3 +92,24 @@ def test_fused_prepare_lim_metadata(batch, cols, q):
             )
         executor.accuracy_checked = True
     check_performance(executor, enable_perf=batch == 16)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "mapped",
+    [
+        pytest.param(False, id="no-mapping"),
+        pytest.param(True, id="mapped-resident-output"),
+    ],
+)
+def test_fused_prepare_lim_metadata_default_outputs(mapped):
+    from sgl_kernel_npu.operators.indexer import fused_prepare_lim_metadata
+
+    data = generate_data(4, 7, 1)
+    del data["resident_safe_slots"], data["resident_rows"]
+    if not mapped:
+        del data["request_to_resident"]
+    executor = make_executor(fused_prepare_lim_metadata, kwargs=data)
+    executor()
+    expected = [4, 3, 2, 1] if mapped else [4, 1, 2, 3]
+    assert_accuracy(data["safe_slots"], torch.tensor(expected, dtype=torch.int32))

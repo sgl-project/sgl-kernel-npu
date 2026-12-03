@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| triton | 未验证 | 未验证 |
-| torch_native | 未验证 | 未验证 |
+| triton | 支持 | 支持 |
+| torch_native | 支持 | 支持 |
 
 ## 接口
 

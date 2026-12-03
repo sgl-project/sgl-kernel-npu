@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| triton | Unverified | Unverified |
-| torch_native | Unverified | Unverified |
+| triton | Supported | Supported |
+| torch_native | Supported | Supported |
 
 ## Signature
 
@@ -62,12 +62,12 @@ Prepares LIM request metadata and page tables in place; invalid requests use sen
 | `cache_sizes` | [B] int32 output cache sizes |
 | `capacity` | int cache capacity |
 | `request_rows` | int request row count, excluding sentinel |
-| `query_width` | int number of queries per request |
-| `positions` | optional contiguous integer positions, with B × query_width elements |
-| `resident_safe_slots` | optional [B] int32 output resident IDs |
-| `request_to_resident` | optional [request_rows] int32 mapping |
-| `resident_rows` | optional int resident row count, excluding sentinel |
-| `impl` | str backend: auto, triton or torch_native |
+| `query_width` | int number of queries per request, default 1 |
+| `positions` | optional contiguous integer positions, with B × query_width elements, default None |
+| `resident_safe_slots` | optional [B] int32 output resident IDs, default None |
+| `request_to_resident` | optional [request_rows] int32 mapping, default None |
+| `resident_rows` | optional int resident row count, excluding sentinel, default None |
+| `impl` | str backend: auto (default), triton or torch_native |
 
 Returns `None`; output tensors are modified in place. Tensors are contiguous and on the same device unless otherwise stated.
 
@@ -77,7 +77,15 @@ supplied. Otherwise the operator uses `seq_lens`. Valid sparse rows use state
 length, or `-2` on first fill or rollback. Short and invalid rows use `-3`.
 Invalid rows take the request and resident sentinel indices and a length of
 zero. The operator copies the intersecting page table columns and zeros any
-trailing destination columns.
+trailing destination columns. A row is valid when its request and resident slots
+are positive and within their respective row counts, and both active and visible
+lengths are positive. A valid row is sparse when its visible length reaches
+`capacity`. Sparse rows write the visible length to `next_prefixes` and capacity
+to `cache_sizes`; other rows write -1 and 0 respectively.
+
+`resident_rows` defaults to `request_rows`. If `resident_safe_slots` is omitted,
+`safe_slots` receives the resident IDs. Supply both outputs when using a mapping
+and the request IDs are needed separately. B, D and `query_width` must be positive.
 
 ## triton backend
 
