@@ -31,9 +31,19 @@ def looplm_dual_bank_sparse_attention(
     *,
     impl="auto",
     current_block_table=None,
+    return_stats=True,
 ):
     ...
 ```
+
+`actual_seq_qlen` 为**累积** query 长度（Ascend `actual_seq_lengths_query`
+约定）：第 `b` 项是请求 `b` 的 query 行在拉平 TND buffer 中的右端点，即请求
+`b` 占据 `[actual_seq_qlen[b-1], actual_seq_qlen[b])`，最后一项之后的行是
+padding。SGLang 的注意力元数据本来就是这个形式；算子直接读取，不再对它做任何
+元数据算子。
+
+`return_stats=False` 时只返回 `out`（与三元组里的 `out` 逐位相同），并跳过
+softmax max/sum 及其分配。
 
 `current_block_table` 是 bank 2（current bank）自己的页表：hybrid SWA 下当前层
 位于 window 子池，页号空间与全量池不同、表宽也可能不同，必须单独传入；
@@ -43,7 +53,8 @@ def looplm_dual_bank_sparse_attention(
 `torch_native`；指定 `impl="cce"` 使用融合 CCE 实现，`torch_native`
 使用 PyTorch 参考实现。原实现不可用时直接报错，不会回退到其他实现。
 
-CCE 注册名为 `torch.ops.cce.looplm_dual_bank_sparse_attention`。建议使用
+CCE 注册名为 `torch.ops.cce.looplm_dual_bank_sparse_attention`（三个输出）和
+`torch.ops.cce.looplm_dual_bank_sparse_attention.out_only`（仅 `out`）。建议使用
 上述公开函数，保留代际检查与实现选择。
 
 ## 功能说明
@@ -74,10 +85,12 @@ lse       = max(scores) + log(sum(exp(scores - max(scores))))
 即自然对数 LSE。全部被屏蔽的行返回 `out=0`、`softmax_max=-inf`、
 `softmax_sum=0`。
 
-TND buffer 末尾允许携带 DP/graph padding 行（`t ≥ sum(actual_seq_qlen)`
+TND buffer 末尾允许携带 DP/graph padding 行（`t ≥ actual_seq_qlen[-1]`
 的行）：所有实现都会计算这些行（读取经 clamp 保持安全）并把它们的输出
 掩码为 `out=0`、`softmax_max=-inf`、`softmax_sum=0`，与全屏蔽行一致，
 不会把无意义数值送入下游集合通信；调用方也可以在调用前后自行裁掉。
+`actual_seq_qlen` 的数值不会在 host 侧读取（不同步，图安全）：它必须是
+非递减的 int32 且最后一项不超过 `T`，这是调用方保证。
 
 ## 参数与返回值
 
@@ -97,16 +110,17 @@ query head 数，`D` 为 latent 维度（kv_lora_rank），`D_r` 为 rope 维度
 | `window_indices` | `[T, 1, W]` | INT32 | bank 2 逻辑位置（因果滑窗），`-1` 屏蔽。 |
 | `block_table` | `[B, max_pages]` | INT32 | bank 1（prefix，全量池）的请求到物理页映射。 |
 | `current_block_table` | `[B, max_pages_cur]` | INT32，默认同 `block_table` | bank 2（current）的页表；hybrid SWA 下为 window 子池表，表宽可不同。 |
-| `actual_seq_qlen` | `[B]` | INT32 | 各请求 query 长度（TND 变长）；总和 ≤ T，末尾超出行为 padding。 |
+| `actual_seq_qlen` | `[B]` | INT32 | **累积** query 长度：第 `b` 项是请求 `b` 的 TND 行右端点（`[ends[b-1], ends[b])`）；非递减，最后一项 ≤ T，其后为 padding。 |
 | `actual_seq_lengths_kv` | `[B]` | INT32 | 各请求有效 KV 长度。 |
 | `scale` | — | float | softmax 缩放系数，有限正数。 |
 | `impl` | — | `"auto"` | 仅关键字参数：`auto`、`cce`、`torch_native`。 |
+| `return_stats` | — | `True` | 仅关键字参数。`False` 时只返回 `out`，跳过 softmax max/sum。 |
 
 | 返回值 | 形状 | 类型 |
 | --- | --- | --- |
 | `attention_out` | `[T, H, D]` | 同 `query` |
-| `softmax_max` | `[1, T, H]` | FP32 |
-| `softmax_sum` | `[1, T, H]` | FP32 |
+| `softmax_max` | `[1, T, H]` | FP32（`return_stats=False` 时不返回） |
+| `softmax_sum` | `[1, T, H]` | FP32（`return_stats=False` 时不返回） |
 
 ### build_loop_window_indices
 

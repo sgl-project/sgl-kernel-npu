@@ -23,6 +23,7 @@ from sgl_kernel_npu.implementation.torch_native.attention.looplm_dual_bank_spars
     build_q_prefix,
     looplm_single_bank_sparse_attention,
     pages_for_length,
+    q_prefix_from_ends,
     request_of_row_from_prefix,
     resolve_paged_indices,
 )
@@ -329,7 +330,12 @@ def generate_dual_bank_data(
         "current_kv": torch.randn(pool_pages, page_size, 1, d, dtype=dtype),
         "current_kr": torch.randn(pool_pages, page_size, 1, dr, dtype=dtype),
         "block_table": block_table,
-        "actual_seq_qlen": torch.tensor(q_lens, dtype=torch.int32),
+        # Raw per-request rows (fixture bookkeeping for the oracles) next to
+        # the operator contract: CUMULATIVE query lengths, inclusive row ends.
+        "q_lens": torch.tensor(q_lens, dtype=torch.int32),
+        "actual_seq_qlen": torch.tensor(q_lens, dtype=torch.int64)
+        .cumsum(0)
+        .to(torch.int32),
         "actual_seq_lengths_kv": torch.tensor(kv_lens, dtype=torch.int32),
         "scale": 1.0 / 16.0,
     }
@@ -348,7 +354,7 @@ def generate_dual_bank_data(
             offset += pages_per_req[b]
         data["current_block_table"] = current_table
     request_of_row = request_of_row_from_prefix(
-        build_q_prefix(data["actual_seq_qlen"]), tokens
+        q_prefix_from_ends(data["actual_seq_qlen"]), tokens
     )
     topk_indices = torch.full((tokens, 1, topk), -1, dtype=torch.int32)
     for t in range(tokens):
@@ -383,24 +389,26 @@ def generate_dual_bank_data(
     return data
 
 
-def _naive_union_softmax(data, banks):
+def _naive_union_softmax(data, banks, request_of_row=None):
     """Independent oracle: per-token single-pass softmax over the union of
     both banks' valid KV. Python-side row resolution, no shared code with
     the reference's resolve_paged_indices / two-pass LSE merge.
+    ``request_of_row`` overrides the derived ownership (hand-pinned cases).
     """
     query, query_rope = data["query"], data["query_rope"]
     tokens, heads, d = query.shape
     page_size = data["prefix_kv"].shape[1]
     kv_lens = data["actual_seq_lengths_kv"].long()
     block_table = data["block_table"]
-    request_of_row = request_of_row_from_prefix(
-        build_q_prefix(data["actual_seq_qlen"]), tokens
-    )
+    if request_of_row is None:
+        request_of_row = request_of_row_from_prefix(
+            q_prefix_from_ends(data["actual_seq_qlen"]), tokens
+        )
     q = torch.cat([query.float(), query_rope.float()], dim=-1)
     out = torch.zeros(tokens, heads, d)
     maxs = torch.full((tokens, heads), float("-inf"))
     sums = torch.zeros(tokens, heads)
-    real_rows = int(data["actual_seq_qlen"].sum())
+    real_rows = int(data["q_lens"].sum())
     for t in range(tokens):
         if t >= real_rows:
             continue  # padding row: stays out=0 / max=-inf / sum=0
@@ -432,7 +440,7 @@ def _naive_union_softmax(data, banks):
     return out.to(query.dtype), maxs.unsqueeze(0), sums.unsqueeze(0)
 
 
-def _call_public(data, impl="torch_native"):
+def _call_public(data, impl="torch_native", **kwargs):
     from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
 
     return looplm_dual_bank_sparse_attention(
@@ -450,6 +458,7 @@ def _call_public(data, impl="torch_native"):
         data["scale"],
         impl=impl,
         current_block_table=data.get("current_block_table"),
+        **kwargs,
     )
 
 
@@ -616,8 +625,11 @@ def test_build_loop_window_indices():
 
 def test_structure_rejections():
     data = generate_dual_bank_data(q_lens=[2], kv_lens=[6])
-    with pytest.raises(ValueError, match="actual_seq_qlen"):
-        _call_public({**data, "actual_seq_qlen": torch.tensor([3], dtype=torch.int32)})
+    # One entry per block-table row, whatever the values hold.
+    with pytest.raises(ValueError, match="one entry per block_table row"):
+        _call_public(
+            {**data, "actual_seq_qlen": torch.tensor([2, 2], dtype=torch.int32)}
+        )
     with pytest.raises(ValueError, match="scale"):
         _call_public({**data, "scale": -1.0})
     # The current bank's table must be int32 and share block_table's batch; its
@@ -640,7 +652,8 @@ def test_padding_rows_masked():
         q_lens=[2, 2], kv_lens=[11, 6], page_size=4, pad_rows=3
     )
     assert data["query"].shape[0] == 7
-    assert int(data["actual_seq_qlen"].sum()) == 4
+    assert data["actual_seq_qlen"].tolist() == [2, 4]  # cumulative row ends
+    assert int(data["q_lens"].sum()) == 4
     out, m, s = _call_public(data)
     assert_accuracy((out, m, s), _naive_dual(data), standard=_STD)
     assert out[4:].abs().max().item() == 0
@@ -657,11 +670,95 @@ def test_padding_rows_masked():
 
 
 def test_structure_allows_trailing_padding():
-    # sum(actual_seq_qlen) < T is legal (padding); sum > T still raises.
+    # actual_seq_qlen[-1] < T is legal padding. The last end lives on device
+    # and is never read on the host (no sync, graph-safe): an end past T just
+    # makes every row a real row. Only the entry COUNT is a structural check.
     data = generate_dual_bank_data(q_lens=[2], kv_lens=[6], pad_rows=2)
-    _call_public(data)  # must not raise
-    with pytest.raises(ValueError, match="actual_seq_qlen"):
-        _call_public({**data, "actual_seq_qlen": torch.tensor([6], dtype=torch.int32)})
+    assert data["actual_seq_qlen"].tolist() == [2]
+    out, m, s = _call_public(data)  # must not raise
+    assert out.shape[0] == 4 and out[2:].abs().max().item() == 0
+    with pytest.raises(ValueError, match="one entry per block_table row"):
+        _call_public(
+            {**data, "actual_seq_qlen": torch.tensor([2, 2], dtype=torch.int32)}
+        )
+
+
+# ---------------------------------------------------------------------------
+# Cumulative query lengths: the operator contract, and its equivalence with
+# the raw-length prefix sum the adapter used to build on device.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw", [[2, 1], [3, 5], [2, 0, 2], [0, 0], [64], [1, 1, 1], [2, 1, 0, 0]]
+)
+def test_cumulative_ends_match_raw_prefix_sum(raw):
+    """``q_prefix_from_ends(cumsum(raw)) == build_q_prefix(raw)``: the array
+    the kernel now reads directly IS the one the old adapter computed."""
+    raw_t = torch.tensor(raw, dtype=torch.int32)
+    ends = raw_t.cumsum(0).to(torch.int32)
+    assert torch.equal(q_prefix_from_ends(ends), build_q_prefix(raw_t))
+
+
+def test_cumulative_contract_row_ownership():
+    """Hand-pinned ownership: request b owns rows [ends[b-1], ends[b]); rows
+    at or past the last end are padding.
+
+    The request ids are written out by hand, so this pins the cumulative
+    meaning itself rather than comparing two derivations of it. Request 0 has
+    a 5-token KV and request 1 a 300-token one, so a swapped or shifted row
+    reads the other request's pool through the other page-table row.
+    """
+    data = generate_dual_bank_data(
+        q_lens=[1, 2],
+        kv_lens=[5, 300],
+        heads=4,
+        d=32,
+        dr=16,
+        topk=8,
+        window=4,
+        page_size=4,
+        pad_rows=2,
+        seed=3,
+    )
+    assert data["actual_seq_qlen"].tolist() == [1, 3]  # cumulative, not raw [1, 2]
+    got = _call_public(data)
+    right = _naive_union_softmax(data, _BANKS(data), torch.tensor([0, 1, 1, 1, 1]))
+    assert_accuracy(got, right, standard=_STD)
+    # The pin has teeth: any other ownership gives a different real-row result.
+    for wrong in ([1, 0, 0, 0, 0], [0, 0, 1, 1, 1], [1, 1, 0, 0, 0]):
+        other = _naive_union_softmax(data, _BANKS(data), torch.tensor(wrong))
+        assert not torch.allclose(got[0][:3].float(), other[0][:3].float())
+
+
+def _BANKS(data):
+    return [
+        (
+            data["prefix_kv"],
+            data["prefix_kr"],
+            data["topk_indices"],
+            data["block_table"],
+        ),
+        (
+            data["current_kv"],
+            data["current_kr"],
+            data["window_indices"],
+            data.get("current_block_table", data["block_table"]),
+        ),
+    ]
+
+
+def test_return_stats_out_is_identical():
+    """``return_stats=False`` returns ``out`` alone, bit-identical to the
+    ``out`` of the 3-tuple, padding rows included."""
+    data = generate_dual_bank_data(
+        q_lens=[2, 2], kv_lens=[11, 6], page_size=4, pad_rows=1
+    )
+    out, m, s = _call_public(data)
+    only = _call_public(data, return_stats=False)
+    assert isinstance(only, torch.Tensor)
+    assert torch.equal(only, out)
+    assert out[4:].abs().max().item() == 0
 
 
 # ---------------------------------------------------------------------------
@@ -690,13 +787,13 @@ def _kernel_frame_model(data, tile):
     page_size = data["prefix_kv"].shape[1]
     kv_lens = data["actual_seq_lengths_kv"].long()
     request_of_row = request_of_row_from_prefix(
-        build_q_prefix(data["actual_seq_qlen"]), tokens
+        q_prefix_from_ends(data["actual_seq_qlen"]), tokens
     )
     q = torch.cat([query.float(), query_rope.float()], dim=-1)
     out = torch.zeros(tokens, heads, d)
     maxs = torch.full((tokens, heads), float("-inf"))
     sums = torch.zeros(tokens, heads)
-    real_rows = int(data["actual_seq_qlen"].sum())
+    real_rows = int(data["q_lens"].sum())
     for t in range(tokens):
         b = int(request_of_row[t])
         padding = t >= real_rows  # kernel forces the bias fully masked
@@ -1207,26 +1304,11 @@ def _pack_pools(
     return packed, storages
 
 
-def _call_cce(data):
+def _call_cce(data, **kwargs):
     """``impl="cce"`` whatever the host arch resolves ``auto`` to."""
     from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
 
-    return looplm_dual_bank_sparse_attention(
-        data["query"],
-        data["query_rope"],
-        data["prefix_kv"],
-        data["prefix_kr"],
-        data["current_kv"],
-        data["current_kr"],
-        data["topk_indices"],
-        data["window_indices"],
-        data["block_table"],
-        data["actual_seq_qlen"],
-        data["actual_seq_lengths_kv"],
-        data["scale"],
-        impl="cce",
-        current_block_table=data.get("current_block_table"),
-    )
+    return _call_public(data, impl="cce", **kwargs)
 
 
 def _check_cce_accuracy(data):
@@ -1267,9 +1349,15 @@ def test_torch_native_packed_pool_views_match_dense(layers):
         q_lens=[2, 1], kv_lens=[300, 200], page_size=128, **CCE_DIMS
     )
     packed, _ = _pack_pools(dense, **layers)
-    assert packed["prefix_kv"].stride(1) == 576 * layers["prefix_layers"]
-    assert packed["current_kr"].stride(1) == 576 * layers["current_layers"]
-    assert packed["current_kr"].storage_offset() == layers["current_slot"] * 576 + 64
+    prefix_layers = layers["prefix_layers"]
+    current_layers = layers["current_layers"]
+    prefix_slot = layers.get("prefix_slot", 0)
+    current_slot = layers.get("current_slot", 0)
+    assert packed["prefix_kv"].stride(1) == 576 * prefix_layers
+    assert packed["current_kr"].stride(1) == 576 * current_layers
+    # The rope view starts after the 512-wide latent of the same layer slot.
+    assert packed["prefix_kr"].storage_offset() == prefix_slot * 576 + 512
+    assert packed["current_kr"].storage_offset() == current_slot * 576 + 512
     _assert_same(_call_public(dense), _call_public(packed))
 
 
@@ -1389,6 +1477,46 @@ def test_cce_pool_pitch_rejections():
     assert misaligned["prefix_kv"].stride(1) == 584
     with pytest.raises(RuntimeError, match="multiple of 16 elements"):
         _call_cce(misaligned)
+
+
+@requires_npu
+def test_cce_return_stats_bitwise():
+    """``out`` does not depend on the statistics fold: the out-only launch
+    (null max/sum) is bit-identical to the 3-output launch, on strided pools
+    as well as dense ones."""
+    dense = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            pad_rows=2,
+            **CCE_DIMS,
+        )
+    )
+    packed, _ = _pack_pools(dense, prefix_layers=3, current_layers=1)
+    for name, data in (("dense", dense), ("strided", packed)):
+        out, _, _ = _call_cce(data)
+        only = _call_cce(data, return_stats=False)
+        assert isinstance(only, torch.Tensor), name
+        assert torch.equal(only, out), name
+        assert float(only[3:].float().abs().max()) == 0.0, name  # padding rows
+
+
+@requires_npu
+def test_cce_cumulative_ends_empty_request():
+    """Cumulative ends with a flat tail (a request owning no rows, the padded
+    decode batch) and with row ends that differ from raw lengths."""
+    data = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[1, 2, 0, 0],
+            kv_lens=[3000, 2600, 128, 1],
+            page_size=128,
+            separate_current_table=True,
+            **CCE_DIMS,
+        )
+    )
+    assert data["actual_seq_qlen"].tolist() == [1, 3, 3, 3]
+    _check_cce_accuracy(data)
 
 
 # ---------------------------------------------------------------------------
@@ -1528,6 +1656,7 @@ def _two_pass_dual_bank(
     actual_seq_qlen,
     actual_seq_lengths_kv,
     scale,
+    q_lens=None,
     *,
     impl="two_pass",
 ):
@@ -1535,20 +1664,23 @@ def _two_pass_dual_bank(
 
     ``window_indices`` only lends its width: the window is rebuilt from the
     request positions with trailing -1 sentinels, which the Ascend kernel
-    requires. ``impl`` is accepted for make_executor compatibility and
-    ignored. A fully-masked row (every bank entry -1) is outside this flow's
-    contract -- production rows always keep their current position -- so
-    comparisons must not use the generator's mask_all_rows.
+    requires. ``actual_seq_qlen`` is the operator contract's CUMULATIVE query
+    lengths -- what sglang hands over natively; ``q_lens`` is the fixture's
+    raw bookkeeping and is ignored. ``impl`` is accepted for make_executor
+    compatibility and ignored. A fully-masked row (every bank entry -1) is
+    outside this flow's contract -- production rows always keep their current
+    position -- so comparisons must not use the generator's mask_all_rows.
     """
-    del impl
+    del impl, q_lens
     tokens, num_heads, latent = query.shape
     if tokens == 0:
         return query.new_empty((0, num_heads, latent))
     device = query.device
     window = window_indices.shape[-1]
-    q_lens = [int(q) for q in actual_seq_qlen.tolist()]
+    ends = [int(e) for e in actual_seq_qlen.tolist()]
+    q_lens = [end - start for start, end in zip([0] + ends[:-1], ends)]
     kv_lens = [int(k) for k in actual_seq_lengths_kv.tolist()]
-    real_rows = sum(q_lens)
+    real_rows = ends[-1]
     # Decode-style positions: each request's rows are its last q_len
     # positions; padding rows (past real_rows) read position 0.
     positions = (
@@ -1563,9 +1695,9 @@ def _two_pass_dual_bank(
         else torch.empty(0, dtype=torch.long, device=device)
     )
     valid_rows = torch.arange(tokens, device=device) < real_rows
-    # The Ascend kernel takes CUMULATIVE query lengths (its last element is
-    # the total row count); raw per-request lens leave trailing rows unwritten.
-    q_cumsum = torch.cumsum(actual_seq_qlen, 0).to(torch.int32)
+    # The Ascend kernel takes CUMULATIVE query lengths (their last element is
+    # the total row count); the fused operator now consumes the same array.
+    q_cumsum = actual_seq_qlen.to(dtype=torch.int32)
 
     window_idx = _build_window_indices_two_pass(positions, window, tokens)
     if window % _SPARSE_INDEX_ALIGN:

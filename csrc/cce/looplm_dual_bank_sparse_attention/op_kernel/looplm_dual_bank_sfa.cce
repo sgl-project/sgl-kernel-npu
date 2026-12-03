@@ -26,10 +26,11 @@
 // Gather is paged: logical position i of request b resolves to the physical
 // pool row block_table[b, i/Bs]*Bs + i%Bs; out-of-range positions read the
 // reserved pool row 0 and are masked by the softmax bias. Request b(t) comes
-// from a scan of the query-length prefix sum (TND varlen). Rows past the real
-// token count (t >= q_prefix[batch], DP/graph padding) are legal inputs: they
-// run the pipeline with clamped reads and are forced fully masked, yielding
-// out=0 / max=-inf / sum=0.
+// from a scan of the cumulative query lengths (TND varlen, inclusive row
+// ends). Rows past the real token count (t >= q_ends[batch - 1], DP/graph
+// padding) are legal inputs: they run the pipeline with clamped reads and are
+// forced fully masked, yielding out=0 / max=-inf / sum=0. The statistics are
+// optional (null max_out/sum_out); `out` does not depend on them.
 //
 // Layout mechanics (NZ fractals, MTE2 scatter staging, event pairing, the
 // cube/vector subcore handshake) follow the repository's production SFA
@@ -126,14 +127,18 @@ constexpr int kRepairCols = (CCE_D_ROPE > kHalfCand ? CCE_D_ROPE : kHalfCand) / 
 // Scalar helpers (either side's scalar pipe).
 // ---------------------------------------------------------------------------
 
-// Row t belongs to the request b with q_prefix[b] <= t < q_prefix[b+1]. A
-// linear scan is enough: B is small and the loads hit L2. Padding rows past
-// the last prefix entry (t >= q_prefix[batch], e.g. DP/graph padding) clamp
-// to the final request so every gather read stays in range; their outputs
-// are masked by forcing the softmax bias fully masked (see the bias loop).
-[aicore] inline int find_request(__gm__ int32_t* q_prefix, int batch, int token) {
+// Row t belongs to the request b with q_ends[b - 1] <= t < q_ends[b], where
+// q_ends[b] is the INCLUSIVE end of request b's rows (cumulative query
+// lengths, read straight from the caller's tensor: no device-side
+// zeros/cat/cumsum/cast before the launch). Advancing while
+// q_ends[b] <= token leaves exactly that b. A linear scan is enough: B is
+// small and the loads hit L2. Padding rows past the last end (t >=
+// q_ends[batch - 1], e.g. DP/graph padding) clamp to the final request so
+// every gather read stays in range; their outputs are masked by forcing the
+// softmax bias fully masked (see the bias loop).
+[aicore] inline int find_request(__gm__ int32_t* q_ends, int batch, int token) {
     int b = 0;
-    while (b + 1 < batch && q_prefix[b + 1] <= token) ++b;
+    while (b + 1 < batch && q_ends[b] <= token) ++b;
     return b;
 }
 
@@ -441,7 +446,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
     __gm__ bfloat16_t* kv2, __gm__ bfloat16_t* kr2,
     __gm__ int32_t* ids1, __gm__ int32_t* ids2,
     __gm__ int32_t* block_table, __gm__ int32_t* block_table_cur,
-    __gm__ int32_t* q_prefix, __gm__ int32_t* kv_lens,
+    __gm__ int32_t* q_ends, __gm__ int32_t* kv_lens,
     __gm__ bfloat16_t* out, __gm__ float* max_out, __gm__ float* sum_out,
     int heads, int tokens, int batch,
     int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
@@ -517,13 +522,13 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
         auto denoms = maxima + kSubRows;
         auto refs = denoms + kSubRows;
         auto tile_max = (__ubuf__ float*)get_imm(U_TILEMAX);
-        int request = find_request(q_prefix, batch, token);
+        int request = find_request(q_ends, batch, token);
         int kv_len = kv_lens[request];
         // Trailing rows past the real token count are padding (DP/graph
         // padding): they run the full pipeline with safely clamped reads,
         // but every candidate is masked, so the empty-row path yields
         // out=0 / max=-inf / sum=0 for them.
-        const bool padding = token >= q_prefix[batch];
+        const bool padding = token >= q_ends[batch - 1];
         // One table row per bank: bank 1 (top-k, prefix layer) reads the
         // full-length pool table, bank 2 (window, current layer) reads the
         // current layer's table. They are the same tensor only when both
@@ -585,17 +590,23 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
             cast_output_row(pv_staging + r * CCE_D_LATENT, result + r * CCE_D_LATENT,
                 den > 0.0f ? 1.0f / den : 0.0f);
         }
-        finalize_stats(tile_max, maxima, denoms, refs);
+        // The output above is normalized in the reference frame and does not
+        // depend on the statistics fold, so a caller that merges nothing
+        // downstream (max_out == nullptr => sum_out == nullptr too) skips it:
+        // `out` is bit-identical either way.
+        if (max_out != nullptr) finalize_stats(tile_max, maxima, denoms, refs);
         set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
         wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
         set_intra_block(PIPE_V, 3);
         int row = token * heads + head + get_subblockid() * kSubRows;
-        // Three in-order MTE3 drains over disjoint UB regions; the loop-end
-        // barrier orders them against the next job's scalar stats init.
+        // In-order MTE3 drains over disjoint UB regions; the loop-end barrier
+        // orders them against the next job's scalar stats init.
         copy_ubuf_to_gm_align_v2(out + (int64_t)row * CCE_D_LATENT, result, 0, 1,
             kSubRows * CCE_D_LATENT * 2, 0, 0, 0);
-        copy_ubuf_to_gm_align_v2(max_out + row, maxima, 0, 1, kSubRows * 4, 0, 0, 0);
-        copy_ubuf_to_gm_align_v2(sum_out + row, denoms, 0, 1, kSubRows * 4, 0, 0, 0);
+        if (max_out != nullptr) {
+            copy_ubuf_to_gm_align_v2(max_out + row, maxima, 0, 1, kSubRows * 4, 0, 0, 0);
+            copy_ubuf_to_gm_align_v2(sum_out + row, denoms, 0, 1, kSubRows * 4, 0, 0, 0);
+        }
 #endif
         pipe_barrier(PIPE_ALL);
     }
@@ -604,7 +615,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
 extern "C" aclError cce_looplm_sfa_launch(
     void* q, void* qr, void* kv1, void* kr1, void* kv2, void* kr2,
     void* ids1, void* ids2, void* block_table, void* block_table_cur,
-    void* q_prefix, void* kv_lens,
+    void* q_ends, void* kv_lens,
     void* out, void* max_out, void* sum_out,
     int heads, int tokens, int batch,
     int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
@@ -614,7 +625,7 @@ extern "C" aclError cce_looplm_sfa_launch(
         (bfloat16_t*)q, (bfloat16_t*)qr, (bfloat16_t*)kv1, (bfloat16_t*)kr1,
         (bfloat16_t*)kv2, (bfloat16_t*)kr2, (int32_t*)ids1, (int32_t*)ids2,
         (int32_t*)block_table, (int32_t*)block_table_cur,
-        (int32_t*)q_prefix, (int32_t*)kv_lens,
+        (int32_t*)q_ends, (int32_t*)kv_lens,
         (bfloat16_t*)out, (float*)max_out, (float*)sum_out,
         heads, tokens, batch, max_pages, max_pages_cur,
         prefix_pages, current_pages, page_size,

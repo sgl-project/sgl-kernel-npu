@@ -31,9 +31,20 @@ def looplm_dual_bank_sparse_attention(
     *,
     impl="auto",
     current_block_table=None,
+    return_stats=True,
 ):
     ...
 ```
+
+`actual_seq_qlen` holds **cumulative** query lengths (the Ascend
+`actual_seq_lengths_query` convention): entry `b` is the inclusive end of
+request `b`'s rows in the flattened TND buffer, so request `b` owns rows
+`[actual_seq_qlen[b-1], actual_seq_qlen[b])` and rows at or past the last
+entry are padding. This is what SGLang's attention metadata already carries;
+the operator reads it directly and runs no metadata op on it.
+
+`return_stats=False` returns `out` only (bit-identical to the `out` of the
+3-tuple) and skips the softmax max/sum, including their allocation.
 
 `current_block_table` is the **current bank's** own page table: under hybrid
 SWA the current layer lives in the window sub-pool, whose page-id space (and
@@ -47,8 +58,10 @@ elsewhere; pass `impl="cce"` for the fused CCE kernel or
 implementation raises instead of falling back.
 
 The CCE operator is registered as
-`torch.ops.cce.looplm_dual_bank_sparse_attention`. Prefer the public
-function above so generation checks and implementation selection apply.
+`torch.ops.cce.looplm_dual_bank_sparse_attention` (three outputs) and
+`torch.ops.cce.looplm_dual_bank_sparse_attention.out_only` (`out` only).
+Prefer the public function above so generation checks and implementation
+selection apply.
 
 ## Description
 
@@ -82,12 +95,14 @@ Returns `(out, softmax_max, softmax_sum)`;
 `softmax_max + log(softmax_sum)` is the natural-log LSE. A fully masked row
 returns `out=0`, `softmax_max=-inf` and `softmax_sum=0`.
 
-Trailing DP/graph padding rows (`t >= sum(actual_seq_qlen)`) are legal in a
+Trailing DP/graph padding rows (`t >= actual_seq_qlen[-1]`) are legal in a
 TND buffer: every implementation computes them with clamped reads and masks
 their outputs to `out=0`, `softmax_max=-inf`, `softmax_sum=0` — the same
 encoding as a fully masked row — so no meaningless values reach downstream
 collectives. Callers may also slice the padding away before or after the
-call.
+call. The values of `actual_seq_qlen` are never read on the host (no sync,
+graph-safe): they must be non-decreasing int32 with the last entry at most
+`T`, and that is a caller guarantee.
 
 ## Parameters and returns
 
@@ -108,16 +123,17 @@ page count and `Bs` the page size.
 | `window_indices` | `[T, 1, W]` | INT32 | Bank-2 logical positions (causal window), `-1` masked. |
 | `block_table` | `[B, max_pages]` | INT32 | Bank-1 (prefix, full pool) request-to-page mapping. |
 | `current_block_table` | `[B, max_pages_cur]` | INT32, defaults to `block_table` | Bank-2 (current) page table; under hybrid SWA this is the window sub-pool table and its width may differ. |
-| `actual_seq_qlen` | `[B]` | INT32 | Per-request query lengths (TND varlen); the sum must not exceed T, trailing rows are padding. |
+| `actual_seq_qlen` | `[B]` | INT32 | **Cumulative** query lengths: entry `b` is the inclusive end of request `b`'s TND rows (`[ends[b-1], ends[b])`); non-decreasing, last entry at most `T`, rows past it are padding. |
 | `actual_seq_lengths_kv` | `[B]` | INT32 | Per-request valid KV lengths. |
 | `scale` | — | float | Softmax scale, finite and positive. |
 | `impl` | — | `"auto"` | Keyword-only: `auto`, `cce`, `torch_native`. |
+| `return_stats` | — | `True` | Keyword-only. `False` returns `out` only and skips the softmax max/sum. |
 
 | Return | Shape | Type |
 | --- | --- | --- |
 | `attention_out` | `[T, H, D]` | Same as `query` |
-| `softmax_max` | `[1, T, H]` | FP32 |
-| `softmax_sum` | `[1, T, H]` | FP32 |
+| `softmax_max` | `[1, T, H]` | FP32 (omitted when `return_stats=False`) |
+| `softmax_sum` | `[1, T, H]` | FP32 (omitted when `return_stats=False`) |
 
 ### build_loop_window_indices
 

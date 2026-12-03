@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
+#include <string>
 #include <torch/library.h>
 #include <torch_npu/csrc/core/npu/NPUCachingAllocator.h>
 #include <torch_npu/csrc/core/npu/NPUFormat.h>
@@ -18,7 +19,7 @@
 #include <tuple>
 
 extern "C" aclError cce_launch_looplm_sfa(void *q, void *qr, void *kv1, void *kr1, void *kv2, void *kr2, void *ids1,
-                                          void *ids2, void *block_table, void *block_table_cur, void *q_prefix,
+                                          void *ids2, void *block_table, void *block_table_cur, void *q_ends,
                                           void *kv_lens, void *out, void *max_out, void *sum_out, int heads, int tokens,
                                           int batch, int max_pages, int max_pages_cur, int prefix_pages,
                                           int current_pages, int page_size, int kv_stride1, int kr_stride1,
@@ -158,11 +159,11 @@ int64_t check_pool(const at::Tensor &pool, c10::Device device, int64_t width, co
     return stride[1];
 }
 
-std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention_npu(
+std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_attention(
     const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
     const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
     const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
-    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale)
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale, bool with_stats)
 {
     const auto device = query.device();
     TORCH_CHECK(device.type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
@@ -232,22 +233,31 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention
                 "actual_seq_lengths_kv must be [B] with B = block_table.size(0) (", batch,
                 "): got sizes=", actual_seq_lengths_kv.sizes());
     check_input(actual_seq_lengths_kv, device, at::kInt, "actual_seq_lengths_kv");
-    // Value-level invariants (sum(actual_seq_qlen) == T, per-request
-    // kv_len <= max_pages*Bs) are caller guarantees. Page ids are NOT: the
-    // kernel bounds each resolved id by its bank's pool page count and falls
-    // back to the reserved row 0, because a stale table entry otherwise turns
-    // into an out-of-pool GM address (AI Core MTE fault).
+    // Value-level invariants (cumulative non-decreasing actual_seq_qlen with
+    // last entry <= T, per-request kv_len <= max_pages*Bs) are caller
+    // guarantees. Page ids are NOT: the kernel bounds each resolved id by its
+    // bank's pool page count and falls back to the reserved row 0, because a
+    // stale table entry otherwise turns into an out-of-pool GM address (AI
+    // Core MTE fault).
     const c10::DeviceGuard guard(device);
     int64_t groups = 0;
     TORCH_CHECK(aclrtGetDeviceInfo(device.index(), ACL_DEV_ATTR_CUBE_CORE_NUM, &groups) == ACL_SUCCESS && groups > 0,
                 "could not query Cube core count");
+    // The only device work of this adapter is the kernel launch itself: no
+    // metadata op runs before it. actual_seq_qlen already holds cumulative
+    // query lengths (inclusive row ends), which the kernel reads directly --
+    // the former zero/cat/cumsum/int64->int32 chain built the same array on
+    // device before every launch.
     auto output = at::empty_like(query);
-    auto maximum = at::empty({1, tokens, heads}, query.options().dtype(at::kFloat));
-    auto sum = at::empty({1, tokens, heads}, query.options().dtype(at::kFloat));
-    // q_prefix [B+1] int32: zero head + cumsum(actual_seq_qlen), one tiny
-    // device-side computation on the current stream.
-    auto q_prefix =
-        at::cat({at::zeros({1}, actual_seq_qlen.options()), actual_seq_qlen}, 0).cumsum(0).to(at::kInt).contiguous();
+    // The softmax statistics are optional: a caller that merges nothing
+    // downstream passes nullptr for both, and the kernel skips the fold and
+    // the two drains. `out` does not depend on them (it is normalized in the
+    // reference frame before the fold), so it is bit-identical either way.
+    at::Tensor maximum, sum;
+    if (with_stats) {
+        maximum = at::empty({1, tokens, heads}, query.options().dtype(at::kFloat));
+        sum = at::empty({1, tokens, heads}, query.options().dtype(at::kFloat));
+    }
     const auto npuStream = c10_npu::getCurrentNPUStream(device.index());
     const auto stream = npuStream.stream();
     TORCH_CHECK(stream != nullptr, "could not acquire the current NPU stream");
@@ -276,26 +286,55 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention
     const auto status = cce_launch_looplm_sfa(
         query.data_ptr(), query_rope.data_ptr(), prefix_kv.data_ptr(), prefix_kr.data_ptr(), current_kv.data_ptr(),
         current_kr.data_ptr(), topk_indices.data_ptr(), window_indices.data_ptr(), block_table.data_ptr(),
-        current_block_table.data_ptr(), q_prefix.data_ptr(), actual_seq_lengths_kv.data_ptr(), output.data_ptr(),
-        maximum.data_ptr(), sum.data_ptr(), (int)heads, (int)tokens, (int)batch, (int)max_pages, (int)max_pages_cur,
-        (int)prefix_pages, (int)current_pages, (int)page_size, (int)kv_stride_pre, (int)kr_stride_pre,
-        (int)kv_stride_cur, (int)kr_stride_cur, (float)scale, (int)groups, stream);
+        current_block_table.data_ptr(), actual_seq_qlen.data_ptr(), actual_seq_lengths_kv.data_ptr(), output.data_ptr(),
+        with_stats ? maximum.data_ptr() : nullptr, with_stats ? sum.data_ptr() : nullptr, (int)heads, (int)tokens,
+        (int)batch, (int)max_pages, (int)max_pages_cur, (int)prefix_pages, (int)current_pages, (int)page_size,
+        (int)kv_stride_pre, (int)kr_stride_pre, (int)kv_stride_cur, (int)kr_stride_cur, (float)scale, (int)groups,
+        stream);
     TORCH_CHECK(status == ACL_SUCCESS, "looplm dual bank sparse attention launch failed: ", status);
     return {output, maximum, sum};
+}
+
+// The two registered entry points differ only in whether the softmax
+// statistics are produced; both go through the same checks and launch.
+std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention_npu(
+    const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
+    const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
+    const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale)
+{
+    return run_looplm_dual_bank_sparse_attention(query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr,
+                                                 topk_indices, window_indices, block_table, current_block_table,
+                                                 actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/true);
+}
+
+at::Tensor looplm_dual_bank_sparse_attention_out_only_npu(
+    const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
+    const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
+    const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale)
+{
+    return std::get<0>(run_looplm_dual_bank_sparse_attention(
+        query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr, topk_indices, window_indices, block_table,
+        current_block_table, actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/false));
 }
 }  // namespace
 
 TORCH_LIBRARY_FRAGMENT(cce, m)
 {
-    m.def(
-        "looplm_dual_bank_sparse_attention(Tensor query, Tensor query_rope, Tensor prefix_kv, "
-        "Tensor prefix_kr, Tensor current_kv, Tensor current_kr, Tensor topk_indices, "
-        "Tensor window_indices, Tensor block_table, Tensor current_block_table, Tensor actual_seq_qlen, "
-        "Tensor actual_seq_lengths_kv, float scale) -> (Tensor, Tensor, Tensor)");
+    const std::string args =
+        "(Tensor query, Tensor query_rope, Tensor prefix_kv, Tensor prefix_kr, Tensor current_kv, "
+        "Tensor current_kr, Tensor topk_indices, Tensor window_indices, Tensor block_table, "
+        "Tensor current_block_table, Tensor actual_seq_qlen, Tensor actual_seq_lengths_kv, float scale";
+    const std::string with_stats = "looplm_dual_bank_sparse_attention" + args + ") -> (Tensor, Tensor, Tensor)";
+    const std::string out_only = "looplm_dual_bank_sparse_attention.out_only" + args + ") -> Tensor";
+    m.def(with_stats.c_str());
+    m.def(out_only.c_str());
 }
 TORCH_LIBRARY_IMPL(cce, PrivateUse1, m)
 {
     m.impl("looplm_dual_bank_sparse_attention", &looplm_dual_bank_sparse_attention_npu);
+    m.impl("looplm_dual_bank_sparse_attention.out_only", &looplm_dual_bank_sparse_attention_out_only_npu);
 }
 
 #endif  // SGL_CPP_CCE_LOOPLM_DUAL_BANK_SPARSE_ATTENTION

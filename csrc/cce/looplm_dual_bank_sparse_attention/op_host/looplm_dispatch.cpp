@@ -5,14 +5,14 @@
 #include <acl/acl.h>
 
 extern "C" aclError cce_looplm_sfa_launch(void *q, void *qr, void *kv1, void *kr1, void *kv2, void *kr2, void *ids1,
-                                          void *ids2, void *block_table, void *block_table_cur, void *q_prefix,
+                                          void *ids2, void *block_table, void *block_table_cur, void *q_ends,
                                           void *kv_lens, void *out, void *max_out, void *sum_out, int heads, int tokens,
                                           int batch, int max_pages, int max_pages_cur, int prefix_pages,
                                           int current_pages, int page_size, int kv_stride1, int kr_stride1,
                                           int kv_stride2, int kr_stride2, float scale, int groups, aclrtStream stream);
 
 extern "C" aclError cce_launch_looplm_sfa(void *q, void *qr, void *kv1, void *kr1, void *kv2, void *kr2, void *ids1,
-                                          void *ids2, void *block_table, void *block_table_cur, void *q_prefix,
+                                          void *ids2, void *block_table, void *block_table_cur, void *q_ends,
                                           void *kv_lens, void *out, void *max_out, void *sum_out, int heads, int tokens,
                                           int batch, int max_pages, int max_pages_cur, int prefix_pages,
                                           int current_pages, int page_size, int kv_stride1, int kr_stride1,
@@ -32,7 +32,10 @@ extern "C" aclError cce_launch_looplm_sfa(void *q, void *qr, void *kv1, void *kr
     // silently turning every gather into pool row 0.
     if (max_pages <= 0 || max_pages_cur <= 0 || page_size <= 0) return ACL_ERROR_INVALID_PARAM;
     if (prefix_pages <= 0 || current_pages <= 0) return ACL_ERROR_INVALID_PARAM;
-    return cce_looplm_sfa_launch(q, qr, kv1, kr1, kv2, kr2, ids1, ids2, block_table, block_table_cur, q_prefix, kv_lens,
+    // The softmax statistics come as a pair: both present or both null (a
+    // caller that merges nothing downstream skips the fold and the drains).
+    if ((max_out == nullptr) != (sum_out == nullptr)) return ACL_ERROR_INVALID_PARAM;
+    return cce_looplm_sfa_launch(q, qr, kv1, kr1, kv2, kr2, ids1, ids2, block_table, block_table_cur, q_ends, kv_lens,
                                  out, max_out, sum_out, heads, tokens, batch, max_pages, max_pages_cur, prefix_pages,
                                  current_pages, page_size, kv_stride1, kr_stride1, kv_stride2, kr_stride2, scale,
                                  groups, stream);
