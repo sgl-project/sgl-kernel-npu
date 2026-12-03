@@ -1,8 +1,11 @@
+from functools import lru_cache
+
+import torch
 import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["max_num_extend_tokens"])
 def alloc_extend_kernel(
     pre_lens_ptr,
     seq_lens_ptr,
@@ -11,7 +14,7 @@ def alloc_extend_kernel(
     out_indices,
     bs_upper: tl.constexpr,
     page_size: tl.constexpr,
-    max_num_extend_tokens: tl.constexpr,
+    max_num_extend_tokens,
     BLOCK_SIZE: tl.constexpr = 2048,
 ):
     pid = tl.program_id(0)
@@ -87,6 +90,82 @@ def alloc_extend_kernel(
     )
 
 
+@triton.jit
+def _preceding_counts(pre_ptr, seq_ptr, rows, request, PAGE_SIZE: tl.constexpr):
+    pre = tl.load(pre_ptr + rows, rows < request, other=0).to(tl.int64)
+    seq = tl.load(seq_ptr + rows, rows < request, other=0).to(tl.int64)
+    growth = seq - pre
+    tail = tl.minimum(growth, (PAGE_SIZE - pre % PAGE_SIZE) % PAGE_SIZE)
+    return tl.sum(growth, 0), tl.sum(tl.cdiv(growth - tail, PAGE_SIZE), 0)
+
+
+@triton.jit(do_not_specialize=["last_ptr", "free_ptr", "out_ptr"])
+def _alloc_extend_pages_kernel(
+    pre_ptr,
+    seq_ptr,
+    last_ptr,
+    free_ptr,
+    out_ptr,
+    chunk_totals,
+    PAGE_SIZE: tl.constexpr,
+    BLOCK_PAGE: tl.constexpr,
+    BLOCK_BATCH: tl.constexpr,
+):
+    request = tl.program_id(0)
+    worker = tl.program_id(1)
+    workers = tl.num_programs(1)
+    rows = tl.arange(0, BLOCK_BATCH)
+    chunk = request // BLOCK_BATCH
+    out_start, page_start = _preceding_counts(
+        pre_ptr, seq_ptr, chunk * BLOCK_BATCH + rows, request, PAGE_SIZE
+    )
+    if chunk_totals is not None:
+        num_chunks = tl.cdiv(tl.num_programs(0), BLOCK_BATCH)
+        for start in range(0, chunk, BLOCK_BATCH):
+            ids = start + rows
+            out_start += tl.sum(tl.load(chunk_totals + ids, ids < chunk, 0), 0)
+            page_start += tl.sum(
+                tl.load(chunk_totals + num_chunks + ids, ids < chunk, 0), 0
+            )
+
+    pre = tl.load(pre_ptr + request).to(tl.int64)
+    growth = tl.load(seq_ptr + request).to(tl.int64) - pre
+    tail = tl.minimum(growth, (PAGE_SIZE - pre % PAGE_SIZE) % PAGE_SIZE)
+    slot = tl.arange(0, BLOCK_PAGE)
+    if worker == 0 and tail > 0:
+        last = tl.load(last_ptr + request).to(out_ptr.dtype.element_ty)
+        tl.store(out_ptr + out_start + slot, last + 1 + slot, slot < tail)
+
+    # Distribute each request's new pages across workers. Load each page ID once.
+    remaining = growth - tail
+    for page in range(worker, tl.cdiv(remaining, PAGE_SIZE), workers):
+        page_id = tl.load(free_ptr + page_start + page).to(tl.int64)
+        first_slot = (page_id * PAGE_SIZE).to(out_ptr.dtype.element_ty)
+        offset = page.to(tl.int64) * PAGE_SIZE
+        used = tl.minimum(remaining - offset, PAGE_SIZE).to(tl.int32)
+        tl.store(
+            out_ptr + out_start + tail + offset + slot,
+            first_slot + slot,
+            slot < used,
+        )
+
+
+@triton.jit(do_not_specialize=["batch"])
+def _alloc_extend_chunk_totals(
+    pre_ptr, seq_ptr, totals, batch, PAGE_SIZE: tl.constexpr, BLOCK_BATCH: tl.constexpr
+):
+    chunk = tl.program_id(0)
+    rows = chunk * BLOCK_BATCH + tl.arange(0, BLOCK_BATCH)
+    tokens, pages = _preceding_counts(pre_ptr, seq_ptr, rows, batch, PAGE_SIZE)
+    tl.store(totals + chunk, tokens)
+    tl.store(totals + tl.num_programs(0) + chunk, pages)
+
+
+@lru_cache(maxsize=None)
+def _is_910_93(device):
+    return torch.npu.get_device_name(device).startswith("Ascend910_93")
+
+
 def alloc_extend_indices(
     pre_lens,
     seq_lens,
@@ -96,6 +175,35 @@ def alloc_extend_indices(
     out_indices,
     max_num_extend_tokens,
 ):
+    batch = pre_lens.numel()
+    if page_size in (96, 128) and batch and _is_910_93(pre_lens.device):
+        # Bound the grid even when the caller supplies the whole batch's token count.
+        workers = max(
+            1, min(triton.cdiv(max_num_extend_tokens, page_size), 64 // batch)
+        )
+        block_batch = 32
+        num_chunks = triton.cdiv(batch, block_batch)
+        chunk_totals = None
+        if num_chunks > 1:
+            # Share completed chunks' token and page counts between requests.
+            chunk_totals = torch.empty(
+                (2, num_chunks), dtype=torch.int64, device=pre_lens.device
+            )
+            _alloc_extend_chunk_totals[(num_chunks,)](
+                pre_lens, seq_lens, chunk_totals, batch, page_size, block_batch
+            )
+        _alloc_extend_pages_kernel[(batch, workers)](
+            pre_lens,
+            seq_lens,
+            last_loc,
+            free_pages,
+            out_indices,
+            chunk_totals,
+            page_size,
+            triton.next_power_of_2(page_size),
+            block_batch,
+        )
+        return
     alloc_extend_kernel[(pre_lens.numel(),)](
         pre_lens,
         seq_lens,
