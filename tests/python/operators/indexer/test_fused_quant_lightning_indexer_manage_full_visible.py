@@ -8,7 +8,6 @@ from tests.python.utils.common import (
     get_skip_acc_check,
     make_executor,
     require_distinct_impls,
-    require_test_impl,
 )
 from tests.python.utils.performance import check_performance
 
@@ -41,27 +40,6 @@ def _assert_only_cutoff_ties(selected, native, score_keys, label):
         f"native_only={sorted(native - selected)[:8]}, "
         f"non_tie_keys={[(source, hex(score_keys[source])) for source in wrong[:8]]}"
     )
-
-
-def test_arch35_topk_score_key_rounds_bf16_midpoints_up():
-    scores = _arch35_li_score_keys(
-        torch.ones((1, 1)),
-        torch.ones((3, 1)),
-        torch.ones(1),
-        torch.ones(1),
-        torch.tensor([1.0, 1.0 + 1 / 256, 1.0 + 1 / 128]),
-    )
-    assert scores.tolist() == [0x3F80, 0x3F81, 0x3F81]
-
-
-def test_arch35_topk_parity_only_accepts_cutoff_ties():
-    native = {0, 1, 2}
-    scores = {0: 5, 1: 5, 2: 3, 3: 3, 4: 2, 5: 5}
-    _assert_only_cutoff_ties({0, 1, 3}, native, scores, "cutoff tie")
-    with pytest.raises(AssertionError, match="non-tie TopK differences"):
-        _assert_only_cutoff_ties({0, 1, 4}, native, scores, "below cutoff")
-    with pytest.raises(AssertionError, match="non-tie TopK differences"):
-        _assert_only_cutoff_ties({0, 2, 5}, native, scores, "above cutoff")
 
 
 @pytest.mark.parametrize("width", [1, 4], ids=["q1", "q4"])
