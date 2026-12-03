@@ -41,27 +41,40 @@ def _make_lim_inputs(width, short_length, long_length):
     rng = torch.Generator().manual_seed(7409)
 
     def index_values(*shape):
-        # Exact FP8 values keep the FP32 score independent of reduction order.
         return torch.randint(-8, 9, shape, generator=rng, dtype=torch.int8).float() / 32
 
     def scales(*shape):
         return torch.randint(1, 4, shape, generator=rng).float() / 2
 
+    lengths = (short_length, long_length)
     query = index_values(rows, 32, 128)
-    query[..., 0] = 0.75
-    key = index_values(2 * tokens_per_request, 128)
-    # Give the newest tokens of the long request a clear score above the cutoff.
-    end = tokens_per_request + long_length
-    key[end - width : end, 0] = 8
+    query[..., :2] = torch.tensor([64.0, 0.0])
+    key = index_values(2, tokens_per_request, 128)
+    key[..., :2] = 0
+    key_scale = scales(2, tokens_per_request)
+
+    # Each query channel favors a different history window. The newest tokens
+    # score highly in both. Distinct scales at each window's edge separate the
+    # K-th score from the next one, so LI and LIM can compare token IDs directly.
+    for keys, token_scales, length in zip(key, key_scale, lengths):
+        history = length - width
+        window = min(_TOP_K, history)
+        for channel, start in enumerate((history - window, (history - window) // 2)):
+            keys[start : start + window, channel] = 64
+            edge = slice(start, start + width + 1)
+            keys[edge, channel] = 4
+            token_scales[edge] = torch.arange(1, width + 2)
+        keys[history:length, :2] = 64
+
     return dict(
         query=query.to(torch.float8_e4m3fn),
         weights=scales(rows, 32).to(torch.bfloat16),
         key=key.to(torch.float8_e4m3fn).view(-1, _PAGE_SIZE, 1, 128),
         query_scale=scales(rows, 32),
-        key_scale=scales(2 * tokens_per_request).view(-1, _PAGE_SIZE, 1),
+        key_scale=key_scale.view(-1, _PAGE_SIZE, 1),
         block_table=torch.arange(2 * pages, dtype=torch.int32).view(2, pages),
         query_ends=torch.tensor([width, rows], dtype=torch.int32),
-        lengths=torch.tensor([short_length, long_length], dtype=torch.int32),
+        lengths=torch.tensor(lengths, dtype=torch.int32),
         cache_tokens=torch.tensor([0, _CACHE_CAPACITY], dtype=torch.int32),
         request_state=torch.tensor([_PASSTHROUGH, _COLD_FILL], dtype=torch.int32),
         pool_entries=torch.tensor([1, 2], dtype=torch.int32),
@@ -86,9 +99,9 @@ def _make_lim_outputs(inputs, device):
     )
 
 
-def _reference_topk(inputs, device_inputs, impl_ref):
+def _li_topk(device_inputs):
     if get_skip_acc_check():
-        return {}
+        return None
     # Same standalone FP8 LI call as the unfused SGLang indexer.
     li = torch.ops.npu.npu_quant_lightning_indexer(
         query=device_inputs["query"],
@@ -106,99 +119,65 @@ def _reference_topk(inputs, device_inputs, impl_ref):
         query_quant_mode=0,
         key_quant_mode=0,
     )
-    outputs = _make_lim_outputs(inputs, "cpu")
-    fused_quant_lightning_indexer_manage_full_visible(
-        **inputs, **outputs, impl=impl_ref
-    )
-    return {"LI": li.squeeze(1).tolist(), impl_ref: outputs["topk_sources"].tolist()}
+    return li.squeeze(1).cpu()
 
 
-def _assert_topk_matches_reference(
-    inputs, row, request, selected, native_ids, visible, name
+def _assert_resident_plan(
+    actual, reference, previous_pool, resident, width, long_length, steady
 ):
-    native_ids = [source for source in native_ids if source >= 0]
-    native = set(native_ids)
-    assert len(native_ids) == len(native) == len(selected) and max(native) < visible
-    if selected == native:
-        return
-
-    # Different IDs are legal only at the same BF16 cutoff score. Each request
-    # owns consecutive pages, so logical source IDs index its half of the keys.
-    candidates = sorted(selected | native)
-    keys = inputs["key"].view(torch.int8).reshape(2, -1, 128)[request, candidates]
-    query = inputs["query"][row].float()
-    head_weights = inputs["weights"][row].float() * inputs["query_scale"][row]
-    scores = (keys.view(torch.float8_e4m3fn).float() @ query.T).relu() @ head_weights
-    scores *= inputs["key_scale"].view(2, -1)[request, candidates]
-    # arch35 CAST_ROUND rounds nonnegative halfway scores up.
-    sort_keys = (scores.contiguous().view(torch.int32) + 0x8000) >> 16
-    by_source = dict(zip(candidates, sort_keys.tolist()))
-    cutoff = min(by_source[source] for source in native)
-    wrong = sorted(
-        source for source in selected ^ native if by_source[source] != cutoff
-    )
-    assert (
-        not wrong
-    ), f"row {row} vs {name}: non-tied TopK IDs {wrong[:8]}, cutoff={cutoff:#06x}"
-
-
-def _assert_topk(inputs, actual, references, width, *, expect_latest):
-    lengths = inputs["lengths"].tolist()
-    for row, ids in enumerate(actual.tolist()):
-        request, route = divmod(row, width)
-        visible = lengths[request] - width + route + 1
-        k = min(_TOP_K, visible)
-        selected = set(ids[:k])
-        assert len(selected) == k and min(selected) >= 0 and max(selected) < visible
-        assert all(source == -1 for source in ids[k:])
-        if expect_latest and request == _CACHED_REQUEST:
-            assert visible - 1 in selected
-        for name, expected in references.items():
-            _assert_topk_matches_reference(
-                inputs, row, request, selected, expected[row], visible, name
-            )
-
-
-def _assert_copy_plan(outputs, resident, width, long_length):
-    """Apply the published copies, then read each selected token from its slot."""
-    bypass_count, count = outputs["miss_counts"].tolist()
+    """Apply the copies to an independent slot buffer, as the consumer would."""
+    bypass_count, count = actual["miss_counts"].tolist()
     assert bypass_count == 0 and 0 <= count <= _CACHE_CAPACITY
-    sources = outputs["miss_sources"][_CACHED_REQUEST, :count]
-    slots = outputs["miss_slots"][_CACHED_REQUEST, :count]
+    sources = actual["miss_sources"][_CACHED_REQUEST, :count]
+    slots = actual["miss_slots"][_CACHED_REQUEST, :count]
     assert sources.unique().numel() == slots.unique().numel() == count
     assert ((sources >= 0) & (sources < long_length)).all()
     assert ((slots >= 0) & (slots < _CACHE_CAPACITY)).all()
-
-    previous = resident.clone()
     resident[slots.long()] = sources
-    assert resident.min() >= 0 and resident.unique().numel() == _CACHE_CAPACITY
-    pool = outputs["slot_pool"]
-    # Row 2 belongs to the cached request. The other rows must stay untouched.
+
+    pool = actual["slot_pool"]
     assert pool[[0, 1, 3]].eq(-1).all()
     assert (pool[2] >= 0).sum().item() == _CACHE_CAPACITY
+    assert resident.min() >= 0
     assert torch.equal(
         pool[2, resident.long()], torch.arange(_CACHE_CAPACITY, dtype=pool.dtype)
     )
 
-    routes, route_slots = outputs["topk_sources"], outputs["topk_slots"]
+    routes, route_slots = actual["topk_sources"], actual["topk_slots"]
     assert torch.equal(route_slots[:width], routes[:width])  # Passthrough request.
     cached_slots = route_slots[width:]
     assert ((cached_slots >= 0) & (cached_slots < _CACHE_CAPACITY)).all()
     assert torch.equal(resident[cached_slots.long()], routes[width:])
 
-    previous_sources = set(previous.tolist()) - {-1}
-    misses_by_query = [set(row) - previous_sources for row in routes[width:].tolist()]
-    assert outputs["topk_miss_counts"][width:].tolist() == [
-        len(misses) for misses in misses_by_query
-    ]
-    ordinary_misses = set().union(*misses_by_query)
-    if previous_sources:
-        # Steady plans append retained current tokens in source order for refresh.
-        retained = resident[(resident == previous) & (resident >= long_length - width)]
-        copies = sources.tolist()
-        assert set(copies[: len(ordinary_misses)]) == ordinary_misses
-        assert copies[len(ordinary_misses) :] == sorted(retained.tolist())
-    return len(ordinary_misses)
+    if reference is None:
+        return
+    for name in ("miss_counts", "topk_miss_counts"):
+        assert torch.equal(actual[name], reference[name]), name
+    ref_sources = reference["miss_sources"][_CACHED_REQUEST, :count]
+    cached_sources = routes[width:].long()
+    if not steady:
+        # Both cold plans must copy every selected source; fillers may differ.
+        selected = set(cached_sources.flatten().tolist())
+        assert selected <= set(sources.tolist()) and selected <= set(
+            ref_sources.tolist()
+        )
+        return
+
+    # Hits reuse their original slots. Only newly allocated slots may differ.
+    hits = previous_pool[2, cached_sources] >= 0
+    assert torch.equal(
+        cached_slots[hits], reference["slot_pool"][2, cached_sources[hits]]
+    )
+    # All current tokens in this fixture stay selected, so they form the refresh suffix.
+    ordinary = count - width
+    assert ordinary >= 0
+    assert torch.equal(
+        sources[:ordinary].sort().values, ref_sources[:ordinary].sort().values
+    )
+    assert torch.equal(sources[ordinary:], ref_sources[ordinary:])
+    assert torch.equal(
+        slots[ordinary:], reference["miss_slots"][_CACHED_REQUEST, ordinary:count]
+    )
 
 
 def _capture_for_replay(executor):
@@ -226,59 +205,67 @@ def _capture_for_replay(executor):
         pytest.param(4097, _LONG_TAIL, True, id="long-tail-graph-replay"),
     ],
 )
-def test_arch35_fused_lim_matches_torch_native_topk_and_resident_plan(
+def test_arch35_fused_lim_topk_and_resident_plan(
     arch35_device, width, short_length, long_length, graph
 ):
-    """Compare TopK with standalone LI and the reference, then apply LIM's copy plan."""
+    """Compare TopK with standalone LI and the resident plan with the reference backend."""
     op = fused_quant_lightning_indexer_manage_full_visible
     impl, impl_ref = get_test_impls()
     require_test_impl(op, impl)
     if impl not in ("auto", "ascendc"):
         pytest.skip("The device test requires AscendC")
-    if not get_skip_acc_check():
+    check_accuracy = not get_skip_acc_check()
+    if check_accuracy:
         require_distinct_impls(op, impl, impl_ref)
 
     inputs = _make_lim_inputs(width, short_length, long_length)
     device_inputs = {name: tensor.to(arch35_device) for name, tensor in inputs.items()}
     outputs = _make_lim_outputs(inputs, arch35_device)
+    reference = _make_lim_outputs(inputs, "cpu") if check_accuracy else None
     executor = make_executor(
         op, kwargs=device_inputs | outputs, impl=impl, impl_ref=impl_ref
     )
     run_lim = _capture_for_replay(executor) if graph else executor
     resident = torch.full((_CACHE_CAPACITY,), -1, dtype=torch.int32)
 
-    def run_and_check(expected_topk, *, expect_latest=True):
+    def run_and_check(li_topk):
+        previous_pool = outputs["slot_pool"].cpu()
+        if reference is not None:
+            # Both planners start from the same resident map, even if their cold fillers differ.
+            reference["slot_pool"].copy_(previous_pool)
+            op(**inputs, **reference, impl=impl_ref)
         run_lim()
-        observed = {name: tensor.cpu() for name, tensor in outputs.items()}
-        _assert_topk(
-            inputs,
-            observed["topk_sources"],
-            expected_topk,
-            width,
-            expect_latest=expect_latest,
+        actual = {name: tensor.cpu() for name, tensor in outputs.items()}
+        if li_topk is not None:
+            selected = actual["topk_sources"]
+            assert torch.equal(selected < 0, li_topk < 0)
+            assert torch.equal(selected.sort(dim=1).values, li_topk.sort(dim=1).values)
+        steady = inputs["request_state"][_CACHED_REQUEST].item() == _STEADY
+        _assert_resident_plan(
+            actual, reference, previous_pool, resident, width, long_length, steady
         )
-        return _assert_copy_plan(observed, resident, width, long_length)
 
-    expected_topk = _reference_topk(inputs, device_inputs, impl_ref)
-    run_and_check(expected_topk)  # Cold fill.
+    li_topk = _li_topk(device_inputs)
+    run_and_check(li_topk)  # Cold fill.
     assert outputs["miss_counts"][_CACHED_REQUEST].item() == _CACHE_CAPACITY
 
-    device_inputs["request_state"][_CACHED_REQUEST] = _STEADY
-    run_and_check(expected_topk)
-    run_and_check(
-        expected_topk
-    )  # Repeating the query only refreshes its newest tokens.
+    inputs["request_state"][_CACHED_REQUEST] = _STEADY
+    device_inputs["request_state"].copy_(inputs["request_state"])
+    run_and_check(li_topk)
+    # Repeating the query only refreshes the newest tokens.
+    run_and_check(li_topk)
     assert outputs["topk_miss_counts"][width:].eq(0).all()
     assert outputs["miss_counts"][_CACHED_REQUEST].item() == width
 
-    # Update the captured buffer in place so graph replay sees the changed query.
-    inputs["query"] = (-inputs["query"].float()).to(torch.float8_e4m3fn)
+    # Switch history windows in place so graph replay sees the changed query.
+    query = inputs["query"].float()
+    query[..., :2] = query[..., :2].flip(-1)
+    inputs["query"] = query.to(torch.float8_e4m3fn)
     device_inputs["query"].copy_(inputs["query"])
-    expected_topk = _reference_topk(inputs, device_inputs, impl_ref)
-    ordinary_misses = run_and_check(expected_topk, expect_latest=False)
+    run_and_check(_li_topk(device_inputs))
     if long_length == _LONG_TAIL:
-        assert ordinary_misses > 0
+        assert outputs["miss_counts"][_CACHED_REQUEST].item() > width
 
     if not graph:
-        executor.accuracy_checked = bool(expected_topk)
+        executor.accuracy_checked = check_accuracy
         check_performance(executor, enable_perf=(width, long_length) in perf_shapes)
