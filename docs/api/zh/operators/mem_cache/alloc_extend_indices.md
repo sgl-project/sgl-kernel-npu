@@ -4,7 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton_small_page` | 支持 | 未验证 |
+| `triton_small_page` | 支持 | 支持 |
 | `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 

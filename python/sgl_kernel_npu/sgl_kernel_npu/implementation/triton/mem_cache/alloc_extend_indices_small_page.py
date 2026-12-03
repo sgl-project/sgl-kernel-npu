@@ -22,8 +22,10 @@ def alloc_extend_kernel(
 
     Preserve absolute length dtypes and use int32 for small growth and residues.
     """
-    # Tile appended slots and the batch prefix independently of the launch shape.
+    # Fixed tile widths let extension lengths and batch sizes vary across launches.
+    # Write up to 2048 slots from newly allocated full pages per loop iteration.
     BLOCK_EXTEND: tl.constexpr = 2048
+    # Scan 256 requests at a time to compute this request's output and free-page offsets.
     BLOCK_BS: tl.constexpr = 256
     pid = tl.program_id(0)
     ix = tl.arange(0, BLOCK_BS)

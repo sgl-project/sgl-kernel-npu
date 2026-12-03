@@ -4,7 +4,7 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton_small_page` | Supported | Unverified |
+| `triton_small_page` | Supported | Supported |
 | `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
