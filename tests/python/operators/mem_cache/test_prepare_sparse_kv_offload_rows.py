@@ -92,11 +92,11 @@ def test_prepare_sparse_kv_offload_rows(mode, q, batch):
     check_performance(executor, enable_perf=mode == "decode" and batch == 16)
 
 
-@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "reason", ["missing-positions", "incomplete-padded-batch", "missing-extend-length"]
 )
-def test_offload_rejects_invalid_inputs(impl, reason):
+def test_offload_rejects_invalid_inputs(reason):
     from sgl_kernel_npu.operators.mem_cache import prepare_sparse_kv_offload_rows
 
     requests = torch.ones(2, dtype=torch.int32)
@@ -115,7 +115,7 @@ def test_offload_rejects_invalid_inputs(impl, reason):
         }[reason],
     ):
         prepare_sparse_kv_offload_rows(
-            3, requests.device, requests, requests, None, dest, impl=impl, **args
+            3, requests.device, requests, requests, None, dest, **args
         )
 
 

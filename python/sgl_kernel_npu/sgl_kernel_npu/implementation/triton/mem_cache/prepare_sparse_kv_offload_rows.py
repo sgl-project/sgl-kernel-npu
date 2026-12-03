@@ -3,7 +3,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["T", "B", "PREFIX_N", "PAD_WIDTH"])
 def _prepare_sparse_kv_offload_kernel(
     reqs,
     seq,
@@ -15,8 +15,8 @@ def _prepare_sparse_kv_offload_kernel(
     dest,
     positions,
     valid,
-    T: tl.constexpr,
-    B: tl.constexpr,
+    T,
+    B,
     Q: tl.constexpr,
     REQ_ROWS: tl.constexpr,
     CONTEXT: tl.constexpr,
@@ -27,10 +27,10 @@ def _prepare_sparse_kv_offload_kernel(
     LOC_S: tl.constexpr,
     EXT_S: tl.constexpr,
     PREFIX_S: tl.constexpr,
-    PREFIX_N: tl.constexpr,
+    PREFIX_N,
     PREFILL: tl.constexpr,
     COMPACT: tl.constexpr,
-    PAD_WIDTH: tl.constexpr,
+    PAD_WIDTH,
     B_BLOCK: tl.constexpr,
     T_BLOCK: tl.constexpr,
 ):
