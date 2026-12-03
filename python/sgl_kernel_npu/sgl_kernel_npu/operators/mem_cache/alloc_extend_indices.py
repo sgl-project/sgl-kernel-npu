@@ -130,7 +130,7 @@ def alloc_extend_indices(
         out_indices,
         max_num_extend_tokens,
     )
-    impl_fn = get_impl_by_name("mem_cache.alloc_extend_indices", impl)
     if impl == "auto":
-        return impl_fn(*args, num_new_pages=num_new_pages)
+        return _auto_impl(*args, num_new_pages=num_new_pages)
+    impl_fn = get_impl_by_name("mem_cache.alloc_extend_indices", impl)
     return impl_fn(*args)
