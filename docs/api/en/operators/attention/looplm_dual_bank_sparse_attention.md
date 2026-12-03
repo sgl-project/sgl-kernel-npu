@@ -30,9 +30,16 @@ def looplm_dual_bank_sparse_attention(
     scale,
     *,
     impl="auto",
+    current_block_table=None,
 ):
     ...
 ```
+
+`current_block_table` is the **current bank's** own page table: under hybrid
+SWA the current layer lives in the window sub-pool, whose page-id space (and
+table width) differs from the full-length pool, so it must be passed
+separately. It defaults to `block_table`, which is only correct when both
+banks share one page-id space (one pool).
 
 `auto` selects `cce` on arch35 (3510, Ascend 950) and `torch_native`
 elsewhere; pass `impl="cce"` for the fused CCE kernel or
@@ -63,10 +70,13 @@ out       = softmax(scores) @ v                                # single softmax 
 lse       = max(scores) + log(sum(exp(scores - max(scores))))
 ```
 
-Index values are per-request logical token positions resolved through
-`block_table`: `phys = block_table[b, i // Bs] * Bs + i % Bs`; entries that
-are `-1` or beyond the request's valid KV length are masked. Both banks
-share one `block_table` and the TND varlen metadata.
+Index values are per-request logical token positions resolved through each
+bank's own table: `phys = table[b, i // Bs] * Bs + i % Bs`; entries that are
+`-1`, beyond the request's valid KV length, or whose page id falls outside
+the bank's pool are masked. Bank 1 resolves through `block_table` (the
+full-length pool), bank 2 through `current_block_table` (the current layer's
+pool, i.e. the window sub-pool under hybrid SWA). Both banks share the TND
+varlen metadata.
 
 Returns `(out, softmax_max, softmax_sum)`;
 `softmax_max + log(softmax_sum)` is the natural-log LSE. A fully masked row
@@ -96,7 +106,8 @@ page count and `Bs` the page size.
 | `current_kr` | `[P2, Bs, 1, D_r]` | BF16 | Bank-2 rope paged pool. |
 | `topk_indices` | `[T, 1, K]` | INT32 | Bank-1 logical positions, `-1` masked. |
 | `window_indices` | `[T, 1, W]` | INT32 | Bank-2 logical positions (causal window), `-1` masked. |
-| `block_table` | `[B, max_pages]` | INT32 | Request-to-page mapping shared by both banks. |
+| `block_table` | `[B, max_pages]` | INT32 | Bank-1 (prefix, full pool) request-to-page mapping. |
+| `current_block_table` | `[B, max_pages_cur]` | INT32, defaults to `block_table` | Bank-2 (current) page table; under hybrid SWA this is the window sub-pool table and its width may differ. |
 | `actual_seq_qlen` | `[B]` | INT32 | Per-request query lengths (TND varlen); the sum must not exceed T, trailing rows are padding. |
 | `actual_seq_lengths_kv` | `[B]` | INT32 | Per-request valid KV lengths. |
 | `scale` | — | float | Softmax scale, finite and positive. |

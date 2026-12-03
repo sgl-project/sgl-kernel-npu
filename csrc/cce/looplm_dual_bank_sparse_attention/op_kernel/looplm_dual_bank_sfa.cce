@@ -138,14 +138,27 @@ constexpr int kRepairCols = (CCE_D_ROPE > kHalfCand ? CCE_D_ROPE : kHalfCand) / 
 }
 
 // Logical position -> physical pool row: block_table[b, i/Bs]*Bs + i%Bs.
-// Out-of-range positions (masked, or a page beyond the table) read the
-// reserved pool row 0; the softmax bias masks them, so the read is harmless.
+// Out-of-range positions (masked, a page beyond the table, or a page id that
+// is negative / outside the pool) read the reserved pool row 0; the softmax
+// bias masks them, so the read is harmless.
+//
+// The page id MUST be bounded by the pool's page count: the two banks have
+// independent page-id spaces (a full-length table next to a smaller SWA
+// sub-pool, or any stale table entry), and a free-running id becomes a GM
+// address far outside the pool. That was observed to raise an AI Core MTE
+// fault ("invalid GM address", 507015) once the offset grew past the mapped
+// range, while a short offset only read another buffer and poisoned the
+// softmax with NaN.
 [aicore] inline int paged_row(int idx, __gm__ int32_t* bt_row, int kv_len,
-    int max_pages, int page_size) {
+    int max_pages, int page_size, int pool_pages) {
     if (idx < 0 || idx >= kv_len) return 0;
     int page = idx / page_size;
     if (page >= max_pages) return 0;
-    return bt_row[page] * page_size + (idx - page * page_size);
+    int pid = bt_row[page];
+    if (pid < 0 || pid >= pool_pages) return 0;
+    // 64-bit product: a clamped id can still be large (1M-token pool) and the
+    // 32-bit form would wrap before the physical row is formed.
+    return (int)((int64_t)pid * page_size + (idx - page * page_size));
 }
 
 // ---------------------------------------------------------------------------
@@ -227,12 +240,20 @@ template <int kWidth>
 [aicore] inline void gather_tile(int tile, int token,
     __gm__ bfloat16_t* kv1, __gm__ bfloat16_t* kr1, __gm__ int32_t* ids1,
     __gm__ bfloat16_t* kv2, __gm__ bfloat16_t* kr2, __gm__ int32_t* ids2,
-    __gm__ int32_t* bt_row, int kv_len, int max_pages, int page_size) {
+    __gm__ int32_t* bt_pre, __gm__ int32_t* bt_cur,
+    int kv_len, int max_pages_pre, int max_pages_cur,
+    int pool_pages_pre, int pool_pages_cur, int page_size, bool padding) {
     const bool second = tile >= kTilesBank1;
     __gm__ bfloat16_t* kvp = second ? kv2 : kv1;
     __gm__ bfloat16_t* krp = second ? kr2 : kr1;
     __gm__ int32_t* row_ids = second ? ids2 + (int64_t)token * CCE_WINDOW
                                      : ids1 + (int64_t)token * CCE_TOPK;
+    // The two banks own independent page-id spaces: bank 1 resolves through
+    // the prefix table into the full-length pool, bank 2 through the current
+    // table (the SWA sub-pool table under hybrid SWA) into the current pool.
+    __gm__ int32_t* bt_row = second ? bt_cur : bt_pre;
+    const int max_pages = second ? max_pages_cur : max_pages_pre;
+    const int pool_pages = second ? pool_pages_cur : pool_pages_pre;
     const int first = (second ? tile - kTilesBank1 : tile) * kCandTile;
     auto staged_a = (__ubuf__ uint16_t*)get_imm(U_STAGEA);
     auto staged_b = (__ubuf__ uint16_t*)get_imm(U_RAW);
@@ -245,8 +266,11 @@ template <int kWidth>
     for (int base = 0; base < kHalfCand; base += kRawRows) {
         auto staged = base ? staged_b : staged_a;
         for (int r = 0; r < kRawRows; ++r) {
-            int idx = row_ids[first + sub * kHalfCand + base + r];
-            int phys = paged_row(idx, bt_row, kv_len, max_pages, page_size);
+            // Padding rows are already fully masked; do not even read their
+            // index memory (the caller does not have to initialise it) and
+            // gather the reserved pool row 0 instead.
+            int idx = padding ? -1 : row_ids[first + sub * kHalfCand + base + r];
+            int phys = paged_row(idx, bt_row, kv_len, max_pages, page_size, pool_pages);
             // 32B pieces land at staged + c*kRawRows*16 + r*16: NZ fractal
             // (rg, c) at c*512 + rg*256 halfwords for kRawRows = 32.
             copy_gm_to_ubuf(staged + r * 16,
@@ -406,10 +430,12 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
     __gm__ bfloat16_t* kv1, __gm__ bfloat16_t* kr1,
     __gm__ bfloat16_t* kv2, __gm__ bfloat16_t* kr2,
     __gm__ int32_t* ids1, __gm__ int32_t* ids2,
-    __gm__ int32_t* block_table, __gm__ int32_t* q_prefix, __gm__ int32_t* kv_lens,
+    __gm__ int32_t* block_table, __gm__ int32_t* block_table_cur,
+    __gm__ int32_t* q_prefix, __gm__ int32_t* kv_lens,
     __gm__ bfloat16_t* out, __gm__ float* max_out, __gm__ float* sum_out,
-    int heads, int tokens, int batch, int max_pages, int page_size,
-    float scale, int groups) {
+    int heads, int tokens, int batch,
+    int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
+    int page_size, float scale, int groups) {
 #if defined(__DAV_VEC__)
     // Park -FLT_MAX in the tile-max tail lanes once per block: UB persists
     // across jobs and every job only overwrites lanes [0, kTiles).
@@ -487,17 +513,25 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
         // but every candidate is masked, so the empty-row path yields
         // out=0 / max=-inf / sum=0 for them.
         const bool padding = token >= q_prefix[batch];
-        __gm__ int32_t* bt_row = block_table + (int64_t)request * max_pages;
+        // One table row per bank: bank 1 (top-k, prefix layer) reads the
+        // full-length pool table, bank 2 (window, current layer) reads the
+        // current layer's table. They are the same tensor only when both
+        // banks share a page-id space (one pool); under hybrid SWA the
+        // current layer lives in the window sub-pool and its table differs.
+        __gm__ int32_t* bt_pre = block_table + (int64_t)request * max_pages;
+        __gm__ int32_t* bt_cur = block_table_cur + (int64_t)request * max_pages_cur;
         for (int r = 0; r < kSubRows; ++r) {
             denoms[r] = 0.0f;
             refs[r] = kMaskedBias;  // reference "unset"; first non-empty tile sets it
         }
         gather_tile(0, token, kv1, kr1, ids1, kv2, kr2, ids2,
-            bt_row, kv_len, max_pages, page_size);
+            bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
+            prefix_pages, current_pages, page_size, padding);
         for (int t = 0; t < kTiles; ++t) {
             if (t + kPrefetch < kTiles)
                 gather_tile(t + kPrefetch, token, kv1, kr1, ids1, kv2, kr2, ids2,
-                    bt_row, kv_len, max_pages, page_size);
+                    bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
+                    prefix_pages, current_pages, page_size, padding);
             wait_intra_block(PIPE_S, 0);
             // Mask bias: 0 for a valid candidate, -FLT_MAX otherwise. The same
             // bound decides the physical read in paged_row. Padding rows are
@@ -556,15 +590,19 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
 
 extern "C" aclError cce_looplm_sfa_launch(
     void* q, void* qr, void* kv1, void* kr1, void* kv2, void* kr2,
-    void* ids1, void* ids2, void* block_table, void* q_prefix, void* kv_lens,
+    void* ids1, void* ids2, void* block_table, void* block_table_cur,
+    void* q_prefix, void* kv_lens,
     void* out, void* max_out, void* sum_out,
-    int heads, int tokens, int batch, int max_pages, int page_size,
-    float scale, int groups, aclrtStream stream) {
+    int heads, int tokens, int batch,
+    int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
+    int page_size, float scale, int groups, aclrtStream stream) {
     looplm_sfa<<<groups, nullptr, stream>>>(
         (bfloat16_t*)q, (bfloat16_t*)qr, (bfloat16_t*)kv1, (bfloat16_t*)kr1,
         (bfloat16_t*)kv2, (bfloat16_t*)kr2, (int32_t*)ids1, (int32_t*)ids2,
-        (int32_t*)block_table, (int32_t*)q_prefix, (int32_t*)kv_lens,
+        (int32_t*)block_table, (int32_t*)block_table_cur,
+        (int32_t*)q_prefix, (int32_t*)kv_lens,
         (bfloat16_t*)out, (float*)max_out, (float*)sum_out,
-        heads, tokens, batch, max_pages, page_size, scale, groups);
+        heads, tokens, batch, max_pages, max_pages_cur,
+        prefix_pages, current_pages, page_size, scale, groups);
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
 }

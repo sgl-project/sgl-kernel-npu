@@ -292,6 +292,7 @@ def generate_dual_bank_data(
     seed=42,
     mask_all_rows=(),
     pad_rows=0,
+    separate_current_table=False,
     dtype=torch.bfloat16,
 ):
     """Random dual-bank inputs on a shared NON-identity page table.
@@ -302,6 +303,9 @@ def generate_dual_bank_data(
     ``pad_rows`` appends DP/graph-style padding rows past the real token
     count: their index rows hold plausible values (valid-looking top-k, a
     window ending at position 0) that the operator must mask away.
+    ``separate_current_table`` gives bank 2 its own page table (an unrelated
+    permutation of the same pool), the hybrid-SWA layout where the two banks
+    own independent page-id spaces.
     """
     torch.manual_seed(seed)
     batch, tokens = len(q_lens), sum(q_lens)
@@ -329,6 +333,20 @@ def generate_dual_bank_data(
         "actual_seq_lengths_kv": torch.tensor(kv_lens, dtype=torch.int32),
         "scale": 1.0 / 16.0,
     }
+    if separate_current_table:
+        # The two banks own independent page-id spaces (hybrid SWA: the current
+        # layer lives in the window sub-pool). Use a second, unrelated
+        # permutation so a kernel that ignores the current table reads other
+        # pages and the accuracy check fails.
+        current_perm = torch.randperm(total_pages)
+        current_table = torch.zeros(batch, max_pages, dtype=torch.int32)
+        offset = 0
+        for b in range(batch):
+            current_table[b, : pages_per_req[b]] = current_perm[
+                offset : offset + pages_per_req[b]
+            ].int()
+            offset += pages_per_req[b]
+        data["current_block_table"] = current_table
     request_of_row = request_of_row_from_prefix(
         build_q_prefix(data["actual_seq_qlen"]), tokens
     )
@@ -388,11 +406,11 @@ def _naive_union_softmax(data, banks):
             continue  # padding row: stays out=0 / max=-inf / sum=0
         b = int(request_of_row[t])
         keys, values = [], []
-        for kv, kr, indices in banks:
+        for kv, kr, indices, table in banks:
             kv_flat = kv.reshape(-1, kv.shape[-1]).float()
             kr_flat = kr.reshape(-1, kr.shape[-1]).float()
             rows = [
-                int(block_table[b, j // page_size]) * page_size + j % page_size
+                int(table[b, j // page_size]) * page_size + j % page_size
                 for j in indices[t].reshape(-1).tolist()
                 if 0 <= j < int(kv_lens[b])
             ]
@@ -431,6 +449,7 @@ def _call_public(data, impl="torch_native"):
         data["actual_seq_lengths_kv"],
         data["scale"],
         impl=impl,
+        current_block_table=data.get("current_block_table"),
     )
 
 
@@ -438,8 +457,18 @@ def _naive_dual(data):
     return _naive_union_softmax(
         data,
         [
-            (data["prefix_kv"], data["prefix_kr"], data["topk_indices"]),
-            (data["current_kv"], data["current_kr"], data["window_indices"]),
+            (
+                data["prefix_kv"],
+                data["prefix_kr"],
+                data["topk_indices"],
+                data["block_table"],
+            ),
+            (
+                data["current_kv"],
+                data["current_kr"],
+                data["window_indices"],
+                data.get("current_block_table", data["block_table"]),
+            ),
         ],
     )
 
@@ -486,6 +515,20 @@ def _naive_dual(data):
             ),
             id="production-shape",  # GLM-5.4 surrogate dims (design doc Part I)
         ),
+        pytest.param(
+            dict(
+                q_lens=[2, 3],
+                kv_lens=[9, 13],
+                heads=4,
+                d=32,
+                dr=16,
+                topk=8,
+                window=4,
+                page_size=4,
+                separate_current_table=True,
+            ),
+            id="separate-block-tables",
+        ),
     ],
 )
 def test_dual_bank_matches_naive(cfg):
@@ -507,7 +550,15 @@ def test_single_bank_matches_naive():
         data["scale"],
     )
     ref = _naive_union_softmax(
-        data, [(data["prefix_kv"], data["prefix_kr"], data["topk_indices"])]
+        data,
+        [
+            (
+                data["prefix_kv"],
+                data["prefix_kr"],
+                data["topk_indices"],
+                data["block_table"],
+            )
+        ],
     )
     assert_accuracy((out, m.unsqueeze(0), s.unsqueeze(0)), ref, standard=_STD)
 
@@ -569,6 +620,16 @@ def test_structure_rejections():
         _call_public({**data, "actual_seq_qlen": torch.tensor([3], dtype=torch.int32)})
     with pytest.raises(ValueError, match="scale"):
         _call_public({**data, "scale": -1.0})
+    # The current bank's table must be int32 and share block_table's batch; its
+    # width is free (the SWA sub-pool table is narrower).
+    with pytest.raises(ValueError, match="current_block_table"):
+        _call_public(
+            {**data, "current_block_table": torch.zeros(2, 4, dtype=torch.int32)}
+        )
+    with pytest.raises(ValueError, match="current_block_table"):
+        _call_public(
+            {**data, "current_block_table": torch.zeros(1, 4, dtype=torch.int64)}
+        )
 
 
 def test_padding_rows_masked():
@@ -628,7 +689,6 @@ def _kernel_frame_model(data, tile):
     tokens, heads, d = query.shape
     page_size = data["prefix_kv"].shape[1]
     kv_lens = data["actual_seq_lengths_kv"].long()
-    block_table = data["block_table"]
     request_of_row = request_of_row_from_prefix(
         build_q_prefix(data["actual_seq_qlen"]), tokens
     )
@@ -641,24 +701,34 @@ def _kernel_frame_model(data, tile):
         b = int(request_of_row[t])
         padding = t >= real_rows  # kernel forces the bias fully masked
         banks = [
-            (data["prefix_kv"], data["prefix_kr"], data["topk_indices"][t, 0]),
-            (data["current_kv"], data["current_kr"], data["window_indices"][t, 0]),
+            (
+                data["prefix_kv"],
+                data["prefix_kr"],
+                data["topk_indices"][t, 0],
+                data["block_table"],
+            ),
+            (
+                data["current_kv"],
+                data["current_kr"],
+                data["window_indices"][t, 0],
+                data.get("current_block_table", data["block_table"]),
+            ),
         ]
-        kv_flat = [kv.reshape(-1, kv.shape[-1]).float() for kv, _, _ in banks]
-        kr_flat = [kr.reshape(-1, kr.shape[-1]).float() for _, kr, _ in banks]
+        kv_flat = [kv.reshape(-1, kv.shape[-1]).float() for kv, _, _, _ in banks]
+        kr_flat = [kr.reshape(-1, kr.shape[-1]).float() for _, kr, _, _ in banks]
         ref_state = torch.full((heads,), _MASKED_BIAS)  # sentinel = unset
         den = torch.zeros(heads)
         acc = torch.zeros(heads, d)
         tile_maxes = []
-        for bank, (_, _, indices) in enumerate(banks):
+        for bank, (_, _, indices, table) in enumerate(banks):
             for start in range(0, indices.numel(), tile):
                 idx = indices[start : start + tile].long()
                 valid = (idx >= 0) & (idx < kv_lens[b]) & (not padding)
                 rows = torch.zeros(idx.numel(), dtype=torch.long)
                 if valid.any():
-                    page = (idx[valid] // page_size).clamp(max=block_table.shape[1] - 1)
+                    page = (idx[valid] // page_size).clamp(max=table.shape[1] - 1)
                     rows[valid] = (
-                        block_table[b].long()[page] * page_size + idx[valid] % page_size
+                        table[b].long()[page] * page_size + idx[valid] % page_size
                     )
                 k = torch.cat([kv_flat[bank][rows], kr_flat[bank][rows]], dim=-1)
                 x = (q[t] @ k.T) * data["scale"]
@@ -909,6 +979,16 @@ def _to_npu(data):
                 **CCE_DIMS,
             ),
             id="padded-batch",
+        ),
+        pytest.param(
+            dict(
+                q_lens=[2, 1],
+                kv_lens=[3000, 2600],
+                page_size=128,
+                separate_current_table=True,
+                **CCE_DIMS,
+            ),
+            id="separate-block-tables",
         ),
     ],
 )

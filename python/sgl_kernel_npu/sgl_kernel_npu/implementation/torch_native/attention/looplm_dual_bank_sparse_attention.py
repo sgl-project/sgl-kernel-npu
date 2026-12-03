@@ -187,6 +187,7 @@ def looplm_dual_bank_sparse_attention(
     actual_seq_qlen: torch.Tensor,
     actual_seq_lengths_kv: torch.Tensor,
     scale: float,
+    current_block_table: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Dual-bank reference: two partial attentions merged by their LSE.
 
@@ -195,11 +196,16 @@ def looplm_dual_bank_sparse_attention(
     single normalization. Returns (out, merged max, merged sum). Trailing
     padding rows (t >= sum(actual_seq_qlen)) are masked to
     out=0 / max=-inf / sum=0.
+
+    ``current_block_table`` is the current bank's own page table (the window
+    sub-pool table under hybrid SWA); it defaults to ``block_table``.
     """
     q_prefix = build_q_prefix(actual_seq_qlen)
     request_of_row = request_of_row_from_prefix(q_prefix, query.shape[0])
     kv_lens = actual_seq_lengths_kv.long()
     tokens = query.shape[0]
+    if current_block_table is None:
+        current_block_table = block_table
     o1, m1, s1 = _single_bank_attention(
         query,
         query_rope,
@@ -218,7 +224,7 @@ def looplm_dual_bank_sparse_attention(
         current_kv.reshape(-1, current_kv.shape[-1]),
         current_kr.reshape(-1, current_kr.shape[-1]),
         window_indices.reshape(tokens, window_indices.shape[-1]),
-        block_table,
+        current_block_table,
         request_of_row,
         kv_lens,
         current_kv.shape[1],
