@@ -10,9 +10,7 @@ from sgl_kernel_npu.implementation.triton.mem_cache.row_metadata import (
     _prefill_plan_kernel as _prefill_plan_kernel,
 )
 from sgl_kernel_npu.implementation.triton.mem_cache.row_metadata import (
-    copy_rows_metadata as copy_rows_metadata,
-)
-from sgl_kernel_npu.implementation.triton.mem_cache.row_metadata import (
     mtp_rows as mtp_rows,
 )
+from sgl_kernel_npu.operators.mem_cache import copy_rows_metadata as copy_rows_metadata
 from sgl_kernel_npu.operators.mem_cache import prefill_plan as prefill_plan
