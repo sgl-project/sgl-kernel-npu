@@ -36,23 +36,34 @@ function print_help()
 {
     cat <<'EOF'
 Usage:
-    ./build.sh [SOC_VERSION]                    Build all modules; auto-detect A2 or A3.
+    ./build.sh [SOC_VERSION]                    Build all modules, including the deprecated kernel wheel.
     ./build.sh -a deepep [SOC_VERSION]          Build deep_ep; auto-detect A2, A3, or A5.
     ./build.sh -a deepep2 [SOC_VERSION]         Build deep_ep for A2 (compatible alias).
-    ./build.sh -a kernels [SOC_VERSION]         Build sgl_kernel_npu; auto-detect A2, A3, or Ascend 950.
+    ./build.sh -a kernels [SOC_VERSION]         Build the deprecated sgl-kernel-npu wheel.
     ./build.sh -a memory-saver                  Build torch_memory_saver.
-    ./build.sh -a attentions                    Build attentions.
+    ./build.sh -a attentions                    Build the plugin for torch.ops.attentions.* callers.
 
 Omitting SOC_VERSION auto-detects it with npu-smi; hosts without a device fall
 back to Ascend910_9382, the value every target used to default to.
 
+Deprecated kernel packaging:
+    With no arguments, bash build.sh selects all. On arch 2201 this includes
+    the old sgl-kernel-npu wheel. Arch 3510 does not support all.
+    Installing that wheel replaces the current sgl-kernel-npu installation.
+    The old build includes catlass_matmul_basic when BUILD_CATLASS_MODULE=ON.
+    For new operators and the release wheel, use the repository-root setup.py
+    with the architecture of the target NPU, for example:
+        python3 setup.py --arch-version 2201
+    The default arch 2201 wheel includes the five operators from attentions.
+    See docs/build.md or docs/build_zh.md for build options and the public APIs.
+
 TARGET:
-    all            (default) Build all modules.
+    all            (default) Build all modules, including the deprecated kernel wheel.
     deepep         Build deep_ep and auto-select ops (A3/A5) or ops2 (A2).
     deepep2        Build deep_ep with ops2 for A2 (compatible alias).
-    kernels        Build sgl_kernel_npu only.
+    kernels        Build the legacy sgl-kernel-npu wheel (deprecated).
     memory-saver   Build torch_memory_saver only.
-    attentions     Build attentions only.
+    attentions     Build the separate wheel for the original torch.ops.attentions.* API.
 
 SOC_VERSION:
     Ascend910B1         A2 chip. Valid for deepep/deepep2/kernels.
@@ -68,7 +79,7 @@ SOC_VERSION aliases:
     910  | 910C | Ascend910_9382             A3, native Gemma provider
     950  | Ascend950 | Ascend950{PR,DT}_*    Ascend 950, ACLNN Gemma provider
 
-For kernels, generic and detected Ascend 950 names compile with Ascend950PR_9599, the
+For the deprecated kernels target, generic and detected Ascend 950 names compile with Ascend950PR_9599, the
 target of the 950 release package. Pass a concrete Ascend950PR_* or
 Ascend950DT_* target to override it; every Ascend 950 form selects the Ascend950 wheel
 provider. The full build does not support Ascend 950: build deepep and kernels
@@ -79,12 +90,12 @@ Options:
     -h             Show this help.
 
 Examples:
-    ./build.sh                                  # all modules, A3
+    ./build.sh                                  # all modules, including the deprecated kernel wheel
     ./build.sh -a deepep                        # auto-detect chip
     ./build.sh -a deepep Ascend950              # explicit A5 DeepEP
     ./build.sh -a deepep2                       # A2 DeepEP
-    ./build.sh -a kernels                       # sgl_kernel_npu, A3
-    ./build.sh -a kernels Ascend950PR_9599      # sgl_kernel_npu, A5
+    ./build.sh -a kernels                       # deprecated kernel wheel
+    ./build.sh -a kernels Ascend950PR_9599      # deprecated kernel wheel for arch 3510
     ./build.sh -a memory-saver                  # torch_memory_saver
 EOF
 }
