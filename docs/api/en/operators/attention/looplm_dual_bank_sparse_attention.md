@@ -139,7 +139,7 @@ cross-bank merge. Input contract:
 | Input/setting | CCE requirement |
 | --- | --- |
 | `query` / `query_rope` | BF16 `[T, 64, 512]` / `[T, 64, 64]`, `T >= 1` (`T = 0` returns empty tensors). |
-| KV pools | BF16 PA_BSND `[P, Bs, 1, 512]` / `[P, Bs, 1, 64]`, one shared page size. |
+| KV pools | BF16 PA_BSND `[P, Bs, 1, 512]` / `[P, Bs, 1, 64]`, one shared page size. Each pool may be a strided view of a packed row (e.g. the 576-wide SGLang MLA row): the last dimension must be contiguous, `stride[0] == Bs * stride[1]`, and the row pitch `stride[1]` must be a positive multiple of 16 elements. The four pools are pitched independently. |
 | `topk_indices` | INT32 `[T, 1, 2048]`. |
 | `window_indices` | INT32 `[T, 1, 128]`. |
 | Indices/page table/lengths | INT32, contiguous, 32B-aligned base addresses. |

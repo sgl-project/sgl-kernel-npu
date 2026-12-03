@@ -21,8 +21,8 @@ extern "C" aclError cce_launch_looplm_sfa(void *q, void *qr, void *kv1, void *kr
                                           void *ids2, void *block_table, void *block_table_cur, void *q_prefix,
                                           void *kv_lens, void *out, void *max_out, void *sum_out, int heads, int tokens,
                                           int batch, int max_pages, int max_pages_cur, int prefix_pages,
-                                          int current_pages, int page_size, float scale, int groups,
-                                          aclrtStream stream);
+                                          int current_pages, int page_size, int kv_stride1, int kr_stride1,
+                                          int kv_stride2, int kr_stride2, float scale, int groups, aclrtStream stream);
 
 namespace {
 // Compiled-variant contract (CMake COMPILE_DEFINITIONS): the kernel implements
@@ -81,7 +81,8 @@ void debug_dump(const char *name, const at::Tensor &tensor)
 // failed launch names the exact cause. The previous catch-all
 // "must use contiguous base-format storage" merged the stride check and the NPU
 // format check, which made the two indistinguishable from the message alone.
-void check_input(const at::Tensor &tensor, c10::Device device, at::ScalarType dtype, const char *name)
+void check_input(const at::Tensor &tensor, c10::Device device, at::ScalarType dtype, const char *name,
+                 bool require_contiguous = true)
 {
     debug_dump(name, tensor);
     TORCH_CHECK(tensor.device() == device, name, " must be on the query NPU: got device=", tensor.device(),
@@ -89,12 +90,14 @@ void check_input(const at::Tensor &tensor, c10::Device device, at::ScalarType dt
     TORCH_CHECK(tensor.scalar_type() == dtype, name, " has an unsupported dtype: got ", tensor.scalar_type(),
                 " expected=", dtype);
     TORCH_CHECK(!tensor.requires_grad(), name, " must not require grad (this operator is forward-only)");
-    // A row stride wider than the innermost dimension means the tensor is a slice
-    // of a packed buffer (SGLang's MLA pool keeps one 576-wide row per token:
-    // 512 latent + 64 rope), which the kernel cannot address with its fixed row
-    // stride. Printing the strides makes that case identifiable at a glance.
-    TORCH_CHECK(tensor.is_contiguous(), name, " must be contiguous: sizes=", tensor.sizes(),
-                " strides=", tensor.strides(), " (a stride wider than the last dim means a slice of a packed buffer)");
+    // KV pools opt out (check_pool validates their row pitch instead): they are
+    // slices of a packed row (SGLang's MLA pool keeps one 576-wide row per
+    // token: 512 latent + 64 rope), which the kernel addresses through the
+    // tensor's own row pitch.
+    if (require_contiguous) {
+        TORCH_CHECK(tensor.is_contiguous(), name, " must be contiguous: sizes=", tensor.sizes(),
+                    " strides=", tensor.strides());
+    }
     const auto format = static_cast<int64_t>(at_npu::native::get_npu_format(tensor));
     // The kernel reads the tensor as a flat array of rows: element (row, col)
     // sits at row * width + col. That holds for the base formats whose physical
@@ -118,18 +121,41 @@ void check_input(const at::Tensor &tensor, c10::Device device, at::ScalarType dt
                 address % alignment);
 }
 
-// A KV/KR pool is [P, Bs, 1, width] in one of two shapes: a densely packed
-// tensor (row stride == width) or a slice of a packed row (row stride > width).
-// Reporting the per-dimension observations separates those two from a format
-// problem without another rebuild.
-void check_pool(const at::Tensor &pool, c10::Device device, int64_t width, const char *name)
+// A KV/KR pool is [P, Bs, 1, width], either densely packed (row pitch ==
+// width) or a strided view: one part of a packed row (512 latent + 64 rope,
+// pitch 576), and under a token-major KV pool a view whose adjacent tokens are
+// a whole entry apart. Returns the row pitch in elements.
+//
+// The kernel addresses token (p, s) at data_ptr + (p * Bs + s) * pitch + col,
+// i.e. one scalar must describe the whole pool. PyTorch places that element at
+// data_ptr + p * stride[0] + s * stride[1] + 0 * stride[2] + col * stride[3]
+// (dim 2 is never indexed, so stride[2] is irrelevant). The two agree for
+// EVERY (p, s, col) exactly when:
+//   stride[3] == 1                  the row's `width` elements are contiguous
+//   stride[0] == Bs * stride[1]     a page is `Bs` evenly pitched rows
+// and then pitch == stride[1]. These conditions are necessary as well as
+// sufficient, so a view that passes reads exactly the element a contiguous
+// copy would hold. Pitch % 16 == 0 keeps every row base 32B-aligned for the
+// 32B-block gather DMA (the base-address check alone only covers row 0).
+int64_t check_pool(const at::Tensor &pool, c10::Device device, int64_t width, const char *name)
 {
     TORCH_CHECK(pool.dim() == 4, name, " must be 4-D [P,Bs,1,", width, "]: got dim=", pool.dim(),
                 " sizes=", pool.sizes());
     TORCH_CHECK(pool.size(2) == 1, name, " must hold one KV head (size(2)==1): got sizes=", pool.sizes());
     TORCH_CHECK(pool.size(3) == width, name, " last dim must be ", width, ": got sizes=", pool.sizes());
     TORCH_CHECK(pool.size(1) >= 1, name, " page size (size(1)) must be >= 1: got sizes=", pool.sizes());
-    check_input(pool, device, at::kBFloat16, name);
+    check_input(pool, device, at::kBFloat16, name, /*require_contiguous=*/false);
+    const auto stride = pool.strides();
+    const int64_t page_size = pool.size(1);
+    TORCH_CHECK(stride[3] == 1, name, " row must be contiguous (stride[3]==1): sizes=", pool.sizes(),
+                " strides=", stride);
+    TORCH_CHECK(stride[1] > 0 && stride[0] == page_size * stride[1], name,
+                " must be evenly pitched pages (stride[0] == Bs * stride[1]): sizes=", pool.sizes(),
+                " strides=", stride);
+    TORCH_CHECK(stride[1] % 16 == 0, name,
+                " row pitch must be a multiple of 16 elements (32B-aligned rows): stride=", stride[1],
+                " sizes=", pool.sizes());
+    return stride[1];
 }
 
 std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention_npu(
@@ -151,11 +177,13 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention
     check_input(query, device, at::kBFloat16, "query");
     check_input(query_rope, device, at::kBFloat16, "query_rope");
     // Distinct names per pool: the old code reused "kv pool" for both latent
-    // pools, so a failure never said which bank it came from.
-    check_pool(prefix_kv, device, kLatent, "prefix_kv");
-    check_pool(current_kv, device, kLatent, "current_kv");
-    check_pool(prefix_kr, device, kRope, "prefix_kr");
-    check_pool(current_kr, device, kRope, "current_kr");
+    // pools, so a failure never said which bank it came from. Each pool
+    // carries its own row pitch: the banks live in different pools under
+    // hybrid SWA, and a token-major pool pitches tokens a whole entry apart.
+    const int64_t kv_stride_pre = check_pool(prefix_kv, device, kLatent, "prefix_kv");
+    const int64_t kv_stride_cur = check_pool(current_kv, device, kLatent, "current_kv");
+    const int64_t kr_stride_pre = check_pool(prefix_kr, device, kRope, "prefix_kr");
+    const int64_t kr_stride_cur = check_pool(current_kr, device, kRope, "current_kr");
     const int64_t page_size = prefix_kv.size(1);
     TORCH_CHECK(page_size >= 1 && current_kv.size(1) == page_size,
                 "both banks must share one page size: prefix_kv=", prefix_kv.sizes(),
@@ -250,7 +278,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention
         current_kr.data_ptr(), topk_indices.data_ptr(), window_indices.data_ptr(), block_table.data_ptr(),
         current_block_table.data_ptr(), q_prefix.data_ptr(), actual_seq_lengths_kv.data_ptr(), output.data_ptr(),
         maximum.data_ptr(), sum.data_ptr(), (int)heads, (int)tokens, (int)batch, (int)max_pages, (int)max_pages_cur,
-        (int)prefix_pages, (int)current_pages, (int)page_size, (float)scale, (int)groups, stream);
+        (int)prefix_pages, (int)current_pages, (int)page_size, (int)kv_stride_pre, (int)kr_stride_pre,
+        (int)kv_stride_cur, (int)kr_stride_cur, (float)scale, (int)groups, stream);
     TORCH_CHECK(status == ACL_SUCCESS, "looplm dual bank sparse attention launch failed: ", status);
     return {output, maximum, sum};
 }

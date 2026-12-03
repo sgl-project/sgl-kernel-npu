@@ -126,7 +126,7 @@ tile）的单一候选流做一次在线 softmax，无跨 bank 合并。输入�
 | 输入/设置 | CCE 要求 |
 | --- | --- |
 | `query` / `query_rope` | BF16 `[T, 64, 512]` / `[T, 64, 64]`，`T >= 1`（`T = 0` 返回空张量）。 |
-| KV 池 | BF16 PA_BSND `[P, Bs, 1, 512]` / `[P, Bs, 1, 64]`，两 bank 页大小一致。 |
+| KV 池 | BF16 PA_BSND `[P, Bs, 1, 512]` / `[P, Bs, 1, 64]`，两 bank 页大小一致。每个池都可以是打包行的跨步视图（如 SGLang MLA 的 576 宽行）：要求最后一维连续、`stride[0] == Bs * stride[1]`，且行间距 `stride[1]` 为 16 的正整数倍个元素。四个池的行间距互相独立。 |
 | `topk_indices` | INT32 `[T, 1, 2048]`。 |
 | `window_indices` | INT32 `[T, 1, 128]`。 |
 | 索引/页表/长度 | INT32，连续，基地址 32B 对齐。 |
