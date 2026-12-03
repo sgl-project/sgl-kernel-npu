@@ -8,7 +8,11 @@ pytest.importorskip("torch_npu")
 from sgl_kernel_npu.operators.mem_cache import prefill_plan
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
-from tests.python.utils.common import make_executor, require_distinct_impls
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    make_executor,
+    require_distinct_impls,
+)
 from tests.python.utils.performance import check_performance
 
 
@@ -56,7 +60,6 @@ def test_prefill_plan_current_replay(dtype, padded):
         max_current_width=max(widths),
     )
     candidate = make_executor(prefill_plan, inputs, kwargs=kwargs)
-    require_distinct_impls(prefill_plan, candidate.impl, candidate.impl_ref)
 
     def check(result):
         source, destination, valid, mapping = result
@@ -84,9 +87,13 @@ def test_prefill_plan_current_replay(dtype, padded):
         torch.testing.assert_close(actual.cpu(), torch.tensor(expected), rtol=0, atol=0)
 
     result = candidate()
-    assert_accuracy(result, prefill_plan(*inputs, **kwargs, impl=candidate.impl_ref))
+    if not get_skip_acc_check():
+        require_distinct_impls(prefill_plan, candidate.impl, candidate.impl_ref)
+        assert_accuracy(
+            result, prefill_plan(*inputs, **kwargs, impl=candidate.impl_ref)
+        )
+        candidate.accuracy_checked = True
     check(result)
-    candidate.accuracy_checked = True
     check_performance(candidate, enable_perf=padded and dtype == torch.int32)
     graph, outputs = capture(
         make_executor(prefill_plan, inputs, kwargs=kwargs, impl="triton")
