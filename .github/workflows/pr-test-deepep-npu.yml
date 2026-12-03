@@ -1009,6 +1009,9 @@ jobs:
     env:
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     timeout-minutes: 330
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Clean git config
         run: |
@@ -1042,7 +1045,7 @@ jobs:
           HCCL_OP_EXPANSION_MODE: AIV
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_situ.txt
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           SCRIPT=${GITHUB_WORKSPACE}/tests/python/deepep/test_fused_deep_moe_a5.py
           run_case situ_tc001_cfg1_default_situ_fp8   python3 ${SCRIPT} --num-processes 4 --activation situ --num-warmups 5 --num-tests 30
           run_case situ_tc001_cfg2_situ_fp4           python3 ${SCRIPT} --num-processes 4 --activation situ --num-warmups 5 --num-tests 30 --quant fp4_e2m1
@@ -1060,7 +1063,7 @@ jobs:
           HCCL_OP_EXPANSION_MODE: AIV
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_fp4.txt
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           SCRIPT=${GITHUB_WORKSPACE}/tests/python/deepep/test_fused_deep_moe_a5.py
           COMMON="--num-processes 4 --num-warmups 2 --num-tests 5 --quant fp4_e2m1 --hidden 8192 --moe-intermediate-size 3584 --num-topk 16 --num-experts 1024 --num-tokens 64"
           run_case fp4_tc001_nd_swiglu python3 ${SCRIPT} ${COMMON} --activation swiglu --weight-format ND
@@ -1081,7 +1084,7 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_k3.txt
           export CASE_TIMEOUT=1800
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           SCRIPT=${GITHUB_WORKSPACE}/tests/python/deepep/test_fused_deep_moe_a5.py
           COMMON="--num-warmups 2 --num-tests 5 --hidden 8192 --moe-intermediate-size 3584 --num-topk 16 --num-experts 1024 --num-tokens 64"
           run_case k3_tc001_situ_fp8     python3 ${SCRIPT} --num-processes 4 ${COMMON} --activation situ --quant fp8_e4m3
@@ -1108,7 +1111,7 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_ant.txt
           export CASE_TIMEOUT=2400
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           SCRIPT=${GITHUB_WORKSPACE}/tests/python/deepep/test_intranode.py
           run_case ant_tc001_R32_T2048  env DEEPEP_NORMAL_LONG_SEQ_ROUND=32  DEEPEP_NORMAL_LONG_SEQ_PER_ROUND_TOKENS=2048 DEEPEP_NORMAL_COMBINE_ENABLE_LONG_SEQ=1 python3 ${SCRIPT} --num-processes 4 --num-tokens 65536 --hidden=7168 --num-experts=256 --num-topk=8
           run_case ant_tc001_R64_T1024  env DEEPEP_NORMAL_LONG_SEQ_ROUND=64  DEEPEP_NORMAL_LONG_SEQ_PER_ROUND_TOKENS=1024 DEEPEP_NORMAL_COMBINE_ENABLE_LONG_SEQ=1 python3 ${SCRIPT} --num-processes 4 --num-tokens 65536 --hidden=7168 --num-experts=256 --num-topk=8
@@ -1126,7 +1129,7 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_alltoall_spec.txt
           export CASE_TIMEOUT=900
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           DIR=${GITHUB_WORKSPACE}/tests/python/deepep
           run_case alltoall_tc001_normal_mxfp8 python3 ${DIR}/test_normal_alltoall.py --num-processes 2 --use-mxfp8
           run_case alltoall_tc001_normal_mxfp4 python3 ${DIR}/test_normal_alltoall.py --num-processes 2 --use-mxfp4
@@ -1146,7 +1149,7 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_combine_mixed.txt
           export CASE_TIMEOUT=1800
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           DIR=${GITHUB_WORKSPACE}/tests/python/deepep
           run_case combine_only_normal      python3 ${DIR}/test_combine.py --num-processes 4
           run_case combine_only_low_latency python3 ${DIR}/test_combine.py --test-type="low_latency" --num-processes 4
@@ -1169,6 +1172,9 @@ jobs:
     env:
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Clean git config
         run: |
@@ -1196,7 +1202,7 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_megamoe_situ.txt
           export CASE_TIMEOUT=2400
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           SCRIPT=${GITHUB_WORKSPACE}/tests/python/deepep/test_mega_moe.py
           for q in mx_fp8_e4m3 mx_fp8_e5m2 mx_fp4_e2m1 mx_fp8_e4m3_w4; do
             run_case megamoe_tc001_situ_${q} python3 ${SCRIPT} --num-processes 4 --quant-mode ${q} --activation situ
@@ -1208,7 +1214,7 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_megamoe_neg.txt
           export CASE_TIMEOUT=1200
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           SCRIPT=${GITHUB_WORKSPACE}/tests/python/deepep/test_mega_moe.py
           run_expect_fail megamoe_tc002_neg3_unknown_quant python3 ${SCRIPT} --num-processes 4 --quant-mode fp8_x
           sed -i 's/^\([[:space:]]*\)choices=SUPPORTED_QUANT_MODES,[[:space:]]*$/\1# choices=SUPPORTED_QUANT_MODES  # TEMP-PATCH fulltest/' ${SCRIPT}
@@ -1233,6 +1239,9 @@ jobs:
     env:
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Clean git config
         run: |
@@ -1260,16 +1269,16 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a3_megamoe.txt
           export CASE_TIMEOUT=2400
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           SCRIPT=${GITHUB_WORKSPACE}/tests/python/deepep/test_mega_moe.py
-          run_case mega_tc001_situ_w4a8   python3 ${SCRIPT} --num-processes 8 --activation situ --quant-mode w4a8 --hccl-buffsize 200
-          run_case mega_tc001_situ_w8a8   python3 ${SCRIPT} --num-processes 8 --activation situ --quant-mode w8a8 --hccl-buffsize 200
-          run_case mega_tc001_swiglu_w4a8 python3 ${SCRIPT} --num-processes 8 --activation swiglu --quant-mode w4a8 --hccl-buffsize 200
-          run_case mega_tc001_swiglu_w8a8 python3 ${SCRIPT} --num-processes 8 --activation swiglu --quant-mode w8a8 --hccl-buffsize 200
-          run_case mega_tc002_topk16           python3 ${SCRIPT} --num-processes 8 --num-experts 64 --num-topk 16 --quant-mode w4a8 --activation swiglu --hccl-buffsize 200
+          run_case mega_tc001_situ_w4a8   python3 ${SCRIPT} --num-processes 8 --activation situ --quant-mode w4a8 --hccl-buffsize 512
+          run_case mega_tc001_situ_w8a8   python3 ${SCRIPT} --num-processes 8 --activation situ --quant-mode w8a8 --hccl-buffsize 512
+          run_case mega_tc001_swiglu_w4a8 python3 ${SCRIPT} --num-processes 8 --activation swiglu --quant-mode w4a8 --hccl-buffsize 512
+          run_case mega_tc001_swiglu_w8a8 python3 ${SCRIPT} --num-processes 8 --activation swiglu --quant-mode w8a8 --hccl-buffsize 512
+          run_case mega_tc002_topk16           python3 ${SCRIPT} --num-processes 8 --num-experts 64 --num-topk 16 --quant-mode w4a8 --activation swiglu --hccl-buffsize 512
           run_case mega_tc002_experts1024      python3 ${SCRIPT} --num-processes 8 --num-experts 1024 --hccl-buffsize 2000
-          run_case mega_tc002_hidden8192       python3 ${SCRIPT} --num-processes 8 --hidden 8192 --hccl-buffsize 200
-          run_case mega_tc002_intermediate3584 python3 ${SCRIPT} --num-processes 8 --moe-intermediate-size 3584 --hccl-buffsize 200
+          run_case mega_tc002_hidden8192       python3 ${SCRIPT} --num-processes 8 --hidden 8192 --hccl-buffsize 512
+          run_case mega_tc002_intermediate3584 python3 ${SCRIPT} --num-processes 8 --moe-intermediate-size 3584 --hccl-buffsize 512
           run_case_known mega_tc002_all_dims_max python3 ${SCRIPT} --num-processes 8 --num-topk 16 --num-experts 1024 --hidden 8192 --moe-intermediate-size 3584 --hccl-buffsize 2000
           run_case_known mega_tc003_capacity_4096 python3 ${SCRIPT} --num-processes 8 --quant-mode w8a8 --activation swiglu --hidden 8192 --num-topk 16 --num-experts 256 --num-tokens 4096 --hccl-buffsize 2000
           run_expect_fail mega_tc003_capacity_4097_negative python3 ${SCRIPT} --num-processes 8 --quant-mode w8a8 --activation swiglu --hidden 8192 --num-topk 16 --num-experts 256 --num-tokens 4097 --hccl-buffsize 2000
@@ -1293,6 +1302,9 @@ jobs:
     env:
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Clean git config
         run: |
@@ -1322,7 +1334,7 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a3_guards.txt
           export CASE_TIMEOUT=900
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           DIR=${GITHUB_WORKSPACE}/tests/python/deepep
           run_expect_fail quant_guard_normal_mxfp8 python3 ${DIR}/test_intranode.py --num-processes=8 --num-tokens=256 --hidden=7168 --num-topk=8 --num-experts=256 --use-mxfp8
           run_expect_fail quant_guard_normal_mxfp4 python3 ${DIR}/test_intranode.py --num-processes=8 --num-tokens=256 --hidden=7168 --num-topk=8 --num-experts=256 --use-mxfp4
@@ -1342,7 +1354,7 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a3_legacy795.txt
           export CASE_TIMEOUT=1800
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           DIR=${GITHUB_WORKSPACE}/tests/python/deepep
           run_case combine_long_seq_2122 python3 ${DIR}/test_intranode.py --num-tokens=2122
           run_case combine_long_seq_2048 python3 ${DIR}/test_intranode.py --num-tokens=2048
@@ -1365,6 +1377,9 @@ jobs:
     env:
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Clean git config
         run: |
@@ -1394,7 +1409,7 @@ jobs:
         run: |
           export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a2_guards.txt
           export CASE_TIMEOUT=900
-          source ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
           DIR=${GITHUB_WORKSPACE}/tests/python/deepep
           run_expect_fail quant_guard_normal_mxfp8 python3 ${DIR}/test_intranode.py --num-processes=8 --num-tokens=256 --hidden=7168 --num-topk=8 --num-experts=256 --use-mxfp8
           run_expect_fail quant_guard_normal_mxfp4 python3 ${DIR}/test_intranode.py --num-processes=8 --num-tokens=256 --hidden=7168 --num-topk=8 --num-experts=256 --use-mxfp4
