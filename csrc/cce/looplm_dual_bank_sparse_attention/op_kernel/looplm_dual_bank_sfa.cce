@@ -242,10 +242,20 @@ template <int kWidth>
     __gm__ bfloat16_t* kv2, __gm__ bfloat16_t* kr2, __gm__ int32_t* ids2,
     __gm__ int32_t* bt_pre, __gm__ int32_t* bt_cur,
     int kv_len, int max_pages_pre, int max_pages_cur,
-    int pool_pages_pre, int pool_pages_cur, int page_size, bool padding) {
+    int pool_pages_pre, int pool_pages_cur, int page_size,
+    int kv_stride_pre, int kr_stride_pre, int kv_stride_cur, int kr_stride_cur,
+    bool padding) {
     const bool second = tile >= kTilesBank1;
     __gm__ bfloat16_t* kvp = second ? kv2 : kv1;
     __gm__ bfloat16_t* krp = second ? kr2 : kr1;
+    // Row pitch in elements: the distance between adjacent tokens of this
+    // bank's pool. A pool is a strided view when it is one part of a packed
+    // row (SGLang's MLA row is 512 latent + 64 rope, and a token-major pool
+    // additionally interleaves the layers), so the pitch is read from the
+    // tensor and never assumed to equal the row width. Within one row the
+    // `width` elements stay contiguous, so only the row base moves.
+    const int kv_stride = second ? kv_stride_cur : kv_stride_pre;
+    const int kr_stride = second ? kr_stride_cur : kr_stride_pre;
     __gm__ int32_t* row_ids = second ? ids2 + (int64_t)token * CCE_WINDOW
                                      : ids1 + (int64_t)token * CCE_TOPK;
     // The two banks own independent page-id spaces: bank 1 resolves through
@@ -274,10 +284,10 @@ template <int kWidth>
             // 32B pieces land at staged + c*kRawRows*16 + r*16: NZ fractal
             // (rg, c) at c*512 + rg*256 halfwords for kRawRows = 32.
             copy_gm_to_ubuf(staged + r * 16,
-                (__gm__ uint16_t*)kvp + (int64_t)phys * CCE_D_LATENT,
+                (__gm__ uint16_t*)kvp + (int64_t)phys * kv_stride,
                 0, CCE_D_LATENT / 16, 1, 0, kRawRows - 1);
             copy_gm_to_ubuf(rope_lin + (base + r) * CCE_D_ROPE,
-                (__gm__ uint16_t*)krp + (int64_t)phys * CCE_D_ROPE,
+                (__gm__ uint16_t*)krp + (int64_t)phys * kr_stride,
                 0, CCE_D_ROPE / 16, 1, 0, 0);
         }
     }
@@ -435,7 +445,8 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
     __gm__ bfloat16_t* out, __gm__ float* max_out, __gm__ float* sum_out,
     int heads, int tokens, int batch,
     int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
-    int page_size, float scale, int groups) {
+    int page_size, int kv_stride1, int kr_stride1, int kv_stride2, int kr_stride2,
+    float scale, int groups) {
 #if defined(__DAV_VEC__)
     // Park -FLT_MAX in the tile-max tail lanes once per block: UB persists
     // across jobs and every job only overwrites lanes [0, kTiles).
@@ -526,12 +537,14 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
         }
         gather_tile(0, token, kv1, kr1, ids1, kv2, kr2, ids2,
             bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
-            prefix_pages, current_pages, page_size, padding);
+            prefix_pages, current_pages, page_size,
+            kv_stride1, kr_stride1, kv_stride2, kr_stride2, padding);
         for (int t = 0; t < kTiles; ++t) {
             if (t + kPrefetch < kTiles)
                 gather_tile(t + kPrefetch, token, kv1, kr1, ids1, kv2, kr2, ids2,
                     bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
-                    prefix_pages, current_pages, page_size, padding);
+                    prefix_pages, current_pages, page_size,
+                    kv_stride1, kr_stride1, kv_stride2, kr_stride2, padding);
             wait_intra_block(PIPE_S, 0);
             // Mask bias: 0 for a valid candidate, -FLT_MAX otherwise. The same
             // bound decides the physical read in paged_row. Padding rows are
@@ -595,7 +608,8 @@ extern "C" aclError cce_looplm_sfa_launch(
     void* out, void* max_out, void* sum_out,
     int heads, int tokens, int batch,
     int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
-    int page_size, float scale, int groups, aclrtStream stream) {
+    int page_size, int kv_stride1, int kr_stride1, int kv_stride2, int kr_stride2,
+    float scale, int groups, aclrtStream stream) {
     looplm_sfa<<<groups, nullptr, stream>>>(
         (bfloat16_t*)q, (bfloat16_t*)qr, (bfloat16_t*)kv1, (bfloat16_t*)kr1,
         (bfloat16_t*)kv2, (bfloat16_t*)kr2, (int32_t*)ids1, (int32_t*)ids2,
@@ -603,6 +617,7 @@ extern "C" aclError cce_looplm_sfa_launch(
         (int32_t*)q_prefix, (int32_t*)kv_lens,
         (bfloat16_t*)out, (float*)max_out, (float*)sum_out,
         heads, tokens, batch, max_pages, max_pages_cur,
-        prefix_pages, current_pages, page_size, scale, groups);
+        prefix_pages, current_pages, page_size,
+        kv_stride1, kr_stride1, kv_stride2, kr_stride2, scale, groups);
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
 }
