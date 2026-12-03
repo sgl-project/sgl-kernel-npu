@@ -10,6 +10,7 @@
  */
 
 #include "aclnn_runtime.h"
+#include "../../utils/sgl_log.h"
 #include "aclnn_sgl_causal_conv1d.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
@@ -47,6 +48,9 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
                          int64_t pad_slot_id, int64_t run_mode)
 {
     // Keep required-input checks and metadata conversion in the Torch bridge.
+    SGL_LOG_DEBUG("causal_conv1d entry: x_dim=%d weight=%zdx%zd run_mode=%ld",
+                  x.dim(), (ssize_t)weight.size(0), (ssize_t)weight.size(1),
+                  (long)run_mode);
     TORCH_CHECK(x.defined(), "x tensor must be defined");
     TORCH_CHECK(weight.defined(), "weight tensor must be defined");
     TORCH_CHECK(conv_states.defined(), "conv_states tensor must be defined");
