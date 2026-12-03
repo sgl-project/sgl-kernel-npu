@@ -30,9 +30,14 @@ def looplm_dual_bank_sparse_attention(
     scale,
     *,
     impl="auto",
+    current_block_table=None,
 ):
     ...
 ```
+
+`current_block_table` 是 bank 2（current bank）自己的页表：hybrid SWA 下当前层
+位于 window 子池，页号空间与全量池不同、表宽也可能不同，必须单独传入；
+省略时回退为 `block_table`，仅当两个 bank 共用同一页号空间（同一个池）时正确。
 
 `auto` 在 arch35（3510，Ascend 950）上选择 `cce`，其余架构选择
 `torch_native`；指定 `impl="cce"` 使用融合 CCE 实现，`torch_native`
@@ -59,9 +64,11 @@ out       = softmax(scores) @ v                                # 并集上的单
 lse       = max(scores) + log(sum(exp(scores - max(scores))))
 ```
 
-索引值为各请求内的逻辑 token 位置，经 `block_table` 解析为物理页：
-`phys = block_table[b, i // Bs] * Bs + i % Bs`；`-1` 或超出该请求有效 KV
-长度的位置被屏蔽。两个 bank 共用同一张 `block_table` 与 TND 变长元数据。
+索引值为各请求内的逻辑 token 位置，经**各自 bank 的页表**解析为物理页：
+`phys = block_table[b, i // Bs] * Bs + i % Bs`；`-1`、超出该请求有效 KV 长度
+或物理页号落在池外的位置被屏蔽。bank 1 走 `block_table`（全量池），bank 2 走
+`current_block_table`（当前层所在的池，hybrid SWA 下即 window 子池）；两者
+共用同一套 TND 变长元数据。
 
 返回 `(out, softmax_max, softmax_sum)`；`softmax_max + log(softmax_sum)`
 即自然对数 LSE。全部被屏蔽的行返回 `out=0`、`softmax_max=-inf`、
@@ -88,7 +95,8 @@ query head 数，`D` 为 latent 维度（kv_lora_rank），`D_r` 为 rope 维度
 | `current_kr` | `[P2, Bs, 1, D_r]` | BF16 | bank 2 rope 分页池。 |
 | `topk_indices` | `[T, 1, K]` | INT32 | bank 1 逻辑位置，`-1` 屏蔽。 |
 | `window_indices` | `[T, 1, W]` | INT32 | bank 2 逻辑位置（因果滑窗），`-1` 屏蔽。 |
-| `block_table` | `[B, max_pages]` | INT32 | 请求到物理页的映射，两 bank 共用。 |
+| `block_table` | `[B, max_pages]` | INT32 | bank 1（prefix，全量池）的请求到物理页映射。 |
+| `current_block_table` | `[B, max_pages_cur]` | INT32，默认同 `block_table` | bank 2（current）的页表；hybrid SWA 下为 window 子池表，表宽可不同。 |
 | `actual_seq_qlen` | `[B]` | INT32 | 各请求 query 长度（TND 变长）；总和 ≤ T，末尾超出行为 padding。 |
 | `actual_seq_lengths_kv` | `[B]` | INT32 | 各请求有效 KV 长度。 |
 | `scale` | — | float | softmax 缩放系数，有限正数。 |
