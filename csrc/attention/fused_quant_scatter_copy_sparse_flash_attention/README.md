@@ -3,7 +3,7 @@
 `fused_quant_scatter_copy_sparse_flash_attention_v2` is an A5-only
 operator that copies packed C8 KV rows and computes sparse attention.
 See the [public API and example](../../../docs/api/en/operators/attention/fused_quant_scatter_copy_sparse_flash_attention_v2.md).
-Build the Ascend950 operator independently.
+Build the arch35 operator independently.
 
 ```bash
 python3 setup.py --arch-version 3510 --ops fused_quant_scatter_copy_sparse_flash_attention --without-third-party
@@ -92,4 +92,4 @@ python3 -m pytest -q tests/python/operators/attention/test_fused_quant_scatter_c
 ```
 
 The tests cover the eager PyTorch reference, host scheduling rules, and
-Ascend950 Q1/Q4 short-resident staging in eager mode and graph replay.
+arch35 Q1/Q4 short-resident staging in eager mode and graph replay.

@@ -38,7 +38,7 @@ def test_arch35_short_staging_matches_preloaded_attention(device, graph, width, 
         import acl
 
         if not torch.npu.is_available() or acl.rt.get_device_info(0, 601) != (3510, 0):
-            pytest.skip("Ascend950 required")
+            pytest.skip("arch35 required")
     impl = "ascendc" if device == "npu" else "torch_native"
     op = fused_quant_scatter_copy_sparse_flash_attention_v2
     require_test_impl(op, impl)

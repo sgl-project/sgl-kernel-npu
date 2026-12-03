@@ -1,4 +1,4 @@
-"""Eager PyTorch reference for Ascend950 packed C8 CopySFA."""
+"""Eager PyTorch reference for arch35 packed C8 CopySFA."""
 
 from itertools import pairwise
 
