@@ -1,3 +1,6 @@
+from importlib import import_module
+from unittest.mock import patch
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -13,6 +16,44 @@ from tests.python.utils.performance import check_performance
 
 # Paged allocation is model-independent; include empty extensions and page boundaries.
 perf_shape = [(128, 17)]
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "hint,backend",
+    [
+        (None, "triton"),
+        (0, "triton_small_page"),
+        (199, "triton_small_page"),
+        (200, "triton"),
+    ],
+)
+def test_alloc_extend_indices_auto_dispatch(hint, backend):
+    module = import_module("sgl_kernel_npu.operators.mem_cache.alloc_extend_indices")
+    page_size = 128
+    num_pages = 199 if hint is None else hint
+    pre = torch.tensor([page_size - 1], dtype=torch.int64)
+    seq = torch.tensor([(num_pages + 1) * page_size], dtype=torch.int64)
+    free = torch.arange(1, num_pages + 1, dtype=torch.int64)
+    out = torch.full((num_pages * page_size + 1,), -1, dtype=torch.int32)
+
+    name = f"_{backend}_impl"
+    with patch.object(module, name, wraps=getattr(module, name)) as selected:
+        executor = check_accuracy(
+            module.alloc_extend_indices,
+            args=(pre, seq, pre - 1, free, page_size),
+            kwargs={
+                "out_indices": out,
+                "max_num_extend_tokens": out.numel(),
+                "num_new_pages": hint,
+            },
+            impl="auto",
+            impl_ref="torch_native",
+            mutable_kwargs=("out_indices",),
+        )
+        if get_skip_acc_check():
+            executor()
+        selected.assert_called_once()
 
 
 def generate_data(page_size, batch, dtype):

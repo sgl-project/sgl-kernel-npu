@@ -10,8 +10,6 @@
 
 ## 函数签名
 
-`auto` 选择 `triton`。
-
 ```python
 from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
 
@@ -25,7 +23,8 @@ def alloc_extend_indices(
     out_indices,
     max_num_extend_tokens,
     *,
-    impl="auto"
+    impl="auto",
+    num_new_pages=None,
 ): ...
 ```
 
@@ -46,7 +45,8 @@ def alloc_extend_indices(
 | `page_size` | int | `Required` | 每页的槽位数，须大于零。 |
 | `out_indices` | Tensor | `Required` | 可写整数打包槽 [sum(seq_lens-pre_lens)]。 |
 | `max_num_extend_tokens` | int | `Required` | 每个请求追加 token 数的上界，默认 Triton 后端用它确定循环次数。 |
-| `impl` | str | `'auto'` | `auto` 选择 `triton`，也可显式选择 `triton_small_page` 或 `torch_native`。 |
+| `impl` | str | `'auto'` | 可选值为 `auto`、`triton`、`triton_small_page` 或 `torch_native`。 |
+| `num_new_pages` | int 或 None | `None` | 整个批次需要的新 KV 页数。小于 200 时，`auto` 选择 `triton_small_page`；达到 200 或省略此参数时选择 `triton`。 |
 
 | 返回值 | 类型 | 说明 |
 | --- | --- | --- |
@@ -54,12 +54,14 @@ def alloc_extend_indices(
 
 ## triton 后端
 
-- 每个请求启动一个 program，依次填充已有页的剩余位置、新的完整页及末尾部分页。
+- 先填充已有页的剩余位置，再按批次顺序填充新页。910_93 系列可使用多个 program 并行填充同一请求的不同页。
 - 已在 arch22、Triton-Ascend 3.6.0 上验证每页 96 和 128 个槽位。
 
 ## triton_small_page 后端
 
-SGLang 在整个批次需要分配的新 KV 页少于 200 个时选择此后端。200 是框架选择实现的经验阈值。每个请求从长度张量读取实际追加的 token 数。页大小和长度类型固定时，不同批大小、追加长度以及空闲页和末尾位置张量的指针偏移均可复用同一份编译结果。已测试每页 96 和 128 个槽位。
+200 页这个阈值来自 SGLang 的 NPU 分配器。[SGLang 分配器源码](https://github.com/sgl-project/sglang/blob/fc74f9527cfaaebb0f3ed64237cd8518fa187775/python/sglang/srt/hardware_backend/npu/allocator_npu.py#L57-L74)
+
+每个请求从长度张量读取实际追加的 token 数。页大小和长度类型固定时，不同批大小、追加长度以及空闲页和末尾位置张量的指针偏移均可复用同一份编译结果。已测试每页 96 和 128 个槽位。
 
 ## torch_native 后端
 

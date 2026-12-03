@@ -10,8 +10,6 @@
 
 ## Signature
 
-`auto` selects `triton`.
-
 ```python
 from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
 
@@ -25,7 +23,8 @@ def alloc_extend_indices(
     out_indices,
     max_num_extend_tokens,
     *,
-    impl="auto"
+    impl="auto",
+    num_new_pages=None,
 ): ...
 ```
 
@@ -46,7 +45,8 @@ All tensors must be on the same NPU device.
 | `page_size` | int | `Required` | Number of slots per page, greater than zero. |
 | `out_indices` | Tensor | `Required` | Writable integer [sum(seq_lens-pre_lens)] packed slots. |
 | `max_num_extend_tokens` | int | `Required` | Upper bound on each request's appended token count. The default Triton backend uses it to size its loop. |
-| `impl` | str | `'auto'` | `auto` selects `triton`. Other choices are `triton_small_page` and `torch_native`. |
+| `impl` | str | `'auto'` | Selects `auto`, `triton`, `triton_small_page`, or `torch_native`. |
+| `num_new_pages` | int or None | `None` | Total new KV pages required by the batch. With a count below 200, `auto` selects `triton_small_page`. With a count of 200 or more, or when omitted, it selects `triton`. |
 
 | Return | Type | Description |
 | --- | --- | --- |
@@ -54,12 +54,14 @@ All tensors must be on the same NPU device.
 
 ## triton backend
 
-- Launches one program per request to fill the remaining positions in an existing page, new full pages, and the final partial page.
+- Fills old and new pages in batch order. On the 910_93 series, workers can fill different pages of the same request in parallel.
 - Page sizes of 96 and 128 slots have been tested on arch22 with Triton-Ascend 3.6.0.
 
 ## triton_small_page backend
 
-SGLang selects this backend when the batch needs fewer than 200 new KV pages. This threshold is the framework's dispatch heuristic. Each request reads its growth from the length tensors. For a fixed page size and length dtype, the kernel reuses its compiled code across batch sizes, extension lengths, and offsets into the free-page and last-location tensors. Tested page sizes include 96 and 128 slots.
+The 200-page threshold comes from SGLang's NPU allocator. [SGLang allocator source](https://github.com/sgl-project/sglang/blob/fc74f9527cfaaebb0f3ed64237cd8518fa187775/python/sglang/srt/hardware_backend/npu/allocator_npu.py#L57-L74)
+
+Each request reads its growth from the length tensors. For a fixed page size and length dtype, the kernel reuses its compiled code across batch sizes, extension lengths, and offsets into the free-page and last-location tensors. Tested page sizes include 96 and 128 slots.
 
 ## torch_native backend
 
