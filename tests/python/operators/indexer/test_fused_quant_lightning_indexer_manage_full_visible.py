@@ -102,6 +102,31 @@ def _make_lim_outputs(inputs, device):
 def _li_topk(device_inputs):
     if get_skip_acc_check():
         return None
+    from sgl_kernel_npu.operators.utils.cann import detect_cann_version
+
+    if detect_cann_version().startswith("9.1."):
+        # The CANN 9.1 adapter passes the compression ratio explicitly.
+        from sgl_kernel_npu.operators.indexer import quant_lightning_indexer
+
+        query_ends = device_inputs["query_ends"]
+        li, _ = quant_lightning_indexer(
+            device_inputs["query"],
+            device_inputs["key"],
+            device_inputs["weights"].float(),
+            device_inputs["query_scale"],
+            device_inputs["key_scale"],
+            _TOP_K,
+            1,  # FP8
+            cu_seqlens_q=torch.cat((query_ends.new_zeros(1), query_ends)),
+            seqused_k=device_inputs["lengths"],
+            block_table=device_inputs["block_table"],
+            layout_q="TND",
+            layout_k="PA_BBND",
+            mask_mode=3,
+            cmp_ratio=1,
+        )
+        return li.squeeze(1).cpu()
+
     # Same standalone FP8 LI call as the unfused SGLang indexer.
     li = torch.ops.npu.npu_quant_lightning_indexer(
         query=device_inputs["query"],
