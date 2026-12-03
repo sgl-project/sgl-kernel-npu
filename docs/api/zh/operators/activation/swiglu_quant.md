@@ -56,6 +56,7 @@ def swiglu_quant(
 ## triton 后端
 
 - 按连续行读取输入，前半列为 gate，后半列为 up。融合 SwiGLU、可选限幅及逐行量化，中间计算使用 FP32。
+- 设置 `clamp_before_silu=True` 时，输入宽度最多为 16384 列（gate 和 up 各 8192 列）。超出限制会在启动内核前抛出 `ValueError`。
 - 只写分组信息指定的有效行，有效行数不得超过输入行数。量化时输出 INT8 数值和逐行 FP32 scale，非量化数值保留输入 dtype。
 
 ## torch_native 后端

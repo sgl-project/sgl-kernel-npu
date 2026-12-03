@@ -56,6 +56,7 @@ With `clamp_before_silu=True`, type 0 uses inclusive cumulative counts and reads
 ## triton backend
 
 - Reads contiguous rows with gate in the first half and up in the second. Fuses SwiGLU, optional clamping, and row-wise quantization using FP32 intermediates.
+- With `clamp_before_silu=True`, the input width is limited to 16384 total columns (8192 each for gate and up). Wider inputs raise `ValueError` before kernel launch.
 - Writes only the rows selected by the group metadata. Their count must not exceed the input row count. Quantized output contains INT8 values and FP32 row scales. Unquantized values retain the input dtype.
 
 ## torch_native backend

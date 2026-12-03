@@ -85,7 +85,23 @@ def test_swiglu_quant_partial_buffer(do_limit):
     check_performance(executor, enable_perf=x.shape in perf_shape)
 
 
-@pytest.mark.parametrize("group_list_type,capacity", [(1, 3072), (0, 12288)])
+def test_clamp_before_silu_rejects_oversized_input():
+    pytest.importorskip("triton.language.extra.cann.extension")
+    from sgl_kernel_npu.operators.activation import swiglu_quant
+
+    x = torch.empty((1, 16386), dtype=torch.bfloat16, device="cpu")
+    counts = torch.tensor([1], dtype=torch.int32, device="cpu")
+    with pytest.raises(ValueError, match=r"up to 16384 total columns .* got 16386"):
+        swiglu_quant(x, counts, 1, clamp_before_silu=True, impl="triton")
+
+
+@pytest.mark.parametrize(
+    "group_list_type,capacity",
+    [
+        pytest.param(1, 3072, id="type-1-counts-decode-capacity"),
+        pytest.param(0, 12288, id="type-0-inclusive-cumsum-fixed-capacity-prefill"),
+    ],
+)
 def test_clamp_before_silu_valid_rows_replay(group_list_type, capacity):
     pytest.importorskip("torch_npu")
     from sgl_kernel_npu.operators.activation import swiglu_quant

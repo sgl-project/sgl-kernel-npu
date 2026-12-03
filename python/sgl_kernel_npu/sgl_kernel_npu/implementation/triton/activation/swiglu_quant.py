@@ -6,6 +6,11 @@ import triton.language.extra.cann.extension as al
 from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 
+# Cap the padded halves at 8192 elements so the gate, up, and value FP32
+# vectors use at most 96 KiB, leaving UB space for other temporaries.
+_MAX_CLAMP_INPUT_WIDTH = 16384
+
+
 @triton.jit(do_not_specialize=["row_capacity"])
 def _swiglu_quant_kernel(
     x_ptr,
@@ -137,6 +142,11 @@ def swiglu_quant(
     if group_list_type not in [0, 1]:
         raise ValueError(f"group_list_type must be 0 or 1, but got {group_list_type}")
     s, h = x.shape
+    if clamp_before_silu and h > _MAX_CLAMP_INPUT_WIDTH:
+        raise ValueError(
+            f"Triton swiglu_quant with clamp_before_silu=True supports input widths "
+            f"up to {_MAX_CLAMP_INPUT_WIDTH} total columns (gate + up), got {h}"
+        )
     out_dtype = torch.int8 if need_quant else x.dtype
     out = torch.empty((s, h // 2), dtype=out_dtype, device=x.device)
     scale = torch.empty((s,), dtype=torch.float32, device=x.device)
