@@ -95,7 +95,13 @@ def markov_sample_step_torch(
         assert exp_noise.device == base_logits.device
         assert exp_noise.dtype == torch.float32 and exp_noise.stride(1) == 1
     rows, width = bias.shape
-    value = base_logits.to(torch.float32, copy=True)
+    # Explicit clone avoids in-place mutation of FP32 base_logits on torch_npu
+    # builds where .to(torch.float32, copy=True) aliases matching-dtype inputs.
+    value = (
+        base_logits.clone()
+        if base_logits.dtype == torch.float32
+        else base_logits.float()
+    )
     value[:, :width] += bias.float()
     value = value.to(step_dtype).float()
     if softcap is not None and softcap > 0:

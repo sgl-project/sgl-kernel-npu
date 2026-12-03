@@ -20,9 +20,10 @@ from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
 )
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
-# 8192 FP32 elements (= 32 KB input tile, ~130 KB live UB after fp32/int32
-# temporaries) fits safely in arch22's 192 KB UB; 16384 16-bit elements (= 32 KB
-# input tile, ~200 KB live UB) fits in arch35's 248 KB UB.
+# 8192 FP32 elements (= 32 KB input tile) fits arch35's 248 KB UB with
+# auto-multi-buffer and arch22's 192 KB UB with multibuffer=False (auto
+# multi-buffer slightly exceeds 192 KB on arch22 for FP32); 16384 16-bit
+# elements (= 32 KB input tile, ~200 KB live UB) fits in arch35's 248 KB UB.
 _TILE_FP32 = 8192
 _TILE_16BIT_ARCH22 = 8192
 _TILE_16BIT_ARCH35 = 16384
@@ -78,15 +79,26 @@ def row_argmax(x: torch.Tensor) -> torch.Tensor:
     out = torch.empty(rows, dtype=torch.int64, device=x.device)
     if rows == 0:
         return out
+    is_arch35 = get_hardware().generation == Generation.ARCH35
     if x.dtype == torch.float32:
         tile = _TILE_FP32
-    elif get_hardware().generation == Generation.ARCH35:
+    elif is_arch35:
         tile = _TILE_16BIT_ARCH35
     else:
         tile = _TILE_16BIT_ARCH22
     _, num_vectorcore = get_device_properties()
     grid = (min(num_vectorcore, rows),)
+    launch_kwargs = (
+        {} if (is_arch35 or x.dtype != torch.float32) else {"multibuffer": False}
+    )
     _row_argmax_kernel[grid](
-        x, out, n, x.stride(0), rows, triton.cdiv(n, tile), TILE=tile
+        x,
+        out,
+        n,
+        x.stride(0),
+        rows,
+        triton.cdiv(n, tile),
+        TILE=tile,
+        **launch_kwargs,
     )
     return out

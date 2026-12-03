@@ -13,12 +13,16 @@ import triton.language as tl
 from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
     get_device_properties,
 )
-from triton.language.extra import libdevice
+from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 # A 1024-word tile keeps the live Philox and reduction vectors within UB.
 _BLOCK = 1024
-# Without Philox temporaries, larger tiles reduce the number of partials on A3.
+# Triton-Ascend 3.2 int64 Philox uses smaller blocks to stay within 192 KB UB.
+_PHILOX_BLOCK_TRITON32 = 512
+# Without Philox temporaries, larger tiles reduce the number of partials on A3/A5;
+# arch22 caps at 2048 so softcap/vocab_limit/store stay within 192 KB UB.
 _PRECOMPUTED_BLOCK = 4096
+_PRECOMPUTED_BLOCK_ARCH22 = 2048
 _NO_INDEX = tl.constexpr(2147483647)
 # 2**-32: maps a 32-bit Philox word to a uniform in (0, 1].
 _UNIFORM_SCALE = tl.constexpr(2.3283064365386963e-10)
@@ -26,12 +30,94 @@ _PHILOX_ROUNDS = 10
 _ROUND_CODE = {torch.float32: 0, torch.bfloat16: 1, torch.float16: 2}
 
 
+def _triton_version_lt_33() -> bool:
+    parts = []
+    for token in triton.__version__.split(".")[:2]:
+        digits = "".join(ch for ch in token if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts) < (3, 3)
+
+
+_IS_TRITON_LT_33 = _triton_version_lt_33()
+
+
 @triton.jit
-def _round_to_step_dtype(value, ROUND: tl.constexpr):
+def _tanh(x):
+    # Numerically stable exp-based tanh; libdevice.tanh fails in Triton-Ascend 3.2.
+    ax = tl.abs(x)
+    e = tl.exp(-2.0 * ax)
+    t = (1.0 - e) / (1.0 + e)
+    return tl.where(x >= 0.0, t, -t)
+
+
+@triton.jit
+def _mul32_i64(a, b: tl.constexpr):
+    # (high, low) 32-bit words of unsigned a * b using non-overflowing int64 halves.
+    b_lo: tl.constexpr = b & 0xFFFF
+    b_hi: tl.constexpr = b >> 16
+    p_lo = a * b_lo
+    p_hi = a * b_hi
+    high = (p_hi + (p_lo >> 16)) >> 16
+    low = (((p_hi & 0xFFFF) << 16) + p_lo) & 0xFFFFFFFF
+    return high, low
+
+
+@triton.jit
+def _philox_i64(key, c0, c1, c2, c3, n_rounds: tl.constexpr):
+    # Bit-exact Philox4x32-10 in int64 for Triton-Ascend 3.2, avoiding both its
+    # tl.philox umulhi mismatch and tl.interleave expand_shape alignment errors.
+    key64 = key.to(tl.int64)
+    k0 = key64 & 0xFFFFFFFF
+    k1 = (key64 >> 32) & 0xFFFFFFFF
+    c0 = c0.to(tl.int64) & 0xFFFFFFFF
+    c1 = c1.to(tl.int64) & 0xFFFFFFFF
+    c2 = c2.to(tl.int64) & 0xFFFFFFFF
+    c3 = c3.to(tl.int64) & 0xFFFFFFFF
+    for _ in tl.static_range(n_rounds):
+        hi_b, lo_b = _mul32_i64(c2, 0xCD9E8D57)
+        hi_a, lo_a = _mul32_i64(c0, 0xD2511F53)
+        c0 = (hi_b ^ c1 ^ k0) & 0xFFFFFFFF
+        c1 = lo_b
+        c2 = (hi_a ^ c3 ^ k1) & 0xFFFFFFFF
+        c3 = lo_a
+        k0 = (k0 + 0x9E3779B9) & 0xFFFFFFFF
+        k1 = (k1 + 0xBB67AE85) & 0xFFFFFFFF
+    return c0, c1, c2, c3
+
+
+@triton.jit
+def _round_to_step_dtype(
+    value, ROUND: tl.constexpr, BITEXACT_CAST: tl.constexpr = False
+):
     if ROUND == 1:
-        value = value.to(tl.bfloat16).to(tl.float32)
+        if BITEXACT_CAST:
+            # Triton-Ascend 3.2 folds .to(tl.bfloat16).to(tl.float32) into a no-op.
+            bits = value.to(tl.uint32, bitcast=True)
+            rounding_bias = 0x7FFF + ((bits >> 16) & 1)
+            rounded = ((bits + rounding_bias) & 0xFFFF0000).to(
+                tl.float32, bitcast=True
+            )
+            value = tl.where(value == value, rounded, value)
+        else:
+            value = value.to(tl.bfloat16).to(tl.float32)
     if ROUND == 2:
-        value = value.to(tl.float16).to(tl.float32)
+        if BITEXACT_CAST:
+            # Triton-Ascend 3.2 also folds .to(tl.float16).to(tl.float32); match
+            # IEEE-754 FP16 round-to-nearest-even (normal, subnormal, overflow).
+            bits = value.to(tl.uint32, bitcast=True)
+            rounding_bias = 0x0FFF + ((bits >> 13) & 1)
+            normal = ((bits + rounding_bias) & 0xFFFFE000).to(
+                tl.float32, bitcast=True
+            )
+            ax = tl.abs(value)
+            sub_mag = (ax + 0.5) - 0.5
+            sub = tl.where(value < 0.0, -sub_mag, sub_mag)
+            out = tl.where(ax < 6.103515625e-5, sub, normal)
+            inf_val = tl.where(value < 0.0, -float("inf"), float("inf"))
+            out = tl.where(tl.abs(out) >= 65536.0, inf_val, out)
+            value = tl.where(value == value, out, value)
+        else:
+            value = value.to(tl.float16).to(tl.float32)
     return value
 
 
@@ -77,6 +163,8 @@ def _markov_sample_partial_kernel(
     PHILOX_ROUNDS: tl.constexpr,
     SOFTCAP: tl.constexpr = False,
     LIMIT: tl.constexpr = False,
+    BITEXACT_CAST: tl.constexpr = False,
+    USE_I64_PHILOX: tl.constexpr = False,
 ):
     for task in range(tl.program_id(0), ROWS * PARTS, tl.num_programs(0)):
         row, part = task // PARTS, task % PARTS
@@ -86,10 +174,10 @@ def _markov_sample_partial_kernel(
         value = tl.load(X + row * XS + i, in_shard, 0).to(tl.float32)
         if HAS_BIAS:
             value += tl.load(B + row * BS + i, valid, 0).to(tl.float32)
-        value = _round_to_step_dtype(value, ROUND)
+        value = _round_to_step_dtype(value, ROUND, BITEXACT_CAST)
         if SOFTCAP:
             value = _round_to_step_dtype(
-                libdevice.tanh(value / softcap) * softcap, ROUND
+                _tanh(value / softcap) * softcap, ROUND, BITEXACT_CAST
             )
         if LIMIT:
             value = tl.where(i + VOCAB_START < vocab_limit, value, -float("inf"))
@@ -115,6 +203,7 @@ def _markov_sample_partial_kernel(
                 SAMPLE,
                 USE_EXP_NOISE,
                 PHILOX_ROUNDS,
+                USE_I64_PHILOX,
             )
 
 
@@ -138,6 +227,7 @@ def _select_block(
     SAMPLE: tl.constexpr,
     USE_EXP_NOISE: tl.constexpr,
     PHILOX_ROUNDS: tl.constexpr,
+    USE_I64_PHILOX: tl.constexpr = False,
 ):
     key = value
     if SAMPLE:
@@ -148,20 +238,37 @@ def _select_block(
         if USE_EXP_NOISE:
             exp_noise = tl.load(E + row * ES + i, valid, 1.0)
         else:
-            # One Philox call yields four words; word k goes to token 4 * q + k.
-            quad = (part * BLOCK + VOCAB_START) // 4 + tl.arange(0, BLOCK // 4)
-            lane = tl.zeros([BLOCK // 4], tl.int64)
-            w0, w1, w2, w3 = tl.philox(
-                KEY,
-                quad.to(tl.uint32),
-                (lane + row).to(tl.uint32),
-                (lane + STEP).to(tl.uint32),
-                ((lane + tl.load(OFFSET)) & 0xFFFFFFFF).to(tl.uint32),
-                PHILOX_ROUNDS,
-            )
-            bits = tl.interleave(tl.interleave(w0, w2), tl.interleave(w1, w3))
-            # Triton-Ascend can sign-extend Philox uint32 words when widening.
-            bits = bits.to(tl.int64) & 0xFFFFFFFF
+            if USE_I64_PHILOX:
+                g = i + VOCAB_START
+                quad = g // 4
+                rem = g & 3
+                lane = tl.zeros([BLOCK], tl.int64)
+                w0, w1, w2, w3 = _philox_i64(
+                    KEY,
+                    quad,
+                    lane + row,
+                    lane + STEP,
+                    (lane + tl.load(OFFSET)) & 0xFFFFFFFF,
+                    PHILOX_ROUNDS,
+                )
+                w01 = tl.where((rem & 1) == 0, w0, w1)
+                w23 = tl.where((rem & 1) == 0, w2, w3)
+                bits = tl.where((rem & 2) == 0, w01, w23)
+            else:
+                # One Philox call yields four words; word k goes to token 4 * q + k.
+                quad = (part * BLOCK + VOCAB_START) // 4 + tl.arange(0, BLOCK // 4)
+                lane = tl.zeros([BLOCK // 4], tl.int64)
+                w0, w1, w2, w3 = tl.philox(
+                    KEY,
+                    quad.to(tl.uint32),
+                    (lane + row).to(tl.uint32),
+                    (lane + STEP).to(tl.uint32),
+                    ((lane + tl.load(OFFSET)) & 0xFFFFFFFF).to(tl.uint32),
+                    PHILOX_ROUNDS,
+                )
+                bits = tl.interleave(tl.interleave(w0, w2), tl.interleave(w1, w3))
+                # Triton-Ascend can sign-extend Philox uint32 words when widening.
+                bits = bits.to(tl.int64) & 0xFFFFFFFF
             uniform = (bits.to(tl.float32) + 0.5) * _UNIFORM_SCALE
             exp_noise = _negative_log1p_negative(uniform)
         key = value / temperature - tl.log(exp_noise)
@@ -222,17 +329,25 @@ def _launch_partial(
 ):
     # Returns the [rows, parts * 2] (value, index bits) candidates of each block.
     rows, padded = base_logits.shape
+    is_arch35 = get_hardware().generation == Generation.ARCH35
+    use_i64_philox = _IS_TRITON_LT_33 and exp_noise is None
+    bitexact_cast = _IS_TRITON_LT_33 and step_dtype != torch.float32
     # The padded width fixes the transport shape on every rank; WIDTH masks padding.
-    block = (
-        _BLOCK
-        if exp_noise is None
-        else min(_PRECOMPUTED_BLOCK, triton.next_power_of_2(padded))
-    )
+    if exp_noise is None:
+        block = _PHILOX_BLOCK_TRITON32 if use_i64_philox else _BLOCK
+    else:
+        max_precomputed = (
+            _PRECOMPUTED_BLOCK if is_arch35 else _PRECOMPUTED_BLOCK_ARCH22
+        )
+        block = min(max_precomputed, triton.next_power_of_2(padded))
     parts = triton.cdiv(padded, block)
     assert parts > 0
     partial = torch.empty(
         (rows, parts, 2), device=base_logits.device, dtype=torch.float32
     )
+    launch_kwargs = {"num_warps": 1}
+    if not is_arch35 and use_i64_philox:
+        launch_kwargs["multibuffer"] = False
     _markov_sample_partial_kernel[(min(rows * parts, get_device_properties()[1]),)](
         base_logits if bias is None else bias,
         base_logits,
@@ -264,7 +379,9 @@ def _launch_partial(
         _PHILOX_ROUNDS,
         softcap is not None and softcap > 0,
         vocab_limit is not None,
-        num_warps=1,
+        bitexact_cast,
+        use_i64_philox,
+        **launch_kwargs,
     )
     return partial.view(rows, parts * 2)
 
