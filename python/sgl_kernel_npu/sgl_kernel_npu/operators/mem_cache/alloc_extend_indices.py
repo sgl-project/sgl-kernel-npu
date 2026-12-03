@@ -7,7 +7,6 @@ _triton_small_page_fn = None
 _torch_native_fn = None
 
 
-@register_impl("mem_cache.alloc_extend_indices", "auto")
 @register_impl("mem_cache.alloc_extend_indices", "triton")
 def _triton_impl(
     pre_lens,
@@ -86,6 +85,13 @@ def _torch_native_impl(
     )
 
 
+@register_impl("mem_cache.alloc_extend_indices", "auto")
+def _auto_impl(*args, num_new_pages=None):
+    if num_new_pages is not None and num_new_pages < 200:
+        return _triton_small_page_impl(*args)
+    return _triton_impl(*args)
+
+
 @register_operator("mem_cache.alloc_extend_indices")
 def alloc_extend_indices(
     pre_lens,
@@ -96,7 +102,8 @@ def alloc_extend_indices(
     out_indices,
     max_num_extend_tokens,
     *,
-    impl="auto"
+    impl="auto",
+    num_new_pages=None,
 ):
     """Fills packed slot indices for appended tokens, first using the old partial page and then consuming free page IDs in batch order. This interface returns no page-count buffer and does not mutate free_pages. It preserves the index dtypes of the caller-provided tensors.
 
@@ -108,12 +115,13 @@ def alloc_extend_indices(
         page_size (int): Number of slots per page, greater than zero. Default: Required.
         out_indices (Tensor): Writable integer [sum(seq_lens-pre_lens)] packed slots. Default: Required.
         max_num_extend_tokens (int): Upper bound on each request's appended token count. triton_small_page reads the actual counts from the length tensors. Default: Required.
-        impl (str): auto selects triton. SGLang uses triton_small_page for batches needing fewer than 200 new pages. torch_native provides the reference implementation. Default: 'auto'.
+        impl (str): Selects auto, triton, triton_small_page, or torch_native. Default: 'auto'.
+        num_new_pages (int or None): Total new KV pages required by the batch, computed by the caller. auto uses triton_small_page below 200 new pages and triton otherwise. Default: None.
 
     Returns:
         Writes out_indices in place.
     """
-    return get_impl_by_name("mem_cache.alloc_extend_indices", impl)(
+    args = (
         pre_lens,
         seq_lens,
         last_loc,
@@ -122,3 +130,7 @@ def alloc_extend_indices(
         out_indices,
         max_num_extend_tokens,
     )
+    impl_fn = get_impl_by_name("mem_cache.alloc_extend_indices", impl)
+    if impl == "auto":
+        return impl_fn(*args, num_new_pages=num_new_pages)
+    return impl_fn(*args)
