@@ -60,7 +60,7 @@ def test_fused_split_qk_norm_production(
         (1, 1, 1, 1),
         (7, 96, 48, 12),
         (33, 1536, 512, 64),
-        (128, 96, 48, 12),
+        pytest.param((128, 96, 48, 12), id="multi-wave-persistent-grid"),
     ],
 )
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
@@ -70,7 +70,8 @@ def test_fused_split_qk_norm_generalization(
     dtype,
     bias_mode,
 ):
-    # Exercise independent biases, empty rows and non-power-of-two rank tails.
+    # Exercise independent biases, empty rows, non-power-of-two rank tails,
+    # and multi-row iterations of the persistent grid.
     from sgl_kernel_npu.operators.norm import fused_split_qk_norm
 
     executor = check_accuracy(
