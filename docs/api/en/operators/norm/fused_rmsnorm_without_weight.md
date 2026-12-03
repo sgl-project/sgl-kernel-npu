@@ -38,7 +38,7 @@ The tables describe the recommended calling convention and current implementatio
 
 | Parameter | Type | Shape | Dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- | --- |
-| `x` | `torch.Tensor` | `[B, L, C]` | `torch.float32`, `torch.float16`, `torch.bfloat16` | Required | Input to normalize. Triton requires a contiguous three-dimensional NPU tensor whose `C` is a power of two. |
+| `x` | `torch.Tensor` | `[B, L, C]` | `torch.float32`, `torch.float16`, `torch.bfloat16` | Required | Input to normalize. Triton requires a contiguous three-dimensional NPU tensor whose `C` is a power of two and at most `16384`. |
 | `eps` | `float` | — | — | Required | Stability term added to the mean square; a finite positive value such as `1e-6` is recommended. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"`, or `"torch_native"`. `auto` currently selects the Triton implementation. |
 
@@ -52,7 +52,7 @@ Use finite inputs; cross-backend NaN behavior is unspecified. The public interfa
 
 - Uses a CANN Triton kernel that flattens `B*L` tokens and reduces per row; non-quantized output only.
 - Chooses the row tile size from the input shape and vector-core count without runtime autotuning. Empty token batches return without launching a kernel.
-- Uses `tl.arange(0, C)` for the reduction dimension, so `C` must be a power of two; requires contiguous three-dimensional input.
+- Uses `tl.arange(0, C)` for the reduction dimension, so `C` must be a power of two and at most `16384` (matching the per-program FP32 UB budget); requires contiguous three-dimensional input.
 - Casts the input to FP32 before squaring and reducing to avoid FP16 overflow, then casts the normalized values back to the input dtype.
 
 ## torch_native backend

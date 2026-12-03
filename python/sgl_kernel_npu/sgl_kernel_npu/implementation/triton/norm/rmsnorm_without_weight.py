@@ -5,7 +5,8 @@ from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
     get_device_properties,
 )
 
-# Cap per-program FP32 working set so block_l * hidden_size stays within AIV UB.
+# 16384 FP32 elements = 64 KB per buffer, sized so live x, x_sq, and
+# multibuffering stay within vector-core UB (192 KB arch22 / 248 KB arch35).
 _MAX_BLOCK_ELEMENTS = 16384
 
 
@@ -47,6 +48,11 @@ def fused_rmsnorm_without_weight_kernel(
 def fused_rmsnorm_without_weight(x, eps):
     _, num_vectorcore = get_device_properties()
     B, L, C = x.shape[0], x.shape[1], x.shape[2]
+    if C > _MAX_BLOCK_ELEMENTS:
+        raise ValueError(
+            f"hidden_size C={C} exceeds max supported {_MAX_BLOCK_ELEMENTS} "
+            "for single-row UB reduction"
+        )
     num_tokens = B * L
     output = torch.empty_like(x)
     if num_tokens == 0:

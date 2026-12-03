@@ -59,7 +59,6 @@ def generate_test_data(shape, dtype, mode, seed=42):
         "normal",  # General random reduction.
         "zero",  # Zero variance must stay finite.
         "constant",  # Uniform rows check the normalization scale.
-        "large_magnitude",  # Large activations must not overflow FP16 variance.
     ],
 )
 @pytest.mark.parametrize("eps", [1e-6, 1e-5])
@@ -78,3 +77,27 @@ def test_fused_rmsnorm_without_weight(
     )
     enable_perf = shape in perf_shape and dtype == torch.bfloat16 and mode == "normal"
     check_performance(executor, enable_perf=enable_perf)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param((1, 130, 2048), id="ltx2-audio-1x130x2048"),
+        pytest.param((2, 1, 4096), id="ltx2-video-2x1x4096"),
+        pytest.param((4, 32, 4096), id="fp16-overflow-4x32x4096"),
+    ],
+)
+@pytest.mark.parametrize("eps", [1e-6, 1e-5])
+def test_fused_rmsnorm_without_weight_fp16_large_magnitude(
+    shape,
+    eps,
+):
+    # Large activations where sum(x^2) > 65504 must not overflow FP16 variance.
+    from sgl_kernel_npu.operators.norm import fused_rmsnorm_without_weight
+
+    x = generate_test_data(shape, torch.float16, "large_magnitude")
+    executor = check_accuracy(
+        fused_rmsnorm_without_weight,
+        args=(x, eps),
+    )
+    check_performance(executor, enable_perf=False)

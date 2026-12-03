@@ -43,7 +43,7 @@ def fused_rmsnorm_without_weight(x, eps, *, impl="auto"):
     Args:
         x (torch.Tensor): Input of shape [B, L, C]; normalization runs over C.
             Triton requires a contiguous three-dimensional NPU tensor whose C
-            is a power of two.
+            is a power of two and at most 16384.
         eps (float): Stability term added to the mean square.
         impl (str): Implementation name: "auto", "triton", or
             "torch_native". Defaults to "auto".
