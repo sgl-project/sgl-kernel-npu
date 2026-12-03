@@ -20,6 +20,7 @@
 | [dtype_cast](operators/data_move/dtype_cast.md) | `ops-math`, `torch_native` |
 | [format_cast](operators/data_move/format_cast.md) | `ops-math`, `torch_native` |
 | [prefetch](operators/data_move/prefetch.md) | `runtime` |
+| [fused_lightning_indexer_manage](operators/indexer/fused_lightning_indexer_manage.md) | `ascendc`, `torch_native` |
 | [lightning_indexer](operators/indexer/lightning_indexer.md) | `ops-transformer`, `torch_native` |
 | [dual_level_quant_matmul](operators/matmul/dual_level_quant_matmul.md) | `ops-nn`, `torch_native` |
 | [quant_matmul](operators/matmul/quant_matmul.md) | `ops-nn`, `torch_native` |
@@ -27,6 +28,7 @@
 | [weight_quant_batchmatmul](operators/matmul/weight_quant_batchmatmul.md) | `ops-nn`, `torch_native` |
 | [kv_rmsnorm_rope_cache](operators/mem_cache/kv_rmsnorm_rope_cache.md) | `ops-transformer`, `torch_native` |
 | [reshape_and_cache](operators/mem_cache/reshape_and_cache.md) | `ascend-transformer-boost`, `torch_native` |
+| [copy_rows_metadata](operators/mem_cache/copy_rows_metadata.md) | `triton`, `torch_native` |
 | [scatter_nd_update_](operators/mem_cache/scatter_nd_update_.md) | `ops-nn`, `ascendc`, `torch_native` |
 | [scatter_pa_kv_cache](operators/mem_cache/scatter_pa_kv_cache.md) | `ops-transformer`, `torch_native` |
 | [add_rms_norm](operators/norm/add_rms_norm.md) | `ops-nn`, `torch_native` |
@@ -40,6 +42,7 @@
 | [rotary_mul](operators/rope/rotary_mul.md) | `ops-transformer`, `torch_native` |
 | [top_k_top_p](operators/sampler/top_k_top_p.md) | `ops-nn`, `torch_native` |
 | [moe_gating_top_k](operators/moe/moe_gating_top_k.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
+| [grouped_matmul_swiglu_quant](operators/moe/grouped_matmul_swiglu_quant.md) | `ascendc`, `torch_native` |
 | [inplace_partial_rotary_mul](operators/rope/inplace_partial_rotary_mul.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
 | [mhc_post_dpskv4](operators/hyper_conn/mhc_post_dpskv4.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
 | [mhc_pre_dpskv4](operators/hyper_conn/mhc_pre_dpskv4.md) | `cann_ops_transformers_cann920`, `cann_ops_transformers_cann920_v2`, `cann_recipes_infer_cann910`, `cann_recipes_infer_cann920`, `torch_native` |
@@ -229,8 +232,9 @@
 | [alloc_extend_indices](operators/mem_cache/alloc_extend_indices.md) | `triton`, `torch_native` |
 | [store_kv_cache_prefix_valid](operators/mem_cache/store_kv_cache_prefix_valid.md) | `triton`, `torch_native` |
 | [`create_shm_tensor` / `free_shm`](operators/mem_cache/shm_allocator.md) | HOST C++ (Ascend HAL, ARCH22) |
+| [prefill_plan](operators/mem_cache/prefill_plan.md) | `triton`, `torch_native` |
 | [slot_map_lookup](operators/mem_cache/slot_map_lookup.md) | `ascendc` (ARCH22), `torch_native` (ARCH22) |
-| [unidex_copy_inplace](operators/mem_cache/unidex_copy_inplace.md) | `ascendc` (ARCH22), `torch_native` (ARCH22) |
+| [unidex_copy_inplace](operators/mem_cache/unidex_copy_inplace.md) | `ascendc` (ARCH22, ARCH35), `torch_native` (ARCH22, ARCH35) |
 | [split_qkv_rmsnorm_mrope](operators/norm/split_qkv_rmsnorm_mrope.md) | `triton`, `torch_native` |
 | [top_k_renorm_prob](operators/sample/top_k_renorm_prob.md) | `triton`, `torch_native` |
 | [top_k_top_p_renorm_prob](operators/sample/top_k_top_p_renorm_prob.md) | `triton`, `torch_native` |

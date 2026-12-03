@@ -50,4 +50,4 @@ assert result.data_ptr() == logits.data_ptr()
 torch.testing.assert_close(result, expected, atol=0, rtol=0)
 ```
 
-Every REFACTOR wheel includes the Python interfaces, but only CANN and host C++ operators selected by `--ops` are compiled. Subset wheels share one distribution identity and replace each other; they are not additive. The complete selection is recorded in `_build_manifest.json`.
+To use the native implementation, include `apply_token_bitmask` when building the wheel. See the [build guide](../../../../build.md#build-a-subset) for the single-operator command and how to check the installed selection.
