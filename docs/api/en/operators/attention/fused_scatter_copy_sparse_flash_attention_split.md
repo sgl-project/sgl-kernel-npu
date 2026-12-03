@@ -52,7 +52,7 @@ native operator included in the wheel.
 | `current`, `positions`, `valid`, `request_slots`, `req_to_token`, `resident_end`, `host_token_capacity` | Optional resident staging. To enable it, set `full_visible=True`, supply all six tensors together, and set `0 < host_token_capacity <= 2**32 - 1`. `current` has the query dtype and shape `[N,1,576]` with `N >= T`. `positions` and `valid` are int64 and bool vectors, each with length at least `T`. `request_slots`, `req_to_token`, and `resident_end` are int32 with shapes `[B]`, `[rows,context]`, and `[rows]`, with `rows > 0` and `context > 0`. |
 
 The operator returns `None` and mutates the HBM caches, `attention_out` and the
-optional `resident_end`. See the [native contract](../../../../../csrc/attention/fused_scatter_copy_sparse_flash_attention/README.md)
+optional `resident_end`. See the [native contract](../../../../../csrc/attention/fused_scatter_copy_sparse_flash_attention_split/README.md)
 and [independent attention and replay tests](../../../../../tests/python/operators/attention/test_copy_sfa_split_hbm_resident.py).
 
 ## ascendc backend

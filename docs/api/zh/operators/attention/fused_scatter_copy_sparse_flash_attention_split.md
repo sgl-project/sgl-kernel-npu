@@ -50,7 +50,7 @@ ARCH22 安装包含该算子的 wheel 后，`impl="auto"` 选择 `"ascendc"`。
 | `current`、`positions`、`valid`、`request_slots`、`req_to_token`、`resident_end`、`host_token_capacity` | 可选的常驻 KV 暂存参数。启用时设置 `full_visible=True`，同时传入这六个张量，并满足 `0 < host_token_capacity <= 2**32 - 1`。`current` 的类型与 query 相同，形状为 `[N,1,576]`，其中 `N >= T`。`positions` 和 `valid` 分别是 int64 和 bool 向量，长度各至少为 `T`。`request_slots`、`req_to_token`、`resident_end` 是 int32 张量，形状依次为 `[B]`、`[rows,context]`、`[rows]`，且 `rows > 0`、`context > 0`。 |
 
 返回值为 `None`。算子原地更新 HBM 缓存、`attention_out` 和可选的 `resident_end`。
-详细约定与验证用例见 [native 文档](../../../../../csrc/attention/fused_scatter_copy_sparse_flash_attention/README.md)
+详细约定与验证用例见 [native 文档](../../../../../csrc/attention/fused_scatter_copy_sparse_flash_attention_split/README.md)
 和 [独立的 attention 及 replay 测试](../../../../../tests/python/operators/attention/test_copy_sfa_split_hbm_resident.py)。
 
 ## ascendc 后端
