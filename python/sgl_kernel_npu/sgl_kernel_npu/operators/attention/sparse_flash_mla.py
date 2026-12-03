@@ -7,6 +7,7 @@ from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 from .attention_utils import cann_9_1_dspark_kv_indices_to_physical_slots
 
+_cann_930_fn = None
 _cann_920_fn = None
 _cann_910_fn = None
 _reference_metadata_type = None
@@ -27,9 +28,11 @@ def _auto_sparse_flash_mla(q, **kwargs):
         )
     elif cann_version.startswith("9.2."):
         backend = "cann_ops_transformers_cann920"
+    elif cann_version.startswith("9.3."):
+        backend = "cann_ops_transformers_cann930"
     else:
         raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
         )
     return get_impl_by_name("attention.sparse_flash_mla", backend)(q, **kwargs)
 
@@ -51,12 +54,36 @@ def _cann_sparse_flash_mla(q, **kwargs):
 
         _cann_920_fn = ops.sparse_flash_mla
 
+    return _call_sparse_flash_mla(_cann_920_fn, q, **kwargs)
+
+
+@register_impl(
+    "attention.sparse_flash_mla",
+    "cann_ops_transformers_cann930",
+    supported_generations={Generation.ARCH22},
+)
+def _cann_9_3_sparse_flash_mla(q, **kwargs):
+    global _cann_930_fn
+    cann_version = detect_cann_version()
+    if not cann_version.startswith("9.3."):
+        raise RuntimeError(
+            f"This implementation requires CANN 9.3.x, got {cann_version}"
+        )
+    if _cann_930_fn is None:
+        from cann_ops_transformer.ops import sparse_flash_mla
+
+        _cann_930_fn = sparse_flash_mla
+
+    return _call_sparse_flash_mla(_cann_930_fn, q, **kwargs)
+
+
+def _call_sparse_flash_mla(op, q, **kwargs):
     args = {
         key: value
         for key, value in kwargs.items()
         if key not in ("cu_seqlens_q_cpu", "seqused_ori_kv_cpu")
     }
-    out, lse = _cann_920_fn(q, **args)
+    out, lse = op(q, **args)
     if not kwargs.get("return_softmax_lse", False):
         lse = torch.empty(0, dtype=torch.float32, device=q.device)
     return out, lse
@@ -201,7 +228,7 @@ def _torch_sparse_flash_mla(q, **kwargs):
 def sparse_flash_mla(q, *, impl="auto", **kwargs):
     """Compute BF16 shared-KV sparse attention; return output and LSE.
 
-    impl: auto (SDK-selected), ops_transformers_cann910, ascendc, cann_ops_transformers_cann920, or torch_native.
+    impl: auto (SDK-selected), ops_transformers_cann910, ascendc, cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
     """
     return get_impl_by_name("attention.sparse_flash_mla", impl)(q, **kwargs)

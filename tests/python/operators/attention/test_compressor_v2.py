@@ -18,12 +18,12 @@ from tests.python.utils.performance import check_performance
 def _unavailable():
     """Skip outside the released CANN 9.2 channel instead of failing there."""
     try:
-        return not detect_cann_version().startswith("9.2.")
+        return not detect_cann_version().startswith(("9.2.", "9.3."))
     except RuntimeError:
         return True
 
 
-pytestmark = pytest.mark.skipif(_unavailable(), reason="requires CANN 9.2.x")
+pytestmark = pytest.mark.skipif(_unavailable(), reason="requires CANN 9.2.x or 9.3.x")
 
 
 def generate_test_data(packed, decode):

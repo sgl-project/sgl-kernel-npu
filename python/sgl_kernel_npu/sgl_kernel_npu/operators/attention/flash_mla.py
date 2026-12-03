@@ -1,4 +1,4 @@
-"""Non-official CANN 9.2.0 Flash MLA operators backed by ops-transformer."""
+"""Flash MLA operators backed by the bundled ops-transformer snapshot."""
 
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
@@ -12,9 +12,11 @@ _native_fn = None
 @register_impl("attention.flash_mla", "auto", supported_generations={Generation.ARCH35})
 def _auto_impl(*args, **kwargs):
     version = detect_cann_version()
-    if version != "9.2.0":
+    if version not in ("9.2.0", "9.3.0"):
         raise RuntimeError(
-            "flash_mla auto supports CANN 9.2.0 only; detected CANN {}".format(version)
+            "flash_mla auto supports CANN 9.2.0 and 9.3.0; detected CANN {}".format(
+                version
+            )
         )
     return get_impl_by_name("attention.flash_mla", "cann_ops_transformers_cann920")(
         *args, **kwargs
@@ -72,9 +74,9 @@ def flash_mla(
 ):
     """Compute paged MLA attention.
 
-    auto selects cann_ops_transformers_cann920 on arch35 with CANN 9.2.0.
+    auto selects cann_ops_transformers_cann920 on arch35 with CANN 9.2.0 or 9.3.0.
 
-    This is a non-official operator introduced in CANN 9.2.0.
+    Both releases use the bundled Flash MLA interface.
     auto raises on other CANN releases; torch_native is not version-gated.
 
     q (Tensor): [T, N, 576] (TND), [B, S, N, 576] (BSND), or
@@ -131,9 +133,9 @@ def flash_mla(
 )
 def _auto_metadata(*args, **kwargs):
     version = detect_cann_version()
-    if version != "9.2.0":
+    if version not in ("9.2.0", "9.3.0"):
         raise RuntimeError(
-            "flash_mla_metadata auto supports CANN 9.2.0 only; detected CANN {}".format(
+            "flash_mla_metadata auto supports CANN 9.2.0 and 9.3.0; detected CANN {}".format(
                 version
             )
         )
@@ -176,9 +178,9 @@ def flash_mla_metadata(
 ):
     """Build scheduling metadata.
 
-    auto selects cann_ops_transformers_cann920 on arch35 with CANN 9.2.0.
+    auto selects cann_ops_transformers_cann920 on arch35 with CANN 9.2.0 or 9.3.0.
 
-    This is a non-official operator introduced in CANN 9.2.0.
+    Both releases use the bundled Flash MLA interface.
     auto raises on other CANN releases.
 
     cache_seqlens (Tensor): int32 [B], KV lengths.
