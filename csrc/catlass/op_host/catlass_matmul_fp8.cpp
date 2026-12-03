@@ -25,6 +25,10 @@ namespace sglang {
 namespace npu_kernel {
 
 namespace {
+// NOTE: Must stay bit-identical to Gemm::Kernel::SelectFP8SplitK in
+// csrc/catlass/utils/gemm/kernel/mm_wfp8a16.hpp; host workspace sizing
+// (ping-pong B buffer + splitK * m * n * 4B FP32 partials) depends on both
+// copies returning the exact same splitK for every input.
 inline int64_t SelectHostFP8SplitK(int64_t m, int64_t n, int64_t k, int64_t tileN, uint32_t aicCoreNum)
 {
     uint32_t nTiles = static_cast<uint32_t>((n + tileN - 1) / tileN);
@@ -100,7 +104,7 @@ HOST_API at::Tensor softfp8_w8a16_matmul(const at::Tensor &mat1, const at::Tenso
     static const uint32_t cachedAicCoreNum = platform_ascendc::PlatformAscendCManager::GetInstance()->GetCoreNumAic();
     uint32_t aicCoreNum = cachedAicCoreNum;
     // Exact L2-friendly workspace matching kernel dispatch:
-    // - Small-M (m <= 128) with Split-K (k*n >= 24M or narrow N): ping-pong B + exact splitK * m * n * 4B.
+    // - Small-M (m <= 32) with Split-K (k*n >= 12M or narrow N): ping-pong B + exact splitK * m * n * 4B.
     // - Prefill n < 4096 (e.g., GQA k/v_proj N=512, q/o_proj N=3584) & k <= 8192: 2 strips K x 128 per core.
     // - Prefill m >= 2048, n <= 4096, k <= 8192: 2 strips K x 128 per core (<= 96 MB in L2).
     // - Prefill K <= 4096, N >= 4096 (m >= 256): 2 strips K x 256 per core (<= 96 MB in L2).

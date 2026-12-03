@@ -436,6 +436,10 @@ private:
     Arch::Resource<ArchTag> resource;
 };
 
+// NOTE: Must stay bit-identical to SelectHostFP8SplitK in
+// csrc/catlass/op_host/catlass_matmul_fp8.cpp; host workspace sizing
+// (ping-pong B buffer + splitK * m * n * 4B FP32 partials) depends on both
+// copies returning the exact same splitK for every input.
 CATLASS_HOST_DEVICE
 uint32_t SelectFP8SplitK(uint32_t m, uint32_t n, uint32_t k, uint32_t tileN, uint32_t aicCoreNum)
 {

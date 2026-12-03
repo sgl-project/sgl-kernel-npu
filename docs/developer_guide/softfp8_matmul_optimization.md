@@ -31,7 +31,7 @@ Six distinct bottlenecks were identified:
 
 1. **Redundant B-weight dequantization across M-tiles (prefill & heavy experts):** Each `(mTile, nTile)` block independently re-loaded FP8 weights from HBM and re-dequantized `K x N_tile` weights on AIV (`8x–32x` redundant vector work at `M = 1024..4096`), keeping `aiv_vec_ratio > 0.92` and starving the AIC Cube (`aic_mac_ratio = 0.379`).
 2. **AIV dequantization inner-loop inefficiencies (`cast_fp8_to_bf16_with_scale.hpp`):**
-   - `Alignment = 128` padded `128`-element rows up to `256`, wasting 50% of UB capacity and vector cycles on `N_tile = 128`.
+   - `Alignment = 256` padded `128`-element rows up to `256`, wasting 50% of UB capacity and vector cycles on `N_tile = 128`.
    - Mixing Level-2 (`count`) and Level-0 (`mask, repeat`) AscendC vector APIs triggered repeated `MOV CTRL` mode-switching stalls.
    - `DataCopyPad` was used unconditionally even for 32-byte-aligned 2D loads/stores, and `loadAllTileScales` used a full `PipeBarrier<PIPE_ALL>()` instead of a targeted `MTE2 -> S` event.
    - The `MTE2 -> V -> MTE3` chunk loop lacked lookahead prefetching of chunk `ldx + 1`.
