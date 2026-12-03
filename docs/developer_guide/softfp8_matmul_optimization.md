@@ -2,9 +2,9 @@
 
 This guide documents the profiling analysis, architectural bottlenecks, kernel and host optimizations, and verified single-operator and end-to-end (E2E) results for:
 
-- `torch.ops.npu.softfp8_w8a16_matmul` (`csrc/catlass/op_host/catlass_matmul_fp8.cpp`, `csrc/catlass/op_kernel/catlass_matmul_fp8_kernel.cpp`, `csrc/catlass/utils/gemm/kernel/mm_wfp8a16.hpp`)
-- `torch.ops.npu.softfp8_w8a16_grouped_matmul` (`csrc/catlass/op_host/catlass_gmm_fp8.cpp`, `csrc/catlass/op_kernel/catlass_gmm_fp8_kernel.cpp`, `csrc/catlass/utils/gemm/kernel/gmm_wfp8a16.hpp`)
-- Shared FP8-to-BF16 dequantization prologue and block MMAD (`csrc/catlass/utils/gemm/tile/cast_fp8_to_bf16_with_scale.hpp`, `csrc/catlass/utils/gemm/block/block_mmad_pingpong_with_prologue_fp8_w8a16.hpp`)
+- `sgl_kernel_npu.operators.matmul.softfp8_w8a16_matmul` (`csrc/matmul/softfp8_w8a16_matmul/`, `python/sgl_kernel_npu/sgl_kernel_npu/operators/matmul/softfp8_w8a16_matmul.py`)
+- `sgl_kernel_npu.operators.matmul.softfp8_w8a16_grouped_matmul` (`csrc/matmul/softfp8_w8a16_grouped_matmul/`, `python/sgl_kernel_npu/sgl_kernel_npu/operators/matmul/softfp8_w8a16_grouped_matmul.py`)
+- Shared FP8-to-BF16 dequantization prologue and block MMAD (`csrc/matmul/common/softfp8/tile/cast_fp8_to_bf16_with_scale.hpp`, `csrc/matmul/common/softfp8/block/block_mmad_pingpong_with_prologue_fp8_w8a16.hpp`)
 
 ## 1. Environment & Methodology
 
@@ -43,7 +43,7 @@ Six distinct bottlenecks were identified:
 ## 3. Kernel & Host Optimizations
 
 ### 3.1 Software-Pipelined Pure Level-0 FP8-to-BF16 Dequantizer
-In `csrc/catlass/utils/gemm/tile/cast_fp8_to_bf16_with_scale.hpp`:
+In `csrc/matmul/common/softfp8/tile/cast_fp8_to_bf16_with_scale.hpp`:
 - **Workspace-free 5-op bitwise E4M3FN → FP16 decode:** `Cast<half, uint8_t>` → `Adds(1024)` → `ShiftLeft(8)` → `ShiftRight<int16_t>(1)` → `And(0xBFFF)` (exact for all normals and subnormals, zero LUT bank conflicts).
 - **Pure Level-0 NORMAL mode:** Every vector instruction uses explicit Level-0 `(mask=128` for 16-bit, `mask=64` for 32-bit, `repeat)` calls, eliminating `MOV CTRL` mode-switching stalls.
 - **16K UB chunking for `StripReuse` kernels (`COMPUTE_LENGTH = 16 * 1024`):** Doubles elements processed per dequantization iteration on all `StripReuse` kernels (with a clean 2-pass `rep <= 128` split at 8192 for 32-bit `Cast`/`Muls` ops to stay within the `uint8_t` repeat limit of 255), cutting `pipe_barrier(PIPE_V)` count in half and saving ~105–280 us on large-K GMM decode (`1609 us -> 1313.5 us` in `msprof`), while keeping `8 * 1024` for non-StripReuse small-M kernels to preserve low K-tile startup latency.
@@ -53,7 +53,7 @@ In `csrc/catlass/utils/gemm/tile/cast_fp8_to_bf16_with_scale.hpp`:
 - **Guarded AIV-only ctor/dtor** (`if constexpr (g_coreType == AscendC::AIV)`) and targeted `SetFlag/WaitFlag<MTE2_S>(EVENT_ID3)` in `block_mmad_pingpong_with_prologue_fp8_w8a16.hpp` replacing `PipeBarrier<PIPE_ALL>()`.
 
 ### 3.2 L2-Resident B-Strip Reuse (`FP8W8A16MatmulStripReuse`)
-In `csrc/catlass/utils/gemm/kernel/mm_wfp8a16.hpp` and `block_mmad_pingpong_with_prologue_fp8_w8a16.hpp`:
+In `csrc/matmul/softfp8_w8a16_matmul/op_kernel/mm_wfp8a16.hpp` and `csrc/matmul/common/softfp8/block/block_mmad_pingpong_with_prologue_fp8_w8a16.hpp`:
 - Dequantizes each `K x N_tile` column strip **once** into a per-core L2-resident BF16 strip buffer and reuses it across `mGroup = 1..4` consecutive M-tiles (selected via wave-cost-aware `SelectMGroup`).
 - Keeps total strip workspace strictly **`<= 96 MB`** (50% of the 192 MB L2 cache) via `STRIP_STAGES = 2` (double-buffered, overlapping AIV dequantization of strip `iter + 1` with AIC Cube execution of strip `iter`) or `STRIP_STAGES = 1` when `4096 < K <= 8192` with `N_tile = 256`. Exceeding 96 MB causes L2 capacity eviction into HBM and halves effective strip bandwidth.
 - Uses `syncPerKTile = true` only on the first strip (`iter == 0, mSub == 0`, or `mSub == 0` for `STRIP_STAGES = 1`) with `kLoopIdx & 1u` flag indexing (preventing parity drift on odd `kTileCount`) for low startup latency, and `syncPerKTile = false` on all reused M-tiles and prefetched strips so the AIC runs pure native BF16 Cube GEMM with zero per-K-tile cross-core syncs.
@@ -64,7 +64,7 @@ In `csrc/catlass/utils/gemm/kernel/mm_wfp8a16.hpp` and `block_mmad_pingpong_with
 - **Large-K Prefill (`M > 256 && 8192 < K <= 32768`, e.g., `down_proj` `K = 18944`):** Uses `FP8W8A16MatmulStripReuseSplitK` with `128x256x256` tiles, `STRIP_STAGES = 1`, and `splitK = ceil(K / 6400)`. This cuts activation `A` HBM re-reads in half (`28 -> 14` N-tiles), keeps the B-strip at `<= 79 MB` inside L2, prevents FP32 partial writes from evicting L2 via `CACHE_MODE_DISABLE`, and uses 64 KB (`kChunkMax = 16384`) cooperative AIV reduction chunks.
 
 ### 3.4 Grouped Matmul LPT Scheduling & Expert Strip Reuse (`GroupedMatmulSliceMFP8W8A16StripReuse`)
-In `csrc/catlass/utils/gemm/kernel/gmm_wfp8a16.hpp`:
+In `csrc/matmul/softfp8_w8a16_grouped_matmul/op_kernel/gmm_wfp8a16.hpp`:
 - **Preloaded `groupList` (up to 512 experts) + zero-M expert skipping:** Reads `groupList` once into registers, skips empty experts completely, and uses `int64_t` byte/element offsets throughout to prevent `uint32_t` overflow.
 - **Longest-Processing-Time (LPT) descending-M insertion sort:** Sorts active experts by descending token count `actualM` so heavy experts launch first across all cores and small experts backfill the tail, eliminating straggler stalls on skewed MoE routing.
 - **Adaptive B-strip reuse & tile-width dispatch:**
@@ -170,13 +170,17 @@ Fuses `q/k/v` and `gate/up` and uses `StaticCache + torch.npu.NPUGraph` decode c
 ## 7. Reproduction Commands
 
 ```bash
-# 1. Build & install with CATLASS module enabled
-BUILD_CATLASS_MODULE=ON ./build.sh -a kernels Ascend910_9382
-pip install --force-reinstall --no-deps output/*.whl
+# 1. Build & install the wheel with softfp8_w8a16_matmul and softfp8_w8a16_grouped_matmul
+python3 setup.py --make-clean --arch-version 2201 \
+  --ops softfp8_w8a16_matmul,softfp8_w8a16_grouped_matmul \
+  --artifact wheel --without-third-party -j 8
+python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
-# 2. Run single-operator unit & regression accuracy tests (29 MM + 16 GMM cases)
-python3 tests/python/sgl_kernel_npu/test_mm_wfp8a16.py
-python3 tests/python/sgl_kernel_npu/test_gmm_wfp8a16.py
+# 2. Run public-interface accuracy tests
+python3 -m pytest \
+  tests/python/operators/matmul/test_softfp8_w8a16_matmul.py \
+  tests/python/operators/matmul/test_softfp8_w8a16_grouped_matmul.py \
+  --impl=ascendc --impl-ref=torch_native --enable-perf=false -v -rs
 
 # 3. Run reproducible single-operator benchmarks (warm & L2-cold)
 python3 benchmark/softfp8/bench_softfp8_ops.py --out-json results_warm.json

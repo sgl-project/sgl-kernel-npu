@@ -39,6 +39,10 @@ import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 import torch_npu
+from sgl_kernel_npu.operators.matmul import (
+    softfp8_w8a16_grouped_matmul,
+    softfp8_w8a16_matmul,
+)
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 BLOCK_SIZE = 128
@@ -141,9 +145,7 @@ class SoftFP8Linear(nn.Module):
             if x.is_contiguous()
             else x.reshape(-1, orig_shape[-1]).contiguous()
         )
-        out = torch.ops.npu.softfp8_w8a16_matmul(
-            x_2d, self.weight_fp8, self.weight_scale, "bf16"
-        )
+        out = softfp8_w8a16_matmul(x_2d, self.weight_fp8, self.weight_scale, "bf16")
         if self.row_parallel and dist.is_initialized() and dist.get_world_size() > 1:
             dist.all_reduce(out)
         if self.bias is not None:
@@ -331,7 +333,7 @@ class FusedNpuMoeExperts(nn.Module):
         group_list = torch.cumsum(counts, dim=0).contiguous()
 
         if self.use_fp8:
-            gate_up = torch.ops.npu.softfp8_w8a16_grouped_matmul(
+            gate_up = softfp8_w8a16_grouped_matmul(
                 x_perm, self.w1_fp8, self.s1, group_list, "bf16"
             )
         else:
@@ -348,7 +350,7 @@ class FusedNpuMoeExperts(nn.Module):
         act = (F.silu(gate) * up).contiguous()
 
         if self.use_fp8:
-            down = torch.ops.npu.softfp8_w8a16_grouped_matmul(
+            down = softfp8_w8a16_grouped_matmul(
                 act, self.w2_fp8, self.s2, group_list, "bf16"
             )
         else:

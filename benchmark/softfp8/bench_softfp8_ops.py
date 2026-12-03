@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Reproducible single-operator benchmark and accuracy verification for:
-  - torch.ops.npu.softfp8_w8a16_matmul       vs torch.matmul (BF16)
-  - torch.ops.npu.softfp8_w8a16_grouped_matmul vs torch_npu.npu_grouped_matmul (BF16)
+  - sgl_kernel_npu.operators.matmul.softfp8_w8a16_matmul         vs torch.matmul (BF16)
+  - sgl_kernel_npu.operators.matmul.softfp8_w8a16_grouped_matmul vs torch_npu.npu_grouped_matmul (BF16)
 
 Supports both warm-cache and L2-cold (--l2-cold, 256 MB flush between iterations) timing,
 accuracy checks (atol=1e-2, rtol=1e-2 against FP32 golden reference), and JSON export.
@@ -19,6 +19,10 @@ import math
 import sgl_kernel_npu  # noqa: F401
 import torch
 import torch_npu
+from sgl_kernel_npu.operators.matmul import (
+    softfp8_w8a16_grouped_matmul,
+    softfp8_w8a16_matmul,
+)
 
 BLOCK_SIZE = 128
 
@@ -224,7 +228,7 @@ def main():
             flush_buf=flush_buf,
         )
         t_fp8 = bench_npu(
-            lambda: torch.ops.npu.softfp8_w8a16_matmul(a, w_u8, sc, "bf16"),
+            lambda: softfp8_w8a16_matmul(a, w_u8, sc, "bf16"),
             warmup=warmup,
             iters=iters,
             flush_buf=flush_buf,
@@ -233,7 +237,7 @@ def main():
         acc_str = "skip"
         acc_ok = True
         if not args.skip_acc and m * n <= 32_000_000 and k * n <= 80_000_000:
-            out = torch.ops.npu.softfp8_w8a16_matmul(a, w_u8, sc, "bf16")
+            out = softfp8_w8a16_matmul(a, w_u8, sc, "bf16")
             acc_ok, max_diff = check_accuracy_mm(a, w_fp8, sc, out)
             acc_str = "PASS" if acc_ok else f"FAIL({max_diff:.2g})"
 
@@ -292,7 +296,7 @@ def main():
             flush_buf=flush_buf,
         )
         t_fp8 = bench_npu(
-            lambda: torch.ops.npu.softfp8_w8a16_grouped_matmul(a, w_u8, sc, gl, "bf16"),
+            lambda: softfp8_w8a16_grouped_matmul(a, w_u8, sc, gl, "bf16"),
             warmup=warmup,
             iters=iters,
             flush_buf=flush_buf,
@@ -301,7 +305,7 @@ def main():
         acc_str = "skip"
         acc_ok = True
         if not args.skip_acc and g * k * n <= 450_000_000:
-            out = torch.ops.npu.softfp8_w8a16_grouped_matmul(a, w_u8, sc, gl, "bf16")
+            out = softfp8_w8a16_grouped_matmul(a, w_u8, sc, gl, "bf16")
             acc_ok, max_diff = check_accuracy_gmm(a, w_fp8, sc, gs, out)
             acc_str = "PASS" if acc_ok else f"FAIL({max_diff:.2g})"
 
