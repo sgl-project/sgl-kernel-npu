@@ -9,6 +9,7 @@ from tests.python.utils.performance import check_performance
 perf_shape = [
     (1, 4096),
     (16, 7168),
+    (128, 4096),
 ]
 
 
