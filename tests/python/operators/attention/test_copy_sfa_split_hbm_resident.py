@@ -9,12 +9,17 @@ from tests.python.operators.attention.copy_sfa_test_helpers import (
     _DynamicTndCase,
     _require_npu,
 )
-from tests.python.utils.common import make_executor
+from tests.python.utils.common import make_executor, require_test_impl
 from tests.python.utils.performance import check_performance
 
 
 @pytest.fixture(autouse=True)
 def cpu_reference_device():
+    from sgl_kernel_npu.operators.attention import (
+        fused_scatter_copy_sparse_flash_attention_split,
+    )
+
+    require_test_impl(fused_scatter_copy_sparse_flash_attention_split, "ascendc")
     with torch.device("cpu"):
         yield
 

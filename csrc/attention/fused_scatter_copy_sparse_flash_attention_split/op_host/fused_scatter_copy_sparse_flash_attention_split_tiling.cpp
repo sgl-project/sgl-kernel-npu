@@ -46,8 +46,9 @@ ge::graphStatus TilingFusedScatterCopySparseFlashAttentionSplit(gert::TilingCont
     const auto *refresh = attrs->GetAttrPointer<bool>(4);
     const auto *hostRows = attrs->GetAttrPointer<int64_t>(5);
     const auto *desc = ctx->GetInputDesc(0);
+    const auto *keyDesc = ctx->GetInputDesc(2);
     if (!scale || !ckvPtr || *ckvPtr <= 0 || !ropePtr || *ropePtr <= 0 || !visible || !refresh ||
-        (*refresh && !*visible) || !hostRows || !desc)
+        (*refresh && !*visible) || !hostRows || !desc || !keyDesc)
         return ge::GRAPH_FAILED;
 
     CannCopySfaTiling record{};
@@ -75,6 +76,9 @@ ge::graphStatus TilingFusedScatterCopySparseFlashAttentionSplit(gert::TilingCont
     SFATilingInfo info{};
     info.opName = "SglFusedCopySfa";
     info.platformInfo = ctx->GetPlatformInfo();
+    // The shared tiler reads the key descriptor and shape for packed KV.
+    info.opParamInfo.key.desc = keyDesc;
+    info.opParamInfo.key.shape = input(2);
     info.bSize = info.actualLenDimsQ = info.actualLenDimsKV = batch;
     info.n1Size = info.gSize = heads;
     info.n2Size = 1;
@@ -94,9 +98,10 @@ ge::graphStatus TilingFusedScatterCopySparseFlashAttentionSplit(gert::TilingCont
     info.kvStorageMode = KvStorageMode::PAGE_ATTENTION;
     info.qLayout = info.topkLayout = info.outLayout = SFALayout::TND;
     info.kvLayout = SFALayout::PA_BSND;
-    info.inputQType = info.inputKvType = info.inputQRopeType = info.inputKRopeType = info.outputType =
-        desc->GetDataType();
-    if (info.inputQType != ge::DT_BF16 && info.inputQType != ge::DT_FLOAT16) return ge::GRAPH_FAILED;
+    info.inputQType = info.inputQRopeType = info.inputKRopeType = info.outputType = desc->GetDataType();
+    info.inputKvType = keyDesc->GetDataType();
+    if (info.inputQType != info.inputKvType || (info.inputQType != ge::DT_BF16 && info.inputQType != ge::DT_FLOAT16))
+        return ge::GRAPH_FAILED;
 
     SFAMlaTiling sfa(ctx);
     auto *raw = ctx->GetRawTilingData();
