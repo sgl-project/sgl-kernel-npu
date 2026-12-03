@@ -73,3 +73,15 @@ def test_fused_rmsnorm_without_weight(
     )
     enable_perf = shape in perf_shape and dtype == torch.bfloat16 and mode == "normal"
     check_performance(executor, enable_perf=enable_perf)
+
+
+@pytest.mark.parametrize("width", [512, 2048])
+def test_fp16_square_stays_finite(width):
+    from sgl_kernel_npu.operators.norm import fused_rmsnorm_without_weight
+
+    # These activations are finite in FP16, but their squares are not.
+    rows = torch.tensor([256, -512], dtype=torch.float16, device="npu")
+    x = rows.reshape(1, 2, 1).expand(1, 2, width).contiguous()
+    output = fused_rmsnorm_without_weight(x, 1e-6, impl="triton")
+
+    torch.testing.assert_close(output, x.sign(), rtol=0, atol=0)
