@@ -1,9 +1,11 @@
 """Tests for looplm_dual_bank_sparse_attention.
 
-CPU coverage (runs anywhere): paged index resolution, TND row mapping, page
+CPU coverage (device-free): paged index resolution, TND row mapping, page
 arithmetic, the torch_native reference vs an independent naive oracle, and a
 bit-faithful CPU model of the fused kernel's fixed-reference softmax frame
 (validates the device algorithm before hardware runs).
+
+The whole module is skipped on any generation other than arch35.
 
 NPU coverage (skipif-gated, arch35): the fused CCE kernel vs torch_native
 through the public interface, edge/degeneration cases, rejections, the
@@ -28,6 +30,7 @@ from sgl_kernel_npu.implementation.torch_native.attention.looplm_dual_bank_spars
     resolve_paged_indices,
 )
 from sgl_kernel_npu.operators.attention import build_loop_window_indices
+from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import get_skip_acc_check, make_executor
@@ -38,6 +41,13 @@ from tests.python.utils.performance import (
     write_result,
 )
 from tests.python.utils.standards import AccuracyStandard
+
+# The fused CCE kernel and its torch_native reference model one operator that
+# targets arch35 only, so the whole module stays off other generations.
+pytestmark = pytest.mark.skipif(
+    get_hardware().generation != Generation.ARCH35,
+    reason="looplm_dual_bank_sparse_attention targets arch35 only",
+)
 
 
 def _scatter_pool(logical_rows, block_table, page_size, pool_pages):
@@ -330,9 +340,10 @@ def generate_dual_bank_data(
         "current_kv": torch.randn(pool_pages, page_size, 1, d, dtype=dtype),
         "current_kr": torch.randn(pool_pages, page_size, 1, dr, dtype=dtype),
         "block_table": block_table,
-        # Raw per-request rows (fixture bookkeeping for the oracles) next to
-        # the operator contract: CUMULATIVE query lengths, inclusive row ends.
-        "q_lens": torch.tensor(q_lens, dtype=torch.int32),
+        # Operator contract: CUMULATIVE query lengths, inclusive row ends (the
+        # last entry is the real row count). Every key of this dict is forwarded
+        # to the operator as a keyword by check_accuracy, so it holds operator
+        # parameters only.
         "actual_seq_qlen": torch.tensor(q_lens, dtype=torch.int64)
         .cumsum(0)
         .to(torch.int32),
@@ -408,7 +419,7 @@ def _naive_union_softmax(data, banks, request_of_row=None):
     out = torch.zeros(tokens, heads, d)
     maxs = torch.full((tokens, heads), float("-inf"))
     sums = torch.zeros(tokens, heads)
-    real_rows = int(data["q_lens"].sum())
+    real_rows = int(data["actual_seq_qlen"][-1])  # cumulative: last end
     for t in range(tokens):
         if t >= real_rows:
             continue  # padding row: stays out=0 / max=-inf / sum=0
@@ -653,7 +664,7 @@ def test_padding_rows_masked():
     )
     assert data["query"].shape[0] == 7
     assert data["actual_seq_qlen"].tolist() == [2, 4]  # cumulative row ends
-    assert int(data["q_lens"].sum()) == 4
+    assert int(data["actual_seq_qlen"][-1]) == 4
     out, m, s = _call_public(data)
     assert_accuracy((out, m, s), _naive_dual(data), standard=_STD)
     assert out[4:].abs().max().item() == 0
@@ -761,6 +772,28 @@ def test_return_stats_out_is_identical():
     assert out[4:].abs().max().item() == 0
 
 
+def test_fixture_keys_are_operator_parameters():
+    """Every key of the generated dict is forwarded to the operator as a
+    keyword by ``check_accuracy(kwargs=data)``: a bookkeeping key that the
+    operator does not accept fails every device accuracy case with
+    ``TypeError: unexpected keyword argument`` (seen in CI for ``q_lens``)."""
+    import inspect
+
+    from sgl_kernel_npu.operators.attention import (
+        looplm_dual_bank_sparse_attention as operator,
+    )
+
+    accepted = set(inspect.signature(operator).parameters)
+    for cfg in (
+        dict(q_lens=[2, 1], kv_lens=[300, 200]),
+        dict(q_lens=[2, 1], kv_lens=[300, 200], separate_current_table=True),
+        dict(q_lens=[2, 2], kv_lens=[11, 6], pad_rows=3, page_size=4),
+    ):
+        data = generate_dual_bank_data(**cfg)
+        assert set(data) <= accepted, set(data) - accepted
+        operator(**data, impl="torch_native")  # forwards as-is, no extra key
+
+
 # ---------------------------------------------------------------------------
 # Kernel-frame model: bit-faithful CPU validation of the fused kernel's
 # fixed-reference softmax algorithm (no NPU required).
@@ -793,7 +826,7 @@ def _kernel_frame_model(data, tile):
     out = torch.zeros(tokens, heads, d)
     maxs = torch.full((tokens, heads), float("-inf"))
     sums = torch.zeros(tokens, heads)
-    real_rows = int(data["q_lens"].sum())
+    real_rows = int(data["actual_seq_qlen"][-1])  # cumulative: last end
     for t in range(tokens):
         b = int(request_of_row[t])
         padding = t >= real_rows  # kernel forces the bias fully masked
@@ -1656,7 +1689,6 @@ def _two_pass_dual_bank(
     actual_seq_qlen,
     actual_seq_lengths_kv,
     scale,
-    q_lens=None,
     *,
     impl="two_pass",
 ):
@@ -1665,13 +1697,13 @@ def _two_pass_dual_bank(
     ``window_indices`` only lends its width: the window is rebuilt from the
     request positions with trailing -1 sentinels, which the Ascend kernel
     requires. ``actual_seq_qlen`` is the operator contract's CUMULATIVE query
-    lengths -- what sglang hands over natively; ``q_lens`` is the fixture's
-    raw bookkeeping and is ignored. ``impl`` is accepted for make_executor
-    compatibility and ignored. A fully-masked row (every bank entry -1) is
-    outside this flow's contract -- production rows always keep their current
-    position -- so comparisons must not use the generator's mask_all_rows.
+    lengths -- what sglang hands over natively. ``impl`` is accepted for
+    make_executor compatibility and ignored. A fully-masked row (every bank
+    entry -1) is outside this flow's contract -- production rows always keep
+    their current position -- so comparisons must not use the generator's
+    mask_all_rows.
     """
-    del impl, q_lens
+    del impl
     tokens, num_heads, latent = query.shape
     if tokens == 0:
         return query.new_empty((0, num_heads, latent))
