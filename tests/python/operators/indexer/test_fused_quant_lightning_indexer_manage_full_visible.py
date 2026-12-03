@@ -106,24 +106,37 @@ def _li_topk(device_inputs):
 
     if detect_cann_version().startswith("9.1."):
         # The CANN 9.1 adapter passes the compression ratio explicitly.
-        from sgl_kernel_npu.operators.indexer import quant_lightning_indexer
+        from sgl_kernel_npu.operators.indexer import (
+            quant_lightning_indexer,
+            quant_lightning_indexer_metadata,
+        )
 
+        query = device_inputs["query"]
+        key = device_inputs["key"]
         query_ends = device_inputs["query_ends"]
-        li, _ = quant_lightning_indexer(
-            device_inputs["query"],
-            device_inputs["key"],
-            device_inputs["weights"].float(),
-            device_inputs["query_scale"],
-            device_inputs["key_scale"],
-            _TOP_K,
-            1,  # FP8
+        quant_mode = 1  # FP8
+        kwargs = dict(
             cu_seqlens_q=torch.cat((query_ends.new_zeros(1), query_ends)),
             seqused_k=device_inputs["lengths"],
-            block_table=device_inputs["block_table"],
             layout_q="TND",
             layout_k="PA_BBND",
             mask_mode=3,
             cmp_ratio=1,
+        )
+        metadata = quant_lightning_indexer_metadata(
+            query.size(-2), key.size(-2), query.size(-1), _TOP_K, quant_mode, **kwargs
+        )
+        li, _ = quant_lightning_indexer(
+            query,
+            key,
+            device_inputs["weights"].float(),
+            device_inputs["query_scale"],
+            device_inputs["key_scale"],
+            _TOP_K,
+            quant_mode,
+            block_table=device_inputs["block_table"],
+            metadata=metadata,
+            **kwargs,
         )
         return li.squeeze(1).cpu()
 
