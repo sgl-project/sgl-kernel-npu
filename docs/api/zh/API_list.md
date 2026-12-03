@@ -95,6 +95,7 @@
 | [fused_scatter_copy_sparse_flash_attention_split](operators/attention/fused_scatter_copy_sparse_flash_attention_split.md) | `ascendc`, `torch_native` |
 | [prepare_copy_sfa_metadata](operators/attention/prepare_copy_sfa_metadata.md) | `triton`, `torch_native` |
 | [kv_quant_sparse_flash_attention](operators/attention/kv_quant_sparse_flash_attention.md) | `ascendc`、`torch_native` |
+| [fused_quant_scatter_copy_sparse_flash_attention_v2](operators/attention/fused_quant_scatter_copy_sparse_flash_attention_v2.md) | `ascendc`, `torch_native` |
 | [sparse_attn_sharedkv](operators/attention/sparse_attn_sharedkv.md) | `ascendc`, `torch_native` |
 | [sparse_flash_attention](operators/attention/sparse_flash_attention.md) | `ascendc`、`torch_native` |
 | [sparse_block_estimate](operators/attention/sparse_block_estimate.md) | `ascendc` (ARCH22)、`torch_native` |
