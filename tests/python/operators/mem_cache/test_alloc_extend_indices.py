@@ -30,6 +30,7 @@ perf_shape = [(128, 17)]
 )
 def test_alloc_extend_indices_auto_dispatch(hint, backend):
     module = import_module("sgl_kernel_npu.operators.mem_cache.alloc_extend_indices")
+    _, impl_ref = get_test_impls()
     page_size = 128
     num_pages = 199 if hint is None else hint
     pre = torch.tensor([page_size - 1], dtype=torch.int64)
@@ -48,7 +49,7 @@ def test_alloc_extend_indices_auto_dispatch(hint, backend):
                 "num_new_pages": hint,
             },
             impl="auto",
-            impl_ref="torch_native",
+            impl_ref=impl_ref,
             mutable_kwargs=("out_indices",),
         )
         if get_skip_acc_check():
@@ -98,6 +99,7 @@ def test_alloc_extend_indices(page_size, batch, dtype):
 def test_alloc_extend_indices_small_page(page_size, batch, length_dtype):
     from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
 
+    _, impl_ref = get_test_impls()
     pre, seq, last, pages, _, out, max_extend = generate_data(
         page_size, batch, torch.int64
     )
@@ -106,7 +108,7 @@ def test_alloc_extend_indices_small_page(page_size, batch, length_dtype):
         args=(pre.to(length_dtype), seq.to(length_dtype), last, pages, page_size),
         kwargs={"out_indices": out, "max_num_extend_tokens": max_extend},
         impl="triton_small_page",
-        impl_ref="torch_native",
+        impl_ref=impl_ref,
         mutable_kwargs=("out_indices",),
     )
     check_performance(
