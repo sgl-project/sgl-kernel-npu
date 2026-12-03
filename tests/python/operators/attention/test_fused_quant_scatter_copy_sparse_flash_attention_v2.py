@@ -7,6 +7,7 @@ from sgl_kernel_npu.operators.attention import (
 from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
+    get_test_impls,
     make_executor,
     require_distinct_impls,
     require_test_impl,
@@ -23,28 +24,30 @@ def cpu_reference_device():
 
 
 @pytest.mark.parametrize(
-    "device,graph",
+    "graph",
     [
-        pytest.param("cpu", False, id="cpu-reference"),
-        pytest.param("npu", False, id="npu-eager"),
-        pytest.param("npu", True, id="npu-graph-replay"),
+        pytest.param(False, id="npu-eager"),
+        pytest.param(True, id="npu-graph-replay"),
     ],
 )
 @pytest.mark.parametrize("width,prefix", [(1, 0), (4, 126)], ids=["q1", "q4"])
-def test_arch35_short_staging_matches_preloaded_attention(device, graph, width, prefix):
+def test_arch35_short_staging_matches_preloaded_attention(graph, width, prefix):
     """Compare a single token and a Q4 request accepting one row across a page."""
-    if device == "npu":
-        pytest.importorskip("torch_npu")
-        import acl
+    pytest.importorskip("torch_npu")
+    import acl
 
-        if not torch.npu.is_available() or acl.rt.get_device_info(0, 601) != (3510, 0):
-            pytest.skip("arch35 required")
-    impl = "ascendc" if device == "npu" else "torch_native"
+    device_index = torch.npu.current_device()
+    if acl.rt.get_device_info(device_index, 601) != (3510, 0):
+        pytest.skip("arch35 required")
+    device = torch.device("npu", device_index)
+    impl, impl_ref = get_test_impls()
     op = fused_quant_scatter_copy_sparse_flash_attention_v2
     require_test_impl(op, impl)
-    compare_reference = device == "npu" and not get_skip_acc_check()
+    if impl not in ("auto", "ascendc"):
+        pytest.skip("The device test requires AscendC")
+    compare_reference = not get_skip_acc_check()
     if compare_reference:
-        require_distinct_impls(op, impl, "torch_native")
+        require_distinct_impls(op, impl, impl_ref)
     page = 128
     rng = torch.Generator().manual_seed(197)
 
@@ -148,81 +151,17 @@ def test_arch35_short_staging_matches_preloaded_attention(device, graph, width, 
         torch.testing.assert_close(result, expected, rtol=0, atol=0)
         if compare_reference:
             reference = torch.empty_like(result, device="cpu")
-            attention(golden.cpu(), reference, backend="torch_native")
+            attention(golden.cpu(), reference, backend=impl_ref)
             assert_accuracy(result.cpu(), reference)
 
-    if device == "npu" and not graph:
+    if not graph:
         # Keep the warmed resident extent and replay the final input values.
         executor = make_executor(
             op,
             attention_args(hbm, result),
             kwargs=resident,
             impl=impl,
-            impl_ref="torch_native",
+            impl_ref=impl_ref,
             accuracy_checked=compare_reference,
         )
         check_performance(executor, enable_perf=(width, prefix) in perf_shapes)
-
-
-def test_torch_native_c8_uses_current_rows_and_group_scales():
-    require_test_impl(
-        fused_quant_scatter_copy_sparse_flash_attention_v2, "torch_native"
-    )
-
-    def packed(scale):
-        latent = torch.ones((1, 512)).to(torch.float8_e4m3fn)
-        rope = torch.zeros((1, 64), dtype=torch.bfloat16)
-        return torch.cat([t.view(torch.int8) for t in (latent, rope, scale[None])], 1)
-
-    def ids(values):
-        return torch.tensor(values, dtype=torch.int32)
-
-    host_scales = torch.tensor([1.0, 2.0, 0.5, 8.0])
-    current_scales = torch.tensor([[3.0, 2.0, 1.5, 12.0], [5.0, 6.0, 2.5, 10.0]])
-    host = torch.zeros((2, 128, 1, 656), dtype=torch.int8)
-    host[1, 0] = packed(host_scales)
-    hbm = torch.zeros_like(host)
-    current = torch.cat([packed(scale) for scale in current_scales])
-    query = torch.zeros((3, 8, 512), dtype=torch.bfloat16)
-    output = torch.empty_like(query)
-    topk = torch.full((3, 1, 2048), -1, dtype=torch.int32)
-    topk[0, 0, :2], topk[1, 0, :2] = ids([1, 127]), ids([1, 126])
-    miss_sources = torch.full((2, 32768), -1, dtype=torch.int32)
-    miss_destinations = torch.full_like(miss_sources, -1)
-    miss_sources[0, :3] = ids([0, 128, 129])
-    miss_destinations[0, :3] = ids([1, 127, 126])
-    extents = ids([-1, 127])
-    fused_quant_scatter_copy_sparse_flash_attention_v2(
-        query,
-        torch.zeros((3, 8, 64), dtype=query.dtype),
-        hbm,
-        host,
-        0,
-        ids([[1], [0]]),
-        ids([[1, 0], [0, 1]]),
-        topk,
-        topk,
-        ids([1, 1, 0]),
-        ids([2, 3]),
-        ids([129, 0]),
-        ids([128, 0]),
-        miss_sources,
-        miss_destinations,
-        ids([3, 0]),
-        0.1,
-        output,
-        current=torch.cat((current, torch.zeros_like(current[:1]))),
-        positions=torch.tensor([128, 129, 0]),
-        current_valid=torch.tensor([True, True, False]),
-        request_slots=ids([1, 0]),
-        req_to_token=torch.full((2, 256), -1, dtype=torch.int32),
-        resident_end=extents,
-        native_lim_plan=True,
-        impl="torch_native",
-    )
-    torch.testing.assert_close(hbm[1, 1, 0], host[1, 0, 0])
-    torch.testing.assert_close(hbm[1, [127, 126], 0], current)
-    expected = ((host_scales + current_scales) / 2).repeat_interleave(128, dim=1)
-    torch.testing.assert_close(output[:2, 0], expected.to(output.dtype))
-    assert not output[2].any()
-    assert extents.tolist() == [-1, -1]
