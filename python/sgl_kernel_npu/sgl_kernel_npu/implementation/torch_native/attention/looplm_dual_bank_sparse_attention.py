@@ -24,14 +24,28 @@ def pages_for_length(kv_len: int, page_size: int) -> int:
 
 
 def build_q_prefix(actual_seq_qlen: torch.Tensor) -> torch.Tensor:
-    """[B] per-request query lengths -> [B+1] prefix sum with a zero head.
+    """[B] per-request RAW query lengths -> [B+1] prefix sum with a zero head.
 
-    The adapter computes this once on device (a single cumsum) and hands it
-    to the kernel as ``q_prefix`` (V0.3 signature); row t belongs to request
-    b iff ``q_prefix[b] <= t < q_prefix[b + 1]``.
+    Helper for callers that hold raw lengths. Row t belongs to request b iff
+    ``q_prefix[b] <= t < q_prefix[b + 1]``.
     """
     zero = torch.zeros(1, dtype=actual_seq_qlen.dtype, device=actual_seq_qlen.device)
     return torch.cat([zero, actual_seq_qlen.long()]).cumsum(0)
+
+
+def q_prefix_from_ends(actual_seq_qlen: torch.Tensor) -> torch.Tensor:
+    """[B] CUMULATIVE query lengths -> [B+1] prefix sum with a zero head.
+
+    The operator contract: ``actual_seq_qlen[b]`` is the inclusive end of
+    request b's rows in the flattened TND buffer (the Ascend
+    ``actual_seq_lengths_query`` convention, what SGLang's attention metadata
+    already holds), so request b owns ``[ends[b - 1], ends[b])`` and rows at or
+    past ``ends[B - 1]`` are padding. ``q_prefix_from_ends(ends)`` equals
+    ``build_q_prefix(raw)`` whenever ``ends == cumsum(raw)``: the fused kernel
+    reads the ends directly and runs no metadata op on them.
+    """
+    zero = torch.zeros(1, dtype=torch.int64, device=actual_seq_qlen.device)
+    return torch.cat([zero, actual_seq_qlen.long()])
 
 
 def request_of_row_from_prefix(
@@ -149,14 +163,16 @@ def looplm_single_bank_sparse_attention(
     actual_seq_qlen: torch.Tensor,
     actual_seq_lengths_kv: torch.Tensor,
     scale: float,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return_stats: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | torch.Tensor:
     """Single-bank reference over a PA_BSND pool: (out, max, sum).
 
     Pools are [P, Bs, 1, D/Dr]; ``indices`` is [T, K] logical positions.
+    ``actual_seq_qlen`` holds CUMULATIVE query lengths (inclusive row ends).
     Output dtype follows the query; max/sum are fp32. Trailing padding rows
-    (t >= sum(actual_seq_qlen)) are masked to out=0 / max=-inf / sum=0.
+    (t >= actual_seq_qlen[-1]) are masked to out=0 / max=-inf / sum=0.
     """
-    q_prefix = build_q_prefix(actual_seq_qlen)
+    q_prefix = q_prefix_from_ends(actual_seq_qlen)
     request_of_row = request_of_row_from_prefix(q_prefix, query.shape[0])
     out, m, s = _single_bank_attention(
         query,
@@ -170,6 +186,11 @@ def looplm_single_bank_sparse_attention(
         kv.shape[1],
         float(scale),
     )
+    if not return_stats:
+        real = torch.arange(out.shape[0], device=out.device) < q_prefix[-1]
+        return torch.where(real.view(-1, 1, 1), out, torch.zeros_like(out)).to(
+            query.dtype
+        )
     out, m, s = _mask_padding_rows(out, m, s, q_prefix)
     return out.to(query.dtype), m, s
 
@@ -188,19 +209,21 @@ def looplm_dual_bank_sparse_attention(
     actual_seq_lengths_kv: torch.Tensor,
     scale: float,
     current_block_table: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return_stats: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | torch.Tensor:
     """Dual-bank reference: two partial attentions merged by their LSE.
 
     Mathematically the union softmax over both banks' selected KV. The merge
     stays in fp32 and the output is cast once, matching the fused kernel's
-    single normalization. Returns (out, merged max, merged sum). Trailing
-    padding rows (t >= sum(actual_seq_qlen)) are masked to
-    out=0 / max=-inf / sum=0.
+    single normalization. Returns (out, merged max, merged sum), or ``out``
+    alone when ``return_stats`` is false (identical ``out``). ``actual_seq_qlen``
+    holds CUMULATIVE query lengths (inclusive row ends); trailing padding rows
+    (t >= actual_seq_qlen[-1]) are masked to out=0 / max=-inf / sum=0.
 
     ``current_block_table`` is the current bank's own page table (the window
     sub-pool table under hybrid SWA); it defaults to ``block_table``.
     """
-    q_prefix = build_q_prefix(actual_seq_qlen)
+    q_prefix = q_prefix_from_ends(actual_seq_qlen)
     request_of_row = request_of_row_from_prefix(q_prefix, query.shape[0])
     kv_lens = actual_seq_lengths_kv.long()
     tokens = query.shape[0]
@@ -237,5 +260,10 @@ def looplm_dual_bank_sparse_attention(
     s = a1 + a2
     denom = torch.where(s > 0, s, torch.ones_like(s))
     out = (a1.unsqueeze(-1) * o1 + a2.unsqueeze(-1) * o2) / denom.unsqueeze(-1)
+    if not return_stats:
+        real = torch.arange(tokens, device=out.device) < q_prefix[-1]
+        return torch.where(real.view(-1, 1, 1), out, torch.zeros_like(out)).to(
+            query.dtype
+        )
     out, m, s = _mask_padding_rows(out, m, s, q_prefix)
     return out.to(query.dtype), m, s

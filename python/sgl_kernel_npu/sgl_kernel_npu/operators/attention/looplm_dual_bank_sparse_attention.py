@@ -4,9 +4,11 @@ Contract (frozen in design doc V0.2): two KV banks share one softmax. Bank 1
 reads the paired cycle-0 slot's paged pool at ``topk_indices``; bank 2 reads
 the current layer's paged pool at ``window_indices`` (the causal sliding
 window). Both index sets hold logical token positions resolved through
-``block_table``. Returns ``(out, softmax_max, softmax_sum)``; the LSE is
-``softmax_max + log(softmax_sum)``. Trailing TND rows past
-``sum(actual_seq_qlen)`` are padding: computed with clamped reads and masked
+``block_table``. Returns ``(out, softmax_max, softmax_sum)`` or, with
+``return_stats=False``, ``out`` alone; the LSE is
+``softmax_max + log(softmax_sum)``. ``actual_seq_qlen`` holds cumulative
+query lengths (inclusive row ends). Trailing TND rows past
+``actual_seq_qlen[-1]`` are padding: computed with clamped reads and masked
 to out=0 / max=-inf / sum=0 by every impl.
 
 Implementation notes:
@@ -108,6 +110,7 @@ def _cce_impl(
     scale,
     *,
     current_block_table=None,
+    return_stats=True,
 ):
     """Fused CCE kernel (arch35): the compiled GLM-5.4 surrogate contract.
 
@@ -115,12 +118,14 @@ def _cce_impl(
     bf16 tensors; other configurations stay on torch_native. T=0 returns
     empty tensors without launching. ``current_block_table`` defaults to
     ``block_table`` when both banks address the same page-id space.
+    ``return_stats=False`` skips the softmax max/sum outputs (and their
+    allocations); ``out`` is bit-identical either way.
     """
     tokens, heads, latent = query.shape
     if tokens == 0:
         out = query.new_empty((0, heads, latent))
         stats = query.new_empty((1, 0, heads), dtype=torch.float32)
-        return out, stats, stats.clone()
+        return out if not return_stats else (out, stats, stats.clone())
     if heads != 64:
         raise ValueError("cce backend requires 64 heads")
     if latent != 512 or query_rope.shape[-1] != 64:
@@ -139,7 +144,8 @@ def _cce_impl(
     ):
         if tensor.dtype != torch.bfloat16:
             raise ValueError(f"cce backend requires bf16 {name}")
-    return torch.ops.cce.looplm_dual_bank_sparse_attention(
+    # The public layer already hands [T, 1, K] / [T, 1, W] views.
+    args = (
         query,
         query_rope,
         prefix_kv,
@@ -154,6 +160,9 @@ def _cce_impl(
         actual_seq_lengths_kv,
         scale,
     )
+    if not return_stats:
+        return torch.ops.cce.looplm_dual_bank_sparse_attention.out_only(*args)
+    return torch.ops.cce.looplm_dual_bank_sparse_attention(*args)
 
 
 @register_impl(_OP, "auto", supported_generations={Generation.ARCH22})
@@ -173,6 +182,7 @@ def _torch_native_impl(
     scale,
     *,
     current_block_table=None,
+    return_stats=True,
 ):
     global _torch_native_fn
     if _torch_native_fn is None:
@@ -195,6 +205,7 @@ def _torch_native_impl(
         actual_seq_lengths_kv,
         scale,
         current_block_table=current_block_table,
+        return_stats=return_stats,
     )
 
 
@@ -215,6 +226,7 @@ def looplm_dual_bank_sparse_attention(
     *,
     impl="auto",
     current_block_table=None,
+    return_stats=True,
 ):
     """Dual-bank sparse attention: (out [T,H,D], softmax_max [1,T,H], softmax_sum [1,T,H]).
 
@@ -222,17 +234,28 @@ def looplm_dual_bank_sparse_attention(
     indices are int32 logical positions (-1 masked); ``scale`` is a finite
     positive float. forward-only; T=0 returns empty tensors without work.
 
+    ``actual_seq_qlen`` holds CUMULATIVE query lengths: entry b is the
+    inclusive end of request b's rows in the flattened TND buffer (the Ascend
+    ``actual_seq_lengths_query`` convention, which SGLang's attention metadata
+    already carries), so request b owns rows ``[ends[b-1], ends[b])``. It used
+    to be the raw per-request lengths, which forced a device-side
+    ``cat``/``cumsum``/cast before every launch and a ``diff`` in the caller.
+
     ``current_block_table`` is the page table of the **current bank** (the
     window sub-pool table under hybrid SWA). It defaults to ``block_table``,
     which is only correct when both banks share one page-id space; a current
     layer kept in the window sub-pool must pass its own table, otherwise the
     full-length table's page ids are applied to the smaller pool.
 
-    Trailing rows past ``sum(actual_seq_qlen)`` are DP/graph padding: every
+    Trailing rows past ``actual_seq_qlen[-1]`` are DP/graph padding: every
     impl computes them with clamped reads and masks their outputs to
     out=0 / softmax_max=-inf / softmax_sum=0, so padded buffers are legal
     inputs and no garbage reaches downstream collectives. Callers may also
     slice the padding away before or after the call.
+
+    ``return_stats=False`` returns ``out`` only (the same ``out``, bit for
+    bit) and skips the softmax max/sum; a caller that merges nothing downstream
+    (the fused path replaced the LSE merge) pays nothing for them.
     """
     _check_structure(
         query,
@@ -250,21 +273,30 @@ def looplm_dual_bank_sparse_attention(
     )
     if not (isinstance(scale, (int, float)) and scale > 0 and scale == scale):
         raise ValueError("scale must be a positive finite number")
-    out, m, s = get_impl_by_name(_OP, impl)(
+    # A [T, K] row is the same buffer as [T, 1, K]: only re-view when needed.
+    topk = topk_indices if topk_indices.dim() == 3 else topk_indices.unsqueeze(1)
+    window = (
+        window_indices if window_indices.dim() == 3 else window_indices.unsqueeze(1)
+    )
+    result = get_impl_by_name(_OP, impl)(
         query,
         query_rope,
         prefix_kv,
         prefix_kr,
         current_kv,
         current_kr,
-        topk_indices.reshape(query.shape[0], 1, topk_indices.shape[-1]),
-        window_indices.reshape(query.shape[0], 1, window_indices.shape[-1]),
+        topk,
+        window,
         block_table,
         actual_seq_qlen,
         actual_seq_lengths_kv,
         float(scale),
         current_block_table=current_block_table,
+        return_stats=return_stats,
     )
+    if not return_stats:
+        return result
+    out, m, s = result
     return (
         out,
         m.unsqueeze(0) if m.dim() == 2 else m,
