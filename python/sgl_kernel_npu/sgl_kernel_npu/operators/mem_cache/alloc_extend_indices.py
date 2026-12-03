@@ -82,7 +82,7 @@ def alloc_extend_indices(
         seq_lens (Tensor): Contiguous INT32/INT64 [batch] target lengths, at least pre_lens. Default: Required.
         last_loc (Tensor): Contiguous integer [batch] last occupied slot; -1 for empty prefixes. Default: Required.
         free_pages (Tensor): Contiguous integer [pages] free page IDs, sufficient for all extensions. Default: Required.
-        page_size (int): Positive power-of-two slots per page. Default: Required.
+        page_size (int): Positive power-of-two slots per page, or 96 on the 910_93 page-parallel Triton path. Default: Required.
         out_indices (Tensor): Writable integer [sum(seq_lens-pre_lens)] packed slots. Default: Required.
         max_num_extend_tokens (int): Upper bound on each request's appended token count. Default: Required.
         impl (str): auto selects triton; explicit backend selection. Default: 'auto'.

@@ -42,7 +42,7 @@ All tensors must be on the same NPU device.
 | `seq_lens` | Tensor | `Required` | Contiguous INT32/INT64 [batch] target lengths, at least pre_lens. |
 | `last_loc` | Tensor | `Required` | Contiguous integer [batch] last occupied slot; -1 for empty prefixes. |
 | `free_pages` | Tensor | `Required` | Contiguous integer [pages] free page IDs, sufficient for all extensions. |
-| `page_size` | int | `Required` | Positive power-of-two slots per page. |
+| `page_size` | int | `Required` | Positive power-of-two slots per page. The page-parallel Triton path also accepts 96 on the Ascend 910_93 series. |
 | `out_indices` | Tensor | `Required` | Writable integer [sum(seq_lens-pre_lens)] packed slots. |
 | `max_num_extend_tokens` | int | `Required` | Upper bound on each request's appended token count. |
 | `impl` | str | `'auto'` | auto selects triton; explicit backend selection. |
@@ -53,7 +53,7 @@ All tensors must be on the same NPU device.
 
 ## triton backend
 
-- Launches one program per request to fill the remaining positions in an existing page, new full pages, and the final partial page.
+- Fills the old partial page before consuming free page IDs in batch order. For large extensions on the Ascend 910_93 series, workers can fill different pages of the same request in parallel.
 
 ## torch_native backend
 
