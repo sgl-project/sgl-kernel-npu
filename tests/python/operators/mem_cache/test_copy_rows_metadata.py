@@ -8,7 +8,11 @@ pytest.importorskip("torch_npu")
 from sgl_kernel_npu.operators.mem_cache import copy_rows_metadata
 
 from tests.python.utils.accuracy import assert_accuracy
-from tests.python.utils.common import make_executor, require_distinct_impls
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    make_executor,
+    require_distinct_impls,
+)
 from tests.python.utils.performance import check_performance
 
 
@@ -55,12 +59,15 @@ def test_split_descriptors_replay(size):
 
     inputs = sources, destinations, source_rows, destination_rows, valid
     candidate = make_executor(copy_rows_metadata, inputs)
-    require_distinct_impls(copy_rows_metadata, candidate.impl, candidate.impl_ref)
-    reference = make_executor(copy_rows_metadata, inputs, impl=candidate.impl_ref)
-    assert_accuracy(candidate(), reference())
+    result = candidate()
+    compare_reference = not get_skip_acc_check()
+    if compare_reference:
+        require_distinct_impls(copy_rows_metadata, candidate.impl, candidate.impl_ref)
+        reference = make_executor(copy_rows_metadata, inputs, impl=candidate.impl_ref)
+        assert_accuracy(result, reference())
+        candidate.accuracy_checked = True
     if not size:
         return
-    candidate.accuracy_checked = True
     check_performance(candidate, enable_perf=size == 64)
 
     graph, outputs = capture(make_executor(copy_rows_metadata, inputs, impl="triton"))
@@ -69,4 +76,5 @@ def test_split_descriptors_replay(size):
     valid.logical_not_()
     graph.replay()
     torch.npu.synchronize()
-    assert_accuracy(outputs, reference())
+    if compare_reference:
+        assert_accuracy(outputs, reference())
