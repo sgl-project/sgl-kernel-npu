@@ -42,7 +42,7 @@ def alloc_extend_indices(
 | `seq_lens` | Tensor | `Required` | 连续 INT32/INT64 目标长度 [batch]，不小于 pre_lens。 |
 | `last_loc` | Tensor | `Required` | 连续整数末尾占用槽 [batch]，空前缀使用 -1。 |
 | `free_pages` | Tensor | `Required` | 连续整数空闲页 ID [pages]，须满足所有追加需求。 |
-| `page_size` | int | `Required` | 每页槽数，须为正的二次幂。 |
+| `page_size` | int | `Required` | 每页槽数，须为正的二次幂。Ascend 910_93 系列上的按页并行 Triton 实现也支持 96。 |
 | `out_indices` | Tensor | `Required` | 可写整数打包槽 [sum(seq_lens-pre_lens)]。 |
 | `max_num_extend_tokens` | int | `Required` | 每个请求追加 token 数的上界。 |
 | `impl` | str | `'auto'` | auto 选择 triton；可显式选择后端。 |
@@ -53,7 +53,7 @@ def alloc_extend_indices(
 
 ## triton 后端
 
-- 每个请求启动一个 program，依次填充已有页的剩余位置、新的完整页及末尾部分页。
+- 先填充已有页的剩余位置，再按批次顺序使用空闲页 ID。对于 Ascend 910_93 系列上的大规模追加，多个 program 可并行填充同一请求的不同页。
 
 ## torch_native 后端
 

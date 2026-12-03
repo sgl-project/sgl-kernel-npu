@@ -2,7 +2,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
     get_test_impls,
@@ -44,3 +44,37 @@ def test_alloc_extend_indices(page_size, batch, dtype):
         assert_accuracy(args[:4], reference[:4])
         executor.accuracy_checked = True
     check_performance(executor, enable_perf=(page_size, batch) in perf_shape)
+
+
+@pytest.mark.parametrize(
+    "num_pages,batch,page_size",
+    [
+        (200, 2, 128),
+        pytest.param(201, 33, 96, id="arch22-page96", marks=pytest.mark.extra_checks),
+    ],
+)
+def test_alloc_extend_indices_large_extend(num_pages, batch, page_size):
+    from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
+
+    if page_size == 96 and not torch.npu.get_device_name().startswith("Ascend910_93"):
+        pytest.skip("96-slot pages are covered on the 910_93 series")
+    # The first request consumes one new page. The last consumes the rest.
+    pre = torch.full((batch,), page_size - 1, dtype=torch.int64)
+    seq = pre + 1
+    seq[0] += page_size
+    pre[-1] = 0
+    seq[-1] = (num_pages - 1) * page_size - 1
+    last = torch.arange(batch, dtype=torch.int64) * page_size + page_size - 2
+    last[-1] = -1
+    free = torch.arange(1024 + num_pages, 1024, -1, dtype=torch.int64)
+    out = torch.empty(num_pages * page_size + batch - 2, dtype=torch.int32)
+    executor = check_accuracy(
+        alloc_extend_indices,
+        args=(pre, seq, last, free, page_size),
+        kwargs={
+            "out_indices": out,
+            "max_num_extend_tokens": out.numel(),
+        },
+        mutable_kwargs=("out_indices",),
+    )
+    check_performance(executor, enable_perf=batch == 2)
