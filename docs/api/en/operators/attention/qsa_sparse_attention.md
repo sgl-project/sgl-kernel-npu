@@ -22,7 +22,7 @@ def qsa_sparse_attention(q, k, v, slots, softmax_scale=None, *, impl="auto"):
 
 ## Description
 
-Sparse GQA over physical slots[R,S]. BF16 Q[R,Hq,256], K/V[N,Hkv,256]; local heads 24:2,12:1,6:1,3:1. Returns contiguous BF16 shaped as Q; all-padding rows are zero. auto selects the Triton/native hybrid; zero scale retains the legacy default 1/16.
+Sparse GQA over physical slots[R,S]. BF16 Q[R,Hq,256], K/V[N,Hkv,256]; local heads 24:2,12:1,6:1,3:1. Returns contiguous BF16 shaped as Q; all-padding rows are zero. `auto` selects `tilelang` on `arch35` when installed and `triton` otherwise; zero scale retains the legacy default 1/16.
 
 Slot width S=(B+1)*c-1+t, B=512/2048, c>=2, with t=0 or 3<=t<=c. Nonnegative slots must be below N; duplicate slots retain duplicate contributions. Q and slots may have row gaps, while K/V must be contiguous pool views. All tensors are on the same NPU. Inputs are not modified; zero rows return empty output.
 

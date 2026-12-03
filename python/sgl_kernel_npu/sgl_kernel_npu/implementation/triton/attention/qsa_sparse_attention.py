@@ -3,6 +3,7 @@
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 _MAX_GRID_PROGRAMS = 65535
 
@@ -581,6 +582,8 @@ def _wide_offsets(q, k, v, slots, block, splits):
 
 
 def _use_cube_gqa(q, k) -> bool:
+    if get_hardware().generation != Generation.ARCH35:
+        return False
     group = q.shape[1] // k.shape[1]
     return q.dtype == torch.bfloat16 and 6 <= group <= 16
 
@@ -687,12 +690,14 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
     overflow. All-padding rows return zero. None or zero scale uses 1/16.
     The output is a new contiguous BF16 tensor with Q's shape.
 
-    For 24:2, 12:1, and 6:1 heads (group size 6..16), Triton processes 64
-    slots per tile and reuses each KV tile across all group query heads via
-    Cube BF16 tl.dot with FP32 accumulation, choosing 8/4/1 splits for
-    R*Hkv <= 2/16/>16. An AIV pre-scan finds each row's active tile count and
-    leading contiguous 64-slot tiles (direct affine MTE2 loads), falling back
-    to mask-free safe-slot gathers for partial tails and sparse tiles.
+    On arch35, for 24:2, 12:1, and 6:1 heads (group size 6..16), Triton
+    processes 64 slots per tile and reuses each KV tile across all group query
+    heads via Cube BF16 tl.dot with FP32 accumulation, choosing 8/4/1 splits
+    for R*Hkv <= 2/16/>16. An AIV pre-scan finds each row's active tile count
+    and leading contiguous 64-slot tiles (direct affine MTE2 loads), falling
+    back to mask-free safe-slot gathers for partial tails and sparse tiles. On
+    arch22, those head pairs fall back to the per-head vector path (32 slots
+    per tile, 8 splits).
     For 3:1 heads, Triton reuses each KV tile across three query heads when
     address spans fit int32; otherwise it uses per-head int64 addressing.
     Triton processes 32 slots per tile. Safe 3:1 grouped inputs use 16/8/4/1
