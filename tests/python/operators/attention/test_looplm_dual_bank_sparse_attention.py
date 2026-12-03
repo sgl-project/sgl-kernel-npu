@@ -1161,6 +1161,237 @@ def test_cce_performance():
 
 
 # ---------------------------------------------------------------------------
+# Strided KV pools. SGLang hands the operator views, not dense tensors: its MLA
+# pool keeps one packed row per token and layer (512 latent + 64 rope), and a
+# token-major pool puts all of a token's layers next to each other, so the
+# distance between adjacent tokens is a property of the pool, not of the row.
+# ---------------------------------------------------------------------------
+
+
+def _pack_pools(
+    data, *, prefix_layers=1, current_layers=1, prefix_slot=0, current_slot=0, row_pad=0
+):
+    """Re-host the four dense pools of ``data`` in packed token-major storage.
+
+    Each bank gets its own storage ``[rows, layers, 512 + 64 + row_pad]``: one
+    token's ``layers`` rows are adjacent, the bank's data sits in one layer
+    slot, and every other element holds unrelated random values. The returned
+    views have the operator's ``[P, Bs, 1, 512]`` / ``[P, Bs, 1, 64]`` shape
+    with a row pitch of ``layers * row`` (576 for the layer-major pool with one
+    layer, a whole entry for a token-major one), so a read through the wrong
+    pitch or slot picks up the decoys. Runs on whatever device ``data`` is on.
+    """
+    packed = dict(data)
+    storages = {}
+    d, dr = data["prefix_kv"].shape[-1], data["prefix_kr"].shape[-1]
+    row = d + dr + row_pad
+    for bank, layers, slot in (
+        ("prefix", prefix_layers, prefix_slot),
+        ("current", current_layers, current_slot),
+    ):
+        dense_kv, dense_kr = data[f"{bank}_kv"], data[f"{bank}_kr"]
+        pages, page_size = dense_kv.shape[0], dense_kv.shape[1]
+        rows = pages * page_size
+        storage = torch.randn(
+            rows, layers, row, dtype=dense_kv.dtype, device=dense_kv.device
+        )
+        storage[:, slot, :d] = dense_kv.reshape(rows, d)
+        storage[:, slot, d : d + dr] = dense_kr.reshape(rows, dr)
+        kv = storage[:, slot, :d].reshape(pages, page_size, 1, d)
+        kr = storage[:, slot, d : d + dr].reshape(pages, page_size, 1, dr)
+        assert kv.stride(3) == 1 and kv.stride(1) == layers * row
+        assert kv.stride(0) == page_size * kv.stride(1)
+        assert not kv.is_contiguous() and not kr.is_contiguous()
+        packed[f"{bank}_kv"], packed[f"{bank}_kr"] = kv, kr
+        storages[bank] = storage
+    return packed, storages
+
+
+def _call_cce(data):
+    """``impl="cce"`` whatever the host arch resolves ``auto`` to."""
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    return looplm_dual_bank_sparse_attention(
+        data["query"],
+        data["query_rope"],
+        data["prefix_kv"],
+        data["prefix_kr"],
+        data["current_kv"],
+        data["current_kr"],
+        data["topk_indices"],
+        data["window_indices"],
+        data["block_table"],
+        data["actual_seq_qlen"],
+        data["actual_seq_lengths_kv"],
+        data["scale"],
+        impl="cce",
+        current_block_table=data.get("current_block_table"),
+    )
+
+
+def _check_cce_accuracy(data):
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs=data,
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_NPU,
+    )
+
+
+def _assert_same(triples, other):
+    for a, b in zip(triples, other):
+        assert torch.equal(a, b)
+
+
+@pytest.mark.parametrize(
+    "layers",
+    [
+        pytest.param(dict(prefix_layers=1, current_layers=1), id="layer-major-576"),
+        pytest.param(
+            dict(prefix_layers=3, current_layers=1, prefix_slot=2),
+            id="token-major-1728",
+        ),
+        pytest.param(
+            dict(prefix_layers=3, current_layers=5, prefix_slot=1, current_slot=4),
+            id="both-token-major",
+        ),
+    ],
+)
+def test_torch_native_packed_pool_views_match_dense(layers):
+    """The packed views hold exactly the dense pools' data (fixture contract):
+    the reference, which indexes rows logically, cannot tell them apart."""
+    dense = generate_dual_bank_data(
+        q_lens=[2, 1], kv_lens=[300, 200], page_size=128, **CCE_DIMS
+    )
+    packed, _ = _pack_pools(dense, **layers)
+    assert packed["prefix_kv"].stride(1) == 576 * layers["prefix_layers"]
+    assert packed["current_kr"].stride(1) == 576 * layers["current_layers"]
+    assert packed["current_kr"].storage_offset() == layers["current_slot"] * 576 + 64
+    _assert_same(_call_public(dense), _call_public(packed))
+
+
+@requires_npu
+@pytest.mark.parametrize(
+    "layers",
+    [
+        pytest.param(dict(prefix_layers=1, current_layers=1), id="layer-major-576"),
+        pytest.param(
+            dict(prefix_layers=3, current_layers=1, prefix_slot=2),
+            id="token-major-1728",
+        ),
+        pytest.param(
+            dict(prefix_layers=3, current_layers=5, prefix_slot=1, current_slot=4),
+            id="both-token-major",
+        ),
+    ],
+)
+def test_cce_packed_pool_views(layers):
+    """A strided pool reads exactly what its contiguous copy reads.
+
+    Bit-for-bit against the same kernel on the dense pools (identical inputs,
+    identical instruction stream), then against torch_native on the views.
+    Separate page tables put each bank in its own pool with its own pitch.
+    """
+    dense = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            separate_current_table=True,
+            **CCE_DIMS,
+        )
+    )
+    packed, _ = _pack_pools(dense, **layers)
+    _assert_same(_call_cce(dense), _call_cce(packed))
+    _check_cce_accuracy(packed)
+
+
+@requires_npu
+def test_cce_packed_pool_graph_replay():
+    """What the sglang decode graph relies on. Captured once on strided pool
+    views, the replay must read the CURRENT pool, index and page-table
+    contents, i.e. the baked pitch addresses live memory and nothing is
+    cached from capture time."""
+    import torch_npu  # noqa: F401
+
+    dense = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            separate_current_table=True,
+            **CCE_DIMS,
+        )
+    )
+    packed, storages = _pack_pools(dense, prefix_layers=3, current_layers=2)
+    for _ in range(2):  # warmup, as the graph runner does
+        _call_cce(packed)
+    torch.npu.synchronize()
+    side = torch.npu.Stream()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph, stream=side, auto_dispatch_capture=True):
+        captured = _call_cce(packed)
+
+    graph.replay()
+    torch.npu.synchronize()
+    _assert_same(captured, _call_cce(packed))
+    before = [t.clone() for t in captured]
+
+    # Rewrite every input the kernel dereferences, in place.
+    for storage in storages.values():
+        storage.copy_(torch.randn_like(storage))
+    shuffled = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            separate_current_table=True,
+            seed=7,
+            **CCE_DIMS,
+        )
+    )
+    for key in ("topk_indices", "window_indices", "block_table", "current_block_table"):
+        packed[key].copy_(shuffled[key])
+
+    graph.replay()
+    torch.npu.synchronize()
+    _assert_same(captured, _call_cce(packed))
+    assert not torch.equal(captured[0], before[0])  # the rewrite was visible
+    _check_cce_accuracy(packed)
+
+
+@requires_npu
+def test_cce_pool_pitch_rejections():
+    """A pool must be describable by ONE row pitch; anything else is rejected
+    before launch rather than silently copied or mis-addressed."""
+    base = _to_npu(
+        generate_dual_bank_data(q_lens=[1], kv_lens=[300], page_size=128, **CCE_DIMS)
+    )
+    assert len(_call_cce(base)) == 3  # dense pools: pitch == width, accepted
+
+    kv = _pack_pools(base)[0]["prefix_kv"]
+    size, stride = kv.shape, kv.stride()
+    uneven = torch.as_strided(
+        kv, size, (stride[0] - stride[1], stride[1], stride[2], stride[3])
+    )
+    with pytest.raises(RuntimeError, match="evenly pitched pages"):
+        _call_cce({**base, "prefix_kv": uneven})
+    # Every other element of a wider row: needs a backing row that fits it.
+    roomy = _pack_pools(base, row_pad=512)[0]["prefix_kv"]
+    gapped = torch.as_strided(roomy, size, (*roomy.stride()[:3], 2))
+    with pytest.raises(RuntimeError, match="stride\\[3\\]==1"):
+        _call_cce({**base, "prefix_kv": gapped})
+    # 512 + 64 + 8: the pitch is no 32B multiple, so row bases lose alignment.
+    misaligned = _pack_pools(base, row_pad=8)[0]
+    assert misaligned["prefix_kv"].stride(1) == 584
+    with pytest.raises(RuntimeError, match="multiple of 16 elements"):
+        _call_cce(misaligned)
+
+
+# ---------------------------------------------------------------------------
 # Two-pass production pipeline vs the fused operator.
 #
 # sglang's forward_dual_bank_npu is not a registered operator: it runs two
