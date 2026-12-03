@@ -4,7 +4,7 @@ from sgl_kernel_npu.operators.attention import (
     fused_quant_scatter_copy_sparse_flash_attention_v2,
 )
 
-from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
     get_test_impls,
@@ -23,6 +23,16 @@ def cpu_reference_device():
         yield
 
 
+@pytest.fixture
+def arch35_device():
+    pytest.importorskip("torch_npu")
+    impl, _ = get_test_impls()
+    require_test_impl(fused_quant_scatter_copy_sparse_flash_attention_v2, impl)
+    if impl not in ("auto", "ascendc"):
+        pytest.skip("The device test requires AscendC")
+    return torch.device("npu", torch.npu.current_device())
+
+
 @pytest.mark.parametrize(
     "graph",
     [
@@ -31,20 +41,13 @@ def cpu_reference_device():
     ],
 )
 @pytest.mark.parametrize("width,prefix", [(1, 0), (4, 126)], ids=["q1", "q4"])
-def test_arch35_short_staging_matches_preloaded_attention(graph, width, prefix):
+def test_arch35_short_staging_matches_preloaded_attention(
+    arch35_device, graph, width, prefix
+):
     """Compare a single token and a Q4 request accepting one row across a page."""
-    pytest.importorskip("torch_npu")
-    import acl
-
-    device_index = torch.npu.current_device()
-    if acl.rt.get_device_info(device_index, 601) != (3510, 0):
-        pytest.skip("arch35 required")
-    device = torch.device("npu", device_index)
+    device = arch35_device
     impl, impl_ref = get_test_impls()
     op = fused_quant_scatter_copy_sparse_flash_attention_v2
-    require_test_impl(op, impl)
-    if impl not in ("auto", "ascendc"):
-        pytest.skip("The device test requires AscendC")
     compare_reference = not get_skip_acc_check()
     if compare_reference:
         require_distinct_impls(op, impl, impl_ref)
@@ -165,3 +168,71 @@ def test_arch35_short_staging_matches_preloaded_attention(graph, width, prefix):
             accuracy_checked=compare_reference,
         )
         check_performance(executor, enable_perf=(width, prefix) in perf_shapes)
+
+
+def sparse_miss_inputs(device):
+    """One Q1 decode request has 2047 resident hits and one historical C8 miss."""
+    page, capacity, top_k = 128, 8192, 2048
+    source, slot = capacity, 7
+    current_position = source + 1
+
+    def ids(values):
+        return torch.tensor(values, device=device, dtype=torch.int32)
+
+    # The extra history page contains a distinct record absent from resident HBM.
+    history = torch.zeros((capacity // page + 1, page, 1, 656), dtype=torch.int8)
+    history[..., 640:].view(torch.float32).fill_(1)
+    record = history.view(-1, 656)[source]
+    record[:512].copy_(torch.ones(512).to(torch.float8_e4m3fn).view(torch.int8))
+    record[512:640].view(torch.bfloat16).fill_(0.5)
+    record[640:].view(torch.float32).copy_(torch.tensor([0.5, 1.0, 1.5, 2.0]))
+
+    # LIM places ordinary misses first. The remaining selected rows are hits.
+    slots = torch.arange(slot, slot + top_k, device=device, dtype=torch.int32)
+    sources = slots.clone()
+    sources[0] = source
+    miss_sources = torch.full((1, 32768), -1, dtype=torch.int32, device=device)
+    miss_slots = torch.full_like(miss_sources, -1)
+    miss_sources[0, 0], miss_slots[0, 0] = source, slot
+    query = torch.ones((1, 8, 512), dtype=torch.bfloat16, device=device)
+    dram = history.to(device)
+    return dict(
+        query_nope=query,
+        query_rope=torch.zeros_like(query[..., :64]).contiguous(),
+        hbm_kv_bytes=dram[:-1].clone(),
+        dram_kv_bytes=dram,
+        dram_kv_dev_ptr=dram.data_ptr(),
+        hbm_block_table=ids([range(capacity // page)]),
+        dram_block_table=ids([range(dram.shape[0])]),
+        topk_dst_slots=slots.view(1, 1, top_k),
+        topk_src_ids=sources.view(1, 1, top_k),
+        topk_miss_counts=ids([1]),
+        actual_seq_lengths_query=ids([1]),
+        # Sparse Q1 schedules attention over the resident capacity (C + Q - 1).
+        actual_seq_lengths_kv=ids([capacity]),
+        num_cache_tokens=ids([capacity]),
+        miss_src_ids=miss_sources,
+        miss_dst_slots=miss_slots,
+        miss_counts=ids([1]),
+        scale_value=576**-0.5,
+        attention_out=torch.empty_like(query),
+        current=torch.zeros((1, 656), dtype=torch.int8, device=device),
+        positions=torch.tensor([current_position], device=device, dtype=torch.int64),
+        current_valid=torch.ones(1, device=device, dtype=torch.bool),
+        request_slots=ids([1]),
+        req_to_token=torch.zeros(
+            (2, current_position + 1), device=device, dtype=torch.int32
+        ),
+        resident_end=ids([-1, -1]),
+        native_lim_plan=True,
+    )
+
+
+def test_arch35_q1_sparse_miss_writeback(arch35_device):
+    executor = check_accuracy(
+        fused_quant_scatter_copy_sparse_flash_attention_v2,
+        kwargs=sparse_miss_inputs(arch35_device),
+        mutable_kwargs=("hbm_kv_bytes", "attention_out", "resident_end"),
+    )
+    if not executor.accuracy_checked:
+        executor()
