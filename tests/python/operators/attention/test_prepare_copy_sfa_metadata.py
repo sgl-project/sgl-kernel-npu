@@ -55,3 +55,49 @@ def test_prepare_copy_sfa_metadata(shape):
             assert_accuracy(actual[key], reference[key])
         executor.accuracy_checked = True
     check_performance(executor, enable_perf=shape[0] == 16)
+
+
+@pytest.mark.parametrize(
+    "overrides,match",
+    [
+        pytest.param(
+            {"query_width": 3}, r"batch \* query_width", id="incomplete-query-group"
+        ),
+        pytest.param(
+            {"source_ids": torch.empty((2, 7), dtype=torch.int32)},
+            "power of two",
+            id="non-power-of-two-topk",
+        ),
+        pytest.param(
+            {"hbm_block_table": torch.empty((2, 16), dtype=torch.int32)},
+            "HBM page count",
+            id="topk-smaller-than-page-count",
+        ),
+        pytest.param(
+            {"source_ids": torch.empty((8, 2), dtype=torch.int32).T},
+            "contiguous",
+            id="strided-source-ids",
+        ),
+        pytest.param(
+            {"seq_lens": torch.empty(2, dtype=torch.int64)},
+            "seq_lens",
+            id="wrong-length-dtype",
+        ),
+    ],
+)
+def test_prepare_copy_sfa_metadata_rejects_invalid_input(overrides, match):
+    from sgl_kernel_npu.operators.attention import prepare_copy_sfa_metadata
+
+    data = dict(
+        source_ids=torch.zeros((2, 8), dtype=torch.int32),
+        valid_rows=torch.ones(2, dtype=torch.bool),
+        sparse_rows=torch.zeros(2, dtype=torch.bool),
+        request_slots=torch.zeros(2, dtype=torch.int32),
+        seq_lens=torch.ones(2, dtype=torch.int32),
+        actual_seq_lengths_kv=torch.empty(2, dtype=torch.int32),
+        hbm_block_table=torch.empty((2, 4), dtype=torch.int32),
+        capacity=512,
+    )
+    data.update(overrides)
+    with pytest.raises(ValueError, match=match):
+        prepare_copy_sfa_metadata(**data)
