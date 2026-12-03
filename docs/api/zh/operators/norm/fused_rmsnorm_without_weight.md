@@ -38,7 +38,7 @@ $$
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `x` | `torch.Tensor` | `[B, L, C]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | 待归一化输入。Triton 要求 NPU 上的连续三维 tensor，且 `C` 必须为不超过 `16384` 的 2 的幂。 |
+| `x` | `torch.Tensor` | `[B, L, C]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | 待归一化输入。Triton 要求 NPU 上的连续三维 tensor，且 `C` 必须为不超过 `8192` 的 2 的幂。 |
 | `eps` | `float` | — | — | 必填 | 加到均方值上的稳定项，建议为有限正数，如 `1e-6`。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。`auto` 当前选择 Triton 实现。 |
 
@@ -52,7 +52,7 @@ $$
 
 - 使用 CANN Triton kernel，把 `B*L` 个 token 展平后按行归约，仅支持非量化输出。
 - 根据输入形状和向量核数量选择行分块大小，不做运行时自动调优。空 token 输入不启动 kernel。
-- 归约维度直接使用 `tl.arange(0, C)`，因此要求 `C` 为不超过 `16384` 的 2 的幂（满足单核 FP32 UB 预算）；要求连续三维输入。
+- 归约维度直接使用 `tl.arange(0, C)`，因此要求 `C` 为不超过 `8192` 的 2 的幂（满足单核 FP32 UB 预算）；要求连续三维输入。
 - 先转为 FP32 再做平方和归约，避免 FP16 溢出；归一化后转回输入 dtype。
 
 ## torch_native 后端

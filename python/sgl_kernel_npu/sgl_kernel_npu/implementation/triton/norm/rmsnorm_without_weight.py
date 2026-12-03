@@ -5,9 +5,10 @@ from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
     get_device_properties,
 )
 
-# 16384 FP32 elements = 64 KB per buffer, sized so live x, x_sq, and
-# multibuffering stay within vector-core UB (192 KB arch22 / 248 KB arch35).
-_MAX_BLOCK_ELEMENTS = 16384
+# 8192 FP32 elements = 32 KB per buffer, sized so live x, x_sq, and
+# auto multi-buffering (2x) stay within vector-core UB (192 KB arch22 /
+# 248 KB arch35; 16384 overflows 248 KB under CANN 9.1.0 multi_buffer=2).
+_MAX_BLOCK_ELEMENTS = 8192
 
 
 @triton.jit(do_not_specialize=["num_tokens"])
