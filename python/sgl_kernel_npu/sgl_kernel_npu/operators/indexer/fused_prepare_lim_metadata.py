@@ -69,6 +69,63 @@ def fused_prepare_lim_metadata(
     resident_rows specifies its row count, excluding the sentinel. impl selects
     auto, triton or torch_native. Returns None.
     """
+    batch = seq_lens.numel()
+    if batch == 0 or query_width < 1:
+        raise ValueError("batch size and query_width must be positive")
+    for name, vector in (
+        ("seq_lens", seq_lens),
+        ("request_slots", request_slots),
+        ("safe_slots", safe_slots),
+        ("lengths", lengths),
+        ("sparse_rows", sparse_rows),
+        ("valid_rows", valid_rows),
+        ("request_states", request_states),
+        ("next_prefixes", next_prefixes),
+        ("cache_sizes", cache_sizes),
+    ):
+        if vector.shape != (batch,) or not vector.is_contiguous():
+            raise ValueError(f"{name} must be a contiguous vector of length {batch}")
+    if resident_safe_slots is not None and (
+        resident_safe_slots.shape != (batch,) or not resident_safe_slots.is_contiguous()
+    ):
+        raise ValueError(
+            f"resident_safe_slots must be a contiguous vector of length {batch}"
+        )
+    for name, table in (
+        ("block_table", block_table),
+        ("out_block_table", out_block_table),
+    ):
+        if table.ndim != 2 or table.shape[0] != batch:
+            raise ValueError(f"{name} must be a 2-D table with {batch} rows")
+    if out_block_table.shape[1] == 0:
+        raise ValueError("out_block_table must have at least one column")
+    if positions is not None and (
+        positions.numel() != batch * query_width or not positions.is_contiguous()
+    ):
+        raise ValueError(
+            "positions must be contiguous with batch * query_width elements"
+        )
+
+    rows = request_rows if resident_rows is None else resident_rows
+    if request_rows < 0 or rows < 0:
+        raise ValueError("request_rows and resident_rows must be nonnegative")
+    if (
+        last_prefix.ndim != 1
+        or last_prefix.numel() <= rows
+        or not last_prefix.is_contiguous()
+    ):
+        raise ValueError(
+            "last_prefix must be a contiguous vector including the resident sentinel"
+        )
+    if request_to_resident is not None and (
+        request_to_resident.ndim != 1
+        or request_to_resident.numel() < max(1, request_rows)
+        or not request_to_resident.is_contiguous()
+    ):
+        raise ValueError(
+            "request_to_resident must be a contiguous vector covering the request slots"
+        )
+
     return get_impl_by_name("indexer.fused_prepare_lim_metadata", impl)(
         seq_lens=seq_lens,
         request_slots=request_slots,

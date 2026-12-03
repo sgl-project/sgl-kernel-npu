@@ -35,11 +35,14 @@ def generate_data(batch, cols, q):
         request_to_resident=mapping,
     )
     if q == 4:
+        # The framework passes flat positions; page tables may be strided views.
         data["query_width"] = q
         data["positions"] = torch.tensor(
             [[-3, -2, -1, 0], [0, 1, 2, 3], [1, 2, 3, 4], [-4, -3, -2, -1]],
             dtype=torch.int64,
-        )
+        ).flatten()
+        data["block_table"] = data["block_table"].T.contiguous().T
+        data["out_block_table"] = torch.zeros((cols + 3, batch), dtype=torch.int32).T
         data["last_prefix"][2] = 6  # Visible length 5 has rolled back.
     return data
 
@@ -113,3 +116,23 @@ def test_fused_prepare_lim_metadata_default_outputs(mapped):
     executor()
     expected = [4, 3, 2, 1] if mapped else [4, 1, 2, 3]
     assert_accuracy(data["safe_slots"], torch.tensor(expected, dtype=torch.int32))
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "field",
+    [
+        pytest.param("lengths", id="short-output-vector"),
+        pytest.param("out_block_table", id="short-output-table"),
+        pytest.param("last_prefix", id="missing-resident-sentinel"),
+        pytest.param("request_to_resident", id="short-request-mapping"),
+        pytest.param("positions", id="short-mtp-positions"),
+    ],
+)
+def test_rejects_short_metadata(field):
+    from sgl_kernel_npu.operators.indexer import fused_prepare_lim_metadata
+
+    data = generate_data(4, 7, 4)
+    data[field] = data[field][:4] if field == "last_prefix" else data[field][:3]
+    with pytest.raises(ValueError, match=field):
+        make_executor(fused_prepare_lim_metadata, kwargs=data)()
