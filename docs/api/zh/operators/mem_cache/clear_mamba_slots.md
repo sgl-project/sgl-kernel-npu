@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 不支持 | 支持 |
-| `torch_native` | 待验证 | 支持 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 | `tilelang` | 未实现 | 未实现 |
 | `ascendc` | 未实现 | 未实现 |
 
@@ -49,7 +49,7 @@ Triton 实现采用持久化 1D AIV 分块调度（`BLOCK = 8192`），并使用
 
 ## triton 后端
 
-- 单次 launch 最多启动 56 个持久化 AIV program（`BLOCK = 8192`），打满 HBM 写带宽。
+- 单次 launch 最多启动 `num_vectorcore`（通过 `get_device_properties()` 动态获取）个持久化 AIV program（`BLOCK = 8192`），打满 HBM 写带宽。
 - 对 `layer_stride`、`slot_stride` 与块内偏移统一使用 `tl.int64` 计算，支持总元素数超过 $2^{31}$ 的超大状态池。
 - 要求 `indices` 连续且每个槽位特征切片 `buf[0, 0]` 连续。
 

@@ -1,22 +1,13 @@
 """Public in-place Mamba/GDN pool slot zeroing operator."""
 
-from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
 _torch_native_fn = None
 
 
-@register_impl(
-    "mem_cache.clear_mamba_slots",
-    "auto",
-    supported_generations={Generation.ARCH35},
-)
-@register_impl(
-    "mem_cache.clear_mamba_slots",
-    "triton",
-    supported_generations={Generation.ARCH35},
-)
+@register_impl("mem_cache.clear_mamba_slots", "auto")
+@register_impl("mem_cache.clear_mamba_slots", "triton")
 def _triton_impl(buf, indices):
     global _triton_fn
     if _triton_fn is None:

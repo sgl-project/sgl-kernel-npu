@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Unsupported | Supported |
-| `torch_native` | Unverified | Supported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 | `tilelang` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
@@ -49,7 +49,7 @@ The Triton kernel schedules persistent 1D AIV blocks (`BLOCK = 8192`) across `(i
 
 ## triton backend
 
-- Launches up to 56 persistent AIV programs (`BLOCK = 8192`) to saturate HBM write bandwidth in a single kernel launch.
+- Launches up to `num_vectorcore` persistent AIV programs (queried via `get_device_properties()`, `BLOCK = 8192`) to saturate HBM write bandwidth in a single kernel launch.
 - Uses `tl.int64` for `layer_stride`, `slot_stride`, and block offsets to safely address pools exceeding $2^{31}$ elements.
 - Requires contiguous `indices` and contiguous per-slot feature slices `buf[0, 0]`.
 
