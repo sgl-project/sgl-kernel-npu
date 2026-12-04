@@ -1,8 +1,10 @@
 """Public activation operators."""
 
 from .fast_gelu import fast_gelu
+from .fused_attn_gate_dynamic_quant import fused_attn_gate_dynamic_quant
 from .fused_sigmoid_mul import fused_sigmoid_mul
 from .fused_sigmoid_mul_broadcast import fused_sigmoid_mul_broadcast
+from .fused_swiglu_dynamic_quant import fused_swiglu_dynamic_quant
 from .geglu import geglu
 from .situ import situ
 from .situ_and_mul import situ_and_mul
@@ -17,8 +19,10 @@ __all__ = [
     "fast_gelu",
     "geglu",
     "swiglu",
+    "fused_attn_gate_dynamic_quant",
     "fused_sigmoid_mul",
     "fused_sigmoid_mul_broadcast",
+    "fused_swiglu_dynamic_quant",
     "situ",
     "situ_and_mul",
     "situ_mxfp8_quant",

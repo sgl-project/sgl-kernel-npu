@@ -183,6 +183,9 @@
 | [flash_prefill_bnsd_indexer](operators/indexer/flash_prefill_bnsd_indexer.md) | `triton`、`torch_native` |
 | [flash_prefill_bnsd_with_topk_idx](operators/indexer/flash_prefill_bnsd_with_topk_idx.md) | `triton`、`torch_native` |
 | [swiglu_oai_quant](operators/activation/swiglu_oai_quant.md) | `triton`, `torch_native` |
+| [fused_gdn_rmsnorm_gated_quant](operators/norm/fused_gdn_rmsnorm_gated_quant.md) | `ascendc`（ARCH22）、`torch_native` |
+| [fused_attn_gate_dynamic_quant](operators/activation/fused_attn_gate_dynamic_quant.md) | `ascendc`（ARCH22）、`torch_native` |
+| [fused_swiglu_dynamic_quant](operators/activation/fused_swiglu_dynamic_quant.md) | `ascendc`（ARCH22）、`torch_native` |
 
 ## batch invariant 算子
 

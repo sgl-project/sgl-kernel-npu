@@ -1,5 +1,6 @@
 from .add_rms_norm import add_rms_norm
 from .add_rmsnorm_bias import add_rmsnorm_bias
+from .fused_gdn_rmsnorm_gated_quant import fused_gdn_rmsnorm_gated_quant
 from .fused_split_qk_norm import fused_split_qk_norm
 from .gemma_rmsnorm import gemma_rmsnorm
 from .grouped_gemma_rmsnorm import grouped_gemma_rmsnorm
@@ -25,6 +26,7 @@ __all__ = [
     "rms_norm",
     "add_rms_norm",
     "add_rmsnorm_bias",
+    "fused_gdn_rmsnorm_gated_quant",
     "fused_rmsnorm_without_weight",
     "fused_rsqrt_mul",
     "fused_split_qk_norm",
