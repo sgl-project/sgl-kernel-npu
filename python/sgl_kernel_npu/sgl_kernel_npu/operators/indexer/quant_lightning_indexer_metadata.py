@@ -15,10 +15,11 @@ _torch_native_fn = None
 def get_quant_lightning_indexer_metadata_size():
     """Return this operator's int32 metadata length without launching a kernel."""
     cann_version = detect_cann_version()
-    if cann_version.startswith("9.1."):
+    if cann_version.startswith(("9.1.", "9.2.")):
         return 1024
-    if cann_version.startswith(("9.2.", "9.3.")):
-        return 1024
+    if cann_version.startswith("9.3."):
+        # QLI_METADATA_SIZE in the system binding.
+        return 2048
     raise RuntimeError(
         f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
