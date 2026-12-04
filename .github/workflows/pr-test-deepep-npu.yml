@@ -1037,6 +1037,51 @@ jobs:
         run: |
           sed -i 's/"fp8": 2e-3,/"fp8": 1e-4,/; s/"fp4": 4e-2,/"fp4": 1e-4,/' ${GITHUB_WORKSPACE}/tests/python/deepep/utils.py
           grep -n -A5 "DIFF_THRESHOLDS = {" ${GITHUB_WORKSPACE}/tests/python/deepep/utils.py
+      - name: A/B isolate A5 mixed diff (fp8 dispatch vs bf16 dispatch)
+        if: always()
+        timeout-minutes: 40
+        env:
+          HCCL_BUFFSIZE: 5000
+        run: |
+          set +e
+          DIR=${GITHUB_WORKSPACE}/tests/python/deepep
+          cp ${DIR}/test_normal_and_low_latency.py ${GITHUB_WORKSPACE}/mixed.py.bak
+          echo "===== A: fp8 dispatch (baseline) ====="
+          timeout 1800 python3 ${DIR}/test_normal_and_low_latency.py --num-processes 4 --normal-num-tokens 512 --low-latency-num-tokens 256 --test-loop 100 > ${GITHUB_WORKSPACE}/ab_fp8_true.log 2>&1
+          rc_true=$?
+          grep -E "diff=|AssertionError" ${GITHUB_WORKSPACE}/ab_fp8_true.log | tail -5 || true
+          echo "===== B: bf16 dispatch (dispatch_use_fp8=False) ====="
+          sed -i 's/^\([[:space:]]*\)dispatch_use_fp8 = True/\1dispatch_use_fp8 = False/' ${DIR}/test_normal_and_low_latency.py
+          grep -n "dispatch_use_fp8 =" ${DIR}/test_normal_and_low_latency.py || true
+          timeout 1800 python3 ${DIR}/test_normal_and_low_latency.py --num-processes 4 --normal-num-tokens 512 --low-latency-num-tokens 256 --test-loop 100 > ${GITHUB_WORKSPACE}/ab_fp8_false.log 2>&1
+          rc_false=$?
+          grep -E "diff=|AssertionError" ${GITHUB_WORKSPACE}/ab_fp8_false.log | tail -5 || true
+          cp ${GITHUB_WORKSPACE}/mixed.py.bak ${DIR}/test_normal_and_low_latency.py
+          diff_true=$(grep -o 'diff=[0-9.eE+-]*' ${GITHUB_WORKSPACE}/ab_fp8_true.log | tail -1)
+          diff_false=$(grep -o 'diff=[0-9.eE+-]*' ${GITHUB_WORKSPACE}/ab_fp8_false.log | tail -1)
+          echo "::notice title=A5 mixed A/B::fp8_true rc=${rc_true} ${diff_true:-no-diff}; fp8_false rc=${rc_false} ${diff_false:-no-diff}"
+          exit 0
+
+      - name: Run A5 alltoall guards and A5 spec limit
+        if: always()
+        timeout-minutes: 40
+        env:
+          HCCL_BUFFSIZE: 10000
+        run: |
+          export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_alltoall_spec.txt
+          export CASE_TIMEOUT=900
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          DIR=${GITHUB_WORKSPACE}/tests/python/deepep
+          run_case alltoall_tc001_normal_mxfp8 python3 ${DIR}/test_normal_alltoall.py --num-processes 4 --use-mxfp8
+          run_case alltoall_tc001_normal_mxfp4 python3 ${DIR}/test_normal_alltoall.py --num-processes 4 --use-mxfp4
+          run_case alltoall_tc001_ll_mxfp8     python3 ${DIR}/test_ll_alltoall.py --num-processes 4 --use-mxfp8
+          run_case alltoall_tc001_ll_mxfp4     python3 ${DIR}/test_ll_alltoall.py --num-processes 4 --use-mxfp4
+          python3 ${DIR}/test_normal_alltoall.py -h > ${GITHUB_WORKSPACE}/normal_a2a_help.txt 2>&1
+          python3 ${DIR}/test_ll_alltoall.py -h > ${GITHUB_WORKSPACE}/ll_a2a_help.txt 2>&1
+          run_expect_fail alltoall_tc002_cfg4_mutex_normal python3 ${DIR}/test_normal_alltoall.py --num-processes 4 --use-mxfp8 --use-mxfp4
+          run_expect_fail alltoall_tc002_cfg5_mutex_ll     python3 ${DIR}/test_ll_alltoall.py --num-processes 4 --use-mxfp8 --use-mxfp4
+          run_case a5_spec_normal_tc_dep_a5_001 python3 ${DIR}/test_intranode.py --num-processes 4 --num-tokens 6 --hidden 7168 --num-topk 12 --num-experts 512
+          finish_cases "A5 alltoall+spec"
       - name: Run A5 SiTU cases (TC_A5SITU_001 cfg1-5 + TC_A5SITU_002 negatives)
         if: always()
         timeout-minutes: 60
@@ -1122,26 +1167,6 @@ jobs:
           sed -i 's/--num-topk="${num_topk}" \\/--num-topk="${num_topk}"/; /--quant-type=/d' ${GITHUB_WORKSPACE}/tests/python/deepep/run_a5_ant_migration_regression.sh
           run_case ant_tc002_regression_script bash ${GITHUB_WORKSPACE}/tests/python/deepep/run_a5_ant_migration_regression.sh
           finish_cases "A5 ant-migration"
-      - name: Run A5 alltoall guards and A5 spec limit
-        if: always()
-        timeout-minutes: 40
-        env:
-          HCCL_BUFFSIZE: 10000
-        run: |
-          export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_alltoall_spec.txt
-          export CASE_TIMEOUT=900
-          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
-          DIR=${GITHUB_WORKSPACE}/tests/python/deepep
-          run_case alltoall_tc001_normal_mxfp8 python3 ${DIR}/test_normal_alltoall.py --num-processes 2 --use-mxfp8
-          run_case alltoall_tc001_normal_mxfp4 python3 ${DIR}/test_normal_alltoall.py --num-processes 2 --use-mxfp4
-          run_case alltoall_tc001_ll_mxfp8     python3 ${DIR}/test_ll_alltoall.py --num-processes 2 --use-mxfp8
-          run_case alltoall_tc001_ll_mxfp4     python3 ${DIR}/test_ll_alltoall.py --num-processes 2 --use-mxfp4
-          python3 ${DIR}/test_normal_alltoall.py -h > ${GITHUB_WORKSPACE}/normal_a2a_help.txt 2>&1
-          python3 ${DIR}/test_ll_alltoall.py -h > ${GITHUB_WORKSPACE}/ll_a2a_help.txt 2>&1
-          run_expect_fail alltoall_tc002_cfg4_mutex_normal python3 ${DIR}/test_normal_alltoall.py --num-processes 2 --use-mxfp8 --use-mxfp4
-          run_expect_fail alltoall_tc002_cfg5_mutex_ll     python3 ${DIR}/test_ll_alltoall.py --num-processes 2 --use-mxfp8 --use-mxfp4
-          run_case a5_spec_normal_tc_dep_a5_001 python3 ${DIR}/test_intranode.py --num-processes 4 --num-tokens 6 --hidden 7168 --num-topk 12 --num-experts 512
-          finish_cases "A5 alltoall+spec"
       - name: Run A5 combine-only and mixed scenarios (legacy #795 coverage)
         if: always()
         timeout-minutes: 40
