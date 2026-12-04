@@ -8,8 +8,6 @@ from .dcp_shmem import (
     dcp_shmem_gather_q,
     dcp_shmem_output_reduce,
 )
-from .dcp_sparse_index_remap import dcp_sparse_index_remap
-from .dcp_verify_page_tables import dcp_verify_page_tables
 from .fia_prep import fia_prep
 from .flash_decode_bnsd_with_gqa_share_sparse import (
     flash_decode_bnsd_with_gqa_share_sparse,
@@ -40,8 +38,6 @@ __all__ = [
     "DcpShmemContext",
     "dcp_shmem_gather_q",
     "dcp_shmem_output_reduce",
-    "dcp_sparse_index_remap",
-    "dcp_verify_page_tables",
     "fia_prep",
     "gqa_share_sparse_decode",
     "chunk_kda_fwd",

@@ -8,7 +8,7 @@ from pathlib import Path
 from build_tools.cann import PROJECT_ROOT, run
 
 
-def build_dcp_shmem(package, shmem_root, *, source=None):
+def build_dcp_shmem(package, shmem_root):
     sdk = Path(os.environ["ASCEND_HOME_PATH"]).resolve()
     shmem = Path(shmem_root).resolve()
     for path in (
@@ -18,17 +18,9 @@ def build_dcp_shmem(package, shmem_root, *, source=None):
     ):
         if not path.is_file():
             raise RuntimeError(f"DCP SHMEM dependency not found: {path}")
-    directory = (
-        PROJECT_ROOT / "build/dcp_shmem"
-        if source is None
-        else Path(source).parent / "build"
-    )
+    directory = PROJECT_ROOT / "build/dcp_shmem"
     directory.mkdir(parents=True, exist_ok=True)
-    source = (
-        PROJECT_ROOT / "csrc/attention/dcp_shmem/dcp_shmem.cpp"
-        if source is None
-        else Path(source).resolve()
-    )
+    source = PROJECT_ROOT / "csrc/attention/dcp_shmem/dcp_shmem.cpp"
     includes = [
         sdk / name
         for name in (

@@ -1,4 +1,4 @@
-# DCP SHMEM 集合通信
+# DCP Q gather 与输出归并融合
 
 ## 硬件支持
 
@@ -21,7 +21,13 @@ dcp_shmem_gather_q(q_nope, q_rope, context, *, impl="auto")
 dcp_shmem_output_reduce(output, maxima, sums, context, *, impl="auto")
 ```
 
-`auto` 在 arch22 选择 `ascendc`。`torch_native` 为独立的分布式 PyTorch 参考实现。`process_group` 仅供参考实现使用，默认采用 Torch 默认进程组。
+## AscendC 后端
+
+`auto` 在 arch22 选择 `ascendc`，通过可选 SHMEM 扩展启动 Q 与输出融合 kernel。
+
+## Torch native 后端
+
+`torch_native` 为独立的分布式 PyTorch 参考实现。`process_group` 仅供参考实现使用，默认采用 Torch 默认进程组。
 
 ## Context 与执行约束
 
@@ -60,7 +66,7 @@ dcp_shmem_output_reduce(output, maxima, sums, context, *, impl="auto")
 
 ```bash
 python3 setup.py --arch-version 2201 \
-  --ops dcp_sparse_index_remap,dcp_verify_page_tables --without-third-party \
+  --without-third-party \
   --dcp-shmem-root "$SHMEM_HOME_PATH/shmem"
 pip install output/sgl_kernel_npu-*.whl
 ```
@@ -75,3 +81,22 @@ torchrun --standalone --nproc-per-node=4 -m pytest \
 ```
 
 用 `--enable-perf=true` 采集 profile，每次采集使用唯一目录。多 worker 不支持共享 `--csv-path`，需要为每个 rank 分别指定路径。
+
+## 示例
+
+安装扩展后，在同一主机上用 `torchrun --standalone --nproc-per-node=4 example.py` 运行以下代码。所有 worker 必须使用相同且空闲的初始化端口。
+
+```python
+import os
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.attention import DcpShmemContext, dcp_shmem_gather_q
+
+rank = int(os.environ["LOCAL_RANK"])
+torch.npu.set_device(rank)
+context = DcpShmemContext(rank, 4, "tcp://127.0.0.1:32780", capacity=32).initialize()
+q = torch.randn(4, 16, 512, dtype=torch.bfloat16, device="npu")
+rope = torch.randn(4, 16, 64, dtype=torch.bfloat16, device="npu")
+gathered_q, gathered_rope = dcp_shmem_gather_q(q, rope, context, impl="ascendc")
+context.close()
+```

@@ -1,4 +1,4 @@
-# DCP SHMEM collectives
+# Fused DCP Q gather and output reduction
 
 ## Hardware support
 
@@ -21,7 +21,13 @@ dcp_shmem_gather_q(q_nope, q_rope, context, *, impl="auto")
 dcp_shmem_output_reduce(output, maxima, sums, context, *, impl="auto")
 ```
 
-`auto` selects `ascendc` on arch22. `torch_native` is an independent distributed PyTorch reference. `process_group` is used only by that reference and defaults to the default Torch process group.
+## AscendC backend
+
+`auto` selects `ascendc` on arch22. It launches the fused Q/output kernels from the optional SHMEM extension.
+
+## Torch native backend
+
+`torch_native` is an independent distributed PyTorch reference. `process_group` is used only by that reference and defaults to the default Torch process group.
 
 ## Context and execution contract
 
@@ -60,7 +66,7 @@ Source the CANN and installed SHMEM environments first. Pass the directory conta
 
 ```bash
 python3 setup.py --arch-version 2201 \
-  --ops dcp_sparse_index_remap,dcp_verify_page_tables --without-third-party \
+  --without-third-party \
   --dcp-shmem-root "$SHMEM_HOME_PATH/shmem"
 pip install output/sgl_kernel_npu-*.whl
 ```
@@ -75,3 +81,22 @@ torchrun --standalone --nproc-per-node=4 -m pytest \
 ```
 
 For per-rank profiler output, use `--enable-perf=true`; profiles have unique run directories. A shared `--csv-path` is unsupported across workers; use a separate path for each rank.
+
+## Example
+
+After installing the extension, run this on one host with `torchrun --standalone --nproc-per-node=4 example.py`. All workers must use the same free bootstrap port.
+
+```python
+import os
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.attention import DcpShmemContext, dcp_shmem_gather_q
+
+rank = int(os.environ["LOCAL_RANK"])
+torch.npu.set_device(rank)
+context = DcpShmemContext(rank, 4, "tcp://127.0.0.1:32780", capacity=32).initialize()
+q = torch.randn(4, 16, 512, dtype=torch.bfloat16, device="npu")
+rope = torch.randn(4, 16, 64, dtype=torch.bfloat16, device="npu")
+gathered_q, gathered_rope = dcp_shmem_gather_q(q, rope, context, impl="ascendc")
+context.close()
+```
