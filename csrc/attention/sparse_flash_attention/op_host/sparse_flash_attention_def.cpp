@@ -21,7 +21,6 @@ public:
         // Each CANN build targets one architecture.
         constexpr bool arch35 = std::string_view(SGL_CANN_CONFIGS[0]) == "ascend950";
         constexpr auto packedKvType = arch35 ? ge::DT_UINT8 : ge::DT_INT8;
-        constexpr auto bf16OutType = arch35 ? ge::DT_BF16 : ge::DT_FLOAT;
         this->Input("query")
             .ParamType(REQUIRED)
             .DataType({ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16})
@@ -69,7 +68,7 @@ public:
             .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND});
         this->Output("attention_out")
             .ParamType(REQUIRED)
-            .DataType({ge::DT_FLOAT16, bf16OutType, ge::DT_BF16})
+            .DataType({ge::DT_FLOAT16, ge::DT_FLOAT, ge::DT_BF16})
             .Format({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND})
             .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND});
         // Empty tensors are passed when return_softmax_lse is false.

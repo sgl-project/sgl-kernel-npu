@@ -6,10 +6,8 @@
 // legacy Torch host wrapper's make_outputs().
 
 #include <cstring>
-#include <string_view>
 
 #include "register/op_impl_registry.h"
-#include "sgl_operator_config.h"
 
 namespace ops {
 
@@ -92,8 +90,7 @@ static ge::graphStatus InferShape(gert::InferShapeContext *context)
 static ge::graphStatus InferDataType(gert::InferDataTypeContext *context)
 {
     const auto queryDtype = context->GetInputDataType(0);
-    constexpr bool arch22 = std::string_view(SGL_CANN_CONFIGS[0]) != "ascend950";
-    const bool fp32Out = arch22 && queryDtype == ge::DT_BF16 && context->GetInputDataType(1) == ge::DT_BF16;
+    const bool fp32Out = queryDtype == ge::DT_BF16 && context->GetInputDataType(1) == ge::DT_BF16;
     context->SetOutputDataType(0, fp32Out ? ge::DT_FLOAT : queryDtype);
     context->SetOutputDataType(1, ge::DT_FLOAT);
     context->SetOutputDataType(2, ge::DT_FLOAT);

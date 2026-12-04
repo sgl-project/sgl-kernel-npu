@@ -115,8 +115,9 @@ __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_AD
 
 #if (__CCE_AICORE__ == 310)
     if constexpr (is_bf16) {
+        using OutputType = std::conditional_t<std::is_same_v<DTYPE_KEY, uint8_t>, bfloat16_t, float>;
         SFA_OP_IMPL(BaseApi::SparseFlashAttentionKernelMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t,
-                    float, bfloat16_t, flash_decode, page_attention, static_cast<SFA_LAYOUT>(layout_t),
+                    float, OutputType, flash_decode, page_attention, static_cast<SFA_LAYOUT>(layout_t),
                     static_cast<SFA_LAYOUT>(kv_layout_t), static_cast<SFATemplateMode>(template_mode), split_g);
     } else {
         SFA_OP_IMPL(BaseApi::SparseFlashAttentionKernelMla, SparseFlashAttentionTilingDataMla, half, half, float, half,

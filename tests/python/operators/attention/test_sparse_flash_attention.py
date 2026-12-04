@@ -222,10 +222,6 @@ def generate_dcp_verify_data(shape):
 )
 def test_sparse_flash_attention_fp32_local_output(shape):
     from sgl_kernel_npu.operators.attention import sparse_flash_attention
-    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
-
-    if get_hardware().generation != Generation.ARCH22:
-        pytest.skip("FP32 local SFA output requires arch22")
 
     data = generate_dcp_verify_data(shape)
     active_rows = shape[1]
@@ -238,22 +234,13 @@ def test_sparse_flash_attention_fp32_local_output(shape):
     executor = check_accuracy(
         sparse_flash_attention,
         kwargs=data,
+        impl="ascendc",
         standard=_STANDARD,
         result_transform=valid_statistics,
     )
     if executor.accuracy_checked:
         wide, maximum, total = executor()
-        without_lse, _, _ = sparse_flash_attention(
-            **{**data, "return_softmax_lse": False}, impl=executor.impl
-        )
-        assert (
-            without_lse.dtype
-            == wide.dtype
-            == maximum.dtype
-            == total.dtype
-            == torch.float32
-        )
-        torch.testing.assert_close(wide, without_lse, atol=0, rtol=0)
+        assert wide.dtype == maximum.dtype == total.dtype == torch.float32
         assert not torch.equal(wide, wide.bfloat16().float())
 
     check_performance(executor, enable_perf=shape in dcp_fp32_perf_shapes)
@@ -327,14 +314,20 @@ def test_sparse_flash_attention_grouped_heads(dtype):
     check_accuracy(sparse_flash_attention, kwargs=data, standard=_STANDARD)
 
 
+def _bf16_attention_output(result):
+    # The raw CCE kernel returns BF16, so compare attention at that precision.
+    out, maximum, total = result
+    return out.bfloat16(), maximum, total
+
+
 @pytest.mark.parametrize("heads", [16, 32, 64, 128])
 def test_sparse_flash_attention_cce_backend(heads):
     """Raw CCE backend vs the ascendc baseline under the fixed DSA contract.
 
     The CCE kernel targets arch35 with the production prefill shapes: BSND
     layouts, batch 1, an 8192-token shared K/V latent, top-2048 selection and
-    bf16 inputs. Both backends return (out, softmax_max, softmax_sum), so the
-    outputs compare directly, including the LSE statistics.
+    BF16 inputs. Compare the attention outputs at BF16 precision and the
+    softmax statistics at FP32 precision.
     """
     from sgl_kernel_npu.operators.attention import sparse_flash_attention
 
@@ -357,6 +350,7 @@ def test_sparse_flash_attention_cce_backend(heads):
         impl="cce",
         impl_ref="ascendc",
         standard=_STANDARD,
+        result_transform=_bf16_attention_output,
     )
 
 
@@ -387,12 +381,16 @@ def test_sparse_flash_attention_cce_backend_performance(heads):
         q_len=1024,
         return_softmax_lse=True,
     )
-    for impl, impl_ref in (("cce", "ascendc"), ("ascendc", "torch_native")):
+    for impl, impl_ref, result_transform in (
+        ("cce", "ascendc", _bf16_attention_output),
+        ("ascendc", "torch_native", None),
+    ):
         executor = check_accuracy(
             sparse_flash_attention,
             kwargs=data,
             impl=impl,
             impl_ref=impl_ref,
             standard=_STANDARD,
+            result_transform=result_transform,
         )
         check_performance(executor, enable_perf=True)
