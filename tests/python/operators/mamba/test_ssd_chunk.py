@@ -749,3 +749,98 @@ def test_varlen_tracking_bounds_and_mixed_state_dtypes(strided_inputs):
             B, x, dt, dA, bounds, chunk_states, initial_states, impl=backend
         )
         assert torch.equal(result, expected[:, None, None, None].expand_as(result))
+
+
+@pytest.mark.parametrize("states_in_fp32", [False, True])
+def test_chunk_state_output_contract(states_in_fp32):
+    from sgl_kernel_npu.operators.mamba import ssd_chunk_state_fwd
+
+    impl, impl_ref = get_test_impls()
+    require_distinct_impls(ssd_chunk_state_fwd, impl, impl_ref)
+    case = make_case("nano_tp1", [2, 5], 128)
+    x = case["x"].repeat_interleave(2, dim=-1)[..., ::2]
+    B = case["B"].repeat_interleave(2, dim=-1)[..., ::2]
+    args = (B, x, case["dt"], case["dA_cumsum"])
+    expected = ssd_chunk_state_fwd(
+        *args, seq_idx=case["seq_idx"], states_in_fp32=True, impl=impl_ref
+    )
+
+    allocated = ssd_chunk_state_fwd(
+        *args, seq_idx=case["seq_idx"], states_in_fp32=states_in_fp32, impl=impl
+    )
+    torch.testing.assert_close(
+        allocated, expected.to(FP32 if states_in_fp32 else BF16), atol=0.125, rtol=0.016
+    )
+    provided = torch.empty_like(expected, dtype=BF16 if states_in_fp32 else FP32)
+    returned = ssd_chunk_state_fwd(
+        *args,
+        seq_idx=case["seq_idx"],
+        states=provided,
+        states_in_fp32=states_in_fp32,
+        impl=impl,
+    )
+    assert returned is provided
+    torch.testing.assert_close(
+        provided, expected.to(provided.dtype), atol=0.125, rtol=0.016
+    )
+
+
+@pytest.mark.parametrize("residual", ["none", "head", "feature"])
+def test_dense_warm_scan_uses_chunk_entry_states(residual):
+    from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
+
+    impl, impl_ref = get_test_impls()
+    require_distinct_impls(ssd_chunk_scan_fwd, impl, impl_ref)
+
+    device = "npu"
+    batch, heads, width, dstate = 2, 2, 32, 16
+    chunk, seqlen = 128, 133
+    x = torch.ones(batch, seqlen, heads, width * 2, device=device, dtype=BF16)[..., ::2]
+    C = torch.ones(batch, seqlen, 1, dstate, device=device, dtype=BF16)
+    cb = torch.zeros(batch, 2, 1, chunk, chunk, device=device, dtype=FP32)
+    dt = torch.zeros(batch, heads, 2, chunk, device=device, dtype=FP32)
+    dA = torch.full_like(dt, -0.25)
+    entries = torch.arange(1, 5, device=device, dtype=FP32).reshape(batch, 2, 1, 1, 1)
+    entries = entries.expand(batch, 2, heads, width, dstate).contiguous()
+    initial = entries[:, 0].contiguous()
+    D = z = None
+    expected = (entries.sum(-1).repeat_interleave(chunk, dim=1)[:, :seqlen]) * math.exp(
+        -0.25
+    )
+    if residual == "head":
+        D = torch.tensor([1, 2], device=device, dtype=BF16)
+        expected += D[None, None, :, None]
+    elif residual == "feature":
+        D = torch.linspace(0, 1, width * 2, device=device, dtype=BF16)[::2].expand(
+            heads, -1
+        )
+        expected += D
+    if D is not None:
+        z = torch.full_like(x, 0.5)
+
+    for backend in (impl, impl_ref):
+        storage = torch.full(
+            (batch, seqlen, heads, width + 16), -1, device=device, dtype=BF16
+        )
+        out = storage[..., :width]
+        before_gate = ssd_chunk_scan_fwd(
+            cb,
+            x,
+            dt,
+            dA,
+            C,
+            entries,
+            D=D,
+            z=z,
+            initial_states=initial,
+            out=out,
+            impl=backend,
+        )
+        if z is None:
+            assert before_gate is None
+            output_ref = expected
+        else:
+            torch.testing.assert_close(before_gate, expected.to(BF16), atol=0, rtol=0)
+            output_ref = expected * (0.5 / (1 + math.exp(-0.5)))
+        torch.testing.assert_close(out, output_ref.to(BF16), atol=0, rtol=0)
+        assert torch.all(storage[..., width:] == -1)

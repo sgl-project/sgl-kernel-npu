@@ -42,8 +42,8 @@ Place tensors on one device. `Q = ceil(L/K)` and `G` divides `H`. The entry poin
 | `D` | Tensor | `None` | Floating-point residual coefficients `[H]` or `[H, P]`. |
 | `z` | Tensor | `None` | Floating-point gate shaped like x. |
 | `seq_idx` | Tensor | `None` | Integer request labels `[Bsz, L]` for packed rows. Required for warm prefixes when `cu_seqlens` is omitted. |
-| `chunk_indices`, `chunk_offsets` | Tensor | `None` | Paired 1-D integer physical chunk IDs and offsets. Required with initial states. |
-| `initial_states` | Tensor | `None` | Floating-point per-request initial states `[R, H, P, N]` for a single packed batch row. |
+| `chunk_indices`, `chunk_offsets` | Tensor | `None` | Paired 1-D integer physical chunk IDs and offsets. Required for packed warm prefill. |
+| `initial_states` | Tensor | `None` | Floating-point per-request initial states `[R, H, P, N]` for a single packed batch row. For dense prefill, pass the chunk-entry states produced by state passing in `states`. |
 | `out` | Tensor | `None` | Required preallocated floating-point output shaped like x. It must be on the same device as x, writable, and non-overlapping. Padded views with the same logical shape are supported. |
 | `cu_seqlens` | Tensor | `None` | Integer request boundaries `[R+1]`. Enables the parameterized path with pseudo-chunk metadata. |
 | `impl` | str | `"auto"` | Select `"auto"`, `"triton"`, or `"torch_native"`. |

@@ -42,8 +42,8 @@ def ssd_chunk_scan_fwd(
 | `D` | Tensor | `None` | 浮点跳连系数 `[H]` 或 `[H, P]`。 |
 | `z` | Tensor | `None` | 浮点门控，形状同 x。 |
 | `seq_idx` | Tensor | `None` | packed 行的整数请求编号 `[Bsz, L]`。热前缀省略 `cu_seqlens` 时必填。 |
-| `chunk_indices`、`chunk_offsets` | Tensor | `None` | 配对的一维整数物理 chunk 编号和偏移。提供初态时必填。 |
-| `initial_states` | Tensor | `None` | 单 batch packed 热前缀的浮点请求初态 `[R, H, P, N]`。 |
+| `chunk_indices`、`chunk_offsets` | Tensor | `None` | 配对的一维整数物理 chunk 编号和偏移。packed 热前缀必填。 |
+| `initial_states` | Tensor | `None` | 单 batch packed 热前缀的浮点请求初态 `[R, H, P, N]`。普通 batch 通过 `states` 接收 state passing 生成的 chunk 入口状态。 |
 | `out` | Tensor | `None` | 必填的预分配浮点输出，形状同 x。输出须与 x 同设备，视图可写且元素互不重叠。同形状的带 padding 视图可用。 |
 | `cu_seqlens` | Tensor | `None` | 整数请求边界 `[R+1]`，和 pseudo-chunk 元数据一起启用参数化路径。 |
 | `impl` | str | `"auto"` | 可选 `"auto"`、`"triton"`、`"torch_native"`。 |
