@@ -100,6 +100,17 @@ MAIN_CASES = [
     ),
     pytest.param(
         {
+            "name": "compact-rank8-wide-two-slice",
+            "seq_lengths": [3, 3],
+            "lora_indices": [0, 1],
+            "ranks": [8, 8],
+            "out_widths": [3072, 3072],
+            "max_rank": 8,
+        },
+        id="compact-rank8-wide-two-slice",
+    ),
+    pytest.param(
+        {
             "name": "zero-length-segments",
             "seq_lengths": [0, 2, 0, 1],
             "lora_indices": [0, 1, 2, 3],
@@ -266,6 +277,29 @@ def test_sgemmv_expand(case, dtype):
 @pytest.mark.parametrize("case", EXTRA_CASES)
 def test_sgemmv_expand_tail_widths(case, dtype):
     run_case(case, dtype)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("out_widths", [(2048, 1024, 1024), (3072, 3072)])
+def test_sgemmv_expand_compact_rank8_zero_delta_preserves_output(dtype, out_widths):
+    from sgl_kernel_npu.operators.lora import sgemmv_expand
+
+    impl, _ = get_test_impls()
+    require_test_impl(sgemmv_expand, impl)
+    args, base = generate_case(
+        {
+            "seq_lengths": [6],
+            "lora_indices": [1],
+            "ranks": [0, 8],
+            "out_widths": out_widths,
+            "max_rank": 8,
+        },
+        dtype,
+    )
+    args[1].zero_()
+    output = base.clone()
+    sgemmv_expand(*args, output, impl=impl)
+    torch.testing.assert_close(output, base, rtol=0, atol=0)
 
 
 def test_sgemmv_expand_rejects_zero_batch():
