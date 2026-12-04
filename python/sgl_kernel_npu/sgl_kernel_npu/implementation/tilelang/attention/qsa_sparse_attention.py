@@ -1,17 +1,21 @@
-"""TileLang-Ascend sparse GQA over physical slots (Ascend 950 / arch35, zero BiShengIR).
+"""TileLang-Ascend general sparse GQA over physical slots (Ascend 950 / arch35, zero BiShengIR).
 
 Architecture:
 - Pre-scan (AIV SimdVF): reverse-scans 8x64-slot chunks for early exit on causal
   prefill, then classifies each active 64-slot tile as contiguous (base slot >= 0),
   empty (-2), or sparse/partial (-1) using 64-wide SIMD reductions.
 - Attention core (MixedKernel Cube + Vector):
+  - Direct GM->L1 Q load (zero UB round-trip).
+  - Supports arbitrary (Hq, Hkv) GQA ratios (partitioning group > 16 into uniform
+    sub-groups <= 16), 64-aligned head dimensions up to 512, and arbitrary slot widths.
   - Loop 1 (leading contiguous 64-slot tiles): 2-stage software-pipelined Cube QK
     and Cube PV with direct L0C->UB and UB->L1 paths and single-pass SimdVF softmax.
-  - Loop 2 (sparse / tail tiles): burst-copies 64 int32 slots, detects 4-token QSA
-    blocks for 4-row burst DMA into UB, uses Cube QK, and accumulates PV over only
-    the active tile width (<rem) with exact FP32 precision and anomaly isolation.
-- Split-K merge (AIV SimdVF): single dynamic-SPLITS kernel (<= 16 splits) for
-  wave-balanced 28-AIC decode scheduling.
+  - Loop 2 (sparse 4-slot QSA bursts, non-leading contiguous, or partial tail):
+    unified Cube QK + Cube PV (via L1->L0B transpose) path; non-leading contiguous
+    tiles load K/V directly GM->L1, while full-valid 4-slot sparse tiles skip UB
+    zeroing (zeroing V UB only when invalid/tail slots exist for exact anomaly
+    isolation).
+- Split-K merge (AIV SimdVF): wave-balanced dynamic-SPLITS (<= 16 splits) merge.
 """
 
 from functools import lru_cache
@@ -23,43 +27,55 @@ from tilelang.ascend.language import simd as S
 
 from ..utils import get_npu_core_counts
 
-_SUPPORTED_HEADS = {(24, 2), (12, 1), (6, 1), (3, 1)}
 _MAX_SPLITS = 16
+_VL = 64
+# Ascend 950 L0B capacity is 64 KB; k_l0b[64, D] + v_l0b[D, 64] in BF16 needs 256*D bytes -> D <= 256.
+_MAX_TILELANG_DIM = 256
+_MAX_CUBE_GROUP = 16
 
 
-def _supported_width(width: int) -> bool:
-    if not 1025 <= width <= 2**31 - 1:
-        return False
-    for selected_blocks in (512, 2048):
-        unit = selected_blocks + 1
-        if (width + 1) % unit == 0 and (width + 1) // unit >= 2:
-            return True
-        low = max(3, (width + 1 + unit) // (unit + 1))
-        high = (width - 2) // unit
-        if low <= high:
-            return True
-    return False
+def _choose_sub_group(group: int) -> int | None:
+    if group <= 0:
+        return None
+    if group <= _MAX_CUBE_GROUP:
+        return group
+    for d in range(_MAX_CUBE_GROUP, 1, -1):
+        if group % d == 0:
+            return d
+    return None
 
 
 def can_run_sparse_attention(q, k, v, slots) -> bool:
-    """Validate production metadata without device reads."""
-    return (
+    """Validate general TileLang sparse-attention metadata without device reads."""
+    if not (
         q.device.type == "npu"
         and q.ndim == k.ndim == v.ndim == 3
         and slots.ndim == 2
         and q.dtype == k.dtype == v.dtype == torch.bfloat16
         and q.device == k.device == v.device == slots.device
         and k.shape == v.shape
-        and q.shape[2] == k.shape[2] == 256
-        and (q.shape[1], k.shape[1]) in _SUPPORTED_HEADS
         and q.shape[0] == slots.shape[0]
         and slots.dtype == torch.int32
-        and k.shape[0] <= 2**31 - 1
-        and _supported_width(slots.shape[1])
-        and k.stride() == v.stride() == (k.shape[1] * 256, 256, 1)
+    ):
+        return False
+    heads, kv_heads = q.shape[1], k.shape[1]
+    dim = q.shape[2]
+    if (
+        heads <= 0
+        or kv_heads <= 0
+        or heads % kv_heads != 0
+        or _choose_sub_group(heads // kv_heads) is None
+    ):
+        return False
+    if dim != k.shape[2] or dim < _VL or dim > _MAX_TILELANG_DIM or dim % _VL != 0:
+        return False
+    if k.shape[0] > 2**31 - 1 or slots.shape[1] > 2**31 - 1:
+        return False
+    return (
+        k.stride() == v.stride() == (kv_heads * dim, dim, 1)
         and q.stride(2) == 1
-        and q.stride(1) >= 256
-        and q.stride(0) >= (q.shape[1] - 1) * q.stride(1) + 256
+        and q.stride(1) >= dim
+        and q.stride(0) >= (heads - 1) * q.stride(1) + dim
         and slots.stride(1) == 1
         and slots.stride(0) >= slots.shape[1]
     )
@@ -226,25 +242,29 @@ def _compile_scan(num_blocks: int):
 
 
 @lru_cache(None)
-def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
+def _compile_qsa_cube(
+    sub_group: int, q_splits: int, hkv: int, dim: int, use_split: bool, num_blocks: int
+):
     BR = 16
     ROWS = 16
     BC = 64
-    D = 256
-    VL = 64
-    GROUP = group
+    D = dim
+    VL = _VL
+    GROUP = sub_group
+    Q_SPLITS = q_splits
     HKV = hkv
+    TOTAL_HEADS = GROUP * Q_SPLITS * HKV
 
     @T.prim_func
     def main(
-        Q: T.Tensor((T.dynamic("R"), GROUP * HKV, D), "bfloat16"),
+        Q: T.Tensor((T.dynamic("R"), TOTAL_HEADS, D), "bfloat16"),
         K: T.Tensor((T.dynamic("N"), HKV, D), "bfloat16"),
         V: T.Tensor((T.dynamic("N"), HKV, D), "bfloat16"),
         Slots: T.Tensor((T.dynamic("R"), T.dynamic("W")), "int32"),
         ActiveTiles: T.Tensor((T.dynamic("R"),), "int32"),
         ContigTiles: T.Tensor((T.dynamic("R"),), "int32"),
         TileBase: T.Tensor((T.dynamic("R"), T.dynamic("NT")), "int32"),
-        Out: T.Tensor((T.dynamic("R"), GROUP * HKV, D), "bfloat16"),
+        Out: T.Tensor((T.dynamic("R"), TOTAL_HEADS, D), "bfloat16"),
         Partial: T.Tensor((T.dynamic("UP"), D), "float32"),
         Maxima: T.Tensor((T.dynamic("UP"),), "float32"),
         Sums: T.Tensor((T.dynamic("UP"),), "float32"),
@@ -258,14 +278,19 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
             q_l1 = T.alloc_l1((BR, D), "bfloat16")
             k_l1 = T.alloc_l1((BC, D), "bfloat16")
             v_l1 = T.alloc_l1((D, BC), "bfloat16")
+            k_sp_l1 = T.alloc_l1((BC, D), "bfloat16")
+            v_sp_l1 = T.alloc_l1((BC, D), "bfloat16")
             p_l1 = T.alloc_l1((BR, BC), "bfloat16")
 
+            q_l0a = T.alloc_l0a((BR, D), "bfloat16")
+            k_l0b = T.alloc_l0b((BC, D), "bfloat16")
+            p_l0a = T.alloc_l0a((BR, BC), "bfloat16")
+            v_l0b = T.alloc_l0b((D, BC), "bfloat16")
             qk_l0c = T.alloc_l0c((BR, BC), "float32")
             pv_l0c = T.alloc_l0c((BR, D), "float32")
 
             s_ub = T.alloc_shared((ROWS, BC), "float32")
             p_ub = T.alloc_shared((ROWS, BC), "bfloat16")
-            q_ub = T.alloc_shared((ROWS, D), "bfloat16")
             k_ub = T.alloc_shared((BC, D), "bfloat16")
             v_ub = T.alloc_shared((BC, D), "bfloat16")
             o_tmp_ub = T.alloc_shared((ROWS, D), "float32")
@@ -276,6 +301,7 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
             alpha_ub = T.alloc_shared((VL,), "float32")
             mask_ub = T.alloc_shared((BC,), "float32")
             sl_ub = T.alloc_shared((BC,), "int32")
+            min_sl_ub = T.alloc_shared((64,), "int32")
 
             T.annotate_buffer_versions(
                 {
@@ -284,15 +310,18 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                 }
             )
 
-            total_units = R_s * HKV * SPLITS_s
+            total_units = R_s * HKV * Q_SPLITS * SPLITS_s
             iters = (total_units + num_blocks - 1) // num_blocks
             for it in T.serial(iters):
                 tid = bx + it * num_blocks
                 if tid < total_units:
                     split = tid % SPLITS_s
                     unit = tid // SPLITS_s
-                    row = unit // HKV
-                    kv_head = unit % HKV
+                    q_split = unit % Q_SPLITS
+                    rk = unit // Q_SPLITS
+                    row = rk // HKV
+                    kv_head = rk % HKV
+                    q_head0 = (kv_head * Q_SPLITS + q_split) * GROUP
 
                     with T.SimdVF():
                         m32 = S.pset(32, "PAT_ALL")
@@ -303,17 +332,15 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                         S.vsts(l_ub[0], z, m32, "NORM_B32")
                         for r in range(ROWS):
                             S.vsts(p_ub[r, 0], zb, m32, "PK_B32")
-                            for c in range(0, D, VL):
-                                S.vsts(q_ub[r, c], zb, m32, "PK_B32")
                         for r in range(GROUP):
                             for c in range(0, D, VL):
                                 S.vsts(o_ub[r, c], z, m32, "NORM_B32")
 
+                    # Direct GM -> L1 Q load (no UB round-trip)
                     T.copy(
-                        Q[row, kv_head * GROUP : (kv_head + 1) * GROUP, 0:D],
-                        q_ub[0:GROUP, 0:D],
+                        Q[row, q_head0 : q_head0 + GROUP, 0:D],
+                        q_l1[0:GROUP, 0:D],
                     )
-                    T.copy(q_ub, q_l1)
 
                     act_t = ActiveTiles[row]
                     ctg_t = ContigTiles[row]
@@ -321,12 +348,16 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                     t_end = T.max(t_start, T.min(t_start + TILES_PER_SPLIT, act_t))
                     c_end = T.max(t_start, T.min(t_end, ctg_t))
 
-                    # Loop 1: 2-stage pipelined contiguous 64-slot tiles (Cube QK + Cube PV)
+                    # Loop 1: 2-stage pipelined leading contiguous 64-slot tiles (Cube QK + Cube PV)
                     for dt in T.Pipelined(c_end - t_start, num_stages=2):
                         t = t_start + dt
                         s0 = TileBase[row, t]
                         T.copy(K[s0 : s0 + BC, kv_head, 0:D], k_l1)
-                        T.gemm(q_l1, k_l1, qk_l0c, transpose_B=True, clear_accum=True)
+                        T.copy(q_l1, q_l0a)
+                        T.copy(k_l1, k_l0b)
+                        T.gemm(
+                            q_l0a, k_l0b, qk_l0c, transpose_B=True, clear_accum=True
+                        )
                         T.copy(qk_l0c, s_ub)
                         T.copy(V[s0 : s0 + BC, kv_head, 0:D], v_l1, transpose=True)
                         with T.SimdVF():
@@ -359,7 +390,11 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                                     "PK_B32",
                                 )
                         T.copy(p_ub, p_l1)
-                        T.gemm(p_l1, v_l1, pv_l0c, transpose_B=True, clear_accum=True)
+                        T.copy(p_l1, p_l0a)
+                        T.copy(v_l1, v_l0b)
+                        T.gemm(
+                            p_l0a, v_l0b, pv_l0c, transpose_B=True, clear_accum=True
+                        )
                         T.copy(pv_l0c, o_tmp_ub)
                         with T.SimdVF():
                             m32 = S.pset(32, "PAT_ALL")
@@ -375,7 +410,8 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                                         "NORM_B32",
                                     )
 
-                    # Loop 2: Sparse 4-slot QSA bursts, non-leading contiguous, or partial tail
+                    # Loop 2: Unified Cube QK + Cube PV (L1->L0B transpose) for
+                    # sparse 4-slot QSA bursts, non-leading contiguous, and partial tail.
                     for dt in T.serial(t_end - c_end):
                         t = c_end + dt
                         tb = TileBase[row, t]
@@ -404,6 +440,7 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                                             sl_ub[k] = -1
                                 with T.SimdVF():
                                     m32 = S.pset(32, "PAT_ALL")
+                                    m1 = S.pset(32, "PAT_VL1")
                                     sv_i = S.vld(sl_ub[0], "NORM")
                                     z_i = S.vdup(T.int32(0), "int32", m32)
                                     is_v = S.vcmp(sv_i, z_i, m32, op="ge")
@@ -415,11 +452,27 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                                         m32,
                                         "NORM_B32",
                                     )
-                                    zb = S.vcvt(z_f, "bfloat16", m32)
-                                    for r in range(BC):
-                                        for c in range(0, D, VL):
-                                            S.vsts(k_ub[r, c], zb, m32, "PK_B32")
-                                            S.vsts(v_ub[r, c], zb, m32, "PK_B32")
+                                    S.vsts(
+                                        min_sl_ub[0],
+                                        S.vcmin(sv_i, m32),
+                                        m1,
+                                        "ONEPT_B32",
+                                    )
+
+                                # Skip UB zeroing on full-valid 64-slot tiles; zero v_ub
+                                # only when invalid/padding slots exist (anomaly safety).
+                                if min_sl_ub[0] < 0:
+                                    with T.SimdVF():
+                                        m32 = S.pset(32, "PAT_ALL")
+                                        zb = S.vcvt(
+                                            S.vdup(T.float32(0.0), "float32", m32),
+                                            "bfloat16",
+                                            m32,
+                                        )
+                                        for r in range(BC):
+                                            for c in range(0, D, VL):
+                                                S.vsts(v_ub[r, c], zb, m32, "PK_B32")
+
                                 full_g4 = rem // 4
                                 for g4 in T.serial(full_g4):
                                     b = g4 * 4
@@ -456,11 +509,19 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                                     if sk >= 0:
                                         T.copy(K[sk, kv_head, 0:D], k_ub[idx_k, 0:D])
                                         T.copy(V[sk, kv_head, 0:D], v_ub[idx_k, 0:D])
-                            T.copy(k_ub, k_l1)
+
+                            T.copy(k_ub, k_sp_l1)
+                            T.copy(q_l1, q_l0a)
+                            T.copy(k_sp_l1, k_l0b)
                             T.gemm(
-                                q_l1, k_l1, qk_l0c, transpose_B=True, clear_accum=True
+                                q_l0a,
+                                k_l0b,
+                                qk_l0c,
+                                transpose_B=True,
+                                clear_accum=True,
                             )
                             T.copy(qk_l0c, s_ub)
+                            T.copy(v_ub, v_sp_l1)
                             with T.SimdVF():
                                 m32 = S.pset(32, "PAT_ALL")
                                 m_one = S.pset(32, "PAT_VL1")
@@ -489,74 +550,38 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                                     S.vsts(m_ub[r], nxt_m, m_one, "ONEPT_B32")
                                     S.vsts(l_ub[r], new_l, m_one, "ONEPT_B32")
                                     S.vsts(alpha_ub[r], corr, m_one, "ONEPT_B32")
-                                    S.vsts(s_ub[r, 0], w, m32, "NORM_B32")
-                                S.mem_bar("VST_VLD")
-                                if GROUP % 2 == 0:
-                                    acc = S.alloc_local((8,), "float32")
-                                    for r in range(0, GROUP, 2):
-                                        corr0 = S.vld(alpha_ub[r], "BRC_B32")
-                                        corr1 = S.vld(alpha_ub[r + 1], "BRC_B32")
-                                        for c in T.unroll(4):
-                                            acc[c] = S.vmul(
-                                                S.vld(o_ub[r, c * VL], "NORM"),
-                                                corr0,
-                                                m32,
-                                            )
-                                            acc[4 + c] = S.vmul(
-                                                S.vld(o_ub[r + 1, c * VL], "NORM"),
-                                                corr1,
-                                                m32,
-                                            )
-                                        for k in range(rem):
-                                            wk0 = S.vld(s_ub[r, k], "BRC_B32")
-                                            wk1 = S.vld(s_ub[r + 1, k], "BRC_B32")
-                                            for c in T.unroll(4):
-                                                vk = S.vcvt(
-                                                    S.vld(v_ub[k, c * VL], "UNPK_B16"),
-                                                    "float32",
-                                                    m32,
-                                                )
-                                                S.vmula(acc[c], wk0, vk, m32)
-                                                S.vmula(acc[4 + c], wk1, vk, m32)
-                                        for c in T.unroll(4):
-                                            S.vsts(
-                                                o_ub[r, c * VL],
-                                                acc[c],
-                                                m32,
-                                                "NORM_B32",
-                                            )
-                                            S.vsts(
-                                                o_ub[r + 1, c * VL],
-                                                acc[4 + c],
-                                                m32,
-                                                "NORM_B32",
-                                            )
-                                else:
-                                    acc = S.alloc_local((4,), "float32")
-                                    for r in range(GROUP):
-                                        corr0 = S.vld(alpha_ub[r], "BRC_B32")
-                                        for c in T.unroll(4):
-                                            acc[c] = S.vmul(
-                                                S.vld(o_ub[r, c * VL], "NORM"),
-                                                corr0,
-                                                m32,
-                                            )
-                                        for k in range(rem):
-                                            wk0 = S.vld(s_ub[r, k], "BRC_B32")
-                                            for c in T.unroll(4):
-                                                vk = S.vcvt(
-                                                    S.vld(v_ub[k, c * VL], "UNPK_B16"),
-                                                    "float32",
-                                                    m32,
-                                                )
-                                                S.vmula(acc[c], wk0, vk, m32)
-                                        for c in T.unroll(4):
-                                            S.vsts(
-                                                o_ub[r, c * VL],
-                                                acc[c],
-                                                m32,
-                                                "NORM_B32",
-                                            )
+                                    S.vsts(
+                                        p_ub[r, 0],
+                                        S.vcvt(w, "bfloat16", m32),
+                                        m32,
+                                        "PK_B32",
+                                    )
+
+                            T.copy(p_ub, p_l1)
+                            T.copy(p_l1, p_l0a)
+                            T.copy(v_sp_l1, v_l0b, transpose=True)
+                            T.gemm(
+                                p_l0a,
+                                v_l0b,
+                                pv_l0c,
+                                transpose_B=True,
+                                clear_accum=True,
+                            )
+                            T.copy(pv_l0c, o_tmp_ub)
+
+                            with T.SimdVF():
+                                m32 = S.pset(32, "PAT_ALL")
+                                for r in range(GROUP):
+                                    corr = S.vld(alpha_ub[r], "BRC_B32")
+                                    for c in range(0, D, VL):
+                                        prev = S.vld(o_ub[r, c], "NORM")
+                                        cur = S.vld(o_tmp_ub[r, c], "NORM")
+                                        S.vsts(
+                                            o_ub[r, c],
+                                            S.vadd(S.vmul(prev, corr, m32), cur, m32),
+                                            m32,
+                                            "NORM_B32",
+                                        )
 
                     if not use_split:
                         with T.SimdVF():
@@ -577,7 +602,7 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
                                     )
                         T.copy(
                             o_out_ub[0:GROUP, 0:D],
-                            Out[row, kv_head * GROUP : (kv_head + 1) * GROUP, 0:D],
+                            Out[row, q_head0 : q_head0 + GROUP, 0:D],
                         )
                     else:
                         for r in T.serial(GROUP):
@@ -590,9 +615,10 @@ def _compile_qsa_cube(group: int, hkv: int, use_split: bool, num_blocks: int):
 
 
 @lru_cache(None)
-def _compile_merge(num_blocks: int):
-    D = 256
-    VL = 64
+def _compile_merge(dim: int, num_blocks: int):
+    D = dim
+    VL = _VL
+    D_VECS = D // VL
 
     @T.prim_func
     def main(
@@ -632,16 +658,16 @@ def _compile_merge(num_blocks: int):
                         denom = S.vdupv(S.vcadd(S.vmul(sv, fac, m_sp), m_sp), m32)
                         safe_d = S.vsel(denom, one, S.vcmp(denom, z, m32, op="gt"))
                         S.mem_bar("VST_VLD")
-                        acc = S.alloc_local((4,), "float32")
-                        for c in T.unroll(4):
+                        acc = S.alloc_local((D_VECS,), "float32")
+                        for c in T.unroll(D_VECS):
                             acc[c] = S.vdup(T.float32(0.0), "float32", m32)
                         for sp in range(SPLITS_s):
                             fb = S.vld(f_ub[sp], "BRC_B32")
-                            for c in T.unroll(4):
+                            for c in T.unroll(D_VECS):
                                 S.vmula(
                                     acc[c], S.vld(p_ub[sp, c * VL], "NORM"), fb, m32
                                 )
-                        for c in T.unroll(4):
+                        for c in T.unroll(D_VECS):
                             yv = S.vdiv(acc[c], safe_d, m32)
                             S.vsts(
                                 out_ub[c * VL],
@@ -654,8 +680,7 @@ def _compile_merge(num_blocks: int):
     return tilelang.compile(main, target="ascend")
 
 
-def _choose_splits(rows: int, kv_heads: int, num_tiles: int, num_aic: int) -> int:
-    units = rows * kv_heads
+def _choose_splits(units: int, num_tiles: int, num_aic: int) -> int:
     if units == 1:
         splits = 16
     elif units == 2:
@@ -669,6 +694,15 @@ def _choose_splits(rows: int, kv_heads: int, num_tiles: int, num_aic: int) -> in
     return max(1, min(splits, _MAX_SPLITS, num_tiles))
 
 
+@lru_cache(None)
+def _get_dummy_tensors(device_index: int, dim: int):
+    dev = torch.device("npu", device_index)
+    return (
+        torch.empty((1, dim), dtype=torch.float32, device=dev),
+        torch.empty((1,), dtype=torch.float32, device=dev),
+    )
+
+
 def sparse_attention(q, k, v, slots, softmax_scale=None):
     """Compute sparse GQA over physical KV slots via TileLang-Ascend."""
     if softmax_scale is not None and not isinstance(softmax_scale, (int, float)):
@@ -677,20 +711,24 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
         raise ValueError("Unsupported NPU sparse attention tensor configuration")
 
     rows, heads, dim = q.shape
-    if rows == 0 or k.shape[0] == 0:
+    width = slots.shape[1]
+    if rows == 0 or k.shape[0] == 0 or width == 0:
         return torch.zeros(q.shape, dtype=q.dtype, device=q.device)
 
     scale = float(softmax_scale if softmax_scale else dim**-0.5)
     kv_heads = k.shape[1]
     group = heads // kv_heads
-    width = slots.shape[1]
+    sub_group = _choose_sub_group(group)
+    q_splits = group // sub_group
     num_tiles = (width + 63) // 64
 
     q_c = q if q.is_contiguous() else q.contiguous()
     slots_c = slots if slots.is_contiguous() else slots.contiguous()
 
-    num_aic, num_aiv = get_npu_core_counts(q.device.index or 0)
-    splits = _choose_splits(rows, kv_heads, num_tiles, num_aic)
+    dev_idx = q.device.index or 0
+    num_aic, num_aiv = get_npu_core_counts(dev_idx)
+    units = rows * kv_heads * q_splits
+    splits = _choose_splits(units, num_tiles, num_aic)
     tiles_per_split = (num_tiles + splits - 1) // splits
 
     active_tiles = torch.empty((rows,), dtype=torch.int32, device=q.device)
@@ -701,11 +739,9 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
     k_scan = _compile_scan(num_aiv)
     k_scan(slots_c, active_tiles, contig_tiles, tile_base, rows, width, num_tiles)
 
-    units = rows * kv_heads
     if splits == 1:
-        dummy_p = torch.empty((1, dim), dtype=torch.float32, device=q.device)
-        dummy_m = torch.empty((1,), dtype=torch.float32, device=q.device)
-        k_qsa = _compile_qsa_cube(group, kv_heads, False, num_aic)
+        dummy_p, dummy_m = _get_dummy_tensors(dev_idx, dim)
+        k_qsa = _compile_qsa_cube(sub_group, q_splits, kv_heads, dim, False, num_aic)
         k_qsa(
             q_c,
             k,
@@ -725,13 +761,13 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
             scale,
         )
     else:
-        items = units * group
+        items = units * sub_group
         partial = torch.empty(
             (items * splits, dim), dtype=torch.float32, device=q.device
         )
         maxima = torch.empty((items * splits,), dtype=torch.float32, device=q.device)
         sums = torch.empty((items * splits,), dtype=torch.float32, device=q.device)
-        k_qsa = _compile_qsa_cube(group, kv_heads, True, num_aic)
+        k_qsa = _compile_qsa_cube(sub_group, q_splits, kv_heads, dim, True, num_aic)
         k_qsa(
             q_c,
             k,
@@ -750,7 +786,7 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
             tiles_per_split,
             scale,
         )
-        k_merge = _compile_merge(num_aiv)
+        k_merge = _compile_merge(dim, num_aiv)
         k_merge(
             partial.view(items, splits, dim),
             maxima.view(items, splits),

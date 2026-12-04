@@ -4,9 +4,19 @@ from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 from ..utils.tilelang_utils import tilelang_available
 
-_hc_combine_tilelang_fn = None
+_hc_combine_tilelang_mod = None
 _hc_combine_triton_fn = None
 _hc_combine_torch_fn = None
+SUPPORTS_GENERAL_SHAPES = True
+
+
+def _get_tilelang_mod():
+    global _hc_combine_tilelang_mod
+    if _hc_combine_tilelang_mod is None:
+        from ...implementation.tilelang.hyper_conn import hc as mod
+
+        _hc_combine_tilelang_mod = mod
+    return _hc_combine_tilelang_mod
 
 
 @register_impl(
@@ -18,7 +28,8 @@ def _hc_combine_auto_arch35(
     block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6
 ):
     if tilelang_available():
-        return _hc_combine_tilelang(
+        mod = _get_tilelang_mod()
+        if mod.can_run_combine(
             block,
             residual,
             normed,
@@ -27,7 +38,17 @@ def _hc_combine_auto_arch35(
             hs,
             norm_weight=norm_weight,
             norm_eps=norm_eps,
-        )
+        ):
+            return mod.combine(
+                block,
+                residual,
+                normed,
+                weight,
+                hc,
+                hs,
+                norm_weight=norm_weight,
+                norm_eps=norm_eps,
+            )
     return _hc_combine_triton(
         block,
         residual,
@@ -48,12 +69,7 @@ def _hc_combine_auto_arch35(
 def _hc_combine_tilelang(
     block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6
 ):
-    global _hc_combine_tilelang_fn
-    if _hc_combine_tilelang_fn is None:
-        from ...implementation.tilelang.hyper_conn.hc import combine
-
-        _hc_combine_tilelang_fn = combine
-    return _hc_combine_tilelang_fn(
+    return _get_tilelang_mod().combine(
         block,
         residual,
         normed,
@@ -133,18 +149,18 @@ def hc_combine(
     norm_eps=1e-6,
     impl="auto",
 ):
-    """Add a gated block output to four residual groups.
+    """Add a gated block output to hc residual groups.
 
-    block is BF16 [R,2560]; residual and normed are BF16 [R,10240]; weight
-    is BF16 [4,10240]. All tensors are contiguous on the same NPU.
-    hc and hs are fixed at 4 and 2560. Let gate = 2*sigmoid(normed@weight.T/4).
-    Each residual group receives the same block with its own gate:
-        out[r, h*2560+d] = residual[r, h*2560+d] + gate[r, h]*block[r, d]
-    Return a new BF16 [R,10240] tensor. When optional norm_weight (BF16 [10240])
-    is provided, also fuse the next-layer 4x2560 Grouped Gemma RMSNorm on the
-    BF16 combined residual and return (out, out_normed). Inputs are unchanged.
-    impl defaults to auto, preferring TileLang on arch35 when available and
-    falling back to the Triton implementation.
+    block is contiguous BF16 [R, hs]; residual and normed are BF16 [R, hc*hs];
+    weight is BF16 [hc, hc*hs] on the same NPU for positive integers (hc, hs).
+    Let gate = 2*sigmoid(normed@weight.T / hc). Each residual group receives
+    the same block with its own gate:
+        out[r, h*hs+d] = residual[r, h*hs+d] + gate[r, h]*block[r, d]
+    Return a new BF16 [R, hc*hs] tensor. When optional norm_weight (BF16
+    [hc*hs]) is provided, also fuse the next-layer hc x hs Grouped Gemma
+    RMSNorm on the BF16 combined residual and return (out, out_normed).
+    impl defaults to auto, preferring TileLang on arch35 when alignment/UB
+    constraints are satisfied and falling back to Triton.
 
     torch_native is an independent accuracy reference for use outside graph
     capture; it is never selected automatically after a failure.
@@ -159,3 +175,6 @@ def hc_combine(
         norm_weight=norm_weight,
         norm_eps=norm_eps,
     )
+
+
+hc_combine.SUPPORTS_GENERAL_SHAPES = True

@@ -1,4 +1,4 @@
-"""NPU sparse GQA over physical slots with masked loads and FP32 reductions."""
+"""General NPU Triton sparse GQA over physical slots with masked loads and FP32 reductions."""
 
 import torch
 import triton
@@ -6,6 +6,7 @@ import triton.language as tl
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 _MAX_GRID_PROGRAMS = 65535
+_MAX_TRITON_DIM = 512
 
 
 @triton.jit
@@ -32,6 +33,7 @@ def _sparse_partials(
     HEADS: tl.constexpr,
     GROUP: tl.constexpr,
     DIM: tl.constexpr,
+    DIM_PAD: tl.constexpr,
     WIDTH: tl.constexpr,
     SPLITS: tl.constexpr,
     TILES: tl.constexpr,
@@ -45,13 +47,16 @@ def _sparse_partials(
     row = item // HEADS
     head = item % HEADS
     split = tl.program_id(1)
-    dims = tl.arange(0, DIM)
+    dims = tl.arange(0, DIM_PAD)
+    dim_mask = dims < DIM
     if WIDE_OFFSETS:
         dims = dims.to(tl.int64)
-    query = tl.load(Q + row * Q_ROW + head * Q_HEAD + dims * Q_DIM).to(tl.float32)
+    query = tl.load(
+        Q + row * Q_ROW + head * Q_HEAD + dims * Q_DIM, mask=dim_mask, other=0.0
+    ).to(tl.float32)
     maximum = tl.full((), -float("inf"), tl.float32)
     total = tl.full((), 0, tl.float32)
-    numerator = tl.full((DIM,), 0, tl.float32)
+    numerator = tl.full((DIM_PAD,), 0, tl.float32)
     for tile in range(TILES):
         base = split * TILES + tile
         if WIDE_OFFSETS:
@@ -66,12 +71,13 @@ def _sparse_partials(
             safe_slots = tl.maximum(slots, 0).to(tl.int64)
         else:
             safe_slots = tl.maximum(slots, 0).to(tl.int32)
+        kv_mask = valid[:, None] & dim_mask[None, :]
         keys = tl.load(
             K
             + safe_slots[:, None] * K_ROW
             + (head // GROUP) * K_HEAD
             + dims[None, :] * K_DIM,
-            valid[:, None],
+            kv_mask,
             other=0,
         ).to(tl.float32)
         values = tl.load(
@@ -79,7 +85,7 @@ def _sparse_partials(
             + safe_slots[:, None] * V_ROW
             + (head // GROUP) * V_HEAD
             + dims[None, :] * V_DIM,
-            valid[:, None],
+            kv_mask,
             other=0,
         ).to(tl.float32)
         scores = tl.sum(keys * query[None, :], axis=1) * SCALE
@@ -95,10 +101,10 @@ def _sparse_partials(
         maximum = next_max
     if SPLITS == 1:
         result = numerator / tl.where(total > 0, total, 1)
-        tl.store(Output + item * DIM + dims, result)
+        tl.store(Output + item * DIM + dims, result, mask=dim_mask)
     else:
         part = local_item * SPLITS + split
-        tl.store(Partial + part * DIM + dims, numerator)
+        tl.store(Partial + part * DIM + dims, numerator, mask=dim_mask)
         tl.store(Maxima + part, maximum)
         tl.store(Sums + part, total)
 
@@ -121,8 +127,6 @@ def _update_head(
     next_max = tl.maximum(maximum, tl.max(scores, 0))
     safe_max = tl.where(next_max == -float("inf"), 0, next_max)
     correction = tl.exp(maximum - safe_max)
-    # Padding scores already have zero exponential weight for finite live tiles.
-    # Valid anomalies still propagate through live weights and accumulators.
     weights = tl.exp(scores - safe_max)
     if MASK_WEIGHTS:
         weights = tl.where(valid, weights, 0)
@@ -199,8 +203,6 @@ def _grouped_partials(
     a1 = tl.full((DIM,), 0, tl.float32)
     a2 = tl.full((DIM,), 0, tl.float32)
     if SPLITS == 1:
-        # Locate the last live slot without assuming a valid prefix.
-        # Every replay reads current slots, including fully padded rows.
         last_valid = tl.full((), 0, tl.int32)
         scan = tl.full((), (TILES * BLOCK + 255) // 256 - 1, tl.int32)
         while (scan >= 0) & (last_valid == 0):
@@ -224,9 +226,6 @@ def _grouped_partials(
             Slots + row * SLOT_ROW + cols * SLOT_COL, cols < WIDTH, other=-1
         )
         valid = (cols < WIDTH) & (slots >= 0)
-        # An empty tile leaves every online-softmax state unchanged. Inspect
-        # live slots on device: padding can occur before later valid tiles.
-        # This also avoids gather copies introduced before mask selection.
         if tl.max(slots, 0) >= 0:
             safe_slots = tl.maximum(slots, 0).to(tl.int32)
             keys = tl.load(
@@ -245,18 +244,7 @@ def _grouped_partials(
                 keys, values, q2, valid, m2, s2, a2, SCALE, SPLITS != 1
             )
     _store_head(
-        Partial,
-        Maxima,
-        Sums,
-        Output,
-        local_row * 3,
-        row * 3,
-        split,
-        m0,
-        s0,
-        a0,
-        DIM,
-        SPLITS,
+        Partial, Maxima, Sums, Output, local_row * 3, row * 3, split, m0, s0, a0, DIM, SPLITS
     )
     _store_head(
         Partial,
@@ -318,8 +306,6 @@ def _scan_active_tiles(
             scan -= 1
         active = tl.cdiv(last_valid, BLOCK)
         tl.store(ActiveTiles + row, active)
-        # Count leading full BLOCK-wide tiles where slots[k] == s0 + k (s0 >= 0).
-        # Each tile checks its own base s0, so fragmented page_size=64 pages also qualify.
         max_check = tl.minimum(active, num_full_tiles)
         contig = tl.full((), 0, tl.int32)
         ok = tl.full((), 1, tl.int32)
@@ -430,8 +416,6 @@ def _cube_gqa_partials(
         valid = (cols < WIDTH) & (slots >= 0)
         max_slot = tl.max(slots, 0)
         if max_slot >= 0:
-            # Replace padded slots with a guaranteed live slot in this tile so
-            # K/V loads stay mask-free and never touch un-selected rows (e.g. k[0]).
             safe_slots = (
                 tl.where(valid, slots, max_slot).to(tl.int64)
                 if WIDE_OFFSETS
@@ -484,88 +468,92 @@ def _merge_partials(
     Sums,
     Output,
     DIM: tl.constexpr,
+    DIM_PAD: tl.constexpr,
     SPLITS: tl.constexpr,
     START: tl.constexpr,
 ):
     item = tl.program_id(0).to(tl.int64)
     splits = tl.arange(0, SPLITS)
-    dims = tl.arange(0, DIM)
+    dims = tl.arange(0, DIM_PAD)
+    dim_mask = dims < DIM
     part = item * SPLITS + splits
     maxima = tl.load(Maxima + part)
     sums = tl.load(Sums + part)
     maximum = tl.max(maxima, axis=0)
     maximum = tl.where(maximum == -float("inf"), 0, maximum)
     factors = tl.exp(maxima - maximum)
-    partials = tl.load(Partial + part[:, None] * DIM + dims[None, :])
+    partials = tl.load(
+        Partial + part[:, None] * DIM + dims[None, :],
+        mask=dim_mask[None, :],
+        other=0.0,
+    )
     denominator = tl.sum(sums * factors, axis=0)
     numerator = tl.sum(partials * factors[:, None], axis=0)
     result = numerator / tl.where(denominator > 0, denominator, 1)
-    tl.store(Output + (item + START) * DIM + dims, result)
-
-
-# Full tensor contract and dispatch rationale: sparse_attention below.
-_SUPPORTED_HEADS = {(24, 2), (12, 1), (6, 1), (3, 1)}
-
-
-def _supported_width(width):
-    if not 1025 <= width <= 2**31 - 1:
-        return False
-    for selected_blocks in (512, 2048):
-        unit = selected_blocks + 1
-        if (width + 1) % unit == 0 and (width + 1) // unit >= 2:
-            return True
-        # Exists c>=3 with 3<=width+1-unit*c<=c (shared MTP tail).
-        low = max(3, (width + 1 + unit) // (unit + 1))
-        high = (width - 2) // unit
-        if low <= high:
-            return True
-    return False
+    tl.store(Output + (item + START) * DIM + dims, result, mask=dim_mask)
 
 
 def can_run_sparse_attention(q, k, v, slots) -> bool:
-    """Check production metadata only; no device-value reads or fallback."""
-    return (
+    """Check general sparse-attention metadata only; no device-value reads."""
+    if not (
         q.device.type == "npu"
         and q.ndim == k.ndim == v.ndim == 3
         and slots.ndim == 2
         and q.dtype == k.dtype == v.dtype == torch.bfloat16
         and q.device == k.device == v.device == slots.device
         and k.shape == v.shape
-        and q.shape[2] == k.shape[2] == 256
-        and (q.shape[1], k.shape[1]) in _SUPPORTED_HEADS
         and q.shape[0] == slots.shape[0]
         and slots.dtype == torch.int32
-        and k.shape[0] <= 2**31 - 1
-        and _supported_width(slots.shape[1])
-        and k.stride() == v.stride() == (k.shape[1] * 256, 256, 1)
+    ):
+        return False
+    heads, kv_heads = q.shape[1], k.shape[1]
+    dim = q.shape[2]
+    if heads <= 0 or kv_heads <= 0 or heads % kv_heads != 0:
+        return False
+    if dim != k.shape[2] or dim <= 0 or dim > _MAX_TRITON_DIM:
+        return False
+    if k.shape[0] > 2**31 - 1 or slots.shape[1] > 2**31 - 1:
+        return False
+    return (
+        k.stride() == v.stride() == (kv_heads * dim, dim, 1)
         and q.stride(2) == 1
-        and q.stride(1) >= 256
-        and q.stride(0) >= (q.shape[1] - 1) * q.stride(1) + 256
+        and q.stride(1) >= dim
+        and q.stride(0) >= (heads - 1) * q.stride(1) + dim
         and slots.stride(1) == 1
         and slots.stride(0) >= slots.shape[1]
     )
 
 
+def _clamp_pow2_splits(desired_splits: int, width: int, block: int) -> int:
+    num_tiles = max(1, triton.cdiv(width, block))
+    cap = min(desired_splits, num_tiles)
+    splits = 1
+    while splits * 2 <= cap:
+        splits *= 2
+    return splits
+
+
 def _configuration(q, k, v, slots):
     rows = q.shape[0]
+    width = slots.shape[1]
+    block = 16 if q.shape[2] > 256 else 32
     if rows not in (1, 2) and rows < 8:
-        return 32, 8
-    # Probe a conservative 32-split address bound before choosing a schedule.
-    # The wrapper checks the selected launch configuration again.
-    if _use_grouped(q, k, False) and not _wide_offsets(q, k, v, slots, 32, 32):
+        desired = 8
+    elif _use_grouped(q, k, False) and not _wide_offsets(q, k, v, slots, block, 32):
         if rows <= 2:
-            return 32, 16
-        if rows >= 32:
-            return 32, 1
-        if rows >= 8:
-            return 32, 4
-    return 32, 8
+            desired = 16
+        elif rows >= 32:
+            desired = 1
+        elif rows >= 8:
+            desired = 4
+        else:
+            desired = 8
+    else:
+        desired = 8
+    return block, _clamp_pow2_splits(desired, width, block)
 
 
 def _wide_offsets(q, k, v, slots, block, splits):
-    # Host metadata only: bound logical N, padded slot offsets, physical byte
-    # spans. A true result disables three-head
-    # reuse; the generic Triton path uses int64 offsets in that case.
     limit = 2**31 - 1
     return (
         k.shape[0] > limit
@@ -585,16 +573,23 @@ def _use_cube_gqa(q, k) -> bool:
     if get_hardware().generation != Generation.ARCH35:
         return False
     group = q.shape[1] // k.shape[1]
-    return q.dtype == torch.bfloat16 and 6 <= group <= 16
+    return (
+        q.dtype == torch.bfloat16
+        and 6 <= group <= 16
+        and q.shape[2] in (64, 128, 256, 512)
+    )
 
 
-def _cube_configuration(rows: int, kv_heads: int):
+def _cube_configuration(rows: int, kv_heads: int, width: int, dim: int):
     units = rows * kv_heads
+    block = 32 if dim > 256 else 64
     if units <= 2:
-        return 64, 8
-    if units <= 16:
-        return 64, 4
-    return 64, 1
+        desired = 8
+    elif units <= 16:
+        desired = 4
+    else:
+        desired = 1
+    return block, _clamp_pow2_splits(desired, width, block)
 
 
 def _run_cube_gqa(q, k, v, slots, scale: float) -> torch.Tensor:
@@ -602,7 +597,7 @@ def _run_cube_gqa(q, k, v, slots, scale: float) -> torch.Tensor:
     kv_heads = k.shape[1]
     group = heads // kv_heads
     width = slots.shape[1]
-    block, splits = _cube_configuration(rows, kv_heads)
+    block, splits = _cube_configuration(rows, kv_heads, width, dim)
     wide_offsets = _wide_offsets(q, k, v, slots, block, splits)
     active_tiles = torch.empty((rows,), dtype=torch.int32, device=q.device)
     contig_tiles = torch.empty((rows,), dtype=torch.int32, device=q.device)
@@ -659,6 +654,7 @@ def _run_cube_gqa(q, k, v, slots, scale: float) -> torch.Tensor:
                 sums,
                 output,
                 dim,
+                dim,
                 splits,
                 start_unit * group,
                 enable_fp_fusion=False,
@@ -670,44 +666,19 @@ def _use_grouped(q, k, wide_offsets):
     return (
         not wide_offsets
         and q.dtype == torch.bfloat16
-        and q.shape[1:] == (3, 256)
+        and q.shape[1] == 3
         and k.shape[1] == 1
+        and q.shape[2] in (64, 128, 256)
     )
 
 
 def sparse_attention(q, k, v, slots, softmax_scale=None):
-    """Compute sparse attention over physical KV rows.
+    """Compute sparse grouped-query attention over physical KV rows.
 
-    Q is BF16 [R,Hq,256], K/V are contiguous BF16 [N,Hkv,256], and slots
-    is int32 [R,S]. All tensors share one NPU. Q and slots may have row gaps.
-    Local Hq:Hkv pairs are 24:2, 12:1, 6:1 and 3:1 for attention TP1/2/4/8.
-    S=(B+1)*c-1+t, where B is 512 or 2048, c>=2, and t is 0 or 3..c.
-    For B=512,c=4, ordinary calls use S=2051; MTP uses S=2054 or 2055.
-
-    Each query head attends to its selected slots using its shared KV head.
-    Negative slots are padding; live slots must be below N. Duplicates retain
-    separate softmax contributions. Live Q/K/V must be finite and must not
-    overflow. All-padding rows return zero. None or zero scale uses 1/16.
-    The output is a new contiguous BF16 tensor with Q's shape.
-
-    On arch35, for 24:2, 12:1, and 6:1 heads (group size 6..16), Triton
-    processes 64 slots per tile and reuses each KV tile across all group query
-    heads via Cube BF16 tl.dot with FP32 accumulation, choosing 8/4/1 splits
-    for R*Hkv <= 2/16/>16. An AIV pre-scan finds each row's active tile count
-    and leading contiguous 64-slot tiles (direct affine MTE2 loads), falling
-    back to mask-free safe-slot gathers for partial tails and sparse tiles. On
-    arch22, those head pairs fall back to the per-head vector path (32 slots
-    per tile, 8 splits).
-    For 3:1 heads, Triton reuses each KV tile across three query heads when
-    address spans fit int32; otherwise it uses per-head int64 addressing.
-    Triton processes 32 slots per tile. Safe 3:1 grouped inputs use 16/8/4/1
-    splits for R=1..2/3..7/8..31/>=32; wide 3:1 addresses use 8 splits.
-    Few rows need more KV parallelism; more rows need less merging.
-    Split softmax states are rescaled to their shared maximum before merging.
-    Launches are chunked to stay within the 65535-program grid limit.
-
-    Inputs are unchanged. Warm up before graph capture; keep shapes, strides,
-    addresses and scale fixed, and update tensor contents in place for replay.
+    Q is BF16 [R, Hq, D], K/V are contiguous BF16 [N, Hkv, D], and slots is
+    int32 [R, S] on the same NPU, with Hq divisible by Hkv and 1 <= D <= 512.
+    Negative slots are padding; live slots must be below N. All-padding rows
+    return zero. None or zero scale uses D**-0.5.
     """
     if softmax_scale is not None and not isinstance(softmax_scale, (int, float)):
         raise TypeError("softmax_scale must be a Python number or None")
@@ -715,7 +686,7 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
         raise ValueError("Unsupported NPU sparse attention tensor configuration")
     rows, heads, dim = q.shape
     width = slots.shape[1]
-    if rows == 0 or k.shape[0] == 0:
+    if rows == 0 or k.shape[0] == 0 or width == 0:
         return torch.zeros(q.shape, dtype=q.dtype, device=q.device)
     scale = softmax_scale or dim**-0.5
     if _use_cube_gqa(q, k):
@@ -726,7 +697,8 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
     items = rows * heads
     chunk_items = min(items, _MAX_GRID_PROGRAMS // splits)
     if grouped:
-        chunk_items = chunk_items // 3 * 3
+        chunk_items = max(3, chunk_items // 3 * 3)
+    dim_pad = max(16, triton.next_power_of_2(dim))
     output = torch.empty(q.shape, device=q.device, dtype=q.dtype)
     if splits == 1:
         partial = maxima = sums = output
@@ -758,11 +730,10 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
                 width,
                 splits,
                 triton.cdiv(width, splits * block),
-                softmax_scale or dim**-0.5,
+                scale,
                 block,
                 start // 3,
                 enable_fp_fusion=False,
-                # Direct prefill favors lower buffer pressure; split schedules keep pipelining.
                 multibuffer=splits != 1,
             )
         else:
@@ -782,10 +753,11 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
                 heads,
                 heads // k.shape[1],
                 dim,
+                dim_pad,
                 width,
                 splits,
                 triton.cdiv(width, splits * block),
-                softmax_scale or dim**-0.5,
+                scale,
                 block,
                 start,
                 wide_offsets,
@@ -798,6 +770,7 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
                 sums,
                 output,
                 dim,
+                dim_pad,
                 splits,
                 start,
                 enable_fp_fusion=False,

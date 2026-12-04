@@ -4,9 +4,19 @@ from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 from ..utils.tilelang_utils import tilelang_available
 
-_hc_mix_tilelang_fn = None
+_hc_mix_tilelang_mod = None
 _hc_mix_triton_fn = None
 _hc_mix_torch_fn = None
+SUPPORTS_GENERAL_SHAPES = True
+
+
+def _get_tilelang_mod():
+    global _hc_mix_tilelang_mod
+    if _hc_mix_tilelang_mod is None:
+        from ...implementation.tilelang.hyper_conn import hc as mod
+
+        _hc_mix_tilelang_mod = mod
+    return _hc_mix_tilelang_mod
 
 
 @register_impl(
@@ -16,7 +26,9 @@ _hc_mix_torch_fn = None
 )
 def _hc_mix_auto_arch35(x, down, up, hc, hs):
     if tilelang_available():
-        return _hc_mix_tilelang(x, down, up, hc, hs)
+        mod = _get_tilelang_mod()
+        if mod.can_run_mix(x, down, up, hc, hs):
+            return mod.mix(x, down, up, hc, hs)
     return _hc_mix_triton(x, down, up, hc, hs)
 
 
@@ -26,12 +38,7 @@ def _hc_mix_auto_arch35(x, down, up, hc, hs):
     supported_generations={Generation.ARCH35},
 )
 def _hc_mix_tilelang(x, down, up, hc, hs):
-    global _hc_mix_tilelang_fn
-    if _hc_mix_tilelang_fn is None:
-        from ...implementation.tilelang.hyper_conn.hc import mix
-
-        _hc_mix_tilelang_fn = mix
-    return _hc_mix_tilelang_fn(x, down, up, hc, hs)
+    return _get_tilelang_mod().mix(x, down, up, hc, hs)
 
 
 @register_impl(
@@ -69,17 +76,20 @@ def _hc_mix_torch(x, down, up, hc, hs):
 
 @register_operator("hyper_conn.hc_mix")
 def hc_mix(x, down, up, hc, hs, *, impl="auto"):
-    """Mix four groups using learned sigmoid gates.
+    """Mix hc hyper-connection streams using learned sigmoid gates.
 
-    x is BF16 [R,10240], down is BF16 [320,10240], and up is BF16
-    [10240,320]. All tensors are contiguous on the same NPU. hc and hs
-    are integers fixed at 4 and 2560. Compute h = SiLU(x @ down.T / 4),
-    then average x * sigmoid(h @ up.T) across the four groups in FP32.
-    Return a new contiguous BF16 [R,2560] tensor without modifying inputs.
-    impl defaults to auto, preferring TileLang on arch35 when available and
-    falling back to the Triton/native hybrid.
+    x is contiguous BF16 [R, hc*hs], down is BF16 [L, hc*hs], and up is BF16
+    [hc*hs, L] on the same NPU for positive integers (hc, hs, L).
+    Compute h = SiLU(x @ down.T / hc), then average x * sigmoid(h @ up.T)
+    across the hc groups in FP32. Return a new contiguous BF16 [R, hs] tensor
+    without modifying inputs. impl defaults to auto, preferring TileLang on
+    arch35 when alignment/UB constraints are satisfied and falling back to
+    Triton.
 
     torch_native is an independent accuracy reference for use outside graph
     capture; it is never selected automatically after a failure.
     """
     return get_impl_by_name("hyper_conn.hc_mix", impl)(x, down, up, hc, hs)
+
+
+hc_mix.SUPPORTS_GENERAL_SHAPES = True

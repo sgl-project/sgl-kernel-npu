@@ -117,6 +117,34 @@ def test_short_conv_graph_updates(batch, width, single, dtype):
     )
 
 
+@pytest.mark.parametrize(
+    "batch,channels,kernel_size,dilation,width,single",
+    [
+        pytest.param(1, 8192, 4, 3, 1, True, id="qwen4-35b-a3b-decode-b1-c8192"),
+        pytest.param(4, 8192, 4, 3, 4, False, id="qwen4-35b-a3b-mtp-b4-c8192"),
+        pytest.param(2, 3000, 4, 3, 3, False, id="general-non-aligned-c3000"),
+        pytest.param(3, 123, 3, 2, 2, False, id="general-odd-c123-k3-d2"),
+        pytest.param(2, 4096, 5, 1, 6, False, id="general-k5-d1-w6"),
+    ],
+)
+def test_short_conv_general_shapes(batch, channels, kernel_size, dilation, width, single):
+    torch.manual_seed(99 + channels)
+    t = (kernel_size - 1) * dilation + width
+    args = (
+        torch.randn(batch, channels, t, dtype=torch.bfloat16, device="npu"),
+        torch.randn(channels, 1, kernel_size, dtype=torch.bfloat16, device="npu"),
+        dilation,
+    )
+    saved = [x.clone() for x in args[:2]]
+    executor = check_accuracy(
+        short_conv, args=args, kwargs={"single_token": single}, standard=STANDARD
+    )
+    out = executor()
+    assert out.shape == ((batch, channels) if single else (batch, width, channels))
+    assert out.is_contiguous()
+    _assert_unchanged(args, saved)
+
+
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "bad", ["dtype", "channels", "dilation", "width", "layout", "single"]
@@ -129,7 +157,7 @@ def test_short_conv_rejects_metadata(bad):
     elif bad == "channels":
         x = x[:, :-1].contiguous()
     elif bad == "dilation":
-        dilation = 1
+        dilation = 0
     elif bad == "width":
         x = x[:, :, :9].contiguous()
     elif bad == "layout":
