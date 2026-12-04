@@ -32,6 +32,16 @@ def _is_arch22() -> bool:
     return get_hardware().generation == Generation.ARCH22
 
 
+def _needs_verify_scratch(batch_size: int, k_ver: int) -> Tuple[bool, bool]:
+    if _is_arch22():
+        return False, False
+    need_2stage = (batch_size > 4 and k_ver in (4, 8)) or (
+        batch_size > 8 and (16 % k_ver == 0)
+    )
+    need_kk = batch_size > 4 and k_ver == 8
+    return need_2stage, need_kk
+
+
 @triton.jit(do_not_specialize=["B"])
 def _fused_conv1d_norm_gate_verify_kernel(
     QKVZ_ptr,  # [B * K_VER, QKVZ_DIM] bf16
@@ -1149,6 +1159,77 @@ def _fused_gdn_verify_recur_aiv_arch22_kernel(
             tl.store(o_base + s * (NV * D) + offs_v, os_.to(O_ptr.dtype.element_ty))
 
 
+@triton.jit
+def _aiv_commit_k4_state(
+    b_h0,
+    v0,
+    v1,
+    v2,
+    v3,
+    k0,
+    k1,
+    k2,
+    k3,
+    g0,
+    g1,
+    g2,
+    g3,
+    step,
+):
+    """Apply K_VER==4 decayed rank-1 updates to ``b_h0`` up to ``step in [0, 3]``."""
+    g_t = tl.where(step == 0, g0, tl.where(step == 1, g1, tl.where(step == 2, g2, g3)))
+    d0 = tl.exp(g_t - g0).to(tl.float16)
+    d1 = tl.where(1 <= step, tl.exp(tl.where(1 <= step, g_t - g1, -1e9)), 0.0).to(
+        tl.float16
+    )
+    d2 = tl.where(2 <= step, tl.exp(tl.where(2 <= step, g_t - g2, -1e9)), 0.0).to(
+        tl.float16
+    )
+    d3 = tl.where(3 <= step, tl.exp(tl.where(3 <= step, g_t - g3, -1e9)), 0.0).to(
+        tl.float16
+    )
+    return (
+        b_h0 * tl.exp(g_t).to(tl.float16)
+        + (v0 * d0)[:, None] * k0[None, :]
+        + (v1 * d1)[:, None] * k1[None, :]
+        + (v2 * d2)[:, None] * k2[None, :]
+        + (v3 * d3)[:, None] * k3[None, :]
+    )
+
+
+@triton.jit
+def _aiv_commit_generic_state(
+    b_h0,
+    REC_K_ALL_ptr,
+    REC_V_ALL_ptr,
+    REC_G_ALL_ptr,
+    rk_lb,
+    rv_lb,
+    rg_lb,
+    offs_d,
+    step,
+    K_VER: tl.constexpr,
+    NK: tl.constexpr,
+    NV: tl.constexpr,
+    D: tl.constexpr,
+):
+    """Apply branchless decayed rank-1 updates to ``b_h0`` up to ``step < K_VER``."""
+    g_t = tl.load(REC_G_ALL_ptr + rg_lb + step * NV).to(tl.float32)
+    h = b_h0 * tl.exp(g_t).to(tl.float16)
+    for s in range(K_VER):
+        gs = tl.load(REC_G_ALL_ptr + rg_lb + s * NV).to(tl.float32)
+        dec = tl.where(
+            s <= step, tl.exp(tl.where(s <= step, g_t - gs, -1e9)), 0.0
+        ).to(tl.float16)
+        ks = tl.load(REC_K_ALL_ptr + rk_lb + s * (NK * D) + offs_d).to(tl.float16)
+        vs = (
+            tl.load(REC_V_ALL_ptr + rv_lb + s * (NV * D) + offs_d).to(tl.float16)
+            * dec
+        )
+        h = h + vs[:, None] * ks[None, :]
+    return h
+
+
 @triton.jit(do_not_specialize=["B", "NUM_LAYERS"])
 def _fused_gdn_commit_aiv_arch22_kernel(
     SSM_ALL_ptr,  # [NUM_LAYERS, NUM_SLOTS, NV, D, D] bf16 (updated in place)
@@ -1211,11 +1292,12 @@ def _fused_gdn_commit_aiv_arch22_kernel(
                 + tl.cast(i_b, tl.int64) * rec_v_b_stride
             )
 
-            track_slot = tl.zeros((), dtype=tl.int64) - 1
-            track_step = tl.zeros((), dtype=tl.int64) - 1
             if HAS_TRACK:
                 track_slot = tl.load(TRACK_SLOTS_ptr + i_b).to(tl.int64)
                 track_step = tl.load(TRACK_STEPS_ptr + i_b).to(tl.int64)
+                do_track = (
+                    (track_slot >= 0) & (track_step >= 0) & (track_step < K_VER)
+                )
 
             if K_VER == 4:
                 k0 = tl.load(REC_K_ALL_ptr + rk_lb + 0 * (NK * D) + offs_d).to(
@@ -1234,112 +1316,39 @@ def _fused_gdn_commit_aiv_arch22_kernel(
                     i_vh = i_kh * GQA + g_idx
                     rg_lb = rg_lb_b + i_vh
                     rv_lb = rv_lb_b + i_vh * D
-                    st_off = (
-                        ssm_l_base
-                        + dst_slot * ssm_slot_stride
-                        + i_vh * (D * D)
-                        + offs_dd
-                    )
+                    head_off = ssm_l_base + i_vh * (D * D) + offs_dd
+                    st_off = dst_slot * ssm_slot_stride + head_off
                     g0 = tl.load(REC_G_ALL_ptr + rg_lb + 0 * NV).to(tl.float32)
                     g1 = tl.load(REC_G_ALL_ptr + rg_lb + 1 * NV).to(tl.float32)
                     g2 = tl.load(REC_G_ALL_ptr + rg_lb + 2 * NV).to(tl.float32)
                     g3 = tl.load(REC_G_ALL_ptr + rg_lb + 3 * NV).to(tl.float32)
-                    g_last = tl.where(
-                        last_step == 0,
-                        g0,
-                        tl.where(
-                            last_step == 1, g1, tl.where(last_step == 2, g2, g3)
-                        ),
-                    )
-                    d0 = tl.where(
-                        0 <= last_step,
-                        tl.exp(tl.where(0 <= last_step, g_last - g0, -1e9)),
-                        0.0,
-                    ).to(tl.float16)
-                    d1 = tl.where(
-                        1 <= last_step,
-                        tl.exp(tl.where(1 <= last_step, g_last - g1, -1e9)),
-                        0.0,
-                    ).to(tl.float16)
-                    d2 = tl.where(
-                        2 <= last_step,
-                        tl.exp(tl.where(2 <= last_step, g_last - g2, -1e9)),
-                        0.0,
-                    ).to(tl.float16)
-                    d3 = tl.where(
-                        3 <= last_step,
-                        tl.exp(tl.where(3 <= last_step, g_last - g3, -1e9)),
-                        0.0,
-                    ).to(tl.float16)
-                    v0_raw = tl.load(REC_V_ALL_ptr + rv_lb + 0 * (NV * D) + offs_d).to(
+                    v0 = tl.load(REC_V_ALL_ptr + rv_lb + 0 * (NV * D) + offs_d).to(
                         tl.float16
                     )
-                    v1_raw = tl.load(REC_V_ALL_ptr + rv_lb + 1 * (NV * D) + offs_d).to(
+                    v1 = tl.load(REC_V_ALL_ptr + rv_lb + 1 * (NV * D) + offs_d).to(
                         tl.float16
                     )
-                    v2_raw = tl.load(REC_V_ALL_ptr + rv_lb + 2 * (NV * D) + offs_d).to(
+                    v2 = tl.load(REC_V_ALL_ptr + rv_lb + 2 * (NV * D) + offs_d).to(
                         tl.float16
                     )
-                    v3_raw = tl.load(REC_V_ALL_ptr + rv_lb + 3 * (NV * D) + offs_d).to(
+                    v3 = tl.load(REC_V_ALL_ptr + rv_lb + 3 * (NV * D) + offs_d).to(
                         tl.float16
                     )
                     b_h0 = tl.load(SSM_ALL_ptr + st_off).to(tl.float16)
 
                     if HAS_TRACK:
-                        if (track_slot >= 0) & (track_step >= 0) & (track_step < 4):
-                            g_trk = tl.where(
-                                track_step == 0,
-                                g0,
-                                tl.where(
-                                    track_step == 1,
-                                    g1,
-                                    tl.where(track_step == 2, g2, g3),
-                                ),
-                            )
-                            td0 = tl.where(
-                                0 <= track_step,
-                                tl.exp(tl.where(0 <= track_step, g_trk - g0, -1e9)),
-                                0.0,
-                            ).to(tl.float16)
-                            td1 = tl.where(
-                                1 <= track_step,
-                                tl.exp(tl.where(1 <= track_step, g_trk - g1, -1e9)),
-                                0.0,
-                            ).to(tl.float16)
-                            td2 = tl.where(
-                                2 <= track_step,
-                                tl.exp(tl.where(2 <= track_step, g_trk - g2, -1e9)),
-                                0.0,
-                            ).to(tl.float16)
-                            td3 = tl.where(
-                                3 <= track_step,
-                                tl.exp(tl.where(3 <= track_step, g_trk - g3, -1e9)),
-                                0.0,
-                            ).to(tl.float16)
-                            h_trk = (
-                                b_h0 * tl.exp(g_trk).to(tl.float16)
-                                + (v0_raw * td0)[:, None] * k0[None, :]
-                                + (v1_raw * td1)[:, None] * k1[None, :]
-                                + (v2_raw * td2)[:, None] * k2[None, :]
-                                + (v3_raw * td3)[:, None] * k3[None, :]
-                            )
-                            trk_off = (
-                                ssm_l_base
-                                + track_slot * ssm_slot_stride
-                                + i_vh * (D * D)
-                                + offs_dd
+                        if do_track:
+                            h_trk = _aiv_commit_k4_state(
+                                b_h0, v0, v1, v2, v3, k0, k1, k2, k3, g0, g1, g2, g3,
+                                track_step,
                             )
                             tl.store(
-                                SSM_ALL_ptr + trk_off,
+                                SSM_ALL_ptr + track_slot * ssm_slot_stride + head_off,
                                 h_trk.to(SSM_ALL_ptr.dtype.element_ty),
                             )
 
-                    h_new = (
-                        b_h0 * tl.exp(g_last).to(tl.float16)
-                        + (v0_raw * d0)[:, None] * k0[None, :]
-                        + (v1_raw * d1)[:, None] * k1[None, :]
-                        + (v2_raw * d2)[:, None] * k2[None, :]
-                        + (v3_raw * d3)[:, None] * k3[None, :]
+                    h_new = _aiv_commit_k4_state(
+                        b_h0, v0, v1, v2, v3, k0, k1, k2, k3, g0, g1, g2, g3, last_step
                     )
                     tl.store(
                         SSM_ALL_ptr + st_off, h_new.to(SSM_ALL_ptr.dtype.element_ty)
@@ -1349,77 +1358,47 @@ def _fused_gdn_commit_aiv_arch22_kernel(
                     i_vh = i_kh * GQA + g_idx
                     rg_lb = rg_lb_b + i_vh
                     rv_lb = rv_lb_b + i_vh * D
-                    st_off = (
-                        ssm_l_base
-                        + dst_slot * ssm_slot_stride
-                        + i_vh * (D * D)
-                        + offs_dd
-                    )
+                    head_off = ssm_l_base + i_vh * (D * D) + offs_dd
+                    st_off = dst_slot * ssm_slot_stride + head_off
                     b_h0 = tl.load(SSM_ALL_ptr + st_off).to(tl.float16)
 
                     if HAS_TRACK:
-                        if (
-                            (track_slot >= 0)
-                            & (track_step >= 0)
-                            & (track_step < K_VER)
-                        ):
-                            g_trk = tl.load(
-                                REC_G_ALL_ptr + rg_lb + track_step * NV
-                            ).to(tl.float32)
-                            h_trk = b_h0 * tl.exp(g_trk).to(tl.float16)
-                            for s in range(K_VER):
-                                gs = tl.load(REC_G_ALL_ptr + rg_lb + s * NV).to(
-                                    tl.float32
-                                )
-                                dec = tl.where(
-                                    s <= track_step,
-                                    tl.exp(
-                                        tl.where(s <= track_step, g_trk - gs, -1e9)
-                                    ),
-                                    0.0,
-                                ).to(tl.float16)
-                                ks = tl.load(
-                                    REC_K_ALL_ptr + rk_lb + s * (NK * D) + offs_d
-                                ).to(tl.float16)
-                                vs = (
-                                    tl.load(
-                                        REC_V_ALL_ptr + rv_lb + s * (NV * D) + offs_d
-                                    ).to(tl.float16)
-                                    * dec
-                                )
-                                h_trk = h_trk + vs[:, None] * ks[None, :]
-                            trk_off = (
-                                ssm_l_base
-                                + track_slot * ssm_slot_stride
-                                + i_vh * (D * D)
-                                + offs_dd
+                        if do_track:
+                            h_trk = _aiv_commit_generic_state(
+                                b_h0,
+                                REC_K_ALL_ptr,
+                                REC_V_ALL_ptr,
+                                REC_G_ALL_ptr,
+                                rk_lb,
+                                rv_lb,
+                                rg_lb,
+                                offs_d,
+                                track_step,
+                                K_VER,
+                                NK,
+                                NV,
+                                D,
                             )
                             tl.store(
-                                SSM_ALL_ptr + trk_off,
+                                SSM_ALL_ptr + track_slot * ssm_slot_stride + head_off,
                                 h_trk.to(SSM_ALL_ptr.dtype.element_ty),
                             )
 
-                    g_last = tl.load(REC_G_ALL_ptr + rg_lb + last_step * NV).to(
-                        tl.float32
+                    h_new = _aiv_commit_generic_state(
+                        b_h0,
+                        REC_K_ALL_ptr,
+                        REC_V_ALL_ptr,
+                        REC_G_ALL_ptr,
+                        rk_lb,
+                        rv_lb,
+                        rg_lb,
+                        offs_d,
+                        last_step,
+                        K_VER,
+                        NK,
+                        NV,
+                        D,
                     )
-                    h_new = b_h0 * tl.exp(g_last).to(tl.float16)
-                    for s in range(K_VER):
-                        gs = tl.load(REC_G_ALL_ptr + rg_lb + s * NV).to(tl.float32)
-                        dec = tl.where(
-                            s <= last_step,
-                            tl.exp(tl.where(s <= last_step, g_last - gs, -1e9)),
-                            0.0,
-                        ).to(tl.float16)
-                        ks = tl.load(
-                            REC_K_ALL_ptr + rk_lb + s * (NK * D) + offs_d
-                        ).to(tl.float16)
-                        vs = (
-                            tl.load(
-                                REC_V_ALL_ptr + rv_lb + s * (NV * D) + offs_d
-                            ).to(tl.float16)
-                            * dec
-                        )
-                        h_new = h_new + vs[:, None] * ks[None, :]
                     tl.store(
                         SSM_ALL_ptr + st_off, h_new.to(SSM_ALL_ptr.dtype.element_ty)
                     )
@@ -1896,11 +1875,7 @@ def fused_gdn_verify(
             torch.empty((0, K_VER, num_v_heads), dtype=torch.float32, device=dev),
         )
 
-    arch22 = _is_arch22()
-    need_2stage = (not arch22) and (
-        (B > 4 and K_VER in (4, 8)) or (B > 8 and (16 % K_VER == 0))
-    )
-    need_kk = (not arch22) and B > 4 and K_VER == 8
+    need_2stage, need_kk = _needs_verify_scratch(B, K_VER)
     (
         q_tmp,
         vb_tmp,
@@ -2054,12 +2029,7 @@ def fused_conv1d_gdn_verify(
             torch.empty((0, k_ver, num_v_heads), dtype=torch.float32, device=dev),
         )
 
-    arch22 = _is_arch22()
-    need_2stage = (not arch22) and (
-        (batch_size > 4 and k_ver in (4, 8))
-        or (batch_size > 8 and (16 % k_ver == 0))
-    )
-    need_kk = (not arch22) and batch_size > 4 and k_ver == 8
+    need_2stage, need_kk = _needs_verify_scratch(batch_size, k_ver)
     (
         q_tmp,
         vb_tmp,
@@ -2205,43 +2175,16 @@ def fused_gdn_commit(
     trk_slots_c = track_slots.contiguous() if has_track else dst_c
     trk_steps_c = track_steps.contiguous() if has_track else dst_c
 
+    num_cube, num_vectorcore = get_device_properties()
     if _is_arch22():
-        total_tasks = num_layers * B * nk
-        _, num_vectorcore = get_device_properties()
-        grid = (min(total_tasks, num_vectorcore),)
-        _fused_gdn_commit_aiv_arch22_kernel[grid](
-            ssm_states_all,
-            rec_k_all,
-            rec_v_all,
-            rec_g_all,
-            dst_c,
-            last_c,
-            trk_slots_c,
-            trk_steps_c,
-            B,
-            num_layers,
-            ssm_states_all.stride(0),
-            ssm_states_all.stride(1),
-            rec_k_all.stride(0),
-            rec_k_all.stride(1),
-            rec_v_all.stride(0),
-            rec_v_all.stride(1),
-            rec_g_all.stride(0),
-            rec_g_all.stride(1),
-            K_VER=k_ver,
-            NK=nk,
-            NV=nv,
-            GQA=nv // nk,
-            D=d1,
-            HAS_TRACK=has_track,
-            multibuffer=False,
-        )
-        return ssm_states_all
-
-    total_tasks = num_layers * B * nv
-    num_cube, _ = get_device_properties()
-    grid = (min(total_tasks, num_cube),)
-    _fused_gdn_commit_kernel[grid](
+        commit_kernel = _fused_gdn_commit_aiv_arch22_kernel
+        grid = (min(num_layers * B * nk, num_vectorcore),)
+        launch_kwargs = {"multibuffer": False}
+    else:
+        commit_kernel = _fused_gdn_commit_kernel
+        grid = (min(num_layers * B * nv, num_cube),)
+        launch_kwargs = {}
+    commit_kernel[grid](
         ssm_states_all,
         rec_k_all,
         rec_v_all,
@@ -2266,5 +2209,6 @@ def fused_gdn_commit(
         GQA=nv // nk,
         D=d1,
         HAS_TRACK=has_track,
+        **launch_kwargs,
     )
     return ssm_states_all
