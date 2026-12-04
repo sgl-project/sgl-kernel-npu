@@ -16,6 +16,7 @@ from sgl_kernel_npu.operators.attention import qsa_sparse_attention
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
+from tests.python.utils.common import get_test_impls
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -168,14 +169,19 @@ def test_qsa_sparse_attention_accuracy(rows, attn_tp, width, mode):
 
 
 @pytest.mark.parametrize(
-    "rows,width",
+    "rows,attn_tp,width",
     [
-        pytest.param(8, 2051, id="qwen3-8-flash-next-tp8-decode-r8-s2051"),
-        pytest.param(32, 2051, id="qwen3-8-flash-next-tp8-mtp-r32-s2051"),
+        pytest.param(8, 8, 2051, id="qwen3-8-flash-next-tp8-decode-r8-s2051"),
+        pytest.param(32, 8, 2051, id="qwen3-8-flash-next-tp8-mtp-r32-s2051"),
+        pytest.param(8, 1, 2051, id="qwen3-8-flash-next-tp1-decode-r8-q24-kv2"),
+        pytest.param(32, 1, 2051, id="qwen3-8-flash-next-tp1-mtp-r32-q24-kv2"),
+        pytest.param(4, 2, 2051, id="qwen3-8-flash-next-tp2-verify-r4-q12-kv1"),
+        pytest.param(3, 4, 2051, id="qwen3-8-flash-next-tp4-decode-r3-q6-kv1"),
     ],
 )
-def test_qsa_sparse_attention_graph_updates(rows, width):
-    args = generate_data(rows, width=width, mode="short")
+def test_qsa_sparse_attention_graph_updates(rows, attn_tp, width):
+    heads, kv_heads = 24 // attn_tp, max(1, 2 // attn_tp)
+    args = generate_data(rows, heads, kv_heads, width=width, mode="short")
 
     def update_slots():
         args[1][0] = 0.5
@@ -208,14 +214,62 @@ def test_qsa_sparse_attention_scale(scale):
     )
 
 
+@pytest.mark.parametrize(
+    "rows,heads,kv_heads,dim,width",
+    [
+        pytest.param(2, 16, 2, 256, 2051, id="qwen4-35b-a3b-decode-q16-kv2-d256"),
+        pytest.param(4, 16, 2, 256, 2054, id="qwen4-35b-a3b-mtp-q16-kv2-d256"),
+        pytest.param(3, 8, 2, 128, 150, id="general-q8-kv2-d128-s150"),
+        pytest.param(2, 32, 1, 128, 300, id="general-group32-d128-s300"),
+        pytest.param(2, 24, 1, 64, 45, id="general-group24-d64-small-s45"),
+        pytest.param(2, 4, 2, 192, 100, id="general-nonpow2-d192-s100"),
+        pytest.param(2, 17, 1, 128, 90, id="general-prime-group17-d128"),
+        pytest.param(2, 4, 2, 512, 130, id="general-large-d512-s130"),
+        pytest.param(2, 8, 2, 128, 0, id="general-empty-slots-s0"),
+    ],
+)
+def test_qsa_sparse_attention_general_shapes(rows, heads, kv_heads, dim, width):
+    impl, _ = get_test_impls()
+    group = heads // kv_heads
+    tl_group_ok = group <= 16 or any(group % d == 0 for d in range(16, 1, -1))
+    if impl == "tilelang" and (dim % 64 != 0 or dim > 256 or not tl_group_ok):
+        pytest.skip("Shape routes to Triton fallback outside TileLang L0B/GQA constraints")
+    g = torch.Generator(device="cpu").manual_seed(173 + rows + heads + dim)
+    pool_rows = max(64, width + 8)
+    q = (torch.randn((rows, heads, dim), generator=g, device="cpu") * 0.3).to(
+        torch.bfloat16
+    ).to("npu")
+    k = (torch.randn((pool_rows, kv_heads, dim), generator=g, device="cpu") * 0.3).to(
+        torch.bfloat16
+    ).to("npu")
+    v = (torch.randn((pool_rows, kv_heads, dim), generator=g, device="cpu") * 0.3).to(
+        torch.bfloat16
+    ).to("npu")
+    slots = torch.full((rows, width), -1, dtype=torch.int32, device="npu")
+    if width > 0:
+        lead = min(width, 64)
+        slots[0, :lead] = torch.arange(0, lead, dtype=torch.int32, device="npu")
+        for rr in range(1, rows):
+            valid_cnt = max(1, width - rr * 5) if width > 5 else width
+            slots[rr, :valid_cnt] = torch.randint(
+                0, pool_rows, (valid_cnt,), generator=g, dtype=torch.int32, device="cpu"
+            ).to("npu")
+    args = (q, k, v, slots)
+    saved = [x.clone() for x in args]
+    executor = check_accuracy(qsa_sparse_attention, args=args, standard=STANDARD)
+    out = executor()
+    assert out.shape == q.shape and out.is_contiguous()
+    _assert_unchanged(args, saved)
+
+
 @pytest.mark.extra_checks
 @pytest.mark.parametrize("bad", ["dtype", "heads", "slots_dtype", "kv_layout"])
 def test_qsa_sparse_attention_rejects_metadata(bad):
-    args = list(generate_data())
+    args = list(generate_data(heads=4, kv_heads=2))
     if bad == "dtype":
         args[0] = args[0].float()
     elif bad == "heads":
-        args[0] = args[0][:, :2]
+        args[0] = args[0][:, :3]
     elif bad == "slots_dtype":
         args[3] = args[3].long()
     else:
