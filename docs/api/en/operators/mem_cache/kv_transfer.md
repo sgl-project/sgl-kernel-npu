@@ -93,8 +93,8 @@ The four APIs accept explicit `impl="memfabric_aicpu"` in wheels containing
 
     python3 setup.py --arch-version 2201 --ops kv_exchange,build_kv_sparse_metadata --artifact wheel
 
-The default `--ops all` also discovers both operators. Follow the upstream
-[AICPU build prerequisites](../../../../../python/sgl_kernel_npu/README.md#building-and-installing-aicpu-operators).
+The default `--ops all` also discovers both operators. See the
+[AICPU build prerequisites](../../../../build.md#aicpu).
 
 One AICPU task reads the live NPU page-start indices and generates
 `src` and `dst` (int64 address bits) and `lengths` and `count` (int32).

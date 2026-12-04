@@ -7,7 +7,7 @@
 | `auto` / `ascendc` | Supported implementation | Unsupported |
 | `torch_native` | Independent reference | Unsupported |
 
-See the [build and installation guide](../../../../../python/sgl_kernel_npu/README.md).
+See the [build and installation guide](../../../../build.md).
 This table describes implementation scope, not a new hardware validation result.
 
 ## Signature
@@ -73,8 +73,8 @@ repository's Torch adapter, calling `aclnnSglUpdateOeTokenTableGetWorkspaceSize`
 `aclnnSglUpdateOeTokenTable`. The original table is passed as the ACLNN output and
 returned by the adapter; its Torch schema marks `oe_token_table` and the return
 value with the same `Tensor(a!)` alias. CANN manages tiling and kernel
-dispatch; the old handwritten tiling cache is no longer used. Use the root
-REFACTOR build; `--ops all` includes this operator on arch22. The public wrapper
+dispatch; the old handwritten tiling cache is no longer used. When building from the repository root,
+`--ops all` includes this operator on arch22. The public wrapper
 adds no input normalization or validation.
 
 ## torch_native backend
