@@ -8,11 +8,11 @@
 | `triton_cann920` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-`triton_cann920` 要求 CANN 9.2.x；在其他版本上显式选择会在启动前抛出 `RuntimeError`。
+`triton_cann920` 要求 CANN >= 9.2.0。在更早版本上显式选择会在启动前抛出 `RuntimeError`。
 
 ## 函数签名
 
-`auto` 在 CANN 9.2.x 上选择 `triton_cann920`，其他版本选择 `triton`。
+`auto` 在 CANN >= 9.2.0 上选择 `triton_cann920`，更早版本选择 `triton`。
 
 ```python
 from sgl_kernel_npu.operators.moe import dispatch_probability
@@ -45,7 +45,7 @@ physical = log2phy_map[topk_ids, multinomial(p)]
 | `log2phy_prob` | Tensor | `Required` | 连续 float32 [num_logical,max_copies] 副本概率。 |
 | `log2phy_map` | Tensor | `Required` | 连续 int32/int64 [num_logical,max_copies] 物理 id；`-1` 表示未使用的副本。形状与设备须与 `log2phy_prob` 一致。 |
 | `random_vals` | Tensor \| None | `None` | 可选的连续 float32 [numel(topk_ids)] `[0, 1)` 均匀随机数；省略时自动生成。 |
-| `impl` | str | `'auto'` | auto 在 CANN 9.2.x 上选择 triton_cann920，其他版本选择 triton；也可显式选择后端。 |
+| `impl` | str | `'auto'` | auto 在 CANN >= 9.2.0 上选择 triton_cann920，更早版本选择 triton。也可显式选择后端。 |
 
 | 返回值 | 类型 | 说明 |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ physical = log2phy_map[topk_ids, multinomial(p)]
 ## triton_cann920 后端
 
 - 与 `triton` 契约相同，但把 `num_logical` 与 `max_copies` 作为编译期常量，并用 `tl.trans` 转置常驻表，因此表不需要按 2 的幂填充。
-- `auto` 在 CANN 9.2.x 上选择此后端；在其他版本上显式选择会在启动前被拒绝。
+- `auto` 在 CANN >= 9.2.0 上选择此后端。在更早版本上显式选择会在启动前被拒绝。
 - 表与 gather tile 在启动前同样按 32768 元素的 UB 预算校验。
 
 ## torch_native 后端
