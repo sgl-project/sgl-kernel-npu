@@ -181,31 +181,9 @@ def _state_passing_fwd(
     batch, nchunks, nheads, dim = states.shape
     if chunk_size is None:
         chunk_size = dA_cumsum.shape[-1]
-    else:
-        assert chunk_size == dA_cumsum.shape[-1]
-    assert dA_cumsum.shape == (batch, nheads, nchunks, chunk_size)
-    if initial_states is not None:
-        if is_cont_batched:
-            # - if cu_seqlens is provided, then the initial states
-            #   are used for continuous batching. In which case we
-            #   require seq_idx to be provided
-            assert (
-                seq_idx is not None
-            ), "seq_idx must be provided for continuous batching"
-            # - we also need chunk_offsets to be provided, to account
-            #   for computation of dA_cumsum from the start of the
-            #   sequence
-            assert (
-                chunk_offsets is not None
-            ), "chunk_offsets must be provided for continuous batching"
-        else:
-            # - this is the regular batching case, where initial
-            #   states are used are for each example of the batch.
-            assert initial_states.shape == (batch, nheads, dim)
-
-    if seq_idx is not None:
-        seqlen = seq_idx.shape[-1]
-        assert seq_idx.shape == (batch, seqlen)
+    if is_cont_batched and initial_states is not None:
+        chunk_offsets = chunk_offsets.contiguous()
+    seqlen = seq_idx.shape[-1] if seq_idx is not None else 0
     out_dtype = states.dtype if out_dtype is None else out_dtype
     out = torch.empty(
         (batch, nchunks, nheads, dim), device=states.device, dtype=out_dtype
@@ -213,6 +191,14 @@ def _state_passing_fwd(
     final_states = torch.empty(
         (batch, nheads, dim), device=states.device, dtype=torch.float32
     )
+    if nchunks == 0:
+        if initial_states is None:
+            return out, final_states.zero_()
+        start = initial_states[:1] if is_cont_batched else initial_states
+        return out, final_states.copy_(start)
+    if final_states.numel() == 0:
+        return out, final_states
+
     block_size = min(512, triton.next_power_of_2(dim))
     grid = (triton.cdiv(dim, block_size), batch, nheads)
     with torch.get_device_module(states.device).device(states.device.index):
@@ -227,7 +213,7 @@ def _state_passing_fwd(
             len(chunk_offsets) if chunk_offsets is not None else 0,
             dim,
             nchunks,
-            seqlen if seq_idx is not None else 0,
+            seqlen,
             chunk_size,
             states.stride(0),
             states.stride(1),

@@ -224,6 +224,9 @@
 | [move_intermediate_cache_kda](operators/mamba/move_intermediate_cache_kda.md) | `triton`, `torch_native` |
 | [conv_state_rollback](operators/mamba/conv_state_rollback.md) | `triton`, `torch_native` |
 | [speculative_state_scatter](operators/mamba/speculative_state_scatter.md) | `triton`, `torch_native` |
+| [ssd_bmm_chunk_fwd](operators/mamba/ssd_bmm_chunk_fwd.md) | `triton`, `torch_native` |
+| [ssd_chunk_cumsum_fwd](operators/mamba/ssd_chunk_cumsum_fwd.md) | `triton`, `torch_native` |
+| [ssd_state_passing_fwd](operators/mamba/ssd_state_passing_fwd.md) | `triton`, `torch_native` |
 | [alloc_extend_indices](operators/mem_cache/alloc_extend_indices.md) | `triton`, `torch_native` |
 | [store_kv_cache_prefix_valid](operators/mem_cache/store_kv_cache_prefix_valid.md) | `triton`, `torch_native` |
 | [`create_shm_tensor` / `free_shm`](operators/mem_cache/shm_allocator.md) | HOST C++ (Ascend HAL, ARCH22) |

@@ -8,8 +8,6 @@
 
 # ruff: noqa: E501,SIM102
 
-import math
-
 import torch
 import triton
 import triton.language as tl
@@ -144,14 +142,11 @@ def _bmm_chunk_fwd(a, b, chunk_size, seq_idx=None, causal=False, output_dtype=No
         batch, seqlen, k = a.shape
     else:
         batch, seqlen, ngroups, k = a.shape
-    assert b.shape == a.shape
-    if seq_idx is not None:
-        assert seq_idx.shape == (batch, seqlen)
     if a.stride(-1) != 1 and a.stride(1) != 1:
         a = a.contiguous()
     if b.stride(-1) != 1 and b.stride(1) != 1:
         b = b.contiguous()
-    nchunks = math.ceil(seqlen / chunk_size)
+    nchunks = triton.cdiv(seqlen, chunk_size)
     # Allocates output.
     out_dtype = a.dtype if output_dtype is None else output_dtype
     out = torch.empty(
@@ -163,6 +158,9 @@ def _bmm_chunk_fwd(a, b, chunk_size, seq_idx=None, causal=False, output_dtype=No
         device=a.device,
         dtype=out_dtype,
     )
+    if out.numel() == 0:
+        return out
+
     dot_dtype = (
         tl.bfloat16
         if a.dtype == torch.bfloat16 or b.dtype == torch.bfloat16

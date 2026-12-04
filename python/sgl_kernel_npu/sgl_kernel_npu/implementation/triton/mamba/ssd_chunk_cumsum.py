@@ -8,8 +8,6 @@
 
 # ruff: noqa: E501
 
-import math
-
 import torch
 import triton
 import triton.language as tl
@@ -17,7 +15,12 @@ import triton.language as tl
 
 @triton.jit
 def _softplus(dt):
-    return tl.where(dt <= 20.0, tl.math.log(tl.math.exp(dt) + 1), dt)
+    exp_dt = tl.exp(tl.minimum(dt, 20.0))
+    # The Ascend vector log rounds 1 + exp_dt before taking the log.
+    # Use the cubic expansion of log1p where this loses precision.
+    small = exp_dt * (1.0 + exp_dt * (-0.5 + exp_dt / 3.0))
+    value = tl.where(exp_dt < 0.01, small, tl.log(1.0 + exp_dt))
+    return tl.where(dt <= 20.0, value, dt)
 
 
 @triton.jit
@@ -116,16 +119,16 @@ def _chunk_cumsum_fwd(
     dt, A, chunk_size, dt_bias=None, dt_softplus=False, dt_limit=(0.0, float("inf"))
 ):
     batch, seqlen, nheads = dt.shape
-    assert A.shape == (nheads,)
-    if dt_bias is not None:
-        assert dt_bias.shape == (nheads,)
-    nchunks = math.ceil(seqlen / chunk_size)
+    nchunks = triton.cdiv(seqlen, chunk_size)
     dt_out = torch.empty(
         batch, nheads, nchunks, chunk_size, device=dt.device, dtype=torch.float32
     )
     dA_cumsum = torch.empty(
         batch, nheads, nchunks, chunk_size, device=dt.device, dtype=torch.float32
     )
+    if dt_out.numel() == 0:
+        return dA_cumsum, dt_out
+
     block_heads = min(16, triton.next_power_of_2(nheads))
     grid = (batch, nchunks, triton.cdiv(nheads, block_heads))
     with torch.get_device_module(dt.device).device(dt.device.index):
@@ -156,7 +159,7 @@ def _chunk_cumsum_fwd(
             dA_cumsum.stride(3),
             dt_softplus,
             HAS_DT_BIAS=dt_bias is not None,
-            BLOCK_SIZE_CHUNK=chunk_size,
+            BLOCK_SIZE_CHUNK=triton.next_power_of_2(chunk_size),
             BLOCK_SIZE_H=block_heads,
         )
     return dA_cumsum, dt_out
