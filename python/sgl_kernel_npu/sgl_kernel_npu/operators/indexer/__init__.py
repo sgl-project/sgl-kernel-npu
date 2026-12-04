@@ -6,6 +6,7 @@ from .flash_decode_bnsd_with_topk_idx import flash_decode_bnsd_with_topk_idx
 from .flash_prefill_bnsd_indexer import flash_prefill_bnsd_indexer
 from .flash_prefill_bnsd_with_topk_idx import flash_prefill_bnsd_with_topk_idx
 from .fused_lightning_indexer_manage import fused_lightning_indexer_manage
+from .fused_prepare_lim_metadata import fused_prepare_lim_metadata
 from .fused_quant_lightning_indexer_manage_full_visible import (
     fused_quant_lightning_indexer_manage_full_visible,
 )
@@ -48,6 +49,7 @@ __all__ = [
     "fused_lightning_indexer_manage",
     "flash_prefill_bnsd_indexer",
     "flash_prefill_bnsd_with_topk_idx",
+    "fused_prepare_lim_metadata",
     "fused_quant_lightning_indexer_manage_full_visible",
     "kpool_indexer_prepare_decode_input",
     "pack_pool_key_indexer_indices",
