@@ -33,7 +33,6 @@ def sparse_flash_attention(
     next_tokens=9223372036854775807,
     attention_mode=2,
     return_softmax_lse=False,
-    return_fp32_out=False,
     impl="auto",
 ):
     ...
@@ -89,12 +88,11 @@ AscendC Kernel 仅支持 `D = 512`、`D_rope = 64`、`N2 = 1`，且 `N1` 取值
 | `pre_tokens`、`next_tokens` | — | int / `INT64_MAX` | 因果窗口边界。 |
 | `attention_mode` | — | int / `2` | 仅支持 `2`（MLA）。 |
 | `return_softmax_lse` | — | `False` | 是否返回 softmax max/sum。 |
-| `return_fp32_out` | — | `False` | 以 FP32 返回局部注意力输出。支持 arch22 上的 AscendC 后端，输入为 BF16，Query 为 TND，KV 为 PA_BSND。 |
 | `impl` | — | `"auto"` | 仅关键字参数：`auto`、`ascendc`、`cce`、`torch_native`。 |
 
 | 返回值 | 形状 | 类型 |
 | --- | --- | --- |
-| `attention_out` | 同 `query` | 默认为 `query` 的 dtype，`return_fp32_out=True` 时为 FP32。 |
+| `attention_out` | 同 `query` | 下述 BF16 分页 LSE 路径为 FP32，其余情况与 `query` 相同。 |
 | `softmax_max` | `[N2, T, N1/N2]`（TND）或 `[B, N2, S1, N1/N2]`（BSND） | FP32 |
 | `softmax_sum` | 同 `softmax_max` | FP32 |
 
@@ -105,6 +103,8 @@ AscendC Kernel 仅支持 `D = 512`、`D_rope = 64`、`N2 = 1`，且 `N1` 取值
   `softmax_max + log(softmax_sum)` 即自然对数 LSE。
 - `torch_native` 参考实现覆盖 `sparse_mode=0`、`attention_mode=2`，即 DSA
   生产链路使用的组合。
+
+arch22 AscendC 上，输入为 BF16、Query 为 TND、KV 为 PA_BSND 且开启 `return_softmax_lse=True` 时，返回 FP32 局部注意力输出，供跨 rank 归并。
 
 ## CCE 后端（仅 arch35）
 

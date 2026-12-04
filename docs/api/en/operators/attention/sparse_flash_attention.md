@@ -33,7 +33,6 @@ def sparse_flash_attention(
     next_tokens=9223372036854775807,
     attention_mode=2,
     return_softmax_lse=False,
-    return_fp32_out=False,
     impl="auto",
 ):
     ...
@@ -91,12 +90,11 @@ TND, `N1`/`N2` the query/KV head counts, `D` the non-rope head dimension and
 | `pre_tokens`, `next_tokens` | — | int / `INT64_MAX` | Causal window bounds. |
 | `attention_mode` | — | int / `2` | `2` (MLA) only. |
 | `return_softmax_lse` | — | `False` | Also return the softmax max/sum split. |
-| `return_fp32_out` | — | `False` | Return the local attention output in FP32. Supported by the AscendC backend on arch22 with BF16 inputs, TND query and PA_BSND KV. |
 | `impl` | — | `"auto"` | Keyword-only: `auto`, `ascendc`, `cce`, `torch_native`. |
 
 | Return | Shape | Dtype |
 | --- | --- | --- |
-| `attention_out` | Same as `query` | Same as `query` by default, or FP32 with `return_fp32_out=True`. |
+| `attention_out` | Same as `query` | FP32 for the paged BF16 LSE case described below. Otherwise matches `query`. |
 | `softmax_max` | `[N2, T, N1/N2]` (TND) or `[B, N2, S1, N1/N2]` (BSND) | FP32 |
 | `softmax_sum` | Same as `softmax_max` | FP32 |
 
@@ -107,6 +105,8 @@ Usage notes:
   true; `softmax_max + log(softmax_sum)` is the natural-log LSE.
 - The `torch_native` reference covers `sparse_mode=0` and `attention_mode=2`,
   which is the DSA production path.
+
+On arch22 AscendC, a BF16 call with TND query, PA_BSND KV and `return_softmax_lse=True` returns the local attention output in FP32 for cross-rank merging.
 
 ## CCE backend (arch35 only)
 

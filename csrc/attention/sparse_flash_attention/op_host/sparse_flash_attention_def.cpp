@@ -90,7 +90,6 @@ public:
         this->Attr("next_tokens").AttrType(OPTIONAL).Int(INT64_MAX);
         this->Attr("attention_mode").AttrType(OPTIONAL).Int(static_cast<int64_t>(2));
         this->Attr("return_softmax_lse").AttrType(OPTIONAL).Bool(false);
-        this->Attr("return_fp32_out").AttrType(OPTIONAL).Bool(false);
         for (const auto *config : SGL_CANN_CONFIGS) {
             this->AICore().AddConfig(config);
         }

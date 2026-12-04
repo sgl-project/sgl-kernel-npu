@@ -15,6 +15,7 @@
 #include <array>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -68,7 +69,7 @@ c10::optional<at::Tensor> ContiguousOptional(const c10::optional<at::Tensor> &te
 
 std::tuple<at::Tensor, at::Tensor, at::Tensor> MakeOutputs(const at::Tensor &query, const at::Tensor &key,
                                                            c10::string_view layout_query, c10::string_view layout_kv,
-                                                           bool return_softmax_lse, bool return_fp32_out)
+                                                           bool return_softmax_lse, bool fp32_out)
 {
     TORCH_CHECK(query.scalar_type() == at::kHalf || query.scalar_type() == at::kBFloat16,
                 "sparse_flash_attention: query must be float16 or bfloat16");
@@ -82,7 +83,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> MakeOutputs(const at::Tensor &que
     TORCH_CHECK(query.numel() > 0, "query must not be empty");
     TORCH_CHECK(key.numel() > 0, "key must not be empty");
 
-    const auto output_options = return_fp32_out ? query.options().dtype(at::kFloat) : query.options();
+    const auto output_options = fp32_out ? query.options().dtype(at::kFloat) : query.options();
     at::Tensor attention_out;
     at::Tensor softmax_max;
     at::Tensor softmax_sum;
@@ -131,7 +132,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     const c10::optional<at::Tensor> &actual_seq_lengths_query, const c10::optional<at::Tensor> &actual_seq_lengths_kv,
     const c10::optional<at::Tensor> &query_rope, const c10::optional<at::Tensor> &key_rope, int64_t sparse_block_size,
     c10::string_view layout_query, c10::string_view layout_kv, int64_t sparse_mode, int64_t pre_tokens,
-    int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse, bool return_fp32_out, bool packedKv)
+    int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse, bool packedKv)
 {
     const auto query_input = query.contiguous();
     const auto key_input = key.contiguous();
@@ -174,8 +175,14 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     const std::string query_layout(layout_query);
     const std::string kv_layout(layout_kv);
     const c10::DeviceGuard deviceGuard(query_input.device());
+    bool fp32Out = false;
+    if (return_softmax_lse && query_input.scalar_type() == at::kBFloat16 && key_input.scalar_type() == at::kBFloat16 &&
+        query_layout == "TND" && kv_layout == "PA_BSND") {
+        const char *socName = aclrtGetSocName();
+        fp32Out = socName && std::string_view(socName).substr(0, 9) == "Ascend910";
+    }
     auto [attention_out, softmax_max, softmax_sum] =
-        MakeOutputs(query_input, key_input, query_layout, kv_layout, return_softmax_lse, return_fp32_out);
+        MakeOutputs(query_input, key_input, query_layout, kv_layout, return_softmax_lse, fp32Out);
 
     auto descriptor = [](const at::Tensor &tensor) { return sgl_cann::tensor_descriptor(tensor, ToAclType(tensor)); };
     auto optionalDescriptor = [&descriptor](const c10::optional<at::Tensor> &tensor) -> std::shared_ptr<aclTensor> {
@@ -208,12 +215,12 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     std::string layoutKvString(kv_layout);
     uint64_t workspaceSize = 0;
     aclOpExecutor *executor = nullptr;
-    const auto status = workspaceQuery(
-        queryDesc.get(), keyDesc.get(), valueDesc.get(), sparseIndicesDesc.get(), blockTableDesc.get(),
-        actualSeqLengthsQueryDesc.get(), actualSeqLengthsKvDesc.get(), queryRopeDesc.get(), keyRopeDesc.get(),
-        static_cast<float>(scale_value), sparse_block_size, layoutQueryString.data(), layoutKvString.data(),
-        sparse_mode, pre_tokens, next_tokens, attention_mode, return_softmax_lse, return_fp32_out,
-        attentionOutDesc.get(), softmaxMaxDesc.get(), softmaxSumDesc.get(), &workspaceSize, &executor);
+    const auto status =
+        workspaceQuery(queryDesc.get(), keyDesc.get(), valueDesc.get(), sparseIndicesDesc.get(), blockTableDesc.get(),
+                       actualSeqLengthsQueryDesc.get(), actualSeqLengthsKvDesc.get(), queryRopeDesc.get(),
+                       keyRopeDesc.get(), static_cast<float>(scale_value), sparse_block_size, layoutQueryString.data(),
+                       layoutKvString.data(), sparse_mode, pre_tokens, next_tokens, attention_mode, return_softmax_lse,
+                       attentionOutDesc.get(), softmaxMaxDesc.get(), softmaxSumDesc.get(), &workspaceSize, &executor);
     TORCH_CHECK(status == ACL_SUCCESS, "sparse_flash_attention workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(workspaceSize <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
                 "ACLNN workspace size exceeds the Tensor allocation limit");
@@ -258,12 +265,12 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_sparse_flash_attention(
     const c10::optional<at::Tensor> &actual_seq_lengths_query, const c10::optional<at::Tensor> &actual_seq_lengths_kv,
     const c10::optional<at::Tensor> &query_rope, const c10::optional<at::Tensor> &key_rope, int64_t sparse_block_size,
     c10::string_view layout_query, c10::string_view layout_kv, int64_t sparse_mode, int64_t pre_tokens,
-    int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse, bool return_fp32_out)
+    int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse)
 {
     return sparse_flash_attention_impl(query, key, value, sparse_indices, scale_value, block_table,
                                        actual_seq_lengths_query, actual_seq_lengths_kv, query_rope, key_rope,
                                        sparse_block_size, layout_query, layout_kv, sparse_mode, pre_tokens, next_tokens,
-                                       attention_mode, return_softmax_lse, return_fp32_out, false);
+                                       attention_mode, return_softmax_lse, false);
 }
 
 std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attention(
@@ -289,7 +296,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
         hasRope ? query_rope : at::zeros({query.size(0), query.size(1), kSfaPackedKvRopeDim}, query.options());
     return sparse_flash_attention_impl(query, packed_kv, packed_kv, sparse_indices, scale_value, block_table,
                                        actual_seq_lengths_query, actual_seq_lengths_kv, ropeInput, c10::nullopt, 1,
-                                       "TND", "PA_BSND", 0, INT64_MAX, INT64_MAX, 2, return_softmax_lse, false, true);
+                                       "TND", "PA_BSND", 0, INT64_MAX, INT64_MAX, 2, return_softmax_lse, true);
 }
 
 }  // namespace
@@ -302,7 +309,7 @@ TORCH_LIBRARY_FRAGMENT(npu, m)
         "Tensor? actual_seq_lengths_kv=None, Tensor? query_rope=None, Tensor? key_rope=None, "
         "int sparse_block_size=1, str layout_query='BSND', str layout_kv='BSND', int sparse_mode=3, "
         "int pre_tokens=9223372036854775807, int next_tokens=9223372036854775807, "
-        "int attention_mode=2, bool return_softmax_lse=False, bool return_fp32_out=False) "
+        "int attention_mode=2, bool return_softmax_lse=False) "
         "-> (Tensor attention_out, Tensor softmax_max, Tensor softmax_sum)");
     m.def(
         "kv_quant_sparse_flash_attention(Tensor query, Tensor query_rope, Tensor packed_kv, "

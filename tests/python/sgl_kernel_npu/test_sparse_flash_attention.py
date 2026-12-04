@@ -71,7 +71,7 @@ def _is_a5():
     return torch.npu.is_available() and "950" in torch.npu.get_device_name(0)
 
 
-def _dense_reference(inputs):
+def _dense_reference(inputs, output_dtype=torch.bfloat16):
     query = torch.cat((inputs["query"], inputs["query_rope"]), dim=-1).float()
     key_nope = inputs["key"]
     key_rope = inputs["key_rope"]
@@ -84,7 +84,17 @@ def _dense_reference(inputs):
     value = value.reshape(-1, 1, 512).float()
     scores = torch.einsum("qhd,shd->qhs", query, key) * inputs["scale_value"]
     return torch.einsum("qhs,shd->qhd", torch.softmax(scores, dim=-1), value).to(
-        torch.bfloat16
+        output_dtype
+    )
+
+
+def _dcp_output_dtype():
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    return (
+        torch.float32
+        if get_hardware().generation == Generation.ARCH22
+        else torch.bfloat16
     )
 
 
@@ -139,7 +149,9 @@ def test_dsa_dcp_lse_matches_dense_reference():
     expected_lse = torch.logsumexp(scores, dim=-1)
     actual_lse = (softmax_max + torch.log(softmax_sum)).squeeze(0)
 
-    torch.testing.assert_close(output, _dense_reference(inputs), rtol=1e-2, atol=1e-2)
+    torch.testing.assert_close(
+        output, _dense_reference(inputs, _dcp_output_dtype()), rtol=1e-2, atol=1e-2
+    )
     torch.testing.assert_close(actual_lse, expected_lse, rtol=1e-3, atol=1e-3)
 
 
@@ -222,7 +234,10 @@ def test_dsa_dcp_lse_npu_graph_replay_matches_reference():
     graph.replay()
     torch.npu.synchronize()
     torch.testing.assert_close(
-        graph_output, _dense_reference(staging), rtol=1e-2, atol=1e-2
+        graph_output,
+        _dense_reference(staging, _dcp_output_dtype()),
+        rtol=1e-2,
+        atol=1e-2,
     )
 
     query = torch.cat((staging["query"], staging["query_rope"]), dim=-1).float()

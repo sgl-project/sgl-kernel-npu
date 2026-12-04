@@ -976,12 +976,9 @@ ge::graphStatus SFATilingCheck::CheckSoftmaxSumShape()
 
 ge::graphStatus SFATilingCheck::CheckAttenOut()
 {
-    const bool fp32Out = opParamInfo_.returnFp32Out && *opParamInfo_.returnFp32Out;
-    OP_CHECK_IF(
-        fp32Out && (npuArch_ != NpuArch::DAV_2201 || inputQType_ != ge::DT_BF16 || inputKvType_ != ge::DT_BF16 ||
-                    qLayout_ != SFALayout::TND || kvLayout_ != SFALayout::PA_BSND),
-        OP_LOGE(opName_, "return_fp32_out requires arch22 with BF16 inputs, TND query and PA_BSND KV."),
-        return ge::GRAPH_FAILED);
+    const bool fp32Out = npuArch_ == NpuArch::DAV_2201 && *opParamInfo_.returnSoftmaxLse &&
+                         inputQType_ == ge::DT_BF16 && inputKvType_ == ge::DT_BF16 && qLayout_ == SFALayout::TND &&
+                         kvLayout_ == SFALayout::PA_BSND;
     const auto expectedOutType = fp32Out ? ge::DT_FLOAT : inputQType_;
     if (ge::GRAPH_SUCCESS !=
             CheckDTypeConsistency(opParamInfo_.attenOut.desc->GetDataType(), expectedOutType, ATTEN_OUT_NAME) ||
@@ -1606,7 +1603,6 @@ ge::graphStatus SFAInfoParser::GetAttrParaInfo()
     opParamInfo_.nextTokens = attrs->GetAttrPointer<int64_t>(NEXT_TOKENS_ATTR_INDEX);
     opParamInfo_.attentionMode = attrs->GetAttrPointer<int64_t>(ATTENTION_MODE_ATTR_INDEX);
     opParamInfo_.returnSoftmaxLse = attrs->GetAttrPointer<bool>(RETURN_SOFTMAX_LSE_ATTR_INDEX);
-    opParamInfo_.returnFp32Out = attrs->GetAttrPointer<bool>(RETURN_FP32_OUT_ATTR_INDEX);
     return ge::GRAPH_SUCCESS;
 }
 

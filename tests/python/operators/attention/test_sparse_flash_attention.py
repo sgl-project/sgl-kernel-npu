@@ -36,6 +36,23 @@ ROPE_DIM = 64
 BLOCK_SIZE = 16
 
 
+def _arch22_fp32_lse(data):
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    return (
+        data["query"].dtype == torch.bfloat16
+        and data["layout_query"] == "TND"
+        and data["layout_kv"] == "PA_BSND"
+        and data["return_softmax_lse"]
+        and get_hardware().generation == Generation.ARCH22
+    )
+
+
+def _as_bf16_output(result):
+    output, *lse = result
+    return output.to(torch.bfloat16), *lse
+
+
 def _randn(generator, shape, dtype, scale=1.0):
     value = torch.randn(shape, generator=generator, device="cpu") * scale
     return value.to(dtype).npu()
@@ -172,7 +189,12 @@ def test_sparse_flash_attention_layouts(
         q_len=2 if layout_query == "BSND" else 1,
         return_softmax_lse=return_softmax_lse,
     )
-    executor = check_accuracy(sparse_flash_attention, kwargs=data, standard=_STANDARD)
+    executor = check_accuracy(
+        sparse_flash_attention,
+        kwargs=data,
+        standard=_STANDARD,
+        result_transform=_as_bf16_output if _arch22_fp32_lse(data) else None,
+    )
     check_performance(
         executor,
         enable_perf=return_softmax_lse
@@ -188,14 +210,14 @@ def test_sparse_flash_attention_fp32_local_output():
         pytest.skip("FP32 local SFA output requires arch22")
 
     data = generate_data(torch.bfloat16, tokens=5, return_softmax_lse=True)
-    original, original_max, original_sum = sparse_flash_attention(**data)
-    wide, wide_max, wide_sum = sparse_flash_attention(**data, return_fp32_out=True)
+    wide, maximum, total = sparse_flash_attention(**data, impl="ascendc")
+    original, _, _ = sparse_flash_attention(
+        **{**data, "return_softmax_lse": False}, impl="ascendc"
+    )
 
     assert original.dtype == torch.bfloat16
-    assert wide.dtype == torch.float32
+    assert wide.dtype == maximum.dtype == total.dtype == torch.float32
     torch.testing.assert_close(wide.to(torch.bfloat16), original, atol=0, rtol=0)
-    torch.testing.assert_close(wide_max, original_max, atol=0, rtol=0)
-    torch.testing.assert_close(wide_sum, original_sum, atol=0, rtol=0)
     assert not torch.equal(wide, original.float())
 
 
@@ -229,6 +251,9 @@ def test_sparse_flash_attention_padded_indices(dtype, selected):
     out, softmax_max, softmax_sum = executor()
 
     tolerance = _STANDARD[str(dtype)]
+    if _arch22_fp32_lse(data):
+        assert out.dtype == torch.float32
+        out = out.to(dtype)
     torch.testing.assert_close(out, reference[0], **vars(tolerance))
 
     lse = softmax_max.float() + torch.log(softmax_sum.float())
@@ -264,7 +289,12 @@ def test_sparse_flash_attention_grouped_heads(dtype):
         tokens=2,
         return_softmax_lse=True,
     )
-    check_accuracy(sparse_flash_attention, kwargs=data, standard=_STANDARD)
+    check_accuracy(
+        sparse_flash_attention,
+        kwargs=data,
+        standard=_STANDARD,
+        result_transform=_as_bf16_output if _arch22_fp32_lse(data) else None,
+    )
 
 
 @pytest.mark.parametrize("heads", [16, 32, 64, 128])
