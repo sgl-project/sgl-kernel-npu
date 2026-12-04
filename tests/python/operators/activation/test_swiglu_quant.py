@@ -104,12 +104,39 @@ def replay_groups(rows, group_list_type):
     return counts.cumsum(0) if group_list_type == 0 else counts
 
 
-def generate_replay_data(capacity, group_list_type):
+def generate_replay_data(capacity, group_list_type, rows=48):
     torch.manual_seed(23)
     x = torch.full((capacity, 4608), float("nan"), device="npu", dtype=torch.bfloat16)
-    x[:48].copy_((torch.randn(48, 4608) * 6).to(x))
+    x[:rows].copy_((torch.randn(rows, 4608) * 6).to(x))
     x[0].zero_()
-    return x, replay_groups(48, group_list_type).to(x.device)
+    return x, replay_groups(rows, group_list_type).to(x.device)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "group_list_type,capacity,rows",
+    [
+        pytest.param(1, 3072, 48, id="arch35-decode-counts-48-active"),
+        pytest.param(0, 12288, 4096, id="arch35-prefill-cumsum-4096-active"),
+    ],
+)
+def test_arch35_clipped_swiglu_quant_perf(group_list_type, capacity, rows):
+    pytest.importorskip("torch_npu")
+    from sgl_kernel_npu.operators.activation import swiglu_quant
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation != Generation.ARCH35:
+        pytest.skip("arch35 standalone operator benchmark")
+
+    x, groups = generate_replay_data(capacity, group_list_type, rows)
+    executor = check_accuracy(
+        swiglu_quant,
+        args=(x, groups, group_list_type),
+        kwargs={"limit": 10.0, "clamp_before_silu": True},
+        standard=quant_standard,
+        result_transform=lambda outputs: tuple(t[:rows] for t in outputs),
+    )
+    check_performance(executor, enable_perf=True)
 
 
 @pytest.mark.parametrize(
