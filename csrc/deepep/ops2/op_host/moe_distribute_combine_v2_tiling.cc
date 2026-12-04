@@ -3,12 +3,14 @@
  * \brief
  */
 
+#include <algorithm>
 #include <queue>
 #include <vector>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <cstring>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -869,6 +871,79 @@ static void PrintTilingDataInfo(const char *nodeName, MoeDistributeCombineV2Tili
     OP_LOGD(nodeName, "totalWinSize is %lu.", tilingData.moeDistributeCombineV2Info.totalWinSize);
 }
 
+static uint32_t ParsePositiveAivCount(const char *value)
+{
+    if (value == nullptr || *value < '0' || *value > '9') {
+        return 0;
+    }
+    char *end = nullptr;
+    const auto count = std::strtoull(value, &end, 10);
+    return *end == '\0' && count <= UINT32_MAX ? static_cast<uint32_t>(count) : 0U;
+}
+
+static ge::graphStatus SetCombinePackTiling(gert::TilingContext *context, MoeDistributeCombineV2Info &info,
+                                            uint64_t tilingKey)
+{
+    const char *nodeName = context->GetNodeName();
+    const char *totalEnv = std::getenv("DEEP_EP_COMBINE_AIV_NUM");
+    const bool use20Aivs = totalEnv != nullptr && std::strcmp(totalEnv, "20") == 0;
+    OP_TILING_CHECK(totalEnv != nullptr && !use20Aivs && std::strcmp(totalEnv, "40") != 0,
+                    OP_LOGE(nodeName, "DEEP_EP_COMBINE_AIV_NUM must be 20 or 40, got '%s'.", totalEnv),
+                    return ge::GRAPH_FAILED);
+    const uint32_t aivs = use20Aivs ? 20U : 40U;
+    OP_TILING_CHECK(aivs > info.aivNum,
+                    OP_LOGE(nodeName, "Combine requires %u AIVs, platform has %u.", aivs, info.aivNum),
+                    return ge::GRAPH_FAILED);
+
+    const uint32_t servers = info.epWorldSize / RANK_NUM_PER_NODE_A2;
+    const bool layered = tilingKey == TILING_KEY_LAYERED_COMM_A2 ||
+                         tilingKey == TILING_KEY_LAYERED_COMM_A2 + TILING_KEY_INT8_COMM_QUANT_A2;
+    // The stock layout has eight submitter slots after the first 32 packing slots.
+    OP_TILING_CHECK(layered && servers > 8U,
+                    OP_LOGE(nodeName, "A2 layered Combine supports at most 8 servers, got %u.", servers),
+                    return ge::GRAPH_FAILED);
+
+    const char *localEnv = std::getenv("DEEP_EP_COMBINE_LOCAL_PACK_AIV_NUM");
+    const char *remoteEnv = std::getenv("DEEP_EP_COMBINE_REMOTE_PACK_AIV_NUM");
+    const bool explicitSplit = localEnv != nullptr || remoteEnv != nullptr;
+    info.reserved[0] = 0;  // Zero selects the original packing layout.
+    info.aivNum = aivs;
+    if (!use20Aivs) {
+        OP_TILING_CHECK(explicitSplit,
+                        OP_LOGE(nodeName, "Custom local/remote packing requires DEEP_EP_COMBINE_AIV_NUM=20."),
+                        return ge::GRAPH_FAILED);
+        return ge::GRAPH_SUCCESS;
+    }
+
+    const auto *input = context->GetInputDesc(EXPAND_X_INDEX);
+    OP_TILING_CHECK(
+        tilingKey != TILING_KEY_LAYERED_COMM_A2 || servers < 2U || input == nullptr ||
+            input->GetDataType() != ge::DT_BF16,
+        OP_LOGE(nodeName, "20-AIV Combine requires multi-server A2 layered communication with unquantized BF16."),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        info.globalBs == 0U || info.globalBs % info.epWorldSize != 0U || info.globalBs / info.epWorldSize < info.bs,
+        OP_LOGE(nodeName, "Invalid BF16 Combine Dispatch capacity: globalBs=%u EP=%u bs=%u.", info.globalBs,
+                info.epWorldSize, info.bs),
+        return ge::GRAPH_FAILED);
+
+    // Each destination, including the local server, needs one submitter. Give an odd packing core to the remote side.
+    const uint32_t pack = aivs - servers;
+    uint32_t remote = std::max(servers - 1U, (pack + 1U) / 2U);
+    if (explicitSplit) {
+        const uint32_t local = ParsePositiveAivCount(localEnv);
+        remote = ParsePositiveAivCount(remoteEnv);
+        OP_TILING_CHECK(local == 0U || remote < servers - 1U || static_cast<uint64_t>(local) + remote != pack,
+                        OP_LOGE(nodeName,
+                                "Set both DEEP_EP_COMBINE_LOCAL_PACK_AIV_NUM and DEEP_EP_COMBINE_REMOTE_PACK_AIV_NUM. "
+                                "EP%u requires local >= 1, remote >= %u and local + remote = %u (got %u and %u).",
+                                info.epWorldSize, servers - 1U, pack, local, remote),
+                        return ge::GRAPH_FAILED);
+    }
+    info.reserved[0] = static_cast<int8_t>(remote);
+    return ge::GRAPH_SUCCESS;
+}
+
 static ge::graphStatus MoeDistributeCombineA2SingleTilingFuncImpl(gert::TilingContext *context)
 {
     const char *nodeName = context->GetNodeName();
@@ -959,15 +1034,19 @@ static ge::graphStatus MoeDistributeCombineA2SingleTilingFuncImpl(gert::TilingCo
     uint32_t blockDim = 1U;
 
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
-    uint64_t aivNum = ascendcPlatform.GetCoreNumAiv();
+    auto &info = tilingData->moeDistributeCombineV2Info;
+    info.aivNum = ascendcPlatform.GetCoreNumAiv();
+    if (SetCombinePackTiling(context, info, tilingKey) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    const uint32_t aivNum = info.aivNum;
     uint64_t ubSize = 0UL;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     blockDim = ascendcPlatform.CalcTschBlockDim(aivNum, 0, aivNum);
     context->SetBlockDim(blockDim);
-    tilingData->moeDistributeCombineV2Info.aivNum = aivNum;
     tilingData->moeDistributeCombineV2Info.totalUbSize = ubSize;
     context->SetScheduleMode(1);  // 设置为batch mode模式，所有核同时启动
-    OP_LOGD(nodeName, "blockdim = %u, aivNum = %lu, ubsize = %lu", blockDim, aivNum, ubSize);
+    OP_LOGD(nodeName, "blockdim = %u, aivNum = %u, ubsize = %lu", blockDim, aivNum, ubSize);
     PrintTilingDataInfo(nodeName, *tilingData);
 
     return ge::GRAPH_SUCCESS;
@@ -1371,15 +1450,18 @@ static ge::graphStatus MoeDistributeCombineA2TilingFuncImpl(gert::TilingContext 
                                                     "MoeDistributeCombineV2 GetPlatformInfoAndSetTiling Failed"),
                     return ge::GRAPH_FAILED);
 
-    uint32_t blockDim = 1U;
+    // Select the kernel for the communication topology and quantization mode before choosing the packing layout.
+    const uint64_t tilingKey = MoeDistributeCombineA2CalcTilingKey(context, isLayered, commQuantMode);
+    if (SetCombinePackTiling(context, info, tilingKey) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    // Calculate blockDim from the resulting AIV count so the launch matches the kernel layout.
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
-    uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
-    blockDim = ascendcPlatform.CalcTschBlockDim(aivNum, 0, aivNum);
+    const uint32_t blockDim = ascendcPlatform.CalcTschBlockDim(info.aivNum, 0, info.aivNum);
     context->SetBlockDim(blockDim);
     context->SetAicpuBlockDim(AICPU_BLOCK_DIM_A2);
-
-    uint64_t tilingKey = MoeDistributeCombineA2CalcTilingKey(context, isLayered, commQuantMode);
     context->SetTilingKey(tilingKey);
+
     // 2. workspace
     size_t *workSpaces = context->GetWorkspaceSizes(1);
     OP_TILING_CHECK(workSpaces == nullptr, VECTOR_INNER_ERR_REPORT_TILIING(nodeName, "workSpaces is nullptr."),
@@ -1401,6 +1483,18 @@ static ge::graphStatus MoeDistributeCombineA2TilingFuncImpl(gert::TilingContext 
     mc2CcTilingConfig.GetTiling(tilingData->mc2InitTiling);
     mc2CcTilingConfig.GetTiling(tilingData->mc2CcTiling);
 
+    if (info.reserved[0] > 0) {
+        static std::once_flag firstAdaptiveTiling;
+        std::call_once(firstAdaptiveTiling, [&]() {
+            const uint32_t remote = static_cast<uint32_t>(info.reserved[0]);
+            const uint32_t servers = info.epWorldSize / RANK_NUM_PER_NODE_A2;
+            std::fprintf(stderr,
+                         "[DeepEP Combine] mode=adaptive epRank=%u servers=%u aiv=%u local_pack=%u "
+                         "remote_pack=%u submit=%u blockDim=%u\n",
+                         info.epRankId, servers, info.aivNum, info.aivNum - servers - remote, remote, servers,
+                         blockDim);
+        });
+    }
     return ge::GRAPH_SUCCESS;
 }
 
