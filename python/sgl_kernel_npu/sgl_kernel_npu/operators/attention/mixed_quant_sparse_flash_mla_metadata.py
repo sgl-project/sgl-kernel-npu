@@ -6,10 +6,10 @@ from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
-# Fixed metadata ABI: CANN 9.1's SAS_META_SIZE and the bundled CANN 9.2
-# mixed-quant metadata producer use 1024 int32 entries (4096 bytes).
 # Graph setup queries this count to allocate buffers without running the producer.
-_MIXED_QUANT_SPARSE_FLASH_MLA_METADATA_INT32_COUNT = 1024
+_BUNDLED_METADATA_INT32_COUNT = 1024
+# The system binding allocates MQSMLA_METADATA_SIZE int32 entries.
+_CANN_930_METADATA_INT32_COUNT = 2048
 _cann_930_fn = None
 _cann_920_fn = None
 _cann_910_fn = None
@@ -19,10 +19,10 @@ _torch_native_fn = None
 def get_mixed_quant_sparse_flash_mla_metadata_size():
     """Return metadata length in int32 elements without launching a kernel."""
     cann_version = detect_cann_version()
-    if cann_version.startswith("9.1."):
-        return _MIXED_QUANT_SPARSE_FLASH_MLA_METADATA_INT32_COUNT
-    if cann_version.startswith(("9.2.", "9.3.")):
-        return _MIXED_QUANT_SPARSE_FLASH_MLA_METADATA_INT32_COUNT
+    if cann_version.startswith(("9.1.", "9.2.")):
+        return _BUNDLED_METADATA_INT32_COUNT
+    if cann_version.startswith("9.3."):
+        return _CANN_930_METADATA_INT32_COUNT
     raise RuntimeError(
         f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
