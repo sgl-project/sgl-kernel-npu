@@ -1,6 +1,6 @@
 """Public LPLB physical-expert dispatch."""
 
-from ...utils.cann import detect_cann_version
+from ...utils.cann import cann_version_at_least, detect_cann_version
 from ...utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
@@ -11,7 +11,9 @@ _torch_native_fn = None
 @register_impl("moe.lplb.dispatch_probability", "auto")
 def _auto_impl(topk_ids, log2phy_prob, log2phy_map, random_vals=None):
     cann_version = detect_cann_version()
-    backend = "triton_cann920" if cann_version.startswith("9.2.") else "triton"
+    backend = (
+        "triton_cann920" if cann_version_at_least(cann_version, (9, 2, 0)) else "triton"
+    )
     return get_impl_by_name("moe.lplb.dispatch_probability", backend)(
         topk_ids, log2phy_prob, log2phy_map, random_vals
     )
@@ -32,9 +34,9 @@ def _triton_impl(topk_ids, log2phy_prob, log2phy_map, random_vals=None):
 @register_impl("moe.lplb.dispatch_probability", "triton_cann920")
 def _triton_cann920_impl(topk_ids, log2phy_prob, log2phy_map, random_vals=None):
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version_at_least(cann_version, (9, 2, 0)):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN >= 9.2.0, got {cann_version}"
         )
     global _triton_cann920_fn
     if _triton_cann920_fn is None:
@@ -64,8 +66,8 @@ def dispatch_probability(
 ):
     """Sample one physical expert per ``(token, slot)`` by inverse CDF.
 
-    The default impl="auto" selects triton_cann920 on CANN 9.2.x and triton on
-    other releases. Rows of ``log2phy_prob`` that sum to zero fall back to a
+    The default impl="auto" selects triton_cann920 on CANN >= 9.2.0 and triton
+    on older releases. Rows of ``log2phy_prob`` that sum to zero fall back to a
     uniform choice over the valid replicas (``log2phy_map != -1``).
 
     Args:
