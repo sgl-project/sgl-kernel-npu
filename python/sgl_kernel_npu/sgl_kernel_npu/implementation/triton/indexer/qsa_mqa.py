@@ -42,25 +42,29 @@ def _compute_cores(device_index):
     return cores
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["R", "W", "L", "PROGRAMS"])
 def _score(
     Q,
     K,
     First,
     Last,
     Out,
-    R: tl.constexpr,
-    W: tl.constexpr,
-    L: tl.constexpr,
+    R,
+    W,
+    L,
     PAGED: tl.constexpr,
     BQ: tl.constexpr,
     BN: tl.constexpr,
     HQ: tl.constexpr,
-    PROGRAMS: tl.constexpr,
+    PROGRAMS,
 ):
-    for tile in range(tl.program_id(0), tl.cdiv(R, BQ) * tl.cdiv(W, BN), PROGRAMS):
-        row_base = (tile // tl.cdiv(W, BN)) * BQ
-        col_tile = tile % tl.cdiv(W, BN)
+    col_tiles = tl.cdiv(W, BN)
+    total_tiles = tl.cdiv(R, BQ) * col_tiles
+    W64 = W.to(tl.int64)
+    L64 = L.to(tl.int64)
+    for tile in range(tl.program_id(0), total_tiles, PROGRAMS):
+        row_base = (tile // col_tiles) * BQ
+        col_tile = tile % col_tiles
         cols = col_tile * BN + tl.arange(0, BN)
         dims = tl.arange(0, 128)
         heads = tl.arange(0, HQ)
@@ -70,9 +74,9 @@ def _score(
             valid = (cols < W) & (cols < length)
             result = tl.full((BN,), -float("inf"), tl.float32)
             if col_tile * BN < length:
-                pages = tl.load(First + row_base * L + cols // 16, valid, other=0).to(
-                    tl.int64
-                )
+                pages = tl.load(
+                    First + row_base.to(tl.int64) * L64 + cols // 16, valid, other=0
+                ).to(tl.int64)
                 k = tl.load(
                     K
                     + (pages[:, None] * 16 + cols[:, None] % 16) * 128
@@ -91,7 +95,7 @@ def _score(
                 scores = tl.dot(q, tl.trans(k))
                 result = tl.sum(tl.maximum(scores, 0), axis=0) / math.sqrt(128)
                 result = tl.where(valid, result, -float("inf"))
-            tl.store(Out + row_base.to(tl.int64) * W + cols, result, cols < W)
+            tl.store(Out + row_base.to(tl.int64) * W64 + cols, result, cols < W)
         else:
             starts = tl.load(First + rows, rows < R, other=W)
             ends = tl.load(Last + rows, rows < R, other=0)
@@ -117,7 +121,7 @@ def _score(
             result = tl.sum(scores, axis=1) / math.sqrt(128)
             result = tl.where(valid, result, -float("inf"))
             tl.store(
-                Out + rows[:, None].to(tl.int64) * W + cols[None, :],
+                Out + rows[:, None].to(tl.int64) * W64 + cols[None, :],
                 result,
                 (rows[:, None] < R) & (cols[None, :] < W),
             )
