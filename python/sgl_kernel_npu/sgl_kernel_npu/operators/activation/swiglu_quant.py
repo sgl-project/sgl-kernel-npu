@@ -1,9 +1,15 @@
 """Public swiglu quant."""
 
+from ..utils.generation import Generation, get_hardware
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
 _torch_native_fn = None
+
+
+def supports_swiglu_quant_clamp_before_silu() -> bool:
+    """Return whether the current NPU supports fused pre-SiLU clamping."""
+    return get_hardware().generation == Generation.ARCH22
 
 
 @register_impl("activation.swiglu_quant", "auto")
@@ -19,6 +25,10 @@ def _triton_impl(
     clamp_before_silu=False,
 ):
     global _triton_fn
+    if clamp_before_silu and not supports_swiglu_quant_clamp_before_silu():
+        raise RuntimeError(
+            "Triton swiglu_quant with clamp_before_silu=True requires an A3 (arch22) NPU"
+        )
     if _triton_fn is None:
         from ...implementation.triton.activation.swiglu_quant import swiglu_quant
 

@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -87,12 +89,36 @@ def test_swiglu_quant_partial_buffer(do_limit):
 
 def test_clamp_before_silu_rejects_oversized_input():
     pytest.importorskip("triton.language.extra.cann.extension")
-    from sgl_kernel_npu.operators.activation import swiglu_quant
+    from sgl_kernel_npu.operators.activation import (
+        supports_swiglu_quant_clamp_before_silu,
+        swiglu_quant,
+    )
+
+    if not supports_swiglu_quant_clamp_before_silu():
+        pytest.skip("A3 clipped SwiGLU")
 
     x = torch.empty((1, 16386), dtype=torch.bfloat16, device="cpu")
     counts = torch.tensor([1], dtype=torch.int32, device="cpu")
     with pytest.raises(ValueError, match=r"up to 16384 total columns .* got 16386"):
         swiglu_quant(x, counts, 1, clamp_before_silu=True, impl="triton")
+
+
+def test_clamp_before_silu_rejects_a5():
+    from sgl_kernel_npu.operators.activation import (
+        supports_swiglu_quant_clamp_before_silu,
+        swiglu_quant,
+    )
+    from sgl_kernel_npu.operators.utils.generation import Generation, Hardware
+
+    with patch(
+        "sgl_kernel_npu.operators.activation.swiglu_quant.get_hardware",
+        return_value=Hardware(3510, Generation.ARCH35),
+    ):
+        assert not supports_swiglu_quant_clamp_before_silu()
+        x = torch.empty((1, 8), dtype=torch.bfloat16, device="cpu")
+        counts = torch.tensor([1], dtype=torch.int32, device="cpu")
+        with pytest.raises(RuntimeError, match=r"requires an A3 \(arch22\) NPU"):
+            swiglu_quant(x, counts, 1, clamp_before_silu=True)
 
 
 @pytest.mark.parametrize(
