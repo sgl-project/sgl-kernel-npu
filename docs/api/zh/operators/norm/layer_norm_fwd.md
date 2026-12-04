@@ -72,7 +72,7 @@ def layer_norm_fwd(
 | --- | --- | --- | --- | --- |
 | `out` | `torch.Tensor` | `[M, N]` | 默认 `x.dtype`；提供缓冲区时为 `out.dtype` | 归一化及可选门控结果；与 x 同设备。 |
 | `mean` | `torch.Tensor` 或 `None` | `[G * M]` 或 — | `torch.float32` 或 — | LayerNorm 的逐组均值；RMSNorm 返回 None。 |
-| `rstd` | `torch.Tensor` / `None` | `[G * M]` | `torch.float32` | 每组的倒数标准差或倒数均方根。 |
+| `rstd` | `torch.Tensor` 或 `None` | `[G * M]` 或 — | `torch.float32` 或 — | 每组的倒数标准差或倒数均方根。 |
 
 统计量按 group-major 展平：第 g 组、第 m 行的值位于 `g * M + m`，可用 `stats.view(G, M)` 查看。公共函数执行 shape、stride、分组及组宽检查，不自动连续化，也不增加 dtype 或设备检查。调用方仍需保证设备和 dtype 合适；未提供 out 时，x、weight、bias、z 均只读。
 

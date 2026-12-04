@@ -72,7 +72,7 @@ Returns `(out, mean, rstd)`:
 | --- | --- | --- | --- | --- |
 | `out` | `torch.Tensor` | `[M, N]` | `x.dtype` by default; a supplied buffer uses `out.dtype` | Normalized and optionally gated output on x's device. |
 | `mean` | `torch.Tensor` or `None` | `[G * M]` or — | `torch.float32` or — | Per-group means for LayerNorm; None for RMSNorm. |
-| `rstd` | `torch.Tensor` / `None` | `[G * M]` | `torch.float32` | Per-group reciprocal standard deviations or reciprocal root mean squares. |
+| `rstd` | `torch.Tensor` or `None` | `[G * M]` or — | `torch.float32` or — | Per-group reciprocal standard deviations or reciprocal root mean squares. |
 
 Statistics use flattened group-major order: group g, row m is stored at `g * M + m`. Use `stats.view(G, M)` to inspect this layout. The public function performs shape, stride, grouping and group-width checks. It does not make contiguous copies or add dtype or device checks. Callers must provide suitable devices and dtypes. When out is omitted, x, weight, bias and z are read-only.
 
