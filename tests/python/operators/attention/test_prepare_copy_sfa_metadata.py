@@ -57,6 +57,7 @@ def test_prepare_copy_sfa_metadata(shape):
     check_performance(executor, enable_perf=shape[0] == 16)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "overrides,match",
     [
