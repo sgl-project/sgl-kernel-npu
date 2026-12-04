@@ -5,8 +5,6 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Supported |
-| `torch_native` | Supported | Supported |
-| `tilelang` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
 The default `impl="auto"` selects the same implementation as `"triton"`.
