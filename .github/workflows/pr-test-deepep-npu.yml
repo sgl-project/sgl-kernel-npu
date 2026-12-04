@@ -1033,6 +1033,23 @@ jobs:
         run: |
           rm -f ${GITHUB_WORKSPACE}/output/deep_ep*.whl
           bash scripts/prepare_deepep_in_container.sh -a deepep Ascend950
+      - name: Run A5 alltoall guards (default HCCL window, same as main)
+        if: always()
+        timeout-minutes: 30
+        run: |
+          export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_alltoall.txt
+          export CASE_TIMEOUT=900
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          DIR=${GITHUB_WORKSPACE}/tests/python/deepep
+          run_case alltoall_tc001_normal_mxfp8 python3 ${DIR}/test_normal_alltoall.py --num-processes 4 --use-mxfp8
+          run_case alltoall_tc001_normal_mxfp4 python3 ${DIR}/test_normal_alltoall.py --num-processes 4 --use-mxfp4
+          run_case alltoall_tc001_ll_mxfp8     python3 ${DIR}/test_ll_alltoall.py --num-processes 4 --use-mxfp8
+          run_case alltoall_tc001_ll_mxfp4     python3 ${DIR}/test_ll_alltoall.py --num-processes 4 --use-mxfp4
+          python3 ${DIR}/test_normal_alltoall.py -h > ${GITHUB_WORKSPACE}/normal_a2a_help.txt 2>&1
+          python3 ${DIR}/test_ll_alltoall.py -h > ${GITHUB_WORKSPACE}/ll_a2a_help.txt 2>&1
+          run_expect_fail alltoall_tc002_cfg4_mutex_normal python3 ${DIR}/test_normal_alltoall.py --num-processes 4 --use-mxfp8 --use-mxfp4
+          run_expect_fail alltoall_tc002_cfg5_mutex_ll     python3 ${DIR}/test_ll_alltoall.py --num-processes 4 --use-mxfp8 --use-mxfp4
+          finish_cases "A5 alltoall"
       - name: Align accuracy thresholds with SR acceptance (1e-4)
         run: |
           sed -i 's/"fp8": 2e-3,/"fp8": 1e-4,/; s/"fp4": 4e-2,/"fp4": 1e-4,/' ${GITHUB_WORKSPACE}/tests/python/deepep/utils.py
@@ -1062,23 +1079,6 @@ jobs:
           echo "::notice title=A5 mixed A/B::fp8_true rc=${rc_true} ${diff_true:-no-diff}; fp8_false rc=${rc_false} ${diff_false:-no-diff}"
           exit 0
 
-      - name: Run A5 alltoall guards (default HCCL window, same as main)
-        if: always()
-        timeout-minutes: 30
-        run: |
-          export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_alltoall.txt
-          export CASE_TIMEOUT=900
-          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
-          DIR=${GITHUB_WORKSPACE}/tests/python/deepep
-          run_case alltoall_tc001_normal_mxfp8 python3 ${DIR}/test_normal_alltoall.py --num-processes 4 --use-mxfp8
-          run_case alltoall_tc001_normal_mxfp4 python3 ${DIR}/test_normal_alltoall.py --num-processes 4 --use-mxfp4
-          run_case alltoall_tc001_ll_mxfp8     python3 ${DIR}/test_ll_alltoall.py --num-processes 4 --use-mxfp8
-          run_case alltoall_tc001_ll_mxfp4     python3 ${DIR}/test_ll_alltoall.py --num-processes 4 --use-mxfp4
-          python3 ${DIR}/test_normal_alltoall.py -h > ${GITHUB_WORKSPACE}/normal_a2a_help.txt 2>&1
-          python3 ${DIR}/test_ll_alltoall.py -h > ${GITHUB_WORKSPACE}/ll_a2a_help.txt 2>&1
-          run_expect_fail alltoall_tc002_cfg4_mutex_normal python3 ${DIR}/test_normal_alltoall.py --num-processes 4 --use-mxfp8 --use-mxfp4
-          run_expect_fail alltoall_tc002_cfg5_mutex_ll     python3 ${DIR}/test_ll_alltoall.py --num-processes 4 --use-mxfp8 --use-mxfp4
-          finish_cases "A5 alltoall"
       - name: Run A5 spec limit normal (TC_DEEP_A5_001 equivalent)
         if: always()
         timeout-minutes: 20
