@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
 #include <limits>
-#include "lim_launch_geometry.h"
-#include "../op_kernel/arch35/lim_simt_config.h"
+#include "op_kernel/arch35/lim_payload_layout.h"
+#include "op_kernel/arch35/lim_request_limits.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_fused_quant_lightning_indexer_manage_full_visible.h"
 #include <array>
@@ -114,11 +114,11 @@ void fused_quant_lightning_indexer_manage_full_visible(
         sgl_cann::op_api_symbol("aclnnSglFusedQuantLightningIndexerManageFullVisible"));
     aclOpExecutor *executor = nullptr;
     uint64_t bytes = 0;
-    auto status = get_workspace(desc[0].get(), desc[1].get(), desc[2].get(), desc[3].get(), desc[4].get(),
-                                desc[5].get(), desc[6].get(), desc[7].get(), desc[8].get(), desc[9].get(),
-                                desc[10].get(), desc[11].get(), weights.stride(0), key.stride(0), key_scale.stride(0),
-                                desc[12].get(), desc[13].get(), desc[14].get(), desc[15].get(), desc[16].get(),
-                                desc[17].get(), desc[11].get(), &bytes, &executor);
+    auto status =
+        get_workspace(desc[0].get(), desc[1].get(), desc[2].get(), desc[3].get(), desc[4].get(), desc[5].get(),
+                      desc[6].get(), desc[7].get(), desc[8].get(), desc[9].get(), desc[10].get(), desc[11].get(),
+                      weights.stride(0), key.stride(0), key_scale.stride(0), desc[12].get(), desc[13].get(),
+                      desc[14].get(), desc[15].get(), desc[16].get(), desc[17].get(), &bytes, &executor);
     TORCH_CHECK(status == ACL_SUCCESS, "A5 LIM workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(bytes <= INT64_MAX, "A5 LIM workspace is too large.");
     at::Tensor workspace;

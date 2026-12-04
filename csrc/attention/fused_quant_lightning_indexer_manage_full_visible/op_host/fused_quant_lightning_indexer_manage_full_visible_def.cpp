@@ -122,7 +122,7 @@ public:
              {"block_table", "query_ends", "lengths", "cache_tokens", "request_state", "pool_entries", "slot_pool"})
             this->Input(s).ParamType(REQUIRED).DataType({ge::DT_INT32}).Format({ge::FORMAT_ND});
         for (auto *s : {"topk_sources", "topk_slots", "topk_miss_counts", "miss_sources", "miss_slots", "miss_counts",
-                        "slot_pool_out"})
+                        "slot_pool"})
             this->Output(s).ParamType(REQUIRED).DataType({ge::DT_INT32}).Format({ge::FORMAT_ND});
         for (auto *s : {"weight_stride", "key_stride", "scale_stride"})
             this->Attr(s).AttrType(REQUIRED).Int();
