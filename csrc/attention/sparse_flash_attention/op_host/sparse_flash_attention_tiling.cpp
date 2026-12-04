@@ -463,7 +463,8 @@ ge::graphStatus SFAMlaTiling::DoOpTiling(SFATilingInfo *sfaInfo)
     GetWorkspaceSize();
     GenTilingKey();
     const uint32_t dtypeBit = (sfaInfo_->inputQType == ge::DT_BF16) ? (1U << 16) : 0U;
-    tilingData_.baseParams.set_dispatchKey(static_cast<uint32_t>(tilingKey_) | dtypeBit);
+    const uint32_t fp32OutBit = (sfaInfo_->outputType == ge::DT_FLOAT) ? SFA_FP32_OUT_BIT : 0U;
+    tilingData_.baseParams.set_dispatchKey(static_cast<uint32_t>(tilingKey_) | dtypeBit | fp32OutBit);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -975,8 +976,15 @@ ge::graphStatus SFATilingCheck::CheckSoftmaxSumShape()
 
 ge::graphStatus SFATilingCheck::CheckAttenOut()
 {
+    const bool fp32Out = opParamInfo_.returnFp32Out && *opParamInfo_.returnFp32Out;
+    OP_CHECK_IF(
+        fp32Out && (npuArch_ != NpuArch::DAV_2201 || inputQType_ != ge::DT_BF16 || inputKvType_ != ge::DT_BF16 ||
+                    qLayout_ != SFALayout::TND || kvLayout_ != SFALayout::PA_BSND),
+        OP_LOGE(opName_, "return_fp32_out requires arch22 with BF16 inputs, TND query and PA_BSND KV."),
+        return ge::GRAPH_FAILED);
+    const auto expectedOutType = fp32Out ? ge::DT_FLOAT : inputQType_;
     if (ge::GRAPH_SUCCESS !=
-            CheckDTypeConsistency(opParamInfo_.attenOut.desc->GetDataType(), inputQType_, ATTEN_OUT_NAME) ||
+            CheckDTypeConsistency(opParamInfo_.attenOut.desc->GetDataType(), expectedOutType, ATTEN_OUT_NAME) ||
         ge::GRAPH_SUCCESS != CheckAttenOutShape() || ge::GRAPH_SUCCESS != CheckSoftmaxMaxShape() ||
         ge::GRAPH_SUCCESS != CheckSoftmaxSumShape()) {
         return ge::GRAPH_FAILED;
@@ -1598,6 +1606,7 @@ ge::graphStatus SFAInfoParser::GetAttrParaInfo()
     opParamInfo_.nextTokens = attrs->GetAttrPointer<int64_t>(NEXT_TOKENS_ATTR_INDEX);
     opParamInfo_.attentionMode = attrs->GetAttrPointer<int64_t>(ATTENTION_MODE_ATTR_INDEX);
     opParamInfo_.returnSoftmaxLse = attrs->GetAttrPointer<bool>(RETURN_SOFTMAX_LSE_ATTR_INDEX);
+    opParamInfo_.returnFp32Out = attrs->GetAttrPointer<bool>(RETURN_FP32_OUT_ATTR_INDEX);
     return ge::GRAPH_SUCCESS;
 }
 

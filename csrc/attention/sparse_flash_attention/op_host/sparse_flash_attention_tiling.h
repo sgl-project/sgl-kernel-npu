@@ -50,6 +50,7 @@ constexpr uint32_t PRE_TOKENS_ATTR_INDEX = 5;
 constexpr uint32_t NEXT_TOKENS_ATTR_INDEX = 6;
 constexpr uint32_t ATTENTION_MODE_ATTR_INDEX = 7;
 constexpr uint32_t RETURN_SOFTMAX_LSE_ATTR_INDEX = 8;
+constexpr uint32_t RETURN_FP32_OUT_ATTR_INDEX = 9;
 // Dim Num
 constexpr size_t DIM_NUM_TWO = 2;
 constexpr size_t DIM_NUM_THREE = 3;
@@ -128,6 +129,7 @@ struct SFAParaInfo {
     const int64_t *nextTokens = nullptr;
     const int64_t *attentionMode = nullptr;
     const bool *returnSoftmaxLse = nullptr;
+    const bool *returnFp32Out = nullptr;
 };
 
 struct InnerSplitParams {

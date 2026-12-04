@@ -33,6 +33,7 @@ def sparse_flash_attention(
     next_tokens=9223372036854775807,
     attention_mode=2,
     return_softmax_lse=False,
+    return_fp32_out=False,
     impl="auto",
 ):
     ...
@@ -88,11 +89,12 @@ AscendC Kernel 仅支持 `D = 512`、`D_rope = 64`、`N2 = 1`，且 `N1` 取值
 | `pre_tokens`、`next_tokens` | — | int / `INT64_MAX` | 因果窗口边界。 |
 | `attention_mode` | — | int / `2` | 仅支持 `2`（MLA）。 |
 | `return_softmax_lse` | — | `False` | 是否返回 softmax max/sum。 |
+| `return_fp32_out` | — | `False` | 以 FP32 返回局部注意力输出。支持 arch22 上的 AscendC 后端，输入为 BF16，Query 为 TND，KV 为 PA_BSND。 |
 | `impl` | — | `"auto"` | 仅关键字参数：`auto`、`ascendc`、`cce`、`torch_native`。 |
 
 | 返回值 | 形状 | 类型 |
 | --- | --- | --- |
-| `attention_out` | 同 `query` | 同 `query` |
+| `attention_out` | 同 `query` | 默认为 `query` 的 dtype，`return_fp32_out=True` 时为 FP32。 |
 | `softmax_max` | `[N2, T, N1/N2]`（TND）或 `[B, N2, S1, N1/N2]`（BSND） | FP32 |
 | `softmax_sum` | 同 `softmax_max` | FP32 |
 

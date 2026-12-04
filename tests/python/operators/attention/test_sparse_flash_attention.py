@@ -180,6 +180,25 @@ def test_sparse_flash_attention_layouts(
     )
 
 
+def test_sparse_flash_attention_fp32_local_output():
+    from sgl_kernel_npu.operators.attention import sparse_flash_attention
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation != Generation.ARCH22:
+        pytest.skip("FP32 local SFA output requires arch22")
+
+    data = generate_data(torch.bfloat16, tokens=5, return_softmax_lse=True)
+    original, original_max, original_sum = sparse_flash_attention(**data)
+    wide, wide_max, wide_sum = sparse_flash_attention(**data, return_fp32_out=True)
+
+    assert original.dtype == torch.bfloat16
+    assert wide.dtype == torch.float32
+    torch.testing.assert_close(wide.to(torch.bfloat16), original, atol=0, rtol=0)
+    torch.testing.assert_close(wide_max, original_max, atol=0, rtol=0)
+    torch.testing.assert_close(wide_sum, original_sum, atol=0, rtol=0)
+    assert not torch.equal(wide, original.float())
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
 @pytest.mark.parametrize("selected", [0, 1, 127, 128], ids=str)
 def test_sparse_flash_attention_padded_indices(dtype, selected):

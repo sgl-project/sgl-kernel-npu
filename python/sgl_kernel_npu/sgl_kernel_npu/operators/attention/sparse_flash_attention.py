@@ -85,6 +85,7 @@ def _ascendc_impl(
     next_tokens=9223372036854775807,
     attention_mode=2,
     return_softmax_lse=False,
+    return_fp32_out=False,
 ):
     return torch.ops.npu.sgl_sparse_flash_attention(
         query,
@@ -105,6 +106,7 @@ def _ascendc_impl(
         next_tokens=next_tokens,
         attention_mode=attention_mode,
         return_softmax_lse=return_softmax_lse,
+        **({"return_fp32_out": True} if return_fp32_out else {}),
     )
 
 
@@ -141,14 +143,18 @@ def sparse_flash_attention(
     next_tokens=9223372036854775807,
     attention_mode=2,
     return_softmax_lse=False,
+    return_fp32_out=False,
     impl="auto",
 ):
     """Return (attention_out, softmax_max, softmax_sum); auto selects ascendc.
 
     ``sparse_mode=0`` with ``layout_kv='PA_BSND'``/``'TND'`` is the DSA path
     used by production. ``softmax_max``/``softmax_sum`` are empty unless
-    ``return_softmax_lse`` is true.
+    ``return_softmax_lse`` is true. ``return_fp32_out`` returns the local
+    attention result in FP32 on arch22 with BF16 inputs and TND/PA_BSND layouts.
     """
+    if return_fp32_out and impl not in ("auto", "ascendc"):
+        raise ValueError("return_fp32_out requires the ascendc backend")
     return get_impl_by_name("attention.sparse_flash_attention", impl)(
         query,
         key,
@@ -168,4 +174,5 @@ def sparse_flash_attention(
         next_tokens=next_tokens,
         attention_mode=attention_mode,
         return_softmax_lse=return_softmax_lse,
+        **({"return_fp32_out": True} if return_fp32_out else {}),
     )

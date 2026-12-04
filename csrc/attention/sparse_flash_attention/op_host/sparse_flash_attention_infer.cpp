@@ -18,6 +18,7 @@ constexpr int64_t kBsndDimensions = 4;
 constexpr uint32_t kLayoutQueryAttrIndex = 2;
 constexpr uint32_t kLayoutKvAttrIndex = 3;
 constexpr uint32_t kReturnSoftmaxLseAttrIndex = 8;
+constexpr uint32_t kReturnFp32OutAttrIndex = 9;
 
 void SetEmptyShape(gert::Shape *shape)
 {
@@ -89,7 +90,9 @@ static ge::graphStatus InferShape(gert::InferShapeContext *context)
 
 static ge::graphStatus InferDataType(gert::InferDataTypeContext *context)
 {
-    context->SetOutputDataType(0, context->GetInputDataType(0));
+    const auto *attrs = context->GetAttrs();
+    const bool *returnFp32Out = attrs ? attrs->GetAttrPointer<bool>(kReturnFp32OutAttrIndex) : nullptr;
+    context->SetOutputDataType(0, returnFp32Out && *returnFp32Out ? ge::DT_FLOAT : context->GetInputDataType(0));
     context->SetOutputDataType(1, ge::DT_FLOAT);
     context->SetOutputDataType(2, ge::DT_FLOAT);
     return ge::GRAPH_SUCCESS;

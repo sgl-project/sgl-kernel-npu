@@ -103,7 +103,7 @@ using namespace AscendC;
 #endif
 
 template <int flash_decode, int page_attention, int layout_t, int kv_layout_t, int template_mode, int split_g,
-          bool is_bf16>
+          bool is_bf16, bool fp32_out = false>
 __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR sparseIndices,
                                                GM_ADDR blocktable, GM_ADDR actualSeqLengthsQuery,
                                                GM_ADDR actualSeqLengthsKV, GM_ADDR queryRope, GM_ADDR keyRope,
@@ -127,8 +127,9 @@ __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_AD
     if constexpr (!is_bf16) {
         SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, half, half, half, flash_decode,
                     static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t), template_mode);
-    } else {  // bf16
-        SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t, bfloat16_t,
+    } else {
+        using OutType = typename std::conditional<fp32_out, float, bfloat16_t>::type;
+        SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t, OutType,
                     flash_decode, static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t),
                     template_mode);
     }
@@ -179,6 +180,20 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
         }                                                     \
         break
 
+#if (__CCE_AICORE__ != 310)
+    if ((tilingData.baseParams.dispatchKey & SFA_FP32_OUT_BIT) != 0) {
+        if ((dispatch_key & (1U << 10)) != 0) {
+            RunSparseFlashAttention<0, 1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 0, true, true>(
+                query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope,
+                keyRope, attentionOut, softmaxMax, softmaxSum, workspace, tiling);
+        } else {
+            RunSparseFlashAttention<0, 1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 0, true, true>(
+                query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope,
+                keyRope, attentionOut, softmaxMax, softmaxSum, workspace, tiling);
+        }
+        return;
+    }
+#endif
     switch (dispatch_key) {
         SFA_CASE(0U, 0, SFA_LAYOUT_BSND, SFA_LAYOUT_BSND);
         SFA_CASE(130U, 1, SFA_LAYOUT_BSND, SFA_LAYOUT_PA_BSND);
