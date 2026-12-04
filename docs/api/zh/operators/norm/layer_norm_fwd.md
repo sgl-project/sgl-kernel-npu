@@ -23,8 +23,8 @@ def layer_norm_fwd(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
-    *,
     return_stats=True,
+    *,
     impl="auto",
 ):
     ...
@@ -61,7 +61,7 @@ def layer_norm_fwd(
 | `norm_before_gate` | `bool` | — | — | `True` | True：归一化、仿射后门控；False：对门控后的输入归一化。 |
 | `is_rms_norm` | `bool` | — | — | `False` | False 使用 LayerNorm，True 使用 RMSNorm。 |
 | `activation` | `str` 或 `None` | — | — | `None` | 兼容参数，当前被忽略；门控始终为 SiLU。 |
-| `return_stats` | `bool` | — | — | `True` | 仅限关键字参数；设为 `False` 可跳过统计量的分配和写回。 |
+| `return_stats` | `bool` | — | — | `True` | 设为 `False` 可跳过统计量的分配和写回。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 当 `return_stats=False` 时，`mean` 和 `rstd` 均为 `None`。

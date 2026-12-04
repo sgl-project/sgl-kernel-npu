@@ -106,8 +106,8 @@ def layer_norm_fwd(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
-    *,
     return_stats=True,
+    *,
     impl="auto",
 ):
     """Grouped LayerNorm or RMSNorm with optional affine bias and SiLU gating.

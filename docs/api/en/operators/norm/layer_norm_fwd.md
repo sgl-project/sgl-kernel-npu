@@ -23,8 +23,8 @@ def layer_norm_fwd(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
-    *,
     return_stats=True,
+    *,
     impl="auto",
 ):
     ...
@@ -61,7 +61,7 @@ The normalized values are multiplied by `weight` and added to the optional `bias
 | `norm_before_gate` | `bool` | — | — | `True` | True gates after normalization and affine transformation; False normalizes the gated input. |
 | `is_rms_norm` | `bool` | — | — | `False` | False selects LayerNorm; True selects RMSNorm. |
 | `activation` | `str` or `None` | — | — | `None` | Compatibility argument, currently ignored. Gating always uses SiLU. |
-| `return_stats` | `bool` | — | — | `True` | Keyword-only; set to `False` to skip allocating and writing the statistics. |
+| `return_stats` | `bool` | — | — | `True` | Set to `False` to skip allocating and writing the statistics. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"` or `"torch_native"`. |
 
 When `return_stats=False`, both `mean` and `rstd` are `None`.
