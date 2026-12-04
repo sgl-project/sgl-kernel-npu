@@ -83,13 +83,7 @@ at::Tensor softfp8_w8a16_matmul(const at::Tensor &mat1, const at::Tensor &mat2, 
                 "ACLNN workspace size exceeds the Tensor allocation limit");
 
     auto workspace = at::empty({static_cast<int64_t>(workspaceSize)}, mat1.options().dtype(at::kByte));
-    auto stream = c10_npu::getCurrentNPUStream();
-    mat1.record_stream(stream);
-    mat2.record_stream(stream);
-    scale.record_stream(stream);
-    output.record_stream(stream);
-    workspace.record_stream(stream);
-    auto aclStream = stream.stream(false);
+    auto aclStream = c10_npu::getCurrentNPUStream().stream(false);
 
     auto launch = [mat1, mat2, scale, output, workspace, xDesc, wDesc, scaleDesc, outDesc, workspaceSize, executor,
                    aclStream]() -> int {

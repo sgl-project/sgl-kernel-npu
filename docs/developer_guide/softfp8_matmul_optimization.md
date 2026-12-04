@@ -12,7 +12,7 @@ This guide documents the profiling analysis, architectural bottlenecks, kernel a
 | --- | --- |
 | Hardware | Ascend Atlas A3 (`Ascend910_9382`, 24 AIC + 48 AIV cores per die, 1.745 GHz, 192 MB L2 cache, 62.7 GB HBM per die) |
 | Software | CANN 9.2.1, PyTorch 2.10.0, `torch_npu 2.10.0.post7`, `transformers 5.14.1` |
-| Build | `BUILD_CATLASS_MODULE=ON ./build.sh -a kernels Ascend910_9382` |
+| Build | Current framework: `python3 setup.py --make-clean --arch-version 2201 --ops softfp8_w8a16_matmul,softfp8_w8a16_grouped_matmul --artifact wheel --without-third-party -j 8` (see Section 7). The historical 24-core `Ascend910_9382` before/after measurements in Sections 2, 4, 5, and 6 were collected on the pre-migration `csrc/catlass` layout (`BUILD_CATLASS_MODULE=ON ./build.sh -a kernels Ascend910_9382`) using the same underlying kernels. |
 | Accuracy Criteria | Single-op: `torch.allclose(..., atol=1e-2, rtol=1e-2)` vs FP32 golden reference (`bad = 0`); E2E: PPL, next-token logit cosine similarity, and top-1 agreement |
 | Single-Op Timing | Median of 50 iterations (warm) and 20 iterations with a 256 MB L2 cache flush (`--l2-cold`) to reflect real multi-layer HBM weight streaming |
 
@@ -38,7 +38,7 @@ Six distinct bottlenecks were identified:
 3. **Decode wave quantization waste (`M <= 32`):** With `L1TileN = 256`, shapes such as `N = 4096` (16 tiles) or `N = 3584` (14 tiles) leave 8–10 of the 24 AIC cores idle (and `N = 7168` produces 28 tiles = 2 waves with only 4 tiles in wave 2).
 4. **Large-K prefill activation re-read (`down_proj`, `K = 18944`):** With `N_tile = 128`, `N = 3584` has 28 N-tiles, causing the `77.6 MB` activation matrix `A` to be read 28 times (`2.17 GB` total HBM traffic) while a full double-buffered `K x 256` strip (`232 MB`) exceeds the 192 MB L2 cache.
 5. **Skewed MoE stragglers & empty experts (`gmm_wfp8a16.hpp`):** Iterating experts in linear index order caused heavy experts near the end of the expert list to form tail stragglers; zero-token experts were not skipped cleanly; `groupList` was re-read from GM repeatedly; `uint32_t` `k * n` offset arithmetic could overflow on large expert tables.
-6. **Host launch & oversized workspace overhead (`catlass_matmul_fp8.cpp`, `catlass_gmm_fp8.cpp`):** Per-call `aclGetDeviceCapability`, `PlatformAscendCManager::GetCoreNumAic()`, and `std::map` string dtype lookup added host latency, and `catlass_gmm_fp8.cpp` allocated `M * N * sizeof(bf16)` workspace even when the kernel only needed a few megabytes of ping-pong buffers.
+6. **Host launch & oversized workspace overhead (pre-migration legacy `csrc/catlass/op_host/catlass_matmul_fp8.cpp` and `catlass_gmm_fp8.cpp`):** Per-call `aclGetDeviceCapability`, `PlatformAscendCManager::GetCoreNumAic()`, and `std::map` string dtype lookup added host latency, and `catlass_gmm_fp8.cpp` allocated `M * N * sizeof(bf16)` workspace even when the kernel only needed a few megabytes of ping-pong buffers.
 
 ## 3. Kernel & Host Optimizations
 
@@ -73,7 +73,7 @@ In `csrc/matmul/softfp8_w8a16_grouped_matmul/op_kernel/gmm_wfp8a16.hpp`:
   - `4096 < K <= 8192, M <= G * 64` (decode / moderate MoE): 2-stage `128x128x256` 16K `StripReuse` (`<= 96 MB` in L2, eliminates all per-K-tile syncs and stride-32 `Muls` bank conflicts, boosting `gmm_dec_g32` from `1593 us` to `1313.5 us`).
   - `4096 < K <= 8192, M > G * 64` (heavy prefill experts): 1-stage `128x256x256` 16K `StripReuse` (`<= 96 MB`, halves activation `A` re-reads).
   - `K > 8192`: `128x256x256` 8K standard K-tile ping-pong.
-- **Right-sized host workspace & cached core count:** Eliminates dead `aclGetDeviceCapability`, caches `aicCoreNum`, fast-paths `"bf16"`/`"bfloat16"`, and allocates exact L2-friendly workspace matching the dispatched kernel.
+- **Right-sized host tiling & workspace (`op_host/softfp8_w8a16_grouped_matmul.cpp` & `torch_adapter.cpp`):** Eliminates the legacy per-call `aclGetDeviceCapability` and `std::map` dtype lookup, fast-paths `"bf16"`/`"bfloat16"`, and computes exact L2-friendly workspace sizes in CANN tiling matching the dispatched kernel.
 
 ## 4. Before / After Profiling Results (`msprof`)
 
@@ -93,7 +93,7 @@ In `csrc/matmul/softfp8_w8a16_grouped_matmul/op_kernel/gmm_wfp8a16.hpp`:
 
 ## 5. Single-Operator Benchmark Results
 
-All results below were measured on a clean scratch build (`rm -rf build output && BUILD_CATLASS_MODULE=ON ./build.sh -a kernels Ascend910_9382`) on `Ascend910_9382`. Every tested case passed `atol=1e-2, rtol=1e-2` with zero mismatches (`29/29` in `test_mm_wfp8a16.py` and `16/16` in `test_gmm_wfp8a16.py`).
+The before/after tables below record the historical 24-core `Ascend910_9382` measurements collected on the pre-migration `csrc/catlass` layout using the same optimized kernels (`atol=1e-2, rtol=1e-2` vs FP32 golden, `bad = 0`). After migrating both operators to the standalone CANN/ACLNN framework (`csrc/matmul/softfp8_w8a16_matmul/` and `csrc/matmul/softfp8_w8a16_grouped_matmul/`), the public-interface test suites (`tests/python/operators/matmul/test_softfp8_w8a16_matmul.py` and `tests/python/operators/matmul/test_softfp8_w8a16_grouped_matmul.py`, `43/43` cases including `extra_checks` and invalid-input checks) and `benchmark/softfp8/bench_softfp8_ops.py` reproduce the migrated operators via `sgl_kernel_npu.operators.matmul` (see Section 7).
 
 ### 5.1 `softfp8_w8a16_matmul` vs `torch.matmul` (BF16)
 
@@ -127,7 +127,7 @@ All results below were measured on a clean scratch build (`rm -rf build output &
 | `gmm_pre_qwen3_g128_m64_1536_2048` | `(128, 8192, 1536, 2048)` | `929.5 us` | `721.1 us` | **1.29x** | `84.8%` | `756.7 us` | **`821.9 us`** | **92.1%** |
 | `gmm_skew_g16_m2048_4096` | `(16, 2048, 4096, 4096)` | `946.5 us` | `596.0 us` | **1.59x** | `80.5%` | `673.8 us` | **`728.1 us`** | **92.6%** |
 | `gmm_skew_g32_m4096_4096_7168` | `(32, 4120, 4096, 7168)` | `3124.2 us` | `2099.5 us` | **1.49x** | `83.6%` | `1864.0 us` | `2236.4 us` | `83.4%` |
-| `gmm_skew_g32_m512_4096_7168` | `(33, 512, 4096, 7168)` | `2056.2 us` | **`1420.8 us`** | **1.45x** | **90.1%** | `1415.3 us` | `1702.6 us` | `83.1%` |
+| `gmm_skew_g33_m512_4096_7168` | `(33, 512, 4096, 7168)` | `2056.2 us` | **`1420.8 us`** | **1.45x** | **90.1%** | `1415.3 us` | `1702.6 us` | `83.1%` |
 | `gmm_skew0_g32_m2048_4096` | `(32, 2048, 4096, 4096)` | `1151.9 us` | `404.0 us` | **2.85x** | `74.1%` | `490.3 us` | `588.4 us` | `83.3%` |
 | `gmm_skew0_qwen3_g128_m2048` | `(128, 2048, 1536, 2048)` | `729.9 us` | `424.4 us` | **1.72x** | `82.9%` | `444.7 us` | `584.5 us` | `76.1%` |
 
