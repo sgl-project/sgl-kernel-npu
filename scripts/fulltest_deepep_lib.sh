@@ -12,8 +12,12 @@ mkdir -p "${CASE_LOG_DIR}"
 run_case() {
   local name="$1"; shift
   echo "===== CASE: ${name} ====="
-  timeout "${CASE_TIMEOUT}" "$@" > "${CASE_LOG_DIR}/${name}.log" 2>&1
-  local rc=$?
+  local rc=0
+  if timeout "${CASE_TIMEOUT}" "$@" > "${CASE_LOG_DIR}/${name}.log" 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
   cat "${CASE_LOG_DIR}/${name}.log"
   if [ "${rc}" -eq 0 ]; then
     echo "PASS  ${name}" >> "${RESULT_FILE}"
@@ -30,8 +34,12 @@ run_case() {
 run_expect_fail() {
   local name="$1"; shift
   echo "===== CASE(expected reject): ${name} ====="
-  timeout "${CASE_TIMEOUT}" "$@" > "${CASE_LOG_DIR}/${name}.log" 2>&1
-  local rc=$?
+  local rc=0
+  if timeout "${CASE_TIMEOUT}" "$@" > "${CASE_LOG_DIR}/${name}.log" 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
   cat "${CASE_LOG_DIR}/${name}.log"
   if [ "${rc}" -eq 0 ]; then
     echo "FAIL  ${name} (unexpected success)" >> "${RESULT_FILE}"
