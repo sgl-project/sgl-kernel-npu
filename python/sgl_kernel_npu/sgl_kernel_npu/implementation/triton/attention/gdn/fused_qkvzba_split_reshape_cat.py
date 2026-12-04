@@ -460,6 +460,9 @@ def fused_qkvzba_split_reshape_cat_contiguous(
     )
     a = torch.empty_like(b)
 
+    if total_rows == 0:
+        return mixed_qkv, z, b, a
+
     num_vectorcore = get_device_properties()[1]
     grid_size = min(num_vectorcore, total_rows)
     grid_size = max(1, grid_size)
