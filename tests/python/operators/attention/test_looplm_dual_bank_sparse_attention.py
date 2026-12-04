@@ -12,6 +12,12 @@ through the public interface, edge/degeneration cases, rejections, the
 performance baseline, and accuracy/performance comparisons against the
 two-pass production pipeline (two Ascend sparse calls + npu_attention_update)
 that the fused operator replaces.
+
+Besides tolerance comparisons, the device section pins properties that hold
+exactly and therefore need no tolerance at all: a single-candidate row must
+return the pooled V row bit for bit, a strided pool must produce bit-identical
+results to its dense twin, and a request's rows must not change with batch
+composition (cumulative-ends ownership).
 """
 
 import json
@@ -284,10 +290,41 @@ def test_physical_row_int32_headroom():
 # V2.4/V2.5: data generator, independent naive oracle, accuracy cases.
 # ---------------------------------------------------------------------------
 
+# Both sides cast ``out`` to bf16, so the comparison sees two roundings of
+# nearly identical fp32 values: the kernel's bf16 P cast moves the numerator
+# by at most 2**-9 (0.2%) relative and the final bf16 rounding by at most
+# another 2**-9, i.e. <=0.6% worst case. 2e-2 keeps a 3x margin over that
+# bound while being 2.5x tighter than the shared 5e-2 default.
 _STD = {
     "torch.float32": AccuracyStandard(atol=1e-4, rtol=1e-4),
-    "torch.bfloat16": AccuracyStandard(atol=5e-2, rtol=5e-2),
+    "torch.bfloat16": AccuracyStandard(atol=2e-2, rtol=2e-2),
 }
+
+
+def _draw_values(shape, dtype, profile):
+    """Input magnitudes, so the accuracy cases do not all see N(0, 1).
+
+    ``normal``   N(0, 1) (the previous behaviour);
+    ``uniform``  U(-2, 2), no tails;
+    ``outlier``  N(0, 1) with 1% of entries at 8x (activation outliers);
+    ``large``    4 x N(0, 1): production-scale scores grow to ~85, so most
+                 candidates underflow unless the row max is subtracted first,
+                 while staying inside the kernel's documented envelope (logits
+                 within ~80 of the reference tile max). A larger factor would
+                 overflow the kernel's fixed-reference exp, a known limit
+                 rather than a defect this test is meant to catch.
+    """
+    if profile == "normal":
+        return torch.randn(shape, dtype=dtype)
+    if profile == "uniform":
+        return torch.empty(shape, dtype=dtype).uniform_(-2.0, 2.0)
+    if profile == "large":
+        return torch.randn(shape, dtype=dtype) * 4
+    if profile == "outlier":
+        base = torch.randn(shape, dtype=dtype)
+        spikes = torch.rand(shape) < 0.01
+        return torch.where(spikes, base * 8, base)
+    raise ValueError(f"unknown profile {profile!r}")
 
 
 def generate_dual_bank_data(
@@ -305,6 +342,8 @@ def generate_dual_bank_data(
     pad_rows=0,
     separate_current_table=False,
     dtype=torch.bfloat16,
+    profile="normal",
+    index_span=None,
 ):
     """Random dual-bank inputs on a shared NON-identity page table.
 
@@ -317,6 +356,10 @@ def generate_dual_bank_data(
     ``separate_current_table`` gives bank 2 its own page table (an unrelated
     permutation of the same pool), the hybrid-SWA layout where the two banks
     own independent page-id spaces.
+    ``profile`` selects the value distribution (see ``_draw_values``).
+    ``index_span`` restricts how much of the pool a top-k row may select from,
+    as a fraction of ``kv_len``: the rest of the row stays -1, so entry-level
+    masking is exercised rather than only fully masked tiles.
     """
     torch.manual_seed(seed)
     batch, tokens = len(q_lens), sum(q_lens)
@@ -333,12 +376,12 @@ def generate_dual_bank_data(
         offset += pages_per_req[b]
     pool_pages = int(perm.numel())
     data = {
-        "query": torch.randn(tokens, heads, d, dtype=dtype),
-        "query_rope": torch.randn(tokens, heads, dr, dtype=dtype),
-        "prefix_kv": torch.randn(pool_pages, page_size, 1, d, dtype=dtype),
-        "prefix_kr": torch.randn(pool_pages, page_size, 1, dr, dtype=dtype),
-        "current_kv": torch.randn(pool_pages, page_size, 1, d, dtype=dtype),
-        "current_kr": torch.randn(pool_pages, page_size, 1, dr, dtype=dtype),
+        "query": _draw_values((tokens, heads, d), dtype, profile),
+        "query_rope": _draw_values((tokens, heads, dr), dtype, profile),
+        "prefix_kv": _draw_values((pool_pages, page_size, 1, d), dtype, profile),
+        "prefix_kr": _draw_values((pool_pages, page_size, 1, dr), dtype, profile),
+        "current_kv": _draw_values((pool_pages, page_size, 1, d), dtype, profile),
+        "current_kr": _draw_values((pool_pages, page_size, 1, dr), dtype, profile),
         "block_table": block_table,
         # Operator contract: CUMULATIVE query lengths, inclusive row ends (the
         # last entry is the real row count). Every key of this dict is forwarded
@@ -372,8 +415,11 @@ def generate_dual_bank_data(
         if t in mask_all_rows:
             continue
         b = int(request_of_row[t])
-        n = min(topk, int(kv_lens[b]))
-        topk_indices[t, 0, :n] = torch.randperm(int(kv_lens[b]))[:n].int()
+        span = int(kv_lens[b])
+        if index_span is not None:
+            span = max(1, int(span * index_span))
+        n = min(topk, span)
+        topk_indices[t, 0, :n] = torch.randperm(span)[:n].int()
     data["topk_indices"] = topk_indices
     positions = torch.cat(
         [torch.arange(int(kl) - int(ql), int(kl)) for ql, kl in zip(q_lens, kv_lens)]
@@ -387,8 +433,8 @@ def generate_dual_bank_data(
         # valid-looking zeros and the window rows end at position 0, so an
         # operator that failed to mask them would produce normal-looking
         # attention over the last request's first tokens.
-        pad_query = torch.randn(pad_rows, heads, d, dtype=dtype)
-        pad_rope = torch.randn(pad_rows, heads, dr, dtype=dtype)
+        pad_query = _draw_values((pad_rows, heads, d), dtype, profile)
+        pad_rope = _draw_values((pad_rows, heads, dr), dtype, profile)
         pad_topk = torch.zeros(pad_rows, 1, topk, dtype=torch.int32)
         pad_window = build_loop_window_indices(
             torch.zeros(pad_rows, dtype=torch.long), window
@@ -548,6 +594,49 @@ def _naive_dual(data):
                 separate_current_table=True,
             ),
             id="separate-block-tables",
+        ),
+        pytest.param(
+            dict(
+                q_lens=[1, 2, 1],
+                kv_lens=[300, 129, 1],
+                heads=8,
+                d=64,
+                dr=16,
+                topk=64,
+                window=8,
+                page_size=4,
+                profile="large",
+            ),
+            id="large-logits-mixed-shapes",
+        ),
+        pytest.param(
+            dict(
+                q_lens=[2, 1],
+                kv_lens=[300, 200],
+                heads=4,
+                d=32,
+                dr=16,
+                topk=8,
+                window=4,
+                page_size=4,
+                index_span=0.02,
+            ),
+            id="mostly-masked-topk",
+        ),
+        pytest.param(
+            dict(
+                q_lens=[1],
+                kv_lens=[4096],
+                heads=2,
+                d=16,
+                dr=8,
+                topk=4,
+                window=2,
+                page_size=128,
+                seed=5,
+                profile="outlier",
+            ),
+            id="long-kv-outlier",
         ),
     ],
 )
@@ -1041,10 +1130,23 @@ def test_kernel_frame_model_large_logits_scattered_padding():
 
 CCE_DIMS = dict(heads=64, d=512, dr=64, topk=2048, window=128)
 
-# Device tolerances: the kernel's vector-unit exp/sum deviates further from
-# the fp32 reference than pure-torch reordering does (SFA uses 2e-2 for its
-# LSE statistics); bf16 output keeps the shared 5e-2.
+# Device tolerances against torch_native on the same inputs. The kernel's
+# vector-unit exp is fp32, the P cast to bf16 bounds the numerator error at
+# 2**-9 and the final bf16 store costs another 2**-9, i.e. <=0.6% worst case;
+# 2e-2 keeps a 3x margin. The fp32 entries cover max/sum, where only the dot
+# summation order separates the two sides for max (guarded tighter below) and
+# the vector exp/complement frame adds its own rounding for sum.
 _STD_NPU = {
+    "torch.float32": AccuracyStandard(atol=1e-3, rtol=1e-3),
+    "torch.bfloat16": AccuracyStandard(atol=2e-2, rtol=2e-2),
+}
+# max is a plain fp32 maximum over fp32 dot products: no exp, no bf16 cast, so
+# only the summation order of the dot differs. Guard it 5x tighter than sum.
+_STD_MAX_TIGHT = {"torch.float32": AccuracyStandard(atol=2e-4, rtol=2e-4)}
+# The two-pass pipeline adds sparse_flash_attention's bf16 output and the
+# npu_attention_update LSE merge on top, so the pipeline comparisons keep the
+# shared 5e-2 instead of the kernel-vs-reference bound.
+_STD_PIPELINE = {
     "torch.float32": AccuracyStandard(atol=1e-3, rtol=1e-3),
     "torch.bfloat16": AccuracyStandard(atol=5e-2, rtol=5e-2),
 }
@@ -1065,65 +1167,124 @@ requires_npu = pytest.mark.skipif(
     not _npu_available(), reason="requires an Ascend NPU (arch35)"
 )
 
+# Device shapes/distributions shared by the accuracy cases and the strided-pool
+# bitwise sweep. KV lengths cross every page and tile edge (a single key, the
+# last partial page, one key past a page, eight requests); page sizes 1/64/128
+# cover the block-table arithmetic; profiles cover activation outliers and
+# logits near the kernel's documented exp envelope; index_span leaves 98% of
+# the top-k row masked.
+_CCE_CFGS = [
+    pytest.param(
+        dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS),
+        id="production",
+    ),
+    pytest.param(
+        dict(q_lens=[1, 1, 1], kv_lens=[2048, 128, 1], page_size=128, **CCE_DIMS),
+        id="kv-shorter-than-topk",
+    ),
+    pytest.param(
+        dict(q_lens=[4, 2], kv_lens=[300, 129], page_size=64, **CCE_DIMS),
+        id="page-64",
+    ),
+    pytest.param(
+        dict(q_lens=[3], kv_lens=[3], page_size=128, **CCE_DIMS),
+        id="window-crosses-start",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[2, 2],
+            kv_lens=[500, 400],
+            page_size=128,
+            mask_all_rows=(1, 2),
+            **CCE_DIMS,
+        ),
+        id="masked-rows",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            pad_rows=2,
+            **CCE_DIMS,
+        ),
+        id="padded-batch",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            separate_current_table=True,
+            **CCE_DIMS,
+        ),
+        id="separate-block-tables",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[1] * 8,
+            kv_lens=[4096, 3000, 2049, 1025, 300, 129, 128, 1],
+            page_size=128,
+            **CCE_DIMS,
+        ),
+        id="batch-8-mixed-shapes",
+    ),
+    pytest.param(
+        dict(q_lens=[2, 1], kv_lens=[70, 33], page_size=1, **CCE_DIMS),
+        id="page-1",
+    ),
+    pytest.param(
+        dict(q_lens=[2, 2], kv_lens=[8193, 4097], page_size=128, **CCE_DIMS),
+        id="kv-tail-page",
+    ),
+    pytest.param(
+        dict(q_lens=[16], kv_lens=[6000], page_size=128, **CCE_DIMS),
+        id="prefill-16-rows",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            seed=1,
+            profile="outlier",
+            **CCE_DIMS,
+        ),
+        id="outlier-values",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            seed=2,
+            profile="large",
+            **CCE_DIMS,
+        ),
+        id="large-logits",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            index_span=0.02,
+            **CCE_DIMS,
+        ),
+        id="sparse-topk-span",
+    ),
+]
+
 
 def _to_npu(data):
     return {k: (v.npu() if isinstance(v, torch.Tensor) else v) for k, v in data.items()}
 
 
 @requires_npu
-@pytest.mark.parametrize(
-    "cfg",
-    [
-        pytest.param(
-            dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS),
-            id="production",
-        ),
-        pytest.param(
-            dict(q_lens=[1, 1, 1], kv_lens=[2048, 128, 1], page_size=128, **CCE_DIMS),
-            id="kv-shorter-than-topk",
-        ),
-        pytest.param(
-            dict(q_lens=[4, 2], kv_lens=[300, 129], page_size=64, **CCE_DIMS),
-            id="page-64",
-        ),
-        pytest.param(
-            dict(q_lens=[3], kv_lens=[3], page_size=128, **CCE_DIMS),
-            id="window-crosses-start",
-        ),
-        pytest.param(
-            dict(
-                q_lens=[2, 2],
-                kv_lens=[500, 400],
-                page_size=128,
-                mask_all_rows=(1, 2),
-                **CCE_DIMS,
-            ),
-            id="masked-rows",
-        ),
-        pytest.param(
-            dict(
-                q_lens=[2, 1],
-                kv_lens=[3000, 2600],
-                page_size=128,
-                pad_rows=2,
-                **CCE_DIMS,
-            ),
-            id="padded-batch",
-        ),
-        pytest.param(
-            dict(
-                q_lens=[2, 1],
-                kv_lens=[3000, 2600],
-                page_size=128,
-                separate_current_table=True,
-                **CCE_DIMS,
-            ),
-            id="separate-block-tables",
-        ),
-    ],
-)
+@pytest.mark.parametrize("cfg", _CCE_CFGS)
 def test_cce_matches_torch_native(cfg):
-    """Fused CCE kernel vs the torch_native reference on production shapes."""
+    """Fused CCE kernel vs the torch_native reference across shapes and
+    input distributions."""
     from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
 
     data = _to_npu(generate_dual_bank_data(**cfg))
@@ -1327,8 +1488,21 @@ def _pack_pools(
         )
         storage[:, slot, :d] = dense_kv.reshape(rows, d)
         storage[:, slot, d : d + dr] = dense_kr.reshape(rows, dr)
-        kv = storage[:, slot, :d].reshape(pages, page_size, 1, d)
-        kr = storage[:, slot, d : d + dr].reshape(pages, page_size, 1, dr)
+        # Strides are written out instead of derived through reshape: with
+        # page_size=1 the inserted size-1 dimensions make reshape fall back to
+        # a contiguous copy, which would silently turn the fixture dense.
+        kv = torch.as_strided(
+            storage,
+            (pages, page_size, 1, d),
+            (page_size * layers * row, layers * row, layers * row, 1),
+            slot * row,
+        )
+        kr = torch.as_strided(
+            storage,
+            (pages, page_size, 1, dr),
+            (page_size * layers * row, layers * row, layers * row, 1),
+            slot * row + d,
+        )
         assert kv.stride(3) == 1 and kv.stride(1) == layers * row
         assert kv.stride(0) == page_size * kv.stride(1)
         assert not kv.is_contiguous() and not kr.is_contiguous()
@@ -1550,6 +1724,203 @@ def test_cce_cumulative_ends_empty_request():
     )
     assert data["actual_seq_qlen"].tolist() == [1, 3, 3, 3]
     _check_cce_accuracy(data)
+
+
+@requires_npu
+def test_cce_single_valid_key_is_bit_exact():
+    """One candidate in the union: softmax is exactly 1, so ``out`` must be
+    the pooled V row bit for bit and ``sum`` exactly 1.0, with no tolerance
+    involved. A wrong page table, slot or row pitch reads a decoy row."""
+    data = generate_dual_bank_data(q_lens=[1], kv_lens=[1], page_size=1, **CCE_DIMS)
+    # An all -1 window leaves the single top-k entry as the only candidate.
+    data["window_indices"] = torch.full_like(data["window_indices"], -1)
+    data = _to_npu(data)
+    out, _, total = _call_cce(data)
+    slot = int(data["block_table"][0, 0])
+    expected = data["prefix_kv"].reshape(-1, CCE_DIMS["d"])[slot]
+    assert torch.equal(out[0], expected.reshape(1, -1).expand_as(out[0]))
+    assert torch.equal(total, torch.ones_like(total))
+
+
+@requires_npu
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        pytest.param(
+            dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128),
+            id="production",
+        ),
+        pytest.param(
+            dict(q_lens=[1], kv_lens=[8193], page_size=128, seed=1, profile="outlier"),
+            id="outlier-kv-tail",
+        ),
+    ],
+)
+def test_cce_softmax_max_is_tight(cfg):
+    """``max`` is an fp32 maximum over fp32 dot products: no exp and no bf16
+    cast, so only the dot summation order can differ from the reference. It
+    is guarded 5x tighter than ``sum``; a row reading wrong K picks up a
+    different maximum instead of hiding inside the output tolerance."""
+    data = _to_npu(generate_dual_bank_data(**cfg, **CCE_DIMS))
+    got = _call_cce(data)
+    ref = _call_public(data, impl="torch_native")
+    assert_accuracy(got[1], ref[1], standard=_STD_MAX_TIGHT, path="max")
+
+
+def _batch_of_singles(requests, *, page_size=128, **dims):
+    """Concatenate independent single-request fixtures into one batch.
+
+    Each request comes from its own generator call with its own seed, so its
+    queries, pools, indices and page table do not depend on which other
+    requests share the batch. Page-table ids are shifted onto the request's
+    slice of the concatenated pools.
+    """
+    parts = [
+        generate_dual_bank_data(
+            q_lens=[req["q_len"]],
+            kv_lens=[req["kv_len"]],
+            page_size=page_size,
+            seed=req["seed"],
+            profile=req.get("profile", "normal"),
+            index_span=req.get("index_span"),
+            separate_current_table=True,
+            **dims,
+        )
+        for req in requests
+    ]
+    merged = {
+        key: torch.cat([part[key] for part in parts])
+        for key in ("query", "query_rope", "topk_indices", "window_indices")
+    }
+    for bank in ("prefix", "current"):
+        for suffix in ("kv", "kr"):
+            merged[f"{bank}_{suffix}"] = torch.cat(
+                [part[f"{bank}_{suffix}"] for part in parts], dim=0
+            )
+    page_offsets = [0]
+    for part in parts:
+        page_offsets.append(page_offsets[-1] + part["prefix_kv"].shape[0])
+    width = max(part["block_table"].shape[1] for part in parts)
+    for key in ("block_table", "current_block_table"):
+        table = torch.zeros(len(parts), width, dtype=torch.int32)
+        for i, (part, offset) in enumerate(zip(parts, page_offsets)):
+            source = part[key][0]
+            table[i, : source.numel()] = source + offset
+        merged[key] = table
+    merged["actual_seq_qlen"] = (
+        torch.tensor([req["q_len"] for req in requests], dtype=torch.int32)
+        .cumsum(0)
+        .to(torch.int32)
+    )
+    merged["actual_seq_lengths_kv"] = torch.tensor(
+        [req["kv_len"] for req in requests], dtype=torch.int32
+    )
+    merged["scale"] = parts[0]["scale"]
+    return merged
+
+
+@requires_npu
+def test_cce_rows_do_not_depend_on_batch_composition():
+    """Cumulative-ends ownership, checked bit for bit: a request's rows are
+    identical whether it runs alone, first or last in a batch. An off-by-one
+    window over ``actual_seq_qlen`` puts rows on the neighbouring request's
+    page table, which changes them."""
+    first = dict(q_len=2, kv_len=500, seed=11)
+    second = dict(q_len=3, kv_len=300, seed=12)
+    alone = _to_npu(_batch_of_singles([first], **CCE_DIMS))
+    both = _to_npu(_batch_of_singles([first, second], **CCE_DIMS))
+    swapped = _to_npu(_batch_of_singles([second, first], **CCE_DIMS))
+    out_alone, max_alone, sum_alone = _call_cce(alone)
+    out_both, max_both, sum_both = _call_cce(both)
+    out_swapped, max_swapped, sum_swapped = _call_cce(swapped)
+    assert torch.equal(out_alone, out_both[:2])
+    assert torch.equal(out_alone, out_swapped[3:])
+    assert torch.equal(max_alone, max_both[:, :2])
+    assert torch.equal(max_alone, max_swapped[:, 3:])
+    assert torch.equal(sum_alone, sum_both[:, :2])
+    assert torch.equal(sum_alone, sum_swapped[:, 3:])
+    _check_cce_accuracy(both)
+
+
+@requires_npu
+@pytest.mark.parametrize("cfg", _CCE_CFGS)
+def test_cce_strided_pool_is_bit_identical(cfg):
+    """Every shape and distribution: packed (non-contiguous) pools produce
+    bit-identical out/max/sum to their dense twins, with and without the
+    statistics fold. This is the tolerance-free guard for the row-pitch
+    addressing change."""
+    dense = _to_npu(generate_dual_bank_data(**cfg))
+    packed, _ = _pack_pools(
+        dense, prefix_layers=3, current_layers=2, prefix_slot=1, current_slot=1
+    )
+    _assert_same(_call_cce(dense), _call_cce(packed))
+    assert torch.equal(
+        _call_cce(dense, return_stats=False), _call_cce(packed, return_stats=False)
+    )
+
+
+def _permute_pages(data, seed):
+    """Relabel every pool page and rewrite both page tables to match.
+
+    ``new_pool[k] = old_pool[perm[k]]`` and ``new_table[b, j] = inverse[
+    old_table[b, j]]`` keep the logical KV identical, so the operator must
+    produce bit-identical outputs; any page-arithmetic error picks up other
+    rows. Everything stays on the input device: the test conftest sets a
+    default device, so ``.cpu()`` is not a reliable escape hatch.
+    """
+    out = dict(data)
+    torch.manual_seed(seed)
+    for bank, table_key in (
+        ("prefix", "block_table"),
+        ("current", "current_block_table"),
+    ):
+        pool_kv, pool_kr = data[f"{bank}_kv"], data[f"{bank}_kr"]
+        pages, device = pool_kv.shape[0], pool_kv.device
+        perm = torch.randperm(pages, device=device)
+        inverse = torch.empty(pages, dtype=torch.long, device=device)
+        inverse.scatter_(0, perm, torch.arange(pages, dtype=torch.long, device=device))
+        out[f"{bank}_kv"] = torch.index_select(pool_kv, 0, perm)
+        out[f"{bank}_kr"] = torch.index_select(pool_kr, 0, perm)
+        table = data[table_key].long()
+        out[table_key] = (
+            torch.index_select(inverse, 0, table.reshape(-1))
+            .reshape(table.shape)
+            .to(data[table_key].dtype)
+        )
+    return out
+
+
+@requires_npu
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        pytest.param(
+            dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128),
+            id="production",
+        ),
+        pytest.param(
+            dict(q_lens=[1] * 4, kv_lens=[2049, 1025, 129, 1], page_size=128),
+            id="mixed-shapes",
+        ),
+        pytest.param(
+            dict(q_lens=[2, 1], kv_lens=[70, 33], page_size=1),
+            id="page-1",
+        ),
+    ],
+)
+def test_cce_page_relabel_is_bit_identical(cfg):
+    """Page ids are arbitrary: permuting the pools and rewriting both page
+    tables must leave out/max/sum bit-identical. Catches wrong page strides,
+    wrong page_size arithmetic and a bank reading the other bank's table."""
+    data = _to_npu(
+        generate_dual_bank_data(separate_current_table=True, **cfg, **CCE_DIMS)
+    )
+    relabeled = _permute_pages(data, seed=99)
+    _assert_same(_call_cce(data), _call_cce(relabeled))
+    assert torch.equal(
+        _call_cce(data, return_stats=False),
+        _call_cce(relabeled, return_stats=False),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1811,6 +2182,26 @@ _TWO_PASS_CFGS = [
         ),
         id="padded-batch",
     ),
+    pytest.param(
+        dict(
+            q_lens=[1, 2, 1, 3],
+            kv_lens=[2049, 1025, 129, 4096],
+            page_size=128,
+            **CCE_DIMS,
+        ),
+        id="batch-4-mixed-shapes",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[1, 1, 1],
+            kv_lens=[3000, 2600, 2200],
+            page_size=128,
+            seed=5,
+            profile="outlier",
+            **CCE_DIMS,
+        ),
+        id="outlier-values",
+    ),
 ]
 
 
@@ -1821,7 +2212,7 @@ def test_torch_native_matches_two_pass(cfg):
     data = _to_npu(generate_dual_bank_data(**cfg))
     ref = _two_pass_dual_bank(**data)
     out, _, _ = _call_public(data, impl="torch_native")
-    assert_accuracy(out, ref, standard=_STD_NPU, path="out")
+    assert_accuracy(out, ref, standard=_STD_PIPELINE, path="out")
 
 
 @requires_npu
@@ -1831,7 +2222,7 @@ def test_cce_matches_two_pass(cfg):
     data = _to_npu(generate_dual_bank_data(**cfg))
     ref = _two_pass_dual_bank(**data)
     out, _, _ = _call_public(data, impl="cce")
-    assert_accuracy(out, ref, standard=_STD_NPU, path="out")
+    assert_accuracy(out, ref, standard=_STD_PIPELINE, path="out")
 
 
 @requires_npu
@@ -1855,7 +2246,7 @@ def test_two_pass_matches_naive():
     )
     ref = _naive_dual(data)  # independent oracle; lands on the default device
     out = _two_pass_dual_bank(**_to_npu(data))
-    assert_accuracy(out, ref[0], standard=_STD_NPU, path="out")
+    assert_accuracy(out, ref[0], standard=_STD_PIPELINE, path="out")
 
 
 def _profile_pipeline(request, executor, *, operator_label):
@@ -1925,7 +2316,10 @@ def test_cce_vs_two_pass_performance(request):
     two_pass_checked = not get_skip_acc_check()
     if two_pass_checked:
         assert_accuracy(
-            executor()[0], _two_pass_dual_bank(**data), standard=_STD_NPU, path="out"
+            executor()[0],
+            _two_pass_dual_bank(**data),
+            standard=_STD_PIPELINE,
+            path="out",
         )
     two_pass = make_executor(
         _two_pass_dual_bank,
