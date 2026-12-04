@@ -1069,15 +1069,32 @@ jobs:
           grep -E "diff=|AssertionError" ${GITHUB_WORKSPACE}/ab_fp8_true.log | tail -5 || true
           echo "===== B: bf16 dispatch (dispatch_use_fp8=False) ====="
           sed -i 's/^\([[:space:]]*\)dispatch_use_fp8 = True/\1dispatch_use_fp8 = False/' ${DIR}/test_normal_and_low_latency.py
-          grep -n "dispatch_use_fp8 =" ${DIR}/test_normal_and_low_latency.py || true
+          sed -i 's/^\([[:space:]]*\)assert diff < 1e-5, f"Error: {diff=}"/\1print(f"AB_BF16_DIFF={diff}")\n\1assert diff < 1e-5, f"Error: {diff=}"/' ${DIR}/test_normal_and_low_latency.py
+          grep -n "dispatch_use_fp8 =\|AB_BF16_DIFF" ${DIR}/test_normal_and_low_latency.py || true
           timeout 1800 python3 ${DIR}/test_normal_and_low_latency.py --num-processes 4 --normal-num-tokens 512 --low-latency-num-tokens 256 --test-loop 100 > ${GITHUB_WORKSPACE}/ab_fp8_false.log 2>&1
           rc_false=$?
-          grep -E "diff=|AssertionError" ${GITHUB_WORKSPACE}/ab_fp8_false.log | tail -5 || true
+          grep -E "AB_BF16_DIFF|diff=|AssertionError" ${GITHUB_WORKSPACE}/ab_fp8_false.log | tail -5 || true
           cp ${GITHUB_WORKSPACE}/mixed.py.bak ${DIR}/test_normal_and_low_latency.py
           diff_true=$(grep -o 'diff=[0-9.eE+-]*' ${GITHUB_WORKSPACE}/ab_fp8_true.log | tail -1)
-          diff_false=$(grep -o 'diff=[0-9.eE+-]*' ${GITHUB_WORKSPACE}/ab_fp8_false.log | tail -1)
-          echo "::notice title=A5 mixed A/B::fp8_true rc=${rc_true} ${diff_true:-no-diff}; fp8_false rc=${rc_false} ${diff_false:-no-diff}"
+          bf16_diff=$(grep -o 'AB_BF16_DIFF=[0-9.eE+-]*' ${GITHUB_WORKSPACE}/ab_fp8_false.log | tail -1)
+          echo "::notice title=A5 mixed A/B::fp8_true rc=${rc_true} ${diff_true:-no-diff}; fp8_false rc=${rc_false} ${bf16_diff:-no-diff}"
           exit 0
+
+      - name: Run A5 combine-only and mixed scenarios (legacy #795 coverage)
+        if: always()
+        timeout-minutes: 40
+        env:
+          HCCL_BUFFSIZE: 5000
+        run: |
+          export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_combine_mixed.txt
+          export CASE_TIMEOUT=1800
+          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
+          DIR=${GITHUB_WORKSPACE}/tests/python/deepep
+          run_case combine_only_normal      python3 ${DIR}/test_combine.py --num-processes 4
+          run_case combine_only_low_latency python3 ${DIR}/test_combine.py --test-type="low_latency" --num-processes 4
+          # Real failure (not known-fail): diff ≈1.78e-4 > 1e-4; A/B shows bf16 dispatch passes.
+          run_case test_normal_and_low_latency.py_low_latency_test_mixed python3 ${DIR}/test_normal_and_low_latency.py --num-processes 4 --normal-num-tokens 512 --low-latency-num-tokens 256 --test-loop 100
+          finish_cases "A5 combine+mixed"
 
       - name: Run A5 spec limit normal (TC_DEEP_A5_001 equivalent)
         if: always()
@@ -1176,23 +1193,6 @@ jobs:
           sed -i 's/--num-topk="${num_topk}" \\/--num-topk="${num_topk}"/; /--quant-type=/d' ${GITHUB_WORKSPACE}/tests/python/deepep/run_a5_ant_migration_regression.sh
           run_case ant_tc002_regression_script bash ${GITHUB_WORKSPACE}/tests/python/deepep/run_a5_ant_migration_regression.sh
           finish_cases "A5 ant-migration"
-      - name: Run A5 combine-only and mixed scenarios (legacy #795 coverage)
-        if: always()
-        timeout-minutes: 40
-        env:
-          HCCL_BUFFSIZE: 5000
-        run: |
-          export RESULT_FILE=${GITHUB_WORKSPACE}/ft_a5_combine_mixed.txt
-          export CASE_TIMEOUT=1800
-          . ${GITHUB_WORKSPACE}/scripts/fulltest_deepep_lib.sh
-          DIR=${GITHUB_WORKSPACE}/tests/python/deepep
-          run_case combine_only_normal      python3 ${DIR}/test_combine.py --num-processes 4
-          run_case combine_only_low_latency python3 ${DIR}/test_combine.py --test-type="low_latency" --num-processes 4
-          # A/B (round-3): fp8 dispatch diff=1.75e-4; bf16 dispatch passes (<1e-5).
-          # Root cause is FP8 dispatch quantization, not #1072 combine rounding; track as known-fail.
-          run_case_known mixed_normal_and_ll python3 ${DIR}/test_normal_and_low_latency.py --num-processes 4 --normal-num-tokens 512 --low-latency-num-tokens 256 --test-loop 100
-          finish_cases "A5 combine+mixed"
-
   test-fulltest-a5-megamoe:
     name: FullTest A5 MegaMoe (situ matrix + rejection negatives, CANN 9.2.0)
     needs: get-changed-files
