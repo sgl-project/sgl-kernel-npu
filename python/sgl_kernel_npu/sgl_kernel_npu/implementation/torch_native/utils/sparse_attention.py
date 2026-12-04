@@ -55,6 +55,7 @@ def sparse_flash_attention(
     attention_mode: int = 2,
     return_softmax_lse: bool = False,
     round_weights_to_bf16: bool = False,
+    output_dtype: Optional[torch.dtype] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Return (attention_out, softmax_max, softmax_sum) for sparse attention."""
     if layout_query not in ("BSND", "TND"):
@@ -72,7 +73,7 @@ def sparse_flash_attention(
     if layout_kv == "PA_BSND" and block_table is None:
         raise ValueError("layout_kv='PA_BSND' requires block_table")
 
-    dtype = query.dtype
+    dtype = query.dtype if output_dtype is None else output_dtype
     device = query.device
     scale = float(scale_value)
     query_cpu = query.detach().cpu().float()

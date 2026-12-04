@@ -35,22 +35,10 @@ NOPE_DIM = 512
 ROPE_DIM = 64
 BLOCK_SIZE = 16
 
-
-def _arch22_fp32_lse(data):
-    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
-
-    return (
-        data["query"].dtype == torch.bfloat16
-        and data["layout_query"] == "TND"
-        and data["layout_kv"] == "PA_BSND"
-        and data["return_softmax_lse"]
-        and get_hardware().generation == Generation.ARCH22
-    )
-
-
-def _as_bf16_output(result):
-    output, *lse = result
-    return output.to(torch.bfloat16), *lse
+# DCP=2 Kimi K3.1 64K Verify rank-0 graph shape. The inputs are generated.
+# The tuple is (graph rows, active rows, local KV length, selected keys, top-k width).
+DCP_VERIFY_SHAPE = (80, 5, 32772, 1051, 2048)
+dcp_fp32_perf_shapes = [DCP_VERIFY_SHAPE]
 
 
 def _randn(generator, shape, dtype, scale=1.0):
@@ -79,6 +67,7 @@ def generate_data(
     tokens=1,
     batch=1,
     q_len=1,
+    block_size=BLOCK_SIZE,
     return_softmax_lse=False,
 ):
     generator = torch.Generator(device="cpu").manual_seed(20261106)
@@ -110,10 +99,10 @@ def generate_data(
         }
 
     if layout_kv == "PA_BSND":
-        blocks = (kv_len + BLOCK_SIZE - 1) // BLOCK_SIZE
+        blocks = (kv_len + block_size - 1) // block_size
         physical = blocks + 1
-        key = _randn(generator, (physical, BLOCK_SIZE, 1, NOPE_DIM), dtype, 0.5)
-        key_rope = _randn(generator, (physical, BLOCK_SIZE, 1, ROPE_DIM), dtype, 0.5)
+        key = _randn(generator, (physical, block_size, 1, NOPE_DIM), dtype, 0.5)
+        key_rope = _randn(generator, (physical, block_size, 1, ROPE_DIM), dtype, 0.5)
         block_table = (
             torch.stack(
                 [
@@ -189,12 +178,7 @@ def test_sparse_flash_attention_layouts(
         q_len=2 if layout_query == "BSND" else 1,
         return_softmax_lse=return_softmax_lse,
     )
-    executor = check_accuracy(
-        sparse_flash_attention,
-        kwargs=data,
-        standard=_STANDARD,
-        result_transform=_as_bf16_output if _arch22_fp32_lse(data) else None,
-    )
+    executor = check_accuracy(sparse_flash_attention, kwargs=data, standard=_STANDARD)
     check_performance(
         executor,
         enable_perf=return_softmax_lse
@@ -202,23 +186,72 @@ def test_sparse_flash_attention_layouts(
     )
 
 
-def test_sparse_flash_attention_fp32_local_output():
+def generate_dcp_verify_data(shape):
+    rows, active_rows, kv_len, selected, capacity = shape
+    data = generate_data(
+        torch.bfloat16,
+        tokens=rows,
+        heads=12,
+        kv_len=kv_len,
+        selected=selected,
+        capacity=capacity,
+        block_size=128,
+        return_softmax_lse=True,
+    )
+    device = data["query"].device
+    # Verify treats each query as a separate request with its own KV frontier.
+    data["actual_seq_lengths_query"] = torch.arange(
+        1, rows + 1, dtype=torch.int32, device=device
+    )
+    data["actual_seq_lengths_kv"] = torch.zeros(rows, dtype=torch.int32, device=device)
+    data["actual_seq_lengths_kv"][:active_rows].fill_(kv_len)
+    data["block_table"] = data["block_table"].expand(rows, -1).clone()
+    data["block_table"][active_rows:].zero_()
+    data["query"][active_rows:].zero_()
+    data["query_rope"][active_rows:].zero_()
+    data["sparse_indices"][active_rows:].fill_(-1)
+    return data
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param((5, 5, 129, 63, 128), id="partial-kv-page"),
+        pytest.param(DCP_VERIFY_SHAPE, id="kimi-k31-dcp2-64k-verify"),
+    ],
+)
+def test_sparse_flash_attention_fp32_local_output(shape):
     from sgl_kernel_npu.operators.attention import sparse_flash_attention
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
     if get_hardware().generation != Generation.ARCH22:
         pytest.skip("FP32 local SFA output requires arch22")
 
-    data = generate_data(torch.bfloat16, tokens=5, return_softmax_lse=True)
-    wide, maximum, total = sparse_flash_attention(**data, impl="ascendc")
-    original, _, _ = sparse_flash_attention(
-        **{**data, "return_softmax_lse": False}, impl="ascendc"
-    )
+    data = generate_dcp_verify_data(shape)
+    active_rows = shape[1]
 
-    assert original.dtype == torch.bfloat16
-    assert wide.dtype == maximum.dtype == total.dtype == torch.float32
-    torch.testing.assert_close(wide.to(torch.bfloat16), original, atol=0, rtol=0)
-    assert not torch.equal(wide, original.float())
+    def valid_statistics(result):
+        out, maximum, total = result
+        # Masked graph rows have zero attention mass. Only compare their output.
+        return out, maximum[:, :active_rows], total[:, :active_rows]
+
+    executor = check_accuracy(
+        sparse_flash_attention,
+        kwargs=data,
+        standard=_STANDARD,
+        result_transform=valid_statistics,
+    )
+    if executor.accuracy_checked:
+        wide, maximum, total = executor()
+        original, _, _ = sparse_flash_attention(
+            **{**data, "return_softmax_lse": False}, impl=executor.impl
+        )
+        assert original.dtype == torch.bfloat16
+        assert wide.dtype == maximum.dtype == total.dtype == torch.float32
+        torch.testing.assert_close(wide.to(torch.bfloat16), original, atol=0, rtol=0)
+        assert not torch.equal(wide, original.float())
+
+    check_performance(executor, enable_perf=shape in dcp_fp32_perf_shapes)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
@@ -250,10 +283,7 @@ def test_sparse_flash_attention_padded_indices(dtype, selected):
     )
     out, softmax_max, softmax_sum = executor()
 
-    tolerance = _STANDARD[str(dtype)]
-    if _arch22_fp32_lse(data):
-        assert out.dtype == torch.float32
-        out = out.to(dtype)
+    tolerance = _STANDARD[str(out.dtype)]
     torch.testing.assert_close(out, reference[0], **vars(tolerance))
 
     lse = softmax_max.float() + torch.log(softmax_sum.float())
@@ -289,12 +319,7 @@ def test_sparse_flash_attention_grouped_heads(dtype):
         tokens=2,
         return_softmax_lse=True,
     )
-    check_accuracy(
-        sparse_flash_attention,
-        kwargs=data,
-        standard=_STANDARD,
-        result_transform=_as_bf16_output if _arch22_fp32_lse(data) else None,
-    )
+    check_accuracy(sparse_flash_attention, kwargs=data, standard=_STANDARD)
 
 
 @pytest.mark.parametrize("heads", [16, 32, 64, 128])
