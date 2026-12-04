@@ -176,8 +176,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     const std::string kv_layout(layout_kv);
     const c10::DeviceGuard deviceGuard(query_input.device());
     bool fp32Out = false;
-    if (return_softmax_lse && query_input.scalar_type() == at::kBFloat16 && key_input.scalar_type() == at::kBFloat16 &&
-        query_layout == "TND" && kv_layout == "PA_BSND") {
+    if (!packedKv && query_input.scalar_type() == at::kBFloat16) {
         const char *socName = aclrtGetSocName();
         fp32Out = socName && std::string_view(socName).substr(0, 9) == "Ascend910";
     }

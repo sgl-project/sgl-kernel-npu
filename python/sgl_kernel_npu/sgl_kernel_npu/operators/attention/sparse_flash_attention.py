@@ -120,9 +120,6 @@ def _torch_native_impl(query, key, *args, **kwargs):
     output_dtype = query.dtype
     if (
         query.dtype == key.dtype == torch.bfloat16
-        and kwargs.get("layout_query") == "TND"
-        and kwargs.get("layout_kv") == "PA_BSND"
-        and kwargs.get("return_softmax_lse", False)
         and get_hardware().generation == Generation.ARCH22
     ):
         output_dtype = torch.float32
@@ -156,9 +153,8 @@ def sparse_flash_attention(
 
     ``sparse_mode=0`` with ``layout_kv='PA_BSND'``/``'TND'`` is the DSA path
     used by production. ``softmax_max``/``softmax_sum`` are empty unless
-    ``return_softmax_lse`` is true. On arch22 this combination of BF16 inputs,
-    TND query and paged KV yields a float32 local attention output. See the
-    sparse flash attention API reference for tensor shapes and constraints.
+    ``return_softmax_lse`` is true. On arch22, BF16 inputs yield a float32
+    attention output. See the SFA API reference for shapes and constraints.
     """
     return get_impl_by_name("attention.sparse_flash_attention", impl)(
         query,

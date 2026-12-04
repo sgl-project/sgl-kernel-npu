@@ -91,15 +91,9 @@ static ge::graphStatus InferShape(gert::InferShapeContext *context)
 
 static ge::graphStatus InferDataType(gert::InferDataTypeContext *context)
 {
-    const auto *attrs = context->GetAttrs();
     const auto queryDtype = context->GetInputDataType(0);
     constexpr bool arch22 = std::string_view(SGL_CANN_CONFIGS[0]) != "ascend950";
-    const bool *returnLse = attrs ? attrs->GetAttrPointer<bool>(kReturnSoftmaxLseAttrIndex) : nullptr;
-    const char *queryLayout = attrs ? attrs->GetStr(kLayoutQueryAttrIndex) : nullptr;
-    const char *kvLayout = attrs ? attrs->GetStr(kLayoutKvAttrIndex) : nullptr;
-    const bool fp32Out = arch22 && returnLse && *returnLse && queryDtype == ge::DT_BF16 &&
-                         context->GetInputDataType(1) == ge::DT_BF16 && queryLayout && kvLayout &&
-                         std::string_view(queryLayout) == "TND" && std::string_view(kvLayout) == "PA_BSND";
+    const bool fp32Out = arch22 && queryDtype == ge::DT_BF16 && context->GetInputDataType(1) == ge::DT_BF16;
     context->SetOutputDataType(0, fp32Out ? ge::DT_FLOAT : queryDtype);
     context->SetOutputDataType(1, ge::DT_FLOAT);
     context->SetOutputDataType(2, ge::DT_FLOAT);

@@ -21,8 +21,6 @@
 #define SFA_LAYOUT_TND 1
 #define SFA_LAYOUT_PA_BSND 2
 
-constexpr uint32_t SFA_FP32_OUT_BIT = 1U << 17;
-
 #define ASCENDC_TPL_4_BW 4
 
 #define C_TEMPLATE 0

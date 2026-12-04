@@ -102,7 +102,7 @@ TND, `N1`/`N2` the query/KV head counts, `D` the non-rope head dimension and
 
 | Return | Shape | Dtype |
 | --- | --- | --- |
-| `attention_out` | Same as `query` | FP32 for the paged BF16 LSE case described below. Otherwise matches `query`. |
+| `attention_out` | Same as `query` | FP32 on arch22 for BF16 inputs. Otherwise matches `query`. |
 | `softmax_max` | `[N2, T, N1/N2]` (TND) or `[B, N2, S1, N1/N2]` (BSND) | FP32 |
 | `softmax_sum` | Same as `softmax_max` | FP32 |
 
@@ -113,9 +113,9 @@ Usage notes:
   true; `softmax_max + log(softmax_sum)` is the natural-log LSE.
 ## AscendC backend
 
-This backend implements `auto`. On arch22, BF16 inputs with TND query,
-PA_BSND KV and `return_softmax_lse=True` produce FP32 local attention
-outputs. DCP callers can combine these values using the per-rank LSE
+This backend implements `auto`. On arch22, BF16 inputs produce FP32
+attention outputs for all supported query and KV layouts, with or without
+softmax statistics. DCP callers can combine these values using the per-rank LSE
 before converting the merged output to the model dtype.
 
 ### Example with FP32 local output

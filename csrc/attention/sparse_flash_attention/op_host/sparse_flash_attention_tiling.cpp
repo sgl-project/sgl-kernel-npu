@@ -463,8 +463,7 @@ ge::graphStatus SFAMlaTiling::DoOpTiling(SFATilingInfo *sfaInfo)
     GetWorkspaceSize();
     GenTilingKey();
     const uint32_t dtypeBit = (sfaInfo_->inputQType == ge::DT_BF16) ? (1U << 16) : 0U;
-    const uint32_t fp32OutBit = (sfaInfo_->outputType == ge::DT_FLOAT) ? SFA_FP32_OUT_BIT : 0U;
-    tilingData_.baseParams.set_dispatchKey(static_cast<uint32_t>(tilingKey_) | dtypeBit | fp32OutBit);
+    tilingData_.baseParams.set_dispatchKey(static_cast<uint32_t>(tilingKey_) | dtypeBit);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -976,9 +975,7 @@ ge::graphStatus SFATilingCheck::CheckSoftmaxSumShape()
 
 ge::graphStatus SFATilingCheck::CheckAttenOut()
 {
-    const bool fp32Out = npuArch_ == NpuArch::DAV_2201 && *opParamInfo_.returnSoftmaxLse &&
-                         inputQType_ == ge::DT_BF16 && inputKvType_ == ge::DT_BF16 && qLayout_ == SFALayout::TND &&
-                         kvLayout_ == SFALayout::PA_BSND;
+    const bool fp32Out = npuArch_ == NpuArch::DAV_2201 && inputQType_ == ge::DT_BF16 && inputKvType_ == ge::DT_BF16;
     const auto expectedOutType = fp32Out ? ge::DT_FLOAT : inputQType_;
     if (ge::GRAPH_SUCCESS !=
             CheckDTypeConsistency(opParamInfo_.attenOut.desc->GetDataType(), expectedOutType, ATTEN_OUT_NAME) ||

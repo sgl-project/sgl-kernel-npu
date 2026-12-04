@@ -1363,11 +1363,10 @@ __aicore__ inline void SFAVectorService<SFAT>::Bmm2CastAndCopyOut(const RunInfo 
     } else {
         LocalTensor<OUT_T> tmpBmm2ResCastTensor = outputBuff1.Get<OUT_T>();
         WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
-        if constexpr (IsSameType<OUT_T, bfloat16_t>::value) {  // bf16 采取四舍六入五成双模式
-            Cast(tmpBmm2ResCastTensor, bmm2ResUb, AscendC::RoundMode::CAST_RINT, dealRowCount * columnCount);
-        } else {
-            Cast(tmpBmm2ResCastTensor, bmm2ResUb, AscendC::RoundMode::CAST_ROUND, dealRowCount * columnCount);
-        }
+        // BF16 writeback is only instantiated for packed KV.
+        constexpr auto roundMode =
+            IsSameType<OUT_T, bfloat16_t>::value ? AscendC::RoundMode::CAST_RINT : AscendC::RoundMode::CAST_ROUND;
+        Cast(tmpBmm2ResCastTensor, bmm2ResUb, roundMode, dealRowCount * columnCount);
 
         SetFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
         WaitFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);

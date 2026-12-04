@@ -100,7 +100,7 @@ AscendC Kernel 仅支持 `D = 512`、`D_rope = 64`、`N2 = 1`，且 `N1` 取值
 
 | 返回值 | 形状 | 类型 |
 | --- | --- | --- |
-| `attention_out` | 同 `query` | 下述 BF16 分页 LSE 路径为 FP32，其余情况与 `query` 相同。 |
+| `attention_out` | 同 `query` | arch22 上 BF16 输入返回 FP32，其余情况与 `query` 相同。 |
 | `softmax_max` | `[N2, T, N1/N2]`（TND）或 `[B, N2, S1, N1/N2]`（BSND） | FP32 |
 | `softmax_sum` | 同 `softmax_max` | FP32 |
 
@@ -111,8 +111,8 @@ AscendC Kernel 仅支持 `D = 512`、`D_rope = 64`、`N2 = 1`，且 `N1` 取值
   `softmax_max + log(softmax_sum)` 即自然对数 LSE。
 ## AscendC 后端
 
-`auto` 默认使用此后端。arch22 上，输入为 BF16、Query 为 TND、KV 为
-PA_BSND 且 `return_softmax_lse=True` 时，返回 FP32 局部注意力输出。
+`auto` 默认使用此后端。arch22 上，所有受支持布局的 BF16 输入都返回
+FP32 注意力输出，开启和关闭 softmax 统计时均如此。
 用于 DCP 时，调用方可以按 LSE 合并各 rank 的局部结果，再转换归并后的结果类型。
 
 ### FP32 局部输出示例

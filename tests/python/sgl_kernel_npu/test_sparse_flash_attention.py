@@ -88,7 +88,7 @@ def _dense_reference(inputs, output_dtype=torch.bfloat16):
     )
 
 
-def _dcp_output_dtype():
+def _sfa_output_dtype():
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
     return (
@@ -103,7 +103,9 @@ def test_dsa_sparse_flash_attention_matches_dense_reference():
     output, softmax_max, softmax_sum = _call(inputs)
     torch.npu.synchronize()
 
-    torch.testing.assert_close(output, _dense_reference(inputs), rtol=1e-2, atol=1e-2)
+    torch.testing.assert_close(
+        output, _dense_reference(inputs, _sfa_output_dtype()), rtol=1e-2, atol=1e-2
+    )
     assert softmax_max.numel() == 0
     assert softmax_sum.numel() == 0
 
@@ -132,7 +134,9 @@ def test_dsa_softmax_lse_matches_dense_reference_with_tnd_kv():
     expected_lse = torch.logsumexp(scores, dim=-1)
     actual_lse = (softmax_max + torch.log(softmax_sum)).squeeze(0)
 
-    torch.testing.assert_close(output, _dense_reference(inputs), rtol=1e-2, atol=1e-2)
+    torch.testing.assert_close(
+        output, _dense_reference(inputs, _sfa_output_dtype()), rtol=1e-2, atol=1e-2
+    )
     torch.testing.assert_close(actual_lse, expected_lse, rtol=1e-3, atol=1e-3)
 
 
@@ -150,7 +154,7 @@ def test_dsa_dcp_lse_matches_dense_reference():
     actual_lse = (softmax_max + torch.log(softmax_sum)).squeeze(0)
 
     torch.testing.assert_close(
-        output, _dense_reference(inputs, _dcp_output_dtype()), rtol=1e-2, atol=1e-2
+        output, _dense_reference(inputs, _sfa_output_dtype()), rtol=1e-2, atol=1e-2
     )
     torch.testing.assert_close(actual_lse, expected_lse, rtol=1e-3, atol=1e-3)
 
@@ -235,7 +239,7 @@ def test_dsa_dcp_lse_npu_graph_replay_matches_reference():
     torch.npu.synchronize()
     torch.testing.assert_close(
         graph_output,
-        _dense_reference(staging, _dcp_output_dtype()),
+        _dense_reference(staging, _sfa_output_dtype()),
         rtol=1e-2,
         atol=1e-2,
     )

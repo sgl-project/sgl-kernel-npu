@@ -243,13 +243,18 @@ def test_sparse_flash_attention_fp32_local_output(shape):
     )
     if executor.accuracy_checked:
         wide, maximum, total = executor()
-        original, _, _ = sparse_flash_attention(
+        without_lse, _, _ = sparse_flash_attention(
             **{**data, "return_softmax_lse": False}, impl=executor.impl
         )
-        assert original.dtype == torch.bfloat16
-        assert wide.dtype == maximum.dtype == total.dtype == torch.float32
-        torch.testing.assert_close(wide.to(torch.bfloat16), original, atol=0, rtol=0)
-        assert not torch.equal(wide, original.float())
+        assert (
+            without_lse.dtype
+            == wide.dtype
+            == maximum.dtype
+            == total.dtype
+            == torch.float32
+        )
+        torch.testing.assert_close(wide, without_lse, atol=0, rtol=0)
+        assert not torch.equal(wide, wide.bfloat16().float())
 
     check_performance(executor, enable_perf=shape in dcp_fp32_perf_shapes)
 

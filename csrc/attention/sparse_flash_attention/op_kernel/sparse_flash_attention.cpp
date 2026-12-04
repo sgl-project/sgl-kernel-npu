@@ -103,12 +103,12 @@ using namespace AscendC;
 #endif
 
 template <int flash_decode, int page_attention, int layout_t, int kv_layout_t, int template_mode, int split_g,
-          bool is_bf16, bool fp32_out = false>
+          bool is_bf16>
 __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR sparseIndices,
                                                GM_ADDR blocktable, GM_ADDR actualSeqLengthsQuery,
                                                GM_ADDR actualSeqLengthsKV, GM_ADDR queryRope, GM_ADDR keyRope,
                                                GM_ADDR attentionOut, GM_ADDR softmaxMax, GM_ADDR softmaxSum,
-                                               GM_ADDR workspace, GM_ADDR tiling)
+                                               GM_ADDR workspace, GM_ADDR tiling, bool packedKv)
 {
     TPipe tPipe;
     __gm__ uint8_t *user = GetUserWorkspace(workspace);
@@ -128,8 +128,16 @@ __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_AD
         SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, half, half, half, flash_decode,
                     static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t), template_mode);
     } else {
-        using OutType = typename std::conditional<fp32_out, float, bfloat16_t>::type;
-        SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t, OutType,
+        // Only the packed-KV entry uses BF16 writeback on arch22.
+        if constexpr (layout_t == SFA_LAYOUT_TND && kv_layout_t == SFA_LAYOUT_PA_BSND) {
+            if (packedKv) {
+                SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t,
+                            bfloat16_t, flash_decode, static_cast<SFA_LAYOUT>(layout_t),
+                            static_cast<SFA_LAYOUT>(kv_layout_t), template_mode);
+                return;
+            }
+        }
+        SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t, float,
                     flash_decode, static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t),
                     template_mode);
     }
@@ -149,11 +157,12 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
     GET_TILING_DATA(tilingData, tiling);
     const uint32_t dispatch_key = tilingData.baseParams.dispatchKey & 0xffffU;
     const bool isBf16 = (tilingData.baseParams.dispatchKey & (1U << 16)) != 0;
+    const bool packedKv = tilingData.baseParams.packedKvBytes != 0;
 
 #define SFA_RUN(page, layout, kvLayout, mode, split, dtype)                                                          \
     RunSparseFlashAttention<0, page, layout, kvLayout, mode, split, dtype>(                                          \
         query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope, keyRope, \
-        attentionOut, softmaxMax, softmaxSum, workspace, tiling)
+        attentionOut, softmaxMax, softmaxSum, workspace, tiling, packedKv)
 #define SFA_CASE(base, page, layout, kvLayout)                \
     case (base):                                              \
     case (base) + (1U << 10):                                 \
@@ -180,20 +189,6 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
         }                                                     \
         break
 
-#if (__CCE_AICORE__ != 310)
-    if ((tilingData.baseParams.dispatchKey & SFA_FP32_OUT_BIT) != 0) {
-        if ((dispatch_key & (1U << 10)) != 0) {
-            RunSparseFlashAttention<0, 1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 0, true, true>(
-                query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope,
-                keyRope, attentionOut, softmaxMax, softmaxSum, workspace, tiling);
-        } else {
-            RunSparseFlashAttention<0, 1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 0, true, true>(
-                query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope,
-                keyRope, attentionOut, softmaxMax, softmaxSum, workspace, tiling);
-        }
-        return;
-    }
-#endif
     switch (dispatch_key) {
         SFA_CASE(0U, 0, SFA_LAYOUT_BSND, SFA_LAYOUT_BSND);
         SFA_CASE(130U, 1, SFA_LAYOUT_BSND, SFA_LAYOUT_PA_BSND);
