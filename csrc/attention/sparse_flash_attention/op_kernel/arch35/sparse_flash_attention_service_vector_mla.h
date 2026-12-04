@@ -115,7 +115,7 @@ private:
                                           const RunInfo &runInfo, ConstInfo &constInfo);
     __aicore__ inline void CopyInSingleKv(LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t keyOffset,
                                           ConstInfo &constInfo);
-    // VEC2_RES_T is the type of the result in UB before writeback.
+    /* VEC2_RES_T 表示bmm2ResUb当前的类型，VEC2_RES_T = Q_T那么不需要做Cast。另外，无效行场景当前默认需要做Cast */
     using VEC2_RES_T = T;
     template <typename VEC2_RES_T>
     __aicore__ inline void Bmm2DataCopyOut(RunInfo &runInfo, ConstInfo &constInfo, LocalTensor<VEC2_RES_T> &vec2ResUb,
@@ -663,15 +663,14 @@ __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::Bmm2DataCopyOut(RunInfo 
     int64_t dSizeAligned64 = (int64_t)dTemplateAlign64;
 
     attenOut.SetAddr(vec2ResUb.address_);
-    if constexpr (!std::is_same_v<OUTPUT_T, VEC2_RES_T>) {
-        Cast(attenOut, vec2ResUb, RoundMode::CAST_ROUND, vec2CalcSize);
-    }
+    Cast(attenOut, vec2ResUb, RoundMode::CAST_ROUND, vec2CalcSize);
     SetFlag<HardEvent::V_MTE3>(vToMte3AttnOutId);
     WaitFlag<HardEvent::V_MTE3>(vToMte3AttnOutId);
 
     DataCopyExtParams dataCopyParams;
     dataCopyParams.blockLen = constInfo.dSizeV * sizeof(OUTPUT_T);
-    dataCopyParams.srcStride = (dSizeAligned64 - constInfo.dSizeV) * sizeof(OUTPUT_T) / BUFFER_SIZE_BYTE_32B;
+    dataCopyParams.srcStride =
+        (dSizeAligned64 - constInfo.dSizeV) >> 4;  // 以32B为单位偏移，bf16类型即偏移16个数，右移4
     dataCopyParams.dstStride = constInfo.attentionOutStride;
     dataCopyParams.blockCount = runInfo.vec2MRealSize;
 
