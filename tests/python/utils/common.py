@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 
+import pytest
+
 _IMPL_PAIR = ContextVar("test_impl_pair", default=("auto", "torch_native"))
 _SKIP_ACC_CHECK = ContextVar("skip_accuracy_check", default=None)
 
@@ -103,3 +105,27 @@ def require_test_impl(operator, impl):
         import pytest
 
         pytest.skip(str(error))
+
+
+def triton_at_least(major, minor):
+    """Return whether the installed Triton-Ascend is at least ``major.minor``.
+
+    Triton-Ascend ships with the CANN release (3.2.2 with CANN 9.1.0, 3.6 with
+    CANN 9.2.0). Unknown version strings are treated as supported so tests are
+    never skipped silently.
+    """
+    try:
+        import triton
+    except ImportError:
+        return True
+
+    try:
+        parts = triton.__version__.split(".")
+        return (int(parts[0]), int(parts[1])) >= (major, minor)
+    except (AttributeError, IndexError, ValueError):
+        return True
+
+
+def skip_unless_triton_at_least(major, minor, reason):
+    """Pytest skip mark for cases that need a newer Triton-Ascend."""
+    return pytest.mark.skipif(not triton_at_least(major, minor), reason=reason)
