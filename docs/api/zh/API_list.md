@@ -33,6 +33,7 @@
 | [la](operators/attention/laser_attention.md) | `ascendc`（ARCH22）、`torch_native` |
 | [dcp_sparse_index_remap](operators/attention/dcp_sparse_index_remap.md) | `ascendc`（ARCH22）、`torch_native` |
 | [dcp_verify_page_tables](operators/attention/dcp_verify_page_tables.md) | `ascendc`（ARCH22）、`torch_native` |
+| [DcpAivContext, dcp_aiv_gather_q, dcp_aiv_output_reduce](operators/attention/dcp_aiv.md) | `ascendc`（Ascend910_93）、`torch_native` |
 | [ada_block_sparse_attention](operators/attention/ada_block_sparse_attention.md) | `ascendc`（ARCH22）、`torch_native` |
 | [kv_quant_sparse_attn_sharedkv](operators/attention/kv_quant_sparse_attn_sharedkv.md) | `ascendc`, `torch_native` |
 | [kv_quant_sparse_attn_sharedkv_metadata_host](operators/attention/kv_quant_sparse_attn_sharedkv_metadata_host.md) | `host`, `torch_native` |

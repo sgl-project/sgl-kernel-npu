@@ -3,6 +3,7 @@
 from .ada_block_sparse_attention import ada_block_sparse_attention
 from .compressor import compressor
 from .compressor_v2 import compressor_v2
+from .dcp_aiv import DcpAivContext, dcp_aiv_gather_q, dcp_aiv_output_reduce
 from .dcp_sparse_index_remap import dcp_sparse_index_remap
 from .dcp_verify_page_tables import dcp_verify_page_tables
 from .fia_prep import fia_prep
@@ -32,6 +33,9 @@ from .sparse_flash_mla import sparse_flash_mla, sparse_flash_mla_metadata
 __all__ = [
     "ada_block_sparse_attention",
     "compressor",
+    "DcpAivContext",
+    "dcp_aiv_gather_q",
+    "dcp_aiv_output_reduce",
     "dcp_sparse_index_remap",
     "dcp_verify_page_tables",
     "fia_prep",
