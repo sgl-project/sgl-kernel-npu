@@ -20,7 +20,7 @@ def _clear_mamba_slots_1d_kernel(
     n_blocks = (feat_len + BLOCK - 1) // BLOCK
     total_tasks = num_idx * NUM_LAYERS * n_blocks
     zeros = tl.zeros((BLOCK,), dtype=BUF_ptr.dtype.element_ty)
-    offs = tl.arange(0, BLOCK).to(tl.int64)
+    offs = tl.arange(0, BLOCK)
     ls = layer_stride.to(tl.int64)
     ss = slot_stride.to(tl.int64)
     fl = feat_len.to(tl.int64)
@@ -30,9 +30,10 @@ def _clear_mamba_slots_1d_kernel(
         lid = (rem % NUM_LAYERS).to(tl.int64)
         iid = rem // NUM_LAYERS
         slot = tl.load(INDICES_ptr + iid).to(tl.int64)
-        cols = blk.to(tl.int64) * BLOCK + offs
-        base = BUF_ptr + lid * ls + slot * ss
-        tl.store(base + cols, zeros, mask=cols < fl)
+        blk_off = blk.to(tl.int64) * BLOCK
+        base = BUF_ptr + lid * ls + slot * ss + blk_off
+        rem_elems = tl.minimum(fl - blk_off, BLOCK).to(tl.int32)
+        tl.store(base + offs, zeros, mask=offs < rem_elems)
 
 
 def clear_mamba_slots(buf: torch.Tensor, indices: torch.Tensor) -> None:
