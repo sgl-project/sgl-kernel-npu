@@ -2,13 +2,10 @@
 
 ## Hardware support
 
-| Implementation | arch22 (A3) | arch35 (A5) |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` with `clamp_before_silu=False` | Supported | Supported |
-| `triton` with `clamp_before_silu=True` | Supported | Unsupported |
-| `torch_native` with `clamp_before_silu=False` | Supported | Supported |
-
-`torch_native` with `clamp_before_silu=True` is a correctness reference for the fused A3 path.
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Signature
 
@@ -25,8 +22,8 @@ def swiglu_quant(
     need_quant=True,
     do_limit=False,
     limit=7.0,
-    *,
     clamp_before_silu=False,
+    *,
     impl="auto"
 ): ...
 ```

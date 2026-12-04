@@ -2,13 +2,10 @@
 
 ## 硬件支持
 
-| 实现 | arch22（A3） | arch35（A5） |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton`，`clamp_before_silu=False` | 支持 | 支持 |
-| `triton`，`clamp_before_silu=True` | 支持 | 不支持 |
-| `torch_native`，`clamp_before_silu=False` | 支持 | 支持 |
-
-`torch_native` 在 `clamp_before_silu=True` 时用作 A3 融合路径的正确性参考。
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数签名
 
@@ -25,8 +22,8 @@ def swiglu_quant(
     need_quant=True,
     do_limit=False,
     limit=7.0,
-    *,
     clamp_before_silu=False,
+    *,
     impl="auto"
 ): ...
 ```

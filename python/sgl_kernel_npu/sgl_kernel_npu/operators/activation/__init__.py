@@ -11,7 +11,7 @@ from .swiglu import swiglu
 from .swiglu_group_quant import swiglu_group_quant
 from .swiglu_oai import swiglu_oai
 from .swiglu_oai_quant import swiglu_oai_quant
-from .swiglu_quant import supports_swiglu_quant_clamp_before_silu, swiglu_quant
+from .swiglu_quant import swiglu_quant
 
 __all__ = [
     "fast_gelu",
@@ -26,5 +26,4 @@ __all__ = [
     "swiglu_oai",
     "swiglu_oai_quant",
     "swiglu_quant",
-    "supports_swiglu_quant_clamp_before_silu",
 ]

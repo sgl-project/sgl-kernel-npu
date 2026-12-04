@@ -1,12 +1,11 @@
-from unittest.mock import patch
-
 import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
+    get_test_impls,
     make_executor,
     require_distinct_impls,
     require_test_impl,
@@ -87,38 +86,30 @@ def test_swiglu_quant_partial_buffer(do_limit):
     check_performance(executor, enable_perf=x.shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 def test_clamp_before_silu_rejects_oversized_input():
     pytest.importorskip("triton.language.extra.cann.extension")
-    from sgl_kernel_npu.operators.activation import (
-        supports_swiglu_quant_clamp_before_silu,
-        swiglu_quant,
-    )
+    from sgl_kernel_npu.operators.activation import swiglu_quant
 
-    if not supports_swiglu_quant_clamp_before_silu():
-        pytest.skip("A3 clipped SwiGLU")
-
-    x = torch.empty((1, 16386), dtype=torch.bfloat16, device="cpu")
-    counts = torch.tensor([1], dtype=torch.int32, device="cpu")
+    impl, _ = get_test_impls()
+    if impl not in ("auto", "triton"):
+        pytest.skip("The width limit applies to the Triton implementation")
+    x, counts = generate_data((1, 16386), full=True)
     with pytest.raises(ValueError, match=r"up to 16384 total columns .* got 16386"):
-        swiglu_quant(x, counts, 1, clamp_before_silu=True, impl="triton")
+        swiglu_quant(x, counts, 1, clamp_before_silu=True, impl=impl)
 
 
-def test_clamp_before_silu_rejects_a5():
-    from sgl_kernel_npu.operators.activation import (
-        supports_swiglu_quant_clamp_before_silu,
-        swiglu_quant,
-    )
-    from sgl_kernel_npu.operators.utils.generation import Generation, Hardware
+def replay_groups(rows, group_list_type):
+    counts = torch.tensor([rows // 2, 0, rows - rows // 2] + [0] * 14)
+    return counts.cumsum(0) if group_list_type == 0 else counts
 
-    with patch(
-        "sgl_kernel_npu.operators.activation.swiglu_quant.get_hardware",
-        return_value=Hardware(3510, Generation.ARCH35),
-    ):
-        assert not supports_swiglu_quant_clamp_before_silu()
-        x = torch.empty((1, 8), dtype=torch.bfloat16, device="cpu")
-        counts = torch.tensor([1], dtype=torch.int32, device="cpu")
-        with pytest.raises(RuntimeError, match=r"requires an A3 \(arch22\) NPU"):
-            swiglu_quant(x, counts, 1, clamp_before_silu=True)
+
+def generate_replay_data(capacity, group_list_type):
+    torch.manual_seed(23)
+    x = torch.full((capacity, 4608), float("nan"), device="npu", dtype=torch.bfloat16)
+    x[:48].copy_((torch.randn(48, 4608) * 6).to(x))
+    x[0].zero_()
+    return x, replay_groups(48, group_list_type).to(x.device)
 
 
 @pytest.mark.parametrize(
@@ -136,34 +127,34 @@ def test_clamp_before_silu_valid_rows_replay(group_list_type, capacity):
     if get_hardware().generation != Generation.ARCH22:
         pytest.skip("A3 model shape coverage")
 
-    torch.manual_seed(23)
-    x = torch.full((capacity, 4608), float("nan"), device="npu", dtype=torch.bfloat16)
-    values = (torch.randn(48, 4608) * 6).to(x).contiguous()
-    values[0].zero_()
-    group_list = torch.zeros(17, device="npu", dtype=torch.int64)
+    impl, _ = get_test_impls()
+    if impl not in ("auto", "triton"):
+        pytest.skip("Replay requires a graph-capturable implementation")
+    x, group_list = generate_replay_data(capacity, group_list_type)
+    args = (x, group_list, group_list_type)
+    kwargs = {"limit": 10.0, "clamp_before_silu": True}
+    executor = check_accuracy(
+        swiglu_quant,
+        args=args,
+        kwargs=kwargs,
+        standard=quant_standard,
+        result_transform=lambda outputs: tuple(t[:48] for t in outputs),
+    )
+    if executor.accuracy_checked:
+        check_clipped_replay(executor)
+    check_performance(executor, enable_perf=x.shape in perf_shape)
 
-    def populate_groups(rows):
-        counts = [rows // 2, 0, rows - rows // 2] + [0] * 14
-        groups = torch.tensor(counts, dtype=group_list.dtype)
-        if group_list_type == 0:
-            groups = groups.cumsum(0)
-        group_list.copy_(groups)
 
-    def invoke(**kwargs):
-        return swiglu_quant(
-            x, group_list, group_list_type, limit=10.0, clamp_before_silu=True, **kwargs
-        )
-
-    x[:48].copy_(values)
-    populate_groups(48)
-    invoke()
+def check_clipped_replay(executor):
+    x, group_list, group_list_type = executor.args
+    executor()
     torch.npu.synchronize()
     graph = torch.npu.NPUGraph()
     with torch.npu.graph(graph):
-        quant, scale = invoke()
+        quant, scale = executor()
 
     def check_rows(rows):
-        qref, sref = invoke(impl="torch_native")
+        qref, sref = executor(impl=executor.impl_ref)
         torch.testing.assert_close(scale[:rows], sref[:rows], rtol=2e-5, atol=0)
         error = (quant[:rows].to(torch.int16) - qref[:rows]).abs()
         assert error.max().item() <= 1
@@ -177,13 +168,13 @@ def test_clamp_before_silu_valid_rows_replay(group_list_type, capacity):
     previous_quant = quant[:48].clone()
     previous_scale = scale[:48].clone()
 
-    populate_groups(0)
+    group_list.copy_(replay_groups(0, group_list_type))
     graph.replay()
     torch.npu.synchronize()
     torch.testing.assert_close(quant[:48], previous_quant, atol=0, rtol=0)
     torch.testing.assert_close(scale[:48], previous_scale, atol=0, rtol=0)
 
-    populate_groups(7)
+    group_list.copy_(replay_groups(7, group_list_type))
     x[1:7].mul_(-0.5)
     x[7:48].fill_(float("nan"))
     graph.replay()
@@ -191,6 +182,16 @@ def test_clamp_before_silu_valid_rows_replay(group_list_type, capacity):
     check_rows(7)
     torch.testing.assert_close(quant[7:48], previous_quant[7:], atol=0, rtol=0)
     torch.testing.assert_close(scale[7:48], previous_scale[7:], atol=0, rtol=0)
+
+
+def generate_rounding_data():
+    # Repeated gates and signed half-sized up values exercise both INT8 ties.
+    gates = (torch.arange(-80, 81, dtype=torch.float32) / 8).reshape(-1, 1)
+    up = torch.tensor([1.0, 0.5, -0.5, -1.0]).repeat(32)
+    x = torch.cat((gates.expand(-1, up.numel()), up.expand(len(gates), -1)), dim=1)
+    x = x.to(dtype=torch.bfloat16, device="npu")
+    counts = torch.tensor([len(gates)] + [0] * 31, device="npu", dtype=torch.int64)
+    return x, counts
 
 
 def test_clamp_before_silu_half_integer_rounding():
@@ -201,18 +202,19 @@ def test_clamp_before_silu_half_integer_rounding():
     if get_hardware().generation != Generation.ARCH22:
         pytest.skip("A3 clipped SwiGLU")
 
-    # Repeated gates and signed half-sized up values exercise both INT8 ties.
-    gates = (torch.arange(-80, 81, dtype=torch.float32) / 8).reshape(-1, 1)
-    up = torch.tensor([1.0, 0.5, -0.5, -1.0]).repeat(32)
-    x = torch.cat((gates.expand(-1, up.numel()), up.expand(len(gates), -1)), dim=1)
-    x = x.to(dtype=torch.bfloat16, device="npu")
-    counts = torch.tensor([len(gates)] + [0] * 31, device="npu", dtype=torch.int64)
-    q, scale = swiglu_quant(
-        x, counts, 1, limit=10.0, clamp_before_silu=True, impl="triton"
+    x, counts = generate_rounding_data()
+    executor = check_accuracy(
+        swiglu_quant,
+        args=(x, counts, 1),
+        kwargs={"limit": 10.0, "clamp_before_silu": True},
+        standard=quant_standard,
     )
-    gate, up = x.float().chunk(2, dim=-1)
-    values = torch.nn.functional.silu(gate) * up
-    scale_ref = (values.abs().amax(dim=-1) / 127.0).clamp_min(1e-30)
-    q_ref = (values / scale_ref[:, None] + 0.5).floor().to(torch.int8)
-    torch.testing.assert_close(q.cpu(), q_ref.cpu(), rtol=0, atol=0)
-    torch.testing.assert_close(scale.cpu(), scale_ref.cpu(), rtol=0, atol=0)
+    if executor.accuracy_checked:
+        q, scale = executor()
+        gate, up = x.float().chunk(2, dim=-1)
+        values = torch.nn.functional.silu(gate) * up
+        scale_ref = (values.abs().amax(dim=-1) / 127.0).clamp_min(1e-30)
+        q_ref = (values / scale_ref[:, None] + 0.5).floor().to(torch.int8)
+        torch.testing.assert_close(q.cpu(), q_ref.cpu(), rtol=0, atol=0)
+        torch.testing.assert_close(scale.cpu(), scale_ref.cpu(), rtol=0, atol=0)
+    check_performance(executor, enable_perf=x.shape in perf_shape)
