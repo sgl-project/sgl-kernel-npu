@@ -2,10 +2,13 @@
 
 ## 硬件支持
 
-| 实现 | arch22 | arch35 |
+| 实现 | arch22（A3） | arch35（A5） |
 | --- | --- | --- |
-| `triton` | 支持 | 支持 |
-| `torch_native` | 支持 | 支持 |
+| `triton`，`clamp_before_silu=False` | 支持 | 支持 |
+| `triton`，`clamp_before_silu=True` | 支持 | 不支持 |
+| `torch_native`，`clamp_before_silu=False` | 支持 | 支持 |
+
+`torch_native` 在 `clamp_before_silu=True` 时用作 A3 融合路径的正确性参考。
 
 ## 函数签名
 
@@ -44,7 +47,7 @@ def swiglu_quant(
 | `need_quant` | bool | `True` | 为 true 时返回 INT8 数值及 FP32 逐行 scale。 |
 | `do_limit` | bool | `False` | 在乘法前截断 SiLU(gate) 和 up。 |
 | `limit` | float | `7.0` | 截断幅度。 |
-| `clamp_before_silu` | bool | `False` | 在 SiLU 前对 gate 做上界截断，对 up 做双边截断。优先于 `do_limit`。 |
+| `clamp_before_silu` | bool | `False` | 在 SiLU 前对 gate 做上界截断，对 up 做双边截断。优先于 `do_limit`。Triton 融合路径要求 A3（arch22）。 |
 | `impl` | str | `'auto'` | auto 选择 triton；可显式选择后端。 |
 
 | 返回值 | 类型 | 说明 |

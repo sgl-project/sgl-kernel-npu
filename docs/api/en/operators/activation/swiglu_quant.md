@@ -2,10 +2,13 @@
 
 ## Hardware support
 
-| Implementation | arch22 | arch35 |
+| Implementation | arch22 (A3) | arch35 (A5) |
 | --- | --- | --- |
-| `triton` | Supported | Supported |
-| `torch_native` | Supported | Supported |
+| `triton` with `clamp_before_silu=False` | Supported | Supported |
+| `triton` with `clamp_before_silu=True` | Supported | Unsupported |
+| `torch_native` with `clamp_before_silu=False` | Supported | Supported |
+
+`torch_native` with `clamp_before_silu=True` is a correctness reference for the fused A3 path.
 
 ## Signature
 
@@ -44,7 +47,7 @@ All tensors must be on the same NPU device.
 | `need_quant` | bool | `True` | Return INT8 values and FP32 row scales when true. |
 | `do_limit` | bool | `False` | Clamp SiLU(gate) and up before multiplication. |
 | `limit` | float | `7.0` | Clamp magnitude. |
-| `clamp_before_silu` | bool | `False` | Clamp gate before SiLU and up on both sides. Takes precedence over `do_limit`. |
+| `clamp_before_silu` | bool | `False` | Clamp gate before SiLU and up on both sides. Takes precedence over `do_limit`. The fused Triton path requires A3 (arch22). |
 | `impl` | str | `'auto'` | auto selects triton; explicit backend selection. |
 
 | Return | Type | Description |
