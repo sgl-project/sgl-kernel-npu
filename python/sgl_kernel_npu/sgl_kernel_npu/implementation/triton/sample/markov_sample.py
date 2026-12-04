@@ -10,6 +10,11 @@ from typing import Callable, Optional
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.implementation.triton.sample.markov_greedy import (
+    _IS_TRITON_LT_33,
+    _STEP_DTYPES,
+    _round_step_dtype,
+)
 from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
     get_device_properties,
 )
@@ -27,18 +32,6 @@ _NO_INDEX = tl.constexpr(2147483647)
 # 2**-32: maps a 32-bit Philox word to a uniform in (0, 1].
 _UNIFORM_SCALE = tl.constexpr(2.3283064365386963e-10)
 _PHILOX_ROUNDS = 10
-_ROUND_CODE = {torch.float32: 0, torch.bfloat16: 1, torch.float16: 2}
-
-
-def _triton_version_lt_33() -> bool:
-    parts = []
-    for token in triton.__version__.split(".")[:2]:
-        digits = "".join(ch for ch in token if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
-    return tuple(parts) < (3, 3)
-
-
-_IS_TRITON_LT_33 = _triton_version_lt_33()
 
 
 @triton.jit
@@ -86,42 +79,6 @@ def _philox_i64(key, c0, c1, c2, c3, n_rounds: tl.constexpr):
 
 
 @triton.jit
-def _round_to_step_dtype(
-    value, ROUND: tl.constexpr, BITEXACT_CAST: tl.constexpr = False
-):
-    if ROUND == 1:
-        if BITEXACT_CAST:
-            # Triton-Ascend 3.2 folds .to(tl.bfloat16).to(tl.float32) into a no-op.
-            bits = value.to(tl.uint32, bitcast=True)
-            rounding_bias = 0x7FFF + ((bits >> 16) & 1)
-            rounded = ((bits + rounding_bias) & 0xFFFF0000).to(
-                tl.float32, bitcast=True
-            )
-            value = tl.where(value == value, rounded, value)
-        else:
-            value = value.to(tl.bfloat16).to(tl.float32)
-    if ROUND == 2:
-        if BITEXACT_CAST:
-            # Triton-Ascend 3.2 also folds .to(tl.float16).to(tl.float32); match
-            # IEEE-754 FP16 round-to-nearest-even (normal, subnormal, overflow).
-            bits = value.to(tl.uint32, bitcast=True)
-            rounding_bias = 0x0FFF + ((bits >> 13) & 1)
-            normal = ((bits + rounding_bias) & 0xFFFFE000).to(
-                tl.float32, bitcast=True
-            )
-            ax = tl.abs(value)
-            sub_mag = (ax + 0.5) - 0.5
-            sub = tl.where(value < 0.0, -sub_mag, sub_mag)
-            out = tl.where(ax < 6.103515625e-5, sub, normal)
-            inf_val = tl.where(value < 0.0, -float("inf"), float("inf"))
-            out = tl.where(tl.abs(out) >= 65536.0, inf_val, out)
-            value = tl.where(value == value, out, value)
-        else:
-            value = value.to(tl.float16).to(tl.float32)
-    return value
-
-
-@triton.jit
 def _negative_log1p_negative(uniform):
     # Compensate the rounding of 1-u: the CANN libdevice log1p loses small u.
     complement = 1.0 - uniform
@@ -154,7 +111,7 @@ def _markov_sample_partial_kernel(
     softcap,
     vocab_limit,
     BLOCK: tl.constexpr,
-    ROUND: tl.constexpr,
+    STEP_DTYPE: tl.constexpr,
     HAS_BIAS: tl.constexpr,
     STORE: tl.constexpr,
     SELECT: tl.constexpr,
@@ -174,10 +131,10 @@ def _markov_sample_partial_kernel(
         value = tl.load(X + row * XS + i, in_shard, 0).to(tl.float32)
         if HAS_BIAS:
             value += tl.load(B + row * BS + i, valid, 0).to(tl.float32)
-        value = _round_to_step_dtype(value, ROUND, BITEXACT_CAST)
+        value = _round_step_dtype(value, STEP_DTYPE, BITEXACT_CAST)
         if SOFTCAP:
-            value = _round_to_step_dtype(
-                _tanh(value / softcap) * softcap, ROUND, BITEXACT_CAST
+            value = _round_step_dtype(
+                _tanh(value / softcap) * softcap, STEP_DTYPE, BITEXACT_CAST
             )
         if LIMIT:
             value = tl.where(i + VOCAB_START < vocab_limit, value, -float("inf"))
@@ -370,7 +327,7 @@ def _launch_partial(
         float(softcap or 0.0),
         int(vocab_limit or 0),
         block,
-        _ROUND_CODE[step_dtype],
+        _STEP_DTYPES[step_dtype],
         bias is not None,
         store is not None,
         select,
@@ -404,7 +361,7 @@ def _check(
     assert temperatures.shape == (base_logits.shape[0],)
     assert temperatures.dtype == torch.float32 and temperatures.stride(0) == 1
     assert offset.dtype == torch.int64 and offset.numel() == 1
-    assert step_dtype in _ROUND_CODE, step_dtype
+    assert step_dtype in _STEP_DTYPES, step_dtype
     # Philox words go to tokens in quads of global ids.
     assert vocab_start % 4 == 0, vocab_start
     if logits_out is not None:

@@ -267,14 +267,11 @@ def markov_greedy_add_argmax_triton(
     is_arch35 = get_hardware().generation == Generation.ARCH35
     bitexact_cast = _IS_TRITON_LT_33 and step_dtype != tl.float32
     arch22_tile = 2048 if (bitexact_cast and step_dtype == tl.float16) else 4096
+    row_tile = (4096 if step_dtype == tl.float32 else 8192) if is_arch35 else arch22_tile
     if 16 <= bs < cores and vocab >= 16384:
         parts = 4
         chunk = triton.cdiv(vocab, parts)
-        if is_arch35:
-            tile = 4096 if step_dtype == tl.float32 else 8192
-        else:
-            tile = arch22_tile
-        tile = min(tile, triton.next_power_of_2(chunk))
+        tile = min(row_tile, triton.next_power_of_2(chunk))
         vals = torch.empty((bs, parts), dtype=torch.float32, device=base_logits.device)
         idxs = torch.empty((bs, parts), dtype=torch.int32, device=base_logits.device)
         _markov_greedy_split_row_kernel[(min(cores, bs * parts),)](
@@ -301,11 +298,7 @@ def markov_greedy_add_argmax_triton(
     if bs >= 32:
         # On arch35 (248 KB UB), 4096 FP32 or 8192 16-bit values fit comfortably;
         # cap on arch22 (192 KB UB) to avoid UB overflow.
-        if is_arch35:
-            tile = 4096 if step_dtype == tl.float32 else 8192
-        else:
-            tile = arch22_tile
-        tile = min(tile, triton.next_power_of_2(vocab))
+        tile = min(row_tile, triton.next_power_of_2(vocab))
         # Assign up to one program per vector core and stride over remaining rows.
         _markov_greedy_row_kernel[(min(cores, bs),)](
             base_logits,
