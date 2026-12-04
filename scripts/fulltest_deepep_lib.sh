@@ -5,30 +5,37 @@
 
 RESULT_FILE="${RESULT_FILE:-/tmp/deepep_fulltest_results.txt}"
 CASE_TIMEOUT="${CASE_TIMEOUT:-1800}"
+CASE_LOG_DIR="${CASE_LOG_DIR:-/tmp/deepep_case_logs}"
+mkdir -p "${CASE_LOG_DIR}"
 : > "${RESULT_FILE}"
 
 run_case() {
   local name="$1"; shift
   echo "===== CASE: ${name} ====="
-  if timeout "${CASE_TIMEOUT}" "$@"; then
+  timeout "${CASE_TIMEOUT}" "$@" > "${CASE_LOG_DIR}/${name}.log" 2>&1
+  local rc=$?
+  cat "${CASE_LOG_DIR}/${name}.log"
+  if [ "${rc}" -eq 0 ]; then
     echo "PASS  ${name}" >> "${RESULT_FILE}"
   else
-    local rc=$?
     if [ "${rc}" -eq 124 ]; then
       echo "FAIL  ${name} (timeout/hang)" >> "${RESULT_FILE}"
     else
       echo "FAIL  ${name} (exit=${rc})" >> "${RESULT_FILE}"
     fi
+    echo "::error title=${name}::$(tail -15 "${CASE_LOG_DIR}/${name}.log" | tr '\n' ' ' | cut -c1-1200)"
   fi
 }
 
 run_expect_fail() {
   local name="$1"; shift
   echo "===== CASE(expected reject): ${name} ====="
-  if timeout "${CASE_TIMEOUT}" "$@"; then
+  timeout "${CASE_TIMEOUT}" "$@" > "${CASE_LOG_DIR}/${name}.log" 2>&1
+  local rc=$?
+  cat "${CASE_LOG_DIR}/${name}.log"
+  if [ "${rc}" -eq 0 ]; then
     echo "FAIL  ${name} (unexpected success)" >> "${RESULT_FILE}"
   else
-    local rc=$?
     if [ "${rc}" -eq 124 ]; then
       echo "FAIL  ${name} (timeout/hang)" >> "${RESULT_FILE}"
     else
