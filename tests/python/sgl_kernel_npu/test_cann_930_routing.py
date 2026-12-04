@@ -135,7 +135,10 @@ def test_released_operator_dispatch(
             assert kernel.call_args.kwargs["ori_win_left"] == -1
             assert kernel.call_args.kwargs["ori_win_right"] == -1
     elif symbol.endswith("_mla_metadata"):
-        kernel = binding(package, symbol, sentinel.metadata)
+        size = 1024 if symbol.startswith("mixed_quant") and version == "9.2.0" else 2048
+        assert getattr(module, f"get_{symbol}_size")() == size
+        metadata = torch.empty(size, dtype=torch.int32)
+        kernel = binding(package, symbol, metadata)
         result = operator(
             impl=impl,
             num_heads_q=16,
@@ -144,11 +147,8 @@ def test_released_operator_dispatch(
             seqused_ori_kv_cpu=sentinel.cpu_lengths,
             ori_mask_mode=0,
         )
-        assert result is sentinel.metadata
+        assert result is metadata
         assert "seqused_ori_kv_cpu" not in kernel.call_args.kwargs
-        assert getattr(module, f"get_{symbol}_size")() == (
-            1024 if symbol.startswith("mixed_quant") else 2048
-        )
         if symbol.startswith("mixed_quant"):
             assert kernel.call_args.kwargs["ori_win_left"] == -1
             assert kernel.call_args.kwargs["ori_win_right"] == -1
@@ -182,10 +182,12 @@ def test_released_operator_dispatch(
         )
         assert indices.dtype == torch.int32 and values is lse
     elif symbol == "quant_lightning_indexer_metadata":
-        kernel = binding(package, symbol, sentinel.metadata)
-        assert operator(16, 1, 128, 8, 1, impl=impl) is sentinel.metadata
+        size = 2048 if version == "9.3.0" else 1024
+        assert module.get_quant_lightning_indexer_metadata_size() == size
+        metadata = torch.empty(size, dtype=torch.int32)
+        kernel = binding(package, symbol, metadata)
+        assert operator(16, 1, 128, 8, 1, impl=impl) is metadata
         assert kernel.call_args.args == (16, 1, 128, 8, 1)
-        assert module.get_quant_lightning_indexer_metadata_size() == 1024
     elif symbol == "inplace_partial_rotary_mul":
         kernel = binding(package, symbol, None)
         assert operator(q, None, None, impl=impl) is q
