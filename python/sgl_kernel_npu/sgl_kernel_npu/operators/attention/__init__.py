@@ -34,6 +34,10 @@ from .kv_quant_sparse_flash_attention_torch_npu import (
     kv_quant_sparse_flash_attention_torch_npu,
 )
 from .laser_attention import la
+from .looplm_dual_bank_sparse_attention import (
+    build_loop_window_indices,
+    looplm_dual_bank_sparse_attention,
+)
 from .mixed_quant_sparse_flash_mla import mixed_quant_sparse_flash_mla
 from .mixed_quant_sparse_flash_mla_dsl import mixed_quant_sparse_flash_mla_dsl
 from .mixed_quant_sparse_flash_mla_metadata import (
@@ -91,7 +95,9 @@ __all__ = [
     "kv_quant_sparse_attn_sharedkv_metadata_host",
     "kv_quant_sparse_flash_attention",
     "kv_quant_sparse_flash_attention_torch_npu",
+    "build_loop_window_indices",
     "la",
+    "looplm_dual_bank_sparse_attention",
     "mixed_quant_sparse_flash_mla",
     "mixed_quant_sparse_flash_mla_dsl",
     "mixed_quant_sparse_flash_mla_metadata",
