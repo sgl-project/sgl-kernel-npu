@@ -167,15 +167,6 @@ def wheel_build_tag(manifest):
                 ).hexdigest()[:10],
             ]
         )
-    if manifest.get("optional_native"):
-        parts.extend(
-            [
-                "native",
-                hashlib.sha256(
-                    json.dumps(manifest["optional_native"], sort_keys=True).encode()
-                ).hexdigest()[:10],
-            ]
-        )
     return "_".join(parts)
 
 
