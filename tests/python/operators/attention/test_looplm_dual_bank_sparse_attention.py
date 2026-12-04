@@ -20,7 +20,14 @@ results to its dense twin, and a request's rows must not change with batch
 composition (cumulative-ends ownership).
 """
 
+import csv
+import fnmatch
+import hashlib
 import json
+import os
+import statistics
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -2345,3 +2352,1175 @@ def test_shared_indexer_indices_deterministic():
     second = _call_public(data)
     for a, b in zip(first, second):
         assert torch.equal(a, b)
+
+
+# ---------------------------------------------------------------------------
+# Performance matrix. Marked extra_checks, so the default run never picks it
+# up, and it has no pass/fail assertion: it prints numbers and appends a CSV.
+#
+#   python -m pytest tests/python/operators/attention/test_looplm_dual_bank_sparse_attention.py \
+#     -m extra_checks -k perf_matrix -s \
+#     --csv-path build/perf/looplm_perf.csv --prof-dir build/perf/profilings
+#
+# What makes the numbers usable:
+#   * device task time only (NPU profiler, host overhead excluded);
+#   * the per-call value is the MEDIAN of the individual launch rows, not
+#     sum(captured) / active: a trace that captures 16 launches instead of 10
+#     (warmup leaking in) would otherwise read 1.6x slower, and a short kernel
+#     captured once reads 11x faster. The captured count is printed per round
+#     so that failure mode is visible;
+#   * every case is also measured through an NPU graph replay, because that is
+#     the production decode path: capture follows SGLang's NPU graph runner
+#     (two synchronized warmups, one shared graph_pool_handle, capture on a
+#     side stream with auto_dispatch_capture=True), then only replays are
+#     timed. LOOPLM_PERF_GRAPH=0 disables it; LOOPLM_PERF_GRAPH_ROUNDS sets its
+#     round count (default: same as the eager rounds); LOOPLM_PERF_MODE selects
+#     both|eager|graph (graph-only skips eager launches entirely);
+#   * LOOPLM_PERF_ONLY accepts comma-separated exact names, globs, or a
+#     trailing-dash prefix ("prod-,decode-" selects both families): timing is
+#     read from the profiler, so a case filter is also the way to profile just
+#     a few of them;
+#   * every case sampled in 20 independent rounds (override with
+#     LOOPLM_PERF_ROUNDS); the median round is reported AND its profiler
+#     directory is the one analysed, so the number and the pipe ratios come
+#     from the same execution;
+#   * a drift sentinel (same tiny case before and after the matrix) catches a
+#     chip that slowed down mid-run, which would otherwise look like a kernel
+#     regression on the later cases;
+#   * 22 shapes: the production spec from scripts/dsa_dual_bank.py (decode with
+#     1 row/request, 64 heads, D=512, rope=64, top-K 2048, window 128, page 128,
+#     packMLA 576-wide pool, hybrid-SWA split page tables, prefill rows),
+#     a decode batch sweep b1..b128, prefill 16/64/128/512, KV length
+#     1/128/64k, page size 1, padding rows, and token-major packed pools;
+#   * the same shape list on every build, keyed by the kernel file's SHA-256;
+#   * the CSV keeps one row per case and build, and the run prints the delta
+#     against the newest row of a DIFFERENT kernel hash, i.e. "better or worse
+#     than the last measured build" appears in the same command;
+#   * a final PERFORMANCE REPORT: aligned per-case table (median/min/max/cv,
+#     us per token and per job, ideal GB/s, TFLOPS, busiest pipe, delta),
+#     bottleneck census, decode scaling curve, regression list, noise list,
+#     drift verdict, the per-case profiler breakdown of the median round, and
+#     a summary CSV next to --csv-path (<name>_summary.csv) with the same
+#     columns for spreadsheet use;
+#   * ideal KV bytes and MACs derived from the shape, so GB/s and TFLOPS are
+#     comparable across cases (they are upper bounds: masked rows read pool
+#     row 0, which stays in cache).
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_KERNEL_SOURCE = (
+    _REPO_ROOT
+    / "csrc/cce/looplm_dual_bank_sparse_attention/op_kernel/looplm_dual_bank_sfa.cce"
+)
+
+
+def _kernel_sha():
+    """Short hash of the kernel source: the identity of the measured code."""
+    try:
+        return hashlib.sha256(_KERNEL_SOURCE.read_bytes()).hexdigest()[:8]
+    except OSError:
+        return "unknown"
+
+
+def _git_rev():
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(_REPO_ROOT), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return out.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _npu_freq_mhz():
+    """Nominal and current NPU frequency, when npu-smi can be queried.
+
+    The repository's tuning notes record a run that dropped to ~100 MHz under
+    load while idle looked normal, so the current value during a benchmark is
+    part of the evidence: a slow run at low frequency is not a kernel result.
+    """
+    try:
+        import torch_npu  # noqa: F401  (registers torch.npu)
+
+        index = torch.npu.current_device()
+    except Exception:
+        index = 0
+    text = ""
+    for cmd in (
+        ["npu-smi", "info", "-t", "common", "-i", str(index)],
+        ["npu-smi", "info", "-t", "common"],
+    ):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            text = out.stdout or ""
+        except Exception:
+            text = ""
+        if "Freq" in text or "freq" in text:
+            break
+    import re
+
+    def grab(pattern):
+        found = re.findall(pattern, text)
+        return found[0] if found else "?"
+
+    return grab(r"curFreq\(MHz\)\s*[:|]\s*(\d+)"), grab(
+        r"(?<!cur)Freq\(MHz\)\s*[:|]\s*(\d+)"
+    )
+
+
+def _stats(values):
+    ordered = sorted(values)
+    n = len(ordered)
+    mean = sum(ordered) / n
+    median = statistics.median(ordered)
+    spread = statistics.pstdev(ordered) / mean * 100.0 if n > 1 and mean else 0.0
+    return dict(n=n, mean=mean, median=median, lo=ordered[0], hi=ordered[-1], cv=spread)
+
+
+def _op_rows(directory):
+    rows = []
+    for path in sorted(Path(directory).rglob("op_summary*.csv")):
+        try:
+            with path.open(newline="", encoding="utf-8-sig") as stream:
+                rows.extend(csv.DictReader(stream))
+        except OSError:
+            continue
+    return rows
+
+
+def _launch_durations(directory):
+    """Per-launch device durations of this operator from the profiler rows.
+
+    ``benchmark_npu`` returns ``sum(all captured launches) / active``. If a
+    round's trace captured more (the warmup calls leak in) or fewer (a short
+    kernel only lands once) than ``active`` launches, that average is scaled by
+    ``captured / active`` -- observed as a 20-round series that jumps between
+    1.0x, 1.6x and 11x of the true per-call time. Reading the individual
+    launch rows and taking their median is immune to the count; the count is
+    returned so a bad capture is visible instead of silently scaling the
+    number.
+    """
+    rows = _op_rows(directory)
+    if not rows:
+        return []
+    duration_col = next(
+        (
+            name
+            for name in rows[0]
+            if "duration" in name.lower() and "us" in name.lower()
+        ),
+        None,
+    )
+    if duration_col is None:
+        duration_col = next((name for name in rows[0] if "time" in name.lower()), None)
+    if duration_col is None:
+        return []
+
+    def pick(predicate):
+        values = []
+        for row in rows:
+            try:
+                value = float(row[duration_col])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if value > 0 and predicate(row):
+                values.append(value)
+        return values
+
+    named = pick(
+        lambda row: "looplm"
+        in (str(row.get("Op Name", "")) + str(row.get("OP Type", ""))).lower()
+    )
+    if named:
+        return named
+    compute = pick(lambda row: "core" in str(row.get("Task Type", "")).lower())
+    return compute or pick(lambda row: True)
+
+
+def _capture_graph(executor, pool=None, warmup=2):
+    """Capture one launch the way SGLang's NPU graph runner does.
+
+    SGLang's ``NPUCudaGraphBackend._capture_one`` runs two warmups with a
+    synchronize each (kernels loaded, one-time setup paid), keeps ONE
+    ``graph_pool_handle()`` for every captured shape, then captures inside
+    ``torch.npu.graph(graph, pool=..., stream=..., auto_dispatch_capture=True)``
+    on a side stream. Same recipe here, so a graph replay measures the
+    production path rather than a different capture mode.
+
+    Returns ``(graph, captured_output)``. The output must stay alive for as long
+    as the graph is replayed: replay reuses the private pool's addresses.
+    """
+    import torch_npu  # noqa: F401  (registers torch.npu)
+
+    stream = torch.npu.Stream()
+    if pool is None:
+        pool = torch.npu.graph_pool_handle()
+    torch.npu.synchronize()
+    with torch.npu.stream(stream):
+        for _ in range(warmup):
+            executor()
+            torch.npu.synchronize()
+        graph = torch.npu.NPUGraph()
+        with torch.npu.graph(
+            graph, pool=pool, stream=stream, auto_dispatch_capture=True
+        ):
+            output = executor()
+    torch.npu.synchronize()
+    return graph, output
+
+
+def _pipe_summary(directory):
+    """Group the profiler's op rows and keep the per-pipe utilisation ratios."""
+    rows = _op_rows(directory)
+    if not rows:
+        return []
+    duration_col = next(
+        (
+            name
+            for name in rows[0]
+            if "duration" in name.lower() and "us" in name.lower()
+        ),
+        None,
+    )
+    if duration_col is None:
+        duration_col = next((name for name in rows[0] if "time" in name.lower()), None)
+    if duration_col is None:
+        return []
+    groups = {}
+    for row in rows:
+        try:
+            duration = float(row[duration_col])
+        except (KeyError, TypeError, ValueError):
+            continue
+        name = row.get("Op Name") or row.get("OP Type") or "?"
+        entry = groups.setdefault(name, {"total": 0.0, "n": 0, "ratios": {}})
+        entry["total"] += duration
+        entry["n"] += 1
+        for key, value in row.items():
+            # "_ratio", not "ratio": "Duration" contains the latter.
+            if "_ratio" not in key.lower():
+                continue
+            try:
+                entry["ratios"].setdefault(key, []).append(float(value))
+            except (TypeError, ValueError):
+                continue
+    summary = []
+    for name, entry in groups.items():
+        ratios = {
+            key: sum(vals) / len(vals) for key, vals in entry["ratios"].items() if vals
+        }
+        summary.append((name, entry["total"], entry["n"], ratios))
+    summary.sort(key=lambda item: -item[1])
+    return summary
+
+
+def _bottleneck(ratios):
+    """One-word hint from the busiest pipe ratio, when the profiler has them."""
+    if not ratios:
+        return "n/a"
+
+    def norm(value):
+        return value / 100.0 if value > 1.5 else value
+
+    best = max(ratios.items(), key=lambda kv: norm(kv[1]))
+    key, value = best
+    share = norm(value)
+    lowered = key.lower()
+    for token, label in (
+        ("mac", "cube"),
+        ("cube", "cube"),
+        ("fixpipe", "fixpipe"),
+        ("mte2", "mte2"),
+        ("mte3", "mte3"),
+        ("mte1", "mte1"),
+        ("vec", "vector"),
+        ("scalar", "scalar"),
+        ("ub", "ub"),
+    ):
+        if token in lowered:
+            return f"{label} {share * 100:.0f}%"
+    return f"{key} {share * 100:.0f}%"
+
+
+def _format_table(headers, rows, aligns=None):
+    """Aligned text table; column width is the widest cell, two spaces between."""
+    aligns = aligns or ["<"] * len(headers)
+    widths = [len(str(header)) for header in headers]
+    for row in rows:
+        for index, cell in enumerate(row):
+            widths[index] = max(widths[index], len(str(cell)))
+
+    def render(cells):
+        return "  " + "  ".join(
+            f"{str(cell):{aligns[index]}{widths[index]}}"
+            for index, cell in enumerate(cells)
+        )
+
+    lines = [render(headers), "  " + "  ".join("-" * width for width in widths)]
+    lines.extend(render(row) for row in rows)
+    return lines
+
+
+def _derived(cfg, tokens, median_us):
+    """Ideal traffic and maths for the shape, and the rates they imply."""
+    topk, window, heads = cfg["topk"], cfg["window"], cfg["heads"]
+    jobs = tokens * heads // 64
+    candidates = topk + window
+    kv_bytes = jobs * candidates * (512 + 64) * 2
+    q_bytes = tokens * heads * (512 + 64) * 2
+    macs = jobs * (64 * candidates * (512 + 64) + 64 * candidates * 512)
+    seconds = median_us * 1e-6
+    return {
+        "jobs": jobs,
+        "ideal_gb_s": (kv_bytes + q_bytes) / seconds / 1e9,
+        "tflops": 2 * macs / seconds / 1e12,
+        "us_per_token": median_us / tokens,
+    }
+
+
+_PERF_CASES = [
+    # --- production spec (GLM-5.4 loop slot, scripts/dsa_dual_bank.py) ------
+    # Decode: one query row per request, 64 heads (the backend pads any lower
+    # head count up to 64), D=512, rope=64, top-K=2048, window=128 (padded to
+    # the 128-wide sparse index), page 128, MLA pool as a 576-wide packed view,
+    # and hybrid SWA handing bank 2 its own page table.
+    (
+        "prod-decode-b32",
+        dict(
+            q_lens=[1] * 32,
+            kv_lens=[4096] * 32,
+            page_size=128,
+            separate_current_table=True,
+        ),
+        dict(prefix_layers=1, current_layers=1),
+    ),
+    (
+        "prod-decode-b8-kv8k",
+        dict(q_lens=[1] * 8, kv_lens=[8192] * 8, page_size=128),
+        dict(prefix_layers=1, current_layers=1),
+    ),
+    # Prefill: a later-cycle slot can carry many rows of one request.
+    ("prod-prefill-128", dict(q_lens=[128], kv_lens=[8192], page_size=128), None),
+    # --- batch sweep (decode) ----------------------------------------------
+    ("decode-b1", dict(q_lens=[1], kv_lens=[4096], page_size=128), None),
+    (
+        "decode-b4",
+        dict(q_lens=[1] * 4, kv_lens=[8192, 4096, 2048, 1024], page_size=128),
+        None,
+    ),
+    ("decode-b8", dict(q_lens=[1] * 8, kv_lens=[4096] * 8, page_size=128), None),
+    ("decode-b16", dict(q_lens=[1] * 16, kv_lens=[2048] * 16, page_size=128), None),
+    ("decode-b32", dict(q_lens=[1] * 32, kv_lens=[1024] * 32, page_size=128), None),
+    ("decode-b64", dict(q_lens=[1] * 64, kv_lens=[512] * 64, page_size=128), None),
+    ("decode-b128", dict(q_lens=[1] * 128, kv_lens=[1024] * 128, page_size=128), None),
+    # --- prefill sizes ------------------------------------------------------
+    ("prefill-16", dict(q_lens=[16], kv_lens=[6000], page_size=128), None),
+    ("prefill-64", dict(q_lens=[64], kv_lens=[1024], page_size=128), None),
+    ("prefill-512", dict(q_lens=[512], kv_lens=[8192], page_size=128), None),
+    # --- KV length extremes -------------------------------------------------
+    ("long-kv-64k", dict(q_lens=[1], kv_lens=[65536], page_size=128), None),
+    ("short-kv-128", dict(q_lens=[1], kv_lens=[128], page_size=128), None),
+    ("single-key", dict(q_lens=[1], kv_lens=[1], page_size=128), None),
+    # --- paging / metadata --------------------------------------------------
+    ("page-1", dict(q_lens=[2, 1], kv_lens=[70, 33], page_size=1), None),
+    (
+        "split-tables",
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            separate_current_table=True,
+        ),
+        None,
+    ),
+    (
+        "padded-batch",
+        dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, pad_rows=2),
+        None,
+    ),
+    (
+        "graph-pad-b32",
+        dict(q_lens=[1] * 31, kv_lens=[2048] * 31, page_size=128, pad_rows=1),
+        None,
+    ),
+    # --- pool layouts -------------------------------------------------------
+    (
+        "packed-576",
+        dict(q_lens=[1, 1], kv_lens=[4096, 2048], page_size=128),
+        dict(prefix_layers=1, current_layers=1),
+    ),
+    (
+        "packed-1728",
+        dict(q_lens=[1, 1], kv_lens=[4096, 2048], page_size=128),
+        dict(prefix_layers=3, current_layers=1, prefix_slot=2),
+    ),
+]
+
+
+_PERF_CSV_FIELDS = (
+    "kernel_sha",
+    "git_rev",
+    "case",
+    "impl",
+    "tokens",
+    "jobs",
+    "rounds",
+    "warmup",
+    "active",
+    "mean_us",
+    "median_us",
+    "min_us",
+    "max_us",
+    "cv_pct",
+    "graph_rounds",
+    "graph_median_us",
+    "graph_min_us",
+    "graph_max_us",
+    "graph_cv_pct",
+    "graph_over_eager",
+    "us_per_token",
+    "ideal_gb_s",
+    "tflops",
+    "device",
+    "freq_current_mhz",
+    "freq_nominal_mhz",
+    "timestamp",
+)
+
+
+def _perf_csv_resolve(path):
+    """Keep one matrix history per file, without mixing in another schema."""
+    path = Path(path)
+    if path.exists() and path.stat().st_size:
+        try:
+            with path.open(newline="", encoding="utf-8") as stream:
+                header = next(csv.reader(stream), None)
+        except (OSError, csv.Error):
+            header = None
+        if header and list(header) != list(_PERF_CSV_FIELDS):
+            alt = path.with_name(f"{path.stem}_perf_matrix{path.suffix}")
+            print(
+                f"  note: {path.name} holds another schema; history goes to {alt.name}"
+            )
+            return alt
+    return path
+
+
+def _perf_csv_previous(path, case, impl, sha):
+    """Newest row of a different kernel hash: the build to compare against."""
+    try:
+        with Path(path).open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.DictReader(stream))
+    except (OSError, csv.Error):
+        return None
+    match = None
+    for row in rows:
+        if row.get("case") != case or row.get("impl") != impl:
+            continue
+        if row.get("kernel_sha") == sha:
+            continue
+        match = row
+    return match
+
+
+def _perf_csv_append(path, row):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_header = not path.exists() or path.stat().st_size == 0
+    with path.open("a", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(_PERF_CSV_FIELDS))
+        if write_header:
+            writer.writeheader()
+        writer.writerow({key: row[key] for key in _PERF_CSV_FIELDS})
+
+
+@requires_npu
+@pytest.mark.extra_checks
+def test_perf_matrix(request):
+    """One command, many shapes, repeated rounds, profiler analysis, cross-build delta.
+
+    Never fails: a case that cannot run is reported and skipped, and no
+    measured value is asserted. See the section comment for the command line
+    and for what each printed column means.
+    """
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    rounds = int(os.environ.get("LOOPLM_PERF_ROUNDS", "20"))
+    # NPU graph replay is the production decode path (SGLang captures one graph
+    # per shape and replays it), so it is measured by default next to eager.
+    # LOOPLM_PERF_MODE=graph runs replays only: no eager launch is timed at all.
+    mode = os.environ.get("LOOPLM_PERF_MODE", "").strip().lower()
+    if mode not in ("both", "eager", "graph"):
+        mode = "both" if os.environ.get("LOOPLM_PERF_GRAPH", "1") != "0" else "eager"
+    want_eager = mode in ("both", "eager")
+    want_graph = mode in ("both", "graph")
+    graph_rounds = int(os.environ.get("LOOPLM_PERF_GRAPH_ROUNDS", "0")) or rounds
+    warmup = int(os.environ.get("LOOPLM_PERF_WARMUP", "5"))
+    active = int(os.environ.get("LOOPLM_PERF_ACTIVE", "10"))
+    with_ref = os.environ.get("LOOPLM_PERF_REF") == "1"
+    # _ONLY takes exact case names, fnmatch globs, or a trailing-dash prefix
+    # shorthand ("prod-" == "prod-*"), comma separated, e.g. "prod-,decode-*".
+    # Timing is read from the profiler, so selecting cases is the only way to
+    # profile just a few shapes.
+    only = []
+    for token in os.environ.get("LOOPLM_PERF_ONLY", "").split(","):
+        token = token.strip()
+        if token:
+            only.append(f"{token}*" if token.endswith("-") else token)
+    cases = [
+        case
+        for case in _PERF_CASES
+        if not only or any(fnmatch.fnmatchcase(case[0], pattern) for pattern in only)
+    ]
+    csv_path = request.config.getoption("csv_path")
+    csv_path = _perf_csv_resolve(csv_path) if csv_path else None
+    prof_root = Path(
+        request.config.getoption("prof_dir") or (Path.cwd() / "profilings")
+    ).resolve()
+
+    sha, rev = _kernel_sha(), _git_rev()
+    nominal_mhz, current_mhz = _npu_freq_mhz()
+    device_name = torch.npu.get_device_name()
+    print()
+    print("=" * 118)
+    print("looplm_dual_bank_sparse_attention performance matrix")
+    print(f"  device      : {device_name}")
+    print(f"  freq MHz    : nominal {nominal_mhz}   current {current_mhz}")
+    print(f"  kernel sha  : {sha}   git {rev}")
+    print(
+        f"  sampling    : {rounds} rounds x (warmup {warmup} + active {active}) per case, impl cce"
+        f"{' + ref torch_native' if with_ref else ''}"
+    )
+    print(f"  profiling   : {prof_root}")
+    if only:
+        print(
+            f"  cases       : {len(cases)}/{len(_PERF_CASES)} selected by"
+            f" LOOPLM_PERF_ONLY={','.join(only)}"
+        )
+    print(
+        f"  csv         : {csv_path or '(disabled: pass --csv-path to keep history)'}"
+    )
+    print(
+        "  knobs       : LOOPLM_PERF_ROUNDS / _WARMUP / _ACTIVE / _ONLY=name/glob/prefix-,.. /"
+        " _REF=1 / _MODE=both|eager|graph / _GRAPH_ROUNDS=n"
+    )
+    print("=" * 118)
+
+    def build_case(case, cfg, pack):
+        """Build one case's static NPU inputs and its eager executor."""
+        full = dict(cfg, **CCE_DIMS)
+        data = generate_dual_bank_data(**full)
+        if pack:
+            data, _storage = _pack_pools(data, **pack)
+        data = _to_npu(data)
+        tokens = int(data["query"].shape[0])
+        executor = make_executor(
+            looplm_dual_bank_sparse_attention,
+            kwargs=data,
+            impl="cce",
+            impl_ref="torch_native",
+        )
+        return tokens, executor, data
+
+    def measure_callable(case, callable_, count):
+        """Run `callable_` `count` times under the profiler; median launch each round."""
+        measured = []
+        for index in range(count):
+            directory = prof_root / f"perf_matrix_{case}_r{index}_{time.time_ns()}"
+            # benchmark_npu produces the trace; its own average divides by a
+            # fixed `active`, so the per-call value is re-derived below from the
+            # individual launch rows (median) plus their captured count.
+            benchmark_npu(callable_, directory, warmup=warmup, active=active)
+            launches = _launch_durations(directory)
+            if launches:
+                measured.append((statistics.median(launches), len(launches), directory))
+        if not measured:
+            raise RuntimeError("profiler captured no launch rows")
+        return measured
+
+    def summarize(measured):
+        """Median round of a measurement: value, stats, profiler dir, count."""
+        samples = [us for us, _, _ in measured]
+        order = sorted(range(len(samples)), key=lambda i: samples[i])
+        median_index = order[len(order) // 2]
+        return {
+            "samples": samples,
+            "captured": [count for _, count, _ in measured],
+            "median_index": median_index,
+            "stats": _stats(samples),
+            "dir": measured[median_index][2],
+        }
+
+    # Drift sentinel: the same tiny case measured before and after the matrix,
+    # in the same mode that is being measured. A chip that slows down mid-run
+    # (frequency, thermal, another tenant) would make the later cases look worse
+    # for reasons unrelated to the kernel. Fewer rounds keep it affordable.
+    # Under a case filter it is skipped so the run profiles only the cases asked
+    # for; a handful of shapes cannot hide a drift anyway.
+    sentinel_rounds = min(rounds, 5)
+    graph_pool = None
+    drift_before = None
+
+    def sentinel_median(tag):
+        nonlocal graph_pool
+        _tokens, executor, _data = build_case("sentinel", _PERF_CASES[0][1], None)
+        if want_eager:
+            rounds_data = measure_callable(f"{tag}-eager", executor, sentinel_rounds)
+        else:
+            if graph_pool is None:
+                import torch_npu  # noqa: F401
+
+                graph_pool = torch.npu.graph_pool_handle()
+            npu_graph, keepalive = _capture_graph(executor, pool=graph_pool)
+            rounds_data = measure_callable(
+                f"{tag}-graph", npu_graph.replay, sentinel_rounds
+            )
+            del keepalive, npu_graph
+        return statistics.median(summarize(rounds_data)["samples"])
+
+    if only:
+        print("  drift sentinel: skipped (case filter active)")
+    else:
+        try:
+            drift_before = sentinel_median("sentinel-before")
+        except Exception as error:
+            print(f"  drift sentinel unavailable: {type(error).__name__}: {error}")
+
+    results = []
+    failures = []
+    started = time.time()
+    for case, cfg, pack in cases:
+        full = dict(cfg, **CCE_DIMS)
+        try:
+            tokens, executor, data = build_case(case, cfg, pack)
+            eager = (
+                summarize(measure_callable(case, executor, rounds))
+                if want_eager
+                else None
+            )
+            # Graph replay of the same static inputs: capture once (SGLang's
+            # recipe), then time replays only. A case whose capture fails keeps
+            # its eager number and is reported as skipped, never as a failure.
+            graph_stats = None
+            graph_note = ""
+            if want_graph:
+                keepalive = None
+                try:
+                    if graph_pool is None:
+                        import torch_npu  # noqa: F401
+
+                        graph_pool = torch.npu.graph_pool_handle()
+                    npu_graph, keepalive = _capture_graph(executor, pool=graph_pool)
+                    graph_stats = summarize(
+                        measure_callable(
+                            f"{case}-graph", npu_graph.replay, graph_rounds
+                        )
+                    )
+                    # The captured output must outlive every replay; the replays
+                    # are done here, so it can be released with the graph.
+                    del keepalive, npu_graph
+                except Exception as error:
+                    graph_note = f"graph skipped: {type(error).__name__}: {error}"
+                    print(f"        {graph_note}")
+            primary = eager if want_eager else graph_stats
+            if primary is None:
+                raise RuntimeError(f"no measurement available ({graph_note})")
+            samples = primary["samples"]
+            captured = primary["captured"]
+            median_index = primary["median_index"]
+            stats = primary["stats"]
+            derived = _derived(full, tokens, stats["median"])
+            ref_note = ""
+            if with_ref and want_eager:
+                ref = make_executor(
+                    looplm_dual_bank_sparse_attention,
+                    kwargs=data,
+                    impl="torch_native",
+                    impl_ref="torch_native",
+                )
+                ref_us = benchmark_npu(
+                    ref, prof_root / f"perf_matrix_{case}_ref", warmup=2, active=3
+                )
+                ref_note = (
+                    f"  ref {ref_us:.1f}us ({ref_us / statistics.median(samples):.2f}x)"
+                )
+        except Exception as error:  # never fail a perf probe
+            failures.append(f"{case}: {type(error).__name__}: {error}")
+            print(
+                f"  [{len(results) + len(failures)}/{len(cases)}] {case}: SKIP {error}"
+            )
+            continue
+
+        delta, change = "no baseline", None
+        if csv_path:
+            previous = _perf_csv_previous(csv_path, case, "cce", sha)
+            if previous:
+                try:
+                    column = "median_us" if want_eager else "graph_median_us"
+                    old = float(previous.get(column) or "")
+                    change = (stats["median"] - old) / old * 100.0
+                    same_sampling = previous.get("rounds") == str(
+                        rounds
+                    ) and previous.get("active") == str(active)
+                    tag = (
+                        "~same"
+                        if abs(change) <= 2.0
+                        else ("WORSE" if change > 0 else "BETTER")
+                    )
+                    delta = (
+                        f"vs {previous.get('kernel_sha', '?'):<9} {change:+.1f}% {tag}"
+                        f"{'' if same_sampling else ' (diff sampling)'}"
+                    )
+                except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                    delta = "unreadable baseline"
+
+        try:
+            pipes = _pipe_summary(primary["dir"])
+        except Exception:  # profiler layout differences are not failures
+            pipes = []
+        pipe_name, pipe_total, pipe_count, pipe_ratios = (
+            pipes[0] if pipes else ("-", 0.0, 0, {})
+        )
+        results.append(
+            {
+                "case": case,
+                "tokens": tokens,
+                "samples": samples,
+                "eager": eager,
+                "mode": mode,
+                "captured": captured,
+                "median_index": median_index,
+                "stats": stats,
+                "derived": derived,
+                "delta": delta,
+                "change": change,
+                "pipe_name": pipe_name,
+                "pipe_total": pipe_total,
+                "pipe_count": pipe_count,
+                "pipe_ratios": pipe_ratios,
+                "ref_note": ref_note,
+                "graph": graph_stats,
+                "graph_note": graph_note,
+            }
+        )
+        marks = [
+            f"{value:.1f}{'*' if index == median_index else ''}"
+            for index, value in enumerate(samples)
+        ]
+        print(
+            f"  [{len(results) + len(failures)}/{len(cases)}] {case}: "
+            f"median {stats['median']:.1f} us over {rounds} rounds (* = reported)"
+        )
+        for start in range(0, len(marks), 10):
+            prefix = "        rounds: " if start == 0 else "                "
+            print(
+                prefix + "  ".join(f"{mark:>7}" for mark in marks[start : start + 10])
+            )
+        if any(count != active for count in captured):
+            off = ", ".join(
+                f"r{index}={count}"
+                for index, count in enumerate(captured)
+                if count != active
+            )
+            print(
+                f"        capture: expected {active} launches per round, got {off}"
+                " (median of launches is used, so the value stays valid)"
+            )
+
+        if csv_path:
+            try:
+                _perf_csv_append(
+                    csv_path,
+                    {
+                        "kernel_sha": sha,
+                        "git_rev": rev,
+                        "case": case,
+                        "impl": "cce",
+                        "tokens": tokens,
+                        "jobs": derived["jobs"],
+                        "rounds": rounds,
+                        "warmup": warmup,
+                        "active": active,
+                        "mean_us": (f"{eager['stats']['mean']:.3f}" if eager else ""),
+                        "median_us": (
+                            f"{eager['stats']['median']:.3f}" if eager else ""
+                        ),
+                        "min_us": f"{eager['stats']['lo']:.3f}" if eager else "",
+                        "max_us": f"{eager['stats']['hi']:.3f}" if eager else "",
+                        "cv_pct": f"{eager['stats']['cv']:.2f}" if eager else "",
+                        "graph_rounds": graph_rounds if graph_stats else "",
+                        "graph_median_us": (
+                            f"{graph_stats['stats']['median']:.3f}"
+                            if graph_stats
+                            else ""
+                        ),
+                        "graph_min_us": (
+                            f"{graph_stats['stats']['lo']:.3f}" if graph_stats else ""
+                        ),
+                        "graph_max_us": (
+                            f"{graph_stats['stats']['hi']:.3f}" if graph_stats else ""
+                        ),
+                        "graph_cv_pct": (
+                            f"{graph_stats['stats']['cv']:.2f}" if graph_stats else ""
+                        ),
+                        "graph_over_eager": (
+                            f"{graph_stats['stats']['median'] / eager['stats']['median']:.3f}"
+                            if graph_stats and eager
+                            else ""
+                        ),
+                        "us_per_token": f"{derived['us_per_token']:.3f}",
+                        "ideal_gb_s": f"{derived['ideal_gb_s']:.2f}",
+                        "tflops": f"{derived['tflops']:.3f}",
+                        "device": device_name,
+                        "freq_current_mhz": current_mhz,
+                        "freq_nominal_mhz": nominal_mhz,
+                        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    },
+                )
+            except OSError as error:
+                print(f"{'':<15}csv: not written ({error})")
+        del data
+
+    wall = time.time() - started
+    print("-" * 118)
+    print("PERFORMANCE REPORT  (NPU device task time, lower is better)")
+    print(
+        f"  env      : {device_name}   freq {current_mhz}/{nominal_mhz} MHz   "
+        f"kernel {sha}   git {rev}"
+    )
+    print(
+        f"  sampling : {rounds} rounds x (warmup {warmup} + active {active}),"
+        f" mode {mode}"
+        + (f" (graph {graph_rounds} rounds)" if want_graph else "")
+        + "; each case reports its median round and profiles that same round"
+    )
+    print()
+    table_rows = []
+    for row in sorted(results, key=lambda item: item["case"]):
+        stats, derived = row["stats"], row["derived"]
+        cells = [
+            row["case"],
+            row["tokens"],
+            derived["jobs"],
+            f"{stats['median']:.1f}",
+            f"{stats['lo']:.1f}",
+            f"{stats['hi']:.1f}",
+            f"{stats['cv']:.1f}",
+        ]
+        if want_eager and want_graph:
+            cells += [
+                f"{row['graph']['stats']['median']:.1f}" if row["graph"] else "-",
+                (
+                    f"{row['graph']['stats']['median'] / stats['median']:.2f}x"
+                    if row["graph"] and row["eager"]
+                    else "-"
+                ),
+            ]
+        cells += [
+            f"{derived['us_per_token']:.2f}",
+            f"{stats['median'] / max(1, derived['jobs']):.2f}",
+            f"{derived['ideal_gb_s']:.1f}",
+            f"{derived['tflops']:.2f}",
+            _bottleneck(row["pipe_ratios"]),
+            row["delta"] + row["ref_note"],
+        ]
+        table_rows.append(cells)
+
+    headers = ["case", "tok", "jobs", "med us", "min us", "max us", "cv%"]
+    aligns = ["<", ">", ">", ">", ">", ">", ">"]
+    if want_eager and want_graph:
+        headers += ["graph us", "g/e"]
+        aligns += [">", ">"]
+    headers += ["us/tok", "us/job", "GB/s", "TFLOPS", "pipe", "delta"]
+    aligns += [">", ">", ">", ">", "<", "<"]
+    for line in _format_table(headers, table_rows, aligns=aligns):
+        print(line)
+
+    print()
+    if results:
+        buckets = {}
+        for row in results:
+            label = _bottleneck(row["pipe_ratios"]).split()[0]
+            buckets[label] = buckets.get(label, 0) + 1
+        census = ", ".join(
+            f"{name} {count}"
+            for name, count in sorted(buckets.items(), key=lambda kv: -kv[1])
+        )
+        print(f"  bottleneck census: {census}")
+        decode_rows = [
+            row
+            for row in results
+            if row["case"].startswith("decode-")
+            or row["case"].startswith("prod-decode")
+        ]
+        if len(decode_rows) > 1:
+            scaling = "  ".join(
+                f"b{row['tokens']}={row['derived']['us_per_token']:.1f}"
+                for row in sorted(decode_rows, key=lambda item: item["tokens"])
+            )
+            print(
+                f"  {'graph' if not want_eager else ''} decode scaling"
+                f" (us/token, kv_len varies per case): {scaling}"
+            )
+        no_baseline = sum(1 for row in results if row["change"] is None)
+        worse = [
+            row for row in results if row["change"] is not None and row["change"] > 2.0
+        ]
+        better = [
+            row for row in results if row["change"] is not None and row["change"] < -2.0
+        ]
+        same = len(results) - len(worse) - len(better) - no_baseline
+        print(
+            f"  vs previous build: {len(worse)} worse, {len(better)} better, "
+            f"{same} within +-2%, {no_baseline} without baseline"
+        )
+        for row in sorted(worse, key=lambda item: -item["change"])[:5]:
+            print(f"    WORSE  {row['case']:<17}{row['change']:+7.1f}%")
+        for row in sorted(better, key=lambda item: item["change"])[:5]:
+            print(f"    BETTER {row['case']:<17}{row['change']:+7.1f}%")
+        noisy = [row for row in results if row["stats"]["cv"] > 5.0]
+        print(
+            "  noisy cases (cv>5%): "
+            + (", ".join(row["case"] for row in noisy) if noisy else "none")
+        )
+        captures = [count for row in results for count in row["captured"]]
+        if captures:
+            print(
+                f"  profiler capture: {min(captures)}..{max(captures)} launches per"
+                f" round (median {statistics.median(captures):.0f}, expected {active});"
+                " a fixed-divisor average would be scaled by captured/expected"
+            )
+        if want_graph:
+            graph_rows = [row for row in results if row["graph"]]
+            skipped = len(results) - len(graph_rows)
+            if graph_rows and want_eager:
+                ratios = [
+                    row["graph"]["stats"]["median"] / row["eager"]["stats"]["median"]
+                    for row in graph_rows
+                    if row["eager"]
+                ]
+                print(
+                    f"  npu graph: {len(graph_rows)} cases captured over"
+                    f" {graph_rounds} rounds, {skipped} skipped;"
+                    f" graph/eager median {statistics.median(ratios):.2f}x"
+                    f" (best {min(ratios):.2f}x, worst {max(ratios):.2f}x)"
+                )
+            elif graph_rows:
+                print(
+                    f"  npu graph: {len(graph_rows)} cases captured over"
+                    f" {graph_rounds} rounds, {skipped} skipped (graph-only mode)"
+                )
+            else:
+                print(
+                    "  npu graph: capture unavailable"
+                    + (", eager timings only" if want_eager else "")
+                )
+
+    drift = "not measured"
+    if drift_before is not None:
+        try:
+            drift_after = sentinel_median("sentinel-after")
+            change = (drift_after - drift_before) / drift_before * 100.0
+            verdict = (
+                "stable" if abs(change) <= 3.0 else "DRIFT: re-measure before judging"
+            )
+            drift = (
+                f"{drift_before:.1f} -> {drift_after:.1f} us ({change:+.1f}%) {verdict}"
+            )
+        except Exception as error:
+            drift = f"unavailable ({type(error).__name__})"
+    print(f"  drift sentinel: {drift}")
+
+    if results:
+        print()
+        print("  profiler, median round per case:")
+        profile_rows = []
+        for row in sorted(results, key=lambda item: item["case"]):
+            ratios = row["pipe_ratios"]
+            shown = (
+                ", ".join(
+                    f"{key}={value:.2f}" for key, value in sorted(ratios.items())[:6]
+                )
+                or "-"
+            )
+            average = (
+                row["pipe_total"] / row["pipe_count"] if row["pipe_count"] else 0.0
+            )
+            profile_rows.append(
+                [
+                    row["case"],
+                    row["pipe_name"][:24],
+                    row["pipe_count"],
+                    f"{average:.1f}",
+                    shown,
+                ]
+            )
+        for line in _format_table(
+            ["case", "op", "n", "avg us", "pipe ratios"],
+            profile_rows,
+            aligns=["<", "<", ">", ">", "<"],
+        ):
+            print(line)
+
+    summary_path = (
+        csv_path.with_name(f"{csv_path.stem}_summary{csv_path.suffix}")
+        if csv_path
+        else prof_root / "looplm_perf_summary.csv"
+    )
+    summary_note = ""
+    if results:
+        try:
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            with summary_path.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(
+                    stream,
+                    fieldnames=[
+                        "kernel_sha",
+                        "git_rev",
+                        "case",
+                        "tokens",
+                        "jobs",
+                        "rounds",
+                        "warmup",
+                        "active",
+                        "median_us",
+                        "mean_us",
+                        "min_us",
+                        "max_us",
+                        "cv_pct",
+                        "graph_rounds",
+                        "graph_median_us",
+                        "graph_min_us",
+                        "graph_max_us",
+                        "graph_cv_pct",
+                        "graph_over_eager",
+                        "captured_min",
+                        "captured_max",
+                        "us_per_token",
+                        "us_per_job",
+                        "ideal_gb_s",
+                        "tflops",
+                        "busiest_pipe",
+                        "delta_pct",
+                        "delta_tag",
+                        "device",
+                        "freq_current_mhz",
+                        "freq_nominal_mhz",
+                        "timestamp",
+                    ],
+                )
+                writer.writeheader()
+                for row in sorted(results, key=lambda item: item["case"]):
+                    stats, derived = row["stats"], row["derived"]
+                    if row["change"] is None:
+                        delta_pct, delta_tag = "", "no baseline"
+                    else:
+                        delta_pct = f"{row['change']:.2f}"
+                        delta_tag = (
+                            "same"
+                            if abs(row["change"]) <= 2.0
+                            else ("worse" if row["change"] > 0 else "better")
+                        )
+                    writer.writerow(
+                        {
+                            "kernel_sha": sha,
+                            "git_rev": rev,
+                            "case": row["case"],
+                            "tokens": row["tokens"],
+                            "jobs": derived["jobs"],
+                            "rounds": rounds,
+                            "warmup": warmup,
+                            "active": active,
+                            "median_us": (
+                                f"{row['eager']['stats']['median']:.3f}"
+                                if row["eager"]
+                                else ""
+                            ),
+                            "mean_us": (
+                                f"{row['eager']['stats']['mean']:.3f}"
+                                if row["eager"]
+                                else ""
+                            ),
+                            "min_us": (
+                                f"{row['eager']['stats']['lo']:.3f}"
+                                if row["eager"]
+                                else ""
+                            ),
+                            "max_us": (
+                                f"{row['eager']['stats']['hi']:.3f}"
+                                if row["eager"]
+                                else ""
+                            ),
+                            "cv_pct": (
+                                f"{row['eager']['stats']['cv']:.2f}"
+                                if row["eager"]
+                                else ""
+                            ),
+                            "graph_rounds": graph_rounds if row["graph"] else "",
+                            "graph_median_us": (
+                                f"{row['graph']['stats']['median']:.3f}"
+                                if row["graph"]
+                                else ""
+                            ),
+                            "graph_min_us": (
+                                f"{row['graph']['stats']['lo']:.3f}"
+                                if row["graph"]
+                                else ""
+                            ),
+                            "graph_max_us": (
+                                f"{row['graph']['stats']['hi']:.3f}"
+                                if row["graph"]
+                                else ""
+                            ),
+                            "graph_cv_pct": (
+                                f"{row['graph']['stats']['cv']:.2f}"
+                                if row["graph"]
+                                else ""
+                            ),
+                            "graph_over_eager": (
+                                f"{row['graph']['stats']['median'] / row['eager']['stats']['median']:.3f}"
+                                if row["graph"] and row["eager"]
+                                else ""
+                            ),
+                            "captured_min": min(row["captured"]),
+                            "captured_max": max(row["captured"]),
+                            "us_per_token": f"{derived['us_per_token']:.3f}",
+                            "us_per_job": f"{stats['median'] / max(1, derived['jobs']):.3f}",
+                            "ideal_gb_s": f"{derived['ideal_gb_s']:.2f}",
+                            "tflops": f"{derived['tflops']:.3f}",
+                            "busiest_pipe": _bottleneck(row["pipe_ratios"]),
+                            "delta_pct": delta_pct,
+                            "delta_tag": delta_tag,
+                            "device": device_name,
+                            "freq_current_mhz": current_mhz,
+                            "freq_nominal_mhz": nominal_mhz,
+                            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        }
+                    )
+            summary_note = f"  summary csv: {summary_path}"
+        except OSError as error:
+            summary_note = f"  summary csv: not written ({error})"
+    if summary_note:
+        print(summary_note)
+
+    print()
+    print(
+        f"  totals   : {len(results)} measured, {len(failures)} skipped, "
+        f"wall {wall:.1f}s"
+    )
+    if failures:
+        for line in failures:
+            print(f"    skipped: {line}")
+    print(
+        "  how to read: med/min/max/cv over rounds; us/tok and us/job normalise by"
+        " row and 64-head job;"
+    )
+    print(
+        "               GB/s and TFLOPS are ideal-traffic upper bounds (masked rows"
+        " read the cached pool row 0)."
+    )
+    print("  compare builds: same command on the other build with the same --csv-path.")
+    print("=" * 118)
