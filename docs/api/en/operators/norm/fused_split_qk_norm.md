@@ -65,7 +65,7 @@ No input tensor, weight or bias is modified. Each backend validates metadata wit
 
 ## triton backend
 
-Retains fused_split_qk_norm_kernel unchanged: one program per token, FP32 variance and affine arithmetic, then an output-dtype cast. Metadata is checked before launch. Empty token batches return empty outputs without launching a kernel.
+Triton uses at most one program per vector core. Each program reuses the affine parameters across the tokens it processes. Variance and affine arithmetic use FP32 before conversion to the output dtype. Metadata is checked before launch. Empty token batches return empty outputs without launching a kernel.
 
 The original script under `sgl_kernel_npu.norm` is unchanged. The checks documented here belong to the migrated implementation.
 
