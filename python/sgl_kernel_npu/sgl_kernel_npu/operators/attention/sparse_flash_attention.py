@@ -4,7 +4,7 @@ import math
 
 import torch
 
-from ..utils.generation import Generation, get_hardware
+from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _torch_native_fn = None
@@ -118,10 +118,7 @@ def _torch_native_impl(query, key, *args, **kwargs):
 
         _torch_native_fn = torch_native_sparse_flash_attention
     output_dtype = query.dtype
-    if (
-        query.dtype == key.dtype == torch.bfloat16
-        and get_hardware().generation == Generation.ARCH22
-    ):
+    if query.dtype == key.dtype == torch.bfloat16:
         output_dtype = torch.float32
     return _torch_native_fn(query, key, *args, output_dtype=output_dtype, **kwargs)
 
@@ -153,8 +150,9 @@ def sparse_flash_attention(
 
     ``sparse_mode=0`` with ``layout_kv='PA_BSND'``/``'TND'`` is the DSA path
     used by production. ``softmax_max``/``softmax_sum`` are empty unless
-    ``return_softmax_lse`` is true. On arch22, BF16 inputs yield a float32
-    attention output. See the SFA API reference for shapes and constraints.
+    ``return_softmax_lse`` is true. The ascendc and torch_native backends return
+    float32 attention output for BF16 inputs. See the SFA API reference for
+    shapes and constraints.
     """
     return get_impl_by_name("attention.sparse_flash_attention", impl)(
         query,
