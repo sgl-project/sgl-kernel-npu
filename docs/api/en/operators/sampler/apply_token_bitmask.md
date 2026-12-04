@@ -9,8 +9,10 @@ separate.
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | Implemented; refactor requires NPU validation | Implemented; requires NPU validation |
-| `torch_native` | Implemented; requires NPU validation | Implemented; requires NPU validation |
+| `ascendc` | Verified | Verified |
+| `torch_native` | Verified | Verified |
+
+On CANN 9.1.0, the public API accuracy suite compared `auto` (which selects `ascendc`) with `torch_native` on each architecture. All 45 cases passed on each NPU. [arch22 CI](https://github.com/sgl-project/sgl-kernel-npu/actions/runs/46805538628/job/143211366715) · [arch35 CI](https://github.com/sgl-project/sgl-kernel-npu/actions/runs/46805538628/job/143211366883)
 
 ## Signature
 
