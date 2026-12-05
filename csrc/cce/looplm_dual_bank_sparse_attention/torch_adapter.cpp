@@ -24,7 +24,8 @@ extern "C" aclError cce_launch_looplm_sfa(void *q, void *qr, void *kv1, void *kr
                                           int batch, int max_pages, int max_pages_cur, int prefix_pages,
                                           int current_pages, int page_size, int kv_stride1, int kr_stride1,
                                           int kv_stride2, int kr_stride2, float scale, int groups, int kv_fp8,
-                                          aclrtStream stream);
+                                          int splits, int split_tiles, void *final_out, void *final_max,
+                                          void *final_sum, aclrtStream stream);
 
 namespace {
 // Compiled-variant contract (CMake COMPILE_DEFINITIONS): the kernel implements
@@ -34,6 +35,12 @@ constexpr int64_t kLatent = 512;
 constexpr int64_t kRope = 64;
 constexpr int64_t kTopk = 2048;
 constexpr int64_t kWindow = 128;
+// Candidate tile width and bank-1 tile count of the compiled kernel. Split-K
+// distributes these tiles over `splits` jobs; the constant mirrors
+// CCE_BN / (CCE_TOPK / CCE_BN) from the kernel and is checked by the launch
+// guard.
+constexpr int64_t kCandTile = 128;
+constexpr int64_t kBank1Tiles = kTopk / kCandTile;
 // fp8 KV: one packed record per token, [latent 512B e4m3 | rope 128B bf16 |
 // 4 x fp32 scale]. The scales are per 128 latent elements and are read from
 // inside the record, so no extra tensor reaches the operator.
@@ -309,6 +316,35 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
         maximum = at::empty({1, tokens, heads}, query.options().dtype(at::kFloat));
         sum = at::empty({1, tokens, heads}, query.options().dtype(at::kFloat));
     }
+    // Split-K: a decode batch launches one job per token, so a handful of
+    // requests leave most AI cores idle while each job serialises all 17
+    // candidate tiles. Only the fp8 variant pays the per-tile dequant, so it
+    // splits each token's bank-1 tile stream into the largest power-of-two
+    // number of ranges the device can host; every partial is written to its
+    // own slot and a merge kernel combines them (see the kernel's split-K
+    // notes). bf16 stays single-pass, bit-identical to before.
+    int64_t splits = 1;
+    if (kv_fp8) {
+        const int64_t jobs0 = tokens * (heads / kHeads);
+        const int64_t want = groups / jobs0;
+        splits = want >= 4 ? 4 : (want >= 2 ? 2 : 1);
+    }
+    const int64_t split_tiles = kBank1Tiles / splits;
+    at::Tensor partial_out, partial_max, partial_sum;
+    void *out_ptr = output.data_ptr();
+    void *max_ptr = with_stats ? maximum.data_ptr() : nullptr;
+    void *sum_ptr = with_stats ? sum.data_ptr() : nullptr;
+    if (splits > 1) {
+        // f32 partial rows (normalized per split): the merge weights them and
+        // rounds once, so no intermediate bf16 rounding can perturb a
+        // cancellation-heavy row the way a bf16 partial would.
+        partial_out = at::empty({splits, tokens, heads, kLatent}, query.options().dtype(at::kFloat));
+        partial_max = at::empty({splits, tokens, heads}, query.options().dtype(at::kFloat));
+        partial_sum = at::empty({splits, tokens, heads}, query.options().dtype(at::kFloat));
+        out_ptr = partial_out.data_ptr();
+        max_ptr = partial_max.data_ptr();
+        sum_ptr = partial_sum.data_ptr();
+    }
     const auto npuStream = c10_npu::getCurrentNPUStream(device.index());
     const auto stream = npuStream.stream();
     TORCH_CHECK(stream != nullptr, "could not acquire the current NPU stream");
@@ -342,10 +378,11 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
         query.data_ptr(), query_rope.data_ptr(), prefix_kv.data_ptr(), kv_fp8 ? nullptr : prefix_kr.data_ptr(),
         current_kv.data_ptr(), kv_fp8 ? nullptr : current_kr.data_ptr(), topk_indices.data_ptr(),
         window_indices.data_ptr(), block_table.data_ptr(), current_block_table.data_ptr(), actual_seq_qlen.data_ptr(),
-        actual_seq_lengths_kv.data_ptr(), output.data_ptr(), with_stats ? maximum.data_ptr() : nullptr,
-        with_stats ? sum.data_ptr() : nullptr, (int)heads, (int)tokens, (int)batch, (int)max_pages, (int)max_pages_cur,
-        (int)prefix_pages, (int)current_pages, (int)page_size, (int)kv_stride_pre, (int)kr_stride_pre,
-        (int)kv_stride_cur, (int)kr_stride_cur, (float)scale, (int)groups, kv_fp8 ? 1 : 0, stream);
+        actual_seq_lengths_kv.data_ptr(), out_ptr, max_ptr, sum_ptr, (int)heads, (int)tokens, (int)batch,
+        (int)max_pages, (int)max_pages_cur, (int)prefix_pages, (int)current_pages, (int)page_size,
+        (int)kv_stride_pre, (int)kr_stride_pre, (int)kv_stride_cur, (int)kr_stride_cur, (float)scale, (int)groups,
+        kv_fp8 ? 1 : 0, (int)splits, (int)split_tiles, output.data_ptr(),
+        with_stats ? maximum.data_ptr() : nullptr, with_stats ? sum.data_ptr() : nullptr, stream);
     TORCH_CHECK(status == ACL_SUCCESS, "looplm dual bank sparse attention launch failed: ", status);
     return {output, maximum, sum};
 }
