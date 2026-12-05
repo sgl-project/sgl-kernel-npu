@@ -35,6 +35,17 @@
 // Layout mechanics (NZ fractals, MTE2 scatter staging, event pairing, the
 // cube/vector subcore handshake) follow the repository's production SFA
 // patterns; the code below is written fresh for this operator.
+//
+// Split-K (fp8 variant): a decode batch launches one job per (token, head
+// group), so four requests leave most of the AI cores idle while each job
+// serialises all 17 candidate tiles. With `splits > 1` every job instead owns
+// a contiguous range of `split_tiles` bank-1 tiles (the last split also takes
+// the bank-2 window tile), which multiplies the job count. Each split runs the
+// same reference-frame softmax and writes its partial output / (max, sum) into
+// a per-split slot; a small vector merge kernel then combines the slots with
+// the standard flash split-K weights. `splits == 1` is the original single
+// pass: the tile stream, both loops and every address are unchanged, and the
+// bf16 variant is always launched that way (its output stays bit-identical).
 #include <acl/acl.h>
 #include <cstdint>
 #include <limits>
@@ -195,6 +206,16 @@ constexpr int kRepairCols = (CCE_D_ROPE > kHalfCand ? CCE_D_ROPE : kHalfCand) / 
     // 64-bit product: a clamped id can still be large (1M-token pool) and the
     // 32-bit form would wrap before the physical row is formed.
     return (int)((int64_t)pid * page_size + (idx - page * page_size));
+}
+
+// Split-K tile stream: split `split` owns bank-1 tiles
+// [split * split_tiles, (split + 1) * split_tiles) and the LAST split also
+// takes the bank-2 window tiles, so the kTilesBank1 + kTilesBank2 tiles run
+// exactly once across the splits. Index 0 is the split's first tile (the
+// gather/softmax schedule is 1-tile lookahead, so this must stay monotonic
+// within a job).
+[aicore] inline int split_tile(int idx, int split, int split_tiles) {
+    return idx < split_tiles ? split * split_tiles + idx : kTilesBank1 + (idx - split_tiles);
 }
 
 // ---------------------------------------------------------------------------
@@ -580,6 +601,20 @@ __simd_vf__ inline void cast_output_row(__ubuf__ float* src, __ubuf__ bfloat16_t
     }
 }
 
+// fp32 staging -> fp32 output row, scaled by the (reference-frame) reciprocal.
+// Split-K partials stay fp32 so the merge's weighted sum is not disturbed by a
+// bf16 rounding of each split's row; the merge casts once, at the end.
+__simd_vf__ inline void scale_row_f32(__ubuf__ float* row, float reciprocal) {
+    vector_f32 x, f;
+    auto mask = pset_b32(__cce_simd::PAT_ALL);
+    vbr(f, reciprocal);
+    for (int j = 0; j < CCE_D_LATENT; j += 64) {
+        vlds(x, row + j, 0, __cce_simd::NORM);
+        vmul(x, x, f, mask);
+        vsts((vector_u32&)x, (__ubuf__ uint32_t*)(row + j), 0, __cce_simd::NORM_B32, mask);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Kernel.
 // ---------------------------------------------------------------------------
@@ -595,7 +630,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
     int heads, int tokens, int batch,
     int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
     int page_size, int kv_stride1, int kr_stride1, int kv_stride2, int kr_stride2,
-    float scale, int groups) {
+    float scale, int groups, int splits, int split_tiles) {
 #if defined(__DAV_VEC__)
     // Park -FLT_MAX in the tile-max tail lanes once per block: UB persists
     // across jobs and every job only overwrites lanes [0, kTiles).
@@ -608,9 +643,17 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
     set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
 #endif
 #endif
-    for (int job = get_block_idx(); job < tokens * (heads / kHeadTile); job += groups) {
-        int token = job / (heads / kHeadTile);
-        int head = job % (heads / kHeadTile) * kHeadTile;
+    const int head_groups = heads / kHeadTile;
+    const int jobs = tokens * head_groups * splits;
+    for (int job = get_block_idx(); job < jobs; job += groups) {
+        // Splits are packed contiguously per (token, head group): job =
+        // token * (head_groups * splits) + head_group * splits + split. With
+        // splits == 1 this is exactly the original token/head decomposition.
+        const int split = job % splits;
+        const int token = job / (splits * head_groups);
+        const int head = ((job / splits) % head_groups) * kHeadTile;
+        // The last split also owns the single bank-2 window tile.
+        const int ntiles = split_tiles + ((split == splits - 1) ? kTilesBank2 : 0);
 #if defined(__DAV_CUBE__)
         auto base = (__cbuf__ bfloat16_t*)get_imm(0);
         auto query_l1 = base + kQueryOff;
@@ -630,7 +673,8 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
         load_cbuf_to_ca(a_q, query_l1, 0, 0, kHeadTile / 16, CCE_D_LATENT / 16,
             kHeadTile / 16, kHeadTile / 16, 0);
         pipe_barrier(PIPE_ALL);
-        for (int t = 0; t < kTiles; ++t) {
+        for (int idx = 0; idx < ntiles; ++idx) {
+            const int t = split_tile(idx, split, split_tiles);
             auto lat = base + (t % kSlots) * kSlotSize;
             auto rope = base + kRopeRingBase + (t % kRopeRings) * kRopeRingSize;
             await_vectors(4);
@@ -640,14 +684,15 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
             score_half<CCE_D_LATENT>(query_l1, lat + kSlotHalf, c1, true);
             score_half<CCE_D_ROPE>(rope_q_l1, rope, c0, false);
             score_half<CCE_D_ROPE>(rope_q_l1, rope + kRopeHalf, c1, false);
-            if (t > 0) await_vectors(5);
+            if (idx > 0) await_vectors(5);
             fix_ub(c0, kHalfCand, kHalfCand, 0);
             fix_ub(c1, kHalfCand, kHalfCand, kSubRows * 64 * 4);
             notify_vectors(0);
-            if (t > 0) {
+            if (idx > 0) {
                 await_vectors(1);
-                auto prev = base + ((t - 1) % kSlots) * kSlotSize;
-                pv_half(prob_l1, prev, pv, 0, t == 1);
+                const int prev_t = split_tile(idx - 1, split, split_tiles);
+                auto prev = base + (prev_t % kSlots) * kSlotSize;
+                pv_half(prob_l1, prev, pv, 0, idx == 1);
                 pv_half(prob_l1, prev, pv, 1, false);
             }
         }
@@ -655,7 +700,8 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
         // then fix the fully accumulated output once and hand it to Vector.
         await_vectors(1);
         {
-            auto prev = base + ((kTiles - 1) % kSlots) * kSlotSize;
+            const int last_t = split_tile(ntiles - 1, split, split_tiles);
+            auto prev = base + (last_t % kSlots) * kSlotSize;
             pv_half(prob_l1, prev, pv, 0, false);
             pv_half(prob_l1, prev, pv, 1, false);
         }
@@ -689,13 +735,25 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
             denoms[r] = 0.0f;
             refs[r] = kMaskedBias;  // reference "unset"; first non-empty tile sets it
         }
-        gather_tile(0, token, kv1, kr1, ids1, kv2, kr2, ids2,
+        // Split-K: a job parks only its own tiles' maxima, so the other splits'
+        // lanes still hold the previous job's values. Reset the whole per-job
+        // window to the sentinel; the [kTiles, 64) tail was initialised once
+        // per block and is never written. Scalar stores are ordered before the
+        // first softmax by the S->V event after the first bias pass. With
+        // splits == 1 every lane in [0, kTiles) is written anyway, so the
+        // single-pass path pays nothing.
+        if (splits > 1) {
+            for (int r = 0; r < kSubRows; ++r)
+                for (int tt = 0; tt < kTiles; ++tt) tile_max[r * 64 + tt] = kMaskedBias;
+        }
+        gather_tile(split_tile(0, split, split_tiles), token, kv1, kr1, ids1, kv2, kr2, ids2,
             bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
             prefix_pages, current_pages, page_size,
             kv_stride1, kr_stride1, kv_stride2, kr_stride2, padding);
-        for (int t = 0; t < kTiles; ++t) {
-            if (t + kPrefetch < kTiles)
-                gather_tile(t + kPrefetch, token, kv1, kr1, ids1, kv2, kr2, ids2,
+        for (int idx = 0; idx < ntiles; ++idx) {
+            const int t = split_tile(idx, split, split_tiles);
+            if (idx + kPrefetch < ntiles)
+                gather_tile(split_tile(idx + kPrefetch, split, split_tiles), token, kv1, kr1, ids1, kv2, kr2, ids2,
                     bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
                     prefix_pages, current_pages, page_size,
                     kv_stride1, kr_stride1, kv_stride2, kr_stride2, padding);
@@ -718,7 +776,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
                 (__ubuf__ bfloat16_t*)prob, scale);
             set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
             wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
-            if (t + 1 < kTiles) set_intra_block(PIPE_V, 5);
+            if (idx + 1 < ntiles) set_intra_block(PIPE_V, 5);
             // Probability tile UB -> L1: fractal (h*4+j) at (h*4+j)*BM*16,
             // this subcore's 32 rows at +sub*kSubRows*16.
             auto prob_l1 = (__cbuf__ uint16_t*)get_imm(kProbOff * 2);
@@ -734,27 +792,60 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
         // convert the statistics to the global-max frame for the outputs.
         wait_intra_block(PIPE_S, 2);
         auto pv_staging = (__ubuf__ float*)get_imm(U_PV);
-        for (int r = 0; r < kSubRows; ++r) {
-            float den = denoms[r];
-            cast_output_row(pv_staging + r * CCE_D_LATENT, result + r * CCE_D_LATENT,
-                den > 0.0f ? 1.0f / den : 0.0f);
+        // Split-K keeps the partial row in f32: the merge multiplies each
+        // split's normalized row by a_s = l_s * exp(m_s - M) and divides once,
+        // so rounding the row to bf16 here (as the single-pass path does for
+        // the final output) would add a ~2^-9 relative error of that row's
+        // magnitude on top of the weighted sum — visible as a single-element
+        // failure wherever the merged row cancels down to a small value.
+        if (splits > 1) {
+            for (int r = 0; r < kSubRows; ++r) {
+                float den = denoms[r];
+                scale_row_f32(pv_staging + r * CCE_D_LATENT, den > 0.0f ? 1.0f / den : 0.0f);
+            }
+        } else {
+            // The output above is normalized in the reference frame and does
+            // not depend on the statistics fold, so a caller that merges
+            // nothing downstream (max_out == nullptr => sum_out == nullptr
+            // too) skips it: `out` is bit-identical either way.
+            for (int r = 0; r < kSubRows; ++r) {
+                float den = denoms[r];
+                cast_output_row(pv_staging + r * CCE_D_LATENT, result + r * CCE_D_LATENT,
+                    den > 0.0f ? 1.0f / den : 0.0f);
+            }
         }
-        // The output above is normalized in the reference frame and does not
-        // depend on the statistics fold, so a caller that merges nothing
-        // downstream (max_out == nullptr => sum_out == nullptr too) skips it:
-        // `out` is bit-identical either way.
         if (max_out != nullptr) finalize_stats(tile_max, maxima, denoms, refs);
         set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
         wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
-        set_intra_block(PIPE_V, 3);
-        int row = token * heads + head + get_subblockid() * kSubRows;
+        // splits == 1 drains the bf16 `result` buffer, which the cube never
+        // touches, so the cube can be released before the drain. The split
+        // path drains the PV staging itself: that buffer IS what the next
+        // job's cube fix overwrites, so the cube is released only after the
+        // 64KB f32 burst completed.
+        if (splits == 1) set_intra_block(PIPE_V, 3);
+        // Split-K partial slots: out is f32 [splits, T, H, D] and the
+        // statistics are f32 [splits, T, H], both indexed by the same
+        // flattened row. With splits == 1 (and every bf16 launch) this is the
+        // original bf16 output address.
+        const int64_t row = (int64_t)split * tokens * heads + token * heads + head +
+            get_subblockid() * kSubRows;
         // In-order MTE3 drains over disjoint UB regions; the loop-end barrier
         // orders them against the next job's scalar stats init.
-        copy_ubuf_to_gm_align_v2(out + (int64_t)row * CCE_D_LATENT, result, 0, 1,
-            kSubRows * CCE_D_LATENT * 2, 0, 0, 0);
+        if (splits > 1) {
+            copy_ubuf_to_gm_align_v2((__gm__ float*)out + row * CCE_D_LATENT, pv_staging, 0, 1,
+                kSubRows * CCE_D_LATENT * 4, 0, 0, 0);
+        } else {
+            copy_ubuf_to_gm_align_v2(out + row * CCE_D_LATENT, result, 0, 1,
+                kSubRows * CCE_D_LATENT * 2, 0, 0, 0);
+        }
         if (max_out != nullptr) {
             copy_ubuf_to_gm_align_v2(max_out + row, maxima, 0, 1, kSubRows * 4, 0, 0, 0);
             copy_ubuf_to_gm_align_v2(sum_out + row, denoms, 0, 1, kSubRows * 4, 0, 0, 0);
+        }
+        if (splits > 1) {
+            set_flag(PIPE_MTE3, PIPE_V, EVENT_ID2);
+            wait_flag(PIPE_MTE3, PIPE_V, EVENT_ID2);
+            set_intra_block(PIPE_V, 3);
         }
 #endif
         pipe_barrier(PIPE_ALL);
@@ -769,7 +860,7 @@ extern "C" aclError cce_looplm_sfa_launch(
     int heads, int tokens, int batch,
     int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
     int page_size, int kv_stride1, int kr_stride1, int kv_stride2, int kr_stride2,
-    float scale, int groups, aclrtStream stream) {
+    float scale, int groups, int splits, int split_tiles, aclrtStream stream) {
     looplm_sfa<<<groups, nullptr, stream>>>(
         (bfloat16_t*)q, (bfloat16_t*)qr, (bfloat16_t*)kv1, (bfloat16_t*)kr1,
         (bfloat16_t*)kv2, (bfloat16_t*)kr2, (int32_t*)ids1, (int32_t*)ids2,
@@ -778,6 +869,202 @@ extern "C" aclError cce_looplm_sfa_launch(
         (bfloat16_t*)out, (float*)max_out, (float*)sum_out,
         heads, tokens, batch, max_pages, max_pages_cur,
         prefix_pages, current_pages, page_size,
-        kv_stride1, kr_stride1, kv_stride2, kr_stride2, scale, groups);
+        kv_stride1, kr_stride1, kv_stride2, kr_stride2, scale, groups, splits, split_tiles);
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
 }
+
+#ifdef CCE_KV_FP8
+// ---------------------------------------------------------------------------
+// Split-K merge (fp8 variant only).
+//
+// Every split wrote out_s = PV_s / den_s (reference frame) plus the statistics
+// (m_s, l_s), where m_s is the split's row max and l_s = den_s *
+// exp(ref_s - m_s) is its denominator in the m_s frame. The exact union
+// softmax is
+//   M   = max_s m_s
+//   a_s = l_s * exp(m_s - M)
+//   out = (sum_s a_s * out_s) / (sum_s a_s)
+// and the merged statistics are (M, sum_s a_s), i.e. the same frame the
+// single-pass kernel reports. A fully masked row has m_s = -inf and l_s = 0
+// for every split: M is clamped to -FLT_MAX so every exponent is -inf (=> a_s
+// = 0), the denominator is 0 and the reciprocal is forced to 0, which yields
+// out = 0 / max = -inf / sum = 0 exactly like the fused empty-row path.
+//
+// Shape: rows = tokens * heads, one row = D=512 bf16 output values. The four
+// splits are always staged (slots >= splits are parked at the identity and
+// their data pointer is clamped to split 0, so the vector body is branch-free
+// and the extra weight is exactly 0); `splits` is only read by the scalar DMA
+// loop in the kernel body.
+//
+// The statistics move in kMergeBatch-row batches (8 fp32 = 32B per split), not
+// one 4B scalar per row: a GM<->UB aligned burst below 16B is not a legal
+// transfer on this part (observed as a silent no-op, which zeroed the merge
+// denominator and blanked every output). Every worker therefore owns a
+// contiguous, batch-aligned row range, and both the partial statistics and the
+// merged statistics are transferred as 32B bursts.
+//
+// The partial output rows are f32, each normalized in its own split's
+// reference frame (out_s = PV_s / den_s). The merge's weight
+// a_s = l_s * exp(m_s - M) = den_s * exp(ref_s - M) makes
+// sum(a_s * out_s) / sum(a_s) the exact union softmax, and only the final
+// merged row is rounded to bf16 — one rounding, like the single-pass kernel.
+// ---------------------------------------------------------------------------
+constexpr int kMergeSeps = 4;                        // max splits staged
+constexpr int kMergeBatch = 8;                       // rows per statistics burst (32B)
+constexpr int kMergeRowF32 = CCE_D_LATENT * 4;       // bytes of one partial PV row
+constexpr int kMergeRowBf16 = CCE_D_LATENT * 2;      // bytes of one merged row
+constexpr int kMergeIn = 0;                          // [4][row] f32 staging
+constexpr int kMergeOut = kMergeSeps * kMergeRowF32;
+constexpr int kMergeMax = kMergeOut + kMergeRowBf16; // [4][kMergeBatch] fp32
+constexpr int kMergeSum = kMergeMax + kMergeSeps * kMergeBatch * 4;
+constexpr int kMergeOMax = kMergeSum + kMergeSeps * kMergeBatch * 4;
+constexpr int kMergeOSum = kMergeOMax + kMergeBatch * 4;
+constexpr int kMergeEnd = kMergeOSum + kMergeBatch * 4;
+static_assert(kMergeEnd <= 16384, "merge UB plan");
+
+// Park the unused split slots at the identity (max = -FLT_MAX, weight = 0)
+// across the whole batch window.
+__simd_vf__ inline void merge_init(__ubuf__ float* max_ub, __ubuf__ float* sum_ub) {
+    auto mask = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 sent, zero;
+    vbr(sent, kMaskedBias);
+    vbr(zero, 0.0f);
+    for (int s = 0; s < kMergeSeps; ++s)
+        for (int j = 0; j < kMergeBatch; ++j) {
+            vsts(sent, max_ub + s * kMergeBatch + j, 0, __cce_simd::ONEPT_B32, mask);
+            vsts(zero, sum_ub + s * kMergeBatch + j, 0, __cce_simd::ONEPT_B32, mask);
+        }
+}
+
+// One output row: combine the four staged f32 partial rows (64 elements per
+// iteration), normalize once, round once to bf16, and park the merged max/sum
+// in this row's batch slot.
+__simd_vf__ inline void merge_row(__ubuf__ float* row_in, __ubuf__ bfloat16_t* row_out,
+    __ubuf__ float* max_ub, __ubuf__ float* sum_ub,
+    __ubuf__ float* out_max, __ubuf__ float* out_sum, int slot) {
+    auto mask = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 m0, m1, m2, m3, l0, l1, l2, l3, a0, a1, a2, a3, w, M, den, inv;
+    vector_f32 zero, one, ninf, sent, x, acc, outm;
+    vector_bf16 packed;
+    vector_bool empty;
+    vbr(zero, 0.0f);
+    vbr(one, 1.0f);
+    vbr(ninf, -std::numeric_limits<float>::infinity());
+    vbr(sent, kMaskedBias);
+    vlds(m0, max_ub + slot, 0, __cce_simd::BRC_B32);
+    vlds(m1, max_ub + kMergeBatch + slot, 0, __cce_simd::BRC_B32);
+    vlds(m2, max_ub + 2 * kMergeBatch + slot, 0, __cce_simd::BRC_B32);
+    vlds(m3, max_ub + 3 * kMergeBatch + slot, 0, __cce_simd::BRC_B32);
+    vmax(M, m0, m1, mask);
+    vmax(M, M, m2, mask);
+    vmax(M, M, m3, mask);
+    // Clamp the all-masked -inf to -FLT_MAX so exp(-inf - -inf) never becomes
+    // NaN; the merged max is re-selected to -inf below.
+    vmax(M, M, sent, mask);
+    vlds(l0, sum_ub + slot, 0, __cce_simd::BRC_B32);
+    vlds(l1, sum_ub + kMergeBatch + slot, 0, __cce_simd::BRC_B32);
+    vlds(l2, sum_ub + 2 * kMergeBatch + slot, 0, __cce_simd::BRC_B32);
+    vlds(l3, sum_ub + 3 * kMergeBatch + slot, 0, __cce_simd::BRC_B32);
+    // a_s = l_s * exp(m_s - M) = den_s * exp(ref_s - M): out_s is normalized
+    // in the split's own reference frame, so weighting it by a_s puts the
+    // split's contribution into the global-max frame.
+    vsub(w, m0, M, mask); vexp(w, w, mask); vmul(a0, l0, w, mask);
+    vsub(w, m1, M, mask); vexp(w, w, mask); vmul(a1, l1, w, mask);
+    vsub(w, m2, M, mask); vexp(w, w, mask); vmul(a2, l2, w, mask);
+    vsub(w, m3, M, mask); vexp(w, w, mask); vmul(a3, l3, w, mask);
+    vadd(den, a0, a1, mask);
+    vadd(den, den, a2, mask);
+    vadd(den, den, a3, mask);
+    vcmp_eq(empty, den, zero, mask);
+    vdiv(inv, one, den, mask);
+    // vsel(dst, a, b, pred) keeps `a` where pred is true: an empty row keeps
+    // the zero reciprocal (its PV rows and weights are all 0), a non-empty row
+    // keeps 1/den.
+    vsel(inv, zero, inv, empty);
+    for (int col = 0; col < CCE_D_LATENT; col += 64) {
+        vlds(acc, row_in + col, 0, __cce_simd::NORM);
+        vmul(acc, acc, a0, mask);
+        vlds(x, row_in + CCE_D_LATENT + col, 0, __cce_simd::NORM);
+        vmul(x, x, a1, mask); vadd(acc, acc, x, mask);
+        vlds(x, row_in + 2 * CCE_D_LATENT + col, 0, __cce_simd::NORM);
+        vmul(x, x, a2, mask); vadd(acc, acc, x, mask);
+        vlds(x, row_in + 3 * CCE_D_LATENT + col, 0, __cce_simd::NORM);
+        vmul(x, x, a3, mask); vadd(acc, acc, x, mask);
+        vmul(acc, acc, inv, mask);
+        // Same f32 -> bf16 store the single-pass path uses (vcvt PART_EVEN +
+        // PK_B32), so the merged row rounds exactly like the fused output.
+        vcvt(packed, acc, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(packed, row_out + col, 0, __cce_simd::PK_B32, mask);
+    }
+    vsel(outm, ninf, M, empty);
+    vsts(outm, out_max + slot, 0, __cce_simd::ONEPT_B32, mask);
+    vsts(den, out_sum + slot, 0, __cce_simd::ONEPT_B32, mask);
+}
+
+extern "C" __global__ [aicore] __vector__ void looplm_sfa_merge(
+    __gm__ float* partial_out, __gm__ float* partial_max, __gm__ float* partial_sum,
+    __gm__ bfloat16_t* out, __gm__ float* max_out, __gm__ float* sum_out,
+    int rows, int splits) {
+    auto row_in = (__ubuf__ float*)get_imm(kMergeIn);
+    auto row_out = (__ubuf__ bfloat16_t*)get_imm(kMergeOut);
+    auto max_ub = (__ubuf__ float*)get_imm(kMergeMax);
+    auto sum_ub = (__ubuf__ float*)get_imm(kMergeSum);
+    auto out_max = (__ubuf__ float*)get_imm(kMergeOMax);
+    auto out_sum = (__ubuf__ float*)get_imm(kMergeOSum);
+    merge_init(max_ub, sum_ub);
+    set_flag(PIPE_V, PIPE_MTE2, EVENT_ID1);
+    wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID1);
+    // Contiguous, batch-aligned row slices: every worker's statistics always
+    // move as one 32B burst per split (and 32B back for the merged max/sum).
+    const int workers = get_block_num();
+    int per = (rows + workers - 1) / workers;
+    per = (per + kMergeBatch - 1) / kMergeBatch * kMergeBatch;
+    const int begin = get_block_idx() * per;
+    const int end = begin + per < rows ? begin + per : rows;
+    for (int batch = begin; batch < end; batch += kMergeBatch) {
+        for (int s = 0; s < splits; ++s) {
+            copy_gm_to_ubuf_align_v2(max_ub + s * kMergeBatch,
+                partial_max + batch + (int64_t)s * rows, 0, 1, kMergeBatch * 4, 0, 0, false, 0, 0, 0);
+            copy_gm_to_ubuf_align_v2(sum_ub + s * kMergeBatch,
+                partial_sum + batch + (int64_t)s * rows, 0, 1, kMergeBatch * 4, 0, 0, false, 0, 0, 0);
+        }
+        for (int slot = 0; slot < kMergeBatch; ++slot) {
+            const int row = batch + slot;
+            for (int s = 0; s < kMergeSeps; ++s) {
+                // Slots past this launch's split count reuse split 0 and carry
+                // an exact zero weight, so the vector body needs no branch.
+                const int src = s < splits ? s : 0;
+                copy_gm_to_ubuf_align_v2(row_in + s * CCE_D_LATENT,
+                    partial_out + ((int64_t)src * rows + row) * CCE_D_LATENT, 0, 1,
+                    kMergeRowF32, 0, 0, false, 0, 0, 0);
+            }
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+            wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+            merge_row(row_in, row_out, max_ub, sum_ub, out_max, out_sum, slot);
+            set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            copy_ubuf_to_gm_align_v2(out + (int64_t)row * CCE_D_LATENT, row_out, 0, 1,
+                kMergeRowBf16, 0, 0, 0);
+            if (slot + 1 == kMergeBatch && max_out != nullptr) {
+                copy_ubuf_to_gm_align_v2(max_out + batch, out_max, 0, 1, kMergeBatch * 4, 0, 0, 0);
+                copy_ubuf_to_gm_align_v2(sum_out + batch, out_sum, 0, 1, kMergeBatch * 4, 0, 0, 0);
+            }
+            set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID0);
+            wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID0);
+        }
+    }
+}
+
+extern "C" aclError cce_looplm_sfa_merge_launch(
+    void* partial_out, void* partial_max, void* partial_sum,
+    void* out, void* max_out, void* sum_out,
+    int rows, int splits, int groups, aclrtStream stream) {
+    int blocks = groups * 2;  // one block per vector subcore of the fused kernel
+    if (blocks > rows) blocks = rows;
+    if (blocks < 1) blocks = 1;
+    looplm_sfa_merge<<<blocks, nullptr, stream>>>(
+        (float*)partial_out, (float*)partial_max, (float*)partial_sum,
+        (bfloat16_t*)out, (float*)max_out, (float*)sum_out, rows, splits);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}
+#endif
