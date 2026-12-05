@@ -37,7 +37,9 @@ def get_sparse_flash_mla_metadata_size():
 def _auto_sparse_flash_mla_metadata(**kwargs):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        return _cann_9_1_sparse_flash_mla_metadata(**kwargs)
+        if _uses_native_sparse_inputs(kwargs):
+            return _cann_9_1_sparse_flash_mla_metadata(**kwargs)
+        return _ops_transformers_cann910(**kwargs)
     if cann_version.startswith("9.2."):
         return _cann_sparse_flash_mla_metadata(**kwargs)
     if cann_version.startswith("9.3."):
