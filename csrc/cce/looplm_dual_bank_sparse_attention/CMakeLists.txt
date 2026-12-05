@@ -23,3 +23,23 @@ sgl_register_cce_kernel(
         CCE_BM=64
         CCE_BN=128
 )
+# Same source, second bisheng build: fp8_e4m3 KV. The kernel symbols are
+# macro-renamed so both objects coexist in libsgl_cce_operators.a; the host
+# guard picks one per launch from the runtime KV dtype. The bf16 variant above
+# is untouched (no CCE_KV_FP8), so its code and behaviour stay bit-identical.
+sgl_register_cce_kernel(
+    ID cce_looplm_dual_bank_sparse_attention
+    ARCH 3510
+    VARIANT h64_fp8
+    SOURCE op_kernel/looplm_dual_bank_sfa.cce
+    COMPILE_DEFINITIONS
+        CCE_D_LATENT=512
+        CCE_D_ROPE=64
+        CCE_TOPK=2048
+        CCE_WINDOW=128
+        CCE_BM=64
+        CCE_BN=128
+        CCE_KV_FP8=1
+        looplm_sfa=looplm_sfa_fp8
+        cce_looplm_sfa_launch=cce_looplm_sfa_launch_fp8
+)

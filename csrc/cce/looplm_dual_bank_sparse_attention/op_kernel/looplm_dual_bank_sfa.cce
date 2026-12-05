@@ -105,6 +105,37 @@ constexpr int U_RAW = ((U_SCRATCH + kCandTile * 4 + 255) / 256) * 256;
 constexpr int kStageBytes = (CCE_D_LATENT / 16) * kRawRows * 16 * 2;
 constexpr int U_END = U_RAW + kStageBytes;
 
+#ifdef CCE_KV_FP8
+// fp8 KV record (arch35 DSA packed layout, one per token):
+//   [ latent 512B e4m3 | rope 128B bf16 | 4 x fp32 scale ]
+// so the caller's `kv` is the whole record and `kr` is empty. The gather
+// dequantizes it to bf16 and the refill lands it in the *same* L1 NZ fractals
+// the bf16 path builds, leaving the L1 ring and every Cube step untouched.
+constexpr int kFp8RopeOff = CCE_D_LATENT;                     // bytes, 512
+constexpr int kFp8ScaleOff = CCE_D_LATENT + CCE_D_ROPE * 2;    // bytes, 640
+// The fp8 gather stages one whole 64-candidate half per bank as three linear
+// arrays, so every row is ONE 512B/128B/16B burst instead of 32 tiny 16B
+// bursts, and the scales are read from UB with a vector broadcast instead of
+// four GM scalar loads per candidate:
+//   codes   [64 rows x 512B]   in the bf16 gather's staged_a area
+//   rope    [64 rows x 128B]   in rope_lin
+//   scales  [64 rows x 32B]    in the (unused by fp8) staged_b area
+// The scale slot is padded to 32B because a GM->UB DMA destination must be
+// 32B aligned; a 16B row pitch would fault (507015) on every odd row.
+// The dequantized bf16 is written LINEARLY over the retired L0C drain staging
+// and transposed into the L1 NZ fractals by the refill below.
+constexpr int kFp8CodeUbOff = U_STAGEA;
+constexpr int kFp8ScaleUbOff = U_RAW;
+constexpr int kFp8Bf16UbOff = U_PV;
+constexpr int kFp8ScaleStride = 8;  // fp32 elements per 32B row slot
+static_assert(kFp8CodeUbOff + kHalfCand * CCE_D_LATENT <= U_P,
+              "fp8 code staging overlaps the probability tile");
+static_assert(kFp8Bf16UbOff + kHalfCand * CCE_D_LATENT * 2 <= U_ACC,
+              "fp8 bf16 staging overlaps the tile-max parking");
+static_assert(kFp8ScaleUbOff + kHalfCand * kFp8ScaleStride * 4 <= U_END,
+              "fp8 scale staging exceeds the UB plan");
+#endif
+
 // Capacity envelope (fail loud on config drift; see the design freeze doc).
 static_assert(kHeadTile == 64 && kCandTile == 128, "BM=64/BN=128 split layout only");
 static_assert(CCE_D_LATENT % 16 == 0 && CCE_D_ROPE % 16 == 0, "dim align");
@@ -237,11 +268,60 @@ template <int kWidth>
 // Vector-side helpers.
 // ---------------------------------------------------------------------------
 
+#ifdef CCE_KV_FP8
+// E4M3 codes -> bf16 for a whole 64-candidate half, scaled per 128-element
+// block. The whole loop lives in ONE __simd_vf__ region: calling a VF helper
+// once per 64 codes (256 calls per tile) adds per-region overhead and removes
+// the compiler's freedom to overlap iterations.
+//
+// Each 128-code block runs two independent 64-code chains in separate
+// registers (raw0/1, x0/1, p0/1), so the load -> cvt -> mul -> cvt latency of
+// one chain overlaps the other instead of serialising.
+//
+// The load MUST be UNPK4_B8, not NORM. fp8 -> f32 (__VF_VCVTFF_PP, 1:4 width
+// ratio) takes byte 0 of each 32-bit lane, so the register has to hold one
+// code per lane. UNPK4_B8 loads VL/4 = 64 bytes and zero-extends each u8 into
+// its own lane, so one conversion covers 64 codes. A NORM load packs the bytes
+// instead and the conversion would pick code 0, 4, 8, ... This is the same
+// LoadDist::DIST_UNPACK4_B8 sequence the verified arch35 SFA dequant uses
+// (sparse_flash_attention_service_vector_mla.h: UnpackSfaLatent).
+__simd_vf__ inline void dequant_rows(__ubuf__ uint8_t* src, __ubuf__ bfloat16_t* dst,
+    __ubuf__ float* scale_rows, int rows)
+{
+    auto mask = pset_b32(__cce_simd::PAT_ALL);
+    vector_u8 raw0, raw1;
+    vector_f32 x0, x1, sc;
+    vector_bf16 p0, p1;
+    for (int r = 0; r < rows; ++r) {
+        auto row_src = src + r * CCE_D_LATENT;
+        auto row_dst = dst + r * CCE_D_LATENT;
+        auto row_scale = scale_rows + r * kFp8ScaleStride;
+        for (int block = 0; block < CCE_D_LATENT / 128; ++block) {
+            // PART_P0 takes byte 0 of each 32-bit lane; after UNPK4_B8 lane k
+            // holds code k, so the full 64-lane mask covers 64 codes.
+            vlds(sc, row_scale + block, 0, __cce_simd::BRC_B32);
+            vlds(raw0, row_src + block * 128, 0, __cce_simd::UNPK4_B8);
+            vlds(raw1, row_src + block * 128 + 64, 0, __cce_simd::UNPK4_B8);
+            vcvt(x0, (vector_f8e4m3&)raw0, mask, __cce_simd::PART_P0);
+            vcvt(x1, (vector_f8e4m3&)raw1, mask, __cce_simd::PART_P0);
+            vmul(x0, x0, sc, mask);
+            vmul(x1, x1, sc, mask);
+            vcvt(p0, x0, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vcvt(p1, x1, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(p0, row_dst + block * 128, 0, __cce_simd::PK_B32, mask);
+            vsts(p1, row_dst + block * 128 + 64, 0, __cce_simd::PK_B32, mask);
+        }
+    }
+}
+#endif
+
 // Gather one 128-candidate tile into the L1 latent/rope rings. Each subcore
-// owns 64 candidates (one L0B half). The MTE2 DMA scatters every 32B column
+// owns 64 candidates (one L0B half). The bf16 path scatters every 32B column
 // piece of a KV row straight onto its NZ fractal position in the UB staging
-// area, so the MTE3 refill reads 512B bursts with no vector-pipe packing.
-// Bank routing: tiles [0, kTilesBank1) read bank 1, the rest read bank 2.
+// area, so its MTE3 refill reads 512B bursts. The fp8 path instead stages one
+// linear 512B row per candidate, dequantizes it, and lets the refill transpose
+// the linear bf16 rows into the same NZ planes. Bank routing: tiles
+// [0, kTilesBank1) read bank 1, the rest read bank 2.
 [aicore] inline void gather_tile(int tile, int token,
     __gm__ bfloat16_t* kv1, __gm__ bfloat16_t* kr1, __gm__ int32_t* ids1,
     __gm__ bfloat16_t* kv2, __gm__ bfloat16_t* kr2, __gm__ int32_t* ids2,
@@ -270,14 +350,46 @@ template <int kWidth>
     const int max_pages = second ? max_pages_cur : max_pages_pre;
     const int pool_pages = second ? pool_pages_cur : pool_pages_pre;
     const int first = (second ? tile - kTilesBank1 : tile) * kCandTile;
-    auto staged_a = (__ubuf__ uint16_t*)get_imm(U_STAGEA);
-    auto staged_b = (__ubuf__ uint16_t*)get_imm(U_RAW);
     auto rope_lin = (__ubuf__ uint16_t*)get_imm(U_OUT);
     auto lat = (__cbuf__ uint16_t*)get_imm(0) + (tile % kSlots) * kSlotSize;
     auto rope = (__cbuf__ uint16_t*)get_imm(kRopeRingBase * 2) + (tile % kRopeRings) * kRopeRingSize;
     const int sub = get_subblockid();
-    // Two 32-row passes stage into disjoint areas, so the second pass's MTE2
-    // never waits on the first pass's MTE3 refill.
+#ifdef CCE_KV_FP8
+    // fp8 branch: `kv` is the packed 656-byte record and `kr` is empty, so the
+    // rope and the scales come from inside the record. Three linear bursts per
+    // candidate (512B latent, 128B rope, 16B scales) instead of the previous
+    // 32 x 16B scatter; the byte-granular copy reads the 660/672 pitches in
+    // place. Scales land in UB so the dequant broadcasts them with BRC_B32
+    // instead of four GM scalar loads per candidate.
+    (void)krp;
+    (void)kr_stride;
+    auto code_ub = (__ubuf__ uint8_t*)get_imm(kFp8CodeUbOff);
+    auto scale_ub = (__ubuf__ float*)get_imm(kFp8ScaleUbOff);
+    auto bf16_lin = (__ubuf__ uint16_t*)get_imm(kFp8Bf16UbOff);
+    auto kvw = (__gm__ uint8_t*)kvp;
+    // The previous tile's L1 refill only needs to finish before this gather
+    // overwrites the staging buffers. Waiting here (instead of at the end of
+    // the previous gather) lets the refill overlap the previous softmax.
+    wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+    for (int r = 0; r < kHalfCand; ++r) {
+        int idx = padding ? -1 : row_ids[first + sub * kHalfCand + r];
+        int phys = paged_row(idx, bt_row, kv_len, max_pages, page_size, pool_pages);
+        __gm__ uint8_t* rec = kvw + (int64_t)phys * kv_stride;
+        copy_gm_to_ubuf_align_v2(code_ub + r * CCE_D_LATENT, rec, 0, 1,
+            CCE_D_LATENT, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2((__ubuf__ uint8_t*)(rope_lin + r * CCE_D_ROPE),
+            rec + kFp8RopeOff, 0, 1, CCE_D_ROPE * 2, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2((__ubuf__ uint8_t*)(scale_ub + r * kFp8ScaleStride),
+            rec + kFp8ScaleOff, 0, 1, 16, 0, 0, false, 0, 0, 0);
+    }
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    dequant_rows(code_ub, (__ubuf__ bfloat16_t*)bf16_lin, scale_ub, kHalfCand);
+    set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+#else
+    auto staged_a = (__ubuf__ uint16_t*)get_imm(U_STAGEA);
+    auto staged_b = (__ubuf__ uint16_t*)get_imm(U_RAW);
     for (int base = 0; base < kHalfCand; base += kRawRows) {
         auto staged = base ? staged_b : staged_a;
         for (int r = 0; r < kRawRows; ++r) {
@@ -298,6 +410,15 @@ template <int kWidth>
     }
     set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
     wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+#endif
+#ifdef CCE_KV_FP8
+    // Linear bf16 staging -> L1 NZ: column piece c of all 64 rows (row stride
+    // is one 32B-aligned 512-element row) lands as 64 consecutive fractals of
+    // plane c, i.e. 32 copies of 64 x 32B.
+    for (int c = 0; c < CCE_D_LATENT / 16; ++c)
+        copy_ubuf_to_cbuf(lat + sub * kSlotHalf + c * (kHalfCand * 16),
+            bf16_lin + c * 16, 0, kHalfCand, 1, (CCE_D_LATENT * 2) / 32 - 1, 0);
+#else
     // Latent refill: one 512B burst per 16x16 fractal; srcGap walks the
     // interleaved staging, dstGap keeps the L1 c*kHalfCand*16 + rg*256 layout.
     for (int rg = 0; rg < kHalfCand / 16; ++rg) {
@@ -305,15 +426,22 @@ template <int kWidth>
         copy_ubuf_to_cbuf(lat + sub * kSlotHalf + rg * 256,
             staged + (rg & 1) * 256, 0, CCE_D_LATENT / 16, 16, kRawRows - 16, kHalfCand - 16);
     }
+#endif
     // Rope refill: strided bursts transpose the 64-row linear tail.
     auto rope_dst = rope + sub * kRopeHalf;
     for (int col = 0; col < CCE_D_ROPE / 16; ++col)
         copy_ubuf_to_cbuf(rope_dst + col * (kHalfCand * 16),
             rope_lin + col * 16, 0, kHalfCand, 1, 3, 0);
     set_intra_block(PIPE_MTE3, 4);
+#ifdef CCE_KV_FP8
+    // The next gather waits for this refill at its top, so the refill overlaps
+    // the softmax of the current tile instead of extending the critical path.
+    set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+#else
     // Protect the staging areas before the next gather overwrites them.
     set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
     wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+#endif
 }
 
 // Fixed-reference softmax over one tile. scores holds the two 64-column
@@ -458,6 +586,11 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
     auto tile_max_pad = (__ubuf__ float*)get_imm(U_TILEMAX);
     for (int r = 0; r < kSubRows; ++r)
         for (int t = kTiles; t < 64; ++t) tile_max_pad[r * 64 + t] = kMaskedBias;
+#ifdef CCE_KV_FP8
+    // Pre-post the refill-done event so the first gather's wait (moved to the
+    // gather top to overlap the refill with softmax) has a producer.
+    set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+#endif
 #endif
     for (int job = get_block_idx(); job < tokens * (heads / kHeadTile); job += groups) {
         int token = job / (heads / kHeadTile);
