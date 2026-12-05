@@ -16,17 +16,19 @@ _torch_native_fn = None
 def _auto_mhc_pre(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = "cann_recipes_infer_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    elif cann_version.startswith("9.3."):
-        backend = "cann_ops_transformers_cann930"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
+        return _cann_9_1_mhc_pre(
+            x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
         )
-    return get_impl_by_name("hyper_conn.mhc_pre_dpskv4", backend)(
-        x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
+    if cann_version.startswith("9.2."):
+        return _cann_mhc_pre(
+            x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
+        )
+    if cann_version.startswith("9.3."):
+        return _cann_9_3_mhc_pre_sinkhorn(
+            x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
+        )
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 

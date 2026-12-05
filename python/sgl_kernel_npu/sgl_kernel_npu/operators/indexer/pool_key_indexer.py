@@ -9,6 +9,26 @@ _system_cann_fn = None
 _torch_native_fn = None
 
 
+def _call_bundled_pool_key_indexer(*args, **kwargs):
+    global _bundled_cann_fn
+    if _bundled_cann_fn is None:
+        from ..._third_party.sgl_ops_transformer.ops import (
+            pool_key_indexer as cann_pool_key_indexer,
+        )
+
+        _bundled_cann_fn = cann_pool_key_indexer
+    return _bundled_cann_fn(*args, **kwargs)
+
+
+def _call_system_pool_key_indexer(*args, **kwargs):
+    global _system_cann_fn
+    if _system_cann_fn is None:
+        from cann_ops_transformer.ops import pool_key_indexer as cann_pool_key_indexer
+
+        _system_cann_fn = cann_pool_key_indexer
+    return _system_cann_fn(*args, **kwargs)
+
+
 @register_impl(
     "indexer.pool_key_indexer", "auto", supported_generations={Generation.ARCH22}
 )
@@ -18,20 +38,12 @@ _torch_native_fn = None
     supported_generations={Generation.ARCH22},
 )
 def _arch22_cann_impl(*args, **kwargs):
-    global _bundled_cann_fn
     version = detect_cann_version()
     if version == "9.3.0":
-        return _system_cann_impl(*args, **kwargs)
-    if version != "9.2.0":
-        raise RuntimeError("pool_key_indexer requires CANN 9.2.0 or 9.3.0")
-    if _bundled_cann_fn is None:
-        from ..._third_party.sgl_ops_transformer.ops import (
-            pool_key_indexer as cann_pool_key_indexer,
-        )
-
-        _bundled_cann_fn = cann_pool_key_indexer
-
-    return _bundled_cann_fn(*args, **kwargs)
+        return _call_system_pool_key_indexer(*args, **kwargs)
+    if version == "9.2.0":
+        return _call_bundled_pool_key_indexer(*args, **kwargs)
+    raise RuntimeError("pool_key_indexer requires CANN 9.2.0 or 9.3.0")
 
 
 @register_impl(
@@ -42,16 +54,10 @@ def _arch22_cann_impl(*args, **kwargs):
     "cann_ops_transformer",
     supported_generations={Generation.ARCH35},
 )
-def _system_cann_impl(*args, **kwargs):
-    global _system_cann_fn
+def _arch35_cann_impl(*args, **kwargs):
     if detect_cann_version() not in ("9.2.0", "9.3.0"):
         raise RuntimeError("pool_key_indexer requires CANN 9.2.0 or 9.3.0")
-    if _system_cann_fn is None:
-        from cann_ops_transformer.ops import pool_key_indexer as cann_pool_key_indexer
-
-        _system_cann_fn = cann_pool_key_indexer
-
-    return _system_cann_fn(*args, **kwargs)
+    return _call_system_pool_key_indexer(*args, **kwargs)
 
 
 @register_impl("indexer.pool_key_indexer", "torch_native")

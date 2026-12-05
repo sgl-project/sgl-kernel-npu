@@ -19,7 +19,7 @@ from tests.python.utils.performance import check_performance
 
 
 @pytest.fixture(scope="module", autouse=True)
-def require_cann_9_2_0():
+def require_cann_9_2_or_9_3():
     from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 
     version = detect_cann_version()
