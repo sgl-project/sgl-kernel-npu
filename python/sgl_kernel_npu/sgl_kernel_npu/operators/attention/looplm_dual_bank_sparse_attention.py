@@ -138,6 +138,7 @@ def _cce_impl(
     *,
     current_block_table=None,
     return_stats=True,
+    enable_split_k=False,
 ):
     """Fused CCE kernel (arch35): the compiled GLM-5.4 surrogate contract.
 
@@ -147,6 +148,13 @@ def _cce_impl(
     ``block_table`` when both banks address the same page-id space.
     ``return_stats=False`` skips the softmax max/sum outputs (and their
     allocations); ``out`` is bit-identical either way.
+
+    ``enable_split_k`` selects the decode tile parallelization: ``False`` (the
+    default) runs the original single-pass form, ``True`` splits each token's
+    bank-1 tile stream across several jobs and merges them with one extra
+    vector kernel. Both forms are compiled into each KV variant (fp8 and bf16),
+    so the switch only changes the launch; the split form's output differs from
+    the single pass only by fp32 summation order.
     """
     tokens, heads, latent = query.shape
     if tokens == 0:
@@ -176,7 +184,9 @@ def _cce_impl(
                 raise ValueError(f"cce backend requires bf16 {name}")
     elif prefix_kv.dtype != current_kv.dtype:
         raise ValueError("both fp8 KV pools must use the same dtype")
-    # The public layer already hands [T, 1, K] / [T, 1, W] views.
+    # The public layer already hands [T, 1, K] / [T, 1, W] views. The split-K
+    # switch is the last argument of every variant and applies to both KV
+    # dtypes; with `False` the launch is the original single-pass one.
     args = (
         query,
         query_rope,
@@ -191,6 +201,7 @@ def _cce_impl(
         actual_seq_qlen,
         actual_seq_lengths_kv,
         scale,
+        bool(enable_split_k),
     )
     if kv_fp8:
         # Same callable surface; the packed record moves the dequant into the
@@ -221,7 +232,10 @@ def _torch_native_impl(
     *,
     current_block_table=None,
     return_stats=True,
+    enable_split_k=False,
 ):
+    # ``enable_split_k`` is a kernel-side parallelization choice: the reference
+    # is one exact pass either way, so it is accepted and ignored here.
     global _torch_native_fn
     if _torch_native_fn is None:
         from ...implementation.torch_native.attention.looplm_dual_bank_sparse_attention import (
@@ -265,6 +279,7 @@ def looplm_dual_bank_sparse_attention(
     impl="auto",
     current_block_table=None,
     return_stats=True,
+    enable_split_k=False,
 ):
     """Dual-bank sparse attention: (out [T,H,D], softmax_max [1,T,H], softmax_sum [1,T,H]).
 
@@ -296,6 +311,13 @@ def looplm_dual_bank_sparse_attention(
     ``return_stats=False`` returns ``out`` only (the same ``out``, bit for
     bit) and skips the softmax max/sum; a caller that merges nothing downstream
     (the fused path replaced the LSE merge) pays nothing for them.
+
+    ``enable_split_k`` (default ``False``) chooses how the decode kernel walks
+    its candidate tiles: ``True`` splits each token's bank-1 tiles across
+    several jobs (split-K, merged by one extra vector kernel), ``False`` runs
+    the original single-pass form. Both forms are compiled into the fp8 and
+    bf16 variants, so the switch only changes the launch; the split form's
+    output differs from the single pass only by fp32 summation order.
     """
     _check_structure(
         query,
@@ -333,6 +355,7 @@ def looplm_dual_bank_sparse_attention(
         float(scale),
         current_block_table=current_block_table,
         return_stats=return_stats,
+        enable_split_k=enable_split_k,
     )
     if not return_stats:
         return result

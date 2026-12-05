@@ -283,6 +283,25 @@ def test_fp8_cce_matches_torch_native(cfg):
 
 
 @requires_npu
+def test_fp8_split_k_matches_torch_native():
+    """Split-K is opt-in (default off since the form can be selected at
+    runtime): the merged output must still match the reference."""
+    packed, backing = _fp8_pack(
+        generate_dual_bank_data(
+            q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS
+        )
+    )
+    data, _ = _packed_to_npu(packed, backing)
+    check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs={**data, "enable_split_k": True},
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_FP8,
+    )
+
+
+@requires_npu
 @pytest.mark.parametrize(
     "row_pad",
     [

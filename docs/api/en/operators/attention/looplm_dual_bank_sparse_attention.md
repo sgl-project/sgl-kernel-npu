@@ -128,6 +128,7 @@ page count and `Bs` the page size.
 | `scale` | — | float | Softmax scale, finite and positive. |
 | `impl` | — | `"auto"` | Keyword-only: `auto`, `cce`, `torch_native`. |
 | `return_stats` | — | `True` | Keyword-only. `False` returns `out` only and skips the softmax max/sum. |
+| `enable_split_k` | — | `False` | Keyword-only. `True` uses split-K for decode (each token's bank-1 tile stream is split across several jobs and merged by one vector kernel); `False` is the original single-pass form. Both fp8 and bf16 support it, and both forms are compiled into each variant. |
 
 | Return | Shape | Type |
 | --- | --- | --- |

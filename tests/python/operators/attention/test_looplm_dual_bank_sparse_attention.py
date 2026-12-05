@@ -1305,6 +1305,29 @@ def test_cce_matches_torch_native(cfg):
 
 
 @requires_npu
+def test_cce_split_k_matches_torch_native():
+    """Split-K is opt-in for bf16 too (the merge kernel is dtype-agnostic).
+
+    Kept separate from ``test_cce_matches_torch_native`` so the default
+    single-pass path stays exactly the pre-split launch.
+    """
+    from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
+
+    data = _to_npu(
+        generate_dual_bank_data(
+            q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS
+        )
+    )
+    check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs={**data, "enable_split_k": True},
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_NPU,
+    )
+
+
+@requires_npu
 def test_cce_empty_bank1():
     """All -1 top-k: the kernel's guarded reference must not overflow."""
     from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention

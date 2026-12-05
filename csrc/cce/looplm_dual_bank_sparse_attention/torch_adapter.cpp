@@ -211,7 +211,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
     const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
     const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
     const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale, bool with_stats,
-    bool kv_fp8)
+    bool kv_fp8, bool enable_split_k)
 {
     const auto device = query.device();
     TORCH_CHECK(device.type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
@@ -318,13 +318,16 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
     }
     // Split-K: a decode batch launches one job per token, so a handful of
     // requests leave most AI cores idle while each job serialises all 17
-    // candidate tiles. Only the fp8 variant pays the per-tile dequant, so it
-    // splits each token's bank-1 tile stream into the largest power-of-two
-    // number of ranges the device can host; every partial is written to its
-    // own slot and a merge kernel combines them (see the kernel's split-K
-    // notes). bf16 stays single-pass, bit-identical to before.
+    // candidate tiles. Splitting each token's bank-1 tile stream into the
+    // largest power-of-two number of ranges the device can host multiplies the
+    // job count; every partial is written to its own slot and the dtype-
+    // agnostic merge kernel combines them (see the kernel's split-K notes).
+    //
+    // `enable_split_k` selects this form; with it off (`splits == 1`) the
+    // original single-pass path runs unchanged for both KV dtypes. Both forms
+    // are compiled into each variant, so the switch only changes the launch.
     int64_t splits = 1;
-    if (kv_fp8) {
+    if (enable_split_k) {
         const int64_t jobs0 = tokens * (heads / kHeads);
         const int64_t want = groups / jobs0;
         splits = want >= 4 ? 4 : (want >= 2 ? 2 : 1);
@@ -389,27 +392,31 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
 
 // The two registered entry points differ only in whether the softmax
 // statistics are produced; both go through the same checks and launch.
+// `enable_split_k` is threaded through every entry point and applies to both KV
+// dtypes (the merge kernel is dtype-agnostic); with `False` (the default) the
+// launch is the original single-pass one.
 std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention_npu(
     const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
     const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
     const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
-    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale)
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale, bool enable_split_k)
 {
     return run_looplm_dual_bank_sparse_attention(query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr,
                                                  topk_indices, window_indices, block_table, current_block_table,
                                                  actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/true,
-                                                 /*kv_fp8=*/false);
+                                                 /*kv_fp8=*/false, enable_split_k);
 }
 
 at::Tensor looplm_dual_bank_sparse_attention_out_only_npu(
     const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
     const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
     const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
-    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale)
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale, bool enable_split_k)
 {
     return std::get<0>(run_looplm_dual_bank_sparse_attention(
         query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr, topk_indices, window_indices, block_table,
-        current_block_table, actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/false, /*kv_fp8=*/false));
+        current_block_table, actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/false, /*kv_fp8=*/false,
+        enable_split_k));
 }
 
 // fp8 entry points: identical argument list; the pools are the packed 656-byte
@@ -419,23 +426,24 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention
     const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
     const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
     const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
-    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale)
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale, bool enable_split_k)
 {
     return run_looplm_dual_bank_sparse_attention(query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr,
                                                  topk_indices, window_indices, block_table, current_block_table,
                                                  actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/true,
-                                                 /*kv_fp8=*/true);
+                                                 /*kv_fp8=*/true, enable_split_k);
 }
 
 at::Tensor looplm_dual_bank_sparse_attention_fp8_out_only_npu(
     const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
     const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
     const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
-    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale)
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale, bool enable_split_k)
 {
     return std::get<0>(run_looplm_dual_bank_sparse_attention(
         query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr, topk_indices, window_indices, block_table,
-        current_block_table, actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/false, /*kv_fp8=*/true));
+        current_block_table, actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/false, /*kv_fp8=*/true,
+        enable_split_k));
 }
 }  // namespace
 
@@ -444,7 +452,8 @@ TORCH_LIBRARY_FRAGMENT(cce, m)
     const std::string args =
         "(Tensor query, Tensor query_rope, Tensor prefix_kv, Tensor prefix_kr, Tensor current_kv, "
         "Tensor current_kr, Tensor topk_indices, Tensor window_indices, Tensor block_table, "
-        "Tensor current_block_table, Tensor actual_seq_qlen, Tensor actual_seq_lengths_kv, float scale";
+        "Tensor current_block_table, Tensor actual_seq_qlen, Tensor actual_seq_lengths_kv, float scale, "
+        "bool enable_split_k";
     const std::string with_stats = "looplm_dual_bank_sparse_attention" + args + ") -> (Tensor, Tensor, Tensor)";
     const std::string out_only = "looplm_dual_bank_sparse_attention.out_only" + args + ") -> Tensor";
     m.def(with_stats.c_str());
