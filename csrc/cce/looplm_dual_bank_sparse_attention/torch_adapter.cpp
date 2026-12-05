@@ -23,7 +23,8 @@ extern "C" aclError cce_launch_looplm_sfa(void *q, void *qr, void *kv1, void *kr
                                           void *kv_lens, void *out, void *max_out, void *sum_out, int heads, int tokens,
                                           int batch, int max_pages, int max_pages_cur, int prefix_pages,
                                           int current_pages, int page_size, int kv_stride1, int kr_stride1,
-                                          int kv_stride2, int kr_stride2, float scale, int groups, aclrtStream stream);
+                                          int kv_stride2, int kr_stride2, float scale, int groups, int kv_fp8,
+                                          aclrtStream stream);
 
 namespace {
 // Compiled-variant contract (CMake COMPILE_DEFINITIONS): the kernel implements
@@ -33,6 +34,11 @@ constexpr int64_t kLatent = 512;
 constexpr int64_t kRope = 64;
 constexpr int64_t kTopk = 2048;
 constexpr int64_t kWindow = 128;
+// fp8 KV: one packed record per token, [latent 512B e4m3 | rope 128B bf16 |
+// 4 x fp32 scale]. The scales are per 128 latent elements and are read from
+// inside the record, so no extra tensor reaches the operator.
+constexpr int64_t kFp8Record = 656;
+constexpr int64_t kFp8ScaleBlocks = 4;
 
 // Decode an ACL storage format for the error message. Numeric literals keep the
 // message independent of the ACL header revision the wheel was built against.
@@ -159,11 +165,46 @@ int64_t check_pool(const at::Tensor &pool, c10::Device device, int64_t width, co
     return stride[1];
 }
 
+// fp8 KV pool: ONE packed record per token, exactly the NPU DSA arch35 layout
+//   [ latent 512B e4m3 | rope 128B bf16 | 4 x fp32 scale (16B) ]
+// so the caller hands the whole record as `kv` and the rope tensor is empty.
+// The kernel reads latent/rope/scale from fixed offsets inside the record with
+// the byte-granular, 1B-aligned-source copy, and only the 4B scale read
+// constrains the row pitch. dtype is uint8 carrying E4M3 codes (the convention
+// of the other packed-KV operators) or torch.float8_e4m3fn.
+int64_t check_pool_fp8(const at::Tensor &pool, c10::Device device, const char *name)
+{
+    TORCH_CHECK(pool.dim() == 4, name, " must be 4-D [P,Bs,1,", kFp8Record, "]: got dim=", pool.dim(),
+                " sizes=", pool.sizes());
+    TORCH_CHECK(pool.size(2) == 1, name, " must hold one KV head (size(2)==1): got sizes=", pool.sizes());
+    TORCH_CHECK(pool.size(3) == kFp8Record, name, " last dim must be the ", kFp8Record,
+                "-byte packed record: got sizes=", pool.sizes());
+    TORCH_CHECK(pool.size(1) >= 1, name, " page size (size(1)) must be >= 1: got sizes=", pool.sizes());
+    TORCH_CHECK(pool.scalar_type() == at::kByte || pool.scalar_type() == at::kFloat8_e4m3fn, name,
+                " must be uint8 (E4M3 codes) or float8_e4m3fn: got ", pool.scalar_type());
+    TORCH_CHECK(pool.device() == device, name, " must be on the query NPU: got device=", pool.device(),
+                " expected=", device);
+    const auto stride = pool.strides();
+    const int64_t page_size = pool.size(1);
+    TORCH_CHECK(stride[3] == 1, name, " record must be contiguous (stride[3]==1): sizes=", pool.sizes(),
+                " strides=", stride);
+    TORCH_CHECK(stride[1] > 0 && stride[0] == page_size * stride[1], name,
+                " must be evenly pitched pages (stride[0] == Bs * stride[1]): sizes=", pool.sizes(),
+                " strides=", stride);
+    // The 4 fp32 scales live at byte 640 of each row; a 4B-aligned row base is
+    // all the scalar scale read needs.
+    TORCH_CHECK(stride[1] % 4 == 0, name, " row pitch must be a multiple of 4 bytes: stride=", stride[1]);
+    const auto address = reinterpret_cast<uintptr_t>(pool.data_ptr());
+    TORCH_CHECK(address % 4 == 0, name, " has an unaligned base address: data_ptr % 4 = ", address % 4);
+    return stride[1];
+}
+
 std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_attention(
     const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
     const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
     const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
-    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale, bool with_stats)
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale, bool with_stats,
+    bool kv_fp8)
 {
     const auto device = query.device();
     TORCH_CHECK(device.type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
@@ -181,10 +222,20 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
     // pools, so a failure never said which bank it came from. Each pool
     // carries its own row pitch: the banks live in different pools under
     // hybrid SWA, and a token-major pool pitches tokens a whole entry apart.
-    const int64_t kv_stride_pre = check_pool(prefix_kv, device, kLatent, "prefix_kv");
-    const int64_t kv_stride_cur = check_pool(current_kv, device, kLatent, "current_kv");
-    const int64_t kr_stride_pre = check_pool(prefix_kr, device, kRope, "prefix_kr");
-    const int64_t kr_stride_cur = check_pool(current_kr, device, kRope, "current_kr");
+    int64_t kv_stride_pre = 0, kv_stride_cur = 0, kr_stride_pre = 0, kr_stride_cur = 0;
+    if (kv_fp8) {
+        // Packed fp8 record: latent, rope and the per-128 scales all live in
+        // one 656-byte row, so `kr` is not read and must be empty.
+        kv_stride_pre = check_pool_fp8(prefix_kv, device, "prefix_kv");
+        kv_stride_cur = check_pool_fp8(current_kv, device, "current_kv");
+        TORCH_CHECK(prefix_kr.numel() == 0 && current_kr.numel() == 0,
+                    "fp8 KV carries the rope inside the packed record; prefix_kr/current_kr must be empty");
+    } else {
+        kv_stride_pre = check_pool(prefix_kv, device, kLatent, "prefix_kv");
+        kv_stride_cur = check_pool(current_kv, device, kLatent, "current_kv");
+        kr_stride_pre = check_pool(prefix_kr, device, kRope, "prefix_kr");
+        kr_stride_cur = check_pool(current_kr, device, kRope, "current_kr");
+    }
     const int64_t page_size = prefix_kv.size(1);
     TORCH_CHECK(page_size >= 1 && current_kv.size(1) == page_size,
                 "both banks must share one page size: prefix_kv=", prefix_kv.sizes(),
@@ -264,7 +315,11 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
     for (const auto *input :
          {&query, &query_rope, &prefix_kv, &prefix_kr, &current_kv, &current_kr, &topk_indices, &window_indices,
           &block_table, &current_block_table, &actual_seq_qlen, &actual_seq_lengths_kv})
+    {
+        // fp8 carries the rope inside the record, so the *_kr tensors are empty.
+        if (input->numel() == 0) continue;
         c10_npu::NPUCachingAllocator::recordStream(input->storage().data_ptr(), npuStream);
+    }
     // The kernel launcher ends with aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL),
     // which only READS the per-thread Runtime error variable and never clears it,
     // so one stale error makes every later launch look broken: observed as
@@ -284,13 +339,13 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
         }
     }
     const auto status = cce_launch_looplm_sfa(
-        query.data_ptr(), query_rope.data_ptr(), prefix_kv.data_ptr(), prefix_kr.data_ptr(), current_kv.data_ptr(),
-        current_kr.data_ptr(), topk_indices.data_ptr(), window_indices.data_ptr(), block_table.data_ptr(),
-        current_block_table.data_ptr(), actual_seq_qlen.data_ptr(), actual_seq_lengths_kv.data_ptr(), output.data_ptr(),
-        with_stats ? maximum.data_ptr() : nullptr, with_stats ? sum.data_ptr() : nullptr, (int)heads, (int)tokens,
-        (int)batch, (int)max_pages, (int)max_pages_cur, (int)prefix_pages, (int)current_pages, (int)page_size,
-        (int)kv_stride_pre, (int)kr_stride_pre, (int)kv_stride_cur, (int)kr_stride_cur, (float)scale, (int)groups,
-        stream);
+        query.data_ptr(), query_rope.data_ptr(), prefix_kv.data_ptr(), kv_fp8 ? nullptr : prefix_kr.data_ptr(),
+        current_kv.data_ptr(), kv_fp8 ? nullptr : current_kr.data_ptr(), topk_indices.data_ptr(),
+        window_indices.data_ptr(), block_table.data_ptr(), current_block_table.data_ptr(), actual_seq_qlen.data_ptr(),
+        actual_seq_lengths_kv.data_ptr(), output.data_ptr(), with_stats ? maximum.data_ptr() : nullptr,
+        with_stats ? sum.data_ptr() : nullptr, (int)heads, (int)tokens, (int)batch, (int)max_pages, (int)max_pages_cur,
+        (int)prefix_pages, (int)current_pages, (int)page_size, (int)kv_stride_pre, (int)kr_stride_pre,
+        (int)kv_stride_cur, (int)kr_stride_cur, (float)scale, (int)groups, kv_fp8 ? 1 : 0, stream);
     TORCH_CHECK(status == ACL_SUCCESS, "looplm dual bank sparse attention launch failed: ", status);
     return {output, maximum, sum};
 }
@@ -305,7 +360,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention
 {
     return run_looplm_dual_bank_sparse_attention(query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr,
                                                  topk_indices, window_indices, block_table, current_block_table,
-                                                 actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/true);
+                                                 actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/true,
+                                                 /*kv_fp8=*/false);
 }
 
 at::Tensor looplm_dual_bank_sparse_attention_out_only_npu(
@@ -316,7 +372,33 @@ at::Tensor looplm_dual_bank_sparse_attention_out_only_npu(
 {
     return std::get<0>(run_looplm_dual_bank_sparse_attention(
         query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr, topk_indices, window_indices, block_table,
-        current_block_table, actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/false));
+        current_block_table, actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/false, /*kv_fp8=*/false));
+}
+
+// fp8 entry points: identical argument list; the pools are the packed 656-byte
+// records and the rope tensors are empty. The public python layer picks these
+// from the pool dtype, so the operator's callable surface does not change.
+std::tuple<at::Tensor, at::Tensor, at::Tensor> looplm_dual_bank_sparse_attention_fp8_npu(
+    const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
+    const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
+    const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale)
+{
+    return run_looplm_dual_bank_sparse_attention(query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr,
+                                                 topk_indices, window_indices, block_table, current_block_table,
+                                                 actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/true,
+                                                 /*kv_fp8=*/true);
+}
+
+at::Tensor looplm_dual_bank_sparse_attention_fp8_out_only_npu(
+    const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &prefix_kv, const at::Tensor &prefix_kr,
+    const at::Tensor &current_kv, const at::Tensor &current_kr, const at::Tensor &topk_indices,
+    const at::Tensor &window_indices, const at::Tensor &block_table, const at::Tensor &current_block_table,
+    const at::Tensor &actual_seq_qlen, const at::Tensor &actual_seq_lengths_kv, double scale)
+{
+    return std::get<0>(run_looplm_dual_bank_sparse_attention(
+        query, query_rope, prefix_kv, prefix_kr, current_kv, current_kr, topk_indices, window_indices, block_table,
+        current_block_table, actual_seq_qlen, actual_seq_lengths_kv, scale, /*with_stats=*/false, /*kv_fp8=*/true));
 }
 }  // namespace
 
@@ -330,11 +412,18 @@ TORCH_LIBRARY_FRAGMENT(cce, m)
     const std::string out_only = "looplm_dual_bank_sparse_attention.out_only" + args + ") -> Tensor";
     m.def(with_stats.c_str());
     m.def(out_only.c_str());
+    // fp8 KV variants: same schema, dispatched by the pool dtype one layer up.
+    const std::string fp8_with_stats = "looplm_dual_bank_sparse_attention_fp8" + args + ") -> (Tensor, Tensor, Tensor)";
+    const std::string fp8_out_only = "looplm_dual_bank_sparse_attention_fp8.out_only" + args + ") -> Tensor";
+    m.def(fp8_with_stats.c_str());
+    m.def(fp8_out_only.c_str());
 }
 TORCH_LIBRARY_IMPL(cce, PrivateUse1, m)
 {
     m.impl("looplm_dual_bank_sparse_attention", &looplm_dual_bank_sparse_attention_npu);
     m.impl("looplm_dual_bank_sparse_attention.out_only", &looplm_dual_bank_sparse_attention_out_only_npu);
+    m.impl("looplm_dual_bank_sparse_attention_fp8", &looplm_dual_bank_sparse_attention_fp8_npu);
+    m.impl("looplm_dual_bank_sparse_attention_fp8.out_only", &looplm_dual_bank_sparse_attention_fp8_out_only_npu);
 }
 
 #endif  // SGL_CPP_CCE_LOOPLM_DUAL_BANK_SPARSE_ATTENTION

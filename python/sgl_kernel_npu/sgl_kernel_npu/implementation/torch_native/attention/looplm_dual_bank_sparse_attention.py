@@ -195,6 +195,58 @@ def looplm_single_bank_sparse_attention(
     return out.to(query.dtype), m, s
 
 
+FP8_RECORD_BYTES = 656
+# E4M3FN subnormals (m = 1..7, value = m * 2**-9) as FP32 bit patterns.
+_E4M3_SUBNORMAL_BITS = (
+    0x00000000,
+    0x3B000000,
+    0x3B800000,
+    0x3BC00000,
+    0x3C000000,
+    0x3C200000,
+    0x3C400000,
+    0x3C600000,
+)
+
+
+def _e4m3_to_float(codes: torch.Tensor) -> torch.Tensor:
+    """uint8 E4M3FN codes -> fp32, exact, with integer ops only.
+
+    Avoids a float8 -> float32 cast, which is not guaranteed on every
+    backend; the decode is the same one the kernel performs.
+    """
+    u = codes.to(torch.int32)
+    sign = (u >> 7) & 1
+    exponent = (u >> 3) & 0xF
+    mantissa = u & 7
+    normal = ((exponent + 120) << 23) | (mantissa << 20)
+    table = torch.tensor(
+        _E4M3_SUBNORMAL_BITS, dtype=torch.int32, device=codes.device
+    )
+    subnormal = table[mantissa]
+    bits = torch.where(exponent == 0, subnormal, normal)
+    bits = bits | (sign << 31)
+    nan = (exponent == 15) & (mantissa == 7)
+    bits = torch.where(nan, 0x7FC00000 | (sign << 31), bits)
+    return bits.view(torch.float32)
+
+
+def _dequant_fp8_record(record: torch.Tensor):
+    """Unpack the arch35 fp8 KV record into ``(latent bf16, rope bf16)``.
+
+    One record per token: ``[latent 512B e4m3 | rope 128B bf16 | 4 x fp32
+    scale]``, one scale per 128 latent elements. This is the reference
+    dequantization the fused fp8 kernel reproduces in the vector pipe; it is
+    fp32 here and casts once at the end.
+    """
+    raw = record.view(torch.uint8)
+    latent = _e4m3_to_float(raw[..., :512])
+    scales = raw[..., 640:656].view(torch.float32)  # [..., 4] per 128 elements
+    latent = latent * scales.repeat_interleave(128, dim=-1)
+    rope = raw[..., 512:640].view(torch.bfloat16)
+    return latent.to(torch.bfloat16), rope
+
+
 def looplm_dual_bank_sparse_attention(
     query: torch.Tensor,
     query_rope: torch.Tensor,
@@ -229,6 +281,9 @@ def looplm_dual_bank_sparse_attention(
     tokens = query.shape[0]
     if current_block_table is None:
         current_block_table = block_table
+    if prefix_kv.dtype in (torch.uint8, torch.float8_e4m3fn):
+        prefix_kv, prefix_kr = _dequant_fp8_record(prefix_kv)
+        current_kv, current_kr = _dequant_fp8_record(current_kv)
     o1, m1, s1 = _single_bank_attention(
         query,
         query_rope,
