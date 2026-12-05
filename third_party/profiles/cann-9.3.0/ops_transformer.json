@@ -1,9 +1,9 @@
 {
   "name": "sgl_ops_transformer",
-  "_comment": "CANN 9.3.0 profile. Retains operators not yet released in CANN 9.3.0 (sparse_lightning_indexer) and operators temporarily held on bundled snapshots pending signature alignment (lightning_indexer_v2*, flash_mla*).",
+  "_comment": "CANN 9.3.0 profile. Bundles sparse_lightning_indexer and keeps the Lightning Indexer V2 snapshot for candidate-block support on arch22.",
   "ops": {
     "arch22": ["lightning_indexer_v2", "lightning_indexer_v2_metadata", "sparse_lightning_indexer"],
-    "arch35": ["flash_mla", "flash_mla_metadata"]
+    "arch35": []
   },
   "repository": "https://gitcode.com/cann/ops-transformer.git",
   "commit": "d2f3da154d26a02e220dbd224f74dd1e5368b925",
