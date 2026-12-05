@@ -26,12 +26,13 @@ def fused_gdn_decode_rmsnorm(
     cache_indices,
     A_log,
     dt_bias,
-    norm_weight,
-    num_k_heads,
-    num_v_heads,
+    norm_weight=None,
+    num_k_heads=...,
+    num_v_heads=...,
     scale=None,
     norm_eps=1e-6,
     activation="silu",
+    conv_bias=None,
     *,
     impl="auto",
 ): ...
@@ -40,10 +41,10 @@ def fused_gdn_decode_rmsnorm(
 ## 功能说明
 
 在 Ascend 950（`arch35`）上通过单个 56-AIV kernel 将单 token Gated DeltaNet decode 完整融合：
-1. 深度可分离因果 Conv1D（`kernel_size=4`，SiLU）与原地 3-DMA `conv_state` 窗口滑动。
+1. 深度可分离因果 Conv1D（`kernel_size=4`，支持可选 `conv_bias`，SiLU）与原地 3-DMA `conv_state` 窗口滑动（支持 `win_len >= 3`）。
 2. 按行 `Q/K` L2 归一化（含 `scale` 缩放）及 GDN 门控（`decay`、`beta`）。
-3. BF16 `ssm_state`（`[NS, NV, 128, 128]`）上的原地 Gated Delta Rule 循环状态更新。
-4. 融合门控 RMSNorm 输出：`RMSNorm(o, norm_weight, norm_eps) * gate(z)`（支持 `silu`、`swish`、`sigmoid`）。
+3. BF16 或 FP32 `ssm_state`（`[NS, NV, 128, 128]`）上的原地 Gated Delta Rule 循环状态更新。
+4. 可选融合门控 RMSNorm 输出（`norm_weight != None`）：`RMSNorm(o, norm_weight, norm_eps) * gate(z)`（支持 `silu`、`swish`、`sigmoid`），`norm_weight=None` 时直接输出原始注意力结果。
 
 对于填充行（`cache_indices[b] < 0`），不修改 `conv_state` 与 `ssm_state`，并确定性地将 `out[b]` 清零。
 
@@ -51,20 +52,21 @@ def fused_gdn_decode_rmsnorm(
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `projected_states_qkvz` | `torch.Tensor` | `[B, (2*NK + 2*NV)*128]` | `torch.bfloat16` | 必填 | 连续拼接的 `[Q \| K \| V \| Z]` 投影输出。 |
+| `projected_states_qkvz` | `torch.Tensor` | `[B, (2*NK + 2*NV)*128]`（`norm_weight=None` 时也可为 `(2*NK+NV)*128`） | `torch.bfloat16` | 必填 | 连续拼接的 `[Q \| K \| V \| Z]`（或 `[Q \| K \| V]`）投影输出。 |
 | `projected_states_ba` | `torch.Tensor` | `[B, 2*NV]` | `torch.bfloat16` | 必填 | 连续拼接的 `[b \| a]` 门控投影输出。 |
 | `conv_weights_t` | `torch.Tensor` | `[4, (2*NK + NV)*128]` | `torch.bfloat16` | 必填 | 连续转置的深度可分离 Conv1D 权重。 |
-| `conv_state` | `torch.Tensor` | `[NS, 3, (2*NK + NV)*128]` | `torch.bfloat16` | 必填 | 连续 Conv1D 状态池，原地更新。 |
-| `ssm_state` | `torch.Tensor` | `[NS, NV, 128, 128]` | `torch.bfloat16` | 必填 | 连续 SSM 状态池，原地更新。 |
+| `conv_state` | `torch.Tensor` | `[NS, >=3, (2*NK + NV)*128]` | `torch.bfloat16` | 必填 | 连续 Conv1D 状态池，原地更新尾部 3 行窗口。 |
+| `ssm_state` | `torch.Tensor` | `[NS, NV, 128, 128]` | `torch.bfloat16`、`torch.float32` | 必填 | 连续 SSM 状态池，原地更新。 |
 | `cache_indices` | `torch.Tensor` | `[B]` | `torch.int32`、`torch.int64` | 必填 | 每条请求的槽位索引（`< 0` 跳过状态更新并清零输出）。 |
 | `A_log` | `torch.Tensor` | `[NV]` | `torch.bfloat16`、`torch.float32` | 必填 | 每头对数衰减参数。 |
 | `dt_bias` | `torch.Tensor` | `[NV]` | `torch.bfloat16`、`torch.float32` | 必填 | 每头衰减偏置参数。 |
-| `norm_weight` | `torch.Tensor` | `[128]` | `torch.bfloat16`、`torch.float32` | 必填 | RMSNorm 权重向量。 |
+| `norm_weight` | `torch.Tensor` 或 `None` | `[128]` | `torch.bfloat16`、`torch.float32` | 必填 | 可选 RMSNorm 权重向量（`None` 时跳过门控 RMSNorm）。 |
 | `num_k_heads` | `int` | — | — | 必填 | Q/K 头数（要求 `1 <= NV // NK <= 8`）。 |
 | `num_v_heads` | `int` | — | — | 必填 | V 头数（须整除 `num_k_heads`）。 |
 | `scale` | `float` 或 `None` | — | — | `None` | Q 缩放系数（默认 `128 ** -0.5`）。 |
 | `norm_eps` | `float` | — | — | `1e-6` | RMSNorm epsilon。 |
 | `activation` | `str` | — | — | `"silu"` | 输出门控激活函数：`"silu"`、`"swish"` 或 `"sigmoid"`。 |
+| `conv_bias` | `torch.Tensor` 或 `None` | `[(2*NK + NV)*128]` | `torch.bfloat16`、`torch.float32` | `None` | 可选深度可分离 Conv1D 偏置向量。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"tilelang"`（`ARCH35`）、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |

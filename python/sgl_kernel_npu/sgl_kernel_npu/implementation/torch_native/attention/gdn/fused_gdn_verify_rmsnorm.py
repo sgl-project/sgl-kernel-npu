@@ -1,4 +1,4 @@
-"""Pure PyTorch FP32 reference for 3-in-1 GDN Speculative Verify + Gated RMSNorm."""
+"""Pure PyTorch FP32 reference for 3-in-1 GDN Speculative Verify (+ optional Gated RMSNorm)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ def _recurrent_gdn_verify_ref(
     eps: float = 1e-6,
     out_dtype: torch.dtype = torch.bfloat16,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Step-by-step FP32 recurrent GDN verify (independent of WY chunking)."""
     B, K, NK, D = q_raw.shape
     NV = v_raw.shape[2]
     gqa = NV // NK
@@ -33,7 +32,6 @@ def _recurrent_gdn_verify_ref(
     q_norm = qf * torch.rsqrt(qf.pow(2).sum(dim=-1, keepdim=True) + eps)
     k_norm = kf * torch.rsqrt(kf.pow(2).sum(dim=-1, keepdim=True) + eps)
 
-    # Quantize normalized Q/K to bf16 matching hardware prep boundary
     q_n = q_norm.to(torch.bfloat16).float()
     k_n = k_norm.to(torch.bfloat16).float()
 
@@ -53,14 +51,13 @@ def _recurrent_gdn_verify_ref(
     rec_v = torch.empty((B, K, NV, D), dtype=torch.float32, device=q_raw.device)
 
     for t in range(K):
-        qt = q_n[:, t].repeat_interleave(gqa, dim=1)  # [B, NV, D]
-        kt = k_n[:, t].repeat_interleave(gqa, dim=1)  # [B, NV, D]
-        vt = vf[:, t]  # [B, NV, D]
-        gt = torch.exp(g_step[:, t])[:, :, None, None]  # [B, NV, 1, 1]
-        bt = beta[:, t][:, :, None]  # [B, NV, 1]
+        qt = q_n[:, t].repeat_interleave(gqa, dim=1)
+        kt = k_n[:, t].repeat_interleave(gqa, dim=1)
+        vt = vf[:, t]
+        gt = torch.exp(g_step[:, t])[:, :, None, None]
+        bt = beta[:, t][:, :, None]
 
         state = state * gt
-        # Exact Delta-rule innovation vector == WY (U - W @ S_0^T) at step t
         v_pred = torch.einsum("bhvk,bhk->bhv", state, kt)
         delta_t = bt * (vt - v_pred)
         rec_v[:, t] = delta_t
@@ -93,11 +90,13 @@ def _conv1d_gdn_verify_ref(
     query_start_loc: Optional[torch.Tensor] = None,
     workspace=None,
     linear_layer_idx: int = 0,
+    conv_bias: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     qkv_dim = (2 * num_k_heads + num_v_heads) * head_dim
     win_len = conv_states.shape[1]
-    x_in = qkvz[:, :qkv_dim].view(batch_size, k_ver, qkv_dim)
-    w = conv_weights_t.float()  # [4, qkv_dim]
+    x_in = qkvz[: batch_size * k_ver, :qkv_dim].view(batch_size, k_ver, qkv_dim)
+    w = conv_weights_t.float()
+    b_conv = conv_bias.float() if conv_bias is not None else None
 
     mixed_qkv = torch.empty(
         (batch_size, k_ver, qkv_dim), dtype=torch.bfloat16, device=qkvz.device
@@ -127,10 +126,12 @@ def _conv1d_gdn_verify_ref(
                 conv_states[slot, 2 + t].copy_(xt)
             xf = xt.float()
             acc = s0 * w[0] + s1 * w[1] + s2 * w[2] + xf * w[3]
+            if b_conv is not None:
+                acc = acc + b_conv
             mixed_qkv[i_b, t] = F.silu(acc).to(torch.bfloat16)
             s0, s1, s2 = s1, s2, xf
 
-    ba_3d = ba.view(batch_size, k_ver, 2 * num_v_heads)
+    ba_3d = ba[: batch_size * k_ver].view(batch_size, k_ver, 2 * num_v_heads)
     b_in = ba_3d[:, :, :num_v_heads].contiguous()
     a_in = ba_3d[:, :, num_v_heads:].contiguous()
 
@@ -167,7 +168,7 @@ def fused_gdn_verify_rmsnorm(
     dt_bias: torch.Tensor,
     ssm_states: torch.Tensor,
     cache_indices: torch.Tensor,
-    norm_weight: torch.Tensor,
+    norm_weight: Optional[torch.Tensor],
     *,
     batch_size: int,
     k_ver: int,
@@ -181,10 +182,12 @@ def fused_gdn_verify_rmsnorm(
     query_start_loc: Optional[torch.Tensor] = None,
     workspace=None,
     linear_layer_idx: int = 0,
+    conv_bias: Optional[torch.Tensor] = None,
 ):
-    """Exact FP32 reference: Conv1d + GDN Verify + RMSNorm(o, norm_weight, norm_eps) * gate(z)."""
+    """Exact FP32 reference: Conv1d + GDN Verify (+ optional RMSNorm(o) * gate(z))."""
+    apply_norm = norm_weight is not None
     act = str(activation).lower()
-    if act not in ("silu", "swish", "sigmoid"):
+    if apply_norm and act not in ("silu", "swish", "sigmoid"):
         raise ValueError(f"Unsupported activation: {activation!r}")
 
     dev = qkvz.device
@@ -218,6 +221,7 @@ def fused_gdn_verify_rmsnorm(
         query_start_loc=query_start_loc,
         workspace=workspace,
         linear_layer_idx=linear_layer_idx,
+        conv_bias=conv_bias,
     )
 
     qkv_dim = (2 * num_k_heads + num_v_heads) * head_dim
@@ -226,16 +230,18 @@ def fused_gdn_verify_rmsnorm(
         default_scale = float(head_dim**-0.5)
         if float(scale) != default_scale:
             x = x * (float(scale) / default_scale)
-    z = (
-        qkvz[: batch_size * k_ver, qkv_dim : qkv_dim + num_v_heads * head_dim]
-        .view(batch_size * k_ver, num_v_heads, head_dim)
-        .float()
-    )
-    rstd = torch.rsqrt((x * x).mean(dim=-1, keepdim=True) + float(norm_eps))
-    gate = torch.sigmoid(z) if act == "sigmoid" else F.silu(z)
-    y = (x * rstd) * norm_weight.float()[None, None, :] * gate
+    if apply_norm:
+        z = (
+            qkvz[: batch_size * k_ver, qkv_dim : qkv_dim + num_v_heads * head_dim]
+            .view(batch_size * k_ver, num_v_heads, head_dim)
+            .float()
+        )
+        rstd = torch.rsqrt((x * x).mean(dim=-1, keepdim=True) + float(norm_eps))
+        gate = torch.sigmoid(z) if act == "sigmoid" else F.silu(z)
+        y = (x * rstd) * norm_weight.float()[None, None, :] * gate
+    else:
+        y = x
 
-    # Mask padded / empty slots deterministically to zero (isolating NaN/Inf in padded z)
     has_qsl = (
         query_start_loc is not None
         and query_start_loc.ndim == 1

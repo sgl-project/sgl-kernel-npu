@@ -17,12 +17,13 @@ def fused_gdn_decode_rmsnorm(
     cache_indices: torch.Tensor,
     A_log: torch.Tensor,
     dt_bias: torch.Tensor,
-    norm_weight: torch.Tensor,
+    norm_weight: Optional[torch.Tensor],
     num_k_heads: int,
     num_v_heads: int,
     scale: Optional[float] = None,
     norm_eps: float = 1e-6,
     activation: str = "silu",
+    conv_bias: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Exact FP32 reference matching Conv1d(k=4, SiLU) + L2Norm + Gating + GDN + RMSNorm*SiLU(z)."""
     nk = int(num_k_heads)
@@ -45,9 +46,11 @@ def fused_gdn_decode_rmsnorm(
         return out
 
     w_conv = conv_weights_t.float()  # [4, qkv_dim]
+    b_conv = conv_bias.float() if conv_bias is not None else None
     a_log_f = A_log.float()  # [nv]
     dt_bias_f = dt_bias.float()  # [nv]
-    nw_f = norm_weight.float()  # [d]
+    nw_f = norm_weight.float() if norm_weight is not None else None  # [d]
+    win_len = int(conv_state.shape[1])
 
     slots = cache_indices.to(torch.int64).tolist()
     for b_idx, slot in enumerate(slots):
@@ -55,17 +58,15 @@ def fused_gdn_decode_rmsnorm(
             continue
 
         x_qkv = projected_states_qkvz[b_idx, :qkv_dim]
-        z_vec = (
-            projected_states_qkvz[b_idx, qkv_dim : qkv_dim + v_dim].float().view(nv, d)
-        )
 
-        # 1. Conv1d (k=4) + SiLU + in-place ConvState shift
-        s0 = conv_state[slot, 0].clone()
-        s1 = conv_state[slot, 1].clone()
-        s2 = conv_state[slot, 2].clone()
-        conv_state[slot, 0].copy_(s1)
-        conv_state[slot, 1].copy_(s2)
-        conv_state[slot, 2].copy_(x_qkv)
+        # 1. Conv1d (k=4) + SiLU + in-place ConvState shift on trailing 3 slots
+        c0 = win_len - 3
+        s0 = conv_state[slot, c0].clone()
+        s1 = conv_state[slot, c0 + 1].clone()
+        s2 = conv_state[slot, c0 + 2].clone()
+        conv_state[slot, c0].copy_(s1)
+        conv_state[slot, c0 + 1].copy_(s2)
+        conv_state[slot, c0 + 2].copy_(x_qkv)
 
         acc = (
             s0.float() * w_conv[0]
@@ -73,6 +74,8 @@ def fused_gdn_decode_rmsnorm(
             + s2.float() * w_conv[2]
             + x_qkv.float() * w_conv[3]
         )
+        if b_conv is not None:
+            acc = acc + b_conv
         mixed = F.silu(acc)
 
         q = mixed[:q_dim].view(nk, d)
@@ -102,16 +105,24 @@ def fused_gdn_decode_rmsnorm(
         o = (s * q_exp[:, None, :]).sum(dim=-1)  # [nv, d]
         ssm_state[slot].copy_(s.to(ssm_state.dtype))
 
-        # 4. RMSNorm(o) * gate(z)
-        rstd = torch.rsqrt((o * o).mean(dim=-1, keepdim=True) + float(norm_eps))
-        act = str(activation).lower()
-        if act == "sigmoid":
-            gate = torch.sigmoid(z_vec)
-        elif act in ("silu", "swish"):
-            gate = F.silu(z_vec)
+        # 4. Optional RMSNorm(o) * gate(z)
+        if nw_f is not None:
+            z_vec = (
+                projected_states_qkvz[b_idx, qkv_dim : qkv_dim + v_dim]
+                .float()
+                .view(nv, d)
+            )
+            rstd = torch.rsqrt((o * o).mean(dim=-1, keepdim=True) + float(norm_eps))
+            act = str(activation).lower()
+            if act == "sigmoid":
+                gate = torch.sigmoid(z_vec)
+            elif act in ("silu", "swish"):
+                gate = F.silu(z_vec)
+            else:
+                raise ValueError(f"Unsupported activation: {activation!r}")
+            y = (o * rstd) * nw_f[None, :] * gate
         else:
-            raise ValueError(f"Unsupported activation: {activation!r}")
-        y = (o * rstd) * nw_f[None, :] * gate
+            y = o
         out[b_idx].copy_(y.reshape(v_dim).to(out.dtype))
 
     return out

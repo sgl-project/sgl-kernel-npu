@@ -12,6 +12,11 @@ from .fused_gdn_decode_rmsnorm import (
 )
 from .fused_gdn_gating import fused_gdn_gating
 from .fused_gdn_gating_without_sigmoid import fused_gdn_gating_without_sigmoid
+from .fused_gdn_prefill import (
+    build_gdn_prefill_chunk_meta,
+    can_run_fused_gdn_prefill,
+    fused_gdn_prefill,
+)
 from .fused_gdn_verify_rmsnorm import (
     can_run_fused_gdn_verify_rmsnorm,
     create_gdn_verify_workspace,
@@ -26,8 +31,10 @@ from .recurrent_gated_delta_rule import recurrent_gated_delta_rule
 from .solve_tril import solve_tril
 
 __all__ = [
+    "build_gdn_prefill_chunk_meta",
     "can_run_fused_gdn_commit",
     "can_run_fused_gdn_decode_rmsnorm",
+    "can_run_fused_gdn_prefill",
     "can_run_fused_gdn_verify_rmsnorm",
     "chunk_delta_h",
     "chunk_fwd_o",
@@ -41,6 +48,7 @@ __all__ = [
     "fused_gdn_decode_rmsnorm",
     "fused_gdn_gating",
     "fused_gdn_gating_without_sigmoid",
+    "fused_gdn_prefill",
     "fused_gdn_verify_rmsnorm",
     "fused_qkvzba_split_reshape_cat",
     "fused_qkvzba_split_reshape_cat_contiguous",

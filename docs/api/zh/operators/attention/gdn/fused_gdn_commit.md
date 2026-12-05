@@ -41,7 +41,7 @@ $$S_{\text{last}} = \exp(G_{\text{last}}) \cdot S_0 + \sum_{t=0}^{\text{last}} \
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `ssm_states_all` | `torch.Tensor` | `[L, num_slots, NV, 128, 128]` | `torch.bfloat16` | 必填 | 全层 SSM 状态池，原地更新。 |
+| `ssm_states_all` | `torch.Tensor` | `[L, num_slots, NV, 128, 128]` | `torch.bfloat16`、`torch.float32`（`tilelang`/`torch_native`） | 必填 | 全层 SSM 状态池，原地更新。 |
 | `rec_k_all` | `torch.Tensor` | `[L, max_bs, K_VER, NK, 128]` | `torch.bfloat16` | 必填 | 验证阶段产出的归一化 K 记录。 |
 | `rec_v_all` | `torch.Tensor` | `[L, max_bs, K_VER, NV, 128]` | `torch.bfloat16` | 必填 | 验证阶段产出的 WY 创新向量记录。 |
 | `rec_g_all` | `torch.Tensor` | `[L, max_bs, K_VER, NV]` | `torch.float32` | 必填 | 验证阶段产出的累积对数衰减记录。 |
@@ -53,11 +53,13 @@ $$S_{\text{last}} = \exp(G_{\text{last}}) \cdot S_0 + \sum_{t=0}^{\text{last}} \
 
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |
 | --- | --- | --- | --- | --- |
-| `result` | `torch.Tensor` | `[L, num_slots, NV, 128, 128]` | `torch.bfloat16` | 原地更新后的 `ssm_states_all` 别名。 |
+| `result` | `torch.Tensor` | `[L, num_slots, NV, 128, 128]` | 同 `ssm_states_all` | 原地更新后的 `ssm_states_all` 别名。 |
 
 ## tilelang 后端
 
-- 仅注册于 `Generation.ARCH35`（Ascend 950），使用 56 AIV 跨全部 `L * B * NV` 头展平连续 2 级软件流水线（`MTE2 || SimdVF || MTE3`）、寄存器常驻 K、纯向量衰减掩码、双行展开 FP32 外积累加与流式 L2 访存控制（`NOTALLOC_KEEP` / `NOTALLOC_CI`）。
+- 仅注册于 `Generation.ARCH35`（Ascend 950），支持 `1 <= K_VER <= 16`、`1 <= GQA <= 8` 及 BF16/FP32 `ssm_states_all`：
+  - `1 <= K_VER <= 8`：56-AIV 跨全部 `L * B * NV` 头展平连续 2 级软件流水线（`MTE2 || SimdVF || MTE3`），结合寄存器常驻 K、纯向量衰减掩码、双行展开 FP32 外积累加与流式 L2 访存控制（`NOTALLOC_KEEP` / `NOTALLOC_CI`）。
+  - `9 <= K_VER <= 16`：28-AIC + 56-AIV 三核协同 Cube 加速混合核，在 AIC 上完成 `V_dec^T @ K`（`[128, 16] @ [16, 128]`）并在双 AIV（各 64 行）上融合计算 `exp(g_last) * S_0 + dS` 与流式写出。
 
 ## triton 后端
 

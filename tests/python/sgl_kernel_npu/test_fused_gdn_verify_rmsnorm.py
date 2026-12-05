@@ -653,3 +653,63 @@ def test_commit_auto_kill_switch(monkeypatch):
     s_tl = ssm0.clone()
     fused_gdn_commit(s_tl, rk, rv, rg, dst, lst, impl="tilelang")
     assert torch.equal(s_on, s_tl)
+
+
+@pytest.mark.parametrize(
+    "nk,nv,k_ver,ssm_dtype,use_bias,apply_norm",
+    [
+        (16, 32, 8, torch.bfloat16, False, True),
+        (16, 32, 16, torch.bfloat16, False, True),
+        (16, 32, 4, torch.float32, True, True),
+        (4, 32, 8, torch.float32, True, False),
+    ],
+)
+def test_verify_and_commit_extended_scenarios(
+    nk, nv, k_ver, ssm_dtype, use_bias, apply_norm
+):
+    B, d = 4, 128
+    qkv_dim = (2 * nk + nv) * d
+    qkvz, ba, cw, cs, _, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+        B, k_ver, nk, nv, d, seed=888 + k_ver + nv
+    )
+    ssm = torch.randn((40, nv, d, d), dtype=ssm_dtype, device="npu") * 0.1
+    cb = (
+        torch.randn((qkv_dim,), dtype=torch.bfloat16, device="npu") * 0.2
+        if use_bias
+        else None
+    )
+    qkv_in = qkvz if apply_norm else qkvz[:, :qkv_dim].contiguous()
+    nw_in = nw if apply_norm else None
+
+    cs_tl, cs_ref = cs.clone(), cs.clone()
+    out_tl, rk_tl, rv_tl, rg_tl = fused_gdn_verify_rmsnorm(
+        qkv_in, ba, cw, cs_tl, alog, dtb, ssm, cidx, nw_in,
+        batch_size=B, k_ver=k_ver, num_k_heads=nk, num_v_heads=nv, head_dim=d,
+        query_start_loc=qsl, conv_bias=cb, impl="tilelang",
+    )
+    out_ref, rk_ref, rv_ref, rg_ref = fused_gdn_verify_rmsnorm(
+        qkv_in, ba, cw, cs_ref, alog, dtb, ssm, cidx, nw_in,
+        batch_size=B, k_ver=k_ver, num_k_heads=nk, num_v_heads=nv, head_dim=d,
+        query_start_loc=qsl, conv_bias=cb, impl="torch_native",
+    )
+    assert torch.equal(cs_tl, cs_ref)
+    _assert_close(out_tl, out_ref, cos_min=0.9998, max_abs=0.05)
+    _assert_close(rk_tl, rk_ref, cos_min=0.9999, max_abs=0.02)
+    _assert_close(rv_tl, rv_ref, cos_min=0.9998, max_abs=0.03)
+    _assert_close(rg_tl, rg_ref, cos_min=0.99999, max_abs=1e-4)
+
+    # Also verify FP32/BF16 commit with matching k_ver & G!
+    ssm_all0 = ssm.unsqueeze(0).clone()
+    dst = cidx.to(torch.int64)
+    lst = torch.full((B,), k_ver - 1, dtype=torch.int64, device="npu")
+    s_tl = ssm_all0.clone()
+    s_ref = ssm_all0.clone()
+    fused_gdn_commit(
+        s_tl, rk_tl.unsqueeze(0), rv_tl.unsqueeze(0), rg_tl.unsqueeze(0),
+        dst, lst, impl="tilelang",
+    )
+    fused_gdn_commit(
+        s_ref, rk_tl.unsqueeze(0), rv_tl.unsqueeze(0), rg_tl.unsqueeze(0),
+        dst, lst, impl="torch_native",
+    )
+    _assert_close(s_tl, s_ref, cos_min=0.9999, max_abs=0.02)

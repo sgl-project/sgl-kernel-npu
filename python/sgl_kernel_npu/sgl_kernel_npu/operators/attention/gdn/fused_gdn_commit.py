@@ -58,7 +58,7 @@ def can_run_fused_gdn_commit(
         return False
 
     if not (
-        ssm_states_all.dtype == torch.bfloat16
+        ssm_states_all.dtype in (torch.bfloat16, torch.float32)
         and rec_k_all.dtype == torch.bfloat16
         and rec_v_all.dtype == torch.bfloat16
         and rec_g_all.dtype == torch.float32
@@ -84,7 +84,7 @@ def can_run_fused_gdn_commit(
     if (
         d1 != 128
         or d2 != 128
-        or not (2 <= k_ver <= 16)
+        or not (1 <= k_ver <= 16)
         or nk <= 0
         or nv <= 0
         or nv % nk != 0
@@ -277,7 +277,7 @@ def _torch_native_impl(
 ):
     global _torch_native_fn
     if _torch_native_fn is None:
-        from ....implementation.torch_native.attention.gdn.fused_gdn_commit import (
+        from ....implementation.torch_native.attention.gdn.fused_gdn_verify import (
             fused_gdn_commit,
         )
 

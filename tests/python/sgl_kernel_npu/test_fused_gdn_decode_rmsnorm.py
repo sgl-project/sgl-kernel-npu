@@ -484,3 +484,43 @@ def test_can_run_metadata_guard():
     assert not can_run_fused_gdn_decode_rmsnorm(
         qkvz.float(), ba, conv_w, conv_s, ssm_s, cidx, a_log, dt_b, norm_w, 16, 48
     )
+
+
+@pytest.mark.parametrize(
+    "ssm_dtype,win_len,use_bias,apply_norm",
+    [
+        (torch.float32, 3, False, True),
+        (torch.bfloat16, 5, True, True),
+        (torch.float32, 4, True, False),
+    ],
+)
+def test_decode_extended_scenarios(ssm_dtype, win_len, use_bias, apply_norm):
+    nk, nv, d, bs = 16, 32, 128, 4
+    qkv_dim = (2 * nk + nv) * d
+    qkvz, ba, conv_w, _, _, cidx, a_log, dt_b, norm_w = _make_inputs(
+        bs, nk, nv, d, num_slots=16, seed=777 + win_len
+    )
+    conv_s = torch.randn((16, win_len, qkv_dim), dtype=torch.bfloat16, device="npu") * 0.5
+    ssm_s = torch.randn((16, nv, d, d), dtype=ssm_dtype, device="npu") * 0.1
+    conv_bias = (
+        torch.randn((qkv_dim,), dtype=torch.bfloat16, device="npu") * 0.2
+        if use_bias
+        else None
+    )
+    nw = norm_w if apply_norm else None
+    qkv_in = qkvz if apply_norm else qkvz[:, :qkv_dim].contiguous()
+
+    assert can_run_fused_gdn_decode_rmsnorm(
+        qkv_in, ba, conv_w, conv_s, ssm_s, cidx, a_log, dt_b, nw, nk, nv, conv_bias=conv_bias
+    )
+    cs_ref, ss_ref = conv_s.clone(), ssm_s.clone()
+    y_ref = fused_gdn_decode_rmsnorm(
+        qkv_in, ba, conv_w, cs_ref, ss_ref, cidx, a_log, dt_b, nw, nk, nv,
+        conv_bias=conv_bias, impl="torch_native",
+    )
+    cs_tl, ss_tl = conv_s.clone(), ssm_s.clone()
+    y_tl = fused_gdn_decode_rmsnorm(
+        qkv_in, ba, conv_w, cs_tl, ss_tl, cidx, a_log, dt_b, nw, nk, nv,
+        conv_bias=conv_bias, impl="tilelang",
+    )
+    _assert_close_outputs(y_tl, y_ref, cs_tl, cs_ref, ss_tl, ss_ref)
