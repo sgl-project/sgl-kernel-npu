@@ -21,7 +21,9 @@ _torch_native_standard_fn = None
 def _auto_sparse_flash_mla(q, **kwargs):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        return _cann_9_1_sparse_flash_mla(q, **kwargs)
+        if _uses_native_sparse_inputs(kwargs):
+            return _cann_9_1_sparse_flash_mla(q, **kwargs)
+        return _ops_transformers_cann910(q, **kwargs)
     if cann_version.startswith("9.2."):
         return _cann_sparse_flash_mla(q, **kwargs)
     if cann_version.startswith("9.3."):
