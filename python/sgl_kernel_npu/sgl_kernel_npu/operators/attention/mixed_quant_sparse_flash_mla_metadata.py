@@ -36,19 +36,13 @@ def get_mixed_quant_sparse_flash_mla_metadata_size():
 def _auto_mixed_quant_sparse_flash_mla_metadata(**kwargs):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        if _uses_native_sparse_inputs(kwargs):
-            return _cann_9_1_mixed_quant_sparse_flash_mla_metadata(**kwargs)
-        backend = "ops_transformers_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    elif cann_version.startswith("9.3."):
-        backend = "cann_ops_transformers_cann930"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
-        )
-    return get_impl_by_name("attention.mixed_quant_sparse_flash_mla_metadata", backend)(
-        **kwargs
+        return _cann_9_1_mixed_quant_sparse_flash_mla_metadata(**kwargs)
+    if cann_version.startswith("9.2."):
+        return _cann_mixed_quant_sparse_flash_mla_metadata(**kwargs)
+    if cann_version.startswith("9.3."):
+        return _cann_9_3_mixed_quant_sparse_flash_mla_metadata(**kwargs)
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 

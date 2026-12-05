@@ -15,14 +15,12 @@ def _auto_impl(*args):
     if version.startswith("9.1."):
         # The fused repository kernel preserves old ring history until reads
         # finish. The 9.1 experimental provider writes overlapping slots first.
-        backend = "ascendc"
-    elif version.startswith(("9.2.", "9.3.")):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
-        )
-    return get_impl_by_name("attention.compressor", backend)(*args)
+        return _ascendc_impl(*args)
+    if version.startswith(("9.2.", "9.3.")):
+        return _cann920_impl(*args)
+    raise RuntimeError(
+        f"Unsupported CANN release {version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
+    )
 
 
 @register_impl("attention.compressor", "cann_ops_transformers_cann920")

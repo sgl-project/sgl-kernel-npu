@@ -31,17 +31,19 @@ def _auto_quant_lightning_indexer_metadata(
 ):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = "ops_transformers_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    elif cann_version.startswith("9.3."):
-        backend = "cann_ops_transformers_cann930"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
+        return _cann_9_1_quant_lightning_indexer_metadata(
+            num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
         )
-    return get_impl_by_name("indexer.quant_lightning_indexer_metadata", backend)(
-        num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
+    if cann_version.startswith("9.2."):
+        return _cann_quant_lightning_indexer_metadata(
+            num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
+        )
+    if cann_version.startswith("9.3."):
+        return _cann_9_3_quant_lightning_indexer_metadata(
+            num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
+        )
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 

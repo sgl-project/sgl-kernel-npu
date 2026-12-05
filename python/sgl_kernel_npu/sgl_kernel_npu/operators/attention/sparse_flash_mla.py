@@ -21,20 +21,14 @@ _torch_native_standard_fn = None
 def _auto_sparse_flash_mla(q, **kwargs):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = (
-            "ascendc"
-            if _uses_native_sparse_inputs(kwargs)
-            else "ops_transformers_cann910"
-        )
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    elif cann_version.startswith("9.3."):
-        backend = "cann_ops_transformers_cann930"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
-        )
-    return get_impl_by_name("attention.sparse_flash_mla", backend)(q, **kwargs)
+        return _cann_9_1_sparse_flash_mla(q, **kwargs)
+    if cann_version.startswith("9.2."):
+        return _cann_sparse_flash_mla(q, **kwargs)
+    if cann_version.startswith("9.3."):
+        return _cann_9_3_sparse_flash_mla(q, **kwargs)
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
+    )
 
 
 @register_impl(

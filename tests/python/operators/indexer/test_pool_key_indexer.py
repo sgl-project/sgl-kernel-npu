@@ -266,7 +266,7 @@ def test_pool_key_indexer_int8_paged():
 
 
 @pytest.fixture
-def require_cann_9_2_0_arch35():
+def require_cann_9_2_or_9_3_arch35():
     from sgl_kernel_npu.operators.utils.cann import detect_cann_version
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
@@ -276,7 +276,7 @@ def require_cann_9_2_0_arch35():
         pytest.skip("FP8 pool_key_indexer requires CANN 9.2.0 or 9.3.0")
 
 
-@pytest.mark.usefixtures("require_cann_9_2_0_arch35")
+@pytest.mark.usefixtures("require_cann_9_2_or_9_3_arch35")
 @pytest.mark.parametrize("layout", ["BSND", "TND", "PA_BBND"])
 def test_pool_key_indexer_fp8(layout):
     from sgl_kernel_npu.operators.indexer import pool_key_indexer
