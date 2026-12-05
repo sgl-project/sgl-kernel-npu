@@ -16,11 +16,9 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 默认 wheel 包含 Python 包、已登记且支持目标架构的全部仓内原生算子，以及当前 CANN 版本和架构配置的第三方算子库。开发单个算子时，可以通过 `--ops` 指定要编译的算子 ID。完整依赖、第三方库选择、CANN 独立安装包和公开 API 测试见[构建与安装指南](docs/build_zh.md)。
 
-arch 2201 的默认主 wheel 已包含原 `attentions` 插件的全部五个算子，可从 `sgl_kernel_npu.operators` 调用。仍使用 `torch.ops.attentions.*` 的应用可以继续安装独立插件。见[新旧 API 对照与兼容构建说明](docs/build_zh.md#从-attentions-插件迁移)。
+arch 2201 的默认主 wheel 已包含从原 `attentions` 插件迁移的全部五个算子，可从 `sgl_kernel_npu.operators` 调用。见[新旧 API 对照](docs/build_zh.md#从-attentions-插件迁移)。
 
 预编译包可从[发布页](https://github.com/sgl-project/sgl-kernel-npu/releases)下载。选择时请核对 NPU、CPU 架构，以及 CANN、PyTorch 和 Python 版本。
-
-**旧 kernel 打包方式已弃用。** `bash build.sh -a kernels` 构建旧版 `sgl-kernel-npu` wheel。不带参数运行 `bash build.sh` 默认选择 `all`。该目标在 arch 2201 上会同时构建旧 wheel 和独立包，arch 3510 不支持该目标。在同一 Python 环境安装旧 wheel 会替换已安装的现行 `sgl-kernel-npu` 包。开发新算子请使用仓库根目录的 `setup.py`。旧构建在启用 `BUILD_CATLASS_MODULE=ON` 时仍会编入 `catlass_matmul_basic`。
 
 ## 仓库内的其他独立包
 
