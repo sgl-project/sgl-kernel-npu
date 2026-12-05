@@ -202,6 +202,7 @@
 | API | 实现 |
 | --- | --- |
 | [short_conv](operators/mamba/short_conv.md) | `triton`, `torch_native` |
+| [selective_state_update](operators/mamba/selective_state_update.md) | `triton`, `torch_native` |
 | [qsa_mqa_packed](operators/indexer/qsa_mqa_packed.md) | `triton`, `torch_native` |
 | [qsa_mqa_paged](operators/indexer/qsa_mqa_paged.md) | `triton`, `torch_native` |
 | [qsa_topk](operators/indexer/qsa_topk.md) | `triton`, `torch_native` |
