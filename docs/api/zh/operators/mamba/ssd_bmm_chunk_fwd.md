@@ -9,19 +9,19 @@
 | `triton` | 支持 | 不支持 |
 | `torch_native` | 支持 | 不支持 |
 
-## 接口签名
+## 函数签名
 
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
 
 def ssd_bmm_chunk_fwd(
-    a, b, chunk_size, seq_idx=None, output_dtype=None, *, causal=False, impl="auto",
+    a, b, chunk_size, seq_idx=None, causal=False, output_dtype=None, *, impl="auto",
 ): ...
 ```
 
 `auto` 选择 Triton。
 
-## 说明
+## 功能说明
 
 按 chunk 和 group 计算 `a @ b.T`，使用 FP32 累积。已计算区域内，尾部补齐位置及不同请求 ID 的 token 对结果为零。启用 `causal=True` 时，对角线和下三角有定义，完全位于对角线上方的 tile 可以跳过。
 
@@ -34,8 +34,8 @@ def ssd_bmm_chunk_fwd(
 | `a`、`b` | 浮点 Tensor | 必填 | 形状均为 `[B, L, F]` 或 `[B, L, G, F]`。任一输入为 BF16 时点积用 BF16，否则依次选 FP16、FP32。 |
 | `chunk_size` | int | 必填 | 正整数 chunk 长度 `K` |
 | `seq_idx` | 整数 Tensor | `None` | `[B, L]`，逐 token 请求 ID |
-| `output_dtype` | torch.dtype | `None` | 默认取 `a.dtype`，可作为第五个位置参数传入。 |
-| `causal` | bool | `False` | 仅关键字参数，可跳过完全位于对角线上方的 tile |
+| `causal` | bool | `False` | 第五个位置参数，可跳过完全位于对角线上方的 tile。 |
+| `output_dtype` | torch.dtype | `None` | 默认取 `a.dtype`，位于 `causal` 之后，可作为第六个位置参数传入。 |
 | `impl` | str | `auto` | `auto`、`triton` 或 `torch_native` |
 
 ## 返回值

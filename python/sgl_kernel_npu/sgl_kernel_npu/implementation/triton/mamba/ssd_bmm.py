@@ -6,7 +6,6 @@
 # Copyright (c) 2024, Tri Dao, Albert Gu.
 # Adapted from https://github.com/state-spaces/mamba/blob/v2.2.4/mamba_ssm/ops/triton/ssd_bmm.py
 
-# ruff: noqa: E501,SIM102
 
 import torch
 import triton
@@ -15,12 +14,10 @@ import triton.language as tl
 
 @triton.jit
 def _bmm_chunk_fwd_kernel(
-    # Pointers to matrices
     a_ptr,
     b_ptr,
     out_ptr,
     seq_idx_ptr,
-    # Matrix dimensions
     seqlen,
     chunk_size,
     K,
@@ -40,15 +37,14 @@ def _bmm_chunk_fwd_kernel(
     stride_outn,
     stride_seq_idx_batch,
     stride_seq_idx_seqlen,
-    # Meta-parameters
     IS_CAUSAL: tl.constexpr,
-    dot_dtype: tl.constexpr,
+    DOT_DTYPE: tl.constexpr,
     HAS_SEQ_IDX: tl.constexpr,
     BLOCK_SIZE_M: tl.constexpr = 16,
     BLOCK_SIZE_N: tl.constexpr = 16,
     BLOCK_SIZE_K: tl.constexpr = 16,
 ):
-    pid_b = tl.program_id(axis=1)
+    pid_b = tl.program_id(axis=1).to(tl.int64)
     pid_ch = tl.program_id(axis=2).to(tl.int64)
     pid_c = pid_ch // ngroups
     pid_h = pid_ch - pid_c * ngroups
@@ -87,19 +83,17 @@ def _bmm_chunk_fwd_kernel(
             mask=(offs_m[:, None] < chunk_size_limit)
             & (offs_k[None, :] < K - k * BLOCK_SIZE_K),
             other=0.0,
-        ).to(dot_dtype)
+        ).to(DOT_DTYPE)
         b = tl.load(
             b_ptrs,
             mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K)
             & (offs_n[None, :] < chunk_size_limit),
             other=0.0,
-        ).to(dot_dtype)
+        ).to(DOT_DTYPE)
         acc += tl.dot(a, b)
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
-    offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     if HAS_SEQ_IDX:
         chunk_size_limit = min(chunk_size, seqlen - pid_c * chunk_size)
         seq_idx_m = tl.load(
@@ -136,7 +130,6 @@ def _bmm_chunk_fwd(a, b, chunk_size, seq_idx=None, causal=False, output_dtype=No
     Return:
         out: (batch, nchunks, chunk_size, chunk_size) or (batch, nchunks, ngroups, chunk_size, chunk_size)
     """
-    # Check constraints.
     has_groups = a.dim() == 4
     if not has_groups:
         batch, seqlen, k = a.shape
@@ -147,7 +140,6 @@ def _bmm_chunk_fwd(a, b, chunk_size, seq_idx=None, causal=False, output_dtype=No
     if b.stride(-1) != 1 and b.stride(1) != 1:
         b = b.contiguous()
     nchunks = triton.cdiv(seqlen, chunk_size)
-    # Allocates output.
     out_dtype = a.dtype if output_dtype is None else output_dtype
     out = torch.empty(
         (
@@ -170,7 +162,14 @@ def _bmm_chunk_fwd(a, b, chunk_size, seq_idx=None, causal=False, output_dtype=No
             else tl.float32
         )
     )
-    block_m = block_n = 64
+    if chunk_size >= 128 and k >= 64 and dot_dtype in (tl.bfloat16, tl.float16):
+        block_m = block_n = 128
+        block_k = 128 if k > 64 else 64
+        num_warps = 4
+    else:
+        block_m = block_n = 64
+        block_k = 32
+        num_warps = 2
     grid = (
         triton.cdiv(chunk_size, block_m) * triton.cdiv(chunk_size, block_n),
         batch,
@@ -209,7 +208,7 @@ def _bmm_chunk_fwd(a, b, chunk_size, seq_idx=None, causal=False, output_dtype=No
             HAS_SEQ_IDX=seq_idx is not None,
             BLOCK_SIZE_M=block_m,
             BLOCK_SIZE_N=block_n,
-            BLOCK_SIZE_K=32,
-            num_warps=2,
+            BLOCK_SIZE_K=block_k,
+            num_warps=num_warps,
         )
     return out

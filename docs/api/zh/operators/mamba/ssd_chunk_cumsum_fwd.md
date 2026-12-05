@@ -9,7 +9,7 @@
 | `triton` | 支持 | 不支持 |
 | `torch_native` | 支持 | 不支持 |
 
-## 接口签名
+## 函数签名
 
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
@@ -22,13 +22,13 @@ def ssd_chunk_cumsum_fwd(
 
 `auto` 选择 Triton。
 
-## 说明
+## 功能说明
 
 在 FP32 中计算 `u = clamp(softplus(dt + dt_bias), lo, hi)`，仅在启用时应用 softplus。按 head 和物理 chunk 对 `A * u` 求前缀和。尾块补齐位置的 `u` 为零，累计值保持为最后一个有效 token 的结果。
 
 ## 参数
 
-张量位于同一 NPU 设备。支持普通 strided 布局，具体连续化见后端说明。
+张量位于同一 NPU 设备。支持普通 strided 布局。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |

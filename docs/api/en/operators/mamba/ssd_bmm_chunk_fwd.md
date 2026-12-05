@@ -2,20 +2,20 @@
 
 Compute the chunk-local pairwise products used by the Mamba2 SSD scan.
 
-## Hardware support
+## Hardware Support
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Unsupported |
 | `torch_native` | Supported | Unsupported |
 
-## Signature
+## Function Signature
 
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
 
 def ssd_bmm_chunk_fwd(
-    a, b, chunk_size, seq_idx=None, output_dtype=None, *, causal=False, impl="auto",
+    a, b, chunk_size, seq_idx=None, causal=False, output_dtype=None, *, impl="auto",
 ): ...
 ```
 
@@ -34,8 +34,8 @@ Tensors reside on the same NPU. Ordinary strided views are supported with the la
 | `a`, `b` | floating Tensor | required | Matching `[B, L, F]` or `[B, L, G, F]`. Dot operands use BF16 if either input is BF16, otherwise FP16 if either is FP16, otherwise FP32. |
 | `chunk_size` | int | required | Positive chunk length `K` |
 | `seq_idx` | integer Tensor | `None` | `[B, L]` request ID per token |
-| `output_dtype` | torch.dtype | `None` | Defaults to `a.dtype`. Accepted as the fifth positional argument. |
-| `causal` | bool | `False` | Keyword-only option to skip tiles wholly above the diagonal |
+| `causal` | bool | `False` | Fifth positional argument. Allows skipping tiles wholly above the diagonal. |
+| `output_dtype` | torch.dtype | `None` | Defaults to `a.dtype`. This is the sixth positional argument, after `causal`. |
 | `impl` | str | `auto` | `auto`, `triton`, or `torch_native` |
 
 ## Return values

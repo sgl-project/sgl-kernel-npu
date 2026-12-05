@@ -2,14 +2,14 @@
 
 Transform the token step sizes and compute the cumulative state decay used by Mamba2 SSD.
 
-## Hardware support
+## Hardware Support
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Unsupported |
 | `torch_native` | Supported | Unsupported |
 
-## Signature
+## Function Signature
 
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
@@ -28,7 +28,7 @@ Compute `u = clamp(softplus(dt + dt_bias), lo, hi)` in FP32. Apply softplus only
 
 ## Parameters
 
-Tensors reside on the same NPU. Ordinary strided views are supported with the layout handling described below.
+Tensors reside on the same NPU. Ordinary strided views are supported.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
