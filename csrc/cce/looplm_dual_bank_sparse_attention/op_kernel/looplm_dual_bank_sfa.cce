@@ -274,9 +274,9 @@ template <int kWidth>
 // once per 64 codes (256 calls per tile) adds per-region overhead and removes
 // the compiler's freedom to overlap iterations.
 //
-// Each 128-code block runs two independent 64-code chains in separate
-// registers (raw0/1, x0/1, p0/1), so the load -> cvt -> mul -> cvt latency of
-// one chain overlaps the other instead of serialising.
+// Each iteration runs four independent 64-code chains in separate registers
+// (c0..c3, x0..x3, p0..p3), so the load -> cvt -> mul -> cvt latency of one
+// chain overlaps the other three instead of serialising.
 //
 // The load MUST be UNPK4_B8, not NORM. fp8 -> f32 (__VF_VCVTFF_PP, 1:4 width
 // ratio) takes byte 0 of each 32-bit lane, so the register has to hold one
@@ -289,27 +289,43 @@ __simd_vf__ inline void dequant_rows(__ubuf__ uint8_t* src, __ubuf__ bfloat16_t*
     __ubuf__ float* scale_rows, int rows)
 {
     auto mask = pset_b32(__cce_simd::PAT_ALL);
-    vector_u8 raw0, raw1;
-    vector_f32 x0, x1, sc;
-    vector_bf16 p0, p1;
+    vector_u8 c0, c1, c2, c3;
+    vector_f32 x0, x1, x2, x3, s0, s1;
+    vector_bf16 p0, p1, p2, p3;
     for (int r = 0; r < rows; ++r) {
         auto row_src = src + r * CCE_D_LATENT;
         auto row_dst = dst + r * CCE_D_LATENT;
         auto row_scale = scale_rows + r * kFp8ScaleStride;
-        for (int block = 0; block < CCE_D_LATENT / 128; ++block) {
+        // 256 codes per iteration = two 128-code scale blocks, split into four
+        // independent 64-code chains. The load -> cvt -> mul -> cvt -> store
+        // latency of one chain is 15-20 cycles, so two chains leave the V pipe
+        // stalled; four keep it issuing.
+        for (int pair = 0; pair < 2; ++pair) {
+            const int base = pair * 256;
+            vlds(s0, row_scale + pair * 2, 0, __cce_simd::BRC_B32);
+            vlds(s1, row_scale + pair * 2 + 1, 0, __cce_simd::BRC_B32);
             // PART_P0 takes byte 0 of each 32-bit lane; after UNPK4_B8 lane k
             // holds code k, so the full 64-lane mask covers 64 codes.
-            vlds(sc, row_scale + block, 0, __cce_simd::BRC_B32);
-            vlds(raw0, row_src + block * 128, 0, __cce_simd::UNPK4_B8);
-            vlds(raw1, row_src + block * 128 + 64, 0, __cce_simd::UNPK4_B8);
-            vcvt(x0, (vector_f8e4m3&)raw0, mask, __cce_simd::PART_P0);
-            vcvt(x1, (vector_f8e4m3&)raw1, mask, __cce_simd::PART_P0);
-            vmul(x0, x0, sc, mask);
-            vmul(x1, x1, sc, mask);
+            vlds(c0, row_src + base, 0, __cce_simd::UNPK4_B8);
+            vlds(c1, row_src + base + 64, 0, __cce_simd::UNPK4_B8);
+            vlds(c2, row_src + base + 128, 0, __cce_simd::UNPK4_B8);
+            vlds(c3, row_src + base + 192, 0, __cce_simd::UNPK4_B8);
+            vcvt(x0, (vector_f8e4m3&)c0, mask, __cce_simd::PART_P0);
+            vcvt(x1, (vector_f8e4m3&)c1, mask, __cce_simd::PART_P0);
+            vcvt(x2, (vector_f8e4m3&)c2, mask, __cce_simd::PART_P0);
+            vcvt(x3, (vector_f8e4m3&)c3, mask, __cce_simd::PART_P0);
+            vmul(x0, x0, s0, mask);
+            vmul(x1, x1, s0, mask);
+            vmul(x2, x2, s1, mask);
+            vmul(x3, x3, s1, mask);
             vcvt(p0, x0, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
             vcvt(p1, x1, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
-            vsts(p0, row_dst + block * 128, 0, __cce_simd::PK_B32, mask);
-            vsts(p1, row_dst + block * 128 + 64, 0, __cce_simd::PK_B32, mask);
+            vcvt(p2, x2, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vcvt(p3, x3, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(p0, row_dst + base, 0, __cce_simd::PK_B32, mask);
+            vsts(p1, row_dst + base + 64, 0, __cce_simd::PK_B32, mask);
+            vsts(p2, row_dst + base + 128, 0, __cce_simd::PK_B32, mask);
+            vsts(p3, row_dst + base + 192, 0, __cce_simd::PK_B32, mask);
         }
     }
 }
