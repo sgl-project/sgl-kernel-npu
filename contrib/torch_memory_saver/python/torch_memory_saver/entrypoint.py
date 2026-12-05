@@ -163,6 +163,8 @@ class _TorchMemorySaverImpl:
             self._binary_wrapper.cdll.tms_set_interesting_region(True)
 
     def pause(self, tag: Optional[str]):
+        # Drain every stream on the current device before backing up or unmapping.
+        torch.npu.synchronize()
         tag_bytes = tag.encode("utf-8") if tag else None
         self._binary_wrapper.cdll.tms_pause(tag_bytes)
 
