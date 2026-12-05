@@ -43,14 +43,14 @@ def select_implementation(rows, columns, topk):
     return "tiled"
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS", "CORES"])
 def _short(
     Lengths,
     Output,
-    ROWS: tl.constexpr,
+    ROWS,
     K: tl.constexpr,
     BR: tl.constexpr,
-    CORES: tl.constexpr,
+    CORES,
 ):
     for block in range(tl.program_id(0), tl.cdiv(ROWS, BR), CORES):
         rows = block * BR + tl.arange(0, BR)
@@ -75,7 +75,7 @@ _SORT_BLOCK = 4096
 _MAX_PROGRAMS = 65535
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["stride", "WIDTH", "OUT_WIDTH"])
 def _reduce_candidates(
     Scores,
     Lengths,
@@ -83,8 +83,8 @@ def _reduce_candidates(
     Values,
     Threshold,
     stride,
-    WIDTH: tl.constexpr,
-    OUT_WIDTH: tl.constexpr,
+    WIDTH,
+    OUT_WIDTH,
     K: tl.constexpr,
     HAS_STARTS: tl.constexpr,
     FIRST: tl.constexpr,
@@ -93,6 +93,8 @@ def _reduce_candidates(
 ):
     row = tl.program_id(0).to(tl.int64)
     tile = tl.program_id(1)
+    stride64 = stride.to(tl.int64)
+    out_w64 = OUT_WIDTH.to(tl.int64)
     length = tl.load(Lengths + row)
     if length > K:
         start = 0
@@ -102,31 +104,35 @@ def _reduce_candidates(
         valid = cols < WIDTH
         if FIRST:
             valid = valid & (cols < length)
-        x = tl.load(Scores + row * stride + start + cols, valid, other=-float("inf"))
+        x = tl.load(
+            Scores + row * stride64 + start + cols, valid, other=-float("inf")
+        )
         ordered = ext.sort(x, descending=True)
         if FINAL:
             cutoff = ext.get_element(ordered, (K - 1,))
             tl.store(Threshold + row, cutoff)
         else:
             best = ext.extract_slice(ordered, (0,), (K,), (1,))
-            tl.store(Values + row * OUT_WIDTH + tile * K + tl.arange(0, K), best)
+            tl.store(Values + row * out_w64 + tile * K + tl.arange(0, K), best)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["stride", "TILES"])
 def _counts(
     Scores,
     Lengths,
     Starts,
     Threshold,
     Counts,
-    stride: tl.constexpr,
+    stride,
     K: tl.constexpr,
     HAS_STARTS: tl.constexpr,
-    TILES: tl.constexpr,
+    TILES,
     BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     tile = tl.program_id(1)
+    stride64 = stride.to(tl.int64)
+    tiles64 = TILES.to(tl.int64)
     length = tl.load(Lengths + row)
     if length > K:
         start = 0
@@ -134,16 +140,16 @@ def _counts(
             start = tl.load(Starts + row)
         cols = tile * BLOCK + tl.arange(0, BLOCK)
         x = tl.load(
-            Scores + row * stride + start + cols, cols < length, other=-float("inf")
+            Scores + row * stride64 + start + cols, cols < length, other=-float("inf")
         )
         cutoff = tl.load(Threshold + row)
         greater = tl.sum(((cols < length) & (x > cutoff)).to(tl.int32), 0)
         equal = tl.sum(((cols < length) & (x == cutoff)).to(tl.int32), 0)
-        tl.store(Counts + row * (2 * TILES) + tile, greater)
-        tl.store(Counts + row * (2 * TILES) + TILES + tile, equal)
+        tl.store(Counts + row * (2 * tiles64) + tile, greater)
+        tl.store(Counts + row * (2 * tiles64) + tiles64 + tile, equal)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["stride", "TILES"])
 def _emit_tiles(
     Scores,
     Lengths,
@@ -151,15 +157,17 @@ def _emit_tiles(
     Threshold,
     Counts,
     Output,
-    stride: tl.constexpr,
+    stride,
     K: tl.constexpr,
     HAS_STARTS: tl.constexpr,
-    TILES: tl.constexpr,
+    TILES,
     BLOCK: tl.constexpr,
     CT: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     tile = tl.program_id(1)
+    stride64 = stride.to(tl.int64)
+    tiles64 = TILES.to(tl.int64)
     length = tl.load(Lengths + row)
     if length <= K:
         if tile == 0:
@@ -170,14 +178,14 @@ def _emit_tiles(
         if HAS_STARTS:
             start = tl.load(Starts + row)
         t = tl.arange(0, CT)
-        gs = tl.load(Counts + row * (2 * TILES) + t, t < TILES, other=0)
-        es = tl.load(Counts + row * (2 * TILES) + TILES + t, t < TILES, other=0)
+        gs = tl.load(Counts + row * (2 * tiles64) + t, t < TILES, other=0)
+        es = tl.load(Counts + row * (2 * tiles64) + tiles64 + t, t < TILES, other=0)
         total = tl.sum(gs, 0)
         gb = tl.sum(tl.where(t < tile, gs, 0), 0)
         eb = tl.sum(tl.where(t < tile, es, 0), 0)
         cols = tile * BLOCK + tl.arange(0, BLOCK)
         x = tl.load(
-            Scores + row * stride + start + cols, cols < length, other=-float("inf")
+            Scores + row * stride64 + start + cols, cols < length, other=-float("inf")
         )
         cutoff = tl.load(Threshold + row)
         # Exact index sorting produces contiguous writes for each category.
@@ -196,7 +204,7 @@ def _emit_tiles(
         )
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["stride", "ROWS", "CORES"])
 def _single_tile(
     Scores,
     Lengths,
@@ -206,9 +214,10 @@ def _single_tile(
     K: tl.constexpr,
     HAS_STARTS: tl.constexpr,
     BLOCK: tl.constexpr,
-    ROWS: tl.constexpr,
-    CORES: tl.constexpr,
+    ROWS,
+    CORES,
 ):
+    stride64 = stride.to(tl.int64)
     for row_id in range(tl.program_id(0), ROWS, CORES):
         row = row_id.to(tl.int64)
         length = tl.load(Lengths + row)
@@ -223,7 +232,9 @@ def _single_tile(
                 start = tl.load(Starts + row)
             cols = tl.arange(0, BLOCK)
             x = tl.load(
-                Scores + row * stride + start + cols, cols < length, other=-float("inf")
+                Scores + row * stride64 + start + cols,
+                cols < length,
+                other=-float("inf"),
             )
             ordered = ext.sort(x, descending=True)
             cutoff = ext.get_element(ordered, (K - 1,))
@@ -305,21 +316,23 @@ def tiled_topk(score, lengths, topk, row_starts=None):
     return output
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["stride", "M", "TILES", "TASKS", "CORES"])
 def _pack(
     X,
     Lengths,
     Starts,
     Packed,
     stride,
-    M: tl.constexpr,
+    M,
     K: tl.constexpr,
     HAS_STARTS: tl.constexpr,
-    TILES: tl.constexpr,
-    TASKS: tl.constexpr,
-    CORES: tl.constexpr,
+    TILES,
+    TASKS,
+    CORES,
     BLOCK: tl.constexpr,
 ):
+    stride64 = stride.to(tl.int64)
+    m64 = M.to(tl.int64)
     for task in range(tl.program_id(0), TASKS, CORES):
         row = (task // TILES).to(tl.int64)
         cols = (task % TILES) * BLOCK + tl.arange(0, BLOCK)
@@ -329,17 +342,15 @@ def _pack(
             start = tl.load(Starts + row)
         # Only long-row valid scores are read. Invalid/short rows pack as -inf.
         values = tl.load(
-            X + row * stride + start + cols,
+            X + row * stride64 + start + cols,
             (cols < length) & (length > K),
             other=-float("inf"),
         )
-        tl.store(Packed + row * M + cols, values, cols < M)
+        tl.store(Packed + row * m64 + cols, values, cols < M)
 
 
-@triton.jit
-def _finish(
-    Lengths, Indices, Output, K: tl.constexpr, ROWS: tl.constexpr, CORES: tl.constexpr
-):
+@triton.jit(do_not_specialize=["ROWS", "CORES"])
+def _finish(Lengths, Indices, Output, K: tl.constexpr, ROWS, CORES):
     for rid in range(tl.program_id(0), ROWS, CORES):
         row = rid.to(tl.int64)
         length = tl.load(Lengths + row)
