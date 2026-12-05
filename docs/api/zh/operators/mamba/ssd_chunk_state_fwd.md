@@ -2,10 +2,10 @@
 
 ## 硬件支持
 
-| 实现 | arch22 |
-| --- | --- |
-| `triton` | 支持 |
-| `torch_native` | 支持 |
+| 实现 | arch22 | arch35 |
+| --- | --- | --- |
+| `triton` | 支持 | 不支持 |
+| `torch_native` | 支持 | 不支持 |
 
 ## 函数签名
 
@@ -20,7 +20,7 @@ def ssd_chunk_state_fwd(
 ): ...
 ```
 
-## 功能描述
+## 功能说明
 
 计算每个物理 chunk 的 SSM 状态贡献。以 `exp(dA_last - dA_token) × dt_token` 缩放 B，转为 `x.dtype` 后与 x 做矩阵乘并用 FP32 累加。提供 `seq_idx` 时，仅保留与 chunk 末尾 token 同请求的贡献。尾块的累积衰减沿用 cumsum 阶段的末值填充。
 
@@ -44,7 +44,7 @@ def ssd_chunk_state_fwd(
 
 ## triton 后端
 
-在 NPU 上融合缩放、请求掩码和矩阵乘。常用 Nemotron 多 chunk BF16 形状使用宽 tile。
+在 NPU 上融合缩放、请求掩码和矩阵乘。根据输入形状选择 tile，每维最多 128 个元素。
 
 ## torch_native 后端
 

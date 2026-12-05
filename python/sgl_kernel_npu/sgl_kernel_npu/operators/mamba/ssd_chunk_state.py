@@ -3,8 +3,12 @@
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
-_triton_fns = {}
-_torch_native_fns = {}
+_chunk_state_triton_fn = None
+_chunk_state_torch_native_fn = None
+_chunk_state_varlen_triton_fn = None
+_chunk_state_varlen_torch_native_fn = None
+_chunk_scan_triton_fn = None
+_chunk_scan_torch_native_fn = None
 
 
 def _ensure_last_dim_contiguous(tensor):
@@ -28,7 +32,6 @@ def _chunk_scan_kwargs(
     chunk_offsets,
     initial_states,
     out,
-    cu_seqlens,
 ):
     x = _ensure_last_dim_contiguous(x)
     C = _ensure_last_dim_contiguous(C)
@@ -50,7 +53,6 @@ def _chunk_scan_kwargs(
         chunk_offsets=chunk_offsets,
         initial_states=initial_states,
         out=out,
-        cu_seqlens=cu_seqlens,
     )
 
 
@@ -63,12 +65,12 @@ def _chunk_scan_kwargs(
 def _chunk_state_triton(
     B, x, dt, dA_cumsum, seq_idx=None, states=None, states_in_fp32=True
 ):
-    global _triton_fns
-    if "state_fwd" not in _triton_fns:
+    global _chunk_state_triton_fn
+    if _chunk_state_triton_fn is None:
         from ...implementation.triton.mamba.ssd_chunk_state import _chunk_state_fwd
 
-        _triton_fns["state_fwd"] = _chunk_state_fwd
-    return _triton_fns["state_fwd"](
+        _chunk_state_triton_fn = _chunk_state_fwd
+    return _chunk_state_triton_fn(
         B,
         x,
         dt,
@@ -87,14 +89,14 @@ def _chunk_state_triton(
 def _chunk_state_torch_native(
     B, x, dt, dA_cumsum, seq_idx=None, states=None, states_in_fp32=True
 ):
-    global _torch_native_fns
-    if "state_fwd" not in _torch_native_fns:
+    global _chunk_state_torch_native_fn
+    if _chunk_state_torch_native_fn is None:
         from ...implementation.torch_native.mamba.ssd_chunk_state import (
             _chunk_state_fwd,
         )
 
-        _torch_native_fns["state_fwd"] = _chunk_state_fwd
-    return _torch_native_fns["state_fwd"](
+        _chunk_state_torch_native_fn = _chunk_state_fwd
+    return _chunk_state_torch_native_fn(
         B,
         x,
         dt,
@@ -136,7 +138,6 @@ def ssd_chunk_state_fwd(
         states_in_fp32 (bool): dtype of the allocated states. Default: True.
         impl (str): "auto", "triton" or "torch_native". Default: "auto".
     """
-    state_fwd = get_impl_by_name("mamba.ssd_chunk_state_fwd", impl)
     batch, seqlen, nheads, headdim = x.shape
     _, _, ngroups, dstate = B.shape
     _, _, nchunks, chunk_size = dt.shape
@@ -160,7 +161,7 @@ def ssd_chunk_state_fwd(
             raise ValueError("states must be [batch, nchunks, nheads, headdim, dstate]")
         if states.device != x.device:
             raise ValueError("states must be on the same device as x")
-    return state_fwd(
+    return get_impl_by_name("mamba.ssd_chunk_state_fwd", impl)(
         _ensure_last_dim_contiguous(B),
         _ensure_last_dim_contiguous(x),
         dt,
@@ -180,12 +181,12 @@ def ssd_chunk_state_fwd(
 def _chunk_state_varlen_triton(
     B, x, dt, dA_cumsum, cu_seqlens, chunk_states, initial_states=None
 ):
-    global _triton_fns
-    if "state_varlen" not in _triton_fns:
+    global _chunk_state_varlen_triton_fn
+    if _chunk_state_varlen_triton_fn is None:
         from ...implementation.triton.mamba.ssd_chunk_state import chunk_state_varlen
 
-        _triton_fns["state_varlen"] = chunk_state_varlen
-    return _triton_fns["state_varlen"](
+        _chunk_state_varlen_triton_fn = chunk_state_varlen
+    return _chunk_state_varlen_triton_fn(
         B, x, dt, dA_cumsum, cu_seqlens, chunk_states, initial_states=initial_states
     )
 
@@ -198,14 +199,14 @@ def _chunk_state_varlen_triton(
 def _chunk_state_varlen_torch_native(
     B, x, dt, dA_cumsum, cu_seqlens, chunk_states, initial_states=None
 ):
-    global _torch_native_fns
-    if "state_varlen" not in _torch_native_fns:
+    global _chunk_state_varlen_torch_native_fn
+    if _chunk_state_varlen_torch_native_fn is None:
         from ...implementation.torch_native.mamba.ssd_chunk_state import (
             chunk_state_varlen,
         )
 
-        _torch_native_fns["state_varlen"] = chunk_state_varlen
-    return _torch_native_fns["state_varlen"](
+        _chunk_state_varlen_torch_native_fn = chunk_state_varlen
+    return _chunk_state_varlen_torch_native_fn(
         B, x, dt, dA_cumsum, cu_seqlens, chunk_states, initial_states=initial_states
     )
 
@@ -234,9 +235,14 @@ def ssd_chunk_state_varlen(
     zero states, including the spacer rows between tracking points.
 
     Args:
+        B (Tensor): [total, ngroups, dstate] SSM coefficients.
+        x (Tensor): [total, nheads, headdim] input.
+        dt, dA_cumsum (Tensor): [nheads, nchunks, chunk_size] steps and decay.
+        cu_seqlens (Tensor): [R+1] prefix sum or tracking interval boundaries.
+        chunk_states (Tensor): [nchunks, nheads, headdim, dstate] entry states.
+        initial_states (Tensor, optional): [R, nheads, headdim, dstate].
         impl (str): "auto", "triton" or "torch_native". Default: "auto".
     """
-    rebuild = get_impl_by_name("mamba.ssd_chunk_state_varlen", impl)
     seqlen, nheads, headdim = x.shape
     _, ngroups, dstate = B.shape
     _, nchunks, chunk_size = dt.shape
@@ -262,7 +268,7 @@ def ssd_chunk_state_varlen(
         dstate,
     ):
         raise ValueError("initial_states must be [requests, nheads, headdim, dstate]")
-    return rebuild(
+    return get_impl_by_name("mamba.ssd_chunk_state_varlen", impl)(
         _ensure_last_dim_contiguous(B),
         _ensure_last_dim_contiguous(x),
         dt,
@@ -293,17 +299,16 @@ def _chunk_scan_triton(
     chunk_offsets=None,
     initial_states=None,
     out=None,
-    cu_seqlens=None,
 ):
-    if chunk_indices is not None:
+    if initial_states is not None:
         chunk_indices = chunk_indices.contiguous()
         chunk_offsets = chunk_offsets.contiguous()
-    global _triton_fns
-    if "scan_fwd" not in _triton_fns:
+    global _chunk_scan_triton_fn
+    if _chunk_scan_triton_fn is None:
         from ...implementation.triton.mamba.ssd_chunk_scan import _chunk_scan_fwd
 
-        _triton_fns["scan_fwd"] = _chunk_scan_fwd
-    return _triton_fns["scan_fwd"](
+        _chunk_scan_triton_fn = _chunk_scan_fwd
+    return _chunk_scan_triton_fn(
         cb,
         x,
         dt,
@@ -317,7 +322,6 @@ def _chunk_scan_triton(
         chunk_offsets=chunk_offsets,
         initial_states=initial_states,
         out=out,
-        cu_seqlens=cu_seqlens,
     )
 
 
@@ -340,14 +344,13 @@ def _chunk_scan_torch_native(
     chunk_offsets=None,
     initial_states=None,
     out=None,
-    cu_seqlens=None,
 ):
-    global _torch_native_fns
-    if "scan_fwd" not in _torch_native_fns:
+    global _chunk_scan_torch_native_fn
+    if _chunk_scan_torch_native_fn is None:
         from ...implementation.torch_native.mamba.ssd_chunk_state import _chunk_scan_fwd
 
-        _torch_native_fns["scan_fwd"] = _chunk_scan_fwd
-    return _torch_native_fns["scan_fwd"](
+        _chunk_scan_torch_native_fn = _chunk_scan_fwd
+    return _chunk_scan_torch_native_fn(
         cb,
         x,
         dt,
@@ -361,7 +364,6 @@ def _chunk_scan_torch_native(
         chunk_offsets=chunk_offsets,
         initial_states=initial_states,
         out=out,
-        cu_seqlens=cu_seqlens,
     )
 
 
@@ -380,7 +382,6 @@ def ssd_chunk_scan_fwd(
     chunk_offsets=None,
     initial_states=None,
     out=None,
-    cu_seqlens=None,
     *,
     impl="auto",
 ):
@@ -389,20 +390,30 @@ def ssd_chunk_scan_fwd(
     Follows the SGLang Triton baseline convention step 5 of the SSD
     prefill: writes ``out`` [batch, seqlen, nheads, headdim] in place and
     returns the pre-gate accumulator ``out_x`` when ``z`` is given.
-    For a single packed row with pseudo-chunk metadata, ``cu_seqlens``
-    identifies later request starts. They use the matching ``initial_states``
-    row when provided, or skip the inter-chunk term for a cold start. Warm
-    packed rows use ``seq_idx`` when ``cu_seqlens`` is omitted. Without packed
-    metadata, ``states`` already carries any initial state from state passing.
+    Packed warm prefill uses ``seq_idx`` and the pseudo-chunk metadata to
+    select each request's ``initial_states`` row at its start. Packed cold
+    prefill uses ``seq_idx`` to mask states across request boundaries.
+    In dense prefill, ``states`` carries the state passing result.
+    If seq_idx and chunk metadata are absent, initial_states is ignored.
 
     Args:
         cb (Tensor): FP32 [batch, nchunks, ngroups, chunk, chunk] C^T B
             blocks (seq-masked).
+        x (Tensor): [batch, seqlen, nheads, headdim] input.
+        dt, dA_cumsum (Tensor): [batch, nheads, nchunks, chunk_size] steps
+            and cumulative decay.
+        C (Tensor): [batch, seqlen, ngroups, dstate] SSM coefficients.
         states (Tensor): [batch, nchunks, nheads, headdim, dstate] chunk
             boundary states after the inter-chunk passing stage.
+        D (Tensor, optional): [nheads] or [nheads, headdim] residual weights.
+        z (Tensor, optional): SiLU gate with the same shape as x.
+        seq_idx (Tensor, optional): [batch, seqlen] packed request IDs.
+        chunk_indices, chunk_offsets (Tensor, optional): 1-D physical
+            chunk indices and within-chunk offsets for packed warm starts.
+        initial_states (Tensor, optional): [requests, nheads, headdim, dstate].
+        out (Tensor): Preallocated output with the same shape as x.
         impl (str): "auto", "triton" or "torch_native". Default: "auto".
     """
-    scan = get_impl_by_name("mamba.ssd_chunk_scan_fwd", impl)
     if out is None:
         raise ValueError("out must be a preallocated tensor")
     if out.shape != x.shape:
@@ -415,7 +426,7 @@ def ssd_chunk_scan_fwd(
         chunk_indices.ndim != 1 or chunk_indices.shape != chunk_offsets.shape
     ):
         raise ValueError("chunk_indices and chunk_offsets must be matching 1-D tensors")
-    if seq_idx is None and cu_seqlens is None and chunk_indices is None:
+    if seq_idx is None and chunk_indices is None:
         # Dense warm prefill already incorporated the initial state in states.
         initial_states = None
     if initial_states is not None:
@@ -423,8 +434,8 @@ def ssd_chunk_scan_fwd(
             raise ValueError("initial_states requires packed chunk indices and offsets")
         if x.shape[0] != 1:
             raise ValueError("initial_states requires a single packed batch row")
-        if cu_seqlens is None and seq_idx is None:
-            raise ValueError("initial_states requires cu_seqlens or seq_idx")
+        if seq_idx is None:
+            raise ValueError("packed initial_states requires seq_idx")
     batch, seqlen, nheads, headdim = x.shape
     _, _, ngroups, dstate = C.shape
     _, _, nchunks, chunk_size = dt.shape
@@ -451,12 +462,14 @@ def ssd_chunk_scan_fwd(
         raise ValueError("z shape must match x")
     if seq_idx is not None and seq_idx.shape != (batch, seqlen):
         raise ValueError("seq_idx must be [batch, seqlen]")
+    if initial_states is not None and seqlen and chunk_offsets.numel() == 0:
+        raise ValueError("nonempty packed scan requires chunk indices and offsets")
     if initial_states is not None and (
         initial_states.ndim != 4
         or initial_states.shape[1:] != (nheads, headdim, dstate)
     ):
         raise ValueError("initial_states must be [requests, nheads, headdim, dstate]")
-    return scan(
+    return get_impl_by_name("mamba.ssd_chunk_scan_fwd", impl)(
         **_chunk_scan_kwargs(
             cb,
             x,
@@ -471,6 +484,5 @@ def ssd_chunk_scan_fwd(
             chunk_offsets,
             initial_states,
             out,
-            cu_seqlens,
         )
     )

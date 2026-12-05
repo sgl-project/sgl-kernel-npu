@@ -2,16 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Copyright (c) 2024, Tri Dao, Albert Gu.
-# Ascend adaptation for sgl-kernel-npu:
-# * Strides are ``tl.constexpr``: with runtime strides triton-ascend cannot
-#   prove the innermost step and degrades tile accesses to scalar gathers
-#   (measured ~25x on Ascend A3 in the SSU port of the same family). Real call
-#   sites use stable layouts, so each layout compiles once and is cached.
-# * The CUDA autotune tables are dropped in favor of a fixed Nemotron-tuned
-#   tile; ``_chunk_state_fwd`` writes pure outputs so autotuning is safe in
-#   principle, but each tuning candidate reruns the full grid on NPU.
-# * ``IS_TRITON_22``-style version branches are removed; triton-ascend 3.6
-#   always takes the newer path.
 
 import torch
 import triton
@@ -20,21 +10,18 @@ import triton.language as tl
 
 @triton.jit
 def _chunk_state_fwd_kernel(
-    # Pointers to matrices
     x_ptr,
     b_ptr,
     states_ptr,
     dt_ptr,
     dA_cumsum_ptr,
     seq_idx_ptr,
-    # Matrix dimensions (runtime: batch/seqlen vary per request)
     hdim,
     dstate,
     chunk_size,
     batch,
     seqlen,
     nheads_ngroups_ratio,
-    # Strides: constexpr, see the module note on triton-ascend codegen.
     stride_x_batch: tl.constexpr,
     stride_x_seqlen: tl.constexpr,
     stride_x_head: tl.constexpr,
@@ -58,7 +45,6 @@ def _chunk_state_fwd_kernel(
     stride_dA_cs_csize: tl.constexpr,
     stride_seq_idx_batch: tl.constexpr,
     stride_seq_idx_seqlen: tl.constexpr,
-    # Meta-parameters
     HAS_SEQ_IDX: tl.constexpr,
     FULL_CHUNK_SIZE: tl.constexpr,
     BLOCK_SIZE_M: tl.constexpr,
@@ -68,7 +54,7 @@ def _chunk_state_fwd_kernel(
     pid_bc = tl.program_id(axis=1).to(tl.int64)
     pid_c = pid_bc // batch
     pid_b = pid_bc - pid_c * batch
-    pid_h = tl.program_id(axis=2)
+    pid_h = tl.program_id(axis=2).to(tl.int64)
     num_pid_n = tl.cdiv(dstate, BLOCK_SIZE_N)
     pid_m = tl.program_id(axis=0) // num_pid_n
     pid_n = tl.program_id(axis=0) % num_pid_n
@@ -144,8 +130,7 @@ def _chunk_state_fwd_kernel(
         if not HAS_SEQ_IDX:
             scale = tl.exp(dA_cs_last - dA_cs_k) * dt_k
         else:
-            # Only tokens of the request owning the chunk tail contribute;
-            # the inter-chunk passing stage resolves the mixed chunks.
+            # Keep tokens belonging to the request at the chunk tail.
             scale = tl.where(
                 seq_idx_k == seq_idx_last, tl.exp(dA_cs_last - dA_cs_k) * dt_k, 0.0
             )
@@ -165,8 +150,6 @@ def _chunk_state_fwd_kernel(
         + pid_c * stride_states_chunk
         + pid_h * stride_states_head
     )
-    offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     states_ptrs = states_ptr + (
         offs_m[:, None] * stride_states_hdim + offs_n[None, :] * stride_states_dstate
     )
@@ -176,7 +159,6 @@ def _chunk_state_fwd_kernel(
 
 @triton.jit
 def _chunk_state_varlen_kernel(
-    # Pointers to matrices
     x_ptr,
     b_ptr,
     dt_ptr,
@@ -185,13 +167,11 @@ def _chunk_state_varlen_kernel(
     cu_seqlens_ptr,
     states_ptr,
     initstates_ptr,
-    # Matrix dimensions
     hdim,
     dstate,
     chunk_size,
     seqlen,
     nheads_ngroups_ratio,
-    # Strides: constexpr, see the module note on triton-ascend codegen.
     stride_x_seqlen: tl.constexpr,
     stride_x_head: tl.constexpr,
     stride_x_hdim: tl.constexpr,
@@ -216,23 +196,22 @@ def _chunk_state_varlen_kernel(
     stride_init_states_head: tl.constexpr,
     stride_init_states_hdim: tl.constexpr,
     stride_init_states_dstate: tl.constexpr,
-    # Meta-parameters
     HAS_INITSTATES: tl.constexpr,
     BLOCK_SIZE_M: tl.constexpr,
     BLOCK_SIZE_N: tl.constexpr,
     BLOCK_SIZE_K: tl.constexpr,
 ):
-    pid_b = tl.program_id(axis=1)
-    pid_h = tl.program_id(axis=2)
+    pid_b = tl.program_id(axis=1).to(tl.int64)
+    pid_h = tl.program_id(axis=2).to(tl.int64)
     num_pid_n = tl.cdiv(dstate, BLOCK_SIZE_N)
     pid_m = tl.program_id(axis=0) // num_pid_n
     pid_n = tl.program_id(axis=0) % num_pid_n
     start_idx = tl.load(cu_seqlens_ptr + pid_b)
     end_idx = tl.load(cu_seqlens_ptr + pid_b + 1)
-    # Interleaved tracking bounds also generate empty or reversed intervals.
+    # Tracking may produce empty or reversed intervals.
     valid = (start_idx >= 0) & (start_idx < end_idx) & (end_idx <= seqlen)
     safe_end = tl.where(valid, end_idx, 1)
-    pid_c = (safe_end - 1) // chunk_size
+    pid_c = ((safe_end - 1) // chunk_size).to(tl.int64)
     b_ptr += (
         pid_c * chunk_size * stride_b_seqlen
         + (pid_h // nheads_ngroups_ratio) * stride_b_head
@@ -245,9 +224,6 @@ def _chunk_state_varlen_kernel(
     )
 
     if HAS_INITSTATES:
-        # if there are init states provided, we differentiate between states
-        # (boundary conditions at a chunk boundary) and initstates (boundary
-        # conditions when a new example in a cont batch starts)
         initstates_ptr += pid_h * stride_init_states_head
 
     offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
@@ -272,12 +248,7 @@ def _chunk_state_varlen_kernel(
 
     acc = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
     for k in range(0, chunk_size_limit, BLOCK_SIZE_K):
-        # No lower-bound load mask on x/b: triton-ascend miscompiles tile
-        # loads whose mask depends on the runtime request boundary (UB
-        # misalign), and it is mathematically redundant here -- the scale
-        # below already zeroes every column before the request starts, and
-        # packed rows hold real tokens (never NaN), so garbage x/b columns
-        # contribute exactly zero.
+        # The scale masks tokens before the request starts.
         x = tl.load(
             x_ptrs,
             mask=(offs_m[:, None] < hdim) & (offs_k[None, :] < chunk_size_limit - k),
@@ -307,8 +278,6 @@ def _chunk_state_varlen_kernel(
         dt_ptrs += BLOCK_SIZE_K * stride_dt_csize
         dA_cumsum_ptrs += BLOCK_SIZE_K * stride_dA_cs_csize
 
-    # Load each boundary state in its original dtype before converting the
-    # tile to FP32. The chunk and initial state buffers can have different dtypes.
     state_mask = (offs_m[:, None] < hdim) & (offs_n[None, :] < dstate)
     chunk_start = pid_c * chunk_size
     if valid:
@@ -340,8 +309,6 @@ def _chunk_state_varlen_kernel(
     states = acc.to(states_ptr.dtype.element_ty)
 
     states_ptr += pid_b * stride_states_batch + pid_h * stride_states_head
-    offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     states_ptrs = states_ptr + (
         offs_m[:, None] * stride_states_hdim + offs_n[None, :] * stride_states_dstate
     )
@@ -372,42 +339,31 @@ def _chunk_state_fwd(
     batch, seqlen, nheads, headdim = x.shape
     _, _, nchunks, chunk_size = dt.shape
     _, _, ngroups, dstate = B.shape
-    if states is not None:
-        assert states.shape == (batch, nchunks, nheads, headdim, dstate)
-    else:
+    shape = (batch, nchunks, nheads, headdim, dstate)
+    output = states
+    if states is None:
         states_dtype = torch.float32 if states_in_fp32 else B.dtype
-        states = torch.empty(
-            (batch, nchunks, nheads, headdim, dstate),
-            device=x.device,
-            dtype=states_dtype,
-        )
-
-    use_wide_tile = (
-        _block_size_m is None
-        and nchunks > 1
-        and dstate == 128
-        and (headdim, chunk_size) in ((64, 128), (80, 256))
-        and x.dtype == B.dtype == torch.bfloat16
-        and states.dtype == torch.float32
-        and x.stride(-1) == B.stride(-1) == 1
-        and states.is_contiguous()
-    )
-    launch_options = {}
-    if _block_size_m is not None:
-        BLOCK_M, BLOCK_N, BLOCK_K = _block_size_m, _block_size_n, _block_size_k
-    elif use_wide_tile:
-        # Ascend A3: cover the entire state dimension in one tile and
-        # consume twice as many tokens per dot as the general configuration.
-        BLOCK_M, BLOCK_N, BLOCK_K = 64, 128, 128
-        launch_options = {"num_warps": 4, "num_stages": 1}
+        output = torch.empty(shape, device=x.device, dtype=states_dtype)
     else:
-        BLOCK_M, BLOCK_N, BLOCK_K = 64, 64, 64
-    # A full 128-token chunk is a single dot with compile-time token bounds.
-    # For 256-token chunks the runtime loop benchmarks faster.
+        assert states.shape == shape
+        if states.stride(-1) != 1:
+            # Use a dense buffer for strided stores and copy back afterward.
+            output = torch.empty(shape, device=x.device, dtype=states.dtype)
+
+    if output.numel() == 0:
+        return states if states is not None else output
+
+    BLOCK_M = min(128, max(64, triton.next_power_of_2(headdim)))
+    BLOCK_N = min(128, max(64, triton.next_power_of_2(dstate)))
+    BLOCK_K = min(128, max(64, triton.next_power_of_2(chunk_size)))
+    launch_options = {"num_warps": 4, "num_stages": 1}
+    if any(size is not None for size in (_block_size_m, _block_size_n, _block_size_k)):
+        BLOCK_M = BLOCK_M if _block_size_m is None else _block_size_m
+        BLOCK_N = BLOCK_N if _block_size_n is None else _block_size_n
+        BLOCK_K = BLOCK_K if _block_size_k is None else _block_size_k
+        launch_options = {}
     full_chunk_size = (
-        chunk_size
-        if use_wide_tile and chunk_size == BLOCK_K and seqlen == nchunks * chunk_size
-        else 0
+        chunk_size if chunk_size == BLOCK_K and seqlen == nchunks * chunk_size else 0
     )
 
     def grid(META):
@@ -422,7 +378,7 @@ def _chunk_state_fwd(
         _chunk_state_fwd_kernel[grid](
             x,
             B,
-            states,
+            output,
             dt,
             dA_cumsum,
             seq_idx,
@@ -439,12 +395,12 @@ def _chunk_state_fwd(
             B.stride(0),
             B.stride(1),
             B.stride(2),
-            B.stride(-1),
-            states.stride(0),
-            states.stride(1),
-            states.stride(2),
-            states.stride(3),
-            states.stride(4),
+            B.stride(3),
+            output.stride(0),
+            output.stride(1),
+            output.stride(2),
+            output.stride(3),
+            output.stride(4),
             dt.stride(0),
             dt.stride(2),
             dt.stride(1),
@@ -465,7 +421,9 @@ def _chunk_state_fwd(
             BLOCK_SIZE_K=BLOCK_K,
             **launch_options,
         )
-    return states
+    if states is not None and output is not states:
+        return states.copy_(output)
+    return output
 
 
 def chunk_state_varlen(
@@ -505,15 +463,14 @@ def chunk_state_varlen(
         device=chunk_states.device,
     )
 
-    if batch == 0:
+    if states.numel() == 0:
         return states
     if total_seqlen == 0:
         return states.zero_()
 
-    if _block_size_m is not None:
-        BLOCK_M, BLOCK_N, BLOCK_K = _block_size_m, _block_size_n, _block_size_k
-    else:
-        BLOCK_M, BLOCK_N, BLOCK_K = 64, 64, 64
+    BLOCK_M = 64 if _block_size_m is None else _block_size_m
+    BLOCK_N = 64 if _block_size_n is None else _block_size_n
+    BLOCK_K = 64 if _block_size_k is None else _block_size_k
 
     def grid(META):
         return (

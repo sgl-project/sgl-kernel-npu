@@ -1,13 +1,13 @@
 # ssd_chunk_scan_fwd
 
-## Hardware support
+## Hardware Support
 
-| Implementation | arch22 |
-| --- | --- |
-| `triton` | Supported |
-| `torch_native` | Supported |
+| Implementation | arch22 | arch35 |
+| --- | --- | --- |
+| `triton` | Supported | Unsupported |
+| `torch_native` | Supported | Unsupported |
 
-## Signature
+## Function Signature
 
 `auto` selects `triton`.
 
@@ -18,7 +18,7 @@ from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
 def ssd_chunk_scan_fwd(
     cb, x, dt, dA_cumsum, C, states, D=None, z=None, seq_idx=None,
     chunk_indices=None, chunk_offsets=None, initial_states=None,
-    out=None, cu_seqlens=None, *, impl="auto",
+    out=None, *, impl="auto",
 ): ...
 ```
 
@@ -26,11 +26,11 @@ def ssd_chunk_scan_fwd(
 
 Adds the decayed prior-state term `C @ prev_state` and the within-chunk causal sum `Σ(cb[m,k] × exp(dA[m]-dA[k]) × dt[k] × x[k])`. Cast the prior state to `C.dtype` and scaled cb to `x.dtype`, with FP32 accumulation. Optionally add `D × x` and apply `SiLU(z)`.
 
-For a single packed batch row with pseudo-chunk metadata, both backends use `cu_seqlens` to identify request boundaries. The first request uses its chunk-entry state from `states`. Each later nonempty request starts from its matching initial state when provided, or skips the inter-chunk term for a cold start. `seq_idx` is optional on this path.
+Packed warm prefill reads request IDs from `seq_idx` and uses `chunk_indices` and `chunk_offsets` to select each request's initial state at its start. Packed cold prefill masks cross-request carry with `seq_idx`. Dense prefill uses the chunk-entry states from state passing. If `seq_idx` and chunk metadata are absent, `initial_states` is ignored.
 
 ## Parameters and return value
 
-Place tensors on one device. `Q = ceil(L/K)` and `G` divides `H`. The entry point makes the innermost dimensions of x, C, and z contiguous when needed.
+Place tensors on one device. `Q = ceil(L/K)` and `G` divides `H`. The entry point makes the innermost dimensions of x, C, D, and z contiguous when needed.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -41,11 +41,10 @@ Place tensors on one device. `Q = ceil(L/K)` and `G` divides `H`. The entry poin
 | `states` | Tensor | Required | Floating-point chunk-entry states `[Bsz, Q, H, P, N]` from state passing. |
 | `D` | Tensor | `None` | Floating-point residual coefficients `[H]` or `[H, P]`. |
 | `z` | Tensor | `None` | Floating-point gate shaped like x. |
-| `seq_idx` | Tensor | `None` | Integer request labels `[Bsz, L]` for packed rows. Required for warm prefixes when `cu_seqlens` is omitted. |
+| `seq_idx` | Tensor | `None` | Integer request labels `[Bsz, L]` for packed rows. Required for packed warm prefill. |
 | `chunk_indices`, `chunk_offsets` | Tensor | `None` | Paired 1-D integer physical chunk IDs and offsets. Required for packed warm prefill. |
 | `initial_states` | Tensor | `None` | Floating-point per-request initial states `[R, H, P, N]` for a single packed batch row. For dense prefill, pass the chunk-entry states produced by state passing in `states`. |
 | `out` | Tensor | `None` | Required preallocated floating-point output shaped like x. It must be on the same device as x, writable, and non-overlapping. Padded views with the same logical shape are supported. |
-| `cu_seqlens` | Tensor | `None` | Integer request boundaries `[R+1]`. Enables the parameterized path with pseudo-chunk metadata. |
 | `impl` | str | `"auto"` | Select `"auto"`, `"triton"`, or `"torch_native"`. |
 
 | Result | Type | Description |
@@ -54,7 +53,7 @@ Place tensors on one device. `Q = ceil(L/K)` and `G` divides `H`. The entry poin
 
 ## Triton backend
 
-The Triton wrapper makes pseudo-chunk indices and offsets contiguous when needed. The parameterized path reads packed metadata on the host. Device metadata may introduce a D2H synchronization. This path is verified in eager execution.
+The Triton wrapper makes pseudo-chunk indices and offsets contiguous when needed. Packed scan reads request labels and pseudo-chunk metadata on the device.
 
 ## Torch-native backend
 

@@ -2,10 +2,10 @@
 
 ## 硬件支持
 
-| 实现 | arch22 |
-| --- | --- |
-| `triton` | 支持 |
-| `torch_native` | 支持 |
+| 实现 | arch22 | arch35 |
+| --- | --- | --- |
+| `triton` | 支持 | 不支持 |
+| `torch_native` | 支持 | 不支持 |
 
 ## 函数签名
 
@@ -18,19 +18,19 @@ from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
 def ssd_chunk_scan_fwd(
     cb, x, dt, dA_cumsum, C, states, D=None, z=None, seq_idx=None,
     chunk_indices=None, chunk_offsets=None, initial_states=None,
-    out=None, cu_seqlens=None, *, impl="auto",
+    out=None, *, impl="auto",
 ): ...
 ```
 
-## 功能描述
+## 功能说明
 
 将衰减后的前置状态项 `C @ prev_state` 与块内因果和 `Σ(cb[m,k] × exp(dA[m]-dA[k]) × dt[k] × x[k])` 相加。前置状态转为 `C.dtype`，缩放后的 cb 转为 `x.dtype`，矩阵乘以 FP32 累加。按需加 `D × x` 并应用 `SiLU(z)`。
 
-单 batch packed 行传入 pseudo-chunk 元数据和 `cu_seqlens` 时，两个后端均以请求边界切分。首条请求使用 `states` 中的 chunk 入口状态。后续非空请求在起点使用对应的初态，冷前缀则跳过跨 chunk 项。这条路径可以省略 `seq_idx`。
+packed 热前缀使用 `seq_idx` 中的请求编号，以及 `chunk_indices` 和 `chunk_offsets`，在请求起点选择对应初态。packed 冷前缀根据 `seq_idx` 屏蔽跨请求状态。普通 batch 使用 state passing 生成的 chunk 入口状态。未传入 `seq_idx` 和 chunk 元数据时，`initial_states` 不参与计算。
 
 ## 参数与返回值
 
-张量位于同一设备。`Q = ceil(L/K)`，`G` 整除 `H`。接口按需连续化 x、C 和 z 的最内维。
+张量位于同一设备。`Q = ceil(L/K)`，`G` 整除 `H`。接口按需连续化 x、C、D 和 z 的最内维。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -41,11 +41,10 @@ def ssd_chunk_scan_fwd(
 | `states` | Tensor | 必填 | 状态传递产生的浮点 chunk 入口状态 `[Bsz, Q, H, P, N]`。 |
 | `D` | Tensor | `None` | 浮点跳连系数 `[H]` 或 `[H, P]`。 |
 | `z` | Tensor | `None` | 浮点门控，形状同 x。 |
-| `seq_idx` | Tensor | `None` | packed 行的整数请求编号 `[Bsz, L]`。热前缀省略 `cu_seqlens` 时必填。 |
+| `seq_idx` | Tensor | `None` | packed 行的整数请求编号 `[Bsz, L]`。packed 热前缀必填。 |
 | `chunk_indices`、`chunk_offsets` | Tensor | `None` | 配对的一维整数物理 chunk 编号和偏移。packed 热前缀必填。 |
 | `initial_states` | Tensor | `None` | 单 batch packed 热前缀的浮点请求初态 `[R, H, P, N]`。普通 batch 通过 `states` 接收 state passing 生成的 chunk 入口状态。 |
 | `out` | Tensor | `None` | 必填的预分配浮点输出，形状同 x。输出须与 x 同设备，视图可写且元素互不重叠。同形状的带 padding 视图可用。 |
-| `cu_seqlens` | Tensor | `None` | 整数请求边界 `[R+1]`，和 pseudo-chunk 元数据一起启用参数化路径。 |
 | `impl` | str | `"auto"` | 可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 类型 | 说明 |
@@ -54,7 +53,7 @@ def ssd_chunk_scan_fwd(
 
 ## triton 后端
 
-Triton wrapper 按需将 pseudo-chunk 编号和偏移转换为连续张量。参数化路径从主机读取 packed 元数据，设备元数据可能引入 D2H 同步。该路径以 eager 执行验证。
+Triton wrapper 按需将 pseudo-chunk 编号和偏移转换为连续张量。packed scan 在设备侧读取请求编号和 pseudo-chunk 元数据。
 
 ## torch_native 后端
 

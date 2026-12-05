@@ -2,10 +2,10 @@
 
 ## 硬件支持
 
-| 实现 | arch22 |
-| --- | --- |
-| `triton` | 支持 |
-| `torch_native` | 支持 |
+| 实现 | arch22 | arch35 |
+| --- | --- | --- |
+| `triton` | 支持 | 不支持 |
+| `torch_native` | 支持 | 不支持 |
 
 ## 函数签名
 
@@ -20,7 +20,7 @@ def ssd_chunk_state_varlen(
 ): ...
 ```
 
-## 功能描述
+## 功能说明
 
 对每个 `[start, end)` 区间重建终态。计算尾 chunk 的 `xᵀ @ (B × decay × dt)` 并加衰减后的边界状态。跨 chunk 时使用尾 chunk 入口状态，区间位于尾 chunk 内时使用可选的请求初态。缩放的 B 转为 `x.dtype`，矩阵乘以 FP32 累加。空、反向和越界区间输出零状态。
 
