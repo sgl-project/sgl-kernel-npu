@@ -1,4 +1,4 @@
-"""CANN 9.2.0 ops-transformer interface for arch22 (A3)."""
+"""Bundled ops-transformer interface for arch22 (A3)."""
 
 import torch
 
@@ -32,8 +32,8 @@ def _binding():
     supported_generations={Generation.ARCH22},
 )
 def _cann_impl(*args, **kwargs):
-    if detect_cann_version() != "9.2.0":
-        raise RuntimeError("lightning_indexer_v2 requires CANN 9.2.0")
+    if detect_cann_version() not in ("9.2.0", "9.3.0"):
+        raise RuntimeError("lightning_indexer_v2 requires CANN 9.2.0 or 9.3.0")
     return _binding()(*args, **kwargs)
 
 
@@ -76,7 +76,7 @@ def lightning_indexer_v2(
 ):
     """Select weighted ReLU query/key TopK and optional candidate blocks.
 
-    The default auto implementation uses bundled CANN 9.2.0 operators on A3.
+    The default auto implementation uses bundled CANN 9.2.0 and 9.3.0 operators on A3.
 
     Args:
         q (Tensor): Contiguous fp16/bf16 [B,Q,H,128] or TND [Tq,H,128].

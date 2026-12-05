@@ -6,6 +6,7 @@ from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
+_cann_930_fn = None
 _cann_920_fn = None
 _cann_910_fn = None
 _torch_native_fn = None
@@ -17,15 +18,17 @@ _torch_native_fn = None
 def _auto_indexer_quant_cache(cache, scale_cache, x, slot_mapping, **kwargs):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = "cann_recipes_infer_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+        return _cann_9_1_indexer_quant_cache(
+            cache, scale_cache, x, slot_mapping, **kwargs
         )
-    return get_impl_by_name("mem_cache.indexer_quant_cache", backend)(
-        cache, scale_cache, x, slot_mapping, **kwargs
+    if cann_version.startswith("9.2."):
+        return _cann_indexer_quant_cache(cache, scale_cache, x, slot_mapping, **kwargs)
+    if cann_version.startswith("9.3."):
+        return _cann_9_3_indexer_quant_cache(
+            cache, scale_cache, x, slot_mapping, **kwargs
+        )
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 
@@ -47,6 +50,27 @@ def _cann_indexer_quant_cache(cache, scale_cache, x, slot_mapping, **kwargs):
         _cann_920_fn = ops.indexer_quant_cache
 
     _cann_920_fn(cache, scale_cache, x, slot_mapping, **kwargs)
+    return cache, scale_cache
+
+
+@register_impl(
+    "mem_cache.indexer_quant_cache",
+    "cann_ops_transformers_cann930",
+    supported_generations={Generation.ARCH35},
+)
+def _cann_9_3_indexer_quant_cache(cache, scale_cache, x, slot_mapping, **kwargs):
+    global _cann_930_fn
+    cann_version = detect_cann_version()
+    if not cann_version.startswith("9.3."):
+        raise RuntimeError(
+            f"This implementation requires CANN 9.3.x, got {cann_version}"
+        )
+    if _cann_930_fn is None:
+        from cann_ops_transformer.ops import indexer_quant_cache
+
+        _cann_930_fn = indexer_quant_cache
+
+    _cann_930_fn(cache, scale_cache, x, slot_mapping, **kwargs)
     return cache, scale_cache
 
 
@@ -92,9 +116,9 @@ def _torch_indexer_quant_cache(cache, scale_cache, x, slot_mapping, **kwargs):
 
         _torch_native_fn = indexer_quant_cache
     cann_version = detect_cann_version()
-    if not cann_version.startswith(("9.1.", "9.2.")):
+    if not cann_version.startswith(("9.1.", "9.2.", "9.3.")):
         raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
         )
     return _torch_native_fn(
         cache,
@@ -114,7 +138,7 @@ def indexer_quant_cache(cache, scale_cache, x, slot_mapping, *, impl="auto", **k
 
     For quant_mode="fp8", the original 9.1 binding uses unrounded FP32 scales;
     the released 9.2 binding also honors round_scale. x_scale is HiFloat8-only.
-    impl: auto (SDK-selected), cann_recipes_infer_cann910, cann_ops_transformers_cann920, or torch_native.
+    impl: auto (SDK-selected), cann_recipes_infer_cann910, cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
     """
     return get_impl_by_name("mem_cache.indexer_quant_cache", impl)(
