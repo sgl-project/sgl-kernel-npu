@@ -115,6 +115,7 @@ query head 数，`D` 为 latent 维度（kv_lora_rank），`D_r` 为 rope 维度
 | `scale` | — | float | softmax 缩放系数，有限正数。 |
 | `impl` | — | `"auto"` | 仅关键字参数：`auto`、`cce`、`torch_native`。 |
 | `return_stats` | — | `True` | 仅关键字参数。`False` 时只返回 `out`，跳过 softmax max/sum。 |
+| `enable_split_k` | — | `False` | 仅关键字参数。`True` 时对 decode 采用 split-K（把每个 token 的 bank-1 tile 流拆到多个 job，再用一个向量 merge kernel 合并），`False` 为原单趟形式；fp8 与 bf16 均支持，两种形式都编在各自 kernel 里。 |
 
 | 返回值 | 形状 | 类型 |
 | --- | --- | --- |
