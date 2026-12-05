@@ -1,13 +1,13 @@
 # relu2
 
-## Hardware support
+## Hardware Support
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
-## Signature
+## Function Signature
 
 Omitting `impl` or passing `"auto"` selects `"triton"` without automatic fallback.
 
@@ -21,7 +21,7 @@ def relu2(x, *, impl="auto"):
 ## Description
 
 Computes `max(x, 0) ** 2` element by element. Negative values map to zero,
-non-negative values are squared, and the output keeps the input dtype.
+non-negative values are squared, NaNs propagate, and the output keeps the input dtype.
 
 SGLang's NPU MoE runner uses this operator when a model requests the `relu2`
 activation. Nemotron-H builds its non-gated MoE MLP with

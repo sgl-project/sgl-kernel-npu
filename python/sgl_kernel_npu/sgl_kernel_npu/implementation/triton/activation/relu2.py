@@ -24,7 +24,7 @@ def _relu2_kernel(
         idx = offset + tl.arange(0, BLOCK_SIZE)
         mask = idx < n_elements
         x = tl.load(x_ptr + idx, mask=mask, other=0.0).to(tl.float32)
-        value = tl.maximum(x, 0.0)
+        value = tl.where(x < 0.0, 0.0, x)
         tl.store(out_ptr + idx, (value * value).to(x_ptr.dtype.element_ty), mask=mask)
 
 

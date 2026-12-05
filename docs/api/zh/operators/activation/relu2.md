@@ -1,13 +1,13 @@
 # relu2
 
-## 芯片支持
+## 硬件支持
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-## 函数原型
+## 函数签名
 
 省略 `impl` 或传入 `"auto"` 时选择 `"triton"`，不会自动回退到其他后端。
 
@@ -20,7 +20,7 @@ def relu2(x, *, impl="auto"):
 
 ## 功能说明
 
-逐元素计算 `max(x, 0) ** 2`。负值映射为 0，非负值取平方，输出保持输入的数据类型。
+逐元素计算 `max(x, 0) ** 2`。负值映射为 0，非负值取平方，输出保持输入的数据类型。NaN 会透传。
 
 SGLang 的 NPU MoE runner 在模型请求 `relu2` 激活时使用这一算子。Nemotron-H 的
 非门控 MoE MLP 配置为 `mlp_hidden_act="relu2"`；默认配置中
