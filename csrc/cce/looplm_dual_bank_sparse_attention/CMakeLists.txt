@@ -42,4 +42,6 @@ sgl_register_cce_kernel(
         CCE_KV_FP8=1
         looplm_sfa=looplm_sfa_fp8
         cce_looplm_sfa_launch=cce_looplm_sfa_launch_fp8
+        looplm_sfa_merge=looplm_sfa_merge_fp8
+        cce_looplm_sfa_merge_launch=cce_looplm_sfa_merge_launch_fp8
 )
