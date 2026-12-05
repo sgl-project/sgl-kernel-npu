@@ -14,8 +14,10 @@ to out=0 / max=-inf / sum=0 by every impl.
 Implementation notes:
 - ``cce`` is the fused CCE kernel (arch35 only): one online pass over both
   banks' candidate tiles, no cross-bank merge. It implements the compiled
-  GLM-5.4 surrogate contract (64 heads, D=512, Dr=64, top-2048, window 128,
-  bf16) and rejects everything else before launch.
+  GLM-5.4 surrogate contract (64 heads, D=512, Dr=64, top-2048, window 128)
+  and rejects everything else before launch. KV is bf16, or the arch35
+  fp8_e4m3 packed record (latent | rope | per-128 scales) selected purely from
+  the pool dtype, so this callable does not change.
 - ``torch_native`` is the independent reference (union softmax via two
   partial attentions + LSE merge).
 - ``auto`` resolves to ``cce`` on arch35 and to ``torch_native`` elsewhere.
@@ -30,6 +32,12 @@ from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _OP = "attention.looplm_dual_bank_sparse_attention"
 _torch_native_fn = None
+
+# fp8 KV: ONE packed record per token, the arch35 DSA layout
+#   [latent 512B e4m3 | rope 128B bf16 | 4 x fp32 scale]
+# so `*_kv` is the whole record and `*_kr` is empty.
+_FP8_KV_DTYPES = (torch.uint8, torch.float8_e4m3fn)
+_FP8_RECORD_BYTES = 656
 
 
 def build_loop_window_indices(positions: torch.Tensor, window: int) -> torch.Tensor:
@@ -64,16 +72,35 @@ def _check_structure(
     tokens = query.shape[0]
     if query.dim() != 3 or query_rope.shape[:2] != query.shape[:2]:
         raise ValueError("query must be [T,H,D] and query_rope [T,H,Dr]")
-    for name, pool in (("prefix_kv", prefix_kv), ("current_kv", current_kv)):
-        if pool.dim() != 4 or pool.shape[2] != 1 or pool.shape[-1] != query.shape[-1]:
-            raise ValueError(f"{name} must be [P,Bs,1,D] with D matching the query")
-    for name, pool in (("prefix_kr", prefix_kr), ("current_kr", current_kr)):
-        if (
-            pool.dim() != 4
-            or pool.shape[2] != 1
-            or pool.shape[-1] != query_rope.shape[-1]
-        ):
-            raise ValueError(f"{name} must be [P,Bs,1,Dr] with Dr matching query_rope")
+    kv_fp8 = prefix_kv.dtype in _FP8_KV_DTYPES
+    if kv_fp8:
+        for name, pool in (("prefix_kv", prefix_kv), ("current_kv", current_kv)):
+            if (
+                pool.dim() != 4
+                or pool.shape[2] != 1
+                or pool.shape[-1] != _FP8_RECORD_BYTES
+            ):
+                raise ValueError(
+                    f"{name} must be the {_FP8_RECORD_BYTES}-byte packed fp8 record "
+                    f"[P,Bs,1,{_FP8_RECORD_BYTES}]"
+                )
+            if pool.dtype not in _FP8_KV_DTYPES:
+                raise ValueError(f"both KV pools must share one fp8 dtype: {name}={pool.dtype}")
+        # The rope and the per-128 scales live inside the record.
+        for name, rope in (("prefix_kr", prefix_kr), ("current_kr", current_kr)):
+            if rope.numel() != 0:
+                raise ValueError(f"fp8 KV carries rope inside the record; {name} must be empty")
+    else:
+        for name, pool in (("prefix_kv", prefix_kv), ("current_kv", current_kv)):
+            if pool.dim() != 4 or pool.shape[2] != 1 or pool.shape[-1] != query.shape[-1]:
+                raise ValueError(f"{name} must be [P,Bs,1,D] with D matching the query")
+        for name, pool in (("prefix_kr", prefix_kr), ("current_kr", current_kr)):
+            if (
+                pool.dim() != 4
+                or pool.shape[2] != 1
+                or pool.shape[-1] != query_rope.shape[-1]
+            ):
+                raise ValueError(f"{name} must be [P,Bs,1,Dr] with Dr matching query_rope")
     if topk_indices.shape[0] != tokens or window_indices.shape[0] != tokens:
         raise ValueError("index rows must match the query token count")
     if topk_indices.dtype != torch.int32 or window_indices.dtype != torch.int32:
@@ -134,16 +161,21 @@ def _cce_impl(
         raise ValueError("cce backend requires top-2048 indices")
     if window_indices.shape[-1] != 128:
         raise ValueError("cce backend requires a 128-wide window")
-    for name, tensor in (
-        ("query", query),
-        ("query_rope", query_rope),
-        ("prefix_kv", prefix_kv),
-        ("prefix_kr", prefix_kr),
-        ("current_kv", current_kv),
-        ("current_kr", current_kr),
-    ):
+    for name, tensor in (("query", query), ("query_rope", query_rope)):
         if tensor.dtype != torch.bfloat16:
             raise ValueError(f"cce backend requires bf16 {name}")
+    kv_fp8 = prefix_kv.dtype in _FP8_KV_DTYPES
+    if not kv_fp8:
+        for name, tensor in (
+            ("prefix_kv", prefix_kv),
+            ("prefix_kr", prefix_kr),
+            ("current_kv", current_kv),
+            ("current_kr", current_kr),
+        ):
+            if tensor.dtype != torch.bfloat16:
+                raise ValueError(f"cce backend requires bf16 {name}")
+    elif prefix_kv.dtype != current_kv.dtype:
+        raise ValueError("both fp8 KV pools must use the same dtype")
     # The public layer already hands [T, 1, K] / [T, 1, W] views.
     args = (
         query,
@@ -160,6 +192,12 @@ def _cce_impl(
         actual_seq_lengths_kv,
         scale,
     )
+    if kv_fp8:
+        # Same callable surface; the packed record moves the dequant into the
+        # fp8 kernel variant (see the cce operator's design notes).
+        if not return_stats:
+            return torch.ops.cce.looplm_dual_bank_sparse_attention_fp8.out_only(*args)
+        return torch.ops.cce.looplm_dual_bank_sparse_attention_fp8(*args)
     if not return_stats:
         return torch.ops.cce.looplm_dual_bank_sparse_attention.out_only(*args)
     return torch.ops.cce.looplm_dual_bank_sparse_attention(*args)
@@ -230,7 +268,9 @@ def looplm_dual_bank_sparse_attention(
 ):
     """Dual-bank sparse attention: (out [T,H,D], softmax_max [1,T,H], softmax_sum [1,T,H]).
 
-    ``query``/``query_rope`` are bf16 TND rows; pools are PA_BSND bf16;
+    ``query``/``query_rope`` are bf16 TND rows; pools are PA_BSND bf16, or
+    the arch35 fp8_e4m3 packed record ``[P,Bs,1,656]`` with empty ``*_kr``
+    tensors (latent, rope and the four per-128 scales all live in the record);
     indices are int32 logical positions (-1 masked); ``scale`` is a finite
     positive float. forward-only; T=0 returns empty tensors without work.
 
