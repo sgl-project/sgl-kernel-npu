@@ -36,16 +36,16 @@
 // cube/vector subcore handshake) follow the repository's production SFA
 // patterns; the code below is written fresh for this operator.
 //
-// Split-K (fp8 variant): a decode batch launches one job per (token, head
-// group), so four requests leave most of the AI cores idle while each job
+// Split-K (both KV variants): a decode batch launches one job per (token,
+// head group), so four requests leave most of the AI cores idle while each job
 // serialises all 17 candidate tiles. With `splits > 1` every job instead owns
 // a contiguous range of `split_tiles` bank-1 tiles (the last split also takes
 // the bank-2 window tile), which multiplies the job count. Each split runs the
 // same reference-frame softmax and writes its partial output / (max, sum) into
-// a per-split slot; a small vector merge kernel then combines the slots with
-// the standard flash split-K weights. `splits == 1` is the original single
-// pass: the tile stream, both loops and every address are unchanged, and the
-// bf16 variant is always launched that way (its output stays bit-identical).
+// a per-split slot; a small dtype-agnostic vector merge kernel then combines
+// the slots with the standard flash split-K weights. `splits == 1` is the
+// original single pass: the tile stream, both loops and every address are
+// unchanged, so it reproduces the pre-split-K output exactly.
 #include <acl/acl.h>
 #include <cstdint>
 #include <limits>
@@ -873,9 +873,12 @@ extern "C" aclError cce_looplm_sfa_launch(
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
 }
 
-#ifdef CCE_KV_FP8
 // ---------------------------------------------------------------------------
-// Split-K merge (fp8 variant only).
+// Split-K merge.
+//
+// Compiled into BOTH KV variants: it only moves fp32 numbers and casts once to
+// bf16, so it is dtype-agnostic. The fp8 object renames its symbols (`_fp8`)
+// and the bf16 object keeps the base names, so both live in one archive.
 //
 // Every split wrote out_s = PV_s / den_s (reference frame) plus the statistics
 // (m_s, l_s), where m_s is the split's row max and l_s = den_s *
@@ -1067,4 +1070,3 @@ extern "C" aclError cce_looplm_sfa_merge_launch(
         (bfloat16_t*)out, (float*)max_out, (float*)sum_out, rows, splits);
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
 }
-#endif
