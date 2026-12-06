@@ -6,6 +6,7 @@ from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
+_cann_930_fn = None
 _cann_920_fn = None
 _torch_native_fn = None
 
@@ -18,15 +19,13 @@ def _auto_kv_compress_epilog(cache, x, slot_mapping, **kwargs):
         return _cann_9_1_kv_compress_epilog(cache, x, slot_mapping, **kwargs)
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = "ascendc"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
-        )
-    return get_impl_by_name("mem_cache.kv_compress_epilog", backend)(
-        cache, x, slot_mapping, **kwargs
+        return _cann_9_1_kv_compress_epilog(cache, x, slot_mapping, **kwargs)
+    if cann_version.startswith("9.2."):
+        return _cann_kv_compress_epilog(cache, x, slot_mapping, **kwargs)
+    if cann_version.startswith("9.3."):
+        return _cann_9_3_kv_compress_epilog(cache, x, slot_mapping, **kwargs)
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 
@@ -49,7 +48,33 @@ def _cann_kv_compress_epilog(cache, x, slot_mapping, **kwargs):
 
         _cann_920_fn = ops.kv_compress_epilog
 
-    _cann_920_fn(cache.view(torch.uint8), x, slot_mapping, **kwargs)
+    return _call_kv_compress_epilog(_cann_920_fn, cache, x, slot_mapping, **kwargs)
+
+
+@register_impl(
+    "mem_cache.kv_compress_epilog",
+    "cann_ops_transformers_cann930",
+    supported_generations={Generation.ARCH35},
+)
+def _cann_9_3_kv_compress_epilog(cache, x, slot_mapping, **kwargs):
+    global _cann_930_fn
+    if isinstance(kwargs["quant_mode"], int):
+        raise ValueError("The released KV writer requires a packed quant_mode string")
+    cann_version = detect_cann_version()
+    if not cann_version.startswith("9.3."):
+        raise RuntimeError(
+            f"This implementation requires CANN 9.3.x, got {cann_version}"
+        )
+    if _cann_930_fn is None:
+        from cann_ops_transformer.ops import kv_compress_epilog
+
+        _cann_930_fn = kv_compress_epilog
+
+    return _call_kv_compress_epilog(_cann_930_fn, cache, x, slot_mapping, **kwargs)
+
+
+def _call_kv_compress_epilog(op, cache, x, slot_mapping, **kwargs):
+    op(cache.view(torch.uint8), x, slot_mapping, **kwargs)
     return cache
 
 
@@ -128,7 +153,7 @@ def kv_compress_epilog(
     Omitted/string quant_mode selects the DSV4 SDK-specific 608B/640B encoding
     with 64-element groups and 448+64 input width, returning the mutated cache.
 
-    impl: auto (SDK-selected), ascendc, cann_ops_transformers_cann920, or torch_native.
+    impl: auto (SDK-selected), ascendc, cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
     """
     cache = kv_compress_cache
