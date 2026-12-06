@@ -4,14 +4,14 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Unsupported | Supported |
-| `torch_native` | Unverified | Supported |
 | `tilelang` | Unsupported | Supported |
+| `torch_native` | Supported | Supported |
+| `triton` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
 ## Signature
 
-The default option is `auto`, which selects `tilelang` on `Generation.ARCH35` when TileLang-Ascend is available (unless disabled via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG=1`), falling back transparently to `triton`.
+The default option is `auto`, which selects `tilelang` on `Generation.ARCH35` when TileLang-Ascend is available (unless disabled via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG=1`), falling back transparently to `torch_native`.
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_gdn_commit
@@ -33,7 +33,7 @@ def fused_gdn_commit(
 
 ## Description
 
-Commits accepted speculative GDN states across all linear-attention layers in place via a single persistent 28-AIC Cube launch on Ascend 950 (`arch35`):
+Commits accepted speculative GDN states across all linear-attention layers in place via a single persistent launch on Ascend 950 (`arch35`) (56-AIV double-buffered streaming for `1 <= K_VER <= 8`, and 28-AIC + 56-AIV triad Cube outer-product accumulation for `9 <= K_VER <= 16`):
 $$S_{\text{last}} = \exp(G_{\text{last}}) \cdot S_0 + \sum_{t=0}^{\text{last}} \exp(G_{\text{last}} - G_t)\, v_t k_t^\top$$
 When `track_slots` and `track_steps` are provided, also snapshots the intermediate Radix Cache page-boundary state $S_{\text{track}}$ from entering state $S_0$ into `ssm_states_all[:, track_slots[b]]` before overwriting `dst_slots[b]`.
 
@@ -41,7 +41,7 @@ When `track_slots` and `track_steps` are provided, also snapshots the intermedia
 
 | Parameter | Type | Shape | Dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- | --- |
-| `ssm_states_all` | `torch.Tensor` | `[L, num_slots, NV, 128, 128]` | `torch.bfloat16`, `torch.float32` (`tilelang`/`torch_native`) | Required | All-layer SSM state pool updated in place. |
+| `ssm_states_all` | `torch.Tensor` | `[L, num_slots, NV, 128, 128]` | `torch.bfloat16`, `torch.float32` | Required | All-layer SSM state pool updated in place. |
 | `rec_k_all` | `torch.Tensor` | `[L, max_bs, K_VER, NK, 128]` | `torch.bfloat16` | Required | Normalized key records produced during verify. |
 | `rec_v_all` | `torch.Tensor` | `[L, max_bs, K_VER, NV, 128]` | `torch.bfloat16` | Required | WY innovation vector records produced during verify. |
 | `rec_g_all` | `torch.Tensor` | `[L, max_bs, K_VER, NV]` | `torch.float32` | Required | Cumulative log-decay records produced during verify. |
@@ -49,7 +49,7 @@ When `track_slots` and `track_steps` are provided, also snapshots the intermedia
 | `last_steps` | `torch.Tensor` | `[B]` | Integer | Required | Accepted step indices in `[0, K_VER - 1]` (`< 0` skips). |
 | `track_slots` | `torch.Tensor` or `None` | `[B]` | Integer | `None` | Optional Radix checkpoint slot indices (`< 0` skips). |
 | `track_steps` | `torch.Tensor` or `None` | `[B]` | Integer | `None` | Optional Radix checkpoint step indices (`< 0` skips). |
-| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"tilelang"` (`ARCH35` only), `"triton"` (`ARCH35` only), or `"torch_native"`. |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"tilelang"` (`ARCH35` only), or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
@@ -60,10 +60,6 @@ When `track_slots` and `track_steps` are provided, also snapshots the intermedia
 - Registered for `Generation.ARCH35` (Ascend 950). Supports `1 <= K_VER <= 16`, `1 <= GQA <= 8`, and BF16/FP32 `ssm_states_all`:
   - `1 <= K_VER <= 8`: 56-AIV flat per-V-head 2-stage software pipeline (`MTE2 || SimdVF || MTE3`) with register-cached keys, in-VF vectorized decay masking, 2-row unrolled FP32 outer-product accumulation, and streaming L2 hints (`NOTALLOC_KEEP` / `NOTALLOC_CI`).
   - `9 <= K_VER <= 16`: 28-AIC + 56-AIV triad-collaborative Cube-accelerated `MixedKernel` computing `V_dec^T @ K` (`[128, 16] @ [16, 128]`) on AIC and fusing `exp(g_last) * S_0 + dS` across both AIVs (64 rows each) with streaming L2 hints.
-
-## triton backend
-
-- Registered for `Generation.ARCH35` (Ascend 950). Launches `min(L * B * NV, 28)` persistent Cube programs with `tl.int64` offsets, supporting arbitrary integer `GQA = NV // NK >= 1` and `2 <= K_VER <= 16`.
 
 ## torch_native backend
 

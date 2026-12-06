@@ -81,14 +81,9 @@ class FusedGDNVerifyWorkspace:
         return True
 
 
-def create_gdn_verify_workspace():
-    """Return a static verify/commit workspace (delegates to Triton workspace if present)."""
-    try:
-        from .fused_gdn_verify import create_gdn_verify_workspace as _triton_create_ws
-
-        return _triton_create_ws()
-    except ImportError:
-        return FusedGDNVerifyWorkspace()
+def create_gdn_verify_workspace() -> FusedGDNVerifyWorkspace:
+    """Return an ACLGraph-safe static verify/commit workspace."""
+    return FusedGDNVerifyWorkspace()
 
 
 def _get_tilelang_mod():
@@ -201,7 +196,9 @@ def can_run_fused_gdn_verify_rmsnorm(
     qkv_dim = (2 * num_k_heads + num_v_heads) * head_dim
     qkvz_dim = qkv_dim + num_v_heads * head_dim
     in_cols = int(qkvz.shape[1])
-    valid_cols = (in_cols == qkvz_dim) if apply_norm else (in_cols in (qkv_dim, qkvz_dim))
+    valid_cols = (
+        (in_cols == qkvz_dim) if apply_norm else (in_cols in (qkv_dim, qkvz_dim))
+    )
     return (
         qkvz.shape[0] >= batch_size * k_ver
         and valid_cols
@@ -217,170 +214,6 @@ def can_run_fused_gdn_verify_rmsnorm(
         and (not apply_norm or norm_weight.shape[0] == head_dim)
         and (conv_bias is None or conv_bias.shape[0] == qkv_dim)
     )
-
-
-def _fallback_2kernel_impl(
-    qkvz,
-    ba,
-    conv_weights_t,
-    conv_states,
-    A_log,
-    dt_bias,
-    ssm_states,
-    cache_indices,
-    norm_weight,
-    batch_size,
-    k_ver,
-    num_k_heads,
-    num_v_heads,
-    head_dim,
-    scale,
-    eps,
-    norm_eps,
-    activation,
-    query_start_loc,
-    workspace,
-    linear_layer_idx,
-    conv_bias=None,
-):
-    if conv_bias is not None or k_ver == 1:
-        return _torch_native_impl(
-            qkvz,
-            ba,
-            conv_weights_t,
-            conv_states,
-            A_log,
-            dt_bias,
-            ssm_states,
-            cache_indices,
-            norm_weight,
-            batch_size,
-            k_ver,
-            num_k_heads,
-            num_v_heads,
-            head_dim,
-            scale,
-            eps,
-            norm_eps,
-            activation,
-            query_start_loc,
-            workspace,
-            linear_layer_idx,
-            conv_bias,
-        )
-    try:
-        from .fused_conv1d_gdn_verify import fused_conv1d_gdn_verify
-        from .fused_rmsnorm_gated_strided_z import fused_rmsnorm_gated_strided_z
-    except ImportError:
-        return _torch_native_impl(
-            qkvz,
-            ba,
-            conv_weights_t,
-            conv_states,
-            A_log,
-            dt_bias,
-            ssm_states,
-            cache_indices,
-            norm_weight,
-            batch_size,
-            k_ver,
-            num_k_heads,
-            num_v_heads,
-            head_dim,
-            scale,
-            eps,
-            norm_eps,
-            activation,
-            query_start_loc,
-            workspace,
-            linear_layer_idx,
-            conv_bias,
-        )
-
-    dev = qkvz.device
-    if batch_size == 0:
-        return (
-            torch.empty((0, num_v_heads * head_dim), dtype=qkvz.dtype, device=dev),
-            torch.empty(
-                (0, k_ver, num_k_heads, head_dim), dtype=torch.bfloat16, device=dev
-            ),
-            torch.empty(
-                (0, k_ver, num_v_heads, head_dim), dtype=torch.bfloat16, device=dev
-            ),
-            torch.empty((0, k_ver, num_v_heads), dtype=torch.float32, device=dev),
-        )
-
-    core_out, rec_k, rec_v, rec_g = fused_conv1d_gdn_verify(
-        qkvz,
-        ba,
-        conv_weights_t,
-        conv_states,
-        A_log,
-        dt_bias,
-        ssm_states,
-        cache_indices,
-        batch_size=batch_size,
-        k_ver=k_ver,
-        num_k_heads=num_k_heads,
-        num_v_heads=num_v_heads,
-        head_dim=head_dim,
-        eps=eps,
-        query_start_loc=query_start_loc,
-        workspace=workspace,
-        linear_layer_idx=linear_layer_idx,
-    )
-    if scale is not None:
-        default_scale = float(head_dim**-0.5)
-        if float(scale) != default_scale:
-            core_out = (core_out.float() * (float(scale) / default_scale)).to(
-                core_out.dtype
-            )
-
-    qkv_dim = (2 * num_k_heads + num_v_heads) * head_dim
-    if norm_weight is None:
-        out = core_out.reshape(batch_size * k_ver, num_v_heads * head_dim).to(qkvz.dtype)
-    else:
-        act = str(activation).lower()
-        if act in ("silu", "swish"):
-            out = fused_rmsnorm_gated_strided_z(
-                core_out.view(batch_size * k_ver, num_v_heads, head_dim).contiguous(),
-                qkvz[: batch_size * k_ver],
-                norm_weight,
-                qkv_dim,
-                norm_eps,
-            )
-        elif act == "sigmoid":
-            x = core_out.view(batch_size * k_ver, num_v_heads, head_dim).float()
-            z = (
-                qkvz[: batch_size * k_ver, qkv_dim : qkv_dim + num_v_heads * head_dim]
-                .view(batch_size * k_ver, num_v_heads, head_dim)
-                .float()
-            )
-            rstd = torch.rsqrt((x * x).mean(dim=-1, keepdim=True) + float(norm_eps))
-            out = (
-                ((x * rstd) * norm_weight.float()[None, None, :] * torch.sigmoid(z))
-                .reshape(batch_size * k_ver, num_v_heads * head_dim)
-                .to(qkvz.dtype)
-            )
-        else:
-            raise ValueError(f"Unsupported activation: {activation!r}")
-
-    # Deterministically zero invalid/padded slots without host sync (NPUGraph-safe).
-    has_qsl = (
-        query_start_loc is not None
-        and query_start_loc.ndim == 1
-        and query_start_loc.shape[0] >= batch_size + 1
-    )
-    valid = cache_indices[:batch_size] >= 0
-    if has_qsl:
-        valid = valid & (
-            query_start_loc[1 : batch_size + 1] > query_start_loc[:batch_size]
-        )
-    out = out.view(batch_size, k_ver, num_v_heads * head_dim)
-    out = torch.where(valid[:, None, None], out, torch.zeros_like(out)).reshape(
-        batch_size * k_ver, num_v_heads * head_dim
-    )
-    return out, rec_k, rec_v, rec_g
 
 
 @register_impl(
@@ -459,7 +292,7 @@ def _auto_arch35_impl(
             linear_layer_idx=linear_layer_idx,
             conv_bias=conv_bias,
         )
-    return _fallback_2kernel_impl(
+    return _torch_native_impl(
         qkvz,
         ba,
         conv_weights_t,
@@ -542,59 +375,9 @@ def _tilelang_impl(
 
 @register_impl(
     "attention.gdn.fused_gdn_verify_rmsnorm",
-    "triton",
-    supported_generations={Generation.ARCH35},
+    "auto",
+    supported_generations={Generation.ARCH22},
 )
-def _triton_fallback_impl(
-    qkvz,
-    ba,
-    conv_weights_t,
-    conv_states,
-    A_log,
-    dt_bias,
-    ssm_states,
-    cache_indices,
-    norm_weight,
-    batch_size,
-    k_ver,
-    num_k_heads,
-    num_v_heads,
-    head_dim,
-    scale,
-    eps,
-    norm_eps,
-    activation,
-    query_start_loc,
-    workspace,
-    linear_layer_idx,
-    conv_bias,
-):
-    return _fallback_2kernel_impl(
-        qkvz,
-        ba,
-        conv_weights_t,
-        conv_states,
-        A_log,
-        dt_bias,
-        ssm_states,
-        cache_indices,
-        norm_weight,
-        batch_size,
-        k_ver,
-        num_k_heads,
-        num_v_heads,
-        head_dim,
-        scale,
-        eps,
-        norm_eps,
-        activation,
-        query_start_loc,
-        workspace,
-        linear_layer_idx,
-        conv_bias,
-    )
-
-
 @register_impl("attention.gdn.fused_gdn_verify_rmsnorm", "torch_native")
 def _torch_native_impl(
     qkvz,
@@ -687,7 +470,7 @@ def fused_gdn_verify_rmsnorm(
     ``(out, rec_k, rec_v, rec_g)`` where ``out`` is contiguous BF16 ``[B * K_VER, NV * 128]``.
     ``auto`` selects TileLang on ``Generation.ARCH35`` across ``k_ver in [1, 16]``,
     ``G in [1, 8]``, BF16/FP32 ``ssm_states``, optional ``conv_bias``, and optional
-    ``norm_weight=None``.
+    ``norm_weight=None``, falling back transparently to ``torch_native``.
     """
     return get_impl_by_name("attention.gdn.fused_gdn_verify_rmsnorm", impl)(
         qkvz,

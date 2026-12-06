@@ -1,4 +1,4 @@
-"""Public Ascend 950 (arch35) fused GDN prefill operator (TileLang / Triton / torch_native)."""
+"""Public Ascend 950 (arch35) pure-TileLang fused GDN prefill operator."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ _SUPPORTED_ACTIVATIONS = ("silu", "swish", "sigmoid")
 _D = 128
 
 _tilelang_fn = None
-_triton_fn = None
 _torch_native_fn = None
 
 
@@ -189,84 +188,6 @@ def _run_tilelang_impl(
     )
 
 
-def _run_triton_impl(
-    mixed_qkv,
-    a,
-    b,
-    A_log,
-    dt_bias,
-    ssm_states,
-    cache_indices,
-    cu_seqlens,
-    chunk_indices,
-    chunk_offsets,
-    num_k_heads,
-    num_v_heads,
-    total_valid_tokens,
-    ckpt_chunk_idx,
-    ckpt_dst_slots,
-    norm_weight,
-    norm_eps,
-    activation,
-    z_source,
-    z_offset,
-):
-    if norm_weight is not None:
-        raise ValueError(
-            "Triton fused_gdn_prefill does not support fused norm_weight; use impl='tilelang' or 'auto'."
-        )
-    global _triton_fn
-    if _triton_fn is None:
-        try:
-            from ....implementation.triton.attention.gdn.fused_gdn_prefill import (
-                fused_gdn_prefill as tr_fn,
-            )
-
-            _triton_fn = tr_fn
-        except ImportError:
-            _triton_fn = False
-    if _triton_fn is False:
-        return _torch_native_impl(
-            mixed_qkv,
-            a,
-            b,
-            A_log,
-            dt_bias,
-            ssm_states,
-            cache_indices,
-            cu_seqlens,
-            chunk_indices,
-            chunk_offsets,
-            num_k_heads,
-            num_v_heads,
-            total_valid_tokens,
-            ckpt_chunk_idx,
-            ckpt_dst_slots,
-            norm_weight,
-            norm_eps,
-            activation,
-            z_source,
-            z_offset,
-        )
-    return _triton_fn(
-        mixed_qkv,
-        a,
-        b,
-        A_log,
-        dt_bias,
-        ssm_states,
-        cache_indices,
-        cu_seqlens,
-        chunk_indices,
-        chunk_offsets,
-        num_k_heads,
-        num_v_heads,
-        total_valid_tokens,
-        ckpt_chunk_idx,
-        ckpt_dst_slots,
-    )
-
-
 @register_impl(
     "attention.gdn.fused_gdn_prefill",
     "tilelang",
@@ -319,60 +240,9 @@ def _tilelang_impl(
 
 
 @register_impl(
-    "attention.gdn.fused_gdn_prefill",
-    "triton",
-    supported_generations={Generation.ARCH35},
-)
-def _triton_impl(
-    mixed_qkv,
-    a,
-    b,
-    A_log,
-    dt_bias,
-    ssm_states,
-    cache_indices,
-    cu_seqlens,
-    chunk_indices,
-    chunk_offsets,
-    num_k_heads,
-    num_v_heads,
-    total_valid_tokens,
-    ckpt_chunk_idx,
-    ckpt_dst_slots,
-    norm_weight,
-    norm_eps,
-    activation,
-    z_source,
-    z_offset,
-):
-    return _run_triton_impl(
-        mixed_qkv,
-        a,
-        b,
-        A_log,
-        dt_bias,
-        ssm_states,
-        cache_indices,
-        cu_seqlens,
-        chunk_indices,
-        chunk_offsets,
-        num_k_heads,
-        num_v_heads,
-        total_valid_tokens,
-        ckpt_chunk_idx,
-        ckpt_dst_slots,
-        norm_weight,
-        norm_eps,
-        activation,
-        z_source,
-        z_offset,
-    )
-
-
-@register_impl(
     "attention.gdn.fused_gdn_prefill", "auto", supported_generations={Generation.ARCH35}
 )
-def _auto_impl(
+def _auto_arch35_impl(
     mixed_qkv,
     a,
     b,
@@ -394,7 +264,7 @@ def _auto_impl(
     z_source,
     z_offset,
 ):
-    use_tl = (
+    if (
         os.environ.get("SGL_NPU_DISABLE_TILELANG", "0") != "1"
         and os.environ.get("SGL_NPU_DISABLE_FUSED_GDN_PREFILL_TILELANG", "0") != "1"
         and tilelang_available()
@@ -414,32 +284,8 @@ def _auto_impl(
             z_source=z_source,
             z_offset=z_offset,
         )
-    )
-    if use_tl:
+    ):
         return _run_tilelang_impl(
-            mixed_qkv,
-            a,
-            b,
-            A_log,
-            dt_bias,
-            ssm_states,
-            cache_indices,
-            cu_seqlens,
-            chunk_indices,
-            chunk_offsets,
-            num_k_heads,
-            num_v_heads,
-            total_valid_tokens,
-            ckpt_chunk_idx,
-            ckpt_dst_slots,
-            norm_weight,
-            norm_eps,
-            activation,
-            z_source,
-            z_offset,
-        )
-    if norm_weight is None:
-        return _run_triton_impl(
             mixed_qkv,
             a,
             b,
@@ -485,6 +331,9 @@ def _auto_impl(
     )
 
 
+@register_impl(
+    "attention.gdn.fused_gdn_prefill", "auto", supported_generations={Generation.ARCH22}
+)
 @register_impl("attention.gdn.fused_gdn_prefill", "torch_native")
 def _torch_native_impl(
     mixed_qkv,
@@ -566,10 +415,10 @@ def fused_gdn_prefill(
 ):
     """Run Ascend 950 (arch35) fused GDN prefill with in-place state, checkpointing & optional Gated RMSNorm.
 
-    ``auto`` selects TileLang-Ascend on ``Generation.ARCH35`` (zero intermediate W/U/ATTN/GCUM
-    HBM traffic, BF16/FP32 SSM states, arbitrary varlen & non-pow2 NK, optional fused Gated
-    RMSNorm overlapped with dH Cube GEMM), falling back to Triton or torch_native if disabled
-    or unavailable.
+    ``auto`` selects TileLang-Ascend on ``Generation.ARCH35`` (2-kernel Algebraic WY Fusion
+    with zero intermediate W/U/ATTN/GCUM HBM traffic, BF16/FP32 SSM states, arbitrary varlen
+    & non-pow2 NK, optional fused Gated RMSNorm overlapped with dH Cube GEMM), falling back
+    transparently to ``torch_native`` if disabled or unavailable.
 
     Args:
         mixed_qkv (torch.Tensor): Contiguous bfloat16 ``[T, >= (2*NK + NV)*128]``.
@@ -580,8 +429,8 @@ def fused_gdn_prefill(
         ssm_states (torch.Tensor): Contiguous writable ``[num_slots, NV, 128, 128]`` pool (BF16 or FP32).
         cache_indices (torch.Tensor): ``[B]`` int32 active slot indices per sequence (<0 skips).
         cu_seqlens (torch.Tensor): ``[B+1]`` int32 cumulative sequence lengths.
-        chunk_indices (torch.Tensor | None): Optional ``[NT, 2]`` int32 ``(seq_id, chunk_id)`` table (used by Triton).
-        chunk_offsets (torch.Tensor | None): Optional ``[B+1]`` int32 cumulative chunk counts (used by Triton).
+        chunk_indices (torch.Tensor | None): Optional ``[NT, 2]`` int32 ``(seq_id, chunk_id)`` table.
+        chunk_offsets (torch.Tensor | None): Optional ``[B+1]`` int32 cumulative chunk counts.
         num_k_heads (int): Number of Q/K heads (divides ``num_v_heads``).
         num_v_heads (int): Number of V heads.
         total_valid_tokens (int | None): Valid token count; trailing padded rows are zeroed.
@@ -593,7 +442,7 @@ def fused_gdn_prefill(
         z_source (torch.Tensor | None): Optional ``[T, Z_COLS]`` bfloat16 tensor containing ``z``;
             defaults to ``mixed_qkv`` at offset ``(2*NK + NV)*128``.
         z_offset (int): Starting column offset of ``z`` in ``z_source``.
-        impl (str): ``"auto"``, ``"tilelang"``, ``"triton"``, or ``"torch_native"``. Defaults to ``"auto"``.
+        impl (str): ``"auto"``, ``"tilelang"``, or ``"torch_native"``. Defaults to ``"auto"``.
 
     Returns:
         torch.Tensor: Contiguous bfloat16 ``[T, NV, 128]`` prefill output.

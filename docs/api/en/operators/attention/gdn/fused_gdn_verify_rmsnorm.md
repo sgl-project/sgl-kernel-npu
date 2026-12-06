@@ -5,13 +5,13 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `tilelang` | Unsupported | Supported |
-| `triton` | Unsupported | Supported |
 | `torch_native` | Supported | Supported |
+| `triton` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
 ## Signature
 
-The default option is `auto`, which selects `tilelang` on `Generation.ARCH35` when TileLang-Ascend is available (`1 <= k_ver <= 16`, `1 <= NV // NK <= 8`, BF16/FP32 `ssm_states`, optional `conv_bias`, optional `norm_weight`; disable via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG=1`), falling back transparently to the 2-kernel `triton` (or `torch_native`) path.
+The default option is `auto`, which selects `tilelang` on `Generation.ARCH35` when TileLang-Ascend is available (`1 <= k_ver <= 16`, `1 <= NV // NK <= 8`, BF16/FP32 `ssm_states`, optional `conv_bias`, optional `norm_weight`; disable via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG=1`), falling back transparently to `torch_native`.
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_gdn_verify_rmsnorm
@@ -69,7 +69,7 @@ Fuses the full speculative verification Gated DeltaNet block (`1 <= k_ver <= 16`
 | `cache_indices` | `torch.Tensor` | `[>= B]` | `torch.int32`, `torch.int64` | Required | Active slot index per request (`< 0` skips state writes and zeroes output). |
 | `norm_weight` | `torch.Tensor` or `None` | `[128]` | `torch.bfloat16`, `torch.float32` | Required | Optional contiguous RMSNorm weight vector (`None` skips gated RMSNorm). |
 | `batch_size` | `int` | — | — | Required | Number of requests `B`. |
-| `k_ver` | `int` | — | — | Required | Verification width (`1 <= k_ver <= 16` for `tilelang`; `2 <= k_ver <= 16` for `triton`). |
+| `k_ver` | `int` | — | — | Required | Verification width (`1 <= k_ver <= 16`). |
 | `num_k_heads` | `int` | — | — | Required | Number of Q/K heads (`1 <= NV // NK <= 8` for `tilelang`). |
 | `num_v_heads` | `int` | — | — | Required | Number of V heads (divisible by `num_k_heads`). |
 | `head_dim` | `int` | — | — | `128` | Per-head dimension (`128` only). |
@@ -81,7 +81,7 @@ Fuses the full speculative verification Gated DeltaNet block (`1 <= k_ver <= 16`
 | `workspace` | `FusedGDNVerifyWorkspace` or `None` | — | — | `None` | Optional static multi-layer workspace populated at `linear_layer_idx`. |
 | `linear_layer_idx` | `int` | — | — | `0` | Layer index into `workspace`. |
 | `conv_bias` | `torch.Tensor` or `None` | `[(2*NK + NV)*128]` | `torch.bfloat16`, `torch.float32` | `None` | Optional depthwise Conv1D bias vector. |
-| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"tilelang"` (`ARCH35`), `"triton"` (`ARCH35`), or `"torch_native"`. |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"tilelang"` (`ARCH35`), or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
@@ -93,10 +93,6 @@ Fuses the full speculative verification Gated DeltaNet block (`1 <= k_ver <= 16`
 ## tilelang backend
 
 - Registered for `Generation.ARCH35` (Ascend 950). Single 28-AIC + 56-AIV MixedKernel with 3-stage cross-core pipelining, per-block exact iteration counts, register-resident `vnew`, hardware SFU division, and `NORMAL_FV` L2 store policy for `ConvState`, `Out`, `RecK`, `RecV`, and `RecG`.
-
-## triton backend
-
-- 2-kernel fallback chaining `fused_conv1d_gdn_verify` and `fused_rmsnorm_gated_strided_z` (or PyTorch sigmoid RMSNorm when `activation="sigmoid"`).
 
 ## torch_native backend
 

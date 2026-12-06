@@ -12,7 +12,6 @@ from ...utils.registry import get_impl_by_name, register_impl, register_operator
 from ...utils.tilelang_utils import tilelang_available
 
 _tilelang_mod = None
-_triton_fn = None
 _torch_native_fn = None
 
 
@@ -118,49 +117,6 @@ def can_run_fused_gdn_commit(
     return True
 
 
-def _run_triton(
-    ssm_states_all,
-    rec_k_all,
-    rec_v_all,
-    rec_g_all,
-    dst_slots,
-    last_steps,
-    track_slots,
-    track_steps,
-):
-    global _triton_fn
-    if _triton_fn is None:
-        try:
-            from ....implementation.triton.attention.gdn.fused_gdn_verify import (
-                fused_gdn_commit as _triton_commit,
-            )
-
-            _triton_fn = _triton_commit
-        except ImportError:
-            _triton_fn = False
-    if _triton_fn is False:
-        return _torch_native_impl(
-            ssm_states_all,
-            rec_k_all,
-            rec_v_all,
-            rec_g_all,
-            dst_slots,
-            last_steps,
-            track_slots,
-            track_steps,
-        )
-    return _triton_fn(
-        ssm_states_all,
-        rec_k_all,
-        rec_v_all,
-        rec_g_all,
-        dst_slots,
-        last_steps,
-        track_slots=track_slots,
-        track_steps=track_steps,
-    )
-
-
 @register_impl(
     "attention.gdn.fused_gdn_commit", "auto", supported_generations={Generation.ARCH35}
 )
@@ -198,7 +154,7 @@ def _auto_arch35_impl(
             track_slots=track_slots,
             track_steps=track_steps,
         )
-    return _run_triton(
+    return _torch_native_impl(
         ssm_states_all,
         rec_k_all,
         rec_v_all,
@@ -239,31 +195,9 @@ def _tilelang_impl(
 
 @register_impl(
     "attention.gdn.fused_gdn_commit",
-    "triton",
-    supported_generations={Generation.ARCH35},
+    "auto",
+    supported_generations={Generation.ARCH22},
 )
-def _triton_impl(
-    ssm_states_all,
-    rec_k_all,
-    rec_v_all,
-    rec_g_all,
-    dst_slots,
-    last_steps,
-    track_slots,
-    track_steps,
-):
-    return _run_triton(
-        ssm_states_all,
-        rec_k_all,
-        rec_v_all,
-        rec_g_all,
-        dst_slots,
-        last_steps,
-        track_slots,
-        track_steps,
-    )
-
-
 @register_impl("attention.gdn.fused_gdn_commit", "torch_native")
 def _torch_native_impl(
     ssm_states_all,
@@ -277,7 +211,7 @@ def _torch_native_impl(
 ):
     global _torch_native_fn
     if _torch_native_fn is None:
-        from ....implementation.torch_native.attention.gdn.fused_gdn_verify import (
+        from ....implementation.torch_native.attention.gdn.fused_gdn_commit import (
             fused_gdn_commit,
         )
 
@@ -309,8 +243,10 @@ def fused_gdn_commit(
 ):
     """Commit accepted speculative GDN states in place across all layers in a single launch.
 
-    ``auto`` selects TileLang (56-AIV double-buffered streaming) on ``Generation.ARCH35``
-    with transparent fallback to Triton. Computes the exact post-accept state
+    ``auto`` selects TileLang on ``Generation.ARCH35`` (56-AIV double-buffered streaming
+    for ``1 <= k_ver <= 8`` and 28-AIC + 56-AIV triad Cube outer-product accumulation for
+    ``9 <= k_ver <= 16``), falling back transparently to ``torch_native`` when disabled
+    or unavailable. Computes the exact post-accept state
     ``S_last = exp(g_last) * S_0 + sum_{t<=last} exp(g_last - g_t) * v_t @ k_t^T``
     from compact verify records ``(rec_k_all, rec_v_all, rec_g_all)``, optionally
     writing an earlier Radix Cache checkpoint at ``track_steps[b]`` into

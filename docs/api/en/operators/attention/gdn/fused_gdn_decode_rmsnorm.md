@@ -5,13 +5,13 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `tilelang` | Unsupported | Supported |
-| `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
+| `triton` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
 ## Signature
 
-The default option is `auto`, which selects `tilelang` on `Generation.ARCH35` when TileLang-Ascend is available (unless disabled via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_DECODE_TILELANG=1`) and falls back transparently to the 3-kernel `triton` path.
+The default option is `auto`, which selects `tilelang` on `Generation.ARCH35` when TileLang-Ascend is available (unless disabled via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_DECODE_TILELANG=1`) and falls back transparently to `torch_native`.
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_gdn_decode_rmsnorm
@@ -67,7 +67,7 @@ Padded rows (`cache_indices[b] < 0`) leave `conv_state` and `ssm_state` untouche
 | `norm_eps` | `float` | — | — | `1e-6` | RMSNorm epsilon. |
 | `activation` | `str` | — | — | `"silu"` | Output gate activation: `"silu"`, `"swish"`, or `"sigmoid"`. |
 | `conv_bias` | `torch.Tensor` or `None` | `[(2*NK + NV)*128]` | `torch.bfloat16`, `torch.float32` | `None` | Optional depthwise Conv1D bias vector. |
-| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"tilelang"` (`ARCH35`), `"triton"`, or `"torch_native"`. |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"tilelang"` (`ARCH35`), or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
@@ -76,10 +76,6 @@ Padded rows (`cache_indices[b] < 0`) leave `conv_state` and `ssm_state` untouche
 ## tilelang backend
 
 - Registered for `Generation.ARCH35` (Ascend 950). Launches 56 AIVs with a continuous 2-stage software pipeline across all `(iters * G)` heads, alias-free `SSMState_in`/`SSMState_out` streaming (`NOTALLOC_KEEP`/`NOTALLOC_CI`), `NORMAL_FV` L2 stores for `ConvState` and `Out`, hardware SFU division, and 2-row algebraic latency hiding inside `SimdVF`.
-
-## triton backend
-
-- 3-kernel fallback chaining `fused_conv1d_decode_gating`, `recurrent_gated_delta_rule`, and `fused_rmsnorm_gated_strided_z` (or PyTorch sigmoid RMSNorm when `activation="sigmoid"`).
 
 ## torch_native backend
 

@@ -118,7 +118,9 @@ def can_run_fused_gdn_decode_rmsnorm(
     qkv_dim = (2 * nk + nv) * d
     qkvz_dim = qkv_dim + nv * d
     in_cols = int(projected_states_qkvz.shape[1])
-    valid_cols = (in_cols == qkvz_dim) if apply_norm else (in_cols in (qkv_dim, qkvz_dim))
+    valid_cols = (
+        (in_cols == qkvz_dim) if apply_norm else (in_cols in (qkv_dim, qkvz_dim))
+    )
     return (
         valid_cols
         and int(projected_states_ba.shape[0]) == bs
@@ -134,121 +136,6 @@ def can_run_fused_gdn_decode_rmsnorm(
         and (not apply_norm or int(norm_weight.shape[0]) == d)
         and (conv_bias is None or int(conv_bias.shape[0]) == qkv_dim)
     )
-
-
-def _fallback_3kernel_impl(
-    projected_states_qkvz,
-    projected_states_ba,
-    conv_weights_t,
-    conv_state,
-    ssm_state,
-    cache_indices,
-    A_log,
-    dt_bias,
-    norm_weight,
-    num_k_heads,
-    num_v_heads,
-    scale,
-    norm_eps,
-    activation,
-    conv_bias=None,
-):
-    if conv_bias is not None or conv_state.shape[1] != 3:
-        return _torch_native_impl(
-            projected_states_qkvz,
-            projected_states_ba,
-            conv_weights_t,
-            conv_state,
-            ssm_state,
-            cache_indices,
-            A_log,
-            dt_bias,
-            norm_weight,
-            num_k_heads,
-            num_v_heads,
-            scale,
-            norm_eps,
-            activation,
-            conv_bias,
-        )
-    try:
-        from .fused_conv1d_decode_gating import fused_conv1d_decode_gating
-        from .fused_rmsnorm_gated_strided_z import fused_rmsnorm_gated_strided_z
-        from .recurrent_gated_delta_rule import recurrent_gated_delta_rule
-    except ImportError:
-        return _torch_native_impl(
-            projected_states_qkvz,
-            projected_states_ba,
-            conv_weights_t,
-            conv_state,
-            ssm_state,
-            cache_indices,
-            A_log,
-            dt_bias,
-            norm_weight,
-            num_k_heads,
-            num_v_heads,
-            scale,
-            norm_eps,
-            activation,
-            conv_bias,
-        )
-
-    bs = int(projected_states_qkvz.shape[0])
-    d = int(ssm_state.shape[2])
-    nk = int(num_k_heads)
-    nv = int(num_v_heads)
-    qkv_dim = (2 * nk + nv) * d
-    if bs == 0:
-        return torch.empty(
-            (0, nv * d),
-            dtype=projected_states_qkvz.dtype,
-            device=projected_states_qkvz.device,
-        )
-
-    mixed_out, g_out, beta_out = fused_conv1d_decode_gating(
-        projected_states_qkvz,
-        projected_states_ba,
-        conv_weights_t,
-        conv_state,
-        cache_indices,
-        A_log,
-        dt_bias,
-        nv,
-    )
-    ones = torch.ones((bs,), dtype=torch.int32, device=cache_indices.device)
-    scale_val = float(d**-0.5) if scale is None else float(scale)
-    core_attn_out = recurrent_gated_delta_rule(
-        mixed_out.view(bs, 1, qkv_dim),
-        ssm_state,
-        beta=beta_out.view(bs, 1, nv),
-        scale=scale_val,
-        actual_seq_lengths=ones,
-        ssm_state_indices=cache_indices.view(bs, 1),
-        nk=nk,
-        nv=nv,
-        cache_indices=cache_indices,
-        num_accepted_tokens=ones,
-        g=g_out.view(bs, 1, nv),
-    )
-    if norm_weight is None:
-        return core_attn_out.reshape(bs, nv * d).to(projected_states_qkvz.dtype)
-    act = str(activation).lower()
-    if act in ("silu", "swish"):
-        return fused_rmsnorm_gated_strided_z(
-            core_attn_out.view(bs, nv, d).contiguous(),
-            projected_states_qkvz,
-            norm_weight,
-            qkv_dim,
-            norm_eps,
-        )
-    if act == "sigmoid":
-        x = core_attn_out.view(bs, nv, d).float()
-        z = projected_states_qkvz[:, qkv_dim : qkv_dim + nv * d].view(bs, nv, d).float()
-        rstd = torch.rsqrt((x * x).mean(dim=-1, keepdim=True) + float(norm_eps))
-        y = (x * rstd) * norm_weight.float()[None, None, :] * torch.sigmoid(z)
-        return y.reshape(bs, nv * d).to(projected_states_qkvz.dtype)
-    raise ValueError(f"Unsupported activation: {activation!r}")
 
 
 @register_impl(
@@ -310,7 +197,7 @@ def _auto_arch35_impl(
             activation=activation,
             conv_bias=conv_bias,
         )
-    return _fallback_3kernel_impl(
+    return _torch_native_impl(
         projected_states_qkvz,
         projected_states_ba,
         conv_weights_t,
@@ -375,52 +262,7 @@ def _tilelang_impl(
     "auto",
     supported_generations={Generation.ARCH22},
 )
-@register_impl(
-    "attention.gdn.fused_gdn_decode_rmsnorm",
-    "triton",
-    supported_generations={Generation.ARCH22, Generation.ARCH35},
-)
-def _triton_fallback_impl(
-    projected_states_qkvz,
-    projected_states_ba,
-    conv_weights_t,
-    conv_state,
-    ssm_state,
-    cache_indices,
-    A_log,
-    dt_bias,
-    norm_weight,
-    num_k_heads,
-    num_v_heads,
-    scale,
-    norm_eps,
-    activation,
-    conv_bias,
-):
-    return _fallback_3kernel_impl(
-        projected_states_qkvz,
-        projected_states_ba,
-        conv_weights_t,
-        conv_state,
-        ssm_state,
-        cache_indices,
-        A_log,
-        dt_bias,
-        norm_weight,
-        num_k_heads,
-        num_v_heads,
-        scale,
-        norm_eps,
-        activation,
-        conv_bias,
-    )
-
-
-@register_impl(
-    "attention.gdn.fused_gdn_decode_rmsnorm",
-    "torch_native",
-    supported_generations={Generation.ARCH22, Generation.ARCH35},
-)
+@register_impl("attention.gdn.fused_gdn_decode_rmsnorm", "torch_native")
 def _torch_native_impl(
     projected_states_qkvz,
     projected_states_ba,
@@ -491,7 +333,7 @@ def fused_gdn_decode_rmsnorm(
     When ``norm_weight`` is ``None``, skips gated RMSNorm and outputs raw GDN values
     (accepting either ``[B, QKV_DIM]`` or ``[B, QKVZ_DIM]``). Supports both BF16 and
     FP32 ``ssm_state``, optional ``conv_bias``, and ``conv_state`` with ``win_len >= 3``.
-    ``auto`` selects TileLang on ``Generation.ARCH35`` when available.
+    ``auto`` selects TileLang on ``Generation.ARCH35`` and falls back to ``torch_native``.
     """
     return get_impl_by_name("attention.gdn.fused_gdn_decode_rmsnorm", impl)(
         projected_states_qkvz,

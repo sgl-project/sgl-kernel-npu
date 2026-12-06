@@ -368,9 +368,9 @@ def test_verify_rmsnorm_padding_nan_isolation_and_empty_qsl():
     _assert_close(out_tl, out_ref, cos_min=0.9999, max_abs=0.04)
 
 
-@pytest.mark.parametrize("k_ver", [2, 4, 8, 12])
+@pytest.mark.parametrize("k_ver", [1, 2, 4, 8, 12, 16])
 @pytest.mark.parametrize("has_track", [False, True])
-def test_commit_tilelang_vs_ref_and_triton(k_ver, has_track):
+def test_commit_tilelang_vs_ref(k_ver, has_track):
     NL, B, nk, nv, d = 4, 6, 8, 24, 128
     torch.manual_seed(77 + k_ver + int(has_track))
     ssm0 = torch.randn((NL, 20, nv, d, d), dtype=torch.bfloat16, device="npu") * 0.2
@@ -421,16 +421,9 @@ def test_commit_tilelang_vs_ref_and_triton(k_ver, has_track):
     fused_gdn_commit(
         s_tl, rk, rv, rg, dst, lst, track_slots=tsl, track_steps=tst, impl="tilelang"
     )
-    s_tri = ssm0.clone()
-    fused_gdn_commit(
-        s_tri, rk, rv, rg, dst, lst, track_slots=tsl, track_steps=tst, impl="triton"
-    )
 
-    # TileLang FP32 accumulation should be even closer to torch_native than Triton Cube BF16!
     err_tl = (s_tl.float() - s_ref.float()).abs().max().item()
-    err_tri = (s_tri.float() - s_ref.float()).abs().max().item()
     assert err_tl <= 0.01, f"TileLang commit max_abs {err_tl} > 0.01"
-    assert err_tl <= max(err_tri * 1.5, 0.005)
     # Untouched slot (slot 1 and slot 7 where last_step=-1) must remain bitwise unchanged!
     assert torch.equal(s_tl[:, 1], ssm0[:, 1])
     assert torch.equal(s_tl[:, 7], ssm0[:, 7])
@@ -643,9 +636,9 @@ def test_commit_auto_kill_switch(monkeypatch):
     monkeypatch.setenv("SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG", "1")
     s_off = ssm0.clone()
     fused_gdn_commit(s_off, rk, rv, rg, dst, lst, impl="auto")
-    s_tri = ssm0.clone()
-    fused_gdn_commit(s_tri, rk, rv, rg, dst, lst, impl="triton")
-    assert torch.equal(s_off, s_tri)
+    s_ref = ssm0.clone()
+    fused_gdn_commit(s_ref, rk, rv, rg, dst, lst, impl="torch_native")
+    assert torch.equal(s_off, s_ref)
 
     monkeypatch.setenv("SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG", "0")
     s_on = ssm0.clone()

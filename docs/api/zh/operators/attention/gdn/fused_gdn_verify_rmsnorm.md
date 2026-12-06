@@ -5,13 +5,13 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `tilelang` | 不支持 | 支持 |
-| `triton` | 不支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
+| `triton` | 未实现 | 未实现 |
 | `ascendc` | 未实现 | 未实现 |
 
 ## 函数原型
 
-默认选项为 `auto`，在 `Generation.ARCH35` 上当 TileLang-Ascend 可用时优先选择 `tilelang`（支持 `1 <= k_ver <= 16`、`1 <= NV // NK <= 8`、BF16/FP32 `ssm_states`、可选 `conv_bias` 与可选 `norm_weight`；可通过 `SGL_NPU_DISABLE_TILELANG=1` 或 `SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG=1` 关闭），否则透明回退到 `triton` 或 `torch_native` 路径。
+默认选项为 `auto`，在 `Generation.ARCH35` 上当 TileLang-Ascend 可用时优先选择 `tilelang`（支持 `1 <= k_ver <= 16`、`1 <= NV // NK <= 8`、BF16/FP32 `ssm_states`、可选 `conv_bias` 与可选 `norm_weight`；可通过 `SGL_NPU_DISABLE_TILELANG=1` 或 `SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG=1` 关闭），否则透明回退到 `torch_native`。
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_gdn_verify_rmsnorm
@@ -69,7 +69,7 @@ def fused_gdn_verify_rmsnorm(
 | `cache_indices` | `torch.Tensor` | `[>= B]` | `torch.int32`、`torch.int64` | 必填 | 每条请求的槽位索引（`< 0` 跳过状态更新并清零输出）。 |
 | `norm_weight` | `torch.Tensor` 或 `None` | `[128]` | `torch.bfloat16`、`torch.float32` | 必填 | 可选 RMSNorm 权重向量（`None` 时跳过门控 RMSNorm）。 |
 | `batch_size` | `int` | — | — | 必填 | 请求批次大小 `B`。 |
-| `k_ver` | `int` | — | — | 必填 | 验证宽度（`tilelang` 支持 `1 <= k_ver <= 16`；`triton` 支持 `2 <= k_ver <= 16`）。 |
+| `k_ver` | `int` | — | — | 必填 | 验证宽度（`1 <= k_ver <= 16`）。 |
 | `num_k_heads` | `int` | — | — | 必填 | Q/K 头数（`tilelang` 支持 `1 <= NV // NK <= 8`）。 |
 | `num_v_heads` | `int` | — | — | 必填 | V 头数（须整除 `num_k_heads`）。 |
 | `head_dim` | `int` | — | — | `128` | 单头维度（仅支持 `128`）。 |
@@ -81,7 +81,7 @@ def fused_gdn_verify_rmsnorm(
 | `workspace` | `FusedGDNVerifyWorkspace` 或 `None` | — | — | `None` | 可选静态多层工作区。 |
 | `linear_layer_idx` | `int` | — | — | `0` | 在 `workspace` 中的层索引。 |
 | `conv_bias` | `torch.Tensor` 或 `None` | `[(2*NK + NV)*128]` | `torch.bfloat16`、`torch.float32` | `None` | 可选深度可分离 Conv1D 偏置向量。 |
-| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"tilelang"`（`ARCH35`）、`"triton"`（`ARCH35`）、`"torch_native"`。 |
+| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"tilelang"`（`ARCH35`）、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |
 | --- | --- | --- | --- | --- |
@@ -93,10 +93,6 @@ def fused_gdn_verify_rmsnorm(
 ## tilelang 后端
 
 - 注册于 `Generation.ARCH35`（Ascend 950）。28-AIC + 56-AIV 3 级跨核流水混合核，按核精确迭代数、寄存器常驻 `vnew`、硬件 SFU 除法，以及面向 `ConvState`/`Out`/`RecK`/`RecV`/`RecG` 的 `NORMAL_FV` L2 写策略。
-
-## triton 后端
-
-- 串联 `fused_conv1d_gdn_verify` 与 `fused_rmsnorm_gated_strided_z` 的双算子回退路径。
 
 ## torch_native 后端
 

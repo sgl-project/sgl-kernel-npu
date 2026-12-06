@@ -5,13 +5,13 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `tilelang` | 不支持 | 支持 |
-| `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
+| `triton` | 未实现 | 未实现 |
 | `ascendc` | 未实现 | 未实现 |
 
 ## 函数原型
 
-默认选项为 `auto`，在 `Generation.ARCH35` 上当 TileLang-Ascend 可用时优先选择 `tilelang`（可通过 `SGL_NPU_DISABLE_TILELANG=1` 或 `SGL_NPU_DISABLE_FUSED_GDN_DECODE_TILELANG=1` 关闭），否则透明回退到三算子 `triton` 路径。
+默认选项为 `auto`，在 `Generation.ARCH35` 上当 TileLang-Ascend 可用时优先选择 `tilelang`（可通过 `SGL_NPU_DISABLE_TILELANG=1` 或 `SGL_NPU_DISABLE_FUSED_GDN_DECODE_TILELANG=1` 关闭），否则透明回退到 `torch_native`。
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_gdn_decode_rmsnorm
@@ -67,7 +67,7 @@ def fused_gdn_decode_rmsnorm(
 | `norm_eps` | `float` | — | — | `1e-6` | RMSNorm epsilon。 |
 | `activation` | `str` | — | — | `"silu"` | 输出门控激活函数：`"silu"`、`"swish"` 或 `"sigmoid"`。 |
 | `conv_bias` | `torch.Tensor` 或 `None` | `[(2*NK + NV)*128]` | `torch.bfloat16`、`torch.float32` | `None` | 可选深度可分离 Conv1D 偏置向量。 |
-| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"tilelang"`（`ARCH35`）、`"triton"`、`"torch_native"`。 |
+| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"tilelang"`（`ARCH35`）、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |
 | --- | --- | --- | --- | --- |
@@ -76,10 +76,6 @@ def fused_gdn_decode_rmsnorm(
 ## tilelang 后端
 
 - 注册于 `Generation.ARCH35`（Ascend 950）。56-AIV 跨全部 `(iters * G)` 头连续 2 级软件流水线，对大状态使用 `NOTALLOC_KEEP`/`NOTALLOC_CI` 流式访存、对 `ConvState`/`Out` 使用 `NORMAL_FV` L2 写策略，并结合硬件 SFU 除法与双行代数延迟隐藏。
-
-## triton 后端
-
-- 串联 `fused_conv1d_decode_gating`、`recurrent_gated_delta_rule` 与 `fused_rmsnorm_gated_strided_z` 的三算子回退路径。
 
 ## torch_native 后端
 

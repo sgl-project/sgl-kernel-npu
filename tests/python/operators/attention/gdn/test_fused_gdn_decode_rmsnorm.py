@@ -80,7 +80,7 @@ def _assert_close_outputs(
 
 
 @pytest.mark.parametrize("bs", [0, 1, 2, 3, 4, 7, 8, 16, 32])
-def test_accuracy_vs_torch_native_and_triton(bs):
+def test_accuracy_vs_torch_native(bs):
     nk, nv, d = 16, 48, 128
     qkvz, ba, conv_w, conv_s, ssm_s, cidx, a_log, dt_b, norm_w = _make_inputs(
         bs, nk, nv, d, num_slots=max(40, bs + 4), seed=100 + bs
@@ -117,27 +117,6 @@ def test_accuracy_vs_torch_native_and_triton(bs):
         impl="tilelang",
     )
     _assert_close_outputs(y_tl, y_ref, cs_tl, cs_ref, ss_tl, ss_ref)
-
-    if bs > 0 and bs <= 8:
-        cs_tri, ss_tri = conv_s.clone(), ssm_s.clone()
-        y_tri = fused_gdn_decode_rmsnorm(
-            qkvz,
-            ba,
-            conv_w,
-            cs_tri,
-            ss_tri,
-            cidx,
-            a_log,
-            dt_b,
-            norm_w,
-            nk,
-            nv,
-            impl="triton",
-        )
-        # 3-kernel Triton baseline incurs two extra intermediate BF16 roundtrips.
-        _assert_close_outputs(
-            y_tl, y_tri, cs_tl, cs_tri, ss_tl, ss_tri, rtol_out=3e-2, atol_out=3e-2
-        )
 
 
 @pytest.mark.parametrize(
