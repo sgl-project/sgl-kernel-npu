@@ -15,6 +15,7 @@ from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
+from tests.python.utils.common import get_test_impls
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -79,6 +80,35 @@ def test_grouped_gemma_rmsnorm_graph_updates(rows):
         [lambda: args[0].mul_(-0.5), lambda: args[1].add_(0.125)],
         standard=STANDARD,
     )
+
+
+@pytest.mark.parametrize(
+    "rows,num_groups,group_size",
+    [
+        pytest.param(4, 4, 2048, id="qwen4-35b-a3b-g4-d2048"),
+        pytest.param(5, 2, 192, id="general-g2-d192-tail64"),
+        pytest.param(3, 5, 3072, id="general-odd-g5-d3072"),
+        pytest.param(2, 2, 6144, id="general-large-d6144"),
+        pytest.param(4, 3, 100, id="general-unaligned-d100"),
+    ],
+)
+def test_grouped_gemma_rmsnorm_general_shapes(rows, num_groups, group_size):
+    impl, _ = get_test_impls()
+    if impl == "tilelang" and (group_size % 64 != 0 or group_size > 16384):
+        pytest.skip("TileLang grouped_gemma_rmsnorm requires 64-aligned group_size <= 16384")
+    generator = torch.Generator(device="cpu").manual_seed(101 + group_size)
+    width = num_groups * group_size
+    x = torch.randn(rows, width, generator=generator, device="cpu").to(
+        torch.bfloat16
+    ).to("npu")
+    weight = (torch.randn(width, generator=generator, device="cpu") * 0.1).to(
+        torch.bfloat16
+    ).to("npu")
+    args = (x, weight, group_size, 1e-6)
+    saved = [x.clone(), weight.clone()]
+    executor = check_accuracy(grouped_gemma_rmsnorm, args=args, standard=STANDARD)
+    assert executor().is_contiguous()
+    _assert_unchanged(args, saved)
 
 
 @pytest.mark.extra_checks

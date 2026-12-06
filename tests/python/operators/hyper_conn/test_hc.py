@@ -15,6 +15,12 @@ from sgl_kernel_npu.operators.hyper_conn import hc_combine, hc_mix
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    get_test_impls,
+    require_distinct_impls,
+    require_test_impl,
+)
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -131,6 +137,91 @@ def test_hc_combine_cancellation():
         .to(device=block.device, dtype=block.dtype)
     )
     check_accuracy(hc_combine, args=args, standard=STANDARD)
+
+
+@pytest.mark.parametrize("rows", [0, 1, 8, 32, 512, 8193])
+def test_hc_combine_with_norm_accuracy(rows):
+    impl, impl_ref = get_test_impls()
+    if get_skip_acc_check() is True:
+        require_test_impl(hc_combine, impl)
+    else:
+        require_distinct_impls(hc_combine, impl, impl_ref)
+    args = generate_data("combine", rows)
+    generator = torch.Generator(device="cpu").manual_seed(97)
+    norm_weight = (
+        (torch.randn(10240, generator=generator, device="cpu") * 0.1)
+        .to(torch.bfloat16)
+        .to(args[0].device)
+    )
+    out, out_norm = hc_combine(
+        *args, norm_weight=norm_weight, norm_eps=1e-6, impl=impl
+    )
+    assert out.is_contiguous() and out_norm.is_contiguous()
+    if get_skip_acc_check() is not True:
+        ref, ref_norm = hc_combine(
+            *args, norm_weight=norm_weight, norm_eps=1e-6, impl=impl_ref
+        )
+        assert_accuracy(out, ref, STANDARD)
+        assert_accuracy(out_norm, ref_norm, STANDARD)
+
+
+@pytest.mark.parametrize(
+    "rows,hc,hs,lowrank",
+    [
+        pytest.param(4, 4, 2048, 256, id="qwen4-35b-a3b-hc4-hs2048-l256"),
+        pytest.param(24, 4, 2048, 256, id="qwen4-35b-a3b-verify-r24"),
+        pytest.param(40, 1, 1024, 128, id="general-hc1-hs1024-l128"),
+        pytest.param(4, 5, 192, 48, id="general-odd-hc5-hs192-l48"),
+        pytest.param(3, 4, 512, 100, id="general-unaligned-lowrank100"),
+        pytest.param(2, 4, 5120, 256, id="general-wide-hs5120"),
+        pytest.param(3, 3, 100, 32, id="general-unaligned-hs100"),
+    ],
+)
+def test_hc_general_shapes_accuracy(rows, hc, hs, lowrank):
+    impl, impl_ref = get_test_impls()
+    if impl == "tilelang" and (hs % 64 != 0 or hs > 8192):
+        pytest.skip("TileLang HC requires 64-aligned hs <= 8192")
+    if get_skip_acc_check() is True:
+        require_test_impl(hc_mix, impl)
+    else:
+        require_distinct_impls(hc_mix, impl, impl_ref)
+    width = hc * hs
+    g = torch.Generator(device="cpu").manual_seed(131 + rows + hc + hs)
+
+    def rand(shape, scale=1.0):
+        return (
+            (torch.randn(shape, generator=g, device="cpu") * scale)
+            .to(torch.bfloat16)
+            .to("npu")
+        )
+
+    x = rand((rows, width))
+    down = rand((lowrank, width), 0.02)
+    up = rand((width, lowrank), 0.02)
+    mix_args = (x, down, up, hc, hs)
+    out_mix = hc_mix(*mix_args, impl=impl)
+    assert out_mix.shape == (rows, hs) and out_mix.is_contiguous()
+    if get_skip_acc_check() is not True:
+        ref_mix = hc_mix(*mix_args, impl=impl_ref)
+        assert_accuracy(out_mix, ref_mix, STANDARD)
+
+    block = rand((rows, hs))
+    residual = rand((rows, width))
+    normed = rand((rows, width))
+    weight = rand((hc, width), 0.02)
+    nw = rand((width,), 0.1)
+    comb_args = (block, residual, normed, weight, hc, hs)
+    out_c, out_cn = hc_combine(
+        *comb_args, norm_weight=nw, norm_eps=1e-6, impl=impl
+    )
+    assert out_c.shape == (rows, width) and out_cn.shape == (rows, width)
+    assert out_c.is_contiguous() and out_cn.is_contiguous()
+    if get_skip_acc_check() is not True:
+        ref_c, ref_cn = hc_combine(
+            *comb_args, norm_weight=nw, norm_eps=1e-6, impl=impl_ref
+        )
+        assert_accuracy(out_c, ref_c, STANDARD)
+        assert_accuracy(out_cn, ref_cn, STANDARD)
 
 
 def _tensors(args):
