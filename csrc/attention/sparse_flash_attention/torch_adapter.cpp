@@ -68,7 +68,7 @@ c10::optional<at::Tensor> ContiguousOptional(const c10::optional<at::Tensor> &te
 
 std::tuple<at::Tensor, at::Tensor, at::Tensor> MakeOutputs(const at::Tensor &query, const at::Tensor &key,
                                                            c10::string_view layout_query, c10::string_view layout_kv,
-                                                           bool return_softmax_lse)
+                                                           bool return_softmax_lse, bool fp32_out)
 {
     TORCH_CHECK(query.scalar_type() == at::kHalf || query.scalar_type() == at::kBFloat16,
                 "sparse_flash_attention: query must be float16 or bfloat16");
@@ -82,13 +82,14 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> MakeOutputs(const at::Tensor &que
     TORCH_CHECK(query.numel() > 0, "query must not be empty");
     TORCH_CHECK(key.numel() > 0, "key must not be empty");
 
+    const auto output_options = fp32_out ? query.options().dtype(at::kFloat) : query.options();
     at::Tensor attention_out;
     at::Tensor softmax_max;
     at::Tensor softmax_sum;
     if (query_layout == "TND") {
         TORCH_CHECK(query.dim() == kTndDimensions, "query must be 3D for TND layout, but got ", query.dim(),
                     " dimensions");
-        attention_out = at::empty(query.sizes(), query.options());
+        attention_out = at::empty(query.sizes(), output_options);
         if (return_softmax_lse) {
             TORCH_CHECK(key.dim() >= kTndDimensions,
                         "key must have at least 3 dimensions when return_softmax_lse is enabled");
@@ -102,7 +103,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> MakeOutputs(const at::Tensor &que
     } else {
         TORCH_CHECK(query.dim() == kBsndDimensions, "query must be 4D for BSND layout, but got ", query.dim(),
                     " dimensions");
-        attention_out = at::empty(query.sizes(), query.options());
+        attention_out = at::empty(query.sizes(), output_options);
         if (return_softmax_lse) {
             TORCH_CHECK(key.dim() >= kBsndDimensions,
                         "key must have at least 4 dimensions when return_softmax_lse is enabled");
@@ -173,8 +174,9 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     const std::string query_layout(layout_query);
     const std::string kv_layout(layout_kv);
     const c10::DeviceGuard deviceGuard(query_input.device());
+    const bool fp32Out = !packedKv && query_input.scalar_type() == at::kBFloat16;
     auto [attention_out, softmax_max, softmax_sum] =
-        MakeOutputs(query_input, key_input, query_layout, kv_layout, return_softmax_lse);
+        MakeOutputs(query_input, key_input, query_layout, kv_layout, return_softmax_lse, fp32Out);
 
     auto descriptor = [](const at::Tensor &tensor) { return sgl_cann::tensor_descriptor(tensor, ToAclType(tensor)); };
     auto optionalDescriptor = [&descriptor](const c10::optional<at::Tensor> &tensor) -> std::shared_ptr<aclTensor> {
