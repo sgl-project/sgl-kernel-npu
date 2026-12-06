@@ -28,7 +28,7 @@ def row_argmax(x, *, impl="auto"):
 
 | 参数 | 类型 | Shape / dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- |
-| `x` | `torch.Tensor` | `[B, V]`，`torch.float32` | 必填 | NPU 输入，`V > 0`，列步长为 1；`B` 可为 0，行可有额外步长。 |
+| `x` | `torch.Tensor` | `[B, V]`，`torch.float32` / `torch.bfloat16` / `torch.float16` | 必填 | NPU 输入，`V > 0`，列步长为 1；`B` 可为 0，行可有额外步长。 |
 | `impl` | `str` | — | `"auto"` | 可选 `"auto"`、`"triton"` 或 `"torch_native"`。 |
 
 | 返回值 | 类型 | Shape / dtype | 描述 |
@@ -37,7 +37,7 @@ def row_argmax(x, *, impl="auto"):
 
 ## triton 后端
 
-使用分块 Triton kernel 归约每一行，要求输入为二维 FP32 张量且列步长为 1。
+使用分块 Triton kernel 归约每一行，要求输入为二维 FP32/BF16/FP16 张量且列步长为 1。
 
 ## torch_native 后端
 
