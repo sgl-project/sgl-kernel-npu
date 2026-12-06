@@ -1,17 +1,23 @@
 """TileLang-Ascend fused 3-in-1 GDN Speculative Verify + Gated RMSNorm (Ascend 950 / arch35).
 
-Fuses the entire speculative verify Gated DeltaNet block (k_ver in [2, 4], G in [1, 4])
-into ONE MixedKernel (28 AIC + 56 AIV) with a 3-stage cross-core software pipeline:
-  1. Depthwise causal Conv1d (kernel=4, SiLU) across K_VER tokens + 3-DMA ConvState shift
+Fuses the entire speculative verify Gated DeltaNet block into ONE MixedKernel
+(28 AIC + 56 AIV) with a 3-stage cross-core software pipeline:
+  1. Depthwise causal Conv1d (kernel=4, optional bias, SiLU) across K_VER tokens
+     + contiguous ConvState shift
   2. Q/K L2 normalization + cumulative log-decay (RecG) + beta = sigmoid(b)
-  3. Single 64-lane batched S.vexp + zero-membar SSA-register WY inverse T = (I + L)^{-1}
-  4. Pipelined Cube GEMM (28 AIC) streaming SSMState with NOTALLOC_KEEP into zero-origin L0C
-     overlapped with AIV Phase2b/RMSNorm(step-2) and Phase1/WY(step), with per-block exact
-     iteration counts (zero tail-wave idle AIC HBM traffic)
-  5. Register-resident vnew + hardware SFU division (precision="ftz_true") + fused Gated
-     RMSNorm output: RMSNorm(o, norm_weight, norm_eps) * gate(z) (silu/swish/sigmoid)
+  3. Exact WY inverse T = (I + L)^{-1} and W, U factors
+  4. Pipelined Cube GEMM (28 AIC) streaming SSMState (BF16 or FP32) with
+     NOTALLOC_KEEP overlapped with AIV Post-GEMM/RMSNorm(step-2) and Pre-GEMM/WY(step)
+  5. Optional fused Gated RMSNorm output: RMSNorm(o, norm_weight, norm_eps) * gate(z)
+     supporting silu/swish/sigmoid or norm_weight=None
   6. Compact verify records (RecK, RecV, RecG) and Out/ConvState stored with NORMAL_FV L2
      policy (eliminating sub-cache-line NOTALLOC_CI write invalidation stalls on RecG)
+
+Two specialized pipelines share the same compile-time @T.macro VF building blocks:
+  - Packed fast path: 2 <= k_ver <= 4, 1 <= G <= 4, (G+1)*k_ver <= 16, BF16 SSM,
+    fused RMSNorm, no conv_bias (all G heads packed into one Cube GEMM per K-head).
+  - General path: k_ver in [1, 16], G in [1, 8], BF16/FP32 SSM, optional conv_bias,
+    and optional RMSNorm with O(1)-in-G UB footprint (one V-head per pipeline step).
 """
 
 from functools import lru_cache
@@ -27,6 +33,282 @@ from .....operators.attention.gdn.fused_gdn_verify_rmsnorm import (
 )
 from ...utils import get_npu_core_counts
 from ._common import DTYPE_TO_TL, device_index_of, normalize_activation
+
+
+def _make_verify_vf_macros(
+    *,
+    VL: int,
+    INV_D: float,
+    G: int,
+    k_ver: int,
+    alog_dtype: str,
+    dt_bias_dtype: str,
+    norm_w_dtype: str,
+    gate_act: str,
+    apply_norm: bool,
+    has_conv_bias: bool,
+    conv_bias_dtype: str,
+    unroll_gram: bool,
+):
+    """Build compile-time @T.macro VF helpers shared by packed and general verify kernels."""
+
+    @T.macro
+    def vf_zero_bf16(buf_ub, nrows, ncols_in_d, d, m32):
+        zb = S.vcvt(S.vdup(T.float32(0.0), "float32", m32), "bfloat16", m32)
+        for rr in range(nrows):
+            for cc in range(ncols_in_d):
+                S.vsts(buf_ub[rr, cc * d], zb, m32, "PK_B32")
+                S.vsts(buf_ub[rr, cc * d + VL], zb, m32, "PK_B32")
+
+    @T.macro
+    def vf_load_norm_weight(nw_ub, nw_reg, m32):
+        if apply_norm:
+            if norm_w_dtype == "bfloat16":
+                nw_reg[0] = S.vcvt(S.vld(nw_ub[0], "UNPK_B16"), "float32", m32)
+                nw_reg[1] = S.vcvt(S.vld(nw_ub[VL], "UNPK_B16"), "float32", m32)
+            else:
+                nw_reg[0] = S.vld(nw_ub[0], "NORM")
+                nw_reg[1] = S.vld(nw_ub[VL], "NORM")
+
+    @T.macro
+    def vf_gated_rmsnorm_store(
+        o_acc, nw_reg, z_pp, pp_e, t, col_off, y_ub, scale_s, norm_eps_s, one, m32
+    ):
+        o0 = S.vmuls(o_acc[0], scale_s, m32)
+        o1 = S.vmuls(o_acc[1], scale_s, m32)
+        if apply_norm:
+            sq = S.vcadd(
+                S.vadd(S.vmul(o0, o0, m32), S.vmul(o1, o1, m32), m32),
+                m32,
+            )
+            var = S.vadds(S.vmuls(sq, T.float32(INV_D), m32), norm_eps_s, m32)
+            rstd = S.vdupv(
+                S.vdiv(one, S.vsqrt(var, m32), m32, precision="ftz_true"), m32
+            )
+            z0 = S.vcvt(S.vld(z_pp[pp_e, t, col_off], "UNPK_B16"), "float32", m32)
+            z1 = S.vcvt(
+                S.vld(z_pp[pp_e, t, col_off + VL], "UNPK_B16"), "float32", m32
+            )
+            den0 = S.vadd(one, S.vexp(S.vneg(z0, m32), m32), m32)
+            den1 = S.vadd(one, S.vexp(S.vneg(z1, m32), m32), m32)
+            if gate_act == "sigmoid":
+                g0 = S.vdiv(one, den0, m32, precision="ftz_true")
+                g1 = S.vdiv(one, den1, m32, precision="ftz_true")
+            else:
+                g0 = S.vdiv(z0, den0, m32, precision="ftz_true")
+                g1 = S.vdiv(z1, den1, m32, precision="ftz_true")
+            y0 = S.vmul(S.vmul(S.vmul(o0, rstd, m32), nw_reg[0], m32), g0, m32)
+            y1 = S.vmul(S.vmul(S.vmul(o1, rstd, m32), nw_reg[1], m32), g1, m32)
+        else:
+            y0 = o0
+            y1 = o1
+        S.vsts(y_ub[t, col_off], S.vcvt(y0, "bfloat16", m32), m32, "PK_B32")
+        S.vsts(y_ub[t, col_off + VL], S.vcvt(y1, "bfloat16", m32), m32, "PK_B32")
+
+    @T.macro
+    def vf_compute_gating(alog_ub, dtb_ub, b_ub, a_ub, gc_ub, beta_ub):
+        m_g = S.update_mask(G, 32)
+        one_g = S.vdup(T.float32(1.0), "float32", m_g)
+        twenty = S.vdup(T.float32(20.0), "float32", m_g)
+        al_v = (
+            S.vcvt(S.vld(alog_ub[0], "UNPK_B16"), "float32", m_g)
+            if alog_dtype == "bfloat16"
+            else S.vld(alog_ub[0], "NORM")
+        )
+        neg_exp_al = S.vneg(S.vexp(al_v, m_g), m_g)
+        db_v = (
+            S.vcvt(S.vld(dtb_ub[0], "UNPK_B16"), "float32", m_g)
+            if dt_bias_dtype == "bfloat16"
+            else S.vld(dtb_ub[0], "NORM")
+        )
+        gc_acc = S.alloc_local((1,), "float32")
+        gc_acc[0] = S.vdup(T.float32(0.0), "float32", m_g)
+        for t in range(k_ver):
+            bv = S.vcvt(S.vld(b_ub[t, 0], "UNPK_B16"), "float32", m_g)
+            av = S.vcvt(S.vld(a_ub[t, 0], "UNPK_B16"), "float32", m_g)
+            sp_in = S.vadd(av, db_v, m_g)
+            sp = S.vsel(
+                sp_in,
+                S.vln(S.vadd(one_g, S.vexp(sp_in, m_g), m_g), m_g),
+                S.vcmp(sp_in, twenty, m_g, op="gt"),
+            )
+            gc_acc[0] = S.vadd(gc_acc[0], S.vmul(neg_exp_al, sp, m_g), m_g)
+            beta_t = S.vdiv(
+                one_g,
+                S.vadd(one_g, S.vexp(S.vneg(bv, m_g), m_g), m_g),
+                m_g,
+                precision="ftz_true",
+            )
+            S.vsts(gc_ub[t, 0], gc_acc[0], m_g, "NORM_B32")
+            S.vsts(beta_ub[t, 0], beta_t, m_g, "NORM_B32")
+
+    @T.macro
+    def vf_conv1d_init_128(win_ub, cw_ub, col_off, s0, s1, s2, w0, w1, w2, w3, m32):
+        for hi in T.unroll(2):
+            oi = col_off + hi * VL
+            s0[hi] = S.vcvt(S.vld(win_ub[0, oi], "UNPK_B16"), "float32", m32)
+            s1[hi] = S.vcvt(S.vld(win_ub[1, oi], "UNPK_B16"), "float32", m32)
+            s2[hi] = S.vcvt(S.vld(win_ub[2, oi], "UNPK_B16"), "float32", m32)
+            w0[hi] = S.vcvt(S.vld(cw_ub[0, oi], "UNPK_B16"), "float32", m32)
+            w1[hi] = S.vcvt(S.vld(cw_ub[1, oi], "UNPK_B16"), "float32", m32)
+            w2[hi] = S.vcvt(S.vld(cw_ub[2, oi], "UNPK_B16"), "float32", m32)
+            w3[hi] = S.vcvt(S.vld(cw_ub[3, oi], "UNPK_B16"), "float32", m32)
+
+    @T.macro
+    def vf_conv1d_step_silu_128(
+        win_ub, t, col_off, cb_ub, s0, s1, s2, acc, w0, w1, w2, w3, one, m32
+    ):
+        # Literal 0/1 register indices avoid BiShengIR miscompilation of vmula(&acc[hi]).
+        x0 = S.vcvt(S.vld(win_ub[3 + t, col_off], "UNPK_B16"), "float32", m32)
+        x1 = S.vcvt(S.vld(win_ub[3 + t, col_off + VL], "UNPK_B16"), "float32", m32)
+        acc[0] = S.vmul(s0[0], w0[0], m32)
+        acc[1] = S.vmul(s0[1], w0[1], m32)
+        S.vmula(acc[0], s1[0], w1[0], m32)
+        S.vmula(acc[1], s1[1], w1[1], m32)
+        S.vmula(acc[0], s2[0], w2[0], m32)
+        S.vmula(acc[1], s2[1], w2[1], m32)
+        S.vmula(acc[0], x0, w3[0], m32)
+        S.vmula(acc[1], x1, w3[1], m32)
+        s0[0], s1[0], s2[0] = s1[0], s2[0], x0
+        s0[1], s1[1], s2[1] = s1[1], s2[1], x1
+        if has_conv_bias:
+            if conv_bias_dtype == "bfloat16":
+                b0 = S.vcvt(S.vld(cb_ub[0], "UNPK_B16"), "float32", m32)
+                b1 = S.vcvt(S.vld(cb_ub[VL], "UNPK_B16"), "float32", m32)
+            else:
+                b0 = S.vld(cb_ub[0], "NORM")
+                b1 = S.vld(cb_ub[VL], "NORM")
+            acc[0] = S.vadd(acc[0], b0, m32)
+            acc[1] = S.vadd(acc[1], b1, m32)
+        acc[0] = S.vdiv(
+            acc[0],
+            S.vadd(one, S.vexp(S.vneg(acc[0], m32), m32), m32),
+            m32,
+            precision="ftz_true",
+        )
+        acc[1] = S.vdiv(
+            acc[1],
+            S.vadd(one, S.vexp(S.vneg(acc[1], m32), m32), m32),
+            m32,
+            precision="ftz_true",
+        )
+
+    @T.macro
+    def vf_conv1d_silu_l2norm_128(
+        win_ub,
+        cw_ub,
+        cb_ub,
+        f32_ub,
+        bf16_ub,
+        bf16_row0,
+        s0,
+        s1,
+        s2,
+        acc,
+        w0,
+        w1,
+        w2,
+        w3,
+        l2_eps_s,
+        one,
+        m32,
+    ):
+        vf_conv1d_init_128(win_ub, cw_ub, 0, s0, s1, s2, w0, w1, w2, w3, m32)
+        for t in range(k_ver):
+            vf_conv1d_step_silu_128(
+                win_ub, t, 0, cb_ub, s0, s1, s2, acc, w0, w1, w2, w3, one, m32
+            )
+            sq = S.vcadd(
+                S.vadd(S.vmul(acc[0], acc[0], m32), S.vmul(acc[1], acc[1], m32), m32),
+                m32,
+            )
+            inv_n = S.vdupv(
+                S.vdiv(
+                    one,
+                    S.vsqrt(S.vadds(sq, l2_eps_s, m32), m32),
+                    m32,
+                    precision="ftz_true",
+                ),
+                m32,
+            )
+            n0 = S.vmul(acc[0], inv_n, m32)
+            n1 = S.vmul(acc[1], inv_n, m32)
+            S.vsts(f32_ub[t, 0], n0, m32, "NORM_B32")
+            S.vsts(f32_ub[t, VL], n1, m32, "NORM_B32")
+            S.vsts(
+                bf16_ub[bf16_row0 + t, 0],
+                S.vcvt(n0, "bfloat16", m32),
+                m32,
+                "PK_B32",
+            )
+            S.vsts(
+                bf16_ub[bf16_row0 + t, VL],
+                S.vcvt(n1, "bfloat16", m32),
+                m32,
+                "PK_B32",
+            )
+
+    @T.macro
+    def vf_compute_gram_qk_kk(q_ub, k_ub, qkt_ub, kkt_ub, m32, m1):
+        S.mem_bar("VST_VLD")
+        dot_tmp = S.alloc_local((1,), "float32")
+        if unroll_gram:
+            for i_t in T.unroll(k_ver):
+                qi0 = S.vld(q_ub[i_t, 0], "NORM")
+                qi1 = S.vld(q_ub[i_t, VL], "NORM")
+                ki0 = S.vld(k_ub[i_t, 0], "NORM")
+                ki1 = S.vld(k_ub[i_t, VL], "NORM")
+                for j_t in T.unroll(i_t + 1):
+                    kj0 = S.vld(k_ub[j_t, 0], "NORM")
+                    kj1 = S.vld(k_ub[j_t, VL], "NORM")
+                    dot_tmp[0] = S.vmul(qi0, kj0, m32)
+                    S.vmula(dot_tmp[0], qi1, kj1, m32)
+                    S.vsts(
+                        qkt_ub[i_t, j_t], S.vcadd(dot_tmp[0], m32), m1, "ONEPT_B32"
+                    )
+                    if j_t < i_t:
+                        dot_tmp[0] = S.vmul(ki0, kj0, m32)
+                        S.vmula(dot_tmp[0], ki1, kj1, m32)
+                        S.vsts(
+                            kkt_ub[i_t, j_t],
+                            S.vcadd(dot_tmp[0], m32),
+                            m1,
+                            "ONEPT_B32",
+                        )
+        else:
+            for i_t in range(k_ver):
+                qi0 = S.vld(q_ub[i_t, 0], "NORM")
+                qi1 = S.vld(q_ub[i_t, VL], "NORM")
+                ki0 = S.vld(k_ub[i_t, 0], "NORM")
+                ki1 = S.vld(k_ub[i_t, VL], "NORM")
+                for j_t in range(i_t + 1):
+                    kj0 = S.vld(k_ub[j_t, 0], "NORM")
+                    kj1 = S.vld(k_ub[j_t, VL], "NORM")
+                    dot_tmp[0] = S.vmul(qi0, kj0, m32)
+                    S.vmula(dot_tmp[0], qi1, kj1, m32)
+                    S.vsts(
+                        qkt_ub[i_t, j_t], S.vcadd(dot_tmp[0], m32), m1, "ONEPT_B32"
+                    )
+                    if j_t < i_t:
+                        dot_tmp[0] = S.vmul(ki0, kj0, m32)
+                        S.vmula(dot_tmp[0], ki1, kj1, m32)
+                        S.vsts(
+                            kkt_ub[i_t, j_t],
+                            S.vcadd(dot_tmp[0], m32),
+                            m1,
+                            "ONEPT_B32",
+                        )
+
+    return (
+        vf_zero_bf16,
+        vf_load_norm_weight,
+        vf_gated_rmsnorm_store,
+        vf_compute_gating,
+        vf_conv1d_init_128,
+        vf_conv1d_step_silu_128,
+        vf_conv1d_silu_l2norm_128,
+        vf_compute_gram_qk_kk,
+    )
 
 
 @lru_cache(maxsize=64)
@@ -60,6 +342,30 @@ def _compile_gdn_verify_rmsnorm_kernel(
     )  # G <= 4, k_ver <= 4 => G * PER_HEAD_EXP <= 40 <= VL
     L2_LOAD = "NOTALLOC_KEEP"
     L2_STORE = "NORMAL_FV"
+
+    (
+        vf_zero_bf16,
+        vf_load_norm_weight,
+        vf_gated_rmsnorm_store,
+        vf_compute_gating,
+        vf_conv1d_init_128,
+        vf_conv1d_step_silu_128,
+        vf_conv1d_silu_l2norm_128,
+        vf_compute_gram_qk_kk,
+    ) = _make_verify_vf_macros(
+        VL=VL,
+        INV_D=INV_D,
+        G=G,
+        k_ver=k_ver,
+        alog_dtype=alog_dtype,
+        dt_bias_dtype=dt_bias_dtype,
+        norm_w_dtype=norm_w_dtype,
+        gate_act=gate_act,
+        apply_norm=True,
+        has_conv_bias=False,
+        conv_bias_dtype="bfloat16",
+        unroll_gram=True,
+    )
 
     @T.prim_func
     def main(
@@ -135,11 +441,7 @@ def _compile_gdn_verify_rmsnorm_kernel(
             y_ub = T.alloc_shared((k_ver, GD), "bfloat16")
 
             with T.SimdVF():
-                m32 = S.pset(32, "PAT_ALL")
-                zb = S.vcvt(S.vdup(T.float32(0.0), "float32", m32), "bfloat16", m32)
-                for rr in range(BR):
-                    S.vsts(wq_ub[rr, 0], zb, m32, "PK_B32")
-                    S.vsts(wq_ub[rr, VL], zb, m32, "PK_B32")
+                vf_zero_bf16(wq_ub, BR, 1, d, S.pset(32, "PAT_ALL"))
 
             total_groups = B_s * nk
             # Exact per-block iteration count eliminates wasted tail-wave AIC HBM traffic
@@ -165,7 +467,6 @@ def _compile_gdn_verify_rmsnorm_kernel(
                         T.if_then_else(sl0_raw >= 0, sl0_raw, 0),
                         0,
                     )
-
                     b1_c = T.min(T.truncdiv(gid1_c, nk), B_s - 1)
                     hk1_c = gid1_c % nk
                     sl1_raw = CacheIdx[b1_c]
@@ -196,7 +497,6 @@ def _compile_gdn_verify_rmsnorm_kernel(
                             transpose_B=True,
                             clear_accum=True,
                         )
-
                         T.copy(
                             SSMState[sl1_c, hk1_c * G + g, 0:d, 0:d],
                             h0_l1_1,
@@ -235,16 +535,8 @@ def _compile_gdn_verify_rmsnorm_kernel(
                             with T.SimdVF():
                                 m32 = S.pset(32, "PAT_ALL")
                                 one = S.vdup(T.float32(1.0), "float32", m32)
-                                if norm_w_dtype == "bfloat16":
-                                    nw0 = S.vcvt(
-                                        S.vld(nw_ub[0], "UNPK_B16"), "float32", m32
-                                    )
-                                    nw1 = S.vcvt(
-                                        S.vld(nw_ub[VL], "UNPK_B16"), "float32", m32
-                                    )
-                                else:
-                                    nw0 = S.vld(nw_ub[0], "NORM")
-                                    nw1 = S.vld(nw_ub[VL], "NORM")
+                                nw_reg = S.alloc_local((2,), "float32")
+                                vf_load_norm_weight(nw_ub, nw_reg, m32)
                                 o_acc = S.alloc_local((2,), "float32")
                                 vn0_reg = S.alloc_local((k_ver,), "float32")
                                 vn1_reg = S.alloc_local((k_ver,), "float32")
@@ -303,83 +595,18 @@ def _compile_gdn_verify_rmsnorm_kernel(
                                             )
                                             S.vmula(o_acc[0], vn0_reg[j_t], aij, m32)
                                             S.vmula(o_acc[1], vn1_reg[j_t], aij, m32)
-                                        o0 = S.vmuls(o_acc[0], scale_s, m32)
-                                        o1 = S.vmuls(o_acc[1], scale_s, m32)
-                                        sq = S.vcadd(
-                                            S.vadd(
-                                                S.vmul(o0, o0, m32),
-                                                S.vmul(o1, o1, m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                        )
-                                        var = S.vadds(
-                                            S.vmuls(sq, T.float32(INV_D), m32),
+                                        vf_gated_rmsnorm_store(
+                                            o_acc,
+                                            nw_reg,
+                                            z_pp,
+                                            pp_e,
+                                            t,
+                                            base_v,
+                                            y_ub,
+                                            scale_s,
                                             norm_eps_s,
+                                            one,
                                             m32,
-                                        )
-                                        rstd = S.vdupv(
-                                            S.vdiv(
-                                                one,
-                                                S.vsqrt(var, m32),
-                                                m32,
-                                                precision="ftz_true",
-                                            ),
-                                            m32,
-                                        )
-                                        z0 = S.vcvt(
-                                            S.vld(z_pp[pp_e, t, base_v], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        z1 = S.vcvt(
-                                            S.vld(
-                                                z_pp[pp_e, t, base_v + VL], "UNPK_B16"
-                                            ),
-                                            "float32",
-                                            m32,
-                                        )
-                                        den0 = S.vadd(
-                                            one, S.vexp(S.vneg(z0, m32), m32), m32
-                                        )
-                                        den1 = S.vadd(
-                                            one, S.vexp(S.vneg(z1, m32), m32), m32
-                                        )
-                                        if gate_act == "sigmoid":
-                                            g0 = S.vdiv(
-                                                one, den0, m32, precision="ftz_true"
-                                            )
-                                            g1 = S.vdiv(
-                                                one, den1, m32, precision="ftz_true"
-                                            )
-                                        else:
-                                            g0 = S.vdiv(
-                                                z0, den0, m32, precision="ftz_true"
-                                            )
-                                            g1 = S.vdiv(
-                                                z1, den1, m32, precision="ftz_true"
-                                            )
-                                        y0 = S.vmul(
-                                            S.vmul(S.vmul(o0, rstd, m32), nw0, m32),
-                                            g0,
-                                            m32,
-                                        )
-                                        y1 = S.vmul(
-                                            S.vmul(S.vmul(o1, rstd, m32), nw1, m32),
-                                            g1,
-                                            m32,
-                                        )
-                                        S.vsts(
-                                            y_ub[t, base_v],
-                                            S.vcvt(y0, "bfloat16", m32),
-                                            m32,
-                                            "PK_B32",
-                                        )
-                                        S.vsts(
-                                            y_ub[t, base_v + VL],
-                                            S.vcvt(y1, "bfloat16", m32),
-                                            m32,
-                                            "PK_B32",
                                         )
                             T.copy(
                                 y_ub,
@@ -395,16 +622,7 @@ def _compile_gdn_verify_rmsnorm_kernel(
                             )
                         else:
                             with T.SimdVF():
-                                m32 = S.pset(32, "PAT_ALL")
-                                zb = S.vcvt(
-                                    S.vdup(T.float32(0.0), "float32", m32),
-                                    "bfloat16",
-                                    m32,
-                                )
-                                for t in range(k_ver):
-                                    for gi in range(G):
-                                        S.vsts(y_ub[t, gi * d], zb, m32, "PK_B32")
-                                        S.vsts(y_ub[t, gi * d + VL], zb, m32, "PK_B32")
+                                vf_zero_bf16(y_ub, k_ver, G, d, S.pset(32, "PAT_ALL"))
                             T.copy(
                                 y_ub,
                                 Out[
@@ -508,55 +726,11 @@ def _compile_gdn_verify_rmsnorm_kernel(
                             with T.SimdVF():
                                 m32 = S.pset(32, "PAT_ALL")
                                 m1 = S.pset(32, "PAT_VL1")
-                                m_g = S.update_mask(G, 32)
                                 one = S.vdup(T.float32(1.0), "float32", m32)
-                                one_g = S.vdup(T.float32(1.0), "float32", m_g)
-                                twenty = S.vdup(T.float32(20.0), "float32", m_g)
 
-                                al_v = (
-                                    S.vcvt(
-                                        S.vld(alog_ub[0], "UNPK_B16"), "float32", m_g
-                                    )
-                                    if alog_dtype == "bfloat16"
-                                    else S.vld(alog_ub[0], "NORM")
+                                vf_compute_gating(
+                                    alog_ub, dtb_ub, b_ub, a_ub, gc_ub, beta_ub
                                 )
-                                neg_exp_al = S.vneg(S.vexp(al_v, m_g), m_g)
-                                db_v = (
-                                    S.vcvt(S.vld(dtb_ub[0], "UNPK_B16"), "float32", m_g)
-                                    if dt_bias_dtype == "bfloat16"
-                                    else S.vld(dtb_ub[0], "NORM")
-                                )
-
-                                gc_acc = S.alloc_local((1,), "float32")
-                                gc_acc[0] = S.vdup(T.float32(0.0), "float32", m_g)
-                                for t in range(k_ver):
-                                    bv = S.vcvt(
-                                        S.vld(b_ub[t, 0], "UNPK_B16"), "float32", m_g
-                                    )
-                                    av = S.vcvt(
-                                        S.vld(a_ub[t, 0], "UNPK_B16"), "float32", m_g
-                                    )
-                                    sp_in = S.vadd(av, db_v, m_g)
-                                    sp = S.vsel(
-                                        sp_in,
-                                        S.vln(
-                                            S.vadd(one_g, S.vexp(sp_in, m_g), m_g), m_g
-                                        ),
-                                        S.vcmp(sp_in, twenty, m_g, op="gt"),
-                                    )
-                                    gc_acc[0] = S.vadd(
-                                        gc_acc[0], S.vmul(neg_exp_al, sp, m_g), m_g
-                                    )
-                                    beta_t = S.vdiv(
-                                        one_g,
-                                        S.vadd(
-                                            one_g, S.vexp(S.vneg(bv, m_g), m_g), m_g
-                                        ),
-                                        m_g,
-                                        precision="ftz_true",
-                                    )
-                                    S.vsts(gc_ub[t, 0], gc_acc[0], m_g, "NORM_B32")
-                                    S.vsts(beta_ub[t, 0], beta_t, m_g, "NORM_B32")
 
                                 s0 = S.alloc_local((2,), "float32")
                                 s1 = S.alloc_local((2,), "float32")
@@ -567,324 +741,91 @@ def _compile_gdn_verify_rmsnorm_kernel(
                                 w2 = S.alloc_local((2,), "float32")
                                 w3 = S.alloc_local((2,), "float32")
 
-                                # Q Conv1d + SiLU + L2Norm (packed directly into wq_ub[Q_ROW0 + t])
-                                for hi in T.unroll(2):
-                                    oi = hi * VL
-                                    s0[hi] = S.vcvt(
-                                        S.vld(q_win_ub[0, oi], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    s1[hi] = S.vcvt(
-                                        S.vld(q_win_ub[1, oi], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    s2[hi] = S.vcvt(
-                                        S.vld(q_win_ub[2, oi], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    w0[hi] = S.vcvt(
-                                        S.vld(cwq_ub[0, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                    w1[hi] = S.vcvt(
-                                        S.vld(cwq_ub[1, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                    w2[hi] = S.vcvt(
-                                        S.vld(cwq_ub[2, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                    w3[hi] = S.vcvt(
-                                        S.vld(cwq_ub[3, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                for t in range(k_ver):
-                                    x0 = S.vcvt(
-                                        S.vld(q_win_ub[3 + t, 0], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    x1 = S.vcvt(
-                                        S.vld(q_win_ub[3 + t, VL], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    acc[0] = S.vmul(s0[0], w0[0], m32)
-                                    acc[1] = S.vmul(s0[1], w0[1], m32)
-                                    S.vmula(acc[0], s1[0], w1[0], m32)
-                                    S.vmula(acc[1], s1[1], w1[1], m32)
-                                    S.vmula(acc[0], s2[0], w2[0], m32)
-                                    S.vmula(acc[1], s2[1], w2[1], m32)
-                                    S.vmula(acc[0], x0, w3[0], m32)
-                                    S.vmula(acc[1], x1, w3[1], m32)
-                                    s0[0], s1[0], s2[0] = s1[0], s2[0], x0
-                                    s0[1], s1[1], s2[1] = s1[1], s2[1], x1
-                                    q0 = S.vdiv(
-                                        acc[0],
-                                        S.vadd(
-                                            one, S.vexp(S.vneg(acc[0], m32), m32), m32
-                                        ),
-                                        m32,
-                                        precision="ftz_true",
-                                    )
-                                    q1 = S.vdiv(
-                                        acc[1],
-                                        S.vadd(
-                                            one, S.vexp(S.vneg(acc[1], m32), m32), m32
-                                        ),
-                                        m32,
-                                        precision="ftz_true",
-                                    )
-                                    sq = S.vcadd(
-                                        S.vadd(
-                                            S.vmul(q0, q0, m32),
-                                            S.vmul(q1, q1, m32),
-                                            m32,
-                                        ),
-                                        m32,
-                                    )
-                                    inv_q = S.vdupv(
-                                        S.vdiv(
-                                            one,
-                                            S.vsqrt(S.vadds(sq, l2_eps_s, m32), m32),
-                                            m32,
-                                            precision="ftz_true",
-                                        ),
-                                        m32,
-                                    )
-                                    qn0 = S.vmul(q0, inv_q, m32)
-                                    qn1 = S.vmul(q1, inv_q, m32)
-                                    S.vsts(q_ub[t, 0], qn0, m32, "NORM_B32")
-                                    S.vsts(q_ub[t, VL], qn1, m32, "NORM_B32")
-                                    S.vsts(
-                                        wq_ub[Q_ROW0 + t, 0],
-                                        S.vcvt(qn0, "bfloat16", m32),
-                                        m32,
-                                        "PK_B32",
-                                    )
-                                    S.vsts(
-                                        wq_ub[Q_ROW0 + t, VL],
-                                        S.vcvt(qn1, "bfloat16", m32),
-                                        m32,
-                                        "PK_B32",
-                                    )
-
-                                # K Conv1d + SiLU + L2Norm
-                                for hi in T.unroll(2):
-                                    oi = hi * VL
-                                    s0[hi] = S.vcvt(
-                                        S.vld(k_win_ub[0, oi], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    s1[hi] = S.vcvt(
-                                        S.vld(k_win_ub[1, oi], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    s2[hi] = S.vcvt(
-                                        S.vld(k_win_ub[2, oi], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    w0[hi] = S.vcvt(
-                                        S.vld(cwk_ub[0, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                    w1[hi] = S.vcvt(
-                                        S.vld(cwk_ub[1, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                    w2[hi] = S.vcvt(
-                                        S.vld(cwk_ub[2, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                    w3[hi] = S.vcvt(
-                                        S.vld(cwk_ub[3, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                for t in range(k_ver):
-                                    x0 = S.vcvt(
-                                        S.vld(k_win_ub[3 + t, 0], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    x1 = S.vcvt(
-                                        S.vld(k_win_ub[3 + t, VL], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    acc[0] = S.vmul(s0[0], w0[0], m32)
-                                    acc[1] = S.vmul(s0[1], w0[1], m32)
-                                    S.vmula(acc[0], s1[0], w1[0], m32)
-                                    S.vmula(acc[1], s1[1], w1[1], m32)
-                                    S.vmula(acc[0], s2[0], w2[0], m32)
-                                    S.vmula(acc[1], s2[1], w2[1], m32)
-                                    S.vmula(acc[0], x0, w3[0], m32)
-                                    S.vmula(acc[1], x1, w3[1], m32)
-                                    s0[0], s1[0], s2[0] = s1[0], s2[0], x0
-                                    s0[1], s1[1], s2[1] = s1[1], s2[1], x1
-                                    k0 = S.vdiv(
-                                        acc[0],
-                                        S.vadd(
-                                            one, S.vexp(S.vneg(acc[0], m32), m32), m32
-                                        ),
-                                        m32,
-                                        precision="ftz_true",
-                                    )
-                                    k1 = S.vdiv(
-                                        acc[1],
-                                        S.vadd(
-                                            one, S.vexp(S.vneg(acc[1], m32), m32), m32
-                                        ),
-                                        m32,
-                                        precision="ftz_true",
-                                    )
-                                    sq = S.vcadd(
-                                        S.vadd(
-                                            S.vmul(k0, k0, m32),
-                                            S.vmul(k1, k1, m32),
-                                            m32,
-                                        ),
-                                        m32,
-                                    )
-                                    inv_k = S.vdupv(
-                                        S.vdiv(
-                                            one,
-                                            S.vsqrt(S.vadds(sq, l2_eps_s, m32), m32),
-                                            m32,
-                                            precision="ftz_true",
-                                        ),
-                                        m32,
-                                    )
-                                    kn0 = S.vmul(k0, inv_k, m32)
-                                    kn1 = S.vmul(k1, inv_k, m32)
-                                    S.vsts(k_ub[t, 0], kn0, m32, "NORM_B32")
-                                    S.vsts(k_ub[t, VL], kn1, m32, "NORM_B32")
-                                    S.vsts(
-                                        rk_ub[t, 0],
-                                        S.vcvt(kn0, "bfloat16", m32),
-                                        m32,
-                                        "PK_B32",
-                                    )
-                                    S.vsts(
-                                        rk_ub[t, VL],
-                                        S.vcvt(kn1, "bfloat16", m32),
-                                        m32,
-                                        "PK_B32",
-                                    )
+                                # Q & K Conv1d + SiLU + L2Norm
+                                vf_conv1d_silu_l2norm_128(
+                                    q_win_ub,
+                                    cwq_ub,
+                                    cwq_ub,
+                                    q_ub,
+                                    wq_ub,
+                                    Q_ROW0,
+                                    s0,
+                                    s1,
+                                    s2,
+                                    acc,
+                                    w0,
+                                    w1,
+                                    w2,
+                                    w3,
+                                    l2_eps_s,
+                                    one,
+                                    m32,
+                                )
+                                vf_conv1d_silu_l2norm_128(
+                                    k_win_ub,
+                                    cwk_ub,
+                                    cwk_ub,
+                                    k_ub,
+                                    rk_ub,
+                                    0,
+                                    s0,
+                                    s1,
+                                    s2,
+                                    acc,
+                                    w0,
+                                    w1,
+                                    w2,
+                                    w3,
+                                    l2_eps_s,
+                                    one,
+                                    m32,
+                                )
 
                                 # V Conv1d + SiLU for all G heads
                                 for gi in range(G):
                                     base_v = gi * d
-                                    for hi in T.unroll(2):
-                                        oi = base_v + hi * VL
-                                        s0[hi] = S.vcvt(
-                                            S.vld(v_win_ub[0, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        s1[hi] = S.vcvt(
-                                            S.vld(v_win_ub[1, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        s2[hi] = S.vcvt(
-                                            S.vld(v_win_ub[2, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w0[hi] = S.vcvt(
-                                            S.vld(cwv_ub[0, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w1[hi] = S.vcvt(
-                                            S.vld(cwv_ub[1, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w2[hi] = S.vcvt(
-                                            S.vld(cwv_ub[2, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w3[hi] = S.vcvt(
-                                            S.vld(cwv_ub[3, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
+                                    vf_conv1d_init_128(
+                                        v_win_ub,
+                                        cwv_ub,
+                                        base_v,
+                                        s0,
+                                        s1,
+                                        s2,
+                                        w0,
+                                        w1,
+                                        w2,
+                                        w3,
+                                        m32,
+                                    )
                                     for t in range(k_ver):
-                                        x0 = S.vcvt(
-                                            S.vld(v_win_ub[3 + t, base_v], "UNPK_B16"),
-                                            "float32",
+                                        vf_conv1d_step_silu_128(
+                                            v_win_ub,
+                                            t,
+                                            base_v,
+                                            cwv_ub,
+                                            s0,
+                                            s1,
+                                            s2,
+                                            acc,
+                                            w0,
+                                            w1,
+                                            w2,
+                                            w3,
+                                            one,
                                             m32,
                                         )
-                                        x1 = S.vcvt(
-                                            S.vld(
-                                                v_win_ub[3 + t, base_v + VL], "UNPK_B16"
-                                            ),
-                                            "float32",
-                                            m32,
-                                        )
-                                        acc[0] = S.vmul(s0[0], w0[0], m32)
-                                        acc[1] = S.vmul(s0[1], w0[1], m32)
-                                        S.vmula(acc[0], s1[0], w1[0], m32)
-                                        S.vmula(acc[1], s1[1], w1[1], m32)
-                                        S.vmula(acc[0], s2[0], w2[0], m32)
-                                        S.vmula(acc[1], s2[1], w2[1], m32)
-                                        S.vmula(acc[0], x0, w3[0], m32)
-                                        S.vmula(acc[1], x1, w3[1], m32)
-                                        s0[0], s1[0], s2[0] = s1[0], s2[0], x0
-                                        s0[1], s1[1], s2[1] = s1[1], s2[1], x1
-                                        v0 = S.vdiv(
-                                            acc[0],
-                                            S.vadd(
-                                                one,
-                                                S.vexp(S.vneg(acc[0], m32), m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                            precision="ftz_true",
-                                        )
-                                        v1 = S.vdiv(
-                                            acc[1],
-                                            S.vadd(
-                                                one,
-                                                S.vexp(S.vneg(acc[1], m32), m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                            precision="ftz_true",
-                                        )
-                                        S.vsts(v_ub[t, base_v], v0, m32, "NORM_B32")
+                                        S.vsts(v_ub[t, base_v], acc[0], m32, "NORM_B32")
                                         S.vsts(
-                                            v_ub[t, base_v + VL], v1, m32, "NORM_B32"
+                                            v_ub[t, base_v + VL],
+                                            acc[1],
+                                            m32,
+                                            "NORM_B32",
                                         )
 
                                 # Gram + single batched 64-lane S.vexp for all G heads
-                                S.mem_bar("VST_VLD")
-                                dot_tmp = S.alloc_local((1,), "float32")
-                                for i_t in T.unroll(k_ver):
-                                    qi0 = S.vld(q_ub[i_t, 0], "NORM")
-                                    qi1 = S.vld(q_ub[i_t, VL], "NORM")
-                                    ki0 = S.vld(k_ub[i_t, 0], "NORM")
-                                    ki1 = S.vld(k_ub[i_t, VL], "NORM")
-                                    for j_t in T.unroll(i_t + 1):
-                                        kj0 = S.vld(k_ub[j_t, 0], "NORM")
-                                        kj1 = S.vld(k_ub[j_t, VL], "NORM")
-                                        dot_tmp[0] = S.vmul(qi0, kj0, m32)
-                                        S.vmula(dot_tmp[0], qi1, kj1, m32)
-                                        S.vsts(
-                                            qkt_ub[i_t, j_t],
-                                            S.vcadd(dot_tmp[0], m32),
-                                            m1,
-                                            "ONEPT_B32",
-                                        )
-                                        if j_t < i_t:
-                                            dot_tmp[0] = S.vmul(ki0, kj0, m32)
-                                            S.vmula(dot_tmp[0], ki1, kj1, m32)
-                                            S.vsts(
-                                                kkt_ub[i_t, j_t],
-                                                S.vcadd(dot_tmp[0], m32),
-                                                m1,
-                                                "ONEPT_B32",
-                                            )
+                                vf_compute_gram_qk_kk(
+                                    q_ub, k_ub, qkt_ub, kkt_ub, m32, m1
+                                )
                                 for gi in tuple(range(G)):
                                     base_e = gi * PER_HEAD_EXP
                                     for i_t in tuple(range(k_ver)):
@@ -1120,17 +1061,29 @@ def _compile_gdn_verify_general_kernel(
     L2_LOAD = "NOTALLOC_KEEP"
     L2_STORE = "NORMAL_FV"
 
-    @T.macro
-    def _add_bias_128(acc, cb_ub, m32):
-        if has_conv_bias:
-            if conv_bias_dtype == "bfloat16":
-                b0 = S.vcvt(S.vld(cb_ub[0], "UNPK_B16"), "float32", m32)
-                b1 = S.vcvt(S.vld(cb_ub[VL], "UNPK_B16"), "float32", m32)
-            else:
-                b0 = S.vld(cb_ub[0], "NORM")
-                b1 = S.vld(cb_ub[VL], "NORM")
-            acc[0] = S.vadd(acc[0], b0, m32)
-            acc[1] = S.vadd(acc[1], b1, m32)
+    (
+        vf_zero_bf16,
+        vf_load_norm_weight,
+        vf_gated_rmsnorm_store,
+        vf_compute_gating,
+        vf_conv1d_init_128,
+        vf_conv1d_step_silu_128,
+        vf_conv1d_silu_l2norm_128,
+        vf_compute_gram_qk_kk,
+    ) = _make_verify_vf_macros(
+        VL=VL,
+        INV_D=INV_D,
+        G=G,
+        k_ver=k_ver,
+        alog_dtype=alog_dtype,
+        dt_bias_dtype=dt_bias_dtype,
+        norm_w_dtype=norm_w_dtype,
+        gate_act=gate_act,
+        apply_norm=apply_norm,
+        has_conv_bias=has_conv_bias,
+        conv_bias_dtype=conv_bias_dtype,
+        unroll_gram=False,
+    )
 
     @T.prim_func
     def main(
@@ -1226,11 +1179,7 @@ def _compile_gdn_verify_general_kernel(
                 h_f32_tile = T.alloc_shared((32, d), "float32")
 
             with T.SimdVF():
-                m32 = S.pset(32, "PAT_ALL")
-                zb = S.vcvt(S.vdup(T.float32(0.0), "float32", m32), "bfloat16", m32)
-                for rr in range(BR):
-                    S.vsts(wq_ub[rr, 0], zb, m32, "PK_B32")
-                    S.vsts(wq_ub[rr, VL], zb, m32, "PK_B32")
+                vf_zero_bf16(wq_ub, BR, 1, d, S.pset(32, "PAT_ALL"))
 
             total_groups = B_s * nk
             iters = T.if_then_else(
@@ -1362,19 +1311,8 @@ def _compile_gdn_verify_general_kernel(
                             with T.SimdVF():
                                 m32 = S.pset(32, "PAT_ALL")
                                 one = S.vdup(T.float32(1.0), "float32", m32)
-                                if apply_norm:
-                                    if norm_w_dtype == "bfloat16":
-                                        nw0 = S.vcvt(
-                                            S.vld(nw_ub[0], "UNPK_B16"), "float32", m32
-                                        )
-                                        nw1 = S.vcvt(
-                                            S.vld(nw_ub[VL], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                    else:
-                                        nw0 = S.vld(nw_ub[0], "NORM")
-                                        nw1 = S.vld(nw_ub[VL], "NORM")
+                                nw_reg = S.alloc_local((2,), "float32")
+                                vf_load_norm_weight(nw_ub, nw_reg, m32)
                                 o_acc = S.alloc_local((2,), "float32")
                                 for t in range(k_ver):
                                     vn0 = S.vsub(
@@ -1428,85 +1366,18 @@ def _compile_gdn_verify_general_kernel(
                                             aij,
                                             m32,
                                         )
-                                    o0 = S.vmuls(o_acc[0], scale_s, m32)
-                                    o1 = S.vmuls(o_acc[1], scale_s, m32)
-                                    if apply_norm:
-                                        sq = S.vcadd(
-                                            S.vadd(
-                                                S.vmul(o0, o0, m32),
-                                                S.vmul(o1, o1, m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                        )
-                                        var = S.vadds(
-                                            S.vmuls(sq, T.float32(INV_D), m32),
-                                            norm_eps_s,
-                                            m32,
-                                        )
-                                        rstd = S.vdupv(
-                                            S.vdiv(
-                                                one,
-                                                S.vsqrt(var, m32),
-                                                m32,
-                                                precision="ftz_true",
-                                            ),
-                                            m32,
-                                        )
-                                        z0 = S.vcvt(
-                                            S.vld(z_pp[pp_e, t, 0], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        z1 = S.vcvt(
-                                            S.vld(z_pp[pp_e, t, VL], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        den0 = S.vadd(
-                                            one, S.vexp(S.vneg(z0, m32), m32), m32
-                                        )
-                                        den1 = S.vadd(
-                                            one, S.vexp(S.vneg(z1, m32), m32), m32
-                                        )
-                                        if gate_act == "sigmoid":
-                                            g0 = S.vdiv(
-                                                one, den0, m32, precision="ftz_true"
-                                            )
-                                            g1 = S.vdiv(
-                                                one, den1, m32, precision="ftz_true"
-                                            )
-                                        else:
-                                            g0 = S.vdiv(
-                                                z0, den0, m32, precision="ftz_true"
-                                            )
-                                            g1 = S.vdiv(
-                                                z1, den1, m32, precision="ftz_true"
-                                            )
-                                        y0 = S.vmul(
-                                            S.vmul(S.vmul(o0, rstd, m32), nw0, m32),
-                                            g0,
-                                            m32,
-                                        )
-                                        y1 = S.vmul(
-                                            S.vmul(S.vmul(o1, rstd, m32), nw1, m32),
-                                            g1,
-                                            m32,
-                                        )
-                                    else:
-                                        y0 = o0
-                                        y1 = o1
-                                    S.vsts(
-                                        y_ub[t, 0],
-                                        S.vcvt(y0, "bfloat16", m32),
+                                    vf_gated_rmsnorm_store(
+                                        o_acc,
+                                        nw_reg,
+                                        z_pp,
+                                        pp_e,
+                                        t,
+                                        0,
+                                        y_ub,
+                                        scale_s,
+                                        norm_eps_s,
+                                        one,
                                         m32,
-                                        "PK_B32",
-                                    )
-                                    S.vsts(
-                                        y_ub[t, VL],
-                                        S.vcvt(y1, "bfloat16", m32),
-                                        m32,
-                                        "PK_B32",
                                     )
                             T.copy(
                                 y_ub,
@@ -1522,15 +1393,7 @@ def _compile_gdn_verify_general_kernel(
                             )
                         else:
                             with T.SimdVF():
-                                m32 = S.pset(32, "PAT_ALL")
-                                zb = S.vcvt(
-                                    S.vdup(T.float32(0.0), "float32", m32),
-                                    "bfloat16",
-                                    m32,
-                                )
-                                for t in range(k_ver):
-                                    S.vsts(y_ub[t, 0], zb, m32, "PK_B32")
-                                    S.vsts(y_ub[t, VL], zb, m32, "PK_B32")
+                                vf_zero_bf16(y_ub, k_ver, 1, d, S.pset(32, "PAT_ALL"))
                             T.copy(
                                 y_ub,
                                 Out[
@@ -1619,69 +1482,11 @@ def _compile_gdn_verify_general_kernel(
                                 with T.SimdVF():
                                     m32 = S.pset(32, "PAT_ALL")
                                     m1 = S.pset(32, "PAT_VL1")
-                                    m_g = S.update_mask(G, 32)
                                     one = S.vdup(T.float32(1.0), "float32", m32)
-                                    one_g = S.vdup(T.float32(1.0), "float32", m_g)
-                                    twenty = S.vdup(T.float32(20.0), "float32", m_g)
 
-                                    al_v = (
-                                        S.vcvt(
-                                            S.vld(alog_ub[0], "UNPK_B16"),
-                                            "float32",
-                                            m_g,
-                                        )
-                                        if alog_dtype == "bfloat16"
-                                        else S.vld(alog_ub[0], "NORM")
+                                    vf_compute_gating(
+                                        alog_ub, dtb_ub, b_ub, a_ub, gc_ub, beta_ub
                                     )
-                                    neg_exp_al = S.vneg(S.vexp(al_v, m_g), m_g)
-                                    db_v = (
-                                        S.vcvt(
-                                            S.vld(dtb_ub[0], "UNPK_B16"),
-                                            "float32",
-                                            m_g,
-                                        )
-                                        if dt_bias_dtype == "bfloat16"
-                                        else S.vld(dtb_ub[0], "NORM")
-                                    )
-                                    gc_acc = S.alloc_local((1,), "float32")
-                                    gc_acc[0] = S.vdup(T.float32(0.0), "float32", m_g)
-                                    for t in range(k_ver):
-                                        bv = S.vcvt(
-                                            S.vld(b_ub[t, 0], "UNPK_B16"),
-                                            "float32",
-                                            m_g,
-                                        )
-                                        av = S.vcvt(
-                                            S.vld(a_ub[t, 0], "UNPK_B16"),
-                                            "float32",
-                                            m_g,
-                                        )
-                                        sp_in = S.vadd(av, db_v, m_g)
-                                        sp = S.vsel(
-                                            sp_in,
-                                            S.vln(
-                                                S.vadd(
-                                                    one_g, S.vexp(sp_in, m_g), m_g
-                                                ),
-                                                m_g,
-                                            ),
-                                            S.vcmp(sp_in, twenty, m_g, op="gt"),
-                                        )
-                                        gc_acc[0] = S.vadd(
-                                            gc_acc[0], S.vmul(neg_exp_al, sp, m_g), m_g
-                                        )
-                                        beta_t = S.vdiv(
-                                            one_g,
-                                            S.vadd(
-                                                one_g,
-                                                S.vexp(S.vneg(bv, m_g), m_g),
-                                                m_g,
-                                            ),
-                                            m_g,
-                                            precision="ftz_true",
-                                        )
-                                        S.vsts(gc_ub[t, 0], gc_acc[0], m_g, "NORM_B32")
-                                        S.vsts(beta_ub[t, 0], beta_t, m_g, "NORM_B32")
 
                                     s0 = S.alloc_local((2,), "float32")
                                     s1 = S.alloc_local((2,), "float32")
@@ -1692,268 +1497,47 @@ def _compile_gdn_verify_general_kernel(
                                     w2 = S.alloc_local((2,), "float32")
                                     w3 = S.alloc_local((2,), "float32")
 
-                                    # Q Conv1d + SiLU + L2Norm -> q_ub and wq_ub[Q_ROW0 + t]
-                                    for hi in T.unroll(2):
-                                        oi = hi * VL
-                                        s0[hi] = S.vcvt(
-                                            S.vld(q_win_ub[0, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        s1[hi] = S.vcvt(
-                                            S.vld(q_win_ub[1, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        s2[hi] = S.vcvt(
-                                            S.vld(q_win_ub[2, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w0[hi] = S.vcvt(
-                                            S.vld(cwq_ub[0, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w1[hi] = S.vcvt(
-                                            S.vld(cwq_ub[1, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w2[hi] = S.vcvt(
-                                            S.vld(cwq_ub[2, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w3[hi] = S.vcvt(
-                                            S.vld(cwq_ub[3, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                    for t in range(k_ver):
-                                        x0 = S.vcvt(
-                                            S.vld(q_win_ub[3 + t, 0], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        x1 = S.vcvt(
-                                            S.vld(q_win_ub[3 + t, VL], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        acc[0] = S.vmul(s0[0], w0[0], m32)
-                                        acc[1] = S.vmul(s0[1], w0[1], m32)
-                                        S.vmula(acc[0], s1[0], w1[0], m32)
-                                        S.vmula(acc[1], s1[1], w1[1], m32)
-                                        S.vmula(acc[0], s2[0], w2[0], m32)
-                                        S.vmula(acc[1], s2[1], w2[1], m32)
-                                        S.vmula(acc[0], x0, w3[0], m32)
-                                        S.vmula(acc[1], x1, w3[1], m32)
-                                        s0[0], s1[0], s2[0] = s1[0], s2[0], x0
-                                        s0[1], s1[1], s2[1] = s1[1], s2[1], x1
-                                        if has_conv_bias:
-                                            _add_bias_128(acc, cbq_ub, m32)
-                                        q0 = S.vdiv(
-                                            acc[0],
-                                            S.vadd(
-                                                one,
-                                                S.vexp(S.vneg(acc[0], m32), m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                            precision="ftz_true",
-                                        )
-                                        q1 = S.vdiv(
-                                            acc[1],
-                                            S.vadd(
-                                                one,
-                                                S.vexp(S.vneg(acc[1], m32), m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                            precision="ftz_true",
-                                        )
-                                        sq = S.vcadd(
-                                            S.vadd(
-                                                S.vmul(q0, q0, m32),
-                                                S.vmul(q1, q1, m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                        )
-                                        inv_q = S.vdupv(
-                                            S.vdiv(
-                                                one,
-                                                S.vsqrt(
-                                                    S.vadds(sq, l2_eps_s, m32), m32
-                                                ),
-                                                m32,
-                                                precision="ftz_true",
-                                            ),
-                                            m32,
-                                        )
-                                        qn0 = S.vmul(q0, inv_q, m32)
-                                        qn1 = S.vmul(q1, inv_q, m32)
-                                        S.vsts(q_ub[t, 0], qn0, m32, "NORM_B32")
-                                        S.vsts(q_ub[t, VL], qn1, m32, "NORM_B32")
-                                        S.vsts(
-                                            wq_ub[Q_ROW0 + t, 0],
-                                            S.vcvt(qn0, "bfloat16", m32),
-                                            m32,
-                                            "PK_B32",
-                                        )
-                                        S.vsts(
-                                            wq_ub[Q_ROW0 + t, VL],
-                                            S.vcvt(qn1, "bfloat16", m32),
-                                            m32,
-                                            "PK_B32",
-                                        )
-
-                                    # K Conv1d + SiLU + L2Norm -> k_ub, rk_ub
-                                    for hi in T.unroll(2):
-                                        oi = hi * VL
-                                        s0[hi] = S.vcvt(
-                                            S.vld(k_win_ub[0, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        s1[hi] = S.vcvt(
-                                            S.vld(k_win_ub[1, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        s2[hi] = S.vcvt(
-                                            S.vld(k_win_ub[2, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w0[hi] = S.vcvt(
-                                            S.vld(cwk_ub[0, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w1[hi] = S.vcvt(
-                                            S.vld(cwk_ub[1, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w2[hi] = S.vcvt(
-                                            S.vld(cwk_ub[2, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        w3[hi] = S.vcvt(
-                                            S.vld(cwk_ub[3, oi], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                    for t in range(k_ver):
-                                        x0 = S.vcvt(
-                                            S.vld(k_win_ub[3 + t, 0], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        x1 = S.vcvt(
-                                            S.vld(k_win_ub[3 + t, VL], "UNPK_B16"),
-                                            "float32",
-                                            m32,
-                                        )
-                                        acc[0] = S.vmul(s0[0], w0[0], m32)
-                                        acc[1] = S.vmul(s0[1], w0[1], m32)
-                                        S.vmula(acc[0], s1[0], w1[0], m32)
-                                        S.vmula(acc[1], s1[1], w1[1], m32)
-                                        S.vmula(acc[0], s2[0], w2[0], m32)
-                                        S.vmula(acc[1], s2[1], w2[1], m32)
-                                        S.vmula(acc[0], x0, w3[0], m32)
-                                        S.vmula(acc[1], x1, w3[1], m32)
-                                        s0[0], s1[0], s2[0] = s1[0], s2[0], x0
-                                        s0[1], s1[1], s2[1] = s1[1], s2[1], x1
-                                        if has_conv_bias:
-                                            _add_bias_128(acc, cbk_ub, m32)
-                                        k0 = S.vdiv(
-                                            acc[0],
-                                            S.vadd(
-                                                one,
-                                                S.vexp(S.vneg(acc[0], m32), m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                            precision="ftz_true",
-                                        )
-                                        k1 = S.vdiv(
-                                            acc[1],
-                                            S.vadd(
-                                                one,
-                                                S.vexp(S.vneg(acc[1], m32), m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                            precision="ftz_true",
-                                        )
-                                        sq = S.vcadd(
-                                            S.vadd(
-                                                S.vmul(k0, k0, m32),
-                                                S.vmul(k1, k1, m32),
-                                                m32,
-                                            ),
-                                            m32,
-                                        )
-                                        inv_k = S.vdupv(
-                                            S.vdiv(
-                                                one,
-                                                S.vsqrt(
-                                                    S.vadds(sq, l2_eps_s, m32), m32
-                                                ),
-                                                m32,
-                                                precision="ftz_true",
-                                            ),
-                                            m32,
-                                        )
-                                        kn0 = S.vmul(k0, inv_k, m32)
-                                        kn1 = S.vmul(k1, inv_k, m32)
-                                        S.vsts(k_ub[t, 0], kn0, m32, "NORM_B32")
-                                        S.vsts(k_ub[t, VL], kn1, m32, "NORM_B32")
-                                        S.vsts(
-                                            rk_ub[t, 0],
-                                            S.vcvt(kn0, "bfloat16", m32),
-                                            m32,
-                                            "PK_B32",
-                                        )
-                                        S.vsts(
-                                            rk_ub[t, VL],
-                                            S.vcvt(kn1, "bfloat16", m32),
-                                            m32,
-                                            "PK_B32",
-                                        )
-
-                                    # Shared K@K^T and Q@K^T Gram matrices (k_ver <= 16)
-                                    S.mem_bar("VST_VLD")
-                                    dot_tmp = S.alloc_local((1,), "float32")
-                                    for i_t in range(k_ver):
-                                        qi0 = S.vld(q_ub[i_t, 0], "NORM")
-                                        qi1 = S.vld(q_ub[i_t, VL], "NORM")
-                                        ki0 = S.vld(k_ub[i_t, 0], "NORM")
-                                        ki1 = S.vld(k_ub[i_t, VL], "NORM")
-                                        for j_t in range(i_t + 1):
-                                            kj0 = S.vld(k_ub[j_t, 0], "NORM")
-                                            kj1 = S.vld(k_ub[j_t, VL], "NORM")
-                                            dot_tmp[0] = S.vmul(qi0, kj0, m32)
-                                            S.vmula(dot_tmp[0], qi1, kj1, m32)
-                                            S.vsts(
-                                                qkt_ub[i_t, j_t],
-                                                S.vcadd(dot_tmp[0], m32),
-                                                m1,
-                                                "ONEPT_B32",
-                                            )
-                                            if j_t < i_t:
-                                                dot_tmp[0] = S.vmul(ki0, kj0, m32)
-                                                S.vmula(dot_tmp[0], ki1, kj1, m32)
-                                                S.vsts(
-                                                    kkt_ub[i_t, j_t],
-                                                    S.vcadd(dot_tmp[0], m32),
-                                                    m1,
-                                                    "ONEPT_B32",
-                                                )
+                                    vf_conv1d_silu_l2norm_128(
+                                        q_win_ub,
+                                        cwq_ub,
+                                        cbq_ub if has_conv_bias else cwq_ub,
+                                        q_ub,
+                                        wq_ub,
+                                        Q_ROW0,
+                                        s0,
+                                        s1,
+                                        s2,
+                                        acc,
+                                        w0,
+                                        w1,
+                                        w2,
+                                        w3,
+                                        l2_eps_s,
+                                        one,
+                                        m32,
+                                    )
+                                    vf_conv1d_silu_l2norm_128(
+                                        k_win_ub,
+                                        cwk_ub,
+                                        cbk_ub if has_conv_bias else cwk_ub,
+                                        k_ub,
+                                        rk_ub,
+                                        0,
+                                        s0,
+                                        s1,
+                                        s2,
+                                        acc,
+                                        w0,
+                                        w1,
+                                        w2,
+                                        w3,
+                                        l2_eps_s,
+                                        one,
+                                        m32,
+                                    )
+                                    vf_compute_gram_qk_kk(
+                                        q_ub, k_ub, qkt_ub, kkt_ub, m32, m1
+                                    )
 
                                 T.copy(
                                     rk_ub[0:k_ver, 0:d],
@@ -2057,83 +1641,38 @@ def _compile_gdn_verify_general_kernel(
                                 w1 = S.alloc_local((2,), "float32")
                                 w2 = S.alloc_local((2,), "float32")
                                 w3 = S.alloc_local((2,), "float32")
-                                for hi in T.unroll(2):
-                                    oi = hi * VL
-                                    s0[hi] = S.vcvt(
-                                        S.vld(v_win_ub[0, oi], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    s1[hi] = S.vcvt(
-                                        S.vld(v_win_ub[1, oi], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    s2[hi] = S.vcvt(
-                                        S.vld(v_win_ub[2, oi], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    w0[hi] = S.vcvt(
-                                        S.vld(cwv_ub[0, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                    w1[hi] = S.vcvt(
-                                        S.vld(cwv_ub[1, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                    w2[hi] = S.vcvt(
-                                        S.vld(cwv_ub[2, oi], "UNPK_B16"), "float32", m32
-                                    )
-                                    w3[hi] = S.vcvt(
-                                        S.vld(cwv_ub[3, oi], "UNPK_B16"), "float32", m32
-                                    )
+                                vf_conv1d_init_128(
+                                    v_win_ub, cwv_ub, 0, s0, s1, s2, w0, w1, w2, w3, m32
+                                )
                                 S.mem_bar("VST_VLD")
                                 for t in range(k_ver):
-                                    x0 = S.vcvt(
-                                        S.vld(v_win_ub[3 + t, 0], "UNPK_B16"),
-                                        "float32",
+                                    vf_conv1d_step_silu_128(
+                                        v_win_ub,
+                                        t,
+                                        0,
+                                        cbv_ub if has_conv_bias else cwv_ub,
+                                        s0,
+                                        s1,
+                                        s2,
+                                        acc,
+                                        w0,
+                                        w1,
+                                        w2,
+                                        w3,
+                                        one,
                                         m32,
-                                    )
-                                    x1 = S.vcvt(
-                                        S.vld(v_win_ub[3 + t, VL], "UNPK_B16"),
-                                        "float32",
-                                        m32,
-                                    )
-                                    acc[0] = S.vmul(s0[0], w0[0], m32)
-                                    acc[1] = S.vmul(s0[1], w0[1], m32)
-                                    S.vmula(acc[0], s1[0], w1[0], m32)
-                                    S.vmula(acc[1], s1[1], w1[1], m32)
-                                    S.vmula(acc[0], s2[0], w2[0], m32)
-                                    S.vmula(acc[1], s2[1], w2[1], m32)
-                                    S.vmula(acc[0], x0, w3[0], m32)
-                                    S.vmula(acc[1], x1, w3[1], m32)
-                                    s0[0], s1[0], s2[0] = s1[0], s2[0], x0
-                                    s0[1], s1[1], s2[1] = s1[1], s2[1], x1
-                                    if has_conv_bias:
-                                        _add_bias_128(acc, cbv_ub, m32)
-                                    v0 = S.vdiv(
-                                        acc[0],
-                                        S.vadd(
-                                            one, S.vexp(S.vneg(acc[0], m32), m32), m32
-                                        ),
-                                        m32,
-                                        precision="ftz_true",
-                                    )
-                                    v1 = S.vdiv(
-                                        acc[1],
-                                        S.vadd(
-                                            one, S.vexp(S.vneg(acc[1], m32), m32), m32
-                                        ),
-                                        m32,
-                                        precision="ftz_true",
                                     )
                                     bt_v = S.vld(beta_head_ub[t], "BRC_B32")
                                     bet_v = S.vld(be_head_ub[t], "BRC_B32")
                                     S.vsts(
-                                        vs_ub[t, 0], S.vmul(v0, bt_v, m32), m32, "NORM_B32"
+                                        vs_ub[t, 0],
+                                        S.vmul(acc[0], bt_v, m32),
+                                        m32,
+                                        "NORM_B32",
                                     )
                                     S.vsts(
                                         vs_ub[t, VL],
-                                        S.vmul(v1, bt_v, m32),
+                                        S.vmul(acc[1], bt_v, m32),
                                         m32,
                                         "NORM_B32",
                                     )
@@ -2151,7 +1690,6 @@ def _compile_gdn_verify_general_kernel(
                                     )
 
                                 # 3) Exact vector forward substitution T = (I + L)^{-1} (k_ver <= 16)
-                                # Use compact runtime loops over T_ub (O(1) TIR size => fast compile for all k_ver).
                                 if k_ver > 1:
                                     t_acc = S.alloc_local((1,), "float32")
                                     S.vsts(T_ub[0, 0], zero_v, m_kv, "NORM_B32")
