@@ -8,11 +8,11 @@
 | `triton_cann920` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
-`triton_cann920` requires CANN 9.2.x; selecting it explicitly on another release raises `RuntimeError`.
+`triton_cann920` requires CANN >= 9.2.0. Selecting it explicitly on an older release raises `RuntimeError`.
 
 ## Signature
 
-`auto` selects `triton_cann920` on CANN 9.2.x and `triton` on other releases.
+`auto` selects `triton_cann920` on CANN >= 9.2.0 and `triton` on older releases.
 
 ```python
 from sgl_kernel_npu.operators.moe import solve_ipm
@@ -54,7 +54,7 @@ All tensors must be on the same NPU device and contiguous.
 | `c` | Tensor | `Required` | Float32 [NV] objective coefficients; the last entry is the large penalty that removes the sink variable. |
 | `num_iters` | int | `5` | Number of barrier iterations; `0` returns the all-`0.5` sentinel. |
 | `result` | Tensor \| None | `None` | Optional writable float32 [NV] output buffer. A fresh tensor is allocated when omitted. |
-| `impl` | str | `'auto'` | auto selects triton_cann920 on CANN 9.2.x and triton otherwise; explicit backend selection. |
+| `impl` | str | `'auto'` | auto selects triton_cann920 on CANN >= 9.2.0 and triton on older releases. Supports explicit backend selection. |
 
 | Return | Type | Description |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ All tensors must be on the same NPU device and contiguous.
 ## triton_cann920 backend
 
 - Same algorithm and contract as `triton`, but the forward and backward elimination sweeps are fully unrolled with `tl.static_range` and the launcher is cached, which is cheap to compile on CANN 9.2.x.
-- `auto` selects this backend on CANN 9.2.x; an explicit request on another release is rejected before launch.
+- `auto` selects this backend on CANN >= 9.2.0. An explicit request on an older release is rejected before launch.
 - The same resident and broadcast tile budget checks run before launch.
 
 ## torch_native backend

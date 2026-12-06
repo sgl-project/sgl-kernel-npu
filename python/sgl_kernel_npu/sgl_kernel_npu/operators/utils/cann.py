@@ -21,3 +21,8 @@ def detect_cann_version():
             if match:
                 return match[1]
     raise RuntimeError("Cannot read an exact CANN release from SDK version metadata")
+
+
+def cann_version_at_least(version, minimum):
+    """Compare a detected CANN release with a (major, minor, patch) minimum."""
+    return tuple(map(int, version.split("."))) >= minimum
