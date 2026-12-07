@@ -91,5 +91,6 @@ HBM pages. The v2 kernel accepts LI order within each query.
 python3 -m pytest -q tests/python/operators/attention/test_fused_quant_scatter_copy_sparse_flash_attention_v2.py
 ```
 
-The tests cover the eager PyTorch reference, host scheduling rules, and
-arch35 Q1/Q4 short-resident staging in eager mode and graph replay.
+The arch35 suite covers Q1 and Q4 short-resident staging in eager execution and
+graph replay, plus Q1 sparse miss writeback. Each replay step checks the resident
+cache, attention output, and resident extent against independent reference buffers.
