@@ -1,11 +1,17 @@
 # build_ragged_verify_window_triton
 
+> **说明：** 本算子是为绕过 `arch22` 上 AscendNPU-IR / BiSheng Triton 编译器在使用
+> `tl.where` 选择 `int64` token 时的缺陷而临时新增的兼容算子（参见
+> [AscendNPU-IR#1153](https://gitcode.com/Ascend/AscendNPU-IR/issues/1153) 与
+> [AscendNPU-IR!5738](https://gitcode.com/Ascend/AscendNPU-IR/pull/5738/discuss)）。
+> 待上游 Triton 修复合入并更新版本后，本算子可以删除。
+
 ## 芯片支持
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 未验证 | 未验证 |
-| `ascendc` | 未实现 | 未实现 |
+| `triton` | 支持 | 未验证 |
+| `torch_native` | 支持 | 未验证 |
 
 默认 `impl="auto"` 与 `triton` 注册到同一入口。注册成功不代表所有芯片均已完成验证。
 

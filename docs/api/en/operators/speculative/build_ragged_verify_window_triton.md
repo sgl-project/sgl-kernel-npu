@@ -1,11 +1,18 @@
 # build_ragged_verify_window_triton
 
+> **Note:** This operator is a temporary NPU workaround for an AscendNPU-IR /
+> BiSheng Triton compiler issue on `arch22` when selecting `int64` tokens with
+> `tl.where` (see [AscendNPU-IR#1153](https://gitcode.com/Ascend/AscendNPU-IR/issues/1153)
+> and [AscendNPU-IR!5738](https://gitcode.com/Ascend/AscendNPU-IR/pull/5738/discuss)).
+> Once the upstream Triton fix lands and is adopted, this operator can be
+> removed.
+
 ## Hardware support
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Unverified | Unverified |
-| `ascendc` | Not implemented | Not implemented |
+| `triton` | Supported | Unverified |
+| `torch_native` | Supported | Unverified |
 
 The default `impl="auto"` selects the same implementation as `"triton"`.
 Registration does not establish hardware validation; the table records the
