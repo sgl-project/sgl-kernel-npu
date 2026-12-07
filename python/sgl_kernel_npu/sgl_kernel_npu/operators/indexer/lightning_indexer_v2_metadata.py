@@ -1,4 +1,4 @@
-"""Bundled ops-transformer interface for arch22 (A3)."""
+"""Bundled ops-transformer interface for arch22."""
 
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
@@ -55,7 +55,7 @@ def lightning_indexer_v2_metadata(
 ):
     """Build opaque 1D int32 scheduling data (optional on A3; enables the A3 fast path when eligible).
 
-    The default auto implementation uses bundled CANN 9.2.0 and 9.3.0 on A3.
+    The default auto implementation uses bundled CANN 9.2.0 and 9.3.0 on arch22.
 
     Args:
         num_heads_q (int): Number of query heads, in 1..64.

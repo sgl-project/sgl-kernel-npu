@@ -1,4 +1,4 @@
-"""Bundled ops-transformer interface for arch22 (A3)."""
+"""Bundled ops-transformer interface for arch22."""
 
 import torch
 
@@ -76,7 +76,7 @@ def lightning_indexer_v2(
 ):
     """Select weighted ReLU query/key TopK and optional candidate blocks.
 
-    The default auto implementation uses bundled CANN 9.2.0 and 9.3.0 operators on A3.
+    The default auto implementation uses bundled CANN 9.2.0 and 9.3.0 operators on arch22.
 
     Args:
         q (Tensor): Contiguous fp16/bf16 [B,Q,H,128] or TND [Tq,H,128].
