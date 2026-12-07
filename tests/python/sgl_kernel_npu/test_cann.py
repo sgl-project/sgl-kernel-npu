@@ -3,16 +3,21 @@ from runpy import run_path
 
 import pytest
 
-SOURCE = (
+RUNTIME_SOURCE = (
     Path(__file__).resolve().parents[3]
     / "python/sgl_kernel_npu/sgl_kernel_npu/operators/utils/cann.py"
 )
+BUILD_SOURCE = (
+    Path(__file__).resolve().parents[3]
+    / "python/sgl_kernel_npu/build_tools/third_party.py"
+)
 
 
-@pytest.fixture
-def detect_cann_version(monkeypatch, tmp_path):
+@pytest.fixture(params=[RUNTIME_SOURCE, BUILD_SOURCE], ids=["runtime", "build"])
+def detect_cann_version(request, monkeypatch, tmp_path):
     monkeypatch.setenv("ASCEND_HOME_PATH", str(tmp_path))
-    return run_path(str(SOURCE))["detect_cann_version"]
+    monkeypatch.syspath_prepend(str(BUILD_SOURCE.parent.parent))
+    return run_path(str(request.param))["detect_cann_version"]
 
 
 @pytest.mark.parametrize(
