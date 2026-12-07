@@ -93,7 +93,7 @@ def pool_key_indexer(
     """Select pooled top-k token indices and append the incomplete tail.
 
     With CANN 9.2.0 and 9.3.0, ``auto`` and ``cann_ops_transformer`` use
-    the bundled binding on A3 and the system CANN binding on A5.
+    the bundled binding on arch22 and the system CANN binding on arch35.
     ``torch_native`` is an independent reference for BSND/BSND and TND/{TND, PA_BBND}.
     ``pool_tail_k`` requires an int64 Tensor on CPU or NPU; ``actual_seq_*``
     accept the same Tensor inputs or None when optional for the layout.

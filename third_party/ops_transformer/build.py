@@ -32,7 +32,11 @@ def configure(config, jobs):
 
 
 def _isolate_python_bindings(source, namespaces, name, vendor_name, *, op_builder):
-    """Rewrite Torch references without renaming unrelated Python strings."""
+    """Give staged bindings private Torch registrations and JIT cache names.
+
+    The system and bundled CANN 9.3 bindings can register the same operators.
+    Rewrite the relevant AST spans so both packages can load in one process.
+    """
     nodes = list(ast.walk(ast.parse(source)))
     library_calls = {"torch.library.Library"}
     jit_calls = {"torch.utils.cpp_extension.load"}

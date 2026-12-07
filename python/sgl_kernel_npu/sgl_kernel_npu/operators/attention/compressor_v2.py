@@ -61,7 +61,8 @@ def compressor_v2(
 ):
     """Compress completed token groups and update state_cache in place.
 
-    The default auto implementation uses bundled CANN 9.2.0 and 9.3.0 operators on A3 and A5.
+    The default auto implementation uses bundled CANN 9.2.0 and 9.3.0
+    operators on arch22 and arch35.
 
     Args:
         x (Tensor): Contiguous fp16/bf16 [B,S,H] or packed [T,H] activations.
