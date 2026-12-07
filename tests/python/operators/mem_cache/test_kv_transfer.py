@@ -1,7 +1,8 @@
 """Split-KV public API: exact D2H/all-layer and H2D/per-layer copies.
 
 Run on NPU with a matching MemFabric host-registration installation.
-Both --impl=auto and --impl=ascendc_aiv use the in-tree AIV kv_exchange operator.
+With this MF fixture, --impl=auto uses AICPU metadata for H2D and AIV kv_exchange
+for D2H. --impl=ascendc_aiv selects AIV kv_exchange in both directions.
 Production dimensions below are borrowed from GLM-5.2, rather than asserted to
 be a captured service call.
 """
@@ -140,18 +141,22 @@ def operators(configure_npu):
 
 
 @pytest.fixture
-def offload_runtime():
+def offload_runtime(mf_local_device):
     from memfabric_hybrid import offload
     from sgl_kernel_npu.operators.mem_cache.memfabric.host_memory import (
         set_memfabric_pool,
         uninitialize_host_memory,
     )
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
     pool = offload.Offload()
     config = offload.OffloadConfig()
-    config.device_id = torch.npu.current_device()
+    config.device_id = mf_local_device
     config.reserve_size = 8 << 30
     config.alloc_size = 8 << 30
+    if get_hardware().generation == Generation.ARCH35:
+        # A5 local AICPU offload uses URMA for host/device transfers.
+        config.executor = offload.Executor.AICPU
     config.flags = 0
     config.scene = offload.Scene.LOCAL
     ret = pool.initialize(config)

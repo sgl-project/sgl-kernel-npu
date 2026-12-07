@@ -47,7 +47,7 @@ sgl_register_operator(
 )
 ```
 
-- `EXECUTION_UNIT` selects the execution unit: `AICORE`, `AICPU` or `HOST`.
+- ELU uses `EXECUTION_UNIT AICORE`. For the fields accepted by `AICORE`, `AICPU`, `HOST` and `CCE`, see the [CMake reference for `csrc` operators](csrc_operator_cmake.md).
 - `CANN_OP_TYPE` is the operator type used by GE and by the generated ACLNN
   interface (`SglElu` produces `aclnnSglElu*` and `aclnn_sgl_elu.h`).
 - `SUPPORTED_ARCHS` limits the operator to the architectures that were really

@@ -153,3 +153,33 @@ def test_layer_norm_preallocated_output(dtype):
         rtol=0,
     )
     torch.testing.assert_close(x, x_before, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "rows,size,rms,dtype",
+    [
+        pytest.param(1, 32, False, torch.float32, id="grouped-layernorm"),
+        pytest.param(8192, None, True, torch.bfloat16, id="gated-rmsnorm-prefill"),
+    ],
+)
+def test_layer_norm_without_statistics(rows, size, rms, dtype):
+    from sgl_kernel_npu.operators.norm import layer_norm_fwd
+
+    x, weight, bias, z = generate_test_data(dtype, rows, True, not rms, True)
+    out = torch.empty_like(x)
+    executor = check_accuracy(
+        layer_norm_fwd,
+        args=(x, weight, bias, 1e-6),
+        kwargs={
+            "z": z,
+            "group_size": size,
+            "is_rms_norm": rms,
+            "out": out,
+            "return_stats": False,
+        },
+        mutable_kwargs=("out",),
+    )
+    actual, mean, rstd = executor()
+    assert actual is out
+    assert mean is None and rstd is None
+    check_performance(executor)
