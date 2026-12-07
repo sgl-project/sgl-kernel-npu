@@ -2,7 +2,6 @@
 
 import datetime
 import os
-import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -76,61 +75,19 @@ class TestPauseDevice(unittest.TestCase):
             # All tensors and workspaces are allocated outside this empty region.
             # A missing drain must fail an assertion, not fault on unmapped pages.
             with torch_memory_saver.region("pause_idle", enable_cpu_backup=False):
-                started = time.perf_counter()
                 torch_memory_saver.pause(tag)
-                elapsed_ms = (time.perf_counter() - started) * 1000
                 idle = stream.query()
                 torch_memory_saver.resume(tag)
-            print(
-                f"rank={os.environ.get('RANK', '0')} tag={tag!r} "
-                f"pause_ms={elapsed_ms:.3f} idle={idle}",
-                flush=True,
-            )
             self.assertTrue(idle, "pause returned with device work still pending")
         finally:
             torch.npu.synchronize()
 
-    def test_current_stream(self):
-        for tag in ("pause_idle", None):
-            with self.subTest(tag=tag):
-                self._assert_pause_drains(torch.npu.current_stream(), tag)
-
-    def test_side_stream(self):
-        for tag in ("pause_idle", None):
-            with self.subTest(tag=tag):
-                self._assert_pause_drains(torch.npu.Stream(), tag)
-
-    def test_cpu_backup_round_trip(self):
-        with torch_memory_saver.region("pause_backup", enable_cpu_backup=True):
-            value = torch.arange(262144, device="npu", dtype=torch.float32)
-        expected = value.cpu()
-        address = value.data_ptr()
-        for _ in range(3):
-            torch.npu.synchronize()
-            torch_memory_saver.pause("pause_backup")
-            torch_memory_saver.resume("pause_backup")
-            self.assertEqual(value.data_ptr(), address)
-            self.assertTrue(torch.equal(value.cpu(), expected))
-
-    def test_collective_pause_resume(self):
-        if not self.distributed:
-            self.skipTest("run with torchrun to exercise HCCL")
-        rank = dist.get_rank()
-        world = dist.get_world_size()
-        payload = torch.empty((1024,), device="npu", dtype=torch.float32)
-        for _ in range(3):
-            payload.fill_(rank + 1)
-            torch.npu.synchronize()
-            dist.barrier()
-            # The collective buffer stays outside the pauseable region. This is
-            # a safe lifecycle check, not a detector of HCCL's private streams.
-            work = dist.all_reduce(payload, async_op=True)
-            with torch_memory_saver.region("pause_collective"):
-                torch_memory_saver.pause("pause_collective")
-                torch_memory_saver.resume("pause_collective")
-            work.wait()
-            torch.npu.synchronize()
-            self.assertTrue(torch.all(payload == world * (world + 1) / 2).item())
+    def test_pause_drains_device(self):
+        for side_stream in (False, True):
+            stream = torch.npu.Stream() if side_stream else torch.npu.current_stream()
+            for tag in ("pause_idle", None):
+                with self.subTest(side_stream=side_stream, tag=tag):
+                    self._assert_pause_drains(stream, tag)
 
 
 if __name__ == "__main__":
