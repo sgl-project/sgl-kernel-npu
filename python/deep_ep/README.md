@@ -306,6 +306,30 @@ python3 tests/python/deepep/test_normal_and_low_latency.py --num-processes=8
 bash tests/python/deepep/run_test_internode.sh
 ```
 
+### DeepEP-Ascend Performance
+
+#### Normal Kernels with Pure HCCS
+
+We test normal kernels on A3 384 SuperPOD, following the DeepSeek-V3/R1 pretraining setting (4096 tokens per batch, 7168 hidden size, top-8 experts, INT8 dispatching and BF16 combining).
+
+| Type      | Dispatch #EP | Bottleneck bandwidth | Combine #EP | Bottleneck bandwidth |
+| --------- | ------------ | -------------------- | ----------- | -------------------- |
+| Intranode | 8            | 146 GB/s (HCCS)      | 8           | 125 GB/s (HCCS)      |
+| Intranode | 16           | 107 GB/s (HCCS)      | 16          | 103 GB/s (HCCS)      |
+| Intranode | 32           | 102 GB/s (HCCS)      | 32          | 95 GB/s (HCCS)       |
+| Intranode | 64           | 81 GB/s (HCCS)       | 64          | 91 GB/s (HCCS)       |
+| Intranode | 128          | 57 GB/s (HCCS)       | 128         | 81 GB/s (HCCS)       |
+
+#### Low-Latency Kernels with Pure HCCS
+
+We test low-latency kernels on A3 384 SuperPOD, following a typical DeepSeek-V3/R1 production setting (128 tokens per batch, 7168 hidden size, top-8 experts, INT8 dispatching and BF16 combining).
+
+| Dispatch #EP | Latency | Bandwidth      | Combine #EP | Latency | Bandwidth       |
+| ------------ | ------- | -------------- | ----------- | ------- | --------------- |
+| 8            | 132 us  | 58 GB/s (HCCS) | 8           | 126 us  | 116 GB/s (HCCS) |
+| 16           | 139 us  | 55 GB/s (HCCS) | 16          | 135 us  | 109 GB/s (HCCS) |
+| 32           | 153 us  | 49 GB/s (HCCS) | 32          | 151 us  | 97 GB/s (HCCS)  |
+
 ### CI coverage and A2 multi-node status
 
 - The [PR workflow](../../.github/workflows/pr-test-deepep-npu.yml) validates A2/A3 on CANN 9.0.0 and 9.1.0, and A5 on 9.1.0. The [daily workflow](../../.github/workflows/daily-build-test.yml) covers A2/A3 on 9.0.0 and 9.1.0.

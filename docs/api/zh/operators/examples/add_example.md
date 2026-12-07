@@ -8,7 +8,7 @@
 | `torch_native` | 支持 | 支持 |
 
 `auto` 是 `aicpu` 的别名，不算独立实现。请安装与设备架构匹配、且通过 `--ops`
-选择了 `add_example` 的 wheel。构建方式见[构建安装说明](../../../../../python/sgl_kernel_npu/README.md#building-and-installing-aicpu-operators)。
+选择了 `add_example` 的 wheel。构建方式见[构建安装说明](../../../../build_zh.md#aicpu)。
 
 ## 函数原型
 

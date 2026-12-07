@@ -21,6 +21,7 @@ def _triton_impl(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
+    return_stats=True,
 ):
     global _triton_fn
     if _triton_fn is None:
@@ -39,6 +40,7 @@ def _triton_impl(
         norm_before_gate,
         is_rms_norm,
         activation,
+        return_stats=return_stats,
     )
 
 
@@ -54,6 +56,7 @@ def _torch_native_impl(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
+    return_stats=True,
 ):
     global _torch_native_fn
     if _torch_native_fn is None:
@@ -67,10 +70,14 @@ def _torch_native_impl(
     output = torch.empty_like(x) if out is None else out
     mean = (
         None
-        if is_rms_norm
+        if is_rms_norm or not return_stats
         else torch.empty((groups * rows,), device=x.device, dtype=torch.float32)
     )
-    rstd = torch.empty((groups * rows,), device=x.device, dtype=torch.float32)
+    rstd = (
+        torch.empty((groups * rows,), device=x.device, dtype=torch.float32)
+        if return_stats
+        else None
+    )
     # activation is accepted but ignored by the original kernel; gating is always SiLU.
     _torch_native_fn(
         x.reshape(rows, groups, size),
@@ -79,7 +86,7 @@ def _torch_native_impl(
         None if z is None else z.reshape(rows, groups, size),
         output.view(rows, groups, size),
         None if mean is None else mean.view(groups, rows).transpose(0, 1),
-        rstd.view(groups, rows).transpose(0, 1),
+        None if rstd is None else rstd.view(groups, rows).transpose(0, 1),
         eps,
         norm_before_gate,
         is_rms_norm,
@@ -99,8 +106,9 @@ def layer_norm_fwd(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
+    return_stats=True,
     *,
-    impl="auto"
+    impl="auto",
 ):
     """Grouped LayerNorm or RMSNorm with optional affine bias and SiLU gating.
 
@@ -110,7 +118,8 @@ def layer_norm_fwd(
     argument is accepted but ignored: the kernel always uses SiLU for z.
 
     Return (out, mean, rstd), with FP32 statistics flattened in group-major
-    order. mean is None for RMSNorm. A supplied out is written in place and
+    order. mean is None for RMSNorm. Both statistics are None when
+    return_stats=False. A supplied out is written in place and
     returned by identity. impl selects auto (Triton), triton, or torch_native."""
     rows, hidden = x.shape
     size = hidden if group_size is None else group_size
@@ -143,4 +152,5 @@ def layer_norm_fwd(
         norm_before_gate,
         is_rms_norm,
         activation,
+        return_stats=return_stats,
     )
