@@ -44,7 +44,7 @@ def swiglu_quant(
 | `need_quant` | bool | `True` | 为 true 时返回 INT8 数值及 FP32 逐行 scale。 |
 | `do_limit` | bool | `False` | 在乘法前截断 SiLU(gate) 和 up。 |
 | `limit` | float | `7.0` | 截断幅度。 |
-| `clamp_before_silu` | bool | `False` | 在 SiLU 前对 gate 做上界截断，对 up 做双边截断。优先于 `do_limit`。Triton 融合路径要求 A3（arch22）。 |
+| `clamp_before_silu` | bool | `False` | 在 SiLU 前对 gate 做上界截断，对 up 做双边截断。优先于 `do_limit`。 |
 | `impl` | str | `'auto'` | auto 选择 triton；可显式选择后端。 |
 
 | 返回值 | 类型 | 说明 |

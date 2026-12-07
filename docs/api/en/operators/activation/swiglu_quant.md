@@ -44,7 +44,7 @@ All tensors must be on the same NPU device.
 | `need_quant` | bool | `True` | Return INT8 values and FP32 row scales when true. |
 | `do_limit` | bool | `False` | Clamp SiLU(gate) and up before multiplication. |
 | `limit` | float | `7.0` | Clamp magnitude. |
-| `clamp_before_silu` | bool | `False` | Clamp gate before SiLU and up on both sides. Takes precedence over `do_limit`. The fused Triton path requires A3 (arch22). |
+| `clamp_before_silu` | bool | `False` | Clamp gate before SiLU and up on both sides. Takes precedence over `do_limit`. |
 | `impl` | str | `'auto'` | auto selects triton; explicit backend selection. |
 
 | Return | Type | Description |

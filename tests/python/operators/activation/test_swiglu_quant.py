@@ -87,7 +87,8 @@ def test_swiglu_quant_partial_buffer(do_limit):
 
 
 @pytest.mark.extra_checks
-def test_clamp_before_silu_rejects_oversized_input():
+@pytest.mark.parametrize("positional", [False, True], ids=["keyword", "positional"])
+def test_clamp_before_silu_rejects_oversized_input(positional):
     pytest.importorskip("triton.language.extra.cann.extension")
     from sgl_kernel_npu.operators.activation import swiglu_quant
 
@@ -96,7 +97,10 @@ def test_clamp_before_silu_rejects_oversized_input():
         pytest.skip("The width limit applies to the Triton implementation")
     x, counts = generate_data((1, 16386), full=True)
     with pytest.raises(ValueError, match=r"up to 16384 total columns .* got 16386"):
-        swiglu_quant(x, counts, 1, clamp_before_silu=True, impl=impl)
+        if positional:
+            swiglu_quant(x, counts, 1, True, False, 7.0, True, impl=impl)
+        else:
+            swiglu_quant(x, counts, 1, clamp_before_silu=True, impl=impl)
 
 
 def replay_groups(rows, group_list_type):
@@ -226,8 +230,8 @@ def test_clamp_before_silu_half_integer_rounding():
     from sgl_kernel_npu.operators.activation import swiglu_quant
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
-    if get_hardware().generation != Generation.ARCH22:
-        pytest.skip("A3 clipped SwiGLU")
+    if get_hardware().generation not in (Generation.ARCH22, Generation.ARCH35):
+        pytest.skip("Clipped SwiGLU rounding requires A3 or A5")
 
     x, counts = generate_rounding_data()
     executor = check_accuracy(
