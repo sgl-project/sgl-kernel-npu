@@ -4,7 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .move_kv_cache_rows import _move_cache_rows, _page_rows
+from .mem_cache_utils import move_cache_rows, page_rows
 
 
 @triton.jit
@@ -87,20 +87,25 @@ def move_mla_kv_cache(
     ND needs no physical index expansion.
     """
     count = src_loc.numel()
+    if tgt_loc.numel() != count:
+        raise ValueError("Source and target location counts must match.")
     if count == 0:
         return
-    if tgt_loc.numel() != count:
-        raise ValueError("MLA source and target location counts must match.")
     src_loc, tgt_loc = src_loc.reshape(-1), tgt_loc.reshape(-1)
     if use_fia_nz:
-        k_tiles, r_tiles = k_cache.shape[-1] // 16, rope_cache.shape[-1] // 16
+        # FIA packs the last dimension in groups of 16 elements in NZ format.
+        nz_tile_width = 16
+        k_tiles = k_cache.shape[-1] // nz_tile_width
+        r_tiles = rope_cache.shape[-1] // nz_tile_width
         k_count, r_count = count * k_tiles, count * r_tiles
         # Keep zero-offset outputs for the native NPU index operators.
         k_src, k_dst, r_src, r_dst = [
             torch.empty(n, dtype=torch.int64, device=src_loc.device)
             for n in (k_count, k_count, r_count, r_count)
         ]
-        _mla_move_indices_kernel[(triton.cdiv(max(k_count, r_count), 256),)](
+        # Bound the physical-index vectors per program independently of the move count.
+        block = 256
+        _mla_move_indices_kernel[(triton.cdiv(max(k_count, r_count), block),)](
             src_loc,
             tgt_loc,
             k_src,
@@ -117,13 +122,15 @@ def move_mla_kv_cache(
                 page_size.bit_length() - 1 if page_size & (page_size - 1) == 0 else -1
             ),
             LARGE_SLOTS=k_cache.shape[1] * page_size > 2**31,
-            BLOCK=256,
+            BLOCK=block,
         )
-        k_rows = k_cache.view(torch.bfloat16).view(k_cache.shape[0], -1, 16)
-        r_rows = rope_cache.view(torch.bfloat16).view(rope_cache.shape[0], -1, 16)
+        k_rows = k_cache.view(torch.bfloat16).view(k_cache.shape[0], -1, nz_tile_width)
+        r_rows = rope_cache.view(torch.bfloat16).view(
+            rope_cache.shape[0], -1, nz_tile_width
+        )
         k_rows.index_copy_(1, k_dst, k_rows.index_select(1, k_src))
         r_rows.index_copy_(1, r_dst, r_rows.index_select(1, r_src))
     else:
-        k_rows = _page_rows(k_cache)
-        r_rows = _page_rows(rope_cache)
-        _move_cache_rows(k_rows, r_rows, tgt_loc, src_loc, count)
+        move_cache_rows(
+            page_rows(k_cache), page_rows(rope_cache), tgt_loc, src_loc, count
+        )

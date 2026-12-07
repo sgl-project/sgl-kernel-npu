@@ -19,7 +19,7 @@ def reconstruct_indices_from_tree_mask(tree_mask, verified_seq_len, positions, r
 
 ## Description
 
-Reconstruct depth positions, global indices and local first-child and next-sibling links from a parent-ordered ancestry mask. Missing links are -1.
+Reconstruct positions, global indices, and local tree links from a parent-ordered ancestry mask. For node `j` in request `b`, its depth is the number of ancestors with indices smaller than `j`. Its position is `verified_seq_len[b] + depth`, and its global slot is `b * D + j`. A child or sibling that is absent has link value `-1`.
 
 ## Parameters and return value
 

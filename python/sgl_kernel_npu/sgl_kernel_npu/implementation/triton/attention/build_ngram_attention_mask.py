@@ -19,16 +19,17 @@ def _build_ngram_attention_mask_kernel(
     keys = tl.program_id(2) * BLOCK + tl.arange(0, BLOCK)
     prefix = tl.load(prefix_lens + batch)
     draft_key = keys - prefix
-    # Keep masked-off load addresses within the tree storage.
+    # Load only from the current tree row, including lanes outside the draft.
     safe_draft_key = tl.minimum(tl.maximum(draft_key, 0), D - 1)
+    tree_bytes = tree_mask.to(tl.pointer_type(tl.uint8))
     ancestor = tl.load(
-        tree_mask + batch * D * D + query * D + safe_draft_key,
-        mask=(draft_key >= 0) & (draft_key < D) & (keys < KV_LEN),
-        other=0,
+        tree_bytes + batch * D * D + query * D + safe_draft_key,
     )
     # NGRAM uses True=allowed; FIA uses True=blocked. Prefix and ancestors
     # remain visible; sibling branches and unused page slots are blocked.
-    blocked = (keys >= prefix) & (ancestor == 0)
+    # Apply the draft boundary separately from the byte load so an unaligned
+    # prefix does not require a dynamically masked boolean gather.
+    blocked = (draft_key >= 0) & ((draft_key >= D) | (ancestor == 0))
     tl.store(out + (batch * D + query) * KV_LEN + keys, blocked, keys < KV_LEN)
 
 
@@ -46,7 +47,9 @@ def build_ngram_attention_mask(
         device=tree_mask.device,
     )
     if bs:
+        # Tile the KV axis so long contexts do not grow the per-program buffers.
+        block = 256
         _build_ngram_attention_mask_kernel[
-            (bs, draft_token_num, triton.cdiv(padded_kv_len, 256))
-        ](tree_mask, prefix_lens, out, draft_token_num, padded_kv_len, 256)
+            (bs, draft_token_num, triton.cdiv(padded_kv_len, block))
+        ](tree_mask, prefix_lens, out, draft_token_num, padded_kv_len, block)
     return out

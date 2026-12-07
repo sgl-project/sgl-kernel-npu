@@ -19,7 +19,7 @@ def verify_ngram_tree_greedy(predicts, accept_index, accept_token_num, candidate
 
 ## 功能说明
 
-沿匹配的子节点和兄弟节点遍历，直到不匹配、叶节点或接受宽度限制；写入根节点和已接受的全局位置、草稿接受数及最后的目标预测，未写入的输出保持原值。
+在请求 `b` 的节点 `j`，用 `retrive_index[b, j]` 从平铺的 `target_predict` 读取目标预测，再按兄弟节点链接顺序接受第一个 token 与该预测相同的子节点。找不到匹配子节点或已接受 `S - 1` 个草稿 token 时停止。写入根节点和已接受的全局槽、草稿接受数及最后的目标预测，未写入的输出保持原值。
 
 ## 参数与返回值
 
@@ -43,7 +43,7 @@ def verify_ngram_tree_greedy(predicts, accept_index, accept_token_num, candidate
 
 ## triton 后端
 
-Triton 内核实现。
+在设备端沿子节点和兄弟节点链接遍历，接受缓冲区宽度为 1 时只处理根节点。
 
 ## torch_native 后端
 

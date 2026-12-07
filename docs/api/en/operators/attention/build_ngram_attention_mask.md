@@ -19,15 +19,15 @@ def build_ngram_attention_mask(tree_mask, prefix_lens, draft_token_num, padded_k
 
 ## Description
 
-Build a paged FIA mask: True blocks attention. Prefix and tree ancestors are visible; siblings and unused tail slots are blocked.
+Build a paged FIA mask where `True` blocks attention. For batch row `b` with prefix length `p = prefix_lens[b]`, query node `q` can attend to key `k` when `k < p` or when `p <= k < p + D` and `tree_mask[b, q, k - p]` is `True`. Every other key is masked, including unused tail slots.
 
 ## Parameters and return value
 
 | Parameter | Type, shape and constraints |
 | --- | --- |
-| `tree_mask` | Contiguous bool `[B,D,D]` or flat; `True` marks an ancestor, including the node itself. |
-| `prefix_lens` | Contiguous int32/int64 `[B]`; visible prefix lengths. |
-| `draft_token_num` | int `D`; tree width including the root. |
+| `tree_mask` | Contiguous bool `[B,D,D]` or `[B*D*D]`; `True` marks an ancestor, including the node itself. |
+| `prefix_lens` | Contiguous int32/int64 `[B]`; nonnegative visible prefix lengths. |
+| `draft_token_num` | Positive int `D`; tree width including the root. |
 | `padded_kv_len` | int; padded key width, at least max prefix + `D` for a nonempty batch. |
 | `impl` | str; `auto`, `triton`, or `torch_native` (default `auto`). |
 

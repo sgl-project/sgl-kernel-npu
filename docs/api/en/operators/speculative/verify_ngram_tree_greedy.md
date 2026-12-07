@@ -19,7 +19,7 @@ def verify_ngram_tree_greedy(predicts, accept_index, accept_token_num, candidate
 
 ## Description
 
-Follow matching children and siblings until mismatch, leaf, or acceptance width. Write the root and accepted global slots, count accepted drafts, and write the final target prediction. Unwritten output entries remain unchanged.
+At node `j` in request `b`, use `retrive_index[b, j]` to look up the target prediction in flattened `target_predict`. Accept the first child whose candidate equals that prediction, following sibling links in order. Stop when no child matches or when `S - 1` draft tokens have been accepted. Write the root and accepted global slots, the draft count, and the final target prediction. Unwritten output entries remain unchanged.
 
 ## Parameters and return value
 

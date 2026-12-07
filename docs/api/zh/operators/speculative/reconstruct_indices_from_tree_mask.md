@@ -19,7 +19,7 @@ def reconstruct_indices_from_tree_mask(tree_mask, verified_seq_len, positions, r
 
 ## 功能说明
 
-根据父节点在前的祖先掩码重建深度位置、全局索引及局部首子节点和下一兄弟节点链接；缺失链接为 -1。
+根据父节点在前的祖先掩码重建位置、全局索引和局部链接。请求 `b` 中节点 `j` 的深度 `depth` 等于索引小于 `j` 的祖先数，位置为 `verified_seq_len[b] + depth`，全局槽为 `b * D + j`。缺失的子节点或兄弟节点链接记为 `-1`。
 
 ## 参数与返回值
 
@@ -43,7 +43,7 @@ def reconstruct_indices_from_tree_mask(tree_mask, verified_seq_len, positions, r
 
 ## triton 后端
 
-Triton 内核实现。
+单次 kernel launch 从紧凑掩码计算位置、全局槽、首子节点和下一个兄弟节点。
 
 ## torch_native 后端
 

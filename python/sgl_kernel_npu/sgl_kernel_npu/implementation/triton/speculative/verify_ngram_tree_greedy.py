@@ -34,7 +34,6 @@ def verify_ngram_tree_greedy_kernel(
     tl.store(accept_index + accept_base, last_accepted_idx)
     num_accepted = 0
 
-    current = 0
     child = tl.load(retrive_next_token + base).to(tl.int32)
     while child != -1 and num_accepted < accept_index_stride - 1:
         target_token = tl.load(target_predict + last_accepted_idx)
@@ -52,8 +51,7 @@ def verify_ngram_tree_greedy_kernel(
             num_accepted += 1
             last_accepted_idx = tl.load(retrive_index + base + selected)
             tl.store(accept_index + accept_base + num_accepted, last_accepted_idx)
-            current = selected
-            child = tl.load(retrive_next_token + base + current).to(tl.int32)
+            child = tl.load(retrive_next_token + base + selected).to(tl.int32)
     target_token = tl.load(target_predict + last_accepted_idx)
     tl.store(accept_token_num + req_idx, num_accepted)
     tl.store(predicts + last_accepted_idx, target_token)

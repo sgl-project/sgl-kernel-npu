@@ -6,6 +6,7 @@
 | [geglu](operators/activation/geglu.md) | `ops-nn`, `torch_native` |
 | [swiglu](operators/activation/swiglu.md) | `ops-nn`, `torch_native` |
 | [attention_update](operators/attention/attention_update.md) | `ops-transformer`, `torch_native` |
+| [build_ngram_attention_mask](operators/attention/build_ngram_attention_mask.md) | `triton`、`torch_native` |
 | [flash_attention_qlens](operators/attention/flash_attention_qlens.md) | `ascend-transformer-boost`, `torch_native` |
 | [fused_infer_attention_score](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |
 | [fused_infer_attention_score_out](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |
@@ -30,6 +31,8 @@
 | [kv_rmsnorm_rope_cache](operators/mem_cache/kv_rmsnorm_rope_cache.md) | `ops-transformer`, `torch_native` |
 | [reshape_and_cache](operators/mem_cache/reshape_and_cache.md) | `ascend-transformer-boost`, `torch_native` |
 | [copy_rows_metadata](operators/mem_cache/copy_rows_metadata.md) | `triton`, `torch_native` |
+| [move_kv_cache_rows](operators/mem_cache/move_kv_cache_rows.md) | `triton`、`torch_native` |
+| [move_mla_kv_cache](operators/mem_cache/move_mla_kv_cache.md) | `triton`、`torch_native` |
 | [scatter_nd_update_](operators/mem_cache/scatter_nd_update_.md) | `ops-nn`, `ascendc`, `torch_native` |
 | [scatter_pa_kv_cache](operators/mem_cache/scatter_pa_kv_cache.md) | `ops-transformer`, `torch_native` |
 | [add_rms_norm](operators/norm/add_rms_norm.md) | `ops-nn`, `torch_native` |
@@ -139,11 +142,8 @@
 | [chain_speculative_sampling](operators/speculative/chain_speculative_sampling.md) | `triton`、`torch_native` |
 | [tree_speculative_sampling_target_only](operators/speculative/tree_speculative_sampling_target_only.md) | `triton`、`torch_native` |
 | [verify_tree_greedy](operators/speculative/verify_tree_greedy.md) | `triton`、`torch_native` |
-| [reconstruct_indices_from_tree_mask](operators/speculative/reconstruct_indices_from_tree_mask.md) | `triton`, `torch_native` |
-| [verify_ngram_tree_greedy](operators/speculative/verify_ngram_tree_greedy.md) | `triton`, `torch_native` |
-| [build_ngram_attention_mask](operators/attention/build_ngram_attention_mask.md) | `triton`, `torch_native` |
-| [move_kv_cache_rows](operators/mem_cache/move_kv_cache_rows.md) | `triton`, `torch_native` |
-| [move_mla_kv_cache](operators/mem_cache/move_mla_kv_cache.md) | `triton`, `torch_native` |
+| [reconstruct_indices_from_tree_mask](operators/speculative/reconstruct_indices_from_tree_mask.md) | `triton`、`torch_native` |
+| [verify_ngram_tree_greedy](operators/speculative/verify_ngram_tree_greedy.md) | `triton`、`torch_native` |
 | [markov_greedy_step_triton](operators/sample/markov_greedy_step_triton.md) | `triton`、`torch_native` |
 | [build_out_tokens_triton](operators/sample/build_out_tokens_triton.md) | `triton`、`torch_native` |
 | [schedule_verify_lens_topk_triton](operators/sample/schedule_verify_lens_topk_triton.md) | `triton`, `torch_native` |

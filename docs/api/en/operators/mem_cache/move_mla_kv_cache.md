@@ -29,11 +29,11 @@ Move MLA latent and RoPE rows in place from a snapshot. NZ uses physical [layer,
 | `rope_cache` | Same layout as `k_cache`; RoPE row width may differ. |
 | `tgt_loc` | int32/int64; flattened destination slots. Non-identity targets are unique. |
 | `src_loc` | int32/int64; paired flattened source slots. Sources may repeat or overlap destinations. |
-| `page_size` | int; number of logical slots in a page. |
+| `page_size` | Positive int; number of logical slots in a page, equal to the slot dimension of both buffers. |
 | `use_fia_nz` | bool (default `False`); when true, both buffers have contiguous packed NZ storage and row widths divisible by 16. |
 | `impl` | str; `auto`, `triton`, or `torch_native` (default `auto`). |
 
-The index tensors must have equal element counts. Repeated self-copies may serve as padding; for NZ the padding slot may not also be a real destination.
+The index tensors must have equal element counts and valid slot indices. For slot `s`, the logical page and slot in that page are `s // page_size` and `s % page_size`. Repeated self-copies may serve as padding. For NZ the padding slot may not also be a real destination.
 
 | Return value | Type and meaning |
 | --- | --- |

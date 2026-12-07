@@ -1,4 +1,4 @@
-from ._move_rows import move_rows
+from .mem_cache_utils import move_rows
 
 
 def move_mla_kv_cache(

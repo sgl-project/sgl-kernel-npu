@@ -5,7 +5,9 @@ import torch
 import torch_npu  # noqa: F401
 from sgl_kernel_npu.operators.mem_cache import move_mla_kv_cache
 
-from tests.python.operators.mem_cache.ngram_move_utils import check_move
+from tests.python.operators.mem_cache.mem_cache_utils import check_move
+
+perf_shape = [(27, 128, 512, 64, 12)]
 
 
 def pack(logical, use_nz, page):
@@ -62,7 +64,7 @@ def test_move_mla_overlapping_snapshots(use_nz, dtype, count):
         (dst_loc[::2], src_loc[::2]),
         (page, use_nz),
         [pack(value, use_nz, page) for value in expected],
-        perf=count == 12 and dtype == torch.bfloat16,
+        perf=(layers, page, 512, 64, count) in perf_shape and dtype == torch.bfloat16,
     )
 
 

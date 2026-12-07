@@ -5,7 +5,9 @@ import torch
 import torch_npu  # noqa: F401
 from sgl_kernel_npu.operators.mem_cache import move_kv_cache_rows, move_mla_kv_cache
 
-from tests.python.operators.mem_cache.ngram_move_utils import check_move
+from tests.python.operators.mem_cache.mem_cache_utils import check_move
+
+perf_shape = [(48, 128, 4, 128, 72)]
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
@@ -107,7 +109,8 @@ def test_mha_qwen_width_across_blocks(dtype, count):
         (target.npu(), source.npu()),
         (),
         expected,
-        perf=count == 72 and dtype == torch.bfloat16,
+        perf=(layers, page, heads, dim, count) in perf_shape
+        and dtype == torch.bfloat16,
     )
 
 

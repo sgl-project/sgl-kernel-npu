@@ -1,3 +1,6 @@
+"""CPU-indexed reference for snapshot-safe KV relocation."""
+
+
 def move_rows(a, b, tgt_loc, src_loc, page_size=None, nz=False):
     src, dst = src_loc.reshape(-1).cpu().tolist(), tgt_loc.reshape(-1).cpu().tolist()
     if len(src) != len(dst):

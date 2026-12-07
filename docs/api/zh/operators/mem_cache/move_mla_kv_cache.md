@@ -29,11 +29,11 @@ def move_mla_kv_cache(k_cache, rope_cache, tgt_loc, src_loc, page_size, use_fia_
 | `rope_cache` | 布局同 `k_cache`；RoPE 行宽可以不同。 |
 | `tgt_loc` | int32/int64；平铺目标槽，非原地目标不可重复。 |
 | `src_loc` | int32/int64；对应的平铺源槽，可重复或与目标交叠。 |
-| `page_size` | int；每页逻辑槽数。 |
+| `page_size` | 正整数；每页逻辑槽数，须与两个缓存的槽数维度一致。 |
 | `use_fia_nz` | bool（默认 `False`）；启用时两个缓存采用连续 NZ 存储，行宽须为 16 的倍数。 |
 | `impl` | str：`auto`、`triton` 或 `torch_native`，默认 `auto`。 |
 
-源和目标索引的元素数必须一致。可重复原地复制作为补齐；NZ 布局的补齐槽不能同时是实际搬运目标。
+源和目标索引的元素数必须相等，且索引须在有效槽位范围内。槽位 `s` 的逻辑页号和页内位置分别是 `s // page_size`、`s % page_size`。可用重复的原位复制作为补齐。NZ 布局的补齐槽不能同时是实际搬运目标。
 
 | 返回值 | 类型和含义 |
 | --- | --- |
@@ -41,7 +41,7 @@ def move_mla_kv_cache(k_cache, rope_cache, tgt_loc, src_loc, page_size, use_fia_
 
 ## triton 后端
 
-Triton 内核实现。
+ND 路径先读快照再写回，NZ 路径融合逻辑槽到物理行的索引计算，再搬运数据。
 
 ## torch_native 后端
 

@@ -19,15 +19,15 @@ def build_ngram_attention_mask(tree_mask, prefix_lens, draft_token_num, padded_k
 
 ## 功能说明
 
-构造分页 FIA 掩码：True 表示屏蔽。前缀和树祖先可见，兄弟分支及未使用的尾部位置被屏蔽。
+构造分页 FIA 掩码，`True` 表示屏蔽。对批次中的请求 `b`，设 `p = prefix_lens[b]`。当 `k < p`，或 `p <= k < p + D` 且 `tree_mask[b, q, k - p]` 为 `True` 时，查询节点 `q` 可以关注键 `k`。其余位置均被屏蔽，包括未使用的页尾槽位。
 
 ## 参数与返回值
 
 | 参数 | 类型、形状及约束 |
 | --- | --- |
-| `tree_mask` | 连续 bool `[B,D,D]` 或一维；`True` 表示祖先或节点本身。 |
-| `prefix_lens` | 连续 int32/int64 `[B]`；可见前缀长度。 |
-| `draft_token_num` | int `D`；含根节点的树宽。 |
+| `tree_mask` | 连续 bool `[B,D,D]` 或 `[B*D*D]`；`True` 表示祖先或节点本身。 |
+| `prefix_lens` | 连续 int32/int64 `[B]`；非负的可见前缀长度。 |
+| `draft_token_num` | 正整数 `D`；含根节点的树宽。 |
 | `padded_kv_len` | int；补齐后的键宽，非空批次至少为最大前缀长度加 `D`。 |
 | `impl` | str：`auto`、`triton` 或 `torch_native`，默认 `auto`。 |
 
@@ -37,7 +37,7 @@ def build_ngram_attention_mask(tree_mask, prefix_lens, draft_token_num, padded_k
 
 ## triton 后端
 
-Triton 内核实现。
+单次 kernel launch 将紧凑的树祖先矩阵展开成分页 FIA 掩码。
 
 ## torch_native 后端
 

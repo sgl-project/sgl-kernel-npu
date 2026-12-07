@@ -31,7 +31,7 @@ Move MHA cache rows in place from a source snapshot, preserving 16-bit payloads 
 | `src_loc` | 1-D int32/int64; paired flattened source slots. Sources may repeat or overlap destinations. |
 | `impl` | str; `auto`, `triton`, or `torch_native` (default `auto`). |
 
-The index tensors must have equal lengths. Repeated self-copies may serve as padding.
+The index tensors must have equal lengths and valid slot indices. A slot `s` addresses page `s // slots` and in-page position `s % slots`. Repeated self-copies may serve as padding.
 
 | Return value | Type and meaning |
 | --- | --- |

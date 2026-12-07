@@ -31,7 +31,7 @@ def move_kv_cache_rows(keys, values, tgt_loc, src_loc, *, impl="auto"): ...
 | `src_loc` | 一维 int32/int64；对应的平铺源槽，可重复或与目标交叠。 |
 | `impl` | str：`auto`、`triton` 或 `torch_native`，默认 `auto`。 |
 
-源和目标索引的长度必须一致。可重复原地复制作为补齐。
+源和目标索引长度必须相等，且索引须在有效槽位范围内。槽位 `s` 的页号是 `s // slots`，页内位置是 `s % slots`。可用重复的原位复制作为补齐。
 
 | 返回值 | 类型和含义 |
 | --- | --- |
@@ -39,7 +39,7 @@ def move_kv_cache_rows(keys, values, tgt_loc, src_loc, *, impl="auto"): ...
 
 ## triton 后端
 
-Triton 内核实现。
+先读取两组缓存的源行快照，再写入目标行，避免覆盖后续搬运所需的源数据。
 
 ## torch_native 后端
 
