@@ -32,12 +32,12 @@ def _silu_scaled_bf16(X, Y, TOTAL, INV_HC: tl.constexpr, BLOCK: tl.constexpr):
         tl.store(Y + offs, y.to(tl.bfloat16), mask=mask)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS"])
 def _mix(
     X,
     G,
     Y,
-    ROWS: tl.constexpr,
+    ROWS,
     BLOCK: tl.constexpr,
     HC: tl.constexpr,
     HC_PAD: tl.constexpr,
@@ -46,11 +46,10 @@ def _mix(
     head = tl.arange(0, HC_PAD)
     h_mask = head < HC
     inv_hc: tl.constexpr = 1.0 / HC
-    for task in range(
-        tl.program_id(0), ROWS * tl.cdiv(D, BLOCK), tl.num_programs(0)
-    ):
-        row = (task // tl.cdiv(D, BLOCK)).to(tl.int64)
-        col = (task % tl.cdiv(D, BLOCK)) * BLOCK + tl.arange(0, BLOCK)
+    num_blocks: tl.constexpr = tl.cdiv(D, BLOCK)
+    for task in range(tl.program_id(0), ROWS * num_blocks, tl.num_programs(0)):
+        row = (task // num_blocks).to(tl.int64)
+        col = (task % num_blocks) * BLOCK + tl.arange(0, BLOCK)
         mask = h_mask[:, None] & (col[None, :] < D)
         offset = row * (HC * D) + head[:, None] * D + col[None, :]
         x = tl.load(X + offset, mask, other=0.0).to(tl.float32)
@@ -122,13 +121,13 @@ def _combine_gate_full(
         tl.store(Out + row * HC + heads, tl.sum(acc, axis=1), mask=h_mask)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS"])
 def _combine(
     B,
     R,
     G,
     Y,
-    ROWS: tl.constexpr,
+    ROWS,
     BLOCK: tl.constexpr,
     SPLITS: tl.constexpr,
     HC: tl.constexpr,
@@ -139,11 +138,10 @@ def _combine(
     h_mask = head < HC
     sp_offs = tl.arange(0, SPLITS)
     inv_hc: tl.constexpr = 1.0 / HC
-    for task in range(
-        tl.program_id(0), ROWS * tl.cdiv(D, BLOCK), tl.num_programs(0)
-    ):
-        row = (task // tl.cdiv(D, BLOCK)).to(tl.int64)
-        col = (task % tl.cdiv(D, BLOCK)) * BLOCK + tl.arange(0, BLOCK)
+    num_blocks: tl.constexpr = tl.cdiv(D, BLOCK)
+    for task in range(tl.program_id(0), ROWS * num_blocks, tl.num_programs(0)):
+        row = (task // num_blocks).to(tl.int64)
+        col = (task % num_blocks) * BLOCK + tl.arange(0, BLOCK)
         if SPLITS == 1:
             logits = tl.load(G + row * HC + head, mask=h_mask, other=0.0).to(tl.float32)
         else:
