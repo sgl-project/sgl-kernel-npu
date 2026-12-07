@@ -72,6 +72,7 @@ aclError TorchMemorySaver::free(void *ptr) {
 
 void TorchMemorySaver::pause(const std::string &tag) {
   const std::lock_guard<std::mutex> lock(allocator_metadata_mutex_);
+  const bool debug_stats = get_bool_env_var("TMS_DEBUG_STATS");
   size_t matched_count = 0;
   size_t matched_bytes = 0;
   for (auto it = allocation_metadata_.begin(); it != allocation_metadata_.end();
@@ -81,8 +82,10 @@ void TorchMemorySaver::pause(const std::string &tag) {
     if (!tag.empty() && metadata.tag != tag) {
       continue;
     }
-    ++matched_count;
-    matched_bytes += metadata.size;
+    if (debug_stats) {
+      ++matched_count;
+      matched_bytes += metadata.size;
+    }
 
     if (metadata.enable_cpu_backup) {
       if (nullptr == metadata.cpu_backup) {
@@ -109,32 +112,35 @@ void TorchMemorySaver::pause(const std::string &tag) {
 
 #endif
   }
-  std::map<std::string, std::pair<size_t, size_t>> per_tag;
-  size_t total_count = 0;
-  size_t total_bytes = 0;
-  for (auto it = allocation_metadata_.begin(); it != allocation_metadata_.end();
-       ++it) {
-    const AllocationMetadata &m = it->second;
-    ++total_count;
-    total_bytes += m.size;
-    auto &entry = per_tag[m.tag];
-    ++entry.first;
-    entry.second += m.size;
-  }
-  std::cerr << "[torch_memory_saver.cpp] pause tag='" << tag
-            << "' matched_count=" << matched_count
-            << " matched_bytes=" << matched_bytes
-            << " total_count=" << total_count << " total_bytes=" << total_bytes
-            << std::endl;
-  for (const auto &kv : per_tag) {
-    std::cerr << "[torch_memory_saver.cpp]   tag='" << kv.first
-              << "' count=" << kv.second.first << " bytes=" << kv.second.second
-              << std::endl;
+  if (debug_stats) {
+    std::map<std::string, std::pair<size_t, size_t>> per_tag;
+    size_t total_count = 0;
+    size_t total_bytes = 0;
+    for (auto it = allocation_metadata_.begin();
+         it != allocation_metadata_.end(); ++it) {
+      const AllocationMetadata &m = it->second;
+      ++total_count;
+      total_bytes += m.size;
+      auto &entry = per_tag[m.tag];
+      ++entry.first;
+      entry.second += m.size;
+    }
+    std::cerr << "[torch_memory_saver.cpp] pause tag='" << tag
+              << "' matched_count=" << matched_count
+              << " matched_bytes=" << matched_bytes
+              << " total_count=" << total_count
+              << " total_bytes=" << total_bytes << std::endl;
+    for (const auto &kv : per_tag) {
+      std::cerr << "[torch_memory_saver.cpp]   tag='" << kv.first
+                << "' count=" << kv.second.first
+                << " bytes=" << kv.second.second << std::endl;
+    }
   }
 }
 
 void TorchMemorySaver::resume(const std::string &tag) {
   const std::lock_guard<std::mutex> lock(allocator_metadata_mutex_);
+  const bool debug_stats = get_bool_env_var("TMS_DEBUG_STATS");
   size_t matched_count = 0;
   size_t matched_bytes = 0;
 
@@ -146,8 +152,10 @@ void TorchMemorySaver::resume(const std::string &tag) {
     if (!tag.empty() && metadata.tag != tag) {
       continue;
     }
-    ++matched_count;
-    matched_bytes += metadata.size;
+    if (debug_stats) {
+      ++matched_count;
+      matched_bytes += metadata.size;
+    }
 
     aclrtDrvMemHandle newAllocHandle;
     metadata.size = CANNUtils::cann_mem_create(&newAllocHandle, metadata.size,
@@ -177,7 +185,9 @@ void TorchMemorySaver::resume(const std::string &tag) {
 
     metadata.allocHandle = newAllocHandle;
   }
-  std::cerr << "[torch_memory_saver.cpp] resume tag='" << tag
-            << "' matched_count=" << matched_count
-            << " matched_bytes=" << matched_bytes << std::endl;
+  if (debug_stats) {
+    std::cerr << "[torch_memory_saver.cpp] resume tag='" << tag
+              << "' matched_count=" << matched_count
+              << " matched_bytes=" << matched_bytes << std::endl;
+  }
 }
