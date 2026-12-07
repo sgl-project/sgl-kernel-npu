@@ -83,16 +83,19 @@ def test_build_ragged_verify_window_contract(
     bs = len(verify_lens_list)
     kwargs = generate_test_data(bs, width, padded_total, int64_ids=int64_ids)
     kwargs["verify_lens"] = torch.tensor(verify_lens_list, dtype=torch.int32)
+    ref_inputs = {
+        k: v.cpu() if isinstance(v, torch.Tensor) else v for k, v in kwargs.items()
+    }
     device = torch.get_default_device()
     inputs = {
         k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in kwargs.items()
     }
 
-    expected = build_ragged_verify_window_triton(**kwargs, impl="torch_native")
+    expected = build_ragged_verify_window_triton(**ref_inputs, impl="torch_native")
     actual = build_ragged_verify_window_triton(**inputs, impl=backend)
 
     assert len(actual) == 4
     for out, ref in zip(actual, expected):
         assert out.dtype == torch.int64
         assert out.device == inputs["verify_lens"].device
-        assert torch.equal(out.cpu(), ref)
+        assert torch.equal(out.cpu(), ref.cpu())

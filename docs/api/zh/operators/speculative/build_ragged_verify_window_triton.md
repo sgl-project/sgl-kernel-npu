@@ -4,7 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 支持 |
+| `triton` | 未验证 | 未验证 |
 | `ascendc` | 未实现 | 未实现 |
 
 默认 `impl="auto"` 与 `triton` 注册到同一入口。注册成功不代表所有芯片均已完成验证。
@@ -61,3 +61,38 @@ def build_ragged_verify_window_triton(
 ## torch_native 后端
 
 使用 `torch.cumsum`、`torch.searchsorted` 与 `torch.where` 构造完全等价的四个输出张量。
+
+## 调用示例
+
+```python
+import torch
+import torch_npu
+
+from sgl_kernel_npu.operators import list_impls
+from sgl_kernel_npu.operators.speculative import build_ragged_verify_window_triton
+
+bs, width, padded_total = 2, 4, 8
+verify_lens = torch.tensor([3, 2], device="npu", dtype=torch.int32)
+prefix_lens = torch.tensor([4, 7], device="npu", dtype=torch.int32)
+req_pool_indices = torch.tensor([1, 2], device="npu", dtype=torch.int32)
+req_to_token = torch.arange(4 * 32, device="npu", dtype=torch.int32).reshape(4, 32)
+draft_block_ids = torch.tensor([[10, 0, 0, 0], [20, 0, 0, 0]], device="npu", dtype=torch.int32)
+draft_tokens = torch.tensor([[11, 12, 13], [21, 22, 23]], device="npu", dtype=torch.int32)
+
+print(list_impls(build_ragged_verify_window_triton))  # ['auto', 'torch_native', 'triton']
+common = dict(
+    verify_lens=verify_lens,
+    prefix_lens=prefix_lens,
+    req_pool_indices=req_pool_indices,
+    req_to_token=req_to_token,
+    draft_block_ids=draft_block_ids,
+    draft_tokens=draft_tokens,
+    padded_total=padded_total,
+    verify_num_draft_tokens=width,
+)
+out_default = build_ragged_verify_window_triton(**common)
+out_triton = build_ragged_verify_window_triton(**common, impl="triton")
+out_native = build_ragged_verify_window_triton(**common, impl="torch_native")
+for d, t, n in zip(out_default, out_triton, out_native):
+    assert torch.equal(d, t) and torch.equal(t, n)
+```

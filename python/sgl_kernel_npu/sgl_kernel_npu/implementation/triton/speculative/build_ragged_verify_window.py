@@ -2,6 +2,9 @@ import torch
 import triton
 import triton.language as tl
 
+_BLOCK_T = 32
+_BLOCK_BS = 256
+
 
 @triton.jit(
     do_not_specialize=[
@@ -163,7 +166,7 @@ def build_ragged_verify_window_triton(
     verify_cache_loc = torch.empty_like(positions)
     verify_ids = torch.empty_like(positions)
     window_index = torch.empty_like(positions)
-    _ragged_verify_window_kernel[(triton.cdiv(padded_total, 32),)](
+    _ragged_verify_window_kernel[(triton.cdiv(padded_total, _BLOCK_T),)](
         verify_lens_c,
         prefix_lens_c,
         req_pool_indices_c,
@@ -181,7 +184,7 @@ def build_ragged_verify_window_triton(
         bs,
         padded_total,
         verify_num_draft_tokens,
-        BLOCK_T=32,
-        BLOCK_BS=256,
+        BLOCK_T=_BLOCK_T,
+        BLOCK_BS=_BLOCK_BS,
     )
     return positions, verify_cache_loc, verify_ids, window_index
