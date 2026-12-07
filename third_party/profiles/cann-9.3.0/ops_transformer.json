@@ -1,9 +1,9 @@
 {
   "name": "sgl_ops_transformer",
-  "_comment": "CANN 9.3.0 profile. Bundles sparse_lightning_indexer and keeps the Lightning Indexer V2 snapshot for candidate-block support on arch22.",
+  "_comment": "CANN 9.3.0 profile. Bundles sparse_lightning_indexer and keeps the Lightning Indexer V2 snapshot for candidate-block support on arch22. Keeps flash_mla and flash_mla_metadata bundled as a pair on arch35 because CANN 9.3.0-beta.1 system Flash MLA does not support N=24 (kimi-k3).",
   "ops": {
     "arch22": ["lightning_indexer_v2", "lightning_indexer_v2_metadata", "sparse_lightning_indexer"],
-    "arch35": []
+    "arch35": ["flash_mla", "flash_mla_metadata"]
   },
   "repository": "https://gitcode.com/cann/ops-transformer.git",
   "commit": "d2f3da154d26a02e220dbd224f74dd1e5368b925",
