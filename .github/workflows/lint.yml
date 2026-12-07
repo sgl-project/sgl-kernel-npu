@@ -26,4 +26,4 @@ jobs:
       - name: Build-target unit tests
         run: |
           uv pip install --system pytest
-          pytest -q tests/python/framework/test_build_targets.py
+          pytest -q tests/python/test_build_targets.py

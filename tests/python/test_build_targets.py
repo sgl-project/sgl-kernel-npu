@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # npu-smi reports Ascend 950 from the device-level query, while A2/A3 need a chip id.
 FAKE_NPU_SMI = {
