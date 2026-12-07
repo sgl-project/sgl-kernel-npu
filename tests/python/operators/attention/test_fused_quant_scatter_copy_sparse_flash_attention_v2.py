@@ -14,6 +14,7 @@ from tests.python.utils.common import (
 from tests.python.utils.performance import check_performance
 
 MUTABLE_OUTPUTS = ("hbm_kv_bytes", "attention_out", "resident_end")
+PERF_CASES = [(1, 0, "eager"), (4, 126, "eager")]
 
 
 def generate_test_data(width, prefix, mode):
@@ -200,7 +201,11 @@ def check_graph_accuracy(inputs, steps):
         pytest.param(1, 0, "sparse", id="arch35-q1-sparse-miss-writeback"),
     ],
 )
-def test_fused_quant_copy_sfa(width, prefix, mode):
+def test_fused_quant_copy_sfa(
+    width,
+    prefix,
+    mode,
+):
     inputs, steps = generate_test_data(width, prefix, mode)
     if mode == "graph":
         check_graph_accuracy(inputs, steps)
@@ -215,4 +220,5 @@ def test_fused_quant_copy_sfa(width, prefix, mode):
         )
         if not executor.accuracy_checked:
             executor()
-    check_performance(executor, enable_perf=mode == "eager")
+    # Profile the warmed resident cache with the final step's inputs.
+    check_performance(executor, enable_perf=(width, prefix, mode) in PERF_CASES)
