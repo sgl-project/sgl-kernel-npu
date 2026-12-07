@@ -64,6 +64,7 @@ def _native_sanitize_topk_kernel(
     tl.store(sel_ptr + base + off * stride_sel_s, sel)
     tl.store(select_num_idx_ptr + pid_h * stride_sn_h + pid_b * stride_sn_b, count)
 
+
 # --- Native Ascend block-sparse attention (npu_sparse_attention_score) ---
 # Routes decode/verify main attention through the native op; falls back to Triton split-K.
 logger = logging.getLogger(__name__)

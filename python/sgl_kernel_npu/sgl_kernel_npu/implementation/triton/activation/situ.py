@@ -5,6 +5,7 @@ import triton
 import triton.language as tl
 import triton.language.extra.cann.extension as al
 import triton.language.extra.cann.libdevice as libdevice
+
 from ..utils.triton_utils import get_device_properties
 
 
