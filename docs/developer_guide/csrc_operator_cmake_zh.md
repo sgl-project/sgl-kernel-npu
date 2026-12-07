@@ -4,7 +4,7 @@
 
 本文面向接入根目录 `setup.py --ops` 的 `csrc/` 原生算子。构建系统从已登记的领域（domain）读取 `sgl_register_operator()` 声明，再按算子 ID 和目标架构选择源码。DeepEP 有独立的构建入口。只列在 `cmake/legacy_kernels.cmake` 中的旧实现仍由 `build.sh -a kernels` 构建。
 
-SGLang 也可以调用运行环境中 CANN 已提供的算子。例如，在 arch 2201 上选择 `--ops layer_norm` 构建 wheel 时，本仓库编译的是 Host C++ 封装和 Torch 适配代码，封装在运行时调用 CANN 提供的 `aclnnLayerNormWithImplMode`。需要随 wheel 打包的第三方算子库由 `--third-party` 和对应的 profile 单独选择。[LayerNorm 封装源码](../../csrc/norm/layer_norm/layer_norm.cpp) · [第三方算子库](../build_zh.md#第三方算子库)
+需要随 wheel 打包的第三方算子库由 `--third-party` 和对应的 profile 单独选择。详见[第三方算子库](../build_zh.md#第三方算子库)。
 
 首次接入算子可跟随 [ELU 教程](ascendc_operator_tutorial_zh.md)从源码走到 Python 调用。构建 wheel 或原生安装包的命令见[构建与安装指南](../build_zh.md)。
 
@@ -18,7 +18,7 @@ SGLang 也可以调用运行环境中 CANN 已提供的算子。例如，在 arc
 | --- | --- | --- |
 | `AICORE` | CANN 算子定义（OpDef）、主机侧的 tiling 代码，以及每个所选架构的一个设备内核入口。 | [Token bitmask](../../csrc/sampler/apply_token_bitmask/CMakeLists.txt) |
 | `AICPU` | 一个或多个 CpuKernel 源文件，出包还要提供注册 JSON。示例自行实现主机侧 ACLNN 接口。 | [AddExample](../../csrc/examples/add_example/CMakeLists.txt) |
-| `HOST` | 主机 C++ 源码和 Torch 适配文件。若多个算子共享源码，可用 `SGL_CPP_<UPPERCASE_ID>` 宏按本次选择编译。 | [Layer norm](../../csrc/norm/layer_norm/CMakeLists.txt) |
+| `HOST` | 主机 C++ 源码和 Torch 适配文件。若多个算子共享源码，可用 `SGL_CPP_<UPPERCASE_ID>` 宏按本次选择编译。 | [transfer_mamba_state](../../csrc/data_move/CMakeLists.txt) |
 | `CCE` | 由 `bisheng` 编译的设备代码、Torch 适配文件，以及可选的主机 C++ 分发代码。当前设备编译规则支持 arch 3510。 | [因果卷积](../../csrc/cce/causal_conv1d/CMakeLists.txt) |
 
 `apply_token_bitmask` 在两个架构上使用同一份 AI Core 实现。以下完整声明把一个主机源文件列入三个字段。OpDef 描述 CANN 接口，推导函数确定输出形状和类型，tiling 为设备内核划分工作。规模较大的算子也可以把这三项职责拆到不同文件。[算子声明](../../csrc/sampler/apply_token_bitmask/CMakeLists.txt)

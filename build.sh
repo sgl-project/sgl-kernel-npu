@@ -52,7 +52,6 @@ Deprecated kernel packaging:
     For new operators and the release wheel, use the repository-root setup.py
     with the architecture of the target NPU, for example:
         python3 setup.py --arch-version 2201
-    The default arch 2201 wheel includes the five operators from attentions.
     See docs/build.md or docs/build_zh.md for build options and the public APIs.
 
 TARGET:

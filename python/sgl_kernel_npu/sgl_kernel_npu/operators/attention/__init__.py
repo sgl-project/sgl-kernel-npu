@@ -1,6 +1,5 @@
 """Public attention operators with explicit implementation selection."""
 
-from .ada_block_sparse_attention import ada_block_sparse_attention
 from .attention_sinks import attention_sinks
 from .attention_sinks_prefill import attention_sinks_prefill
 from .attention_update import attention_update
@@ -36,7 +35,6 @@ from .kv_quant_sparse_flash_attention import kv_quant_sparse_flash_attention
 from .kv_quant_sparse_flash_attention_torch_npu import (
     kv_quant_sparse_flash_attention_torch_npu,
 )
-from .laser_attention import la
 from .mixed_quant_sparse_flash_mla import mixed_quant_sparse_flash_mla
 from .mixed_quant_sparse_flash_mla_dsl import mixed_quant_sparse_flash_mla_dsl
 from .mixed_quant_sparse_flash_mla_metadata import (
@@ -57,9 +55,7 @@ from .prepare_copy_sfa_metadata import prepare_copy_sfa_metadata
 from .qsa_sparse_attention import qsa_sparse_attention
 from .quant_flash_attn import quant_flash_attn
 from .quant_flash_attn_metadata import quant_flash_attn_metadata
-from .rain_fusion_attention import rain_fusion_attention, rainfusionattention
 from .sparse_attn_sharedkv import sparse_attn_sharedkv
-from .sparse_block_estimate import sparse_block_estimate
 from .sparse_flash_attention import sparse_flash_attention
 from .sparse_flash_mla import sparse_flash_mla
 from .sparse_flash_mla_metadata import (
@@ -68,7 +64,6 @@ from .sparse_flash_mla_metadata import (
 )
 
 __all__ = [
-    "ada_block_sparse_attention",
     "attention_sinks",
     "attention_sinks_prefill",
     "attention_update",
@@ -96,7 +91,6 @@ __all__ = [
     "kv_quant_sparse_attn_sharedkv_metadata_host",
     "kv_quant_sparse_flash_attention",
     "kv_quant_sparse_flash_attention_torch_npu",
-    "la",
     "mixed_quant_sparse_flash_mla",
     "mixed_quant_sparse_flash_mla_dsl",
     "mixed_quant_sparse_flash_mla_metadata",
@@ -113,10 +107,7 @@ __all__ = [
     "qsa_sparse_attention",
     "quant_flash_attn",
     "quant_flash_attn_metadata",
-    "rain_fusion_attention",
-    "rainfusionattention",
     "sparse_attn_sharedkv",
-    "sparse_block_estimate",
     "sparse_flash_attention",
     "sparse_flash_mla",
     "sparse_flash_mla_metadata",
