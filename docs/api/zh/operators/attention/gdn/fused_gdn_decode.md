@@ -35,7 +35,7 @@ Triton 张量输入应位于同一 NPU 并采用连续布局；输出位于输�
 | `softplus_beta` | float | `—` | 必填 | 正的 Softplus 斜率。 |
 | `softplus_threshold` | float | `—` | 必填 | 超过阈值时使用线性 Softplus。 |
 | `q` | torch.Tensor | `[B,T,H,K]; float16/bfloat16` | 必填 | 查询；每个序列一个 token。 |
-| `k` | torch.Tensor | `[B,T,Hg,K]; float16/bfloat16` | 必填 | 分组键头；H 必须能被 Hg 整除。 |
+| `k` | torch.Tensor | `[B,T,H,K]; float16/bfloat16` | 必填 | 键；形状必须与 q 相同。 |
 | `v` | torch.Tensor | `[B,T,HV,V]; q.dtype` | 必填 | 值头；HV 必须能被 H 整除。 |
 | `b` | torch.Tensor | `[N,HV]; q.dtype` | 必填 | Sigmoid 更新门控输入。 |
 | `initial_state_source` | torch.Tensor | `[slots,HV,V,K]; float32` | 必填 | 连续状态池，原地更新；非连续输入会被复制。 |
