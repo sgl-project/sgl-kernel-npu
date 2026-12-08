@@ -7,11 +7,15 @@ from sgl_kernel_npu.operators.attention.gdn import (
     can_run_fused_gdn_decode_rmsnorm,
     fused_gdn_decode_rmsnorm,
 )
-from sgl_kernel_npu.operators.utils.tilelang_utils import tilelang_available
+from sgl_kernel_npu.operators.utils.tilelang_utils import (
+    tilelang_available,
+    tilelang_npuir_available,
+)
 
 pytestmark = pytest.mark.skipif(
-    not torch.npu.is_available() or not tilelang_available(),
-    reason="Requires Ascend 950 NPU with TileLang-Ascend toolchain",
+    not torch.npu.is_available()
+    or not (tilelang_available() or tilelang_npuir_available()),
+    reason="Requires Ascend NPU with TileLang-Ascend or TileLang-NPUIR toolchain",
 )
 
 

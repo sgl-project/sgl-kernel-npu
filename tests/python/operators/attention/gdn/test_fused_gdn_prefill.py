@@ -307,10 +307,16 @@ def test_fused_gdn_prefill_tilelang_extended_scenarios(ssm_dtype, activation):
         build_gdn_prefill_chunk_meta,
         fused_gdn_prefill,
     )
-    from sgl_kernel_npu.operators.utils.tilelang_utils import tilelang_available
+    from sgl_kernel_npu.operators.utils.tilelang_utils import (
+        tilelang_available,
+        tilelang_npuir_available,
+    )
 
-    if not (torch.npu.is_available() and tilelang_available()):
-        pytest.skip("Requires Ascend 950 NPU with TileLang-Ascend")
+    if not (
+        torch.npu.is_available()
+        and (tilelang_available() or tilelang_npuir_available())
+    ):
+        pytest.skip("Requires Ascend NPU with TileLang-Ascend (arch35 or arch22 NPUIR)")
 
     torch.npu.manual_seed(77)
     nk, nv, d = 12, 24, 128  # non-power-of-2 NK!

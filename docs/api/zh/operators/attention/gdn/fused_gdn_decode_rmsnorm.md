@@ -4,14 +4,14 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `tilelang` | 不支持 | 支持 |
+| `tilelang` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 | `triton` | 未实现 | 未实现 |
 | `ascendc` | 未实现 | 未实现 |
 
 ## 函数原型
 
-默认选项为 `auto`，在 `Generation.ARCH35` 上当 TileLang-Ascend 可用时优先选择 `tilelang`（可通过 `SGL_NPU_DISABLE_TILELANG=1` 或 `SGL_NPU_DISABLE_FUSED_GDN_DECODE_TILELANG=1` 关闭），否则透明回退到 `torch_native`。
+默认选项为 `auto`，在 `Generation.ARCH35`（TileLang-Ascend）与 `Generation.ARCH22`（TileLang-NPUIR）上当对应后端可用时优先选择 `tilelang`（可通过 `SGL_NPU_DISABLE_TILELANG=1` 或 `SGL_NPU_DISABLE_FUSED_GDN_DECODE_TILELANG=1` 关闭），否则透明回退到 `torch_native`。
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_gdn_decode_rmsnorm

@@ -9,7 +9,7 @@ import torch
 
 from ...utils.generation import Generation
 from ...utils.registry import get_impl_by_name, register_impl, register_operator
-from ...utils.tilelang_utils import tilelang_available
+from ...utils.tilelang_utils import tilelang_available, tilelang_npuir_available
 
 _SUPPORTED_DTYPES = (torch.bfloat16, torch.float32)
 _SUPPORTED_ACTIVATIONS = ("silu", "swish", "sigmoid")
@@ -334,6 +334,150 @@ def _auto_arch35_impl(
 @register_impl(
     "attention.gdn.fused_gdn_prefill", "auto", supported_generations={Generation.ARCH22}
 )
+def _auto_arch22_impl(
+    mixed_qkv,
+    a,
+    b,
+    A_log,
+    dt_bias,
+    ssm_states,
+    cache_indices,
+    cu_seqlens,
+    chunk_indices,
+    chunk_offsets,
+    num_k_heads,
+    num_v_heads,
+    total_valid_tokens,
+    ckpt_chunk_idx,
+    ckpt_dst_slots,
+    norm_weight,
+    norm_eps,
+    activation,
+    z_source,
+    z_offset,
+):
+    if (
+        os.environ.get("SGL_NPU_DISABLE_TILELANG", "0") != "1"
+        and os.environ.get("SGL_NPU_DISABLE_FUSED_GDN_PREFILL_TILELANG", "0") != "1"
+        and tilelang_npuir_available()
+        and can_run_fused_gdn_prefill(
+            mixed_qkv,
+            a,
+            b,
+            A_log,
+            dt_bias,
+            ssm_states,
+            cache_indices,
+            cu_seqlens,
+            num_k_heads,
+            num_v_heads,
+            norm_weight=norm_weight,
+            activation=activation,
+            z_source=z_source,
+            z_offset=z_offset,
+        )
+    ):
+        return _tilelang_arch22_impl(
+            mixed_qkv,
+            a,
+            b,
+            A_log,
+            dt_bias,
+            ssm_states,
+            cache_indices,
+            cu_seqlens,
+            chunk_indices,
+            chunk_offsets,
+            num_k_heads,
+            num_v_heads,
+            total_valid_tokens,
+            ckpt_chunk_idx,
+            ckpt_dst_slots,
+            norm_weight,
+            norm_eps,
+            activation,
+            z_source,
+            z_offset,
+        )
+    return _torch_native_impl(
+        mixed_qkv,
+        a,
+        b,
+        A_log,
+        dt_bias,
+        ssm_states,
+        cache_indices,
+        cu_seqlens,
+        chunk_indices,
+        chunk_offsets,
+        num_k_heads,
+        num_v_heads,
+        total_valid_tokens,
+        ckpt_chunk_idx,
+        ckpt_dst_slots,
+        norm_weight,
+        norm_eps,
+        activation,
+        z_source,
+        z_offset,
+    )
+
+
+@register_impl(
+    "attention.gdn.fused_gdn_prefill",
+    "tilelang",
+    supported_generations={Generation.ARCH22},
+)
+def _tilelang_arch22_impl(
+    mixed_qkv,
+    a,
+    b,
+    A_log,
+    dt_bias,
+    ssm_states,
+    cache_indices,
+    cu_seqlens,
+    chunk_indices,
+    chunk_offsets,
+    num_k_heads,
+    num_v_heads,
+    total_valid_tokens,
+    ckpt_chunk_idx,
+    ckpt_dst_slots,
+    norm_weight,
+    norm_eps,
+    activation,
+    z_source,
+    z_offset,
+):
+    from ....implementation.tilelang.attention.gdn.fused_gdn_prefill_arch22 import (
+        fused_gdn_prefill_arch22,
+    )
+
+    return fused_gdn_prefill_arch22(
+        mixed_qkv,
+        a,
+        b,
+        A_log,
+        dt_bias,
+        ssm_states,
+        cache_indices,
+        cu_seqlens,
+        chunk_indices,
+        chunk_offsets,
+        num_k_heads,
+        num_v_heads,
+        total_valid_tokens=total_valid_tokens,
+        ckpt_chunk_idx=ckpt_chunk_idx,
+        ckpt_dst_slots=ckpt_dst_slots,
+        norm_weight=norm_weight,
+        norm_eps=norm_eps,
+        activation=activation,
+        z_source=z_source,
+        z_offset=z_offset,
+    )
+
+
 @register_impl("attention.gdn.fused_gdn_prefill", "torch_native")
 def _torch_native_impl(
     mixed_qkv,

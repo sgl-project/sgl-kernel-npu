@@ -78,3 +78,23 @@ def tilelang_available() -> bool:
     if not _has_ld_lld(bisheng_path):
         return False
     return _has_asc_simd_header(bisheng_path)
+
+
+@lru_cache(maxsize=1)
+def tilelang_npuir_available() -> bool:
+    """Return True when tilelang-mlir-ascend (target="npuir") is ready for arch22.
+
+    Performs pure filesystem/spec checks without importing ``tilelang`` so
+    operator discovery keeps zero import side effects.
+    """
+    if os.environ.get("SGL_NPU_DISABLE_TILELANG", "0") == "1":
+        return False
+    spec = importlib.util.find_spec("tilelang")
+    if spec is None:
+        return False
+    search_locs = spec.submodule_search_locations or ()
+    if not any(
+        (Path(loc) / "language" / "customize_npuir.py").is_file() for loc in search_locs
+    ):
+        return False
+    return shutil.which("bishengir-compile") is not None

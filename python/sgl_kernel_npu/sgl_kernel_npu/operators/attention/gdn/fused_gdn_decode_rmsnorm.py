@@ -9,7 +9,7 @@ import torch
 
 from ...utils.generation import Generation
 from ...utils.registry import get_impl_by_name, register_impl, register_operator
-from ...utils.tilelang_utils import tilelang_available
+from ...utils.tilelang_utils import tilelang_available, tilelang_npuir_available
 
 _SUPPORTED_WEIGHT_DTYPES = (torch.bfloat16, torch.float32)
 _SUPPORTED_ACTIVATIONS = ("silu", "swish", "sigmoid")
@@ -262,6 +262,124 @@ def _tilelang_impl(
     "auto",
     supported_generations={Generation.ARCH22},
 )
+def _auto_arch22_impl(
+    projected_states_qkvz,
+    projected_states_ba,
+    conv_weights_t,
+    conv_state,
+    ssm_state,
+    cache_indices,
+    A_log,
+    dt_bias,
+    norm_weight,
+    num_k_heads,
+    num_v_heads,
+    scale,
+    norm_eps,
+    activation,
+    conv_bias,
+):
+    if (
+        os.environ.get("SGL_NPU_DISABLE_FUSED_GDN_DECODE", "0") != "1"
+        and os.environ.get("SGL_NPU_DISABLE_FUSED_GDN_DECODE_TILELANG", "0") != "1"
+        and tilelang_npuir_available()
+        and can_run_fused_gdn_decode_rmsnorm(
+            projected_states_qkvz,
+            projected_states_ba,
+            conv_weights_t,
+            conv_state,
+            ssm_state,
+            cache_indices,
+            A_log,
+            dt_bias,
+            norm_weight,
+            num_k_heads,
+            num_v_heads,
+            activation=activation,
+            conv_bias=conv_bias,
+        )
+    ):
+        return _tilelang_arch22_impl(
+            projected_states_qkvz,
+            projected_states_ba,
+            conv_weights_t,
+            conv_state,
+            ssm_state,
+            cache_indices,
+            A_log,
+            dt_bias,
+            norm_weight,
+            num_k_heads,
+            num_v_heads,
+            scale,
+            norm_eps,
+            activation,
+            conv_bias,
+        )
+    return _torch_native_impl(
+        projected_states_qkvz,
+        projected_states_ba,
+        conv_weights_t,
+        conv_state,
+        ssm_state,
+        cache_indices,
+        A_log,
+        dt_bias,
+        norm_weight,
+        num_k_heads,
+        num_v_heads,
+        scale,
+        norm_eps,
+        activation,
+        conv_bias,
+    )
+
+
+@register_impl(
+    "attention.gdn.fused_gdn_decode_rmsnorm",
+    "tilelang",
+    supported_generations={Generation.ARCH22},
+)
+def _tilelang_arch22_impl(
+    projected_states_qkvz,
+    projected_states_ba,
+    conv_weights_t,
+    conv_state,
+    ssm_state,
+    cache_indices,
+    A_log,
+    dt_bias,
+    norm_weight,
+    num_k_heads,
+    num_v_heads,
+    scale,
+    norm_eps,
+    activation,
+    conv_bias,
+):
+    from ....implementation.tilelang.attention.gdn.fused_gdn_decode_rmsnorm_arch22 import (
+        fused_gdn_decode_rmsnorm_arch22,
+    )
+
+    return fused_gdn_decode_rmsnorm_arch22(
+        projected_states_qkvz,
+        projected_states_ba,
+        conv_weights_t,
+        conv_state,
+        ssm_state,
+        cache_indices,
+        A_log,
+        dt_bias,
+        norm_weight,
+        num_k_heads,
+        num_v_heads,
+        scale=scale,
+        norm_eps=norm_eps,
+        activation=activation,
+        conv_bias=conv_bias,
+    )
+
+
 @register_impl("attention.gdn.fused_gdn_decode_rmsnorm", "torch_native")
 def _torch_native_impl(
     projected_states_qkvz,

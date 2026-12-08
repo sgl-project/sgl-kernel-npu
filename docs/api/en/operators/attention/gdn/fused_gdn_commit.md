@@ -4,14 +4,14 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `tilelang` | Unsupported | Supported |
+| `tilelang` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 | `triton` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
 ## Signature
 
-The default option is `auto`, which selects `tilelang` on `Generation.ARCH35` when TileLang-Ascend is available (unless disabled via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG=1`), falling back transparently to `torch_native`.
+The default option is `auto`, which selects `tilelang` on `Generation.ARCH35` (TileLang-Ascend) and `Generation.ARCH22` (TileLang-NPUIR) when available (unless disabled via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG=1`), falling back transparently to `torch_native`.
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import fused_gdn_commit
