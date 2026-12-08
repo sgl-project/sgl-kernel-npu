@@ -253,13 +253,10 @@ def test_pool_key_indexer_int8_paged():
     q_descale = torch.ones_like(inputs["weights"])
     k_descale = torch.ones_like(inputs["pool_key"][..., 0], dtype=torch.float16)
     k_descale[:, :4, :] = 32
+    inputs["q_descale"] = q_descale
+    inputs["k_descale"] = k_descale
 
-    indices, values = pool_key_indexer(
-        **inputs,
-        q_descale=q_descale,
-        k_descale=k_descale,
-        impl=impl,
-    )
+    indices, values = pool_key_indexer(**inputs, impl=impl)
 
     # The scaled first four pools outrank the remaining twelve for every request.
     expected = torch.cat((torch.arange(16), torch.arange(64, 67))).to(torch.int32)
@@ -342,7 +339,15 @@ def test_pool_key_indexer_fp8(layout):
         impl=impl,
         **kwargs,
     )
-    assert_accuracy(indices, expected)
+    actual_indices, actual_values = canonicalize_selected_pools(
+        (indices, actual_values), 8, 4
+    )
+    expected_indices, expected_values = canonicalize_selected_pools(
+        (expected, values), 8, 4
+    )
+    assert_accuracy(actual_indices, expected_indices)
     assert_accuracy(
-        actual_values, values, {"torch.float32": AccuracyStandard(atol=5e-2, rtol=5e-2)}
+        actual_values,
+        expected_values,
+        {"torch.float32": AccuracyStandard(atol=5e-2, rtol=5e-2)},
     )
