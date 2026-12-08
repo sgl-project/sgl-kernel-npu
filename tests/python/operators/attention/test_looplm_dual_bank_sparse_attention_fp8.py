@@ -422,6 +422,45 @@ def test_fp8_large_logits_empty_bank1():
 
 
 @requires_npu
+def test_fp8_global_max_reference_high_spread():
+    """First top-K tile low, window (bank 2, processed last) far higher.
+
+    The fp8 exp reference must be the GLOBAL row max, like the SDK
+    ``kv_quant_sparse_flash_attention`` (``maximum = max(logit)``), not the
+    first non-empty tile's max. With a first-tile reference the window's
+    ``logit - ref`` exceeds the fp32 exp range; the fp8 kernel's first pass
+    folds the true global max, so every exponent is <= 0.
+    """
+    data = generate_dual_bank_data(
+        q_lens=[1], kv_lens=[2000], page_size=128, profile="large", **CCE_DIMS
+    )
+    q0 = data["query"][0, 0].float()  # [d], head 0
+    # Bank 1 scores 0; the window bank scores far above it. All window
+    # candidates share one row, so the exact output is that row's V.
+    data["prefix_kv"] = torch.zeros_like(data["prefix_kv"])
+    data["prefix_kr"] = torch.zeros_like(data["prefix_kr"])
+    data["current_kv"] = (
+        (0.5 * q0)
+        .to(data["current_kv"].dtype)
+        .expand_as(data["current_kv"])
+        .contiguous()
+    )
+    data["current_kr"] = torch.zeros_like(data["current_kr"])
+    # Fixture sanity: the window logit sits beyond the fp32 exp range relative
+    # to the first tile's (zero) max.
+    assert float(q0 @ q0) * 0.5 * data["scale"] > 88.0
+    packed, backing = _fp8_pack(data)
+    npu, _ = _packed_to_npu(packed, backing)
+    check_accuracy(
+        looplm_dual_bank_sparse_attention,
+        kwargs=npu,
+        impl="cce",
+        impl_ref="torch_native",
+        standard=_STD_FP8,
+    )
+
+
+@requires_npu
 def test_fp8_cumulative_ends_empty_request():
     """Cumulative ends with a flat tail (requests owning no rows), plus a
     separate current page table."""
