@@ -135,7 +135,6 @@ def swiglu_quant(
     need_quant=True,
     do_limit=False,
     limit=7.0,
-    *,
     clamp_before_silu=False,
 ):
     # group_list_type must be 0 cusum or 1 count

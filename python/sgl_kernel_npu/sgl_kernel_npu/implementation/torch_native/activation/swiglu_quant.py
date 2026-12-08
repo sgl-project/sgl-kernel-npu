@@ -9,7 +9,6 @@ def swiglu_quant(
     need_quant=True,
     do_limit=False,
     limit=7.0,
-    *,
     clamp_before_silu=False,
 ):
     if group_list_type not in [0, 1]:

@@ -230,9 +230,6 @@ def test_clamp_before_silu_half_integer_rounding():
     from sgl_kernel_npu.operators.activation import swiglu_quant
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
-    if get_hardware().generation not in (Generation.ARCH22, Generation.ARCH35):
-        pytest.skip("Clipped SwiGLU rounding requires A3 or A5")
-
     x, counts = generate_rounding_data()
     executor = check_accuracy(
         swiglu_quant,

@@ -15,7 +15,6 @@ def _triton_impl(
     need_quant=True,
     do_limit=False,
     limit=7.0,
-    *,
     clamp_before_silu=False,
 ):
     global _triton_fn
@@ -42,7 +41,6 @@ def _torch_native_impl(
     need_quant=True,
     do_limit=False,
     limit=7.0,
-    *,
     clamp_before_silu=False,
 ):
     global _torch_native_fn
