@@ -220,9 +220,7 @@ def _e4m3_to_float(codes: torch.Tensor) -> torch.Tensor:
     exponent = (u >> 3) & 0xF
     mantissa = u & 7
     normal = ((exponent + 120) << 23) | (mantissa << 20)
-    table = torch.tensor(
-        _E4M3_SUBNORMAL_BITS, dtype=torch.int32, device=codes.device
-    )
+    table = torch.tensor(_E4M3_SUBNORMAL_BITS, dtype=torch.int32, device=codes.device)
     subnormal = table[mantissa]
     bits = torch.where(exponent == 0, subnormal, normal)
     bits = bits | (sign << 31)

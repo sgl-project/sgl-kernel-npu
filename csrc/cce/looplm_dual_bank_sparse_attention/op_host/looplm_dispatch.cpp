@@ -16,23 +16,23 @@ extern "C" aclError cce_looplm_sfa_launch(void *q, void *qr, void *kv1, void *kr
 // CCE_KV_FP8 and macro-renamed symbols (see CMakeLists.txt). The pool row is
 // the 656-byte packed record [latent fp8 | rope bf16 | 4 x fp32 scale], so
 // kv_stride is in BYTES and the rope/scales are read from inside `kv`.
-extern "C" aclError cce_looplm_sfa_launch_fp8(void *q, void *qr, void *kv1, void *kr1, void *kv2, void *kr2,
-                                              void *ids1, void *ids2, void *block_table, void *block_table_cur,
-                                              void *q_ends, void *kv_lens, void *out, void *max_out, void *sum_out,
-                                              int heads, int tokens, int batch, int max_pages, int max_pages_cur,
-                                              int prefix_pages, int current_pages, int page_size, int kv_stride1,
-                                              int kr_stride1, int kv_stride2, int kr_stride2, float scale, int groups,
-                                              int splits, int split_tiles, aclrtStream stream);
+extern "C" aclError cce_looplm_sfa_launch_fp8(void *q, void *qr, void *kv1, void *kr1, void *kv2, void *kr2, void *ids1,
+                                              void *ids2, void *block_table, void *block_table_cur, void *q_ends,
+                                              void *kv_lens, void *out, void *max_out, void *sum_out, int heads,
+                                              int tokens, int batch, int max_pages, int max_pages_cur, int prefix_pages,
+                                              int current_pages, int page_size, int kv_stride1, int kr_stride1,
+                                              int kv_stride2, int kr_stride2, float scale, int groups, int splits,
+                                              int split_tiles, aclrtStream stream);
 
 // Split-K merge: combines the per-split partial out/max/sum. The merge kernel
 // is dtype-agnostic (f32 partials in, one bf16 cast out) so each KV variant
 // compiles its own copy; the fp8 object renames its symbols (see CMakeLists).
-extern "C" aclError cce_looplm_sfa_merge_launch(void *partial_out, void *partial_max, void *partial_sum,
-                                                void *out, void *max_out, void *sum_out, int rows, int splits,
-                                                int groups, aclrtStream stream);
-extern "C" aclError cce_looplm_sfa_merge_launch_fp8(void *partial_out, void *partial_max, void *partial_sum,
-                                                    void *out, void *max_out, void *sum_out, int rows, int splits,
-                                                    int groups, aclrtStream stream);
+extern "C" aclError cce_looplm_sfa_merge_launch(void *partial_out, void *partial_max, void *partial_sum, void *out,
+                                                void *max_out, void *sum_out, int rows, int splits, int groups,
+                                                aclrtStream stream);
+extern "C" aclError cce_looplm_sfa_merge_launch_fp8(void *partial_out, void *partial_max, void *partial_sum, void *out,
+                                                    void *max_out, void *sum_out, int rows, int splits, int groups,
+                                                    aclrtStream stream);
 
 extern "C" aclError cce_launch_looplm_sfa(void *q, void *qr, void *kv1, void *kr1, void *kv2, void *kr2, void *ids1,
                                           void *ids2, void *block_table, void *block_table_cur, void *q_ends,
@@ -77,11 +77,10 @@ extern "C" aclError cce_launch_looplm_sfa(void *q, void *qr, void *kv1, void *kr
     if ((final_max == nullptr) != (final_sum == nullptr)) return ACL_ERROR_INVALID_PARAM;
     aclError status;
     if (kv_fp8) {
-        status = cce_looplm_sfa_launch_fp8(q, qr, kv1, kr1, kv2, kr2, ids1, ids2, block_table, block_table_cur,
-                                           q_ends, kv_lens, out, max_out, sum_out, heads, tokens, batch, max_pages,
-                                           max_pages_cur, prefix_pages, current_pages, page_size, kv_stride1,
-                                           kr_stride1, kv_stride2, kr_stride2, scale, groups, splits, split_tiles,
-                                           stream);
+        status = cce_looplm_sfa_launch_fp8(
+            q, qr, kv1, kr1, kv2, kr2, ids1, ids2, block_table, block_table_cur, q_ends, kv_lens, out, max_out, sum_out,
+            heads, tokens, batch, max_pages, max_pages_cur, prefix_pages, current_pages, page_size, kv_stride1,
+            kr_stride1, kv_stride2, kr_stride2, scale, groups, splits, split_tiles, stream);
     } else {
         status = cce_looplm_sfa_launch(q, qr, kv1, kr1, kv2, kr2, ids1, ids2, block_table, block_table_cur, q_ends,
                                        kv_lens, out, max_out, sum_out, heads, tokens, batch, max_pages, max_pages_cur,

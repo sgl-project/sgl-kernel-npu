@@ -353,8 +353,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
     TORCH_CHECK(stream != nullptr, "could not acquire the current NPU stream");
     for (const auto *input :
          {&query, &query_rope, &prefix_kv, &prefix_kr, &current_kv, &current_kr, &topk_indices, &window_indices,
-          &block_table, &current_block_table, &actual_seq_qlen, &actual_seq_lengths_kv})
-    {
+          &block_table, &current_block_table, &actual_seq_qlen, &actual_seq_lengths_kv}) {
         // fp8 carries the rope inside the record, so the *_kr tensors are empty.
         if (input->numel() == 0) continue;
         c10_npu::NPUCachingAllocator::recordStream(input->storage().data_ptr(), npuStream);
@@ -382,10 +381,10 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
         current_kv.data_ptr(), kv_fp8 ? nullptr : current_kr.data_ptr(), topk_indices.data_ptr(),
         window_indices.data_ptr(), block_table.data_ptr(), current_block_table.data_ptr(), actual_seq_qlen.data_ptr(),
         actual_seq_lengths_kv.data_ptr(), out_ptr, max_ptr, sum_ptr, (int)heads, (int)tokens, (int)batch,
-        (int)max_pages, (int)max_pages_cur, (int)prefix_pages, (int)current_pages, (int)page_size,
-        (int)kv_stride_pre, (int)kr_stride_pre, (int)kv_stride_cur, (int)kr_stride_cur, (float)scale, (int)groups,
-        kv_fp8 ? 1 : 0, (int)splits, (int)split_tiles, output.data_ptr(),
-        with_stats ? maximum.data_ptr() : nullptr, with_stats ? sum.data_ptr() : nullptr, stream);
+        (int)max_pages, (int)max_pages_cur, (int)prefix_pages, (int)current_pages, (int)page_size, (int)kv_stride_pre,
+        (int)kr_stride_pre, (int)kv_stride_cur, (int)kr_stride_cur, (float)scale, (int)groups, kv_fp8 ? 1 : 0,
+        (int)splits, (int)split_tiles, output.data_ptr(), with_stats ? maximum.data_ptr() : nullptr,
+        with_stats ? sum.data_ptr() : nullptr, stream);
     TORCH_CHECK(status == ACL_SUCCESS, "looplm dual bank sparse attention launch failed: ", status);
     return {output, maximum, sum};
 }

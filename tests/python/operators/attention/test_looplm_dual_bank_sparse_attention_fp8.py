@@ -25,7 +25,6 @@ Run only these cases with::
 
 import pytest
 import torch
-
 from sgl_kernel_npu.operators.attention import looplm_dual_bank_sparse_attention
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
@@ -71,15 +70,37 @@ _PERF_CFG = dict(
 # tail page, a 16-row prefill, outliers, large logits and a 98%-masked Top-K
 # row. Every case is also replayed through the strided-pitch check below.
 _CFGS = [
-    pytest.param(dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS), id="production"),
-    pytest.param(dict(q_lens=[1, 1, 1], kv_lens=[2048, 128, 1], page_size=128, **CCE_DIMS), id="kv-shorter-than-topk"),
-    pytest.param(dict(q_lens=[4, 2], kv_lens=[300, 129], page_size=64, **CCE_DIMS), id="page-64"),
-    pytest.param(dict(q_lens=[3], kv_lens=[3], page_size=128, **CCE_DIMS), id="window-crosses-start"),
     pytest.param(
-        dict(q_lens=[2, 2], kv_lens=[500, 400], page_size=128, mask_all_rows=(1, 2), **CCE_DIMS),
+        dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS),
+        id="production",
+    ),
+    pytest.param(
+        dict(q_lens=[1, 1, 1], kv_lens=[2048, 128, 1], page_size=128, **CCE_DIMS),
+        id="kv-shorter-than-topk",
+    ),
+    pytest.param(
+        dict(q_lens=[4, 2], kv_lens=[300, 129], page_size=64, **CCE_DIMS), id="page-64"
+    ),
+    pytest.param(
+        dict(q_lens=[3], kv_lens=[3], page_size=128, **CCE_DIMS),
+        id="window-crosses-start",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[2, 2],
+            kv_lens=[500, 400],
+            page_size=128,
+            mask_all_rows=(1, 2),
+            **CCE_DIMS,
+        ),
         id="masked-rows",
     ),
-    pytest.param(dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, pad_rows=2, **CCE_DIMS), id="padded-batch"),
+    pytest.param(
+        dict(
+            q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, pad_rows=2, **CCE_DIMS
+        ),
+        id="padded-batch",
+    ),
     pytest.param(
         dict(
             q_lens=[2, 1],
@@ -99,19 +120,47 @@ _CFGS = [
         ),
         id="batch-8-mixed-shapes",
     ),
-    pytest.param(dict(q_lens=[2, 1], kv_lens=[70, 33], page_size=1, **CCE_DIMS), id="page-1"),
-    pytest.param(dict(q_lens=[2, 2], kv_lens=[8193, 4097], page_size=128, **CCE_DIMS), id="kv-tail-page"),
-    pytest.param(dict(q_lens=[16], kv_lens=[6000], page_size=128, **CCE_DIMS), id="prefill-16-rows"),
     pytest.param(
-        dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, seed=1, profile="outlier", **CCE_DIMS),
+        dict(q_lens=[2, 1], kv_lens=[70, 33], page_size=1, **CCE_DIMS), id="page-1"
+    ),
+    pytest.param(
+        dict(q_lens=[2, 2], kv_lens=[8193, 4097], page_size=128, **CCE_DIMS),
+        id="kv-tail-page",
+    ),
+    pytest.param(
+        dict(q_lens=[16], kv_lens=[6000], page_size=128, **CCE_DIMS),
+        id="prefill-16-rows",
+    ),
+    pytest.param(
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            seed=1,
+            profile="outlier",
+            **CCE_DIMS,
+        ),
         id="outlier-values",
     ),
     pytest.param(
-        dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, seed=2, profile="large", **CCE_DIMS),
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            seed=2,
+            profile="large",
+            **CCE_DIMS,
+        ),
         id="large-logits",
     ),
     pytest.param(
-        dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, index_span=0.02, **CCE_DIMS),
+        dict(
+            q_lens=[2, 1],
+            kv_lens=[3000, 2600],
+            page_size=128,
+            index_span=0.02,
+            **CCE_DIMS,
+        ),
         id="sparse-topk-span",
     ),
 ]
@@ -170,10 +219,10 @@ def _fp8_pack(data, *, row_pad=0):
         # case needs no slice and stays contiguous.
         storage = torch.zeros(pages, page_size, 1, pitch, dtype=torch.uint8)
         storage[..., :FP8_LATENT] = codes
-        storage[..., FP8_LATENT : FP8_LATENT + FP8_ROPE_BYTES] = kr.reshape(
-            pages, page_size, 1, -1
-        ).contiguous().view(torch.uint8)
-        storage[..., FP8_SCALE_OFF : FP8_RECORD_BYTES] = scales.contiguous().view(
+        storage[..., FP8_LATENT : FP8_LATENT + FP8_ROPE_BYTES] = (
+            kr.reshape(pages, page_size, 1, -1).contiguous().view(torch.uint8)
+        )
+        storage[..., FP8_SCALE_OFF:FP8_RECORD_BYTES] = scales.contiguous().view(
             torch.uint8
         )
         if row_pad:
@@ -185,9 +234,7 @@ def _fp8_pack(data, *, row_pad=0):
         else:
             record = storage
         packed[f"{bank}_kv"] = record
-        packed[f"{bank}_kr"] = torch.empty(
-            pages, page_size, 1, 0, dtype=torch.bfloat16
-        )
+        packed[f"{bank}_kr"] = torch.empty(pages, page_size, 1, 0, dtype=torch.bfloat16)
         backing[bank] = storage
     return packed, backing
 
@@ -536,9 +583,7 @@ def test_fp8_strided_pitch_bit_identical(cfg):
     boundary) must produce bit-identical out/max/sum to the dense 656-byte
     pitch. This is the tolerance-free guard for the row-pitch addressing."""
     dense, _ = _packed_to_npu(*_fp8_pack(generate_dual_bank_data(**cfg)))
-    strided, _ = _packed_to_npu(
-        *_fp8_pack(generate_dual_bank_data(**cfg), row_pad=4)
-    )
+    strided, _ = _packed_to_npu(*_fp8_pack(generate_dual_bank_data(**cfg), row_pad=4))
     for got, want in zip(
         _call(dense, return_stats=True), _call(strided, return_stats=True)
     ):
@@ -654,7 +699,10 @@ def test_fp8_structure_rejections():
             npu["query_rope"],
             npu["prefix_kv"],
             torch.empty(
-                *npu["prefix_kv"].shape[:3], 64, dtype=torch.bfloat16, device=npu["query"].device
+                *npu["prefix_kv"].shape[:3],
+                64,
+                dtype=torch.bfloat16,
+                device=npu["query"].device,
             ),
             npu["current_kv"],
             npu["current_kr"],
@@ -690,9 +738,7 @@ def test_fp8_graph_replay_reads_live_records():
         _call(npu)
     torch.npu.synchronize()
     graph = torch.npu.NPUGraph()
-    with torch.npu.graph(
-        graph, stream=torch.npu.Stream(), auto_dispatch_capture=True
-    ):
+    with torch.npu.graph(graph, stream=torch.npu.Stream(), auto_dispatch_capture=True):
         captured = _call(npu)
 
     graph.replay()
