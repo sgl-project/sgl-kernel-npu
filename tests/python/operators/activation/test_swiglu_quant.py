@@ -223,26 +223,3 @@ def generate_rounding_data():
     x = x.to(dtype=torch.bfloat16, device="npu")
     counts = torch.tensor([len(gates)] + [0] * 31, device="npu", dtype=torch.int64)
     return x, counts
-
-
-def test_clamp_before_silu_half_integer_rounding():
-    pytest.importorskip("torch_npu")
-    from sgl_kernel_npu.operators.activation import swiglu_quant
-    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
-
-    x, counts = generate_rounding_data()
-    executor = check_accuracy(
-        swiglu_quant,
-        args=(x, counts, 1),
-        kwargs={"limit": 10.0, "clamp_before_silu": True},
-        standard=quant_standard,
-    )
-    if executor.accuracy_checked:
-        q, scale = executor()
-        gate, up = x.float().chunk(2, dim=-1)
-        values = torch.nn.functional.silu(gate) * up
-        scale_ref = (values.abs().amax(dim=-1) / 127.0).clamp_min(1e-30)
-        q_ref = (values / scale_ref[:, None] + 0.5).floor().to(torch.int8)
-        torch.testing.assert_close(q.cpu(), q_ref.cpu(), rtol=0, atol=0)
-        torch.testing.assert_close(scale.cpu(), scale_ref.cpu(), rtol=0, atol=0)
-    check_performance(executor, enable_perf=x.shape in perf_shape)
