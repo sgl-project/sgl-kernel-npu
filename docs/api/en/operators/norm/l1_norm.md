@@ -39,12 +39,12 @@ The denominator does not take absolute values or add epsilon. This operation can
 | --- | --- | --- | --- | --- |
 | `output` | `torch.Tensor` | `[B, H]` | `torch.float32` | Newly allocated output on the input device. The input is not modified. |
 
-Triton addresses elements as `row * H + column` and raises `ValueError` for non-contiguous inputs.
+The public entry point adds neither input validation nor contiguous copies. Triton addresses elements as `row * H + column` without reading the tensor's row stride. Callers must ensure that input slices satisfy the contiguous layout requirement.
 
 ## triton backend
 
 - Uses `l1_norm_kernel` to sum and normalize each row, writing FP32 output.
-- Masks the tail for widths such as Top-10.
+- Uses `tl.arange(0, H)` directly. The arch22 tests cover routing widths of 10 and 13.
 
 ## torch_native backend
 

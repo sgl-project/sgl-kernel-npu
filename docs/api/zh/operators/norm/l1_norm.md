@@ -39,12 +39,12 @@ $$
 | --- | --- | --- | --- | --- |
 | `output` | `torch.Tensor` | `[B, H]` | `torch.float32` | 新建输出，与输入位于同一设备，不修改输入。 |
 
-Triton 按 `row * H + column` 寻址，传入非连续张量会报 `ValueError`。
+公共入口不增加输入校验或连续化。Triton 按 `row * H + column` 寻址，不读取 tensor 的行 stride；输入切片应由调用方保证满足连续布局要求。
 
 ## triton 后端
 
 - 使用 `l1_norm_kernel`，按行求和并归一化，写入 FP32 输出。
-- 对 Top-10 等宽度遮住末尾的无效列。
+- 直接使用 `tl.arange(0, H)`。arch22 测试覆盖每个 token 选 10 和 13 个专家的情况。
 
 ## torch_native 后端
 

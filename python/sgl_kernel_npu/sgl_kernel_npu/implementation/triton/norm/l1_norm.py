@@ -13,25 +13,21 @@ def l1_norm_kernel(
     batch_size,
     hidden_size: tl.constexpr,
     NUM_CORES: tl.constexpr,
-    BLOCK_WIDTH: tl.constexpr,
 ):
     pid = tl.program_id(0)
     block_size = (batch_size - 1) // NUM_CORES + 1
     row_begin = pid * block_size
     row_end = tl.minimum((pid + 1) * block_size, batch_size)
-    cols = tl.arange(0, BLOCK_WIDTH)
     for row_idx in range(row_begin, row_end):
-        buffered_values = tl.load(
-            input_ptr + row_idx * hidden_size + cols, cols < hidden_size, other=0
-        )
+        cols = tl.arange(0, hidden_size)
+        buffered_values = tl.load(input_ptr + row_idx * hidden_size + cols)
         buffered_values /= tl.sum(buffered_values)
-        result = buffered_values.to(tl.float32)
-        tl.store(output_ptr + row_idx * hidden_size + cols, result, cols < hidden_size)
+        tl.store(
+            output_ptr + row_idx * hidden_size + cols, buffered_values.to(tl.float32)
+        )
 
 
 def l1_norm(input):
-    if not input.is_contiguous():
-        raise ValueError("Triton l1_norm requires a contiguous input")
     batch_size = input.shape[0]
     hidden_size = input.shape[1]
     output = torch.empty(
@@ -39,11 +35,6 @@ def l1_norm(input):
     )
     _, num_vectorcore = get_device_properties()
     l1_norm_kernel[(num_vectorcore,)](
-        input,
-        output,
-        batch_size,
-        hidden_size,
-        num_vectorcore,
-        triton.next_power_of_2(hidden_size),
+        input, output, batch_size, hidden_size, num_vectorcore
     )
     return output
