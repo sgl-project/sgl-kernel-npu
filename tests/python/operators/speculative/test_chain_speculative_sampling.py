@@ -56,6 +56,107 @@ def generate_test_data(shape, acceptance, case="model"):
     Legacy inputs: tests/python/sgl_kernel_npu/test_chain_speculative_sampling.py
     at sgl-project/sgl-kernel-npu commit 15ea25766eb0f9a30951d7d127af8600998272ea.
     """
+    if case.startswith("legacy-block"):
+        with torch.device("cpu"):
+            num_draft_tokens = 4
+            large_vocab = case == "legacy-block-large"
+            batch_size = 2 if large_vocab else 4
+            retrive_index = torch.arange(batch_size * num_draft_tokens).view(
+                batch_size, num_draft_tokens
+            )
+            vocab_size = 151552 if large_vocab else 11
+            if large_vocab:
+                candidates = torch.tensor([[0, 11, 22, 33], [0, 44, 55, 66]])
+                target_probs = torch.zeros(batch_size, num_draft_tokens, vocab_size)
+                draft_probs = torch.zeros(batch_size, num_draft_tokens - 1, vocab_size)
+                # req 0: mid-chain accept, residual mass at the last vocab entry.
+                target_probs[0, 0, 11] = 0.25
+                target_probs[0, 0, 0] = 0.75
+                draft_probs[0, 0, 11] = 0.5
+                draft_probs[0, 0, 0] = 0.5
+                target_probs[0, 1, 22] = 0.05
+                target_probs[0, 1, 0] = 0.05
+                target_probs[0, 1, -1] = 0.9
+                draft_probs[0, 1, 22] = 0.1
+                draft_probs[0, 1, 0] = 0.4
+                draft_probs[0, 1, -1] = 0.4
+                target_probs[0, 2, 33] = 0.25
+                target_probs[0, 2, 0] = 0.75
+                draft_probs[0, 2, 33] = 0.5
+                draft_probs[0, 2, 0] = 0.5
+                # req 1: p == q on every proposal, all accepted.
+                for row, token in enumerate([44, 55, 66]):
+                    target_probs[1, row, token] = 0.5
+                    target_probs[1, row, 0] = 0.5
+                    draft_probs[1, row, token] = 0.5
+                    draft_probs[1, row, 0] = 0.5
+                target_probs[1, 3, 66] = 0.7
+                target_probs[1, 3, 0] = 0.3
+                uniforms = torch.tensor([[0.04, 0.9, 0.9, 0.0], [0.3, 0.3, 0.3, 0.0]])
+                final_uniforms = torch.tensor([0.5, 0.5])
+            else:
+                candidates = torch.tensor(
+                    [[0, 2, 3, 4], [0, 5, 6, 7], [0, 8, 9, 10], [0, 1, 2, 3]]
+                )
+                target_probs = torch.zeros(batch_size, num_draft_tokens, vocab_size)
+                draft_probs = torch.zeros(batch_size, num_draft_tokens - 1, vocab_size)
+                # req 0: mid-chain accept through the residual-mass path.
+                target_probs[0, 0, 2] = 0.2
+                target_probs[0, 0, 0] = 0.8
+                draft_probs[0, 0, 2] = 0.4
+                draft_probs[0, 0, 0] = 0.6
+                target_probs[0, 1, 3] = 0.3
+                target_probs[0, 1, 0] = 0.7
+                draft_probs[0, 1, 3] = 0.1
+                draft_probs[0, 1, 0] = 0.9
+                target_probs[0, 2, 4] = 0.05
+                target_probs[0, 2, 0] = 0.95
+                draft_probs[0, 2, 4] = 0.1
+                draft_probs[0, 2, 0] = 0.9
+                # req 1: invalid q collapses the prefix from step 2 on.
+                target_probs[1, 0, 5] = 0.3
+                target_probs[1, 0, 0] = 0.7
+                draft_probs[1, 0, 5] = 0.6
+                draft_probs[1, 0, 0] = 0.4
+                target_probs[1, 1, 6] = 0.5
+                target_probs[1, 1, 0] = 0.5
+                draft_probs[1, 1, 6] = 0.0
+                draft_probs[1, 1, 0] = 1.0
+                # req 2: p == q everywhere, all accepted.
+                for row, token in enumerate([8, 9, 10]):
+                    target_probs[2, row, token] = 0.4
+                    target_probs[2, row, 0] = 0.6
+                    draft_probs[2, row, token] = 0.4
+                    draft_probs[2, row, 0] = 0.6
+                target_probs[2, 3, 0] = 0.6
+                target_probs[2, 3, 10] = 0.4
+                # req 3: every step rejected.
+                for row, token in enumerate([1, 2, 3]):
+                    target_probs[3, row, token] = 0.1
+                    target_probs[3, row, 0] = 0.9
+                    draft_probs[3, row, token] = 0.2
+                    draft_probs[3, row, 0] = 0.8
+                uniforms = torch.tensor(
+                    [
+                        [0.02, 0.9, 0.9, 0.0],
+                        [0.3, 0.1, 0.05, 0.0],
+                        [0.2, 0.2, 0.2, 0.0],
+                        [0.99, 0.99, 0.99, 0.0],
+                    ]
+                )
+                final_uniforms = torch.tensor([0.5, 0.5, 0.4, 0.5])
+            inputs = {
+                "candidates": candidates,
+                "retrive_index": retrive_index,
+                "retrive_next_token": torch.full_like(candidates, -1),
+                "retrive_next_sibling": torch.full_like(candidates, -1),
+                "uniform_samples": uniforms,
+                "uniform_samples_for_final_sampling": final_uniforms,
+                "target_probs": target_probs,
+                "draft_probs": draft_probs,
+            }
+        return {name: value.npu() for name, value in inputs.items()}
+
     if case.startswith("legacy"):
         large_vocab = case == "legacy-large"
         with torch.device("cpu"):
@@ -220,6 +321,8 @@ def generate_test_data(shape, acceptance, case="model"):
         for shape, case in [
             ((2, 4, 3, 11), "legacy-small"),
             ((2, 4, 3, 151552), "legacy-large"),
+            ((4, 4, 3, 11), "legacy-block-small"),
+            ((2, 4, 3, 151552), "legacy-block-large"),
             ((0, 4, 3, 11), "empty-batch"),
             ((1, 1, 1, 1), "root-only-one-token-vocab"),
             ((2, 4, 4, 2049), "block-tail"),
@@ -234,6 +337,7 @@ def test_chain_speculative_sampling(shape, acceptance, case):
 
     inputs = generate_test_data(shape, acceptance, case)
     candidates = inputs["candidates"]
+    block_verification = case.startswith("legacy-block")
     outputs = {
         "predicts": torch.full((candidates.numel(),), -1, dtype=torch.int32),
         "accept_index": torch.full_like(candidates, -1, dtype=torch.int32),
@@ -248,7 +352,12 @@ def test_chain_speculative_sampling(shape, acceptance, case):
         snapshots = {name: value.clone() for name, value in inputs.items()}
         reference = {name: value.clone() for name, value in outputs.items()}
         for backend, buffers in ((impl_ref, reference), (impl, outputs)):
-            result = chain_speculative_sampling(**buffers, **inputs, impl=backend)
+            result = chain_speculative_sampling(
+                **buffers,
+                **inputs,
+                block_verification=block_verification,
+                impl=backend,
+            )
             assert result is None
             for name, value in inputs.items():
                 assert torch.equal(value, snapshots[name]), f"{backend} modified {name}"
@@ -257,7 +366,7 @@ def test_chain_speculative_sampling(shape, acceptance, case):
 
     executor = make_executor(
         chain_speculative_sampling,
-        kwargs={**outputs, **inputs},
+        kwargs={**outputs, **inputs, "block_verification": block_verification},
         impl=impl,
         impl_ref=impl_ref,
         accuracy_checked=not skip_accuracy,
