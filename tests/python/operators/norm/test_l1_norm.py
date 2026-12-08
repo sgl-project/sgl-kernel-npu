@@ -36,6 +36,7 @@ def generate_test_data(shape, router_experts, dtype):
         pytest.param((1, 8), None, id="shape0"),
         pytest.param((17, 16), None, id="shape1"),
         pytest.param((0, 8), None, id="shape2"),
+        pytest.param((16, 10), 512, id="top10"),
         # Qwen3-30B-A3B routes each token to 8 of 128 experts.
         # Token counts below represent selected decode/prefill workloads.
         pytest.param((1, 8), 128, id="qwen3-30b-a3b-decode-t1-top8"),
@@ -77,24 +78,3 @@ def test_l1_norm_zero_sum_classification(dtype):
         torch.isinf(result) & torch.signbit(result),
         torch.isinf(reference) & torch.signbit(reference),
     )
-
-
-@pytest.mark.parametrize(
-    "count,shape",
-    [
-        pytest.param(0, (), id="all-padding"),
-        pytest.param(13, (), id="partial"),
-        pytest.param(13, (1, 1), id="partial-singleton-matrix"),
-        pytest.param(16, (), id="all-valid"),
-    ],
-)
-def test_l1_norm_valid_rows(count, shape):
-    from sgl_kernel_npu.operators.norm import l1_norm
-
-    x = generate_test_data((16, 10), 512, torch.bfloat16)
-    valid_rows = torch.tensor(count, dtype=torch.int32, device=x.device).reshape(shape)
-    for impl in ("triton", "torch_native"):
-        expected = l1_norm(x, impl=impl)
-        expected[count:] = 0
-        actual = l1_norm(x, valid_rows=valid_rows, impl=impl)
-        torch.testing.assert_close(actual, expected, atol=0, rtol=0)

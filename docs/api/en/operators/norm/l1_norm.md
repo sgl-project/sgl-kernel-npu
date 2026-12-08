@@ -12,7 +12,7 @@
 ```python
 from sgl_kernel_npu.operators.norm import l1_norm
 
-def l1_norm(input, *, valid_rows=None, impl="auto"):
+def l1_norm(input, *, impl="auto"):
     ...
 ```
 
@@ -33,14 +33,13 @@ The denominator does not take absolute values or add epsilon. This operation can
 | Parameter | Type | Shape | Dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- | --- |
 | `input` | `torch.Tensor` | `[B, H]` | `torch.float32`, `torch.float16`, `torch.bfloat16` | Required | `H > 0`. Triton requires a contiguous NPU tensor. |
-| `valid_rows` | Tensor | 1 element | int32/int64 | `None` | Zero output rows from this index onward. Use the input device. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"` or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description |
 | --- | --- | --- | --- | --- |
 | `output` | `torch.Tensor` | `[B, H]` | `torch.float32` | Newly allocated output on the input device. The input is not modified. |
 
-The optional row count must be a single integer on the input device. Triton addresses elements as `row * H + column` without reading the tensor's row stride. Callers must ensure that input slices satisfy the contiguous layout requirement.
+Triton addresses elements as `row * H + column` and raises `ValueError` for non-contiguous inputs.
 
 ## triton backend
 
