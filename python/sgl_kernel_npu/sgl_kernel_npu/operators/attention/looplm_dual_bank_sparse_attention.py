@@ -85,14 +85,22 @@ def _check_structure(
                     f"[P,Bs,1,{_FP8_RECORD_BYTES}]"
                 )
             if pool.dtype not in _FP8_KV_DTYPES:
-                raise ValueError(f"both KV pools must share one fp8 dtype: {name}={pool.dtype}")
+                raise ValueError(
+                    f"both KV pools must share one fp8 dtype: {name}={pool.dtype}"
+                )
         # The rope and the per-128 scales live inside the record.
         for name, rope in (("prefix_kr", prefix_kr), ("current_kr", current_kr)):
             if rope.numel() != 0:
-                raise ValueError(f"fp8 KV carries rope inside the record; {name} must be empty")
+                raise ValueError(
+                    f"fp8 KV carries rope inside the record; {name} must be empty"
+                )
     else:
         for name, pool in (("prefix_kv", prefix_kv), ("current_kv", current_kv)):
-            if pool.dim() != 4 or pool.shape[2] != 1 or pool.shape[-1] != query.shape[-1]:
+            if (
+                pool.dim() != 4
+                or pool.shape[2] != 1
+                or pool.shape[-1] != query.shape[-1]
+            ):
                 raise ValueError(f"{name} must be [P,Bs,1,D] with D matching the query")
         for name, pool in (("prefix_kr", prefix_kr), ("current_kr", current_kr)):
             if (
@@ -100,7 +108,9 @@ def _check_structure(
                 or pool.shape[2] != 1
                 or pool.shape[-1] != query_rope.shape[-1]
             ):
-                raise ValueError(f"{name} must be [P,Bs,1,Dr] with Dr matching query_rope")
+                raise ValueError(
+                    f"{name} must be [P,Bs,1,Dr] with Dr matching query_rope"
+                )
     if topk_indices.shape[0] != tokens or window_indices.shape[0] != tokens:
         raise ValueError("index rows must match the query token count")
     if topk_indices.dtype != torch.int32 or window_indices.dtype != torch.int32:
