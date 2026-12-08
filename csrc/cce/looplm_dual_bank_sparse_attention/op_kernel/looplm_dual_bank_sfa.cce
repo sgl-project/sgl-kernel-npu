@@ -555,6 +555,50 @@ __simd_vf__ inline void softmax_tile(__ubuf__ float* scores, __ubuf__ float* bia
     }
 }
 
+#ifdef CCE_KV_FP8
+// Pass-1 row max of one tile (post-scale, masked), folded into `m_g`. The fp8
+// KV variant uses the GLOBAL row max as its exp reference, matching the SDK
+// kv_quant_sparse_flash_attention (`maximum = max(logit); total =
+// sum(exp(logit - maximum))`). A first-tile reference is only safe when the
+// top-K happens to be score-sorted; it is not (`dsa_topk_backend` selects with
+// `sorted=False`), and the window tile (bank 2) is processed last, so the first
+// tile's max can sit far below the real max and exp(logit - ref) overflows fp32
+// on production logits. The bf16 build keeps the single-pass first-tile
+// reference: its logits stay inside the safe envelope, so the extra pass would
+// buy nothing and only re-round the same probabilities in another frame.
+__simd_vf__ inline void max_tile(__ubuf__ float* scores, __ubuf__ float* bias,
+    __ubuf__ float* m_g, float scale) {
+    auto mask = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 x0, off0, m, mc, factor, zero;
+    vector_bool valid0;
+    vbr(factor, scale);
+    vbr(zero, 0.0f);
+    vlds(off0, bias, 0, __cce_simd::NORM);
+    vcmp_eq(valid0, off0, zero, mask);
+    vector_f32 x1, off1;
+    vector_bool valid1;
+    vlds(off1, bias + 64, 0, __cce_simd::NORM);
+    vcmp_eq(valid1, off1, zero, mask);
+    for (int r = 0; r < kSubRows; ++r) {
+        vlds(x0, scores + r * 64, 0, __cce_simd::NORM);
+        vmul(x0, x0, factor, mask);
+        vsel(x0, x0, off0, valid0);
+        vlds(x1, scores + kSubRows * 64 + r * 64, 0, __cce_simd::NORM);
+        vmul(x1, x1, factor, mask);
+        vsel(x1, x1, off1, valid1);
+        vcmax(mc, x0, mask);
+        vdup(mc, mc, mask, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vdup(m, mc, mask, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vcmax(mc, x1, mask);
+        vdup(mc, mc, mask, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vmax(m, m, mc, mask);
+        vector_f32 cur;
+        vlds(cur, m_g + r, 0, __cce_simd::BRC_B32);
+        vmax(cur, cur, m, mask);
+        vsts(cur, m_g + r, 0, __cce_simd::ONEPT_B32, mask);
+    }
+}
+#endif
 // Job-end statistics: fold the parked per-tile maxima into the global row
 // max, convert the denominator from the reference frame into the global-max
 // frame (den *= exp(ref - m_g); ref is the first non-empty tile's max, so the
@@ -673,6 +717,30 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
         load_cbuf_to_ca(a_q, query_l1, 0, 0, kHeadTile / 16, CCE_D_LATENT / 16,
             kHeadTile / 16, kHeadTile / 16, 0);
         pipe_barrier(PIPE_ALL);
+#ifdef CCE_KV_FP8
+        // Pass 1 (fp8 only): QK scores only, no PV. The vector folds them into
+        // the global row max that pass 2 uses as its exp reference. The bf16
+        // build skips this block entirely and keeps the single-pass schedule.
+        for (int idx = 0; idx < ntiles; ++idx) {
+            const int t = split_tile(idx, split, split_tiles);
+            auto lat = base + (t % kSlots) * kSlotSize;
+            auto rope = base + kRopeRingBase + (t % kRopeRings) * kRopeRingSize;
+            await_vectors(4);
+            score_half<CCE_D_LATENT>(query_l1, lat, c0, true);
+            score_half<CCE_D_LATENT>(query_l1, lat + kSlotHalf, c1, true);
+            score_half<CCE_D_ROPE>(rope_q_l1, rope, c0, false);
+            score_half<CCE_D_ROPE>(rope_q_l1, rope + kRopeHalf, c1, false);
+            // The vector releases the score staging with event 5 after it has
+            // read the previous tile; this guard keeps `shared` intact.
+            if (idx > 0) await_vectors(5);
+            fix_ub(c0, kHalfCand, kHalfCand, 0);
+            fix_ub(c1, kHalfCand, kHalfCand, kSubRows * 64 * 4);
+            notify_vectors(0);
+        }
+        // Consume the vector's final "score staging free" signal so pass 2's
+        // first fix cannot overwrite `shared` before the last max read.
+        await_vectors(5);
+#endif
         for (int idx = 0; idx < ntiles; ++idx) {
             const int t = split_tile(idx, split, split_tiles);
             auto lat = base + (t % kSlots) * kSlotSize;
@@ -735,6 +803,41 @@ extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
             denoms[r] = 0.0f;
             refs[r] = kMaskedBias;  // reference "unset"; first non-empty tile sets it
         }
+#ifdef CCE_KV_FP8
+        // Pass 1 (fp8 only): global row max. Gather + QK + masked row max; no
+        // exp, no P, no PV, so denoms/tile_max stay untouched. `refs` becomes
+        // the exp reference pass 2 uses (every later exp argument is <= 0).
+        gather_tile(split_tile(0, split, split_tiles), token, kv1, kr1, ids1, kv2, kr2, ids2,
+            bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
+            prefix_pages, current_pages, page_size,
+            kv_stride1, kr_stride1, kv_stride2, kr_stride2, padding);
+        for (int idx = 0; idx < ntiles; ++idx) {
+            const int t = split_tile(idx, split, split_tiles);
+            if (idx + kPrefetch < ntiles)
+                gather_tile(split_tile(idx + kPrefetch, split, split_tiles), token, kv1, kr1, ids1, kv2, kr2, ids2,
+                    bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
+                    prefix_pages, current_pages, page_size,
+                    kv_stride1, kr_stride1, kv_stride2, kr_stride2, padding);
+            wait_intra_block(PIPE_S, 0);
+            const bool second = t >= kTilesBank1;
+            __gm__ int32_t* row_ids = second ? ids2 + (int64_t)token * CCE_WINDOW
+                                             : ids1 + (int64_t)token * CCE_TOPK;
+            const int first = (second ? t - kTilesBank1 : t) * kCandTile;
+            for (int j = 0; j < kCandTile; ++j) {
+                int pos = row_ids[first + j];
+                scratch[j] = (!padding && pos >= 0 && pos < kv_len) ? 0.0f : kMaskedBias;
+            }
+            set_flag(PIPE_S, PIPE_V, EVENT_ID0);
+            wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
+            max_tile(shared, scratch, refs, scale);
+            // Always release the score staging: the last signal also crosses
+            // the pass boundary into pass 2.
+            set_intra_block(PIPE_V, 5);
+        }
+        // Pass 2 reuses `refs` as the fixed exp reference; only the denominator
+        // restarts (pass 1 never wrote it).
+        for (int r = 0; r < kSubRows; ++r) denoms[r] = 0.0f;
+#endif
         // Split-K: a job parks only its own tiles' maxima, so the other splits'
         // lanes still hold the previous job's values. Reset the whole per-job
         // window to the sentinel; the [kTiles, 64) tail was initialised once
