@@ -2,7 +2,10 @@
 
 from .fast_gelu import fast_gelu
 from .fused_sigmoid_mul import fused_sigmoid_mul
-from .fused_sigmoid_mul_broadcast import fused_sigmoid_mul_broadcast
+from .fused_sigmoid_mul_broadcast import (
+    fused_gate_sigmoid_mul_add,
+    fused_sigmoid_mul_broadcast,
+)
 from .geglu import geglu
 from .situ import situ
 from .situ_and_mul import situ_and_mul
@@ -19,6 +22,7 @@ __all__ = [
     "swiglu",
     "fused_sigmoid_mul",
     "fused_sigmoid_mul_broadcast",
+    "fused_gate_sigmoid_mul_add",
     "situ",
     "situ_and_mul",
     "situ_mxfp8_quant",
