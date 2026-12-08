@@ -27,28 +27,50 @@ def _dimensions(hc, hs):
         raise ValueError(f"Expected positive integers (hc, hs), got ({hc}, {hs})")
 
 
-def mix(x, down, up, hc, hs):
+def mix(x, down, up, hc, hs, return_extra_rows: int = 0):
     _dimensions(hc, hs)
     _tensors((x, down, up))
+    if type(return_extra_rows) is not int or return_extra_rows < 0:
+        raise ValueError(f"Expected non-negative int return_extra_rows, got {return_extra_rows}")
     width = hc * hs
-    lowrank = down.shape[0] if down.ndim == 2 else -1
+    lowrank = up.shape[1] if up.ndim == 2 else -1
     if (
         x.ndim != 2
         or x.shape[1] != width
+        or down.ndim != 2
+        or up.ndim != 2
         or lowrank <= 0
-        or down.shape != (lowrank, width)
+        or down.shape[1] != width
         or up.shape != (width, lowrank)
+        or (
+            down.shape[0] != lowrank
+            if return_extra_rows == 0
+            else down.shape[0] < lowrank + return_extra_rows
+        )
     ):
         raise ValueError(
-            f"Expected x[R,{width}], down[L,{width}], up[{width},L] with positive L"
+            f"Expected x[R,{width}], down[>=L+extra,{width}], up[{width},L] with positive L"
         )
     if x.shape[0] == 0:
-        return x.new_empty((0, hs))
+        y = x.new_empty((0, hs))
+        if return_extra_rows > 0:
+            return y, x.new_empty((0, return_extra_rows))
+        return y
     implementation = core.mix if x.shape[0] <= core.DIRECT_ROWS else core.mix_chunked
-    return implementation(x, down, up, hc, hs)
+    return implementation(x, down, up, hc, hs, return_extra_rows=return_extra_rows)
 
 
-def combine(block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6):
+def combine(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
     _dimensions(hc, hs)
     tensors = (block, residual, normed, weight)
     if norm_weight is not None:
@@ -65,6 +87,18 @@ def combine(block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=
         raise ValueError(
             f"Expected block[R,{hs}], residual/normed[R,{width}], weight[{hc},{width}]"
         )
+    if precomputed_gates is not None:
+        if (
+            not isinstance(precomputed_gates, torch.Tensor)
+            or precomputed_gates.device != residual.device
+            or precomputed_gates.dtype not in (torch.bfloat16, torch.float32)
+            or precomputed_gates.ndim != 2
+            or precomputed_gates.shape != (residual.shape[0], hc)
+            or precomputed_gates.stride(1) != 1
+        ):
+            raise ValueError(
+                f"Expected precomputed_gates[R,{hc}] contiguous in dim 1 (bf16/fp32)"
+            )
     if norm_weight is not None:
         if norm_weight.shape != (width,):
             raise ValueError(f"Expected norm_weight[{width}]")
@@ -82,11 +116,21 @@ def combine(block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=
             else core.combine_and_norm_chunked
         )
         return implementation(
-            block, residual, normed, weight, norm_weight, norm_eps, hc, hs
+            block,
+            residual,
+            normed,
+            weight,
+            norm_weight,
+            norm_eps,
+            hc,
+            hs,
+            precomputed_gates=precomputed_gates,
         )
     if residual.shape[0] == 0:
         return torch.empty_like(residual)
     implementation = (
         core.combine if residual.shape[0] <= core.DIRECT_ROWS else core.combine_chunked
     )
-    return implementation(block, residual, normed, weight, hc, hs)
+    return implementation(
+        block, residual, normed, weight, hc, hs, precomputed_gates=precomputed_gates
+    )

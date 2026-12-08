@@ -1,5 +1,7 @@
 """General NPU Triton sparse GQA over physical slots with masked loads and FP32 reductions."""
 
+from functools import lru_cache
+
 import torch
 import triton
 import triton.language as tl
@@ -7,6 +9,15 @@ from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 _MAX_GRID_PROGRAMS = 65535
 _MAX_TRITON_DIM = 512
+
+
+@lru_cache(maxsize=None)
+def _vector_cores(device_index: int) -> int:
+    props = triton.runtime.driver.active.utils.get_device_properties(device_index)
+    cores = int(props.get("num_vectorcore") or 0)
+    if cores <= 0:
+        cores = int(props.get("num_aicore") or 0) * 2
+    return max(1, cores)
 
 
 @triton.jit
@@ -672,6 +683,267 @@ def _use_grouped(q, k, wide_offsets):
     )
 
 
+@triton.jit(do_not_specialize=["ROWS", "WIDTH", "PROGRAMS"])
+def _vec_gqa4_arch22(
+    Q,
+    K,
+    V,
+    Slots,
+    Output,
+    ROWS,
+    WIDTH,
+    PROGRAMS,
+    Q_ROW: tl.constexpr,
+    Q_HEAD: tl.constexpr,
+    K_ROW: tl.constexpr,
+    K_HEAD: tl.constexpr,
+    V_ROW: tl.constexpr,
+    V_HEAD: tl.constexpr,
+    SLOT_ROW: tl.constexpr,
+    KV_HEADS: tl.constexpr,
+    SUB_GROUPS: tl.constexpr,
+    DIM: tl.constexpr,
+    SCALE: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    """Shared-KV 4-head sub-group Vector GQA for arch22 with inline tile scan.
+
+    Loads K and V once per 4 query heads (cutting HBM KV traffic 4x), uses pure
+    affine DMA loads for leading contiguous tiles, and avoids extra scan/merge
+    launches. Loop 2 omits an outer ``if max_slot >= 0`` guard to avoid a
+    BiShengIR scf.if multi-yield miscompilation on Triton 3.2 / arch22.
+    """
+    dims = tl.arange(0, DIM)
+    offs_b = tl.arange(0, BLOCK)
+    scan_offs = tl.arange(0, 256)
+    total_units = ROWS * KV_HEADS * SUB_GROUPS
+
+    for unit in range(tl.program_id(0), total_units, PROGRAMS):
+        u64 = unit.to(tl.int64)
+        sg = u64 % SUB_GROUPS
+        tmp = u64 // SUB_GROUPS
+        kv_head = tmp % KV_HEADS
+        row = tmp // KV_HEADS
+        h0 = (kv_head * SUB_GROUPS + sg) * 4
+        q_base = Q + row * Q_ROW + h0 * Q_HEAD
+        k_base = K + kv_head * K_HEAD
+        v_base = V + kv_head * V_HEAD
+        slot_base = Slots + row * SLOT_ROW
+
+        last_valid = tl.full((), 0, tl.int32)
+        scan = tl.cdiv(WIDTH, 256) - 1
+        while (scan >= 0) & (last_valid == 0):
+            sc = scan * 256 + scan_offs
+            sl = tl.load(slot_base + sc, mask=sc < WIDTH, other=-1)
+            last_valid = tl.maximum(
+                last_valid, tl.max(tl.where(sl >= 0, sc + 1, 0), 0)
+            )
+            scan -= 1
+        active_tiles = tl.cdiv(last_valid, BLOCK)
+        full_tiles = WIDTH // BLOCK
+        max_check = tl.minimum(active_tiles, full_tiles)
+        contig_tiles = tl.full((), 0, tl.int32)
+        ok = tl.full((), 1, tl.int32)
+        while (contig_tiles < max_check) & (ok == 1):
+            sl = tl.load(slot_base + contig_tiles * BLOCK + offs_b)
+            diff = sl - offs_b
+            d0 = tl.min(diff, 0)
+            if (d0 >= 0) & (d0 == tl.max(diff, 0)):
+                contig_tiles += 1
+            else:
+                ok = 0
+
+        q0 = tl.load(q_base + 0 * Q_HEAD + dims).to(tl.float32)
+        q1 = tl.load(q_base + 1 * Q_HEAD + dims).to(tl.float32)
+        q2 = tl.load(q_base + 2 * Q_HEAD + dims).to(tl.float32)
+        q3 = tl.load(q_base + 3 * Q_HEAD + dims).to(tl.float32)
+        m0 = tl.full((), -float("inf"), tl.float32)
+        s0 = tl.full((), 0.0, tl.float32)
+        a0 = tl.full((DIM,), 0.0, tl.float32)
+        m1 = tl.full((), -float("inf"), tl.float32)
+        s1 = tl.full((), 0.0, tl.float32)
+        a1 = tl.full((DIM,), 0.0, tl.float32)
+        m2 = tl.full((), -float("inf"), tl.float32)
+        s2 = tl.full((), 0.0, tl.float32)
+        a2 = tl.full((DIM,), 0.0, tl.float32)
+        m3 = tl.full((), -float("inf"), tl.float32)
+        s3 = tl.full((), 0.0, tl.float32)
+        a3 = tl.full((DIM,), 0.0, tl.float32)
+
+        for tile in range(0, contig_tiles):
+            st0 = tl.load(slot_base + tile * BLOCK).to(tl.int64)
+            kv_rows = st0 + offs_b
+            keys = tl.load(k_base + kv_rows[:, None] * K_ROW + dims[None, :]).to(
+                tl.float32
+            )
+            vals = tl.load(v_base + kv_rows[:, None] * V_ROW + dims[None, :]).to(
+                tl.float32
+            )
+
+            sc = tl.sum(keys * q0[None, :], axis=1) * SCALE
+            sc = tl.where(sc == -float("inf"), float("nan"), sc)
+            nm = tl.maximum(m0, tl.max(sc, 0))
+            sm = tl.where(nm == -float("inf"), 0.0, nm)
+            c = tl.exp(m0 - sm)
+            w = tl.exp(sc - sm)
+            a0 = a0 * c + tl.sum(w[:, None] * vals, axis=0)
+            s0 = s0 * c + tl.sum(w, 0)
+            m0 = nm
+
+            sc = tl.sum(keys * q1[None, :], axis=1) * SCALE
+            sc = tl.where(sc == -float("inf"), float("nan"), sc)
+            nm = tl.maximum(m1, tl.max(sc, 0))
+            sm = tl.where(nm == -float("inf"), 0.0, nm)
+            c = tl.exp(m1 - sm)
+            w = tl.exp(sc - sm)
+            a1 = a1 * c + tl.sum(w[:, None] * vals, axis=0)
+            s1 = s1 * c + tl.sum(w, 0)
+            m1 = nm
+
+            sc = tl.sum(keys * q2[None, :], axis=1) * SCALE
+            sc = tl.where(sc == -float("inf"), float("nan"), sc)
+            nm = tl.maximum(m2, tl.max(sc, 0))
+            sm = tl.where(nm == -float("inf"), 0.0, nm)
+            c = tl.exp(m2 - sm)
+            w = tl.exp(sc - sm)
+            a2 = a2 * c + tl.sum(w[:, None] * vals, axis=0)
+            s2 = s2 * c + tl.sum(w, 0)
+            m2 = nm
+
+            sc = tl.sum(keys * q3[None, :], axis=1) * SCALE
+            sc = tl.where(sc == -float("inf"), float("nan"), sc)
+            nm = tl.maximum(m3, tl.max(sc, 0))
+            sm = tl.where(nm == -float("inf"), 0.0, nm)
+            c = tl.exp(m3 - sm)
+            w = tl.exp(sc - sm)
+            a3 = a3 * c + tl.sum(w[:, None] * vals, axis=0)
+            s3 = s3 * c + tl.sum(w, 0)
+            m3 = nm
+
+        for tile in range(contig_tiles, active_tiles):
+            cols = tile * BLOCK + offs_b
+            in_b = cols < WIDTH
+            slots = tl.load(slot_base + cols, mask=in_b, other=-1)
+            valid = in_b & (slots >= 0)
+            safe_slots = tl.maximum(slots, 0).to(tl.int32)
+            keys = tl.load(
+                k_base + safe_slots[:, None] * K_ROW + dims[None, :],
+                mask=valid[:, None],
+                other=0.0,
+            ).to(tl.float32)
+            vals = tl.load(
+                v_base + safe_slots[:, None] * V_ROW + dims[None, :],
+                mask=valid[:, None],
+                other=0.0,
+            ).to(tl.float32)
+
+            sc = tl.sum(keys * q0[None, :], axis=1) * SCALE
+            sc = tl.where(sc == -float("inf"), float("nan"), sc)
+            sc = tl.where(valid, sc, -float("inf"))
+            nm = tl.maximum(m0, tl.max(sc, 0))
+            sm = tl.where(nm == -float("inf"), 0.0, nm)
+            c = tl.exp(m0 - sm)
+            w = tl.where(valid, tl.exp(sc - sm), 0.0)
+            a0 = a0 * c + tl.sum(w[:, None] * vals, axis=0)
+            s0 = s0 * c + tl.sum(w, 0)
+            m0 = nm
+
+            sc = tl.sum(keys * q1[None, :], axis=1) * SCALE
+            sc = tl.where(sc == -float("inf"), float("nan"), sc)
+            sc = tl.where(valid, sc, -float("inf"))
+            nm = tl.maximum(m1, tl.max(sc, 0))
+            sm = tl.where(nm == -float("inf"), 0.0, nm)
+            c = tl.exp(m1 - sm)
+            w = tl.where(valid, tl.exp(sc - sm), 0.0)
+            a1 = a1 * c + tl.sum(w[:, None] * vals, axis=0)
+            s1 = s1 * c + tl.sum(w, 0)
+            m1 = nm
+
+            sc = tl.sum(keys * q2[None, :], axis=1) * SCALE
+            sc = tl.where(sc == -float("inf"), float("nan"), sc)
+            sc = tl.where(valid, sc, -float("inf"))
+            nm = tl.maximum(m2, tl.max(sc, 0))
+            sm = tl.where(nm == -float("inf"), 0.0, nm)
+            c = tl.exp(m2 - sm)
+            w = tl.where(valid, tl.exp(sc - sm), 0.0)
+            a2 = a2 * c + tl.sum(w[:, None] * vals, axis=0)
+            s2 = s2 * c + tl.sum(w, 0)
+            m2 = nm
+
+            sc = tl.sum(keys * q3[None, :], axis=1) * SCALE
+            sc = tl.where(sc == -float("inf"), float("nan"), sc)
+            sc = tl.where(valid, sc, -float("inf"))
+            nm = tl.maximum(m3, tl.max(sc, 0))
+            sm = tl.where(nm == -float("inf"), 0.0, nm)
+            c = tl.exp(m3 - sm)
+            w = tl.where(valid, tl.exp(sc - sm), 0.0)
+            a3 = a3 * c + tl.sum(w[:, None] * vals, axis=0)
+            s3 = s3 * c + tl.sum(w, 0)
+            m3 = nm
+
+        out_base = Output + (row * (KV_HEADS * SUB_GROUPS * 4) + h0) * DIM
+        tl.store(
+            out_base + 0 * DIM + dims, (a0 / tl.where(s0 > 0, s0, 1.0)).to(tl.bfloat16)
+        )
+        tl.store(
+            out_base + 1 * DIM + dims, (a1 / tl.where(s1 > 0, s1, 1.0)).to(tl.bfloat16)
+        )
+        tl.store(
+            out_base + 2 * DIM + dims, (a2 / tl.where(s2 > 0, s2, 1.0)).to(tl.bfloat16)
+        )
+        tl.store(
+            out_base + 3 * DIM + dims, (a3 / tl.where(s3 > 0, s3, 1.0)).to(tl.bfloat16)
+        )
+
+
+def _use_vec_gqa4_arch22(q, k, v, slots) -> bool:
+    if get_hardware().generation != Generation.ARCH22:
+        return False
+    group = q.shape[1] // k.shape[1]
+    sub_groups = group // 4
+    return (
+        q.dtype == torch.bfloat16
+        and group % 4 == 0
+        and q.shape[2] in (64, 128, 256)
+        and q.shape[0] * k.shape[1] * sub_groups >= 4
+        and not _wide_offsets(q, k, v, slots, 32, 1)
+    )
+
+
+def _run_vec_gqa4_arch22(q, k, v, slots, scale: float) -> torch.Tensor:
+    rows, heads, dim = q.shape
+    kv_heads = k.shape[1]
+    sub_groups = (heads // kv_heads) // 4
+    width = slots.shape[1]
+    output = torch.empty(q.shape, device=q.device, dtype=q.dtype)
+    total_units = rows * kv_heads * sub_groups
+    programs = min(total_units, _vector_cores(q.device.index or 0))
+    _vec_gqa4_arch22[(programs,)](
+        q,
+        k,
+        v,
+        slots,
+        output,
+        rows,
+        width,
+        programs,
+        q.stride(0),
+        q.stride(1),
+        k.stride(0),
+        k.stride(1),
+        v.stride(0),
+        v.stride(1),
+        slots.stride(0),
+        kv_heads,
+        sub_groups,
+        dim,
+        scale,
+        32,
+        enable_fp_fusion=False,
+    )
+    return output
+
+
 def sparse_attention(q, k, v, slots, softmax_scale=None):
     """Compute sparse grouped-query attention over physical KV rows.
 
@@ -691,6 +963,8 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
     scale = softmax_scale or dim**-0.5
     if _use_cube_gqa(q, k):
         return _run_cube_gqa(q, k, v, slots, scale)
+    if _use_vec_gqa4_arch22(q, k, v, slots):
+        return _run_vec_gqa4_arch22(q, k, v, slots, scale)
     block, splits = _configuration(q, k, v, slots)
     wide_offsets = _wide_offsets(q, k, v, slots, block, splits)
     grouped = _use_grouped(q, k, wide_offsets)

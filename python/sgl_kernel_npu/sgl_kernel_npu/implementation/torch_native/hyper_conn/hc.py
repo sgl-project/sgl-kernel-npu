@@ -35,11 +35,30 @@ def _ref_hc(op, args):
     return result
 
 
-def mix(x, down, up, hc, hs):
-    return _ref_hc("mix", (x, down, up, hc, hs)).to(x.device)
+def mix(x, down, up, hc, hs, return_extra_rows: int = 0):
+    lowrank = up.shape[1]
+    y = _ref_hc("mix", (x, down[:lowrank], up, hc, hs)).to(x.device)
+    if return_extra_rows > 0:
+        extra = (
+            (x.detach().cpu().double() @ down[lowrank : lowrank + return_extra_rows].detach().cpu().double().T)
+            .to(torch.bfloat16)
+            .to(x.device)
+        )
+        return y, extra
+    return y
 
 
-def combine(block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6):
+def combine(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
     if norm_weight is not None:
         if (
             not isinstance(norm_weight, torch.Tensor)
@@ -61,7 +80,19 @@ def combine(block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=
             raise ValueError(
                 f"norm_eps must be a positive finite float, got {norm_eps!r}"
             )
-    combined = _ref_hc("combine", (block, residual, normed, weight, hc, hs))
+    if precomputed_gates is not None:
+        rows = block.shape[0]
+        b_cpu = block.detach().cpu().double()
+        r_cpu = residual.detach().cpu().double().reshape(rows, hc, hs)
+        g_cpu = precomputed_gates.detach().cpu().double() / hc
+        gate = 2.0 / (1.0 + torch.exp(-g_cpu))
+        combined = (
+            (r_cpu + gate[:, :, None] * b_cpu[:, None, :])
+            .flatten(1)
+            .to(torch.bfloat16)
+        )
+    else:
+        combined = _ref_hc("combine", (block, residual, normed, weight, hc, hs))
     if norm_weight is None:
         return combined.to(block.device)
     nw = norm_weight.detach().cpu().double().reshape(1, hc, hs) + 1.0

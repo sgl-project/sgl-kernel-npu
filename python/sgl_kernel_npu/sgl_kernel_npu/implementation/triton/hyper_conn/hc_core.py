@@ -32,6 +32,27 @@ def _silu_scaled_bf16(X, Y, TOTAL, INV_HC: tl.constexpr, BLOCK: tl.constexpr):
         tl.store(Y + offs, y.to(tl.bfloat16), mask=mask)
 
 
+@triton.jit(do_not_specialize=["ROWS", "X_STRIDE"])
+def _silu_scaled_bf16_2d(
+    X,
+    Y,
+    ROWS,
+    X_STRIDE,
+    INV_HC: tl.constexpr,
+    COLS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    offs = tl.arange(0, BLOCK)
+    num_c: tl.constexpr = tl.cdiv(COLS, BLOCK)
+    for task in range(tl.program_id(0), ROWS * num_c, tl.num_programs(0)):
+        row = (task // num_c).to(tl.int64)
+        col = (task % num_c) * BLOCK + offs
+        mask = col < COLS
+        x = tl.load(X + row * X_STRIDE + col, mask=mask, other=0.0).to(tl.float32) * INV_HC
+        y = x * tl.sigmoid(x)
+        tl.store(Y + row * COLS + col, y.to(tl.bfloat16), mask=mask)
+
+
 @triton.jit(do_not_specialize=["ROWS"])
 def _mix(
     X,
@@ -121,13 +142,14 @@ def _combine_gate_full(
         tl.store(Out + row * HC + heads, tl.sum(acc, axis=1), mask=h_mask)
 
 
-@triton.jit(do_not_specialize=["ROWS"])
+@triton.jit(do_not_specialize=["ROWS", "G_ROW"])
 def _combine(
     B,
     R,
     G,
     Y,
     ROWS,
+    G_ROW,
     BLOCK: tl.constexpr,
     SPLITS: tl.constexpr,
     HC: tl.constexpr,
@@ -143,7 +165,7 @@ def _combine(
         row = (task // num_blocks).to(tl.int64)
         col = (task % num_blocks) * BLOCK + tl.arange(0, BLOCK)
         if SPLITS == 1:
-            logits = tl.load(G + row * HC + head, mask=h_mask, other=0.0).to(tl.float32)
+            logits = tl.load(G + row * G_ROW + head, mask=h_mask, other=0.0).to(tl.float32)
         else:
             logits = tl.sum(
                 tl.load(
@@ -162,7 +184,7 @@ def _combine(
         tl.store(Y + offset, y, mask)
 
 
-@triton.jit(do_not_specialize=["ROWS"])
+@triton.jit(do_not_specialize=["ROWS", "G_ROW"])
 def _combine_and_norm(
     B,
     R,
@@ -171,6 +193,7 @@ def _combine_and_norm(
     Y,
     YN,
     ROWS,
+    G_ROW,
     SPLITS: tl.constexpr,
     EPS: tl.constexpr,
     HC: tl.constexpr,
@@ -185,7 +208,7 @@ def _combine_and_norm(
         row = (task // HC).to(tl.int64)
         head = task % HC
         if SPLITS == 1:
-            logit = tl.load(G + row * HC + head).to(tl.float32)
+            logit = tl.load(G + row * G_ROW + head).to(tl.float32)
         else:
             logit = tl.sum(tl.load(G + (row * SPLITS + sp_offs) * HC + head), axis=0)
         gate = 2.0 * tl.sigmoid(logit * inv_hc)
@@ -202,7 +225,7 @@ def _combine_and_norm(
         tl.store(YN + offset, (yf * rstd * nw).to(tl.bfloat16), mask=mask)
 
 
-@triton.jit(do_not_specialize=["ROWS"])
+@triton.jit(do_not_specialize=["ROWS", "G_ROW"])
 def _combine_and_norm_tiled(
     B,
     R,
@@ -211,6 +234,7 @@ def _combine_and_norm_tiled(
     Y,
     YN,
     ROWS,
+    G_ROW,
     SPLITS: tl.constexpr,
     EPS: tl.constexpr,
     HC: tl.constexpr,
@@ -224,7 +248,7 @@ def _combine_and_norm_tiled(
         row = (task // HC).to(tl.int64)
         head = task % HC
         if SPLITS == 1:
-            logit = tl.load(G + row * HC + head).to(tl.float32)
+            logit = tl.load(G + row * G_ROW + head).to(tl.float32)
         else:
             logit = tl.sum(tl.load(G + (row * SPLITS + sp_offs) * HC + head), axis=0)
         gate = 2.0 * tl.sigmoid(logit * inv_hc)
@@ -261,35 +285,187 @@ def _hc_pad(hc: int) -> int:
     return max(2, triton.next_power_of_2(hc))
 
 
-def _mix_project(x, down, up, hc, out):
+@triton.jit(do_not_specialize=["ROWS"])
+def _mix_pow2_arch22(
+    X,
+    G,
+    Y,
+    ROWS,
+    HC: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    cols_base = tl.arange(0, BLOCK)
+    inv_hc: tl.constexpr = 1.0 / HC
+    num_c: tl.constexpr = D // BLOCK
+    for task in range(tl.program_id(0), ROWS * num_c, tl.num_programs(0)):
+        row = (task // num_c).to(tl.int64)
+        c0 = (task % num_c) * BLOCK
+        cols = c0 + cols_base
+        base = row * (HC * D) + cols
+        acc = tl.zeros((BLOCK,), dtype=tl.float32)
+        for h in tl.static_range(HC):
+            x = tl.load(X + base + h * D).to(tl.float32)
+            g = tl.load(G + base + h * D).to(tl.float32)
+            acc = acc + x * tl.sigmoid(g)
+        tl.store(Y + row * D + cols, (acc * inv_hc).to(tl.bfloat16))
+
+
+@triton.jit(do_not_specialize=["ROWS", "G_ROW"])
+def _combine_pow2_arch22(
+    B,
+    R,
+    G,
+    Y,
+    ROWS,
+    G_ROW,
+    SPLITS: tl.constexpr,
+    HC: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    cols_base = tl.arange(0, BLOCK)
+    sp_offs = tl.arange(0, SPLITS)
+    inv_hc: tl.constexpr = 1.0 / HC
+    num_c: tl.constexpr = D // BLOCK
+    for task in range(tl.program_id(0), ROWS * num_c, tl.num_programs(0)):
+        row = (task // num_c).to(tl.int64)
+        c0 = (task % num_c) * BLOCK
+        cols = c0 + cols_base
+        block = tl.load(B + row * D + cols).to(tl.float32)
+        for head in tl.static_range(HC):
+            if SPLITS == 1:
+                logit = tl.load(G + row * G_ROW + head).to(tl.float32)
+            else:
+                logit = tl.sum(tl.load(G + (row * SPLITS + sp_offs) * HC + head), axis=0)
+            gate = 2.0 * tl.sigmoid(logit * inv_hc)
+            offset = row * (HC * D) + head * D + cols
+            residual = tl.load(R + offset).to(tl.float32)
+            tl.store(Y + offset, (block * gate + residual).to(tl.bfloat16))
+
+
+@triton.jit(do_not_specialize=["ROWS", "G_ROW"])
+def _combine_and_norm_pow2_arch22(
+    B,
+    R,
+    G,
+    NW,
+    Y,
+    YN,
+    ROWS,
+    G_ROW,
+    SPLITS: tl.constexpr,
+    EPS: tl.constexpr,
+    HC: tl.constexpr,
+    D: tl.constexpr,
+):
+    cols = tl.arange(0, D)
+    sp_offs = tl.arange(0, SPLITS)
+    inv_hc: tl.constexpr = 1.0 / HC
+    inv_d: tl.constexpr = 1.0 / D
+    for task in range(tl.program_id(0), ROWS * HC, tl.num_programs(0)):
+        row = (task // HC).to(tl.int64)
+        head = task % HC
+        if SPLITS == 1:
+            logit = tl.load(G + row * G_ROW + head).to(tl.float32)
+        else:
+            logit = tl.sum(tl.load(G + (row * SPLITS + sp_offs) * HC + head), axis=0)
+        gate = 2.0 * tl.sigmoid(logit * inv_hc)
+        block = tl.load(B + row * D + cols).to(tl.float32)
+        offset = row * (HC * D) + head * D + cols
+        residual = tl.load(R + offset).to(tl.float32)
+        y_bf16 = (block * gate + residual).to(tl.bfloat16)
+        tl.store(Y + offset, y_bf16)
+        yf = y_bf16.to(tl.float32)
+        rstd = tl.rsqrt(tl.sum(yf * yf, axis=0) * inv_d + EPS)
+        nw = tl.load(NW + head * D + cols).to(tl.float32) + 1.0
+        tl.store(YN + offset, (yf * rstd * nw).to(tl.bfloat16))
+
+
+def _use_pow2_arch22(tensor: torch.Tensor, hc: int, hs: int) -> bool:
+    return (
+        get_hardware().generation == Generation.ARCH22
+        and tensor.dtype == torch.bfloat16
+        and 1 <= hc <= 8
+        and 16 <= hs <= _MAX_SINGLE_PASS_NORM
+        and (hs & (hs - 1)) == 0
+    )
+
+
+def _mix_project(x, down, up, hc, out, extra_out=None, return_extra_rows: int = 0):
     hs = out.shape[1]
     hc_pad = _hc_pad(hc)
-    hidden = F.linear(x, down)
-    activated = torch.empty_like(hidden)
-    total = hidden.numel()
-    _silu_scaled_bf16[_grid(x, triton.cdiv(total, 1024))](
-        hidden, activated, total, 1.0 / float(hc), 1024, enable_fp_fusion=False
-    )
+    lowrank = up.shape[1]
+    proj = F.linear(x, down)
+    extra = None
+    if return_extra_rows > 0:
+        extra = proj[:, lowrank : lowrank + return_extra_rows]
+        if extra_out is not None:
+            extra_out.copy_(extra)
+    rows = x.shape[0]
+    if proj.shape[1] == lowrank:
+        activated = torch.empty_like(proj)
+        total = proj.numel()
+        _silu_scaled_bf16[_grid(x, triton.cdiv(total, 1024))](
+            proj, activated, total, 1.0 / float(hc), 1024, enable_fp_fusion=False
+        )
+    else:
+        activated = torch.empty((rows, lowrank), dtype=proj.dtype, device=proj.device)
+        blk_c = min(1024, max(16, triton.next_power_of_2(lowrank)))
+        tasks_c = rows * triton.cdiv(lowrank, blk_c)
+        _silu_scaled_bf16_2d[_grid(x, tasks_c)](
+            proj,
+            activated,
+            rows,
+            proj.stride(0),
+            1.0 / float(hc),
+            lowrank,
+            blk_c,
+            enable_fp_fusion=False,
+        )
     gates = F.linear(activated, up)
+    if _use_pow2_arch22(x, hc, hs):
+        blk = min(hs, 2048) if rows >= 8 else min(hs, 512)
+        tasks = rows * (hs // blk)
+        _mix_pow2_arch22[_grid(x, tasks)](
+            x, gates, out, rows, hc, hs, blk, enable_fp_fusion=False
+        )
+        return extra
     block = min(256, max(16, triton.next_power_of_2(hs)))
     if hc_pad * block > 4096:
         block = max(16, 4096 // hc_pad)
-    _mix[_grid(x, x.shape[0] * triton.cdiv(hs, block))](
-        x, gates, out, x.shape[0], block, hc, hc_pad, hs, enable_fp_fusion=False
+    _mix[_grid(x, rows * triton.cdiv(hs, block))](
+        x, gates, out, rows, block, hc, hc_pad, hs, enable_fp_fusion=False
     )
+    return extra
 
 
-def mix(x, down, up, hc, hs):
+def mix(x, down, up, hc, hs, return_extra_rows: int = 0):
     y = x.new_empty((x.shape[0], hs))
-    _mix_project(x, down, up, hc, y)
+    extra = _mix_project(x, down, up, hc, y, return_extra_rows=return_extra_rows)
+    if return_extra_rows > 0:
+        return y, extra
     return y
 
 
-def mix_chunked(x, down, up, hc, hs):
+def mix_chunked(x, down, up, hc, hs, return_extra_rows: int = 0):
     out = x.new_empty((x.shape[0], hs))
+    extra_out = (
+        x.new_empty((x.shape[0], return_extra_rows)) if return_extra_rows > 0 else None
+    )
     for start in range(0, x.shape[0], ROW_BLOCK):
         stop = min(start + ROW_BLOCK, x.shape[0])
-        _mix_project(x[start:stop], down, up, hc, out[start:stop])
+        _mix_project(
+            x[start:stop],
+            down,
+            up,
+            hc,
+            out[start:stop],
+            extra_out=extra_out[start:stop] if extra_out is not None else None,
+            return_extra_rows=return_extra_rows,
+        )
+    if return_extra_rows > 0:
+        return out, extra_out
     return out
 
 
@@ -343,10 +519,33 @@ def _combine_gates_fp32(normed, weight, hc):
     return gates, 1
 
 
-def _combine_project(block, residual, normed, weight, hc, out):
+def _combine_project(block, residual, normed, weight, hc, out, precomputed_gates=None):
     hs = block.shape[1]
     hc_pad = _hc_pad(hc)
-    gates, splits = _combine_gates_fp32(normed, weight, hc)
+    if precomputed_gates is not None:
+        gates, splits = precomputed_gates, 1
+        g_row = gates.stride(0)
+    else:
+        gates, splits = _combine_gates_fp32(normed, weight, hc)
+        g_row = hc
+    if _use_pow2_arch22(residual, hc, hs):
+        rows = residual.shape[0]
+        blk = min(hs, 2048) if rows >= 8 else min(hs, 512)
+        tasks = rows * (hs // blk)
+        _combine_pow2_arch22[_grid(residual, tasks)](
+            block,
+            residual,
+            gates,
+            out,
+            rows,
+            g_row,
+            splits,
+            hc,
+            hs,
+            blk,
+            enable_fp_fusion=False,
+        )
+        return
     col_block = min(512, max(16, triton.next_power_of_2(hs)))
     while col_block > 16 and hc_pad * col_block > 4096:
         col_block //= 2
@@ -356,6 +555,7 @@ def _combine_project(block, residual, normed, weight, hc, out):
         gates,
         out,
         residual.shape[0],
+        g_row,
         col_block,
         splits,
         hc,
@@ -365,13 +565,15 @@ def _combine_project(block, residual, normed, weight, hc, out):
     )
 
 
-def combine(block, residual, normed, weight, hc, hs):
+def combine(block, residual, normed, weight, hc, hs, precomputed_gates=None):
     y = torch.empty_like(residual)
-    _combine_project(block, residual, normed, weight, hc, y)
+    _combine_project(
+        block, residual, normed, weight, hc, y, precomputed_gates=precomputed_gates
+    )
     return y
 
 
-def combine_chunked(block, residual, normed, weight, hc, hs):
+def combine_chunked(block, residual, normed, weight, hc, hs, precomputed_gates=None):
     out = torch.empty_like(residual)
     for start in range(0, residual.shape[0], ROW_BLOCK):
         stop = min(start + ROW_BLOCK, residual.shape[0])
@@ -382,16 +584,50 @@ def combine_chunked(block, residual, normed, weight, hc, hs):
             weight,
             hc,
             out[start:stop],
+            precomputed_gates=(
+                precomputed_gates[start:stop] if precomputed_gates is not None else None
+            ),
         )
     return out
 
 
 def _combine_norm_project(
-    block, residual, normed, weight, norm_weight, norm_eps, hc, out, out_normed
+    block,
+    residual,
+    normed,
+    weight,
+    norm_weight,
+    norm_eps,
+    hc,
+    out,
+    out_normed,
+    precomputed_gates=None,
 ):
     hs = block.shape[1]
-    gates, splits = _combine_gates_fp32(normed, weight, hc)
+    if precomputed_gates is not None:
+        gates, splits = precomputed_gates, 1
+        g_row = gates.stride(0)
+    else:
+        gates, splits = _combine_gates_fp32(normed, weight, hc)
+        g_row = hc
     rows = residual.shape[0]
+    if _use_pow2_arch22(residual, hc, hs):
+        _combine_and_norm_pow2_arch22[_grid(residual, rows * hc)](
+            block,
+            residual,
+            gates,
+            norm_weight,
+            out,
+            out_normed,
+            rows,
+            g_row,
+            splits,
+            float(norm_eps),
+            hc,
+            hs,
+            enable_fp_fusion=False,
+        )
+        return
     if hs <= _MAX_SINGLE_PASS_NORM:
         _combine_and_norm[_grid(residual, rows * hc)](
             block,
@@ -401,6 +637,7 @@ def _combine_norm_project(
             out,
             out_normed,
             rows,
+            g_row,
             splits,
             float(norm_eps),
             hc,
@@ -417,6 +654,7 @@ def _combine_norm_project(
             out,
             out_normed,
             rows,
+            g_row,
             splits,
             float(norm_eps),
             hc,
@@ -426,17 +664,28 @@ def _combine_norm_project(
         )
 
 
-def combine_and_norm(block, residual, normed, weight, norm_weight, norm_eps, hc, hs):
+def combine_and_norm(
+    block, residual, normed, weight, norm_weight, norm_eps, hc, hs, precomputed_gates=None
+):
     y = torch.empty_like(residual)
     y_normed = torch.empty_like(residual)
     _combine_norm_project(
-        block, residual, normed, weight, norm_weight, norm_eps, hc, y, y_normed
+        block,
+        residual,
+        normed,
+        weight,
+        norm_weight,
+        norm_eps,
+        hc,
+        y,
+        y_normed,
+        precomputed_gates=precomputed_gates,
     )
     return y, y_normed
 
 
 def combine_and_norm_chunked(
-    block, residual, normed, weight, norm_weight, norm_eps, hc, hs
+    block, residual, normed, weight, norm_weight, norm_eps, hc, hs, precomputed_gates=None
 ):
     out = torch.empty_like(residual)
     out_normed = torch.empty_like(residual)
@@ -452,5 +701,8 @@ def combine_and_norm_chunked(
             hc,
             out[start:stop],
             out_normed[start:stop],
+            precomputed_gates=(
+                precomputed_gates[start:stop] if precomputed_gates is not None else None
+            ),
         )
     return out, out_normed

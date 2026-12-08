@@ -224,6 +224,80 @@ def test_hc_general_shapes_accuracy(rows, hc, hs, lowrank):
         assert_accuracy(out_cn, ref_cn, STANDARD)
 
 
+@pytest.mark.parametrize("rows", [0, 1, 8, 32, 128])
+@pytest.mark.parametrize("with_norm", [False, True])
+def test_hc_fused_down_and_precomputed_gates(rows, with_norm):
+    hc, hs, lowrank = 4, 2048, 256
+    width = hc * hs
+    g = torch.Generator(device="cpu").manual_seed(211 + rows + int(with_norm))
+
+    def rand(shape, scale=1.0):
+        return (
+            (torch.randn(shape, generator=g, device="cpu") * scale)
+            .to(torch.bfloat16)
+            .to("npu")
+        )
+
+    x = rand((rows, width))
+    down = rand((lowrank, width), 0.02)
+    bw = rand((hc, width), 0.02)
+    # Pad fused weight to a multiple of 16 rows as callers do on arch22.
+    pad = (16 - ((lowrank + hc) % 16)) % 16
+    fused_down = torch.cat(
+        [down, bw, torch.zeros((pad, width), dtype=down.dtype, device=down.device)],
+        dim=0,
+    ).contiguous()
+    up = rand((width, lowrank), 0.02)
+    block = rand((rows, hs))
+    residual = rand((rows, width))
+    nw = rand((width,), 0.1) if with_norm else None
+
+    mix_tr, extra_tr = hc_mix(
+        x, fused_down, up, hc, hs, return_extra_rows=hc, impl="triton"
+    )
+    mix_ref, extra_ref = hc_mix(
+        x, fused_down, up, hc, hs, return_extra_rows=hc, impl="torch_native"
+    )
+    assert mix_tr.shape == (rows, hs) and extra_tr.shape == (rows, hc)
+    if get_skip_acc_check() is not True and rows > 0:
+        assert_accuracy(mix_tr, mix_ref, STANDARD)
+        assert_accuracy(extra_tr, extra_ref, STANDARD)
+
+    out_tr = hc_combine(
+        block,
+        residual,
+        x,
+        bw,
+        hc,
+        hs,
+        norm_weight=nw,
+        norm_eps=1e-6,
+        precomputed_gates=extra_tr,
+        impl="triton",
+    )
+    out_ref = hc_combine(
+        block,
+        residual,
+        x,
+        bw,
+        hc,
+        hs,
+        norm_weight=nw,
+        norm_eps=1e-6,
+        precomputed_gates=extra_ref,
+        impl="torch_native",
+    )
+    if with_norm:
+        assert out_tr[0].is_contiguous() and out_tr[1].is_contiguous()
+        if get_skip_acc_check() is not True and rows > 0:
+            assert_accuracy(out_tr[0], out_ref[0], STANDARD)
+            assert_accuracy(out_tr[1], out_ref[1], STANDARD)
+    else:
+        assert out_tr.is_contiguous()
+        if get_skip_acc_check() is not True and rows > 0:
+            assert_accuracy(out_tr, out_ref, STANDARD)
+
+
 def _tensors(args):
     return [value for value in args if isinstance(value, torch.Tensor)]
 

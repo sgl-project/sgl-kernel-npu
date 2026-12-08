@@ -25,9 +25,17 @@ def _get_tilelang_mod():
     supported_generations={Generation.ARCH35},
 )
 def _hc_combine_auto_arch35(
-    block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
 ):
-    if tilelang_available():
+    if precomputed_gates is None and tilelang_available():
         mod = _get_tilelang_mod()
         if mod.can_run_combine(
             block,
@@ -58,6 +66,7 @@ def _hc_combine_auto_arch35(
         hs,
         norm_weight=norm_weight,
         norm_eps=norm_eps,
+        precomputed_gates=precomputed_gates,
     )
 
 
@@ -67,8 +76,18 @@ def _hc_combine_auto_arch35(
     supported_generations={Generation.ARCH35},
 )
 def _hc_combine_tilelang(
-    block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
 ):
+    if precomputed_gates is not None:
+        raise ValueError("TileLang hc_combine does not support precomputed_gates")
     return _get_tilelang_mod().combine(
         block,
         residual,
@@ -92,7 +111,15 @@ def _hc_combine_tilelang(
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _hc_combine_triton(
-    block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
 ):
     global _hc_combine_triton_fn
     if _hc_combine_triton_fn is None:
@@ -108,6 +135,7 @@ def _hc_combine_triton(
         hs,
         norm_weight=norm_weight,
         norm_eps=norm_eps,
+        precomputed_gates=precomputed_gates,
     )
 
 
@@ -117,7 +145,15 @@ def _hc_combine_triton(
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _hc_combine_torch(
-    block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=1e-6
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
 ):
     global _hc_combine_torch_fn
     if _hc_combine_torch_fn is None:
@@ -133,6 +169,7 @@ def _hc_combine_torch(
         hs,
         norm_weight=norm_weight,
         norm_eps=norm_eps,
+        precomputed_gates=precomputed_gates,
     )
 
 
@@ -147,6 +184,7 @@ def hc_combine(
     *,
     norm_weight=None,
     norm_eps=1e-6,
+    precomputed_gates=None,
     impl="auto",
 ):
     """Add a gated block output to hc residual groups.
@@ -159,6 +197,8 @@ def hc_combine(
     Return a new BF16 [R, hc*hs] tensor. When optional norm_weight (BF16
     [hc*hs]) is provided, also fuse the next-layer hc x hs Grouped Gemma
     RMSNorm on the BF16 combined residual and return (out, out_normed).
+    When optional precomputed_gates (BF16/FP32 [R, hc]) is provided, skip the
+    normed @ weight.T projection and consume precomputed_gates directly.
     impl defaults to auto, preferring TileLang on arch35 when alignment/UB
     constraints are satisfied and falling back to Triton.
 
@@ -174,6 +214,7 @@ def hc_combine(
         hs,
         norm_weight=norm_weight,
         norm_eps=norm_eps,
+        precomputed_gates=precomputed_gates,
     )
 
 
