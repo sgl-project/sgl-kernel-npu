@@ -43,6 +43,7 @@ def grouped_gemma_rmsnorm(x, weight, group_size, eps):
         BLOCK_N=block_n,
         NORM_BEFORE_GATE=True,
         IS_RMS_NORM=True,
+        RETURN_STATS=True,
         GEMMA_WEIGHT=True,
     )
     return out

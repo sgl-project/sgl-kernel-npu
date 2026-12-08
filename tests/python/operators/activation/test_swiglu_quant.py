@@ -2,9 +2,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
+    get_test_impls,
     make_executor,
     require_distinct_impls,
     require_test_impl,
@@ -83,3 +84,142 @@ def test_swiglu_quant_partial_buffer(do_limit):
     x, counts = generate_data((4096, 3072), full=False)
     executor = _check_swiglu_int8_accuracy(swiglu_quant, x, counts, do_limit)
     check_performance(executor, enable_perf=x.shape in perf_shape)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("positional", [False, True], ids=["keyword", "positional"])
+def test_clamp_before_silu_rejects_oversized_input(positional):
+    pytest.importorskip("triton.language.extra.cann.extension")
+    from sgl_kernel_npu.operators.activation import swiglu_quant
+
+    impl, _ = get_test_impls()
+    if impl not in ("auto", "triton"):
+        pytest.skip("The width limit applies to the Triton implementation")
+    x, counts = generate_data((1, 16386), full=True)
+    with pytest.raises(ValueError, match=r"up to 16384 total columns .* got 16386"):
+        if positional:
+            swiglu_quant(x, counts, 1, True, False, 7.0, True, impl=impl)
+        else:
+            swiglu_quant(x, counts, 1, clamp_before_silu=True, impl=impl)
+
+
+def replay_groups(rows, group_list_type):
+    counts = torch.tensor([rows // 2, 0, rows - rows // 2] + [0] * 14)
+    return counts.cumsum(0) if group_list_type == 0 else counts
+
+
+def generate_replay_data(capacity, group_list_type, rows=48):
+    torch.manual_seed(23)
+    x = torch.full((capacity, 4608), float("nan"), device="npu", dtype=torch.bfloat16)
+    x[:rows].copy_((torch.randn(rows, 4608) * 6).to(x))
+    x[0].zero_()
+    return x, replay_groups(rows, group_list_type).to(x.device)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "group_list_type,capacity,rows",
+    [
+        pytest.param(1, 3072, 48, id="arch35-decode-counts-48-active"),
+        pytest.param(0, 12288, 4096, id="arch35-prefill-cumsum-4096-active"),
+    ],
+)
+def test_arch35_clipped_swiglu_quant_perf(group_list_type, capacity, rows):
+    pytest.importorskip("torch_npu")
+    from sgl_kernel_npu.operators.activation import swiglu_quant
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation != Generation.ARCH35:
+        pytest.skip("arch35 standalone operator benchmark")
+
+    x, groups = generate_replay_data(capacity, group_list_type, rows)
+    executor = check_accuracy(
+        swiglu_quant,
+        args=(x, groups, group_list_type),
+        kwargs={"limit": 10.0, "clamp_before_silu": True},
+        standard=quant_standard,
+        result_transform=lambda outputs: tuple(t[:rows] for t in outputs),
+    )
+    check_performance(executor, enable_perf=True)
+
+
+@pytest.mark.parametrize(
+    "group_list_type,capacity",
+    [
+        pytest.param(1, 3072, id="type-1-counts-decode-capacity"),
+        pytest.param(0, 12288, id="type-0-inclusive-cumsum-fixed-capacity-prefill"),
+    ],
+)
+def test_clamp_before_silu_valid_rows_replay(group_list_type, capacity):
+    pytest.importorskip("torch_npu")
+    from sgl_kernel_npu.operators.activation import swiglu_quant
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation != Generation.ARCH22:
+        pytest.skip("Arch22 model shape coverage")
+
+    impl, _ = get_test_impls()
+    if impl not in ("auto", "triton"):
+        pytest.skip("Replay requires a graph-capturable implementation")
+    x, group_list = generate_replay_data(capacity, group_list_type)
+    args = (x, group_list, group_list_type)
+    kwargs = {"limit": 10.0, "clamp_before_silu": True}
+    executor = check_accuracy(
+        swiglu_quant,
+        args=args,
+        kwargs=kwargs,
+        standard=quant_standard,
+        result_transform=lambda outputs: tuple(t[:48] for t in outputs),
+    )
+    if executor.accuracy_checked:
+        check_clipped_replay(executor)
+    check_performance(executor, enable_perf=x.shape in perf_shape)
+
+
+def check_clipped_replay(executor):
+    x, group_list, group_list_type = executor.args
+    executor()
+    torch.npu.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        quant, scale = executor()
+
+    def check_rows(rows):
+        qref, sref = executor(impl=executor.impl_ref)
+        torch.testing.assert_close(scale[:rows], sref[:rows], rtol=2e-5, atol=0)
+        error = (quant[:rows].to(torch.int16) - qref[:rows]).abs()
+        assert error.max().item() <= 1
+        assert error.float().mean().item() < 0.01
+        assert scale[0].item() == torch.tensor(1e-30).item()
+        assert not quant[0].any().item()
+
+    graph.replay()
+    torch.npu.synchronize()
+    check_rows(48)
+    previous_quant = quant[:48].clone()
+    previous_scale = scale[:48].clone()
+
+    group_list.copy_(replay_groups(0, group_list_type))
+    graph.replay()
+    torch.npu.synchronize()
+    torch.testing.assert_close(quant[:48], previous_quant, atol=0, rtol=0)
+    torch.testing.assert_close(scale[:48], previous_scale, atol=0, rtol=0)
+
+    group_list.copy_(replay_groups(7, group_list_type))
+    x[1:7].mul_(-0.5)
+    x[7:48].fill_(float("nan"))
+    graph.replay()
+    torch.npu.synchronize()
+    check_rows(7)
+    torch.testing.assert_close(quant[7:48], previous_quant[7:], atol=0, rtol=0)
+    torch.testing.assert_close(scale[7:48], previous_scale[7:], atol=0, rtol=0)
+
+
+def generate_rounding_data():
+    # Repeated gates and signed half-sized up values exercise both INT8 ties.
+    gates = (torch.arange(-80, 81, dtype=torch.float32) / 8).reshape(-1, 1)
+    up = torch.tensor([1.0, 0.5, -0.5, -1.0]).repeat(32)
+    x = torch.cat((gates.expand(-1, up.numel()), up.expand(len(gates), -1)), dim=1)
+    x = x.to(dtype=torch.bfloat16, device="npu")
+    counts = torch.tensor([len(gates)] + [0] * 31, device="npu", dtype=torch.int64)
+    return x, counts

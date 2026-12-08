@@ -23,6 +23,7 @@ def layer_norm_fwd(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
+    return_stats=True,
     *,
     impl="auto",
 ):
@@ -60,7 +61,10 @@ def layer_norm_fwd(
 | `norm_before_gate` | `bool` | — | — | `True` | True：归一化、仿射后门控；False：对门控后的输入归一化。 |
 | `is_rms_norm` | `bool` | — | — | `False` | False 使用 LayerNorm，True 使用 RMSNorm。 |
 | `activation` | `str` 或 `None` | — | — | `None` | `"sigmoid"` 选择 sigmoid，其他值沿用 SiLU。 |
+| `return_stats` | `bool` | — | — | `True` | 设为 `False` 可跳过统计量的分配和写回。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
+
+当 `return_stats=False` 时，`mean` 和 `rstd` 均为 `None`。
 
 返回 `(out, mean, rstd)`：
 
@@ -68,7 +72,7 @@ def layer_norm_fwd(
 | --- | --- | --- | --- | --- |
 | `out` | `torch.Tensor` | `[M, N]` | 默认 `x.dtype`；提供缓冲区时为 `out.dtype` | 归一化及可选门控结果；与 x 同设备。 |
 | `mean` | `torch.Tensor` 或 `None` | `[G * M]` 或 — | `torch.float32` 或 — | LayerNorm 的逐组均值；RMSNorm 返回 None。 |
-| `rstd` | `torch.Tensor` | `[G * M]` | `torch.float32` | 每组的倒数标准差或倒数均方根。 |
+| `rstd` | `torch.Tensor` 或 `None` | `[G * M]` 或 — | `torch.float32` 或 — | 每组的倒数标准差或倒数均方根。 |
 
 统计量按 group-major 展平：第 g 组、第 m 行的值位于 `g * M + m`，可用 `stats.view(G, M)` 查看。公共函数执行 shape、stride、分组及组宽检查，不自动连续化，也不增加 dtype 或设备检查。调用方仍需保证设备和 dtype 合适；未提供 out 时，x、weight、bias、z 均只读。
 
@@ -115,6 +119,14 @@ reference, _, _ = layer_norm_fwd(
     z=z, group_size=32, is_rms_norm=True,
     impl="torch_native",
 )
+
+# 推理只需归一化结果时，跳过统计量分配和写回。
+inference, mean, rstd = layer_norm_fwd(
+    x, weight, None, 1e-5,
+    z=z, group_size=32, is_rms_norm=True,
+    return_stats=False,
+)
+assert mean is None and rstd is None
 
 # 默认 LayerNorm，保留 mean 和 rstd，默认 auto 对应 Triton。
 ln_output, ln_mean, ln_rstd = layer_norm_fwd(x, weight, None, 1e-5)

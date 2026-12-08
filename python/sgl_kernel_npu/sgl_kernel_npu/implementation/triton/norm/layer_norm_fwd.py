@@ -34,15 +34,17 @@ def _layer_norm_fwd_1pass_kernel_npu(
     HAS_Z: tl.constexpr,
     NORM_BEFORE_GATE: tl.constexpr,
     IS_RMS_NORM: tl.constexpr,
+    RETURN_STATS: tl.constexpr,
     SIGMOID_GATE: tl.constexpr = False,
     GEMMA_WEIGHT: tl.constexpr = False,
 ):
     # Map the program id to the row of X and Y it should compute.
     pid_m = tl.program_id(0)
     group = tl.program_id(1)
-    if not IS_RMS_NORM:
-        Mean += group * M
-    Rstd += group * M
+    if RETURN_STATS:
+        if not IS_RMS_NORM:
+            Mean += group * M
+        Rstd += group * M
     W += group * N
     if HAS_BIAS:
         B += group * N
@@ -82,13 +84,15 @@ def _layer_norm_fwd_1pass_kernel_npu(
             mean = tl.sum(x, axis=1) / N  # [BLOCK_M]
             xbar = tl.where(col_mask[None, :], x - mean[:, None], 0.0)
             var = tl.sum(xbar * xbar, axis=1) / N
-            tl.store(Mean + rows, mean, mask=row_mask)
+            if RETURN_STATS:
+                tl.store(Mean + rows, mean, mask=row_mask)
         else:
             xbar = tl.where(col_mask[None, :], x, 0.0)
             var = tl.sum(xbar * xbar, axis=1) / N
 
         rstd = 1.0 / tl.sqrt(var + eps)  # [BLOCK_M]
-        tl.store(Rstd + rows, rstd, mask=row_mask)
+        if RETURN_STATS:
+            tl.store(Rstd + rows, rstd, mask=row_mask)
 
         # Normalize
         if not IS_RMS_NORM:
@@ -123,6 +127,8 @@ def layer_norm_fwd(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
+    *,
+    return_stats=True,
 ):
     M, N = x.shape
     if group_size is None:
@@ -134,10 +140,14 @@ def layer_norm_fwd(
         out = torch.empty_like(x)
     mean = (
         torch.empty((ngroups * M,), dtype=torch.float32, device=x.device)
-        if not is_rms_norm
+        if return_stats and not is_rms_norm
         else None
     )
-    rstd = torch.empty((ngroups * M,), dtype=torch.float32, device=x.device)
+    rstd = (
+        torch.empty((ngroups * M,), dtype=torch.float32, device=x.device)
+        if return_stats
+        else None
+    )
 
     MAX_FUSED_SIZE = 65536 // x.element_size()
     BLOCK_N = min(MAX_FUSED_SIZE, triton.next_power_of_2(group_size))
@@ -167,6 +177,7 @@ def layer_norm_fwd(
         BLOCK_N=BLOCK_N,
         NORM_BEFORE_GATE=norm_before_gate,
         IS_RMS_NORM=is_rms_norm,
+        RETURN_STATS=return_stats,
         SIGMOID_GATE=activation == "sigmoid",
         # Remove multibuffer if not needed
     )

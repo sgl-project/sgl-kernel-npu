@@ -155,8 +155,39 @@ def test_layer_norm_preallocated_output(dtype):
     torch.testing.assert_close(x, x_before, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize(
+    "rows,size,rms,dtype",
+    [
+        pytest.param(1, 32, False, torch.float32, id="grouped-layernorm"),
+        pytest.param(8192, None, True, torch.bfloat16, id="gated-rmsnorm-prefill"),
+    ],
+)
+def test_layer_norm_without_statistics(rows, size, rms, dtype):
+    from sgl_kernel_npu.operators.norm import layer_norm_fwd
+
+    x, weight, bias, z = generate_test_data(dtype, rows, True, not rms, True)
+    out = torch.empty_like(x)
+    executor = check_accuracy(
+        layer_norm_fwd,
+        args=(x, weight, bias, 1e-6),
+        kwargs={
+            "z": z,
+            "group_size": size,
+            "is_rms_norm": rms,
+            "out": out,
+            "return_stats": False,
+        },
+        mutable_kwargs=("out",),
+    )
+    actual, mean, rstd = executor()
+    assert actual is out
+    assert mean is None and rstd is None
+    check_performance(executor)
+
+
 @pytest.mark.parametrize("norm_first", [False, True])
-def test_sigmoid_gate_matches_separate_bf16_operations(norm_first):
+@pytest.mark.parametrize("return_stats", [False, True])
+def test_sigmoid_gate_matches_separate_bf16_operations(norm_first, return_stats):
     from sgl_kernel_npu.operators.norm import layer_norm_fwd
 
     assert layer_norm_fwd.supports_sigmoid_gate
@@ -171,7 +202,7 @@ def test_sigmoid_gate_matches_separate_bf16_operations(norm_first):
     if norm_first:
         expected = (expected.float() * gate).to(x.dtype)
     for impl in ("triton", "torch_native"):
-        y, _, _ = layer_norm_fwd(
+        y, mean, rstd = layer_norm_fwd(
             x,
             weight,
             None,
@@ -180,6 +211,9 @@ def test_sigmoid_gate_matches_separate_bf16_operations(norm_first):
             norm_before_gate=norm_first,
             is_rms_norm=True,
             activation="sigmoid",
+            return_stats=return_stats,
             impl=impl,
         )
+        assert mean is None
+        assert (rstd is not None) == return_stats
         torch.testing.assert_close(y, expected, atol=0.008, rtol=0.008)

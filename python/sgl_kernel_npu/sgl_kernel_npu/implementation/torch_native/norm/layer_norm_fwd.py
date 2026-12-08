@@ -31,10 +31,12 @@ def layer_norm_fwd(
         centered = values
     else:
         averages = values.mean(-1)
-        mean.copy_(averages)
+        if mean is not None:
+            mean.copy_(averages)
         centered = values - averages.unsqueeze(-1)
     inverse = 1.0 / torch.sqrt(centered.square().mean(-1) + eps)
-    rstd.copy_(inverse)
+    if rstd is not None:
+        rstd.copy_(inverse)
     output = centered * inverse.unsqueeze(-1) * weight.float()
     if bias is not None:
         output = output + bias.float()
