@@ -6,6 +6,8 @@ import torch
 import triton
 import triton.language as tl
 
+from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
 _INT32_MAX = 2**31 - 1
 # A 2051-column output uses three tiles, with three entries in the last tile.
 _OUTPUT_TILE = 1024
@@ -143,7 +145,11 @@ def _expand_native(blocks, positions, lengths, ratio, topk):
     del values, expanded
     count = (blocks >= 0).sum(dim=1, dtype=torch.int32) * ratio
     visible = positions.int() + 1
-    start = torch.div(visible, ratio, rounding_mode="floor") * ratio
+    start = (
+        (visible & (~(ratio - 1)))
+        if (ratio & (ratio - 1)) == 0
+        else torch.div(visible, ratio, rounding_mode="floor") * ratio
+    )
     tail_offsets = torch.arange(ratio - 1, dtype=torch.int32, device=blocks.device)
     tail = start[:, None] + tail_offsets
     valid = (tail_offsets < (visible - start)[:, None]) & (
@@ -180,7 +186,13 @@ def expand_blocks(blocks, positions, lengths, ratio, topk):
         raise ValueError("Unsupported NPU model block expansion metadata")
     rows = blocks.shape[0]
     width = topk + ratio - 1
-    if expansion_branch(blocks, ratio, topk) == "native_direct":
+    # On Ascend 910B (arch22, Triton 3.2), tl.gather in _expand_prefix does not
+    # lower reliably and 192 KB UB constrains tiling; _expand_native with bitwise
+    # alignment runs cleanly on AI Vector Core with zero AI_CPU FloorDiv.
+    if (
+        expansion_branch(blocks, ratio, topk) == "native_direct"
+        or get_hardware().generation == Generation.ARCH22
+    ):
         chunk_rows = max(1, _NATIVE_CHUNK_ELEMENTS // width)
         if rows <= chunk_rows:
             return _expand_native(blocks, positions, lengths, ratio, topk)

@@ -14,7 +14,7 @@
 ```python
 from sgl_kernel_npu.operators.indexer import qsa_mqa_paged
 
-def qsa_mqa_paged(q, cache, table, lengths, width, *, impl="auto"):
+def qsa_mqa_paged(q, cache, table, lengths, width, *, min_scored_len=0, impl="auto"):
     ...
 ```
 
@@ -35,6 +35,7 @@ For j in each valid row, read `cache[table[r,j//16],j%16,0]`, then compute `sum_
 | `table` | Tensor | [R,L], int32 | required | Contiguous physical page table; only active entries must be valid. |
 | `lengths` | Tensor | [R], int32 | required | Contiguous on q.device; 0 <= lengths <= width. |
 | `width` | int | — | required | 16*L. |
+| `min_scored_len` | int | — | 0 | Keyword-only: when > 0, rows with `lengths[r] <= min_scored_len` short-circuit without loading `cache` or writing scores (dense-attention rows whose indexer scores are unused). |
 | `impl` | str | — | "auto" | Keyword-only: auto, triton, torch_native. |
 
 | Return | Type | Shape | Dtype | Device / layout |

@@ -204,6 +204,22 @@ def test_qsa_mqa_invalid_unused_pages():
     )
 
 
+def test_qsa_mqa_paged_min_scored_len():
+    """Rows with context_len <= min_scored_len skip scoring cleanly."""
+    operator, args = generate_data("paged", 8, 64)
+    q, cache, table, lengths, max_len = args
+    lengths = torch.tensor([0, 4, 16, 32, 33, 48, 60, 64], dtype=torch.int32, device=q.device)
+    out_tri = qsa_mqa_paged(
+        q, cache, table, lengths, max_len, min_scored_len=32, impl="triton"
+    )
+    out_ref = qsa_mqa_paged(
+        q, cache, table, lengths, max_len, min_scored_len=32, impl="torch_native"
+    )
+    # Rows with len > min_scored_len must match torch_native exactly within tolerance.
+    scored_rows = lengths > 32
+    assert_accuracy(out_tri[scored_rows], out_ref[scored_rows], STANDARD)
+
+
 def _tensors(args):
     return [value for value in args if isinstance(value, torch.Tensor)]
 

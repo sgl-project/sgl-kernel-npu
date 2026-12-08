@@ -33,5 +33,6 @@ def packed(q, k, starts, ends):
     return _ref_mqa("packed", (q, k, starts, ends)).to(q.device)
 
 
-def paged(q, cache, table, lengths, width):
+def paged(q, cache, table, lengths, width, min_scored_len=0):
+    del min_scored_len
     return _ref_mqa("paged", (q, cache, table, lengths, width)).to(q.device)

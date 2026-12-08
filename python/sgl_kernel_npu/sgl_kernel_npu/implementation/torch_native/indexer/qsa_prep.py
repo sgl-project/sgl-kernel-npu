@@ -89,6 +89,10 @@ def qsa_index_q_norm_rope_store(
     k_raw = qk[:, num_q_heads * head_dim : (num_q_heads + 1) * head_dim]
     key_state_buffer[loc] = k_raw.to(key_state_buffer.dtype)
     rope_position_buffer[loc] = pos3.to(rope_position_buffer.dtype)
+    if num_q_heads == 0:
+        return torch.empty(
+            (num_tokens, 0, head_dim), dtype=out_dtype, device=qk.device
+        )
 
     q_raw = qk[:, : num_q_heads * head_dim].reshape(num_tokens, num_q_heads, head_dim)
     q_norm = _gemma_rmsnorm(q_raw, weight, eps)
@@ -132,7 +136,24 @@ def qsa_logical_to_physical(
     sequence_lengths: torch.Tensor,
     table: torch.Tensor,
     row_req_pool_indices: Optional[torch.Tensor] = None,
+    query_positions: Optional[torch.Tensor] = None,
+    dense_prefix_limit: int = 0,
+    block_compress_ratio: int = 1,
 ) -> torch.Tensor:
+    del dense_prefix_limit
+    ratio = int(block_compress_ratio)
+    if ratio > 1:
+        if query_positions is None:
+            raise ValueError("block_compress_ratio > 1 requires query_positions")
+        from sgl_kernel_npu.implementation.triton.indexer.qsa_expansion import (
+            _expand_native,
+        )
+
+        rows, k_blk = logical_indices.shape
+        row_lens = sequence_lengths.to(torch.int32).index_select(0, sequence_ids.long())
+        logical_indices = _expand_native(
+            logical_indices, query_positions[:rows], row_lens, ratio, k_blk * ratio
+        )
     if logical_indices.numel() == 0:
         return torch.empty(
             logical_indices.shape, dtype=torch.int32, device=logical_indices.device

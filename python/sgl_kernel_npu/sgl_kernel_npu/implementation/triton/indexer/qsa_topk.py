@@ -31,7 +31,8 @@ def select_implementation(rows, columns, topk):
         return "shortcut"
     score_bytes = rows * columns * 4
     if (
-        columns > TILED_MAX_WIDTH
+        not hasattr(ext, "sort")
+        or columns > TILED_MAX_WIDTH
         or score_bytes >= WORKSPACE_BYTES
         or (
             rows >= HYBRID_MIN_ROWS

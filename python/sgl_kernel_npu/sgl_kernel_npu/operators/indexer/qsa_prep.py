@@ -180,6 +180,9 @@ def qsa_logical_to_physical(
     table,
     row_req_pool_indices=None,
     *,
+    query_positions=None,
+    dense_prefix_limit=0,
+    block_compress_ratio=1,
     impl="auto",
 ):
     """Fused bounds-checked QSA logical-to-physical KV slot lookup."""
@@ -189,4 +192,7 @@ def qsa_logical_to_physical(
         sequence_lengths,
         table,
         row_req_pool_indices=row_req_pool_indices,
+        query_positions=query_positions,
+        dense_prefix_limit=dense_prefix_limit,
+        block_compress_ratio=block_compress_ratio,
     )

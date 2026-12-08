@@ -72,6 +72,6 @@ def qsa_logical_to_physical(
 
 Fused QSA sparse-indexer preparation and slot-mapping operators, all ACL-Graph capturable with zero host synchronization:
 
-- **`qsa_index_q_norm_rope_store`**: Fuses Q GemmaRMSNorm + 1D/3D (M)RoPE (supporting both NeoX and interleaved styles, `fp32`/`bf16`/`fp16` `cos_sin_cache`) with raw-K and position writes into the pending ring buffers.
+- **`qsa_index_q_norm_rope_store`**: Fuses Q GemmaRMSNorm + 1D/3D (M)RoPE (supporting both NeoX and interleaved styles, `fp32`/`bf16`/`fp16` `cos_sin_cache`) with raw-K and position writes into the pending ring buffers. Also supports `num_q_heads=0` (K-only fused store mode for short/dense sequences where indexer scoring is skipped), returning an empty `[N, 0, D]` tensor without touching `weight` or Q heads.
 - **`qsa_index_k_compress_store`**: Fuses pending-ring key gather + FP32 group mean (`compress_ratio` tokens per group) + GemmaRMSNorm + 1D/3D (M)RoPE + in-place store into `compressed_k_buffer`.
 - **`qsa_logical_to_physical`**: Bounds-checked logical-to-physical KV slot translation supporting both eager `token_slot_table` (`row_req_pool_indices=None`) and graph-mode `req_to_token` (`row_req_pool_indices` supplied), returning `-1` for out-of-range or negative logical indices.

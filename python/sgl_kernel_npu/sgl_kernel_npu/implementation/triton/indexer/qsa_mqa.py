@@ -28,6 +28,8 @@ import torch
 import triton
 import triton.language as tl
 
+from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
 __all__ = ["packed", "paged"]
 
 
@@ -164,7 +166,8 @@ def packed(q, k, starts, ends):
     # Short K[48,1,128] or K[257,1,128] keeps 16x128 tiles to avoid wasting
     # a wide key tile and splitting an already small query workload.
     # This changes tile geometry only; packed ranges and output stay identical.
-    bq_limit, bn = (8, 256) if width >= 1024 else (16, 128)
+    is_arch22 = get_hardware().generation == Generation.ARCH22
+    bq_limit, bn = (8, 256) if (width >= 1024 and not is_arch22) else (16, 128)
     bq = min(bq_limit, max(4, triton.next_power_of_2(rows)))
     programs = min(
         _compute_cores(q.device.index), triton.cdiv(rows, bq) * triton.cdiv(width, bn)
@@ -188,12 +191,156 @@ def packed(q, k, starts, ends):
     return out
 
 
-def paged(q, cache, table, lengths, width):
-    """BF16 cache[P,16,1,128] -> FP32[R,16*L]; each row has its own page map."""
+@triton.jit(do_not_specialize=["R", "W", "L", "MIN_LEN", "PROGRAMS"])
+def _score_paged_minlen_rows(
+    Q,
+    K,
+    Table,
+    Lengths,
+    Out,
+    R,
+    W,
+    L,
+    MIN_LEN,
+    PROGRAMS,
+    BN: tl.constexpr,
+    HQ: tl.constexpr,
+):
+    """Row-outer paged MQA scorer that skips rows with length <= MIN_LEN and hoists Q."""
+    W64 = W.to(tl.int64)
+    L64 = L.to(tl.int64)
+    dims = tl.arange(0, 128)
+    heads = tl.arange(0, HQ)
+    col_base = tl.arange(0, BN)
+    for row in range(tl.program_id(0), R, PROGRAMS):
+        row64 = row.to(tl.int64)
+        length = tl.load(Lengths + row64)
+        if length > MIN_LEN:
+            q = tl.load(
+                Q + row64 * 512 + heads[:, None] * 128 + dims[None, :],
+                heads[:, None] < 4,
+                other=0,
+            )
+            active_tiles = tl.cdiv(tl.minimum(length, W), BN)
+            for ct in range(0, active_tiles):
+                cols = ct * BN + col_base
+                valid = (cols < W) & (cols < length)
+                pages = tl.load(Table + row64 * L64 + cols // 16, valid, other=0).to(
+                    tl.int64
+                )
+                k = tl.load(
+                    K + (pages[:, None] * 16 + cols[:, None] % 16) * 128 + dims[None, :],
+                    valid[:, None],
+                    other=0,
+                )
+                scores = tl.dot(q, tl.trans(k))
+                result = tl.sum(tl.maximum(scores, 0), axis=0) / math.sqrt(128)
+                result = tl.where(valid, result, -float("inf"))
+                tl.store(Out + row64 * W64 + cols, result, cols < W)
+
+
+@triton.jit(do_not_specialize=["R", "W", "L", "MIN_LEN", "PROGRAMS"])
+def _score_paged_minlen_tiles(
+    Q,
+    K,
+    Table,
+    Lengths,
+    Out,
+    R,
+    W,
+    L,
+    MIN_LEN,
+    PROGRAMS,
+    BN: tl.constexpr,
+    HQ: tl.constexpr,
+):
+    """Tile-parallel paged MQA scorer for small batch sizes (R < 8) with MIN_LEN skip."""
+    col_tiles = tl.cdiv(W, BN)
+    total_tiles = R * col_tiles
+    W64 = W.to(tl.int64)
+    L64 = L.to(tl.int64)
+    dims = tl.arange(0, 128)
+    heads = tl.arange(0, HQ)
+    col_base = tl.arange(0, BN)
+    for tile in range(tl.program_id(0), total_tiles, PROGRAMS):
+        row = tile // col_tiles
+        col_tile = tile % col_tiles
+        row64 = row.to(tl.int64)
+        length = tl.load(Lengths + row64)
+        if (length > MIN_LEN) & (col_tile * BN < length):
+            cols = col_tile * BN + col_base
+            valid = (cols < W) & (cols < length)
+            pages = tl.load(Table + row64 * L64 + cols // 16, valid, other=0).to(
+                tl.int64
+            )
+            k = tl.load(
+                K + (pages[:, None] * 16 + cols[:, None] % 16) * 128 + dims[None, :],
+                valid[:, None],
+                other=0,
+            )
+            q = tl.load(
+                Q + row64 * 512 + heads[:, None] * 128 + dims[None, :],
+                heads[:, None] < 4,
+                other=0,
+            )
+            scores = tl.dot(q, tl.trans(k))
+            result = tl.sum(tl.maximum(scores, 0), axis=0) / math.sqrt(128)
+            result = tl.where(valid, result, -float("inf"))
+            tl.store(Out + row64 * W64 + cols, result, cols < W)
+
+
+def paged(q, cache, table, lengths, width, min_scored_len: int = 0):
+    """BF16 cache[P,16,1,128] -> FP32[R,16*L]; each row has its own page map.
+
+    When ``min_scored_len > 0``, rows with ``lengths[r] <= min_scored_len`` and
+    columns ``>= lengths[r]`` are left unscored (for callers such as QSA Top-K
+    that emit ``0..length-1`` without reading logits when ``length <= K`` and
+    mask columns ``>= length`` otherwise).
+    """
     _validate(q, cache, table, lengths, True, width)
+    if not isinstance(min_scored_len, int) or isinstance(min_scored_len, bool) or min_scored_len < 0:
+        raise ValueError(f"min_scored_len must be a non-negative int, got {min_scored_len!r}")
     rows = q.shape[0]
     out = torch.empty((rows, width), device=q.device, dtype=torch.float32)
     if not rows or not width:
+        return out
+    bn = 128 if get_hardware().generation == Generation.ARCH22 else 256
+    cores = _compute_cores(q.device.index)
+    if min_scored_len > 0:
+        if rows >= 8:
+            programs = min(cores, rows)
+            _score_paged_minlen_rows[(programs,)](
+                q,
+                cache,
+                table,
+                lengths,
+                out,
+                rows,
+                width,
+                table.shape[1],
+                min_scored_len,
+                programs,
+                bn,
+                16,
+                enable_fp_fusion=False,
+            )
+        else:
+            programs = min(cores, rows * triton.cdiv(width, bn))
+            _score_paged_minlen_tiles[(programs,)](
+                q,
+                cache,
+                table,
+                lengths,
+                out,
+                rows,
+                width,
+                table.shape[1],
+                min_scored_len,
+                programs,
+                bn,
+                16,
+                enable_fp_fusion=False,
+            )
         return out
     # Q[32,4,128] can represent B8 verify-W4, but each row has its own map.
     # Logical columns address cache[P,16,1,128] through table[R,L]. Never
@@ -202,8 +349,7 @@ def paged(q, cache, table, lengths, width):
     # A 256-key tile joins 16 logical pages through masked cache loads. Pad
     # four heads to 16 only inside the matrix tile; the API still requires H4.
     # R=129 uses this same scoring strategy; the bounded grid loops over rows.
-    bn = 256
-    programs = min(_compute_cores(q.device.index), rows * triton.cdiv(width, bn))
+    programs = min(cores, rows * triton.cdiv(width, bn))
     _score[(programs,)](
         q,
         cache,
