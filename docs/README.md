@@ -30,7 +30,6 @@ For a concrete example, follow `apply_token_bitmask` from its [public API](../py
 - [Main Python package / 主包源码](../python/sgl_kernel_npu/README.md)
 - [DeepEP](../python/deep_ep/README.md) · [中文](../python/deep_ep/README.md#中文) · [HCCS benchmarks / 性能数据](../python/deep_ep/README.md#deepep-ascend-performance)
 - [Torch Memory Saver](../contrib/torch_memory_saver/README.md)
-- [Migrated attentions APIs](build.md#migrated-attentions-operators) · [attentions 算子迁移与旧插件](build_zh.md#从-attentions-插件迁移)
 
 ## Update documentation · 更新文档
 
