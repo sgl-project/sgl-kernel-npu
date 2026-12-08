@@ -156,7 +156,7 @@ def test_clamp_before_silu_valid_rows_replay(group_list_type, capacity):
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
     if get_hardware().generation != Generation.ARCH22:
-        pytest.skip("A3 model shape coverage")
+        pytest.skip("Arch22 model shape coverage")
 
     impl, _ = get_test_impls()
     if impl not in ("auto", "triton"):
