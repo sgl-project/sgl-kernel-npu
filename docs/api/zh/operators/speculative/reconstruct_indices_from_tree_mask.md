@@ -4,8 +4,8 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 未验证 |
-| `torch_native` | 支持 | 未验证 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数原型
 
@@ -47,7 +47,7 @@ def reconstruct_indices_from_tree_mask(tree_mask, verified_seq_len, positions, r
 
 ## torch_native 后端
 
-独立 PyTorch 参考实现；已在 Ascend A3（arch22）验证。
+独立的 PyTorch 参考实现。
 
 ## 调用示例
 

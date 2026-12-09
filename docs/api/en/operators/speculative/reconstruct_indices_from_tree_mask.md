@@ -4,8 +4,8 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Unverified |
-| `torch_native` | Supported | Unverified |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Signature
 
@@ -47,7 +47,7 @@ Reads the compact mask and writes depth and all three links in a single launch.
 
 ## torch_native backend
 
-Independent PyTorch reference verified on Ascend A3 (arch22).
+Independent PyTorch reference implementation.
 
 ## Example
 

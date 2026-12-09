@@ -4,8 +4,8 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Unverified |
-| `torch_native` | Supported | Unverified |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Signature
 
@@ -43,7 +43,7 @@ Snapshots both payloads, then scatters them so overlapping rows do not change la
 
 ## torch_native backend
 
-Independent PyTorch reference verified on Ascend A3 (arch22).
+Independent PyTorch reference implementation.
 
 ## Example
 

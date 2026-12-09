@@ -4,8 +4,8 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Unverified |
-| `torch_native` | Supported | Unverified |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Signature
 
@@ -41,7 +41,7 @@ Expands the compact tree into a blocked mask in a single launch.
 
 ## torch_native backend
 
-Independent PyTorch reference verified on Ascend A3 (arch22).
+Independent PyTorch reference implementation.
 
 ## Example
 

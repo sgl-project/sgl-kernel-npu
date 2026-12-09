@@ -4,8 +4,8 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 未验证 |
-| `torch_native` | 支持 | 未验证 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数原型
 
@@ -45,7 +45,7 @@ ND 路径先读快照再写回，NZ 路径融合逻辑槽到物理行的索引�
 
 ## torch_native 后端
 
-独立 PyTorch 参考实现；已在 Ascend A3（arch22）验证。
+独立的 PyTorch 参考实现。
 
 ## 调用示例
 
