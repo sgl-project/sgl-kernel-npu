@@ -27,7 +27,6 @@ from functools import lru_cache
 import torch
 import triton
 import triton.language as tl
-
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 __all__ = ["packed", "paged"]
@@ -229,7 +228,9 @@ def _score_paged_minlen_rows(
                     tl.int64
                 )
                 k = tl.load(
-                    K + (pages[:, None] * 16 + cols[:, None] % 16) * 128 + dims[None, :],
+                    K
+                    + (pages[:, None] * 16 + cols[:, None] % 16) * 128
+                    + dims[None, :],
                     valid[:, None],
                     other=0,
                 )
@@ -298,8 +299,14 @@ def paged(q, cache, table, lengths, width, min_scored_len: int = 0):
     mask columns ``>= length`` otherwise).
     """
     _validate(q, cache, table, lengths, True, width)
-    if not isinstance(min_scored_len, int) or isinstance(min_scored_len, bool) or min_scored_len < 0:
-        raise ValueError(f"min_scored_len must be a non-negative int, got {min_scored_len!r}")
+    if (
+        not isinstance(min_scored_len, int)
+        or isinstance(min_scored_len, bool)
+        or min_scored_len < 0
+    ):
+        raise ValueError(
+            f"min_scored_len must be a non-negative int, got {min_scored_len!r}"
+        )
     rows = q.shape[0]
     out = torch.empty((rows, width), device=q.device, dtype=torch.float32)
     if not rows or not width:

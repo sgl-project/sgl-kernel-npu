@@ -5,7 +5,6 @@ from functools import lru_cache
 import torch
 import triton
 import triton.language as tl
-
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 _INT32_MAX = 2**31 - 1

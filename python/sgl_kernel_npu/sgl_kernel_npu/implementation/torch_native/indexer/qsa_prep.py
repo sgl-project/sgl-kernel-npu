@@ -90,13 +90,13 @@ def qsa_index_q_norm_rope_store(
     key_state_buffer[loc] = k_raw.to(key_state_buffer.dtype)
     rope_position_buffer[loc] = pos3.to(rope_position_buffer.dtype)
     if num_q_heads == 0:
-        return torch.empty(
-            (num_tokens, 0, head_dim), dtype=out_dtype, device=qk.device
-        )
+        return torch.empty((num_tokens, 0, head_dim), dtype=out_dtype, device=qk.device)
 
     q_raw = qk[:, : num_q_heads * head_dim].reshape(num_tokens, num_q_heads, head_dim)
     q_norm = _gemma_rmsnorm(q_raw, weight, eps)
-    q_rot = _apply_mrope(q_norm, pos3, cos_sin_cache, axis_map, rotary_dim, is_neox_style)
+    q_rot = _apply_mrope(
+        q_norm, pos3, cos_sin_cache, axis_map, rotary_dim, is_neox_style
+    )
     if q_heads_padded > num_q_heads:
         out = torch.zeros(
             (num_tokens, q_heads_padded, head_dim), dtype=out_dtype, device=qk.device
@@ -126,7 +126,9 @@ def qsa_index_k_compress_store(
     pooled = key_groups.float().mean(dim=1).to(key_state_buffer.dtype)
     normed = _gemma_rmsnorm(pooled, weight, eps)
     pos3 = rope_position_buffer[group_locs[:, 0].long()]
-    rotated = _apply_mrope(normed, pos3, cos_sin_cache, axis_map, rotary_dim, is_neox_style)
+    rotated = _apply_mrope(
+        normed, pos3, cos_sin_cache, axis_map, rotary_dim, is_neox_style
+    )
     compressed_k_buffer[write_locs.long()] = rotated.to(compressed_k_buffer.dtype)
 
 

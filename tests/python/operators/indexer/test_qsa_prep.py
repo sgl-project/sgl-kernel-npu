@@ -16,7 +16,9 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.parametrize("num_tokens", [0, 1, 4, 17, 32, 65])
-@pytest.mark.parametrize("head_dim,rotary_dim", [(128, 64), (128, 128), (64, 64), (96, 48)])
+@pytest.mark.parametrize(
+    "head_dim,rotary_dim", [(128, 64), (128, 128), (64, 64), (96, 48)]
+)
 @pytest.mark.parametrize("is_neox", [True, False])
 @pytest.mark.parametrize("num_axes", [1, 3])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -24,14 +26,18 @@ pytestmark = pytest.mark.skipif(
 def test_qsa_index_q_and_k_prep(
     num_tokens, head_dim, rotary_dim, is_neox, num_axes, dtype, cos_sin_dtype
 ):
-    if cos_sin_dtype == torch.bfloat16 and (num_tokens not in (1, 32) or head_dim != 128):
+    if cos_sin_dtype == torch.bfloat16 and (
+        num_tokens not in (1, 32) or head_dim != 128
+    ):
         pytest.skip("cover bf16 cos_sin_cache on representative shapes")
     torch.manual_seed(0)
     device = "npu"
     num_q_heads = 4
     slots = 256
     qk = (
-        torch.randn((num_tokens, (num_q_heads + 1) * head_dim), device=device, dtype=dtype)
+        torch.randn(
+            (num_tokens, (num_q_heads + 1) * head_dim), device=device, dtype=dtype
+        )
         if num_tokens > 0
         else torch.empty((0, (num_q_heads + 1) * head_dim), device=device, dtype=dtype)
     )
@@ -61,12 +67,34 @@ def test_qsa_index_q_and_k_prep(
     rb_tri = rb_ref.clone()
 
     q_ref = qsa_index_q_norm_rope_store(
-        qk, positions, cos_sin, axis_map, weight, cache_loc, kb_ref, rb_ref,
-        num_q_heads, rotary_dim, 1e-6, is_neox, impl="torch_native",
+        qk,
+        positions,
+        cos_sin,
+        axis_map,
+        weight,
+        cache_loc,
+        kb_ref,
+        rb_ref,
+        num_q_heads,
+        rotary_dim,
+        1e-6,
+        is_neox,
+        impl="torch_native",
     )
     q_tri = qsa_index_q_norm_rope_store(
-        qk, positions, cos_sin, axis_map, weight, cache_loc, kb_tri, rb_tri,
-        num_q_heads, rotary_dim, 1e-6, is_neox, impl="triton",
+        qk,
+        positions,
+        cos_sin,
+        axis_map,
+        weight,
+        cache_loc,
+        kb_tri,
+        rb_tri,
+        num_q_heads,
+        rotary_dim,
+        1e-6,
+        is_neox,
+        impl="triton",
     )
     assert q_ref.shape == q_tri.shape
     if num_tokens > 0:
@@ -89,12 +117,34 @@ def test_qsa_index_q_and_k_prep(
     cb_ref = torch.zeros((slots, head_dim), device=device, dtype=dtype)
     cb_tri = cb_ref.clone()
     qsa_index_k_compress_store(
-        kb_ref, glocs, rb_ref, cos_sin, axis_map, weight, wlocs, cb_ref,
-        4, rotary_dim, 1e-6, is_neox, impl="torch_native",
+        kb_ref,
+        glocs,
+        rb_ref,
+        cos_sin,
+        axis_map,
+        weight,
+        wlocs,
+        cb_ref,
+        4,
+        rotary_dim,
+        1e-6,
+        is_neox,
+        impl="torch_native",
     )
     qsa_index_k_compress_store(
-        kb_tri, glocs, rb_tri, cos_sin, axis_map, weight, wlocs, cb_tri,
-        4, rotary_dim, 1e-6, is_neox, impl="triton",
+        kb_tri,
+        glocs,
+        rb_tri,
+        cos_sin,
+        axis_map,
+        weight,
+        wlocs,
+        cb_tri,
+        4,
+        rotary_dim,
+        1e-6,
+        is_neox,
+        impl="triton",
     )
     if ng > 0:
         tol = 5e-2 if dtype == torch.bfloat16 else 5e-3
@@ -121,14 +171,20 @@ def test_qsa_logical_to_physical(rows, cols, use_req_pool):
         else torch.empty((0,), device=device, dtype=torch.int32)
     )
     seq_lens = torch.randint(0, table_cols, (n_seqs,), device=device, dtype=torch.int32)
-    table = torch.randint(0, 100000, (table_rows, table_cols), device=device, dtype=torch.int32)
+    table = torch.randint(
+        0, 100000, (table_rows, table_cols), device=device, dtype=torch.int32
+    )
     req_pool = (
         torch.randperm(table_rows, device=device, dtype=torch.int32)[:n_seqs]
         if use_req_pool
         else None
     )
-    out_ref = qsa_logical_to_physical(logical, seq_ids, seq_lens, table, req_pool, impl="torch_native")
-    out_tri = qsa_logical_to_physical(logical, seq_ids, seq_lens, table, req_pool, impl="triton")
+    out_ref = qsa_logical_to_physical(
+        logical, seq_ids, seq_lens, table, req_pool, impl="torch_native"
+    )
+    out_tri = qsa_logical_to_physical(
+        logical, seq_ids, seq_lens, table, req_pool, impl="triton"
+    )
     assert out_tri.shape == out_ref.shape and out_tri.dtype == torch.int32
     if rows > 0 and cols > 0:
         assert torch.equal(out_tri, out_ref)
@@ -174,12 +230,36 @@ def test_qsa_index_k_only_store(num_tokens, num_axes, dtype):
     rb_tri = rb_ref.clone()
 
     q_ref = qsa_index_q_norm_rope_store(
-        k_only, positions, cos_sin, axis_map, weight, cache_loc, kb_ref, rb_ref,
-        0, rotary_dim, 1e-6, True, q_heads_padded=0, impl="torch_native",
+        k_only,
+        positions,
+        cos_sin,
+        axis_map,
+        weight,
+        cache_loc,
+        kb_ref,
+        rb_ref,
+        0,
+        rotary_dim,
+        1e-6,
+        True,
+        q_heads_padded=0,
+        impl="torch_native",
     )
     q_tri = qsa_index_q_norm_rope_store(
-        k_only, positions, cos_sin, axis_map, weight, cache_loc, kb_tri, rb_tri,
-        0, rotary_dim, 1e-6, True, q_heads_padded=0, impl="triton",
+        k_only,
+        positions,
+        cos_sin,
+        axis_map,
+        weight,
+        cache_loc,
+        kb_tri,
+        rb_tri,
+        0,
+        rotary_dim,
+        1e-6,
+        True,
+        q_heads_padded=0,
+        impl="triton",
     )
     assert q_ref.shape == (num_tokens, 0, head_dim)
     assert q_tri.shape == (num_tokens, 0, head_dim)

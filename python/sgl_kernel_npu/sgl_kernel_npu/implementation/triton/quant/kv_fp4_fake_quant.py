@@ -169,9 +169,13 @@ def fake_quant_compressed_kv_pair(
     k_c = _validate_tensor(k, "k")
     v_c = _validate_tensor(v, "v")
     if k_c.device != v_c.device:
-        raise ValueError(f"k and v must be on the same device: {k_c.device} vs {v_c.device}")
+        raise ValueError(
+            f"k and v must be on the same device: {k_c.device} vs {v_c.device}"
+        )
     if k_c.dtype != v_c.dtype:
-        raise ValueError(f"k and v must have the same dtype: {k_c.dtype} vs {v_c.dtype}")
+        raise ValueError(
+            f"k and v must have the same dtype: {k_c.dtype} vs {v_c.dtype}"
+        )
     k_out = torch.empty_like(k_c)
     v_out = torch.empty_like(v_c)
     k_blocks = k_c.numel() // 16

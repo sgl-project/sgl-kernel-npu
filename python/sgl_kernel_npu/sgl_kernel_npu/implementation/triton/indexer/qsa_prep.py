@@ -16,7 +16,6 @@ from typing import Optional
 import torch
 import triton
 import triton.language as tl
-
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 __all__ = [
@@ -35,6 +34,9 @@ def _vector_cores(device_index: int) -> int:
     if cores <= 0:
         raise RuntimeError("Invalid NPU vector-core count")
     return cores
+
+
+_TRITON_VER = tuple(int(x) for x in triton.__version__.split(".")[:2] if x.isdigit())
 
 
 @triton.jit(
@@ -76,10 +78,9 @@ def _qsa_index_q_prep_kernel(
     TAIL: tl.constexpr,
     TAIL_PAD: tl.constexpr,
     IS_NEOX: tl.constexpr,
+    USE_RT_HEAD_DIM: tl.constexpr,
 ):
     pid = tl.program_id(0)
-    d_offs = tl.arange(0, HEAD_PAD)
-    d_mask = d_offs < HEAD_DIM
     r_offs = tl.arange(0, HALF_PAD)
     r_mask = r_offs < HALF
     if IS_NEOX:
@@ -88,6 +89,9 @@ def _qsa_index_q_prep_kernel(
     else:
         off0 = 2 * r_offs
         off1 = 2 * r_offs + 1
+    if USE_RT_HEAD_DIM:
+        d_offs = tl.arange(0, HEAD_PAD)
+        d_mask = d_offs < HEAD_DIM
 
     w0 = tl.load(Weight_ptr + off0, mask=r_mask, other=0.0).to(tl.float32) + 1.0
     w1 = tl.load(Weight_ptr + off1, mask=r_mask, other=0.0).to(tl.float32) + 1.0
@@ -120,11 +124,25 @@ def _qsa_index_q_prep_kernel(
         tl.store(RopeBuf_ptr + loc * 3 + 1, pos1.to(rope_ty))
         tl.store(RopeBuf_ptr + loc * 3 + 2, pos2.to(rope_ty))
 
-        # Store raw token K contiguously into key_state_buffer[loc, :].
-        k_src = QK_ptr + tok64 * QK_STRIDE_R + NUM_Q_HEADS * HEAD_DIM_RT
+        # Store raw token K into key_state_buffer[loc, :].
         k_dst = KeyBuf_ptr + loc * K_BUF_STRIDE_R
-        k_vec = tl.load(k_src + d_offs, mask=d_mask, other=0.0)
-        tl.store(k_dst + d_offs, k_vec, mask=d_mask)
+        if USE_RT_HEAD_DIM:
+            # Triton < 3.3 (arch22): contiguous K copy + runtime HEAD_DIM_RT avoids
+            # InterleaveOptimization.cpp folding h * HEAD_DIM into off1 (+1).
+            k_src = QK_ptr + tok64 * QK_STRIDE_R + NUM_Q_HEADS * HEAD_DIM_RT
+            k_vec = tl.load(k_src + d_offs, mask=d_mask, other=0.0)
+            tl.store(k_dst + d_offs, k_vec, mask=d_mask)
+            compute_ty = k_vec.dtype
+        else:
+            k_src = QK_ptr + tok64 * QK_STRIDE_R + NUM_Q_HEADS * HEAD_DIM
+            k0 = tl.load(k_src + off0, mask=r_mask, other=0.0)
+            k1 = tl.load(k_src + off1, mask=r_mask, other=0.0)
+            tl.store(k_dst + off0, k0, mask=r_mask)
+            tl.store(k_dst + off1, k1, mask=r_mask)
+            if TAIL > 0:
+                kt = tl.load(k_src + off_t, mask=t_mask, other=0.0)
+                tl.store(k_dst + off_t, kt, mask=t_mask)
+            compute_ty = k0.dtype
 
         # Gather cos/sin via contiguous 1D loads per axis (avoids indirect-stride
         # MLIR errors on Triton 3.2 / arch22 while remaining identical on arch35).
@@ -133,27 +151,33 @@ def _qsa_index_q_prep_kernel(
             CosSin_ptr + pos0 * ROTARY_DIM + HALF + r_offs, mask=r_mask, other=0.0
         )
         if NUM_AXES > 1:
-            c1 = tl.load(CosSin_ptr + pos1 * ROTARY_DIM + r_offs, mask=r_mask, other=1.0)
+            c1 = tl.load(
+                CosSin_ptr + pos1 * ROTARY_DIM + r_offs, mask=r_mask, other=1.0
+            )
             s1 = tl.load(
                 CosSin_ptr + pos1 * ROTARY_DIM + HALF + r_offs, mask=r_mask, other=0.0
             )
             c_raw = tl.where(ax == 1, c1, c_raw)
             s_raw = tl.where(ax == 1, s1, s_raw)
         if NUM_AXES > 2:
-            c2 = tl.load(CosSin_ptr + pos2 * ROTARY_DIM + r_offs, mask=r_mask, other=1.0)
+            c2 = tl.load(
+                CosSin_ptr + pos2 * ROTARY_DIM + r_offs, mask=r_mask, other=1.0
+            )
             s2 = tl.load(
                 CosSin_ptr + pos2 * ROTARY_DIM + HALF + r_offs, mask=r_mask, other=0.0
             )
             c_raw = tl.where(ax == 2, c2, c_raw)
             s_raw = tl.where(ax == 2, s2, s_raw)
-        c = c_raw.to(k_vec.dtype).to(tl.float32)
-        s = s_raw.to(k_vec.dtype).to(tl.float32)
+        c = c_raw.to(compute_ty).to(tl.float32)
+        s = s_raw.to(compute_ty).to(tl.float32)
 
         for h in range(NUM_Q_HEADS):
-            # Use runtime HEAD_DIM_RT so MLIR never folds h * HEAD_DIM into off1 (+1),
-            # avoiding Triton 3.2 InterleaveOptimization assertion failures on arch22.
-            q_src = QK_ptr + tok64 * QK_STRIDE_R + h * HEAD_DIM_RT
-            q_dst = Q_out_ptr + (tok64 * Q_HEADS_PADDED + h) * HEAD_DIM_RT
+            if USE_RT_HEAD_DIM:
+                q_src = QK_ptr + tok64 * QK_STRIDE_R + h * HEAD_DIM_RT
+                q_dst = Q_out_ptr + (tok64 * Q_HEADS_PADDED + h) * HEAD_DIM_RT
+            else:
+                q_src = QK_ptr + tok64 * QK_STRIDE_R + h * HEAD_DIM
+                q_dst = Q_out_ptr + (tok64 * Q_HEADS_PADDED + h) * HEAD_DIM
             x0 = tl.load(q_src + off0, mask=r_mask, other=0.0).to(tl.float32)
             x1 = tl.load(q_src + off1, mask=r_mask, other=0.0).to(tl.float32)
             ss = tl.sum(x0 * x0, axis=0) + tl.sum(x1 * x1, axis=0)
@@ -161,26 +185,35 @@ def _qsa_index_q_prep_kernel(
                 xt = tl.load(q_src + off_t, mask=t_mask, other=0.0).to(tl.float32)
                 ss = ss + tl.sum(xt * xt, axis=0)
             inv_rms = 1.0 / tl.sqrt(ss * inv_d + EPS)
-            y0 = (x0 * inv_rms * w0).to(k_vec.dtype).to(tl.float32)
-            y1 = (x1 * inv_rms * w1).to(k_vec.dtype).to(tl.float32)
+            y0 = (x0 * inv_rms * w0).to(compute_ty).to(tl.float32)
+            y1 = (x1 * inv_rms * w1).to(compute_ty).to(tl.float32)
             o0 = (
-                (y0 * c).to(k_vec.dtype).to(tl.float32)
-                - (y1 * s).to(k_vec.dtype).to(tl.float32)
-            ).to(k_vec.dtype)
+                (y0 * c).to(compute_ty).to(tl.float32)
+                - (y1 * s).to(compute_ty).to(tl.float32)
+            ).to(compute_ty)
             o1 = (
-                (y1 * c).to(k_vec.dtype).to(tl.float32)
-                + (y0 * s).to(k_vec.dtype).to(tl.float32)
-            ).to(k_vec.dtype)
+                (y1 * c).to(compute_ty).to(tl.float32)
+                + (y0 * s).to(compute_ty).to(tl.float32)
+            ).to(compute_ty)
             tl.store(q_dst + off0, o0.to(Q_out_ptr.dtype.element_ty), mask=r_mask)
             tl.store(q_dst + off1, o1.to(Q_out_ptr.dtype.element_ty), mask=r_mask)
             if TAIL > 0:
-                ot = (xt * inv_rms * wt).to(k_vec.dtype)
+                ot = (xt * inv_rms * wt).to(compute_ty)
                 tl.store(q_dst + off_t, ot.to(Q_out_ptr.dtype.element_ty), mask=t_mask)
 
         for h in range(NUM_Q_HEADS, Q_HEADS_PADDED):
-            q_dst = Q_out_ptr + (tok64 * Q_HEADS_PADDED + h) * HEAD_DIM_RT
-            z_d = tl.zeros([HEAD_PAD], dtype=Q_out_ptr.dtype.element_ty)
-            tl.store(q_dst + d_offs, z_d, mask=d_mask)
+            if USE_RT_HEAD_DIM:
+                q_dst = Q_out_ptr + (tok64 * Q_HEADS_PADDED + h) * HEAD_DIM_RT
+                z_d = tl.zeros([HEAD_PAD], dtype=Q_out_ptr.dtype.element_ty)
+                tl.store(q_dst + d_offs, z_d, mask=d_mask)
+            else:
+                q_dst = Q_out_ptr + (tok64 * Q_HEADS_PADDED + h) * HEAD_DIM
+                z_r = tl.zeros([HALF_PAD], dtype=Q_out_ptr.dtype.element_ty)
+                tl.store(q_dst + off0, z_r, mask=r_mask)
+                tl.store(q_dst + off1, z_r, mask=r_mask)
+                if TAIL > 0:
+                    z_t = tl.zeros([TAIL_PAD], dtype=Q_out_ptr.dtype.element_ty)
+                    tl.store(q_dst + off_t, z_t, mask=t_mask)
 
 
 @triton.jit(
@@ -412,7 +445,9 @@ def _qsa_index_k_store_kernel(
         tl.store(RopeBuf_ptr + loc * 3 + 1, pos1.to(rope_ty))
         tl.store(RopeBuf_ptr + loc * 3 + 2, pos2.to(rope_ty))
         k_val = tl.load(K_ptr + tok64 * K_STRIDE_R + d_offs, mask=d_mask, other=0.0)
-        tl.store(KeyBuf_ptr + loc * K_BUF_STRIDE_R + d_offs, k_val.to(key_ty), mask=d_mask)
+        tl.store(
+            KeyBuf_ptr + loc * K_BUF_STRIDE_R + d_offs, k_val.to(key_ty), mask=d_mask
+        )
 
 
 def qsa_index_q_norm_rope_store(
@@ -434,9 +469,13 @@ def qsa_index_q_norm_rope_store(
     if qk.device.type != "npu":
         raise ValueError(f"qk must be on an NPU device, got {qk.device}")
     if qk.ndim != 2:
-        raise ValueError(f"qk must be 2D [num_tokens, (H+1)*D], got shape {tuple(qk.shape)}")
+        raise ValueError(
+            f"qk must be 2D [num_tokens, (H+1)*D], got shape {tuple(qk.shape)}"
+        )
     if weight.ndim != 1:
-        raise ValueError(f"weight must be 1D [head_dim], got shape {tuple(weight.shape)}")
+        raise ValueError(
+            f"weight must be 1D [head_dim], got shape {tuple(weight.shape)}"
+        )
     num_tokens = qk.shape[0]
     head_dim = weight.shape[0]
     if num_q_heads < 0 or qk.shape[1] < (num_q_heads + 1) * head_dim:
@@ -446,7 +485,9 @@ def qsa_index_q_norm_rope_store(
     if num_q_heads == 0:
         if out_dtype is None:
             out_dtype = qk.dtype
-        out_empty = torch.empty((num_tokens, 0, head_dim), dtype=out_dtype, device=qk.device)
+        out_empty = torch.empty(
+            (num_tokens, 0, head_dim), dtype=out_dtype, device=qk.device
+        )
         if num_tokens == 0:
             return out_empty
         if positions.ndim == 1:
@@ -496,7 +537,9 @@ def qsa_index_q_norm_rope_store(
         positions = positions.unsqueeze(0)
     num_axes = positions.shape[0]
     if num_axes not in (1, 3):
-        raise ValueError(f"positions must have 1 or 3 axes, got shape {tuple(positions.shape)}")
+        raise ValueError(
+            f"positions must have 1 or 3 axes, got shape {tuple(positions.shape)}"
+        )
     if not (0 < rotary_dim <= head_dim and rotary_dim % 2 == 0):
         raise ValueError(f"invalid rotary_dim={rotary_dim} for head_dim={head_dim}")
     if cos_sin_cache.ndim != 2 or cos_sin_cache.shape[1] < rotary_dim:
@@ -527,7 +570,11 @@ def qsa_index_q_norm_rope_store(
         cache_loc = cache_loc.contiguous()
     if key_state_buffer.ndim != 2 or key_state_buffer.stride(1) != 1:
         raise ValueError("key_state_buffer must be 2D row-contiguous [slots, head_dim]")
-    if rope_position_buffer.ndim != 2 or rope_position_buffer.shape[1] != 3 or not rope_position_buffer.is_contiguous():
+    if (
+        rope_position_buffer.ndim != 2
+        or rope_position_buffer.shape[1] != 3
+        or not rope_position_buffer.is_contiguous()
+    ):
         raise ValueError("rope_position_buffer must be contiguous [slots, 3]")
 
     q_out = torch.empty(
@@ -573,6 +620,7 @@ def qsa_index_q_norm_rope_store(
         TAIL=tail,
         TAIL_PAD=tail_pad,
         IS_NEOX=bool(is_neox_style),
+        USE_RT_HEAD_DIM=(not bool(is_neox_style) and _TRITON_VER < (3, 3)),
     )
     return q_out
 
@@ -607,7 +655,9 @@ def qsa_index_k_compress_store(
     if num_groups == 0:
         return
     if weight.ndim != 1:
-        raise ValueError(f"weight must be 1D [head_dim], got shape {tuple(weight.shape)}")
+        raise ValueError(
+            f"weight must be 1D [head_dim], got shape {tuple(weight.shape)}"
+        )
     head_dim = weight.shape[0]
     if not (0 < rotary_dim <= head_dim and rotary_dim % 2 == 0):
         raise ValueError(f"invalid rotary_dim={rotary_dim} for head_dim={head_dim}")
@@ -631,7 +681,9 @@ def qsa_index_k_compress_store(
     if key_state_buffer.ndim != 2 or key_state_buffer.stride(1) != 1:
         raise ValueError("key_state_buffer must be 2D row-contiguous [slots, head_dim]")
     if compressed_k_buffer.ndim != 2 or compressed_k_buffer.stride(1) != 1:
-        raise ValueError("compressed_k_buffer must be 2D row-contiguous [slots, head_dim]")
+        raise ValueError(
+            "compressed_k_buffer must be 2D row-contiguous [slots, head_dim]"
+        )
     if not group_locs.is_contiguous():
         group_locs = group_locs.contiguous()
     if not write_locs.is_contiguous():
@@ -921,7 +973,9 @@ def qsa_logical_to_physical(
             f"logical_indices must be 2D [rows, cols], got shape {tuple(logical_indices.shape)}"
         )
     if table.ndim != 2:
-        raise ValueError(f"table must be 2D [num_rows, table_cols], got shape {tuple(table.shape)}")
+        raise ValueError(
+            f"table must be 2D [num_rows, table_cols], got shape {tuple(table.shape)}"
+        )
     if sequence_ids.numel() != logical_indices.shape[0]:
         raise ValueError(
             f"sequence_ids length ({sequence_ids.numel()}) must match logical_indices rows ({logical_indices.shape[0]})"

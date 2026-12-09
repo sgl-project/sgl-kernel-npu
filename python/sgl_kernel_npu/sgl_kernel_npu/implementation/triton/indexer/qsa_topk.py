@@ -105,9 +105,7 @@ def _reduce_candidates(
         valid = cols < WIDTH
         if FIRST:
             valid = valid & (cols < length)
-        x = tl.load(
-            Scores + row * stride64 + start + cols, valid, other=-float("inf")
-        )
+        x = tl.load(Scores + row * stride64 + start + cols, valid, other=-float("inf"))
         ordered = ext.sort(x, descending=True)
         if FINAL:
             cutoff = ext.get_element(ordered, (K - 1,))
@@ -350,19 +348,23 @@ def _pack(
         tl.store(Packed + row * m64 + cols, values, cols < M)
 
 
-@triton.jit(do_not_specialize=["ROWS", "CORES"])
-def _finish(Lengths, Indices, Output, K: tl.constexpr, ROWS, CORES):
-    for rid in range(tl.program_id(0), ROWS, CORES):
-        row = rid.to(tl.int64)
-        length = tl.load(Lengths + row)
-        ranks = tl.arange(0, K)
-        if length <= K:
+@triton.jit
+def _finish(Lengths, Indices, Output, K: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    length = tl.load(Lengths + row)
+    base = row * K
+    if length <= K:
+        for c0 in range(0, K, BLOCK):
+            ranks = c0 + tl.arange(0, BLOCK)
             ids = tl.where(ranks < length, ranks, -1)
-        else:
-            # Finite valid scores strictly outrank every packed -inf.
-            # No value reads, infinity repair, prefix scan or score rescan.
-            ids = tl.load(Indices + row * K + ranks).to(tl.int32)
-        tl.store(Output + row * K + ranks, ids)
+            tl.store(Output + base + ranks, ids)
+    else:
+        # Finite valid scores strictly outrank every packed -inf.
+        # No value reads, infinity repair, prefix scan or score rescan.
+        for c0 in range(0, K, BLOCK):
+            ranks = c0 + tl.arange(0, BLOCK)
+            ids = tl.load(Indices + base + ranks).to(tl.int32)
+            tl.store(Output + base + ranks, ids)
 
 
 def hybrid_topk(score, lengths, topk, row_starts=None):
@@ -403,8 +405,7 @@ def hybrid_topk(score, lengths, topk, row_starts=None):
             4096,
         )
         values, indices = torch.topk(packed, topk, dim=1, sorted=True)
-        grid = min(cores, end - begin)
-        _finish[(grid,)](lens, indices, out, topk, end - begin, grid)
+        _finish[(end - begin,)](lens, indices, out, topk, min(topk, 512))
     return output
 
 

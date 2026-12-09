@@ -61,7 +61,24 @@ def test_fake_quant_compressed_kv_edge_values(dtype):
     row_sat = torch.full((16,), 5000.0, dtype=dtype)
     row_sub = torch.full((16,), 1e-5, dtype=dtype)
     row_ties = torch.tensor(
-        [0.0, 0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, -0.25, -0.75, -1.25, -1.75, -2.5, -3.5, -5.0, 6.0],
+        [
+            0.0,
+            0.25,
+            0.75,
+            1.25,
+            1.75,
+            2.5,
+            3.5,
+            5.0,
+            -0.25,
+            -0.75,
+            -1.25,
+            -1.75,
+            -2.5,
+            -3.5,
+            -5.0,
+            6.0,
+        ],
         dtype=dtype,
     )
     x = torch.stack([row_zero, row_sat, row_sub, row_ties]).to("npu")
