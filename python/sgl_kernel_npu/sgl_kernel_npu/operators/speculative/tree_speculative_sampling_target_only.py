@@ -2,6 +2,9 @@
 
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
+# SGLang uses this to keep capture disabled on older wheels.
+SUPPORTS_EXACT_TREE_ACCEPTANCE = True
+
 _triton_fn = None
 _torch_native_fn = None
 
