@@ -588,6 +588,30 @@ def qsa_index_q_norm_rope_store(
     head_pad = triton.next_power_of_2(head_dim)
     half_pad = triton.next_power_of_2(half)
     tail_pad = triton.next_power_of_2(max(tail, 1))
+    # Triton-Ascend 3.2.x + CANN 9.1.0 (A3) lowers masked strided-2 stores
+    # (interleaved RoPE with non-power-of-2 half = rotary_dim // 2) into
+    # hfusion.interleave + non-pow2 extract_slice, which fails hfusion-simplify-ops.
+    if not is_neox_style and half != half_pad and _TRITON_VER < (3, 3):
+        from sgl_kernel_npu.implementation.torch_native.indexer import (
+            qsa_prep as _native_qsa_prep,
+        )
+
+        return _native_qsa_prep.qsa_index_q_norm_rope_store(
+            qk,
+            positions,
+            cos_sin_cache,
+            axis_map,
+            weight,
+            cache_loc,
+            key_state_buffer,
+            rope_position_buffer,
+            num_q_heads,
+            rotary_dim,
+            eps,
+            is_neox_style,
+            q_heads_padded=q_heads_padded,
+            out_dtype=out_dtype,
+        )
     cores = _vector_cores(qk.device.index or 0)
     programs = min(num_tokens, cores)
     pos_stride = positions.stride(0) if num_axes > 1 else 0
@@ -701,6 +725,27 @@ def qsa_index_k_compress_store(
     tail = head_dim - rotary_dim
     half_pad = triton.next_power_of_2(half)
     tail_pad = triton.next_power_of_2(max(tail, 1))
+    # Triton-Ascend 3.2.x + CANN 9.1.0 (A3) fails hfusion-simplify-ops on
+    # hfusion.interleave + non-pow2 extract_slice for non-power-of-2 half.
+    if not is_neox_style and half != half_pad and _TRITON_VER < (3, 3):
+        from sgl_kernel_npu.implementation.torch_native.indexer import (
+            qsa_prep as _native_qsa_prep,
+        )
+
+        return _native_qsa_prep.qsa_index_k_compress_store(
+            key_state_buffer,
+            group_locs,
+            rope_position_buffer,
+            cos_sin_cache,
+            axis_map,
+            weight,
+            write_locs,
+            compressed_k_buffer,
+            compress_ratio,
+            rotary_dim,
+            eps,
+            is_neox_style,
+        )
     cores = _vector_cores(key_state_buffer.device.index or 0)
     programs = min(num_groups, cores)
 
