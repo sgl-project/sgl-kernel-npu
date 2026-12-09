@@ -12,16 +12,39 @@ PAD_SLOT_ID = -1
 
 
 def causal_conv1d_update_decode(
-    x, conv_state, weight, bias, activation, conv_state_indices
+    x, conv_state, weight, bias, activation, conv_state_indices, pad_slot_id=PAD_SLOT_ID
 ):
-    conv_state_update = conv_state[conv_state_indices]
-    out, conv_state[conv_state_indices] = torch_causal_conv1d_update_npu(
-        x,
-        conv_state_update,
-        weight,
-        bias=bias,
-        activation=activation,
+    if conv_state_indices is None:
+        selected = conv_state[: x.shape[0]]
+        out, new_state = torch_causal_conv1d_update_npu(
+            x, selected, weight, bias=bias, activation=activation
+        )
+        selected.copy_(new_state.to(conv_state.dtype))
+        return out
+
+    indices = conv_state_indices.to(torch.int64)
+    valid = None
+    if pad_slot_id is not None:
+        valid = indices != pad_slot_id
+        first = valid.to(torch.int64).argmax().reshape(1)
+        safe_indices = torch.where(valid, indices, 0)
+        indices = torch.where(valid, indices, safe_indices.index_select(0, first))
+
+    selected = conv_state.index_select(0, indices)
+
+    out, new_state = torch_causal_conv1d_update_npu(
+        x, selected, weight, bias=bias, activation=activation
     )
+    new_state = new_state.to(conv_state.dtype)
+    if valid is not None:
+        pad_state = torch.where(
+            valid.index_select(0, first)[:, None, None],
+            new_state.index_select(0, first),
+            selected[:1],
+        )
+        new_state = torch.where(valid[:, None, None], new_state, pad_state)
+
+    conv_state.index_copy_(0, indices, new_state)
     return out
 
 

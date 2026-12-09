@@ -72,7 +72,9 @@ def _triton_impl(
             )
 
             _decode_fn = causal_conv1d_update_decode
-        out = _decode_fn(x, conv_state, weight, bias, activation, conv_state_indices)
+        out = _decode_fn(
+            x, conv_state, weight, bias, activation, conv_state_indices, pad_slot_id
+        )
         return out.squeeze(-1) if unsqueeze else out
 
     if _triton_fn is None:
