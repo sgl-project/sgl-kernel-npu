@@ -20,6 +20,20 @@ from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
 )
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
+
+@functools.lru_cache(maxsize=None)
+def _arch35_bishengir_opts(*items):
+    if get_hardware().generation != Generation.ARCH35:
+        return {}
+    try:
+        from triton.backends.ascend.compiler import NPUOptions
+
+        fields = NPUOptions.__dataclass_fields__
+    except Exception:
+        return {}
+    return {k: v for k, v in items if (f := fields.get(k)) is not None and f.init}
+
+
 # A 1024-word tile keeps the live Philox and reduction vectors within UB.
 _BLOCK = 1024
 # Triton-Ascend 3.2 int64 Philox uses smaller blocks to stay within 192 KB UB.
@@ -198,7 +212,7 @@ def _select_block(
             if USE_I64_PHILOX:
                 g = i + VOCAB_START
                 quad = g // 4
-                rem = g & 3
+                rem = (g & 3).to(tl.int64)
                 lane = tl.zeros([BLOCK], tl.int64)
                 w0, w1, w2, w3 = _philox_i64(
                     KEY,
@@ -208,9 +222,13 @@ def _select_block(
                     (lane + tl.load(OFFSET)) & 0xFFFFFFFF,
                     PHILOX_ROUNDS,
                 )
-                w01 = tl.where((rem & 1) == 0, w0, w1)
-                w23 = tl.where((rem & 1) == 0, w2, w3)
-                bits = tl.where((rem & 2) == 0, w01, w23)
+                # Pure int64 bitmask select avoids Triton 3.2 hivmc i1/i8
+                # memref mismatch on tl.where(i1, i64, i64).
+                m0 = -(rem & 1)
+                m1 = -((rem >> 1) & 1)
+                w01 = w0 ^ ((w0 ^ w1) & m0)
+                w23 = w2 ^ ((w2 ^ w3) & m0)
+                bits = w01 ^ ((w01 ^ w23) & m1)
             else:
                 # One Philox call yields four words; word k goes to token 4 * q + k.
                 quad = (part * BLOCK + VOCAB_START) // 4 + tl.arange(0, BLOCK // 4)
@@ -303,6 +321,14 @@ def _launch_partial(
     launch_kwargs = {"num_warps": 1}
     if not is_arch35 and use_i64_philox:
         launch_kwargs["multibuffer"] = False
+    elif is_arch35:
+        launch_kwargs.update(
+            _arch35_bishengir_opts(
+                ("vf_fusion_mode", "all-op"),
+                ("enable_auto_vectorize_v2", True),
+                ("hfusion_enable_multiple_consumer_fusion", True),
+            )
+        )
     _markov_sample_partial_kernel[(min(rows * parts, get_device_properties()[1]),)](
         base_logits if bias is None else bias,
         base_logits,
