@@ -255,7 +255,18 @@ def _grouped_partials(
                 keys, values, q2, valid, m2, s2, a2, SCALE, SPLITS != 1
             )
     _store_head(
-        Partial, Maxima, Sums, Output, local_row * 3, row * 3, split, m0, s0, a0, DIM, SPLITS
+        Partial,
+        Maxima,
+        Sums,
+        Output,
+        local_row * 3,
+        row * 3,
+        split,
+        m0,
+        s0,
+        a0,
+        DIM,
+        SPLITS,
     )
     _store_head(
         Partial,
@@ -735,9 +746,7 @@ def _vec_gqa4_arch22(
         while (scan >= 0) & (last_valid == 0):
             sc = scan * 256 + scan_offs
             sl = tl.load(slot_base + sc, mask=sc < WIDTH, other=-1)
-            last_valid = tl.maximum(
-                last_valid, tl.max(tl.where(sl >= 0, sc + 1, 0), 0)
-            )
+            last_valid = tl.maximum(last_valid, tl.max(tl.where(sl >= 0, sc + 1, 0), 0))
             scan -= 1
         active_tiles = tl.cdiv(last_valid, BLOCK)
         full_tiles = WIDTH // BLOCK

@@ -18,7 +18,14 @@ def _vector_cores(device):
 
 @triton.jit(do_not_specialize=["ROWS"])
 def _grouped_gemma_rmsnorm_kernel(
-    X, W, Y, ROWS, EPS: tl.constexpr, G: tl.constexpr, D: tl.constexpr, BLOCK_N: tl.constexpr
+    X,
+    W,
+    Y,
+    ROWS,
+    EPS: tl.constexpr,
+    G: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK_N: tl.constexpr,
 ):
     cols = tl.arange(0, BLOCK_N)
     mask = cols < D
@@ -37,7 +44,14 @@ def _grouped_gemma_rmsnorm_kernel(
 
 @triton.jit(do_not_specialize=["ROWS"])
 def _grouped_gemma_rmsnorm_tiled_kernel(
-    X, W, Y, ROWS, EPS: tl.constexpr, G: tl.constexpr, D: tl.constexpr, BLOCK_N: tl.constexpr
+    X,
+    W,
+    Y,
+    ROWS,
+    EPS: tl.constexpr,
+    G: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK_N: tl.constexpr,
 ):
     offs = tl.arange(0, BLOCK_N)
     for task in range(tl.program_id(0), ROWS * G, tl.num_programs(0)):

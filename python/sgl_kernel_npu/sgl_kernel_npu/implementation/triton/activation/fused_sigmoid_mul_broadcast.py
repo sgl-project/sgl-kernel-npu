@@ -144,7 +144,11 @@ def fused_gate_sigmoid_mul_add(
     h = hidden_states.contiguous()
     w = gate_weight.reshape(hidden_dim).contiguous()
     s = shared_output.contiguous()
-    r = final_hidden_states if final_hidden_states.is_contiguous() else final_hidden_states.contiguous()
+    r = (
+        final_hidden_states
+        if final_hidden_states.is_contiguous()
+        else final_hidden_states.contiguous()
+    )
 
     _, num_vectorcore = get_device_properties()
     grid = (min(num_rows, num_vectorcore),)

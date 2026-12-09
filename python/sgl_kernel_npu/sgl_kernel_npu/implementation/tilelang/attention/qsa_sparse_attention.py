@@ -355,9 +355,7 @@ def _compile_qsa_cube(
                         T.copy(K[s0 : s0 + BC, kv_head, 0:D], k_l1)
                         T.copy(q_l1, q_l0a)
                         T.copy(k_l1, k_l0b)
-                        T.gemm(
-                            q_l0a, k_l0b, qk_l0c, transpose_B=True, clear_accum=True
-                        )
+                        T.gemm(q_l0a, k_l0b, qk_l0c, transpose_B=True, clear_accum=True)
                         T.copy(qk_l0c, s_ub)
                         T.copy(V[s0 : s0 + BC, kv_head, 0:D], v_l1, transpose=True)
                         with T.SimdVF():
@@ -392,9 +390,7 @@ def _compile_qsa_cube(
                         T.copy(p_ub, p_l1)
                         T.copy(p_l1, p_l0a)
                         T.copy(v_l1, v_l0b)
-                        T.gemm(
-                            p_l0a, v_l0b, pv_l0c, transpose_B=True, clear_accum=True
-                        )
+                        T.gemm(p_l0a, v_l0b, pv_l0c, transpose_B=True, clear_accum=True)
                         T.copy(pv_l0c, o_tmp_ub)
                         with T.SimdVF():
                             m32 = S.pset(32, "PAT_ALL")

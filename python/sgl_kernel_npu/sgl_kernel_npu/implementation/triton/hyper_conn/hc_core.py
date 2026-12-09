@@ -48,7 +48,10 @@ def _silu_scaled_bf16_2d(
         row = (task // num_c).to(tl.int64)
         col = (task % num_c) * BLOCK + offs
         mask = col < COLS
-        x = tl.load(X + row * X_STRIDE + col, mask=mask, other=0.0).to(tl.float32) * INV_HC
+        x = (
+            tl.load(X + row * X_STRIDE + col, mask=mask, other=0.0).to(tl.float32)
+            * INV_HC
+        )
         y = x * tl.sigmoid(x)
         tl.store(Y + row * COLS + col, y.to(tl.bfloat16), mask=mask)
 
@@ -165,7 +168,9 @@ def _combine(
         row = (task // num_blocks).to(tl.int64)
         col = (task % num_blocks) * BLOCK + tl.arange(0, BLOCK)
         if SPLITS == 1:
-            logits = tl.load(G + row * G_ROW + head, mask=h_mask, other=0.0).to(tl.float32)
+            logits = tl.load(G + row * G_ROW + head, mask=h_mask, other=0.0).to(
+                tl.float32
+            )
         else:
             logits = tl.sum(
                 tl.load(
@@ -337,7 +342,9 @@ def _combine_pow2_arch22(
             if SPLITS == 1:
                 logit = tl.load(G + row * G_ROW + head).to(tl.float32)
             else:
-                logit = tl.sum(tl.load(G + (row * SPLITS + sp_offs) * HC + head), axis=0)
+                logit = tl.sum(
+                    tl.load(G + (row * SPLITS + sp_offs) * HC + head), axis=0
+                )
             gate = 2.0 * tl.sigmoid(logit * inv_hc)
             offset = row * (HC * D) + head * D + cols
             residual = tl.load(R + offset).to(tl.float32)
@@ -665,7 +672,15 @@ def _combine_norm_project(
 
 
 def combine_and_norm(
-    block, residual, normed, weight, norm_weight, norm_eps, hc, hs, precomputed_gates=None
+    block,
+    residual,
+    normed,
+    weight,
+    norm_weight,
+    norm_eps,
+    hc,
+    hs,
+    precomputed_gates=None,
 ):
     y = torch.empty_like(residual)
     y_normed = torch.empty_like(residual)
@@ -685,7 +700,15 @@ def combine_and_norm(
 
 
 def combine_and_norm_chunked(
-    block, residual, normed, weight, norm_weight, norm_eps, hc, hs, precomputed_gates=None
+    block,
+    residual,
+    normed,
+    weight,
+    norm_weight,
+    norm_eps,
+    hc,
+    hs,
+    precomputed_gates=None,
 ):
     out = torch.empty_like(residual)
     out_normed = torch.empty_like(residual)

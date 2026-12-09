@@ -25,7 +25,11 @@ def can_run_grouped_gemma_rmsnorm(x, weight, group_size, eps) -> bool:
         return False
     if not x.is_contiguous() or not weight.is_contiguous():
         return False
-    if type(group_size) is not int or group_size < _VL or group_size > _MAX_TILELANG_GROUP_SIZE:
+    if (
+        type(group_size) is not int
+        or group_size < _VL
+        or group_size > _MAX_TILELANG_GROUP_SIZE
+    ):
         return False
     if group_size % _VL != 0:
         return False

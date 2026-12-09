@@ -13,9 +13,7 @@ SUPPORTS_GENERAL_SHAPES = True
 def _get_tilelang_mod():
     global _qsa_sparse_attention_tilelang_mod
     if _qsa_sparse_attention_tilelang_mod is None:
-        from ...implementation.tilelang.attention import (
-            qsa_sparse_attention as mod,
-        )
+        from ...implementation.tilelang.attention import qsa_sparse_attention as mod
 
         _qsa_sparse_attention_tilelang_mod = mod
     return _qsa_sparse_attention_tilelang_mod

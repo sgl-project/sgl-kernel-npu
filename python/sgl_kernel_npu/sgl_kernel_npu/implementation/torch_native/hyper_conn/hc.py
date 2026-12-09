@@ -40,7 +40,10 @@ def mix(x, down, up, hc, hs, return_extra_rows: int = 0):
     y = _ref_hc("mix", (x, down[:lowrank], up, hc, hs)).to(x.device)
     if return_extra_rows > 0:
         extra = (
-            (x.detach().cpu().double() @ down[lowrank : lowrank + return_extra_rows].detach().cpu().double().T)
+            (
+                x.detach().cpu().double()
+                @ down[lowrank : lowrank + return_extra_rows].detach().cpu().double().T
+            )
             .to(torch.bfloat16)
             .to(x.device)
         )
@@ -87,9 +90,7 @@ def combine(
         g_cpu = precomputed_gates.detach().cpu().double() / hc
         gate = 2.0 / (1.0 + torch.exp(-g_cpu))
         combined = (
-            (r_cpu + gate[:, :, None] * b_cpu[:, None, :])
-            .flatten(1)
-            .to(torch.bfloat16)
+            (r_cpu + gate[:, :, None] * b_cpu[:, None, :]).flatten(1).to(torch.bfloat16)
         )
     else:
         combined = _ref_hc("combine", (block, residual, normed, weight, hc, hs))

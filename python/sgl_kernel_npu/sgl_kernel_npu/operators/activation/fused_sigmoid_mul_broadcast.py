@@ -72,7 +72,9 @@ _gate_add_torch_native_fn = None
 
 @register_impl("activation.fused_gate_sigmoid_mul_add", "auto")
 @register_impl("activation.fused_gate_sigmoid_mul_add", "triton")
-def _gate_add_triton_impl(hidden_states, gate_weight, shared_output, final_hidden_states):
+def _gate_add_triton_impl(
+    hidden_states, gate_weight, shared_output, final_hidden_states
+):
     global _gate_add_triton_fn
     if _gate_add_triton_fn is None:
         from ...implementation.triton.activation.fused_sigmoid_mul_broadcast import (
@@ -106,7 +108,11 @@ def fused_gate_sigmoid_mul_add(
     hidden_states, gate_weight, shared_output, final_hidden_states, *, impl="auto"
 ):
     """In-place ``final_hidden_states += shared_output * sigmoid(hidden_states @ gate_weight)``."""
-    if hidden_states.ndim != 2 or shared_output.shape != hidden_states.shape or final_hidden_states.shape != hidden_states.shape:
+    if (
+        hidden_states.ndim != 2
+        or shared_output.shape != hidden_states.shape
+        or final_hidden_states.shape != hidden_states.shape
+    ):
         raise ValueError(
             "fused_gate_sigmoid_mul_add expects 2-D tensors with matching shapes, got "
             f"hidden={hidden_states.shape}, shared={shared_output.shape}, final={final_hidden_states.shape}"

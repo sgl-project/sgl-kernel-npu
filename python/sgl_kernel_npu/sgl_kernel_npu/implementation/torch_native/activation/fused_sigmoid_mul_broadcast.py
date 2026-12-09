@@ -16,8 +16,6 @@ def fused_gate_sigmoid_mul_add(
     final_hidden_states: torch.Tensor,
 ) -> None:
     """Reference in-place final_hidden_states += shared_output * sigmoid(hidden_states @ gate_weight)."""
-    gate = torch.matmul(
-        hidden_states.float(), gate_weight.reshape(-1, 1).float()
-    )
+    gate = torch.matmul(hidden_states.float(), gate_weight.reshape(-1, 1).float())
     out = final_hidden_states.float() + shared_output.float() * torch.sigmoid(gate)
     final_hidden_states.copy_(out.to(final_hidden_states.dtype))

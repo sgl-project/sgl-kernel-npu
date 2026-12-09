@@ -127,7 +127,9 @@ def test_short_conv_graph_updates(batch, width, single, dtype):
         pytest.param(2, 4096, 5, 1, 6, False, id="general-k5-d1-w6"),
     ],
 )
-def test_short_conv_general_shapes(batch, channels, kernel_size, dilation, width, single):
+def test_short_conv_general_shapes(
+    batch, channels, kernel_size, dilation, width, single
+):
     torch.manual_seed(99 + channels)
     t = (kernel_size - 1) * dilation + width
     args = (

@@ -153,9 +153,7 @@ def test_hc_combine_with_norm_accuracy(rows):
         .to(torch.bfloat16)
         .to(args[0].device)
     )
-    out, out_norm = hc_combine(
-        *args, norm_weight=norm_weight, norm_eps=1e-6, impl=impl
-    )
+    out, out_norm = hc_combine(*args, norm_weight=norm_weight, norm_eps=1e-6, impl=impl)
     assert out.is_contiguous() and out_norm.is_contiguous()
     if get_skip_acc_check() is not True:
         ref, ref_norm = hc_combine(
@@ -211,9 +209,7 @@ def test_hc_general_shapes_accuracy(rows, hc, hs, lowrank):
     weight = rand((hc, width), 0.02)
     nw = rand((width,), 0.1)
     comb_args = (block, residual, normed, weight, hc, hs)
-    out_c, out_cn = hc_combine(
-        *comb_args, norm_weight=nw, norm_eps=1e-6, impl=impl
-    )
+    out_c, out_cn = hc_combine(*comb_args, norm_weight=nw, norm_eps=1e-6, impl=impl)
     assert out_c.shape == (rows, width) and out_cn.shape == (rows, width)
     assert out_c.is_contiguous() and out_cn.is_contiguous()
     if get_skip_acc_check() is not True:

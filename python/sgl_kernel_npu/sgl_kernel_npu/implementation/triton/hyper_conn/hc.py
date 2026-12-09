@@ -31,7 +31,9 @@ def mix(x, down, up, hc, hs, return_extra_rows: int = 0):
     _dimensions(hc, hs)
     _tensors((x, down, up))
     if type(return_extra_rows) is not int or return_extra_rows < 0:
-        raise ValueError(f"Expected non-negative int return_extra_rows, got {return_extra_rows}")
+        raise ValueError(
+            f"Expected non-negative int return_extra_rows, got {return_extra_rows}"
+        )
     width = hc * hs
     lowrank = up.shape[1] if up.ndim == 2 else -1
     if (

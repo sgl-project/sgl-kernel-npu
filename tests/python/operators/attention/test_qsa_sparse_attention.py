@@ -233,18 +233,26 @@ def test_qsa_sparse_attention_general_shapes(rows, heads, kv_heads, dim, width):
     group = heads // kv_heads
     tl_group_ok = group <= 16 or any(group % d == 0 for d in range(16, 1, -1))
     if impl == "tilelang" and (dim % 64 != 0 or dim > 256 or not tl_group_ok):
-        pytest.skip("Shape routes to Triton fallback outside TileLang L0B/GQA constraints")
+        pytest.skip(
+            "Shape routes to Triton fallback outside TileLang L0B/GQA constraints"
+        )
     g = torch.Generator(device="cpu").manual_seed(173 + rows + heads + dim)
     pool_rows = max(64, width + 8)
-    q = (torch.randn((rows, heads, dim), generator=g, device="cpu") * 0.3).to(
-        torch.bfloat16
-    ).to("npu")
-    k = (torch.randn((pool_rows, kv_heads, dim), generator=g, device="cpu") * 0.3).to(
-        torch.bfloat16
-    ).to("npu")
-    v = (torch.randn((pool_rows, kv_heads, dim), generator=g, device="cpu") * 0.3).to(
-        torch.bfloat16
-    ).to("npu")
+    q = (
+        (torch.randn((rows, heads, dim), generator=g, device="cpu") * 0.3)
+        .to(torch.bfloat16)
+        .to("npu")
+    )
+    k = (
+        (torch.randn((pool_rows, kv_heads, dim), generator=g, device="cpu") * 0.3)
+        .to(torch.bfloat16)
+        .to("npu")
+    )
+    v = (
+        (torch.randn((pool_rows, kv_heads, dim), generator=g, device="cpu") * 0.3)
+        .to(torch.bfloat16)
+        .to("npu")
+    )
     slots = torch.full((rows, width), -1, dtype=torch.int32, device="npu")
     if width > 0:
         lead = min(width, 64)
