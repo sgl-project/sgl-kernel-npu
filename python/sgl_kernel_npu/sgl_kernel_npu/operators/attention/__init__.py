@@ -20,6 +20,12 @@ from .fused_infer_attention_score import (
     fused_infer_attention_score_v2_get_max_workspace,
     fused_infer_attention_score_v2_out,
 )
+from .fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+    fused_quant_scatter_copy_sparse_flash_attention_v2,
+)
+from .fused_scatter_copy_sparse_flash_attention_split import (
+    fused_scatter_copy_sparse_flash_attention_split,
+)
 from .gqa_share_sparse_decode import gqa_share_sparse_decode
 from .kda import chunk_kda_fwd
 from .kv_quant_sparse_attn_sharedkv import kv_quant_sparse_attn_sharedkv
@@ -44,7 +50,10 @@ from .mla_preprocess import mla_preprocess
 from .mla_prolog_v3 import mla_prolog_v3
 from .mlaprolog_v4 import mlaprolog_v4
 from .paged_attention import flash_attention_qlens, paged_attention, paged_attention_mla
+from .paged_attention_sink_decode import paged_attention_sink_decode
+from .paged_attention_sink_prefill import paged_attention_sink_prefill
 from .paged_mtp_attention import paged_mtp_attention_decode
+from .prepare_copy_sfa_metadata import prepare_copy_sfa_metadata
 from .qsa_sparse_attention import qsa_sparse_attention
 from .quant_flash_attn import quant_flash_attn
 from .quant_flash_attn_metadata import quant_flash_attn_metadata
@@ -72,12 +81,14 @@ __all__ = [
     "flash_mla",
     "flash_mla_metadata",
     "flash_prefill_bnsd_blockq_sparse_fia",
+    "fused_scatter_copy_sparse_flash_attention_split",
     "fused_infer_attention_score",
     "fused_infer_attention_score_get_max_workspace",
     "fused_infer_attention_score_out",
     "fused_infer_attention_score_v2",
     "fused_infer_attention_score_v2_get_max_workspace",
     "fused_infer_attention_score_v2_out",
+    "fused_quant_scatter_copy_sparse_flash_attention_v2",
     "get_mixed_quant_sparse_flash_mla_metadata_size",
     "get_sparse_flash_mla_metadata_size",
     "gqa_share_sparse_decode",
@@ -95,7 +106,10 @@ __all__ = [
     "mlaprolog_v4",
     "paged_attention",
     "paged_attention_mla",
+    "paged_attention_sink_decode",
+    "paged_attention_sink_prefill",
     "paged_mtp_attention_decode",
+    "prepare_copy_sfa_metadata",
     "qsa_sparse_attention",
     "quant_flash_attn",
     "quant_flash_attn_metadata",
