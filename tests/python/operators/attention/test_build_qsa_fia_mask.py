@@ -21,6 +21,8 @@ def generate_data(shape, kv_length):
     width = (kv_length + 127) // 128 * 128
     visible = torch.arange(kv_length - rows + 1, kv_length + 1, dtype=torch.int32)
     blocks = torch.arange(topk, dtype=torch.int32).repeat(rows, 1)
+    # Select the most recent complete blocks, including IDs above 511 in long prompts.
+    blocks = visible[:, None] // 4 - 1 - blocks
     blocks[:, 1::2] = -1
     # A padded row opens token zero for FIA but must report selected=False.
     if rows:
@@ -35,6 +37,12 @@ def generate_data(shape, kv_length):
     "shape,kv_length",
     [
         pytest.param((32, 512), 2051, id="qwen3-8-flash-next-prefill-t32-k512-tail3"),
+        pytest.param((4096, 512), 8192, id="qwen3-8-flash-next-full-fia-tile-kv8192"),
+        # A second chunk after a 16K prefix hits FIA's scratch limit before its row limit.
+        # The 29,666-token KV rounds up to 29,696 columns: 64 MiB fits 2,259 rows.
+        pytest.param(
+            (2259, 512), 29666, id="qwen3-8-flash-next-attn-dp2-fia-memory-tile"
+        ),
         pytest.param((2, 1), 5, id="edge-empty-row-and-one-tail-token"),
         pytest.param((0, 512), 1, id="edge-no-query-rows"),
     ],

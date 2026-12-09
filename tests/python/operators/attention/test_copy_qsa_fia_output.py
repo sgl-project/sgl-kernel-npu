@@ -24,6 +24,7 @@ def generate_data(shape, head_stride):
     "shape,head_stride",
     [
         pytest.param((32, 3, 256), 1, id="qwen3-8-flash-next-tp8-prefill-t32-h3-d256"),
+        pytest.param((4096, 3, 256), 1, id="qwen3-8-flash-next-full-fia-tile-h3-d256"),
         pytest.param((3, 3, 256), 2, id="edge-interleaved-output-heads"),
         pytest.param((0, 3, 256), 1, id="edge-no-query-rows"),
     ],

@@ -20,6 +20,9 @@ def generate_data(shape):
     "shape",
     [
         pytest.param((128, 512), id="qwen3-8-flash-next-verify-b32-w4-k512"),
+        pytest.param((32, 512), id="qwen3-8-flash-next-draft-b32-k512"),
+        pytest.param((64, 512), id="qwen3-8-flash-next-attn-dp2-local-b16-verify-w4"),
+        pytest.param((5090, 512), id="qwen3-8-flash-next-long-prefix-prefill-t5090"),
         pytest.param((9, 512), id="edge-partial-eight-row-tile"),
         pytest.param((0, 512), id="edge-no-query-rows"),
     ],

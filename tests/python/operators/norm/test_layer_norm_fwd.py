@@ -190,7 +190,9 @@ def test_layer_norm_without_statistics(rows, size, rms, dtype):
 @pytest.mark.parametrize(
     "rows,norm_first,return_stats",
     [
-        pytest.param(768, True, True, id="qwen3-8-flash-next-gdn-r768-d128"),
+        # Attention TP8 leaves six value heads per rank, each normalized over 128 features.
+        pytest.param(768, True, True, id="qwen3-8-flash-next-gdn-verify-b32-w4-h6"),
+        pytest.param(49152, True, True, id="qwen3-8-flash-next-gdn-prefill-t8192-h6"),
         pytest.param(17, False, False, id="edge-sigmoid-before-norm-output-only"),
     ],
 )

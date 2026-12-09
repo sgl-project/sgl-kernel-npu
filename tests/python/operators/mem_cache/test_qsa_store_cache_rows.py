@@ -15,9 +15,11 @@ def generate_data(shape, dtype):
     capacity = max(4, 2 * count)
     storage = torch.full((2 * capacity, 1, 1, width), -7, dtype=dtype)
     cache = storage[::2]
-    rows = (
-        torch.arange(count * width, dtype=torch.int32).reshape(count, width).to(dtype)
-    )
+    if dtype == torch.bfloat16:
+        # Both pending and compressed keys carry one KV head.
+        rows = torch.randn((count, 1, width), dtype=dtype)
+    else:
+        rows = torch.arange(count * width, dtype=dtype).reshape(count, width)
     slots = torch.arange(count + 1, dtype=torch.int64) * 2
     slots[0] = -1
     if count > 1:
@@ -32,6 +34,10 @@ def generate_data(shape, dtype):
             (32, 128), torch.bfloat16, id="qwen3-8-flash-next-decode-b32-key-d128"
         ),
         pytest.param((32, 3), torch.int64, id="qwen3-8-flash-next-decode-b32-rope-xyz"),
+        pytest.param(
+            (2048, 128), torch.bfloat16, id="qwen3-8-flash-next-prefill-pooled-k2048"
+        ),
+        pytest.param((128, 3), torch.int64, id="qwen3-8-flash-next-verify-b32-w4-rope"),
         pytest.param((0, 128), torch.bfloat16, id="edge-no-cache-writes"),
     ],
 )
