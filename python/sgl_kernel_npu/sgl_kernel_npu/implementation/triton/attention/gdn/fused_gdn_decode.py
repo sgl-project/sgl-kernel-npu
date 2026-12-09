@@ -3,7 +3,8 @@ from typing import Optional
 import torch
 import triton
 import triton.language as tl
-from sgl_kernel_npu.utils.triton_utils import get_device_properties
+
+from ...utils.triton_utils import get_device_properties
 
 
 def _maybe_contiguous(x):
