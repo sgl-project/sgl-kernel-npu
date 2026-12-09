@@ -64,11 +64,17 @@ out[g] = bf16((x_g * inv) * (1 + weight[(g * group_size) % weight.numel()]))
 | --- | --- | --- | --- | --- |
 | `output` | `torch.Tensor` | `x.shape` | `torch.bfloat16` | 归一化结果；提供 `out` 时原位写入并返回 `out`。 |
 
-## 后端实现
+## triton 后端
 
-- **`triton`（`auto`）**：arch22 与 arch35 默认后端，支持 NPUGraph 捕获与回放。
-- **`ascendc`**：显式 arch22 CANN/ACLNN AIV 后端（`torch.ops.npu.hyper_conn_grouped_norm`），支持通用组宽与零拷贝 `out`，支持 NPUGraph。
-- **`torch_native`**：独立 CPU FP64 精度参考实现。
+arch22 与 arch35 默认后端，支持 NPUGraph 捕获与回放。
+
+## ascendc 后端
+
+显式 arch22 CANN/ACLNN AIV 后端（`torch.ops.npu.hyper_conn_grouped_norm`），支持通用组宽与零拷贝 `out`，支持 NPUGraph。
+
+## torch_native 后端
+
+独立 CPU FP64 精度参考实现。
 
 ## 示例
 

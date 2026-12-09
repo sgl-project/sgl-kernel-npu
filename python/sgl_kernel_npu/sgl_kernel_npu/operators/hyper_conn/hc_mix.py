@@ -2,12 +2,15 @@
 
 import torch
 import torch.nn.functional as F
+import torch_npu
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
 _torch_native_fn = None
+
+ND_FORMAT = 2
 
 # Unified Buffer sizing caps the per-branch hidden size, the low-rank width and
 # the branch count for the explicit Ascend C backend.
@@ -118,7 +121,22 @@ def hc_mix(x, down, up, hc, hs, *, impl="auto"):
     ``F.linear`` projections (including pre-converted ``FRACTAL_NZ`` ``up``
     weights) and FP32-internal Ascend C AIV kernels. ``torch_native`` is an
     independent CPU FP64 reference.
+
+    Args:
+        x: Contiguous BF16 NPU input [rows, hc * hs].
+        down: Contiguous BF16 down-projection weight [low_rank, hc * hs].
+        up: Contiguous BF16 up-projection weight [hc * hs, low_rank].
+            Use ND except for the pre-converted FRACTAL_NZ Ascend C path.
+        hc: Branch count, a power of two from 1 to 8.
+        hs: Hidden width per branch, a multiple of 16 from 16 to 4096.
+        impl: Backend name. Weights must be on the same NPU as x, and
+            low_rank must be a multiple of 16 from 16 to 4096.
     """
     _check_inputs(x, down, up, hc, hs)
     impl_fn = get_impl_by_name("hyper_conn.hc_mix", impl)
+    if impl_fn is not _ascendc_impl and torch_npu.get_npu_format(up) not in (
+        ND_FORMAT,
+        "ND",
+    ):
+        raise ValueError("hc_mix requires ND up weights outside the ascendc backend")
     return impl_fn(x, down, up, hc, hs)

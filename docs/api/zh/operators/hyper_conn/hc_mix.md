@@ -37,8 +37,17 @@ g   = sigmoid(h @ up.T)
 out = sum_c (g[:, c, :] * x[:, c, :]) / hc
 ```
 
-- **`triton`（`auto`）**：中间投影与激活保持 FP32，仅最终输出舍入为 BF16（固定 `hc=4, hs=2560, low_rank=320`）。
-- **`ascendc`**：`F.linear` 投影以 BF16 执行（`up` 支持 ND 或预转换的 `FRACTAL_NZ`），各 AIV 向量阶段内部以 FP32 计算并在阶段输出边界舍入为 BF16。支持 `[1, 8]` 内 2 的幂次 `hc` 以及 `[16, 4096]` 内 16 倍数的 `hs` 与 `low_rank`。
+## triton 后端
+
+中间投影与激活保持 FP32，仅最终输出舍入为 BF16（固定 `hc=4, hs=2560, low_rank=320`）。
+
+## ascendc 后端
+
+`F.linear` 投影以 BF16 执行（`up` 支持 ND 或预转换的 `FRACTAL_NZ`），各 AIV 向量阶段内部以 FP32 计算并在阶段输出边界舍入为 BF16。支持 `[1, 8]` 内 2 的幂次 `hc` 以及 `[16, 4096]` 内 16 倍数的 `hs` 与 `low_rank`。
+
+## torch_native 后端
+
+独立 CPU FP64 精度参考实现。
 
 ## 参数与返回值
 

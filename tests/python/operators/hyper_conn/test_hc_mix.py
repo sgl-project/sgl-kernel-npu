@@ -9,7 +9,11 @@ torch_npu = pytest.importorskip("torch_npu")
 F = torch.nn.functional
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
-from tests.python.utils.common import require_distinct_impls, require_test_impl
+from tests.python.utils.common import (
+    make_executor,
+    require_distinct_impls,
+    require_test_impl,
+)
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -114,9 +118,10 @@ def test_hc_mix_ascendc(shape, gate_mode, up_layout):
 
     require_distinct_impls(hc_mix, "ascendc", "torch_native")
     _, hc, hs, _ = shape
-    x, down, up = generate_data(shape, gate_mode, up_layout)
+    x, down, up_nd = generate_data(shape, gate_mode)
+    up = _cast_fractal_nz(up_nd) if up_layout == "FRACTAL_NZ" else up_nd
     staged_ref = _bf16_staged_reference(x, down, up, hc, hs)
-    if gate_mode == "normal":
+    if gate_mode == "normal" and up_layout == "ND":
         executor = check_accuracy(
             hc_mix,
             args=(x, down, up, hc, hs),
@@ -128,12 +133,33 @@ def test_hc_mix_ascendc(shape, gate_mode, up_layout):
         assert_accuracy(executor(), staged_ref, BF16_TIGHT)
         check_performance(executor, enable_perf=shape in perf_shape)
     else:
-        # With up_gain=200.0, BF16 vs FP64 projection rounding can flip logits
-        # near zero; verify finite saturation and tight AIV agreement against
-        # the BF16-projection staged reference.
+        # Saturated gates amplify projection rounding, so only normal
+        # gates are compared to the FP64 reference.
         out = hc_mix(x, down, up, hc, hs, impl="ascendc")
         assert torch.isfinite(out).all()
         assert_accuracy(out, staged_ref, BF16_TIGHT)
+        if gate_mode == "normal":
+            fp64_ref = hc_mix(x, down, up_nd, hc, hs, impl="torch_native")
+            assert_accuracy(out, fp64_ref, BF16_VS_FP64_REF)
+            executor = make_executor(
+                hc_mix,
+                args=(x, down, up, hc, hs),
+                impl="ascendc",
+                impl_ref="torch_native",
+                accuracy_checked=True,
+            )
+            check_performance(executor, enable_perf=shape in perf_shape)
+
+
+@pytest.mark.parametrize("impl", ["auto", "triton", "torch_native"])
+def test_hc_mix_rejects_nz_for_nd_backends(impl):
+    from sgl_kernel_npu.operators.hyper_conn import hc_mix
+
+    require_test_impl(hc_mix, impl)
+    shape = (1, 4, 2560, 320)
+    x, down, up = generate_data(shape, "normal", "FRACTAL_NZ")
+    with pytest.raises(ValueError, match="requires ND up weights"):
+        hc_mix(x, down, up, shape[1], shape[2], impl=impl)
 
 
 def test_hc_mix_ascendc_graph_replay():

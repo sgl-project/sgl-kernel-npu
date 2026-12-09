@@ -81,6 +81,12 @@ constexpr uint32_t TUNED_COLUMN_TILES[TUNED_WIDTH_COUNT][TUNED_ROW_COUNT] = {
 
 inline uint32_t ColumnTileUbBytes(uint32_t branches, uint32_t tile)
 {
+    // Mix uses 24 bytes per branch element for two double-buffered BF16
+    // inputs and four FP32 temporaries, plus 4 per column for the BF16 output
+    // queue. Combine uses 16 per branch element for residual/output queues
+    // and FP32 temporaries, plus 8 per column for block buffers and 224
+    // fixed bytes for gate scratch. The 26/4 estimate budgets headroom for
+    // the aligned tuned tiles in both kernels.
     return 26 * branches * tile + 4 * tile;
 }
 

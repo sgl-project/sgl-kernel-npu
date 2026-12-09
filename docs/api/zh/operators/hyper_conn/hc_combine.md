@@ -47,8 +47,17 @@ gate = 2 * sigmoid((normed @ weight.T) / hc)
 out[r, c * hs + d] = residual[r, c * hs + d] + gate[r, c] * block[r, d]
 ```
 
-- **`triton`（`auto`）**：中间投影保持 FP32，仅最终输出舍入为 BF16（固定 `hc=4, hs=2560`）。
-- **`ascendc`**：`F.linear` 投影以 BF16 执行，`torch.ops.npu.hyper_conn_branch_combine` 内部以 FP32 计算并在写回 `out` 时舍入为 BF16。支持 `[1, 8]` 内 2 的幂次 `hc`、`[16, 4096]` 内 16 倍数 `hs` 以及零拷贝预分配 `out`。
+## triton 后端
+
+中间投影保持 FP32，仅最终输出舍入为 BF16（固定 `hc=4, hs=2560`）。
+
+## ascendc 后端
+
+`F.linear` 投影以 BF16 执行，`torch.ops.npu.hyper_conn_branch_combine` 内部以 FP32 计算并在写回 `out` 时舍入为 BF16。支持 `[1, 8]` 内 2 的幂次 `hc`、`[16, 4096]` 内 16 倍数 `hs` 以及零拷贝预分配 `out`。
+
+## torch_native 后端
+
+独立 CPU FP64 精度参考实现。
 
 ## 参数与返回值
 

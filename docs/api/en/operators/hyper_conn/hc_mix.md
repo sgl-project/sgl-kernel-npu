@@ -41,13 +41,22 @@ g   = sigmoid(h @ up.T)
 out = sum_c (g[:, c, :] * x[:, c, :]) / hc
 ```
 
-- **`triton` (`auto`)**: keeps intermediate projections and activations in FP32
-  and rounds only the final output to BF16 (`hc=4, hs=2560, low_rank=320`).
-- **`ascendc`**: runs `F.linear` projections in BF16 (accepting both ND and
-  pre-converted `FRACTAL_NZ` `up` weights) and evaluates each AIV vector stage
-  (`hyper_conn_scaled_silu`, `hyper_conn_branch_mix`) in FP32, rounding to BF16
-  at stage output boundaries. Supports power-of-two `hc` in `[1, 8]` and
-  multiples of 16 up to 4096 for `hs` and `low_rank`.
+## triton backend
+
+Keeps intermediate projections and activations in FP32
+and rounds only the final output to BF16 (`hc=4, hs=2560, low_rank=320`).
+
+## ascendc backend
+
+Runs `F.linear` projections in BF16 (accepting both ND and
+pre-converted `FRACTAL_NZ` `up` weights) and evaluates each AIV vector stage
+(`hyper_conn_scaled_silu`, `hyper_conn_branch_mix`) in FP32, rounding to BF16
+at stage output boundaries. Supports power-of-two `hc` in `[1, 8]` and
+multiples of 16 up to 4096 for `hs` and `low_rank`.
+
+## torch_native backend
+
+Independent CPU FP64 accuracy reference.
 
 ## Parameters and return value
 

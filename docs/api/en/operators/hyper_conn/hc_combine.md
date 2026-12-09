@@ -50,12 +50,21 @@ gate = 2 * sigmoid((normed @ weight.T) / hc)
 out[r, c * hs + d] = residual[r, c * hs + d] + gate[r, c] * block[r, d]
 ```
 
-- **`triton` (`auto`)**: keeps intermediate gate projection in FP32 and rounds
-  only the output to BF16 (`hc=4, hs=2560`).
-- **`ascendc`**: projects `gate_logits = F.linear(normed, weight)` in BF16 and
-  runs `torch.ops.npu.hyper_conn_branch_combine` in FP32 internally, rounding
-  once to BF16 when writing `out`. Supports power-of-two `hc` in `[1, 8]`,
-  multiples of 16 up to 4096 for `hs`, and zero-copy pre-allocated `out`.
+## triton backend
+
+Keeps intermediate gate projection in FP32 and rounds
+only the output to BF16 (`hc=4, hs=2560`).
+
+## ascendc backend
+
+Projects `gate_logits = F.linear(normed, weight)` in BF16 and
+runs `torch.ops.npu.hyper_conn_branch_combine` in FP32 internally, rounding
+once to BF16 when writing `out`. Supports power-of-two `hc` in `[1, 8]`,
+multiples of 16 up to 4096 for `hs`, and zero-copy pre-allocated `out`.
+
+## torch_native backend
+
+Independent CPU FP64 accuracy reference.
 
 ## Parameters and return value
 

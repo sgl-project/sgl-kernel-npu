@@ -182,6 +182,17 @@ def hc_combine(
     ``F.linear`` projection and the FP32-internal Ascend C AIV combine kernel
     with optional zero-copy pre-allocated ``out`` buffers. ``torch_native`` is
     an independent CPU FP64 reference.
+
+    Args:
+        block: Contiguous BF16 NPU block output [rows, hs].
+        residual: Contiguous BF16 residual branches [rows, hc * hs].
+        normed: Contiguous BF16 normalized branches [rows, hc * hs].
+        weight: Contiguous BF16 gate projection weight [hc, hc * hs].
+        hc: Branch count, a power of two from 1 to 8.
+        hs: Hidden width per branch, a multiple of 16 from 16 to 4096.
+        out: Optional contiguous BF16 output [rows, hc * hs] on the same NPU
+            as the inputs, with no storage overlap with them.
+        impl: Backend name. All inputs must be on the same NPU.
     """
     _check_inputs(block, residual, normed, weight, hc, hs, out)
     impl_fn = get_impl_by_name("hyper_conn.hc_combine", impl)

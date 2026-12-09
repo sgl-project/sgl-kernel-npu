@@ -70,14 +70,20 @@ weights, 2-D/3-D contiguous inputs, and zero-copy pre-allocated `out` buffers.
 | --- | --- | --- | --- | --- |
 | `output` | `torch.Tensor` | `x.shape` | `torch.bfloat16` | Normalized output on `x.device`; returns `out` when supplied. |
 
-## Implementations
+## triton backend
 
-- **`triton` (`auto`)**: Default on arch22 and arch35 for `x[R, 10240]`,
-  `weight[10240]`, `group_size=2560`. Graph-capturable.
-- **`ascendc`**: Explicit arch22 CANN/ACLNN AIV kernel
-  (`torch.ops.npu.hyper_conn_grouped_norm`) with Ascend910_9382 tuned block
-  tables, general widths up to 4096, and zero-copy `out` support. Graph-capturable.
-- **`torch_native`**: Independent CPU FP64 accuracy reference.
+Default on arch22 and arch35 for `x[R, 10240]`,
+`weight[10240]`, `group_size=2560`. Graph-capturable.
+
+## ascendc backend
+
+Explicit arch22 CANN/ACLNN AIV kernel
+(`torch.ops.npu.hyper_conn_grouped_norm`) with Ascend910_9382 tuned block
+tables, general widths up to 4096, and zero-copy `out` support. Graph-capturable.
+
+## torch_native backend
+
+Independent CPU FP64 accuracy reference.
 
 ## Example
 

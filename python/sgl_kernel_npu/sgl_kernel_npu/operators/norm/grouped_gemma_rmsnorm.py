@@ -180,6 +180,18 @@ def grouped_gemma_rmsnorm(
     per-branch cycling weights, 2-D/3-D contiguous inputs, and zero-copy
     pre-allocated ``out`` buffers. ``torch_native`` is an independent CPU FP64
     reference.
+
+    Args:
+        x: Contiguous BF16 NPU input [..., N] with at least two dimensions.
+        weight: Contiguous BF16 scale offsets [W] on the same NPU as x.
+            W is a positive multiple of group_size and its period in
+            groups must divide the number of groups in N.
+        group_size: Group width, a multiple of 8 from 8 to 4096 dividing N.
+            None uses N.
+        eps: Positive finite float32 stability term.
+        out: Optional contiguous BF16 output matching x's shape and device,
+            with no storage overlap with x or weight.
+        impl: Backend name.
     """
     _check_inputs(x, weight, group_size, eps, out)
     impl_fn = get_impl_by_name("norm.grouped_gemma_rmsnorm", impl)
