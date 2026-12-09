@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 NPU_DEVICE_ID="${1:-${NPU_DEVICE_ID:-0}}"
 
-export PYTHONPATH="${REPO_ROOT}/python/sgl_kernel_npu${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
 cd "${REPO_ROOT}"
 

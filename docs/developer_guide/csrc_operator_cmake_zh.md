@@ -2,7 +2,7 @@
 
 [English](csrc_operator_cmake.md)
 
-本文面向接入根目录 `setup.py --ops` 的 `csrc/` 原生算子。构建系统从已登记的领域（domain）读取 `sgl_register_operator()` 声明，再按算子 ID 和目标架构选择源码。DeepEP 有独立的构建入口。只列在 `cmake/legacy_kernels.cmake` 中的旧实现仍由 `build.sh -a kernels` 构建。
+本文面向接入根目录 `setup.py --ops` 的 `csrc/` 原生算子。构建系统从已登记的领域（domain）读取 `sgl_register_operator()` 声明，再按算子 ID 和目标架构选择源码。DeepEP 有独立的构建入口。
 
 SGLang 也可以调用运行环境中 CANN 已提供的算子。例如，在 arch 2201 上选择 `--ops layer_norm` 构建 wheel 时，本仓库编译的是 Host C++ 封装和 Torch 适配代码，封装在运行时调用 CANN 提供的 `aclnnLayerNormWithImplMode`。需要随 wheel 打包的第三方算子库由 `--third-party` 和对应的 profile 单独选择。[LayerNorm 封装源码](../../csrc/norm/layer_norm/layer_norm.cpp) · [第三方算子库](../build_zh.md#第三方算子库)
 
