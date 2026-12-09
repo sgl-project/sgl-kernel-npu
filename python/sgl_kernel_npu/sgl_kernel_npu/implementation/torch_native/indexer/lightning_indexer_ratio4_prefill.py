@@ -48,7 +48,7 @@ def prefill_scores(q, k, sequence_length, begin, end):
     return score.masked_fill(~visible, -torch.inf), counts
 
 
-def lightning_indexer_prefill(q, k, sequence_length):
+def lightning_indexer_ratio4_prefill(q, k, sequence_length):
     """Ordered int32 ``[rows, 512]`` key indices, padded with -1."""
     rows, keys = q.shape[0], k.shape[0]
     out = torch.full((rows, SELECTED_KEYS), -1, dtype=torch.int32, device=q.device)

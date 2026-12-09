@@ -1,4 +1,4 @@
-"""Public lightning_indexer_prefill operator: selection, grouping and guards.
+"""Public lightning_indexer_ratio4_prefill operator: selection, grouping and guards.
 
 Shapes follow one ratio-4 causal prefill request: Q holds the last ``rows``
 queries as ``[rows, 4, 128]`` and K holds ``sequence_length // 4`` compressed
@@ -132,20 +132,20 @@ def assert_same_selection(actual, reference, q, k, sequence_length):
         pytest.param(0, 4096, id="zero-rows"),
     ],
 )
-def test_lightning_indexer_prefill(rows, sequence_length):
-    from sgl_kernel_npu.operators.indexer import lightning_indexer_prefill
+def test_lightning_indexer_ratio4_prefill(rows, sequence_length):
+    from sgl_kernel_npu.operators.indexer import lightning_indexer_ratio4_prefill
 
     q, k = generate_data(rows, sequence_length)
     kwargs = dict(q=q, k=k, sequence_length=sequence_length)
     impl, impl_ref = get_test_impls()
-    executor = make_executor(lightning_indexer_prefill, kwargs=kwargs)
+    executor = make_executor(lightning_indexer_ratio4_prefill, kwargs=kwargs)
     if get_skip_acc_check() is not True:
-        require_distinct_impls(lightning_indexer_prefill, impl, impl_ref)
-        reference = lightning_indexer_prefill(**kwargs, impl=impl_ref)
+        require_distinct_impls(lightning_indexer_ratio4_prefill, impl, impl_ref)
+        reference = lightning_indexer_ratio4_prefill(**kwargs, impl=impl_ref)
         assert_same_selection(executor(), reference, q, k, sequence_length)
         executor.accuracy_checked = True
     else:
-        require_test_impl(lightning_indexer_prefill, impl)
+        require_test_impl(lightning_indexer_ratio4_prefill, impl)
     check_performance(executor, enable_perf=(rows, sequence_length) in perf_shape)
 
 
@@ -160,7 +160,9 @@ def test_lightning_indexer_prefill(rows, sequence_length):
         pytest.param(4096, 16384, id="prefill-4096x16384"),
     ],
 )
-def test_lightning_indexer_prefill_grouping_is_exact(rows, sequence_length, zero):
+def test_lightning_indexer_ratio4_prefill_grouping_is_exact(
+    rows, sequence_length, zero
+):
     """Grouped and independent launches must agree bit for bit.
 
     All-zero inputs make every score equal, so this also pins the tie order:
@@ -168,17 +170,17 @@ def test_lightning_indexer_prefill_grouping_is_exact(rows, sequence_length, zero
     launch. An accuracy reference cannot express this, because the property is
     between two configurations of the same implementation.
     """
-    from sgl_kernel_npu.operators.indexer import lightning_indexer_prefill
+    from sgl_kernel_npu.operators.indexer import lightning_indexer_ratio4_prefill
 
     impl, _ = get_test_impls()
     if impl == "torch_native":
         pytest.skip("grouping geometry exists only in the CANN implementation")
-    require_test_impl(lightning_indexer_prefill, impl)
+    require_test_impl(lightning_indexer_ratio4_prefill, impl)
     q, k = generate_data(rows, sequence_length, zero=zero)
-    grouped = lightning_indexer_prefill(
+    grouped = lightning_indexer_ratio4_prefill(
         q, k, sequence_length=sequence_length, group4=True, impl=impl
     )
-    independent = lightning_indexer_prefill(
+    independent = lightning_indexer_ratio4_prefill(
         q, k, sequence_length=sequence_length, group4=False, impl=impl
     )
     torch.npu.synchronize()
@@ -186,18 +188,18 @@ def test_lightning_indexer_prefill_grouping_is_exact(rows, sequence_length, zero
 
 
 @pytest.mark.extra_checks
-def test_lightning_indexer_prefill_visible_counts():
+def test_lightning_indexer_ratio4_prefill_visible_counts():
     """Each row must return exactly its causally visible key count."""
-    from sgl_kernel_npu.operators.indexer import lightning_indexer_prefill
-    from sgl_kernel_npu.operators.indexer.lightning_indexer_prefill import (
+    from sgl_kernel_npu.operators.indexer import lightning_indexer_ratio4_prefill
+    from sgl_kernel_npu.operators.indexer.lightning_indexer_ratio4_prefill import (
         visible_key_counts,
     )
 
     impl, _ = get_test_impls()
-    require_test_impl(lightning_indexer_prefill, impl)
+    require_test_impl(lightning_indexer_ratio4_prefill, impl)
     for rows, sequence_length in [(7, 7), (65, 2052), (1025, 4096)]:
         q, k = generate_data(rows, sequence_length)
-        out = lightning_indexer_prefill(
+        out = lightning_indexer_ratio4_prefill(
             q, k, sequence_length=sequence_length, impl=impl
         )
         counts = visible_key_counts(rows, sequence_length, q.device).clamp(max=512)
@@ -206,17 +208,21 @@ def test_lightning_indexer_prefill_visible_counts():
 
 
 @pytest.mark.extra_checks
-def test_lightning_indexer_prefill_queued_calls_agree():
+def test_lightning_indexer_ratio4_prefill_queued_calls_agree():
     """Queued launches must not read inputs the caller already replaced."""
-    from sgl_kernel_npu.operators.indexer import lightning_indexer_prefill
+    from sgl_kernel_npu.operators.indexer import lightning_indexer_ratio4_prefill
 
     impl, _ = get_test_impls()
-    require_test_impl(lightning_indexer_prefill, impl)
+    require_test_impl(lightning_indexer_ratio4_prefill, impl)
     q, k = generate_data(1025, 4096)
-    first = lightning_indexer_prefill(q, k, sequence_length=4096, impl=impl).clone()
+    first = lightning_indexer_ratio4_prefill(
+        q, k, sequence_length=4096, impl=impl
+    ).clone()
     torch.npu.synchronize()
     queued = [
-        lightning_indexer_prefill(q.clone(), k.clone(), sequence_length=4096, impl=impl)
+        lightning_indexer_ratio4_prefill(
+            q.clone(), k.clone(), sequence_length=4096, impl=impl
+        )
         for _ in range(3)
     ]
     torch.npu.synchronize()
@@ -241,9 +247,9 @@ def test_lightning_indexer_prefill_queued_calls_agree():
         pytest.param("cpu", "same NPU", id="cpu-tensors"),
     ],
 )
-def test_lightning_indexer_prefill_rejects_invalid_arguments(invalid, message):
+def test_lightning_indexer_ratio4_prefill_rejects_invalid_arguments(invalid, message):
     """Every contract violation raises ValueError for its own reason."""
-    from sgl_kernel_npu.operators.indexer import lightning_indexer_prefill
+    from sgl_kernel_npu.operators.indexer import lightning_indexer_ratio4_prefill
 
     q, k = generate_data(1024, 2048)
     sequence_length, group4 = 2048, True
@@ -273,4 +279,6 @@ def test_lightning_indexer_prefill_rejects_invalid_arguments(invalid, message):
     else:
         raise ValueError(f"Unknown invalid case: {invalid}")
     with pytest.raises(ValueError, match=message):
-        lightning_indexer_prefill(q, k, sequence_length=sequence_length, group4=group4)
+        lightning_indexer_ratio4_prefill(
+            q, k, sequence_length=sequence_length, group4=group4
+        )

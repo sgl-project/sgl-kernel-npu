@@ -56,7 +56,7 @@ def _check_inputs(q, k, sequence_length, group4):
     ):
         raise ValueError("Q/K lengths disagree with sequence_length")
     if q.requires_grad or k.requires_grad:
-        raise ValueError("lightning_indexer_prefill is inference only")
+        raise ValueError("lightning_indexer_ratio4_prefill is inference only")
 
 
 def visible_key_counts(rows, sequence_length, device):
@@ -64,7 +64,7 @@ def visible_key_counts(rows, sequence_length, device):
 
     Row ``i`` is logical position ``sequence_length - rows + i``, which makes
     ``floor((sequence_length - rows + i + 1) / 4)`` compressed keys causally
-    visible. Used by the ``torch_npu`` backend; ``implementation/torch_native``
+    visible. Used by the ``ops-transformer`` backend; ``implementation/torch_native``
     maintains a duplicate definition with the same visibility rule so the
     implementation layer does not import ``operators``.
     """
@@ -77,16 +77,16 @@ def visible_key_counts(rows, sequence_length, device):
 # npu_lightning_indexer is reachable on every generation, but the grouped
 # launch geometry was measured on arch22 only, so auto is declared there.
 @register_impl(
-    "indexer.lightning_indexer_prefill",
+    "indexer.lightning_indexer_ratio4_prefill",
     "auto",
     supported_generations={Generation.ARCH22},
 )
 @register_impl(
-    "indexer.lightning_indexer_prefill",
-    "torch_npu",
+    "indexer.lightning_indexer_ratio4_prefill",
+    "ops-transformer",
     supported_generations={Generation.ARCH22},
 )
-def _torch_npu_impl(q, k, sequence_length, group4):
+def _ops_transformer_impl(q, k, sequence_length, group4):
     """Adapt one causal request onto CANN's batched LightningIndexer.
 
     For ratio-4 causal prefill up to four adjacent queries see the same
@@ -157,22 +157,22 @@ def _torch_npu_impl(q, k, sequence_length, group4):
         return indices.to(torch.int32)
 
 
-@register_impl("indexer.lightning_indexer_prefill", "torch_native")
+@register_impl("indexer.lightning_indexer_ratio4_prefill", "torch_native")
 def _native_impl(q, k, sequence_length, group4):
     global _native_fn
     if _native_fn is None:
-        from ...implementation.torch_native.indexer.lightning_indexer_prefill import (
-            lightning_indexer_prefill,
+        from ...implementation.torch_native.indexer.lightning_indexer_ratio4_prefill import (
+            lightning_indexer_ratio4_prefill,
         )
 
-        _native_fn = lightning_indexer_prefill
-    # group4 selects between two equivalent torch_npu launch geometries and has no
+        _native_fn = lightning_indexer_ratio4_prefill
+    # group4 selects between two equivalent ops-transformer launch geometries and has no
     # meaning for the reference, which always scores every query independently.
     return _native_fn(q, k, sequence_length)
 
 
-@register_operator("indexer.lightning_indexer_prefill")
-def lightning_indexer_prefill(
+@register_operator("indexer.lightning_indexer_ratio4_prefill")
+def lightning_indexer_ratio4_prefill(
     q, k, *, sequence_length: int, group4: bool = True, impl: str = "auto"
 ):
     """Select ordered Top-512 compressed keys for one ratio-4 prefill request.
@@ -195,7 +195,7 @@ def lightning_indexer_prefill(
             so this is a comparison switch rather than a tuning knob. Grouping
             additionally requires ``rows >= 1024`` and ``keys >= 512``.
             Defaults to True. Keyword-only.
-        impl (str): Implementation name: "auto", "torch_npu" or "torch_native".
+        impl (str): Implementation name: "auto", "ops-transformer" or "torch_native".
             Defaults to "auto". Keyword-only.
 
     Returns:
@@ -211,5 +211,5 @@ def lightning_indexer_prefill(
     operator; callers keep their existing fallback for those.
     """
     _check_inputs(q, k, sequence_length, group4)
-    impl_fn = get_impl_by_name("indexer.lightning_indexer_prefill", impl)
+    impl_fn = get_impl_by_name("indexer.lightning_indexer_ratio4_prefill", impl)
     return impl_fn(q, k, sequence_length, group4)

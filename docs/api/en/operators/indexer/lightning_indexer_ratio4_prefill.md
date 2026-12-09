@@ -1,4 +1,4 @@
-# lightning_indexer_prefill
+# lightning_indexer_ratio4_prefill
 
 ## Hardware support
 
@@ -7,10 +7,10 @@ separately. A3 means the Ascend910_93 series, A2 the Ascend910B series.
 
 | Implementation | arch22 A3 | arch22 A2 | arch35 |
 | --- | --- | --- | --- |
-| `torch_npu` | Supported | Supported | Unsupported |
+| `ops-transformer` | Supported | Supported | Unsupported |
 | `torch_native` | Supported | Supported | Unverified |
 
-`torch_npu` and `auto` are declared for arch22 only, because the grouped launch
+`ops-transformer` and `auto` are declared for arch22 only, because the grouped launch
 geometry was measured there. Correctness was validated on Ascend910_9362 (A3,
 CANN 9.0) and on Ascend910B3 (A2, CANN 9.1.0, torch 2.10.0, torch_npu
 2.10.0.post4). arch35 is unsupported: `impl="auto"` raises
@@ -20,9 +20,9 @@ CANN 9.0) and on Ascend910B3 (A2, CANN 9.1.0, torch 2.10.0, torch_npu
 
 ```python
 import torch
-from sgl_kernel_npu.operators.indexer import lightning_indexer_prefill
+from sgl_kernel_npu.operators.indexer import lightning_indexer_ratio4_prefill
 
-def lightning_indexer_prefill(
+def lightning_indexer_ratio4_prefill(
     q: torch.Tensor,
     k: torch.Tensor,
     *,
@@ -33,7 +33,7 @@ def lightning_indexer_prefill(
     ...
 ```
 
-`auto` selects `torch_npu`; omitting impl has the same effect. There is no runtime
+`auto` selects `ops-transformer`; omitting impl has the same effect. There is no runtime
 backend fallback.
 
 ## Description
@@ -70,7 +70,7 @@ request; the returned indices are local to `k`.
 | `k` | `torch.Tensor` | `[sequence_length // 4, 1, 128]` | `torch.bfloat16` | Required | Compressed keys, contiguous, on q's device. |
 | `sequence_length` | `int` | — | — | Required | Keyword-only. Request length in tokens, a host integer in `[0, 2**31)`. Must satisfy `rows <= sequence_length` and `k.shape[0] == sequence_length // 4`. No device value is read back for eligibility or phase selection. |
 | `group4` | `bool` | — | — | `True` | Keyword-only. Selects the grouped or the independent launch geometry. Both select the same keys, so this is a comparison switch rather than a tuning knob. |
-| `impl` | `str` | — | — | `"auto"` | Keyword-only; `auto`, `torch_npu`, `torch_native` |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only; `auto`, `ops-transformer`, `torch_native` |
 
 | Return value | Type | Shape | Dtype | Description |
 | --- | --- | --- | --- | --- |
@@ -96,7 +96,7 @@ identical, including ties and padding; that is the invariant four-query
 batching has to preserve, and the test suite checks it on all-zero inputs
 where every score is tied.
 
-## torch_npu backend
+## ops-transformer backend
 
 Adapts the request onto
 `sgl_kernel_npu.operators.indexer.lightning_indexer(..., impl="ops-transformer")`
@@ -128,11 +128,11 @@ Requires sgl-kernel-npu, torch_npu and an NPU runtime.
 ```python
 import torch
 import torch_npu
-from sgl_kernel_npu.operators.indexer import lightning_indexer_prefill
+from sgl_kernel_npu.operators.indexer import lightning_indexer_ratio4_prefill
 
 sequence_length, rows = 4096, 1024
 q = torch.randn(rows, 4, 128, device="npu", dtype=torch.bfloat16)
 k = torch.randn(sequence_length // 4, 1, 128, device="npu", dtype=torch.bfloat16)
-indices = lightning_indexer_prefill(q, k, sequence_length=sequence_length)
+indices = lightning_indexer_ratio4_prefill(q, k, sequence_length=sequence_length)
 print(indices.shape, indices.dtype)  # torch.Size([1024, 512]) torch.int32
 ```
