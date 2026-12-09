@@ -293,9 +293,7 @@ def _launch_partial(
     if exp_noise is None:
         block = _PHILOX_BLOCK_TRITON32 if use_i64_philox else _BLOCK
     else:
-        max_precomputed = (
-            _PRECOMPUTED_BLOCK if is_arch35 else _PRECOMPUTED_BLOCK_ARCH22
-        )
+        max_precomputed = _PRECOMPUTED_BLOCK if is_arch35 else _PRECOMPUTED_BLOCK_ARCH22
         block = min(max_precomputed, triton.next_power_of_2(padded))
     parts = triton.cdiv(padded, block)
     assert parts > 0

@@ -267,7 +267,9 @@ def markov_greedy_add_argmax_triton(
     is_arch35 = get_hardware().generation == Generation.ARCH35
     bitexact_cast = _IS_TRITON_LT_33 and step_dtype != tl.float32
     arch22_tile = 2048 if (bitexact_cast and step_dtype == tl.float16) else 4096
-    row_tile = (4096 if step_dtype == tl.float32 else 8192) if is_arch35 else arch22_tile
+    row_tile = (
+        (4096 if step_dtype == tl.float32 else 8192) if is_arch35 else arch22_tile
+    )
     if 16 <= bs < cores and vocab >= 16384:
         parts = 4
         chunk = triton.cdiv(vocab, parts)
