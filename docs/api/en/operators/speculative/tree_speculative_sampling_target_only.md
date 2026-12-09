@@ -40,9 +40,9 @@ def tree_speculative_sampling_target_only(
 Selects an accepted path through a candidate tree using target probabilities,
 then samples one final token. Starting at root node 0, visit each node's children
 in sibling-link order. Accumulate their target probabilities into `prob_acc` and
-accept a candidate with probability `p` when either condition holds.
+accept a candidate with positive probability `p` when either condition holds.
 
-- `coin <= prob_acc / max(float(threshold_acc), 1e-9)`.
+- `coin < prob_acc / max(float(threshold_acc), 1e-9)`.
 - `p >= threshold_single`.
 
 On acceptance, record the node's slot and continue with its probability row and

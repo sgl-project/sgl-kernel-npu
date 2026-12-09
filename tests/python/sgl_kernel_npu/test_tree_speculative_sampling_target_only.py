@@ -44,7 +44,9 @@ def target_only_tree_reference(
                 draft_token = int(candidates[req_idx, cur_node])
                 target_prob = float(target_probs[req_idx, cur_prob_row, draft_token])
                 prob_acc += target_prob
-                if coin <= prob_acc / threshold_acc or target_prob >= threshold_single:
+                if target_prob > 0.0 and (
+                    coin < prob_acc / threshold_acc or target_prob >= threshold_single
+                ):
                     predicts[last_accepted_idx] = draft_token
                     num_accepted += 1
                     accept_index[req_idx, num_accepted] = draft_idx
@@ -102,7 +104,9 @@ def target_only_chain_reference(
             draft_token = int(candidates[req_idx, step])
             target_prob = float(target_probs[req_idx, step - 1, draft_token])
             coin = float(uniform_samples[req_idx, step - 1])
-            if coin <= target_prob / threshold_acc or target_prob >= threshold_single:
+            if target_prob > 0.0 and (
+                coin < target_prob / threshold_acc or target_prob >= threshold_single
+            ):
                 predicts[last_accepted_idx] = draft_token
                 num_accepted += 1
                 last_accepted_idx = int(retrive_index[req_idx, step])
@@ -459,6 +463,40 @@ def test_target_only_thresholds(threshold_single, threshold_acc):
     torch.testing.assert_close(npu_predicts.cpu(), ref_predicts, rtol=0, atol=0)
     torch.testing.assert_close(npu_accept_index.cpu(), ref_accept_index, rtol=0, atol=0)
     torch.testing.assert_close(npu_accept_num.cpu(), ref_accept_num, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("impl", ["auto", "torch_native", "legacy"])
+def test_target_only_zero_coin_rejects_zero_mass(impl):
+    from sgl_kernel_npu.operators.speculative import (
+        tree_speculative_sampling_target_only as operator,
+    )
+
+    sample = tree_speculative_sampling_target_only if impl == "legacy" else operator
+    kwargs = {} if impl == "legacy" else {"impl": impl}
+    index, child, sibling = make_chain_indices(2, 2, "npu")
+    predicts = torch.full((4,), -1, dtype=torch.int32, device="npu")
+    accepted = torch.full((2, 2), -1, dtype=torch.int32, device="npu")
+    counts = torch.zeros(2, dtype=torch.int32, device="npu")
+    probs = torch.tensor(
+        [[[0.0, 1.0], [1.0, 0.0]], [[0.5, 0.5], [1.0, 0.0]]], device="npu"
+    )
+    sample(
+        predicts,
+        accepted,
+        counts,
+        torch.tensor([[1, 0], [1, 0]], device="npu"),
+        index,
+        child,
+        sibling,
+        torch.tensor([[0.0, 0.0], [0.5, 0.0]], device="npu"),
+        torch.tensor([0.5, 0.5], device="npu"),
+        probs,
+        torch.zeros_like(probs),
+        **kwargs,
+    )
+    assert counts.tolist() == [0, 0]
+    assert accepted.tolist() == [[0, -1], [2, -1]]
+    assert predicts.tolist() == [1, -1, 1, -1]
 
 
 def run_benchmark(batch_size, num_draft_tokens, vocab_size, warmup, iterations):
