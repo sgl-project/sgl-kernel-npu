@@ -302,7 +302,8 @@ def test_fused_gdn_prefill_strongly_correlated_keys():
 @pytest.mark.parametrize("activation", ["silu", "sigmoid"])
 def test_fused_gdn_prefill_tilelang_extended_scenarios(ssm_dtype, activation):
     """Verify TileLang fused_gdn_prefill extended coverage: FP32 SSM, fused Gated RMSNorm,
-    non-power-of-2 NK, empty sequence, negative cache_indices, and Radix Cache checkpointing."""
+    non-power-of-2 NK, empty sequence, negative cache_indices, and Radix Cache checkpointing.
+    """
     from sgl_kernel_npu.operators.attention.gdn import (
         build_gdn_prefill_chunk_meta,
         fused_gdn_prefill,

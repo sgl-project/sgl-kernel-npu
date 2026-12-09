@@ -143,7 +143,8 @@ def _build_gdn_verify_arch22_jit(
                         hk = tid % nk
                         slot = cache_indices[b]
                         valid_conv = (slot >= 0) and (
-                            (not has_qsl) or (query_start_loc[b + 1] > query_start_loc[b])
+                            (not has_qsl)
+                            or (query_start_loc[b + 1] > query_start_loc[b])
                         )
                         tok_base = b * k_ver
                         if not valid_conv:
@@ -387,7 +388,9 @@ def _build_gdn_verify_arch22_jit(
                                     row0 = tv * _TILE_V
                                     if slot >= 0:
                                         if ssm_dtype == "bfloat16":
-                                            T.copy(ssm_states[slot, hv, row0, 0], s_bf16)
+                                            T.copy(
+                                                ssm_states[slot, hv, row0, 0], s_bf16
+                                            )
                                             T.npuir_cast(s_bf16, s_f32)
                                         else:
                                             T.copy(ssm_states[slot, hv, row0, 0], s_f32)
@@ -439,7 +442,10 @@ def _build_gdn_verify_arch22_jit(
                                         T.npuir_mul(acc_f32, tmp_f32, acc_f32)
                                         T.npuir_mul(acc_f32, nw_f32, acc_f32)
 
-                                        T.copy(qkvz[tok_base + t, qkv_dim + hv * _D], z_bf16)
+                                        T.copy(
+                                            qkvz[tok_base + t, qkv_dim + hv * _D],
+                                            z_bf16,
+                                        )
                                         T.npuir_cast(z_bf16, tmp_f32)
                                         if use_sigmoid_gate:
                                             T.npuir_sigmoid(tmp_f32, sig_f32)
@@ -562,7 +568,9 @@ def fused_gdn_verify_rmsnorm_arch22(
         activation=activation,
         conv_bias=conv_bias,
     ):
-        raise ValueError("Inputs do not satisfy TileLang arch22 fused_gdn_verify_rmsnorm constraints")
+        raise ValueError(
+            "Inputs do not satisfy TileLang arch22 fused_gdn_verify_rmsnorm constraints"
+        )
 
     dev = qkvz.device
     nk = int(num_k_heads)

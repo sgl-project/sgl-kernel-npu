@@ -473,9 +473,7 @@ def _compile_gdn_commit_kernel(
                         )
                         T.copy(
                             s_out,
-                            SSM_out[
-                                i_l, dst_slot, i_hv, r_off : r_off + ROW_TILE, 0:d
-                            ],
+                            SSM_out[i_l, dst_slot, i_hv, r_off : r_off + ROW_TILE, 0:d],
                             l2_cache_ctrl=L2_STORE,
                         )
 
@@ -565,9 +563,7 @@ def _compile_gdn_commit_cube_kernel(
             if k_ver < K_PAD:
                 with T.SimdVF():
                     m32 = S.pset(32, "PAT_ALL")
-                    zb = S.vcvt(
-                        S.vdup(T.float32(0.0), "float32", m32), "bfloat16", m32
-                    )
+                    zb = S.vcvt(S.vdup(T.float32(0.0), "float32", m32), "bfloat16", m32)
                     for t in tuple(range(k_ver, K_PAD)):
                         S.vsts(vk_ub[t, 0], zb, m32, "PK_B32")
                         S.vsts(vk_ub[t, VL], zb, m32, "PK_B32")

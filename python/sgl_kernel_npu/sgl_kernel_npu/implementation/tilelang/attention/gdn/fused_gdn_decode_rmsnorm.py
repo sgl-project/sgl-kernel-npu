@@ -280,7 +280,7 @@ def _compile_gdn_decode_rmsnorm(
         SSMState_in: T.Tensor((T.dynamic("NS"), nv, d, d), ssm_dtype),
         SSMState_out: T.Tensor((T.dynamic("NS"), nv, d, d), ssm_dtype),
         CacheIdx: T.Tensor((T.dynamic("B"),), "int32"),
-        ALog: T.Tensor((nv,), alog_dtype),
+        A_log: T.Tensor((nv,), alog_dtype),
         DtBias: T.Tensor((nv,), dt_bias_dtype),
         NormW: T.Tensor((d,), norm_w_dtype),
         Out: T.Tensor((T.dynamic("B"), V_DIM), "bfloat16"),
@@ -365,9 +365,7 @@ def _compile_gdn_decode_rmsnorm(
                             ConvState[slot, CONV_START:win_len, v_off0 : v_off0 + GD],
                             v_win_ub[pp, 0:3, 0:GD],
                         )
-                        T.copy(
-                            QKVZ[b_idx, v_off0 : v_off0 + GD], v_win_ub[pp, 3, 0:GD]
-                        )
+                        T.copy(QKVZ[b_idx, v_off0 : v_off0 + GD], v_win_ub[pp, 3, 0:GD])
                         if apply_norm:
                             T.copy(QKVZ[b_idx, z_off0 : z_off0 + GD], z_ub[pp, 0:GD])
                         T.copy(ConvW[0:4, q_off : q_off + d], cwq_ub[pp, 0:4, 0:d])
@@ -379,7 +377,7 @@ def _compile_gdn_decode_rmsnorm(
                             T.copy(ConvBias[v_off0 : v_off0 + GD], cbv_ub[pp, 0:GD])
                         T.copy(BA[b_idx, hv0 : hv0 + G], b_ub[pp, 0:G])
                         T.copy(BA[b_idx, nv + hv0 : nv + hv0 + G], a_ub[pp, 0:G])
-                        T.copy(ALog[hv0 : hv0 + G], alog_ub[pp, 0:G])
+                        T.copy(A_log[hv0 : hv0 + G], alog_ub[pp, 0:G])
                         T.copy(DtBias[hv0 : hv0 + G], dtb_ub[pp, 0:G])
 
                         # 3 contiguous ConvState shift stores (NORMAL_FV avoids L2 CI stalls).
@@ -417,9 +415,7 @@ def _compile_gdn_decode_rmsnorm(
                                 else S.vld(alog_ub[pp, 0], "NORM")
                             )
                             db = (
-                                S.vcvt(
-                                    S.vld(dtb_ub[pp, 0], "UNPK_B16"), "float32", m_g
-                                )
+                                S.vcvt(S.vld(dtb_ub[pp, 0], "UNPK_B16"), "float32", m_g)
                                 if dt_bias_dtype == "bfloat16"
                                 else S.vld(dtb_ub[pp, 0], "NORM")
                             )

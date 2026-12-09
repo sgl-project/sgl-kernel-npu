@@ -86,9 +86,7 @@ def _make_verify_vf_macros(
                 S.vdiv(one, S.vsqrt(var, m32), m32, precision="ftz_true"), m32
             )
             z0 = S.vcvt(S.vld(z_pp[pp_e, t, col_off], "UNPK_B16"), "float32", m32)
-            z1 = S.vcvt(
-                S.vld(z_pp[pp_e, t, col_off + VL], "UNPK_B16"), "float32", m32
-            )
+            z1 = S.vcvt(S.vld(z_pp[pp_e, t, col_off + VL], "UNPK_B16"), "float32", m32)
             den0 = S.vadd(one, S.vexp(S.vneg(z0, m32), m32), m32)
             den1 = S.vadd(one, S.vexp(S.vneg(z1, m32), m32), m32)
             if gate_act == "sigmoid":
@@ -263,9 +261,7 @@ def _make_verify_vf_macros(
                     kj1 = S.vld(k_ub[j_t, VL], "NORM")
                     dot_tmp[0] = S.vmul(qi0, kj0, m32)
                     S.vmula(dot_tmp[0], qi1, kj1, m32)
-                    S.vsts(
-                        qkt_ub[i_t, j_t], S.vcadd(dot_tmp[0], m32), m1, "ONEPT_B32"
-                    )
+                    S.vsts(qkt_ub[i_t, j_t], S.vcadd(dot_tmp[0], m32), m1, "ONEPT_B32")
                     if j_t < i_t:
                         dot_tmp[0] = S.vmul(ki0, kj0, m32)
                         S.vmula(dot_tmp[0], ki1, kj1, m32)
@@ -286,9 +282,7 @@ def _make_verify_vf_macros(
                     kj1 = S.vld(k_ub[j_t, VL], "NORM")
                     dot_tmp[0] = S.vmul(qi0, kj0, m32)
                     S.vmula(dot_tmp[0], qi1, kj1, m32)
-                    S.vsts(
-                        qkt_ub[i_t, j_t], S.vcadd(dot_tmp[0], m32), m1, "ONEPT_B32"
-                    )
+                    S.vsts(qkt_ub[i_t, j_t], S.vcadd(dot_tmp[0], m32), m1, "ONEPT_B32")
                     if j_t < i_t:
                         dot_tmp[0] = S.vmul(ki0, kj0, m32)
                         S.vmula(dot_tmp[0], ki1, kj1, m32)
@@ -376,7 +370,7 @@ def _compile_gdn_verify_rmsnorm_kernel(
         SSMState: T.Tensor((T.dynamic("NS"), nv, d, d), "bfloat16"),
         CacheIdx: T.Tensor((T.dynamic("B"),), "int32"),
         QSL: T.Tensor((T.dynamic("BP1"),), "int32"),
-        ALog: T.Tensor((nv,), alog_dtype),
+        A_log: T.Tensor((nv,), alog_dtype),
         DtBias: T.Tensor((nv,), dt_bias_dtype),
         NormW: T.Tensor((d,), norm_w_dtype),
         Out: T.Tensor((T.dynamic("BT_O"), V_DIM), "bfloat16"),
@@ -703,7 +697,7 @@ def _compile_gdn_verify_rmsnorm_kernel(
                                 ],
                                 a_ub[0:k_ver, 0:G],
                             )
-                            T.copy(ALog[hv0_p : hv0_p + G], alog_ub[0:G])
+                            T.copy(A_log[hv0_p : hv0_p + G], alog_ub[0:G])
                             T.copy(DtBias[hv0_p : hv0_p + G], dtb_ub[0:G])
 
                             # 3 contiguous ConvState shift stores (overlapped with VEC, L2 NORMAL_FV)
@@ -1095,7 +1089,7 @@ def _compile_gdn_verify_general_kernel(
         SSMState: T.Tensor((T.dynamic("NS"), nv, d, d), ssm_dtype),
         CacheIdx: T.Tensor((T.dynamic("B"),), "int32"),
         QSL: T.Tensor((T.dynamic("BP1"),), "int32"),
-        ALog: T.Tensor((nv,), alog_dtype),
+        A_log: T.Tensor((nv,), alog_dtype),
         DtBias: T.Tensor((nv,), dt_bias_dtype),
         NormW: T.Tensor((d,), norm_w_dtype),
         Out: T.Tensor((T.dynamic("BT_O"), V_DIM), "bfloat16"),
@@ -1381,9 +1375,7 @@ def _compile_gdn_verify_general_kernel(
                                     )
                             T.copy(
                                 y_ub,
-                                Out[
-                                    tok0_e : tok0_e + k_ver, hv_e * d : (hv_e + 1) * d
-                                ],
+                                Out[tok0_e : tok0_e + k_ver, hv_e * d : (hv_e + 1) * d],
                                 l2_cache_ctrl=L2_STORE,
                             )
                             T.copy(
@@ -1396,9 +1388,7 @@ def _compile_gdn_verify_general_kernel(
                                 vf_zero_bf16(y_ub, k_ver, 1, d, S.pset(32, "PAT_ALL"))
                             T.copy(
                                 y_ub,
-                                Out[
-                                    tok0_e : tok0_e + k_ver, hv_e * d : (hv_e + 1) * d
-                                ],
+                                Out[tok0_e : tok0_e + k_ver, hv_e * d : (hv_e + 1) * d],
                                 l2_cache_ctrl=L2_STORE,
                             )
 
@@ -1465,7 +1455,7 @@ def _compile_gdn_verify_general_kernel(
                                     ],
                                     a_ub[0:k_ver, 0:G],
                                 )
-                                T.copy(ALog[hv0_p : hv0_p + G], alog_ub[0:G])
+                                T.copy(A_log[hv0_p : hv0_p + G], alog_ub[0:G])
                                 T.copy(DtBias[hv0_p : hv0_p + G], dtb_ub[0:G])
 
                                 T.copy(
@@ -1772,9 +1762,7 @@ def _compile_gdn_verify_general_kernel(
                             if IS_FP32_SSM:
                                 for r_blk in range(0, d, 32):
                                     T.copy(
-                                        SSMState[
-                                            slot_p, hv_p, r_blk : r_blk + 32, 0:d
-                                        ],
+                                        SSMState[slot_p, hv_p, r_blk : r_blk + 32, 0:d],
                                         h_f32_tile,
                                         l2_cache_ctrl=L2_LOAD,
                                     )

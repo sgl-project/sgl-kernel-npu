@@ -1,6 +1,5 @@
 """TileLang-MLIR-Ascend (target="npuir") 3-in-1 Fused GDN Decode + Gated RMSNorm for Ascend 910B (arch22)."""
 
-
 from functools import lru_cache
 from typing import Optional
 
@@ -40,6 +39,7 @@ def _build_gdn_decode_arch22_jit(
 ):
     import tilelang
     import tilelang.language as T
+
     g_ratio = nv // nk
     qkv_dim = (2 * nk + nv) * _D
     v_dim = nv * _D
@@ -272,7 +272,9 @@ def _build_gdn_decode_arch22_jit(
 
                                 # Gating
                                 b_val = T.cast(projected_states_ba[b, hv], "float32")
-                                a_val = T.cast(projected_states_ba[b, nv + hv], "float32")
+                                a_val = T.cast(
+                                    projected_states_ba[b, nv + hv], "float32"
+                                )
                                 alog_val = T.cast(A_log[hv], "float32")
                                 dt_val = T.cast(dt_bias[hv], "float32")
 
@@ -340,7 +342,10 @@ def _build_gdn_decode_arch22_jit(
                                     T.npuir_mul(o_f32, tmp_f32, o_f32)
                                     T.npuir_mul(o_f32, nw_f32, o_f32)
 
-                                    T.copy(projected_states_qkvz[b, qkv_dim + hv * _D], z_bf16)
+                                    T.copy(
+                                        projected_states_qkvz[b, qkv_dim + hv * _D],
+                                        z_bf16,
+                                    )
                                     T.npuir_cast(z_bf16, tmp_f32)
                                     if use_sigmoid_gate:
                                         T.npuir_sigmoid(tmp_f32, sig_f32)
@@ -447,7 +452,9 @@ def fused_gdn_decode_rmsnorm_arch22(
         activation=activation,
         conv_bias=conv_bias,
     ):
-        raise ValueError("Inputs do not satisfy TileLang arch22 fused_gdn_decode_rmsnorm constraints")
+        raise ValueError(
+            "Inputs do not satisfy TileLang arch22 fused_gdn_decode_rmsnorm constraints"
+        )
 
     bs = int(projected_states_qkvz.shape[0])
     nv = int(num_v_heads)
@@ -468,7 +475,11 @@ def fused_gdn_decode_rmsnorm_arch22(
 
     nw_arg = norm_weight if apply_norm else _get_dummy(dev, _D)
     cb_arg = conv_bias if has_conv_bias else _get_dummy(dev, qkv_dim)
-    idx_i32 = cache_indices if cache_indices.dtype == torch.int32 else cache_indices.to(torch.int32)
+    idx_i32 = (
+        cache_indices
+        if cache_indices.dtype == torch.int32
+        else cache_indices.to(torch.int32)
+    )
     out = torch.empty((bs, nv * _D), dtype=projected_states_qkvz.dtype, device=dev)
 
     num_cores = get_arch22_aiv_count()

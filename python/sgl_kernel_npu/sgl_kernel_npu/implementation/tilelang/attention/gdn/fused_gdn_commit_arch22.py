@@ -1,6 +1,5 @@
 """TileLang-MLIR-Ascend (target="npuir") single-launch all-layer GDN SSM Commit for Ascend 910B (arch22)."""
 
-
 from functools import lru_cache
 from typing import Optional
 
@@ -29,6 +28,7 @@ def _build_gdn_commit_arch22_jit(
 ):
     import tilelang
     import tilelang.language as T
+
     g_ratio = nv // nk
 
     @tilelang.jit(target="npuir")
@@ -127,10 +127,16 @@ def _build_gdn_commit_arch22_jit(
                             for tv in T.serial(_NUM_TILES_V):
                                 row0 = tv * _TILE_V
                                 if ssm_dtype == "bfloat16":
-                                    T.copy(ssm_states_all[layer, dst_slot, hv, row0, 0], s_bf16)
+                                    T.copy(
+                                        ssm_states_all[layer, dst_slot, hv, row0, 0],
+                                        s_bf16,
+                                    )
                                     T.npuir_cast(s_bf16, s_orig_f32)
                                 else:
-                                    T.copy(ssm_states_all[layer, dst_slot, hv, row0, 0], s_orig_f32)
+                                    T.copy(
+                                        ssm_states_all[layer, dst_slot, hv, row0, 0],
+                                        s_orig_f32,
+                                    )
 
                                 if has_track:
                                     T.npuir_mul(s_orig_f32, eg_main, s_out_f32)
@@ -146,9 +152,19 @@ def _build_gdn_commit_arch22_jit(
 
                                     if ssm_dtype == "bfloat16":
                                         T.npuir_cast(s_out_f32, s_bf16)
-                                        T.copy(s_bf16, ssm_states_all[layer, dst_slot, hv, row0, 0])
+                                        T.copy(
+                                            s_bf16,
+                                            ssm_states_all[
+                                                layer, dst_slot, hv, row0, 0
+                                            ],
+                                        )
                                     else:
-                                        T.copy(s_out_f32, ssm_states_all[layer, dst_slot, hv, row0, 0])
+                                        T.copy(
+                                            s_out_f32,
+                                            ssm_states_all[
+                                                layer, dst_slot, hv, row0, 0
+                                            ],
+                                        )
 
                                     if do_trk:
                                         eg_trk_val = eg_trk_1[0, 0]
@@ -157,7 +173,9 @@ def _build_gdn_commit_arch22_jit(
                                             dec_t = dec_trk_arr[t, 0]
                                             T.copy(k_all[t, 0], k_1d_f32)
                                             T.npuir_brc(k_1d_f32, k_brc)
-                                            T.copy(v_all[t, row0 : row0 + _TILE_V], v_tile)
+                                            T.copy(
+                                                v_all[t, row0 : row0 + _TILE_V], v_tile
+                                            )
                                             T.npuir_mul(v_tile, dec_t, v_tile)
                                             T.npuir_brc(v_tile, tmp_2d)
                                             T.npuir_mul(tmp_2d, k_brc, tmp_2d)
@@ -165,9 +183,19 @@ def _build_gdn_commit_arch22_jit(
 
                                         if ssm_dtype == "bfloat16":
                                             T.npuir_cast(s_out_f32, s_bf16)
-                                            T.copy(s_bf16, ssm_states_all[layer, trk_slot, hv, row0, 0])
+                                            T.copy(
+                                                s_bf16,
+                                                ssm_states_all[
+                                                    layer, trk_slot, hv, row0, 0
+                                                ],
+                                            )
                                         else:
-                                            T.copy(s_out_f32, ssm_states_all[layer, trk_slot, hv, row0, 0])
+                                            T.copy(
+                                                s_out_f32,
+                                                ssm_states_all[
+                                                    layer, trk_slot, hv, row0, 0
+                                                ],
+                                            )
                                 else:
                                     T.npuir_mul(s_orig_f32, eg_main, s_orig_f32)
                                     for t in T.serial(last_step + 1):
@@ -182,9 +210,19 @@ def _build_gdn_commit_arch22_jit(
 
                                     if ssm_dtype == "bfloat16":
                                         T.npuir_cast(s_orig_f32, s_bf16)
-                                        T.copy(s_bf16, ssm_states_all[layer, dst_slot, hv, row0, 0])
+                                        T.copy(
+                                            s_bf16,
+                                            ssm_states_all[
+                                                layer, dst_slot, hv, row0, 0
+                                            ],
+                                        )
                                     else:
-                                        T.copy(s_orig_f32, ssm_states_all[layer, dst_slot, hv, row0, 0])
+                                        T.copy(
+                                            s_orig_f32,
+                                            ssm_states_all[
+                                                layer, dst_slot, hv, row0, 0
+                                            ],
+                                        )
 
         return main
 
@@ -238,7 +276,9 @@ def fused_gdn_commit_arch22(
         track_slots=track_slots,
         track_steps=track_steps,
     ):
-        raise ValueError("Inputs do not satisfy TileLang arch22 fused_gdn_commit constraints")
+        raise ValueError(
+            "Inputs do not satisfy TileLang arch22 fused_gdn_commit constraints"
+        )
 
     bs = int(dst_slots.shape[0])
     if bs == 0:
@@ -251,10 +291,20 @@ def fused_gdn_commit_arch22(
     has_track = track_slots is not None and track_steps is not None
 
     dst_i32 = dst_slots if dst_slots.dtype == torch.int32 else dst_slots.to(torch.int32)
-    last_i32 = last_steps if last_steps.dtype == torch.int32 else last_steps.to(torch.int32)
+    last_i32 = (
+        last_steps if last_steps.dtype == torch.int32 else last_steps.to(torch.int32)
+    )
     if has_track:
-        trk_s_i32 = track_slots if track_slots.dtype == torch.int32 else track_slots.to(torch.int32)
-        trk_t_i32 = track_steps if track_steps.dtype == torch.int32 else track_steps.to(torch.int32)
+        trk_s_i32 = (
+            track_slots
+            if track_slots.dtype == torch.int32
+            else track_slots.to(torch.int32)
+        )
+        trk_t_i32 = (
+            track_steps
+            if track_steps.dtype == torch.int32
+            else track_steps.to(torch.int32)
+        )
     else:
         trk_s_i32 = dst_i32
         trk_t_i32 = last_i32
@@ -267,7 +317,11 @@ def fused_gdn_commit_arch22(
         has_track,
         DTYPE_TO_TL[ssm_states_all.dtype],
         num_cores,
-        int(ssm_states_all.device.index if ssm_states_all.device.index is not None else torch.npu.current_device()),
+        int(
+            ssm_states_all.device.index
+            if ssm_states_all.device.index is not None
+            else torch.npu.current_device()
+        ),
     )
     kernel.launch(
         ssm_states_all,

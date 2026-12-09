@@ -107,6 +107,7 @@ class CachedNpuirKernel:
 
     def launch(self, *args: Any) -> None:
         import torch_npu
+
         raw_stream = torch_npu._C._npu_getCurrentRawStream(torch.npu.current_device())
         self._launch_npu(
             self._grid_x,

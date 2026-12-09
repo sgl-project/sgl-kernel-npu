@@ -79,7 +79,7 @@ def _assert_close(
 @pytest.mark.parametrize("B", [0, 1, 2, 4, 8, 16, 32])
 def test_verify_rmsnorm_batch_sizes(B):
     nk, nv, d, k_ver = 16, 48, 128, 4
-    qkvz, ba, cw, cs, ssm, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+    qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
         B, k_ver, nk, nv, d
     )
     ws_tl = create_gdn_verify_workspace()
@@ -111,7 +111,7 @@ def test_verify_rmsnorm_batch_sizes(B):
         ba,
         cw,
         cs_tl,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -131,7 +131,7 @@ def test_verify_rmsnorm_batch_sizes(B):
         ba,
         cw,
         cs_ref,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -158,7 +158,7 @@ def test_verify_rmsnorm_batch_sizes(B):
 @pytest.mark.parametrize("nk,nv", [(16, 48), (8, 24), (4, 16), (8, 8)])
 def test_verify_rmsnorm_shapes_and_kver(k_ver, nk, nv):
     B, d = 4, 128
-    qkvz, ba, cw, cs, ssm, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+    qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
         B, k_ver, nk, nv, d, seed=100 + k_ver + nv
     )
     cs_tl, cs_ref = cs.clone(), cs.clone()
@@ -167,7 +167,7 @@ def test_verify_rmsnorm_shapes_and_kver(k_ver, nk, nv):
         ba,
         cw,
         cs_tl,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -186,7 +186,7 @@ def test_verify_rmsnorm_shapes_and_kver(k_ver, nk, nv):
         ba,
         cw,
         cs_ref,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -209,7 +209,7 @@ def test_verify_rmsnorm_shapes_and_kver(k_ver, nk, nv):
 
 def test_verify_rmsnorm_kver8_auto_fallback():
     B, nk, nv, d, k_ver = 4, 16, 48, 128, 8
-    qkvz, ba, cw, cs, ssm, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+    qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
         B, k_ver, nk, nv, d, seed=888
     )
     cs_auto, cs_ref = cs.clone(), cs.clone()
@@ -218,7 +218,7 @@ def test_verify_rmsnorm_kver8_auto_fallback():
         ba,
         cw,
         cs_auto,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -237,7 +237,7 @@ def test_verify_rmsnorm_kver8_auto_fallback():
         ba,
         cw,
         cs_ref,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -262,7 +262,7 @@ def test_verify_rmsnorm_kver8_auto_fallback():
 @pytest.mark.parametrize("w_dtype", [torch.bfloat16, torch.float32])
 def test_verify_rmsnorm_activations_and_dtypes(activation, w_dtype):
     B, nk, nv, d, k_ver = 4, 8, 24, 128, 4
-    qkvz, ba, cw, cs, ssm, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+    qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
         B,
         k_ver,
         nk,
@@ -278,7 +278,7 @@ def test_verify_rmsnorm_activations_and_dtypes(activation, w_dtype):
         ba,
         cw,
         cs_tl,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx.to(torch.int64),
@@ -297,7 +297,7 @@ def test_verify_rmsnorm_activations_and_dtypes(activation, w_dtype):
         ba,
         cw,
         cs_ref,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -317,7 +317,7 @@ def test_verify_rmsnorm_activations_and_dtypes(activation, w_dtype):
 
 def test_verify_rmsnorm_padding_nan_isolation_and_empty_qsl():
     B, nk, nv, d, k_ver = 6, 16, 48, 128, 4
-    qkvz, ba, cw, cs, ssm, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+    qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
         B, k_ver, nk, nv, d
     )
     cidx = torch.tensor([0, -1, 3, 5, -1, 7], dtype=torch.int32, device="npu")
@@ -334,7 +334,7 @@ def test_verify_rmsnorm_padding_nan_isolation_and_empty_qsl():
         ba,
         cw,
         cs_tl,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -352,7 +352,7 @@ def test_verify_rmsnorm_padding_nan_isolation_and_empty_qsl():
         ba,
         cw,
         cs_ref,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -438,7 +438,7 @@ def test_commit_tilelang_vs_ref(k_ver, has_track):
 def test_end_to_end_verify_plus_commit_matches_sequential_decode():
     """Core mathematical invariant: Verify(k_ver=4) + Commit(last_step=m) == (m+1) steps of GDN Decode!"""
     B, nk, nv, d, k_ver = 4, 16, 48, 128, 4
-    qkvz, ba, cw, cs, ssm, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+    qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
         B, k_ver, nk, nv, d, seed=2026
     )
 
@@ -454,7 +454,7 @@ def test_end_to_end_verify_plus_commit_matches_sequential_decode():
         ba,
         cw,
         cs_ver,
-        alog,
+        a_log,
         dtb,
         ssm_ver[0],
         cidx,
@@ -499,7 +499,7 @@ def test_end_to_end_verify_plus_commit_matches_sequential_decode():
             cs_dec,
             ssm_dec,
             cidx,
-            alog,
+            a_log,
             dtb,
             nw,
             num_k_heads=nk,
@@ -521,7 +521,7 @@ def test_end_to_end_verify_plus_commit_matches_sequential_decode():
 
 def test_verify_rmsnorm_npugraph_capture_and_replay():
     B, nk, nv, d, k_ver = 4, 16, 48, 128, 4
-    qkvz, ba, cw, cs, ssm, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+    qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
         B, k_ver, nk, nv, d, seed=314
     )
     ws = create_gdn_verify_workspace()
@@ -536,7 +536,7 @@ def test_verify_rmsnorm_npugraph_capture_and_replay():
         ba,
         cw,
         cs_w,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -568,7 +568,7 @@ def test_verify_rmsnorm_npugraph_capture_and_replay():
             g_ba,
             cw,
             g_cs,
-            alog,
+            a_log,
             dtb,
             g_ssm,
             g_cidx,
@@ -605,7 +605,7 @@ def test_verify_rmsnorm_npugraph_capture_and_replay():
             b2,
             cw,
             cs_eag,
-            alog,
+            a_log,
             dtb,
             ssm2,
             cidx2,
@@ -668,7 +668,7 @@ def test_verify_and_commit_extended_scenarios(
 ):
     B, d = 4, 128
     qkv_dim = (2 * nk + nv) * d
-    qkvz, ba, cw, cs, _, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+    qkvz, ba, cw, cs, _, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
         B, k_ver, nk, nv, d, seed=888 + k_ver + nv
     )
     ssm = torch.randn((40, nv, d, d), dtype=ssm_dtype, device="npu") * 0.1
@@ -682,14 +682,42 @@ def test_verify_and_commit_extended_scenarios(
 
     cs_tl, cs_ref = cs.clone(), cs.clone()
     out_tl, rk_tl, rv_tl, rg_tl = fused_gdn_verify_rmsnorm(
-        qkv_in, ba, cw, cs_tl, alog, dtb, ssm, cidx, nw_in,
-        batch_size=B, k_ver=k_ver, num_k_heads=nk, num_v_heads=nv, head_dim=d,
-        query_start_loc=qsl, conv_bias=cb, impl="tilelang",
+        qkv_in,
+        ba,
+        cw,
+        cs_tl,
+        a_log,
+        dtb,
+        ssm,
+        cidx,
+        nw_in,
+        batch_size=B,
+        k_ver=k_ver,
+        num_k_heads=nk,
+        num_v_heads=nv,
+        head_dim=d,
+        query_start_loc=qsl,
+        conv_bias=cb,
+        impl="tilelang",
     )
     out_ref, rk_ref, rv_ref, rg_ref = fused_gdn_verify_rmsnorm(
-        qkv_in, ba, cw, cs_ref, alog, dtb, ssm, cidx, nw_in,
-        batch_size=B, k_ver=k_ver, num_k_heads=nk, num_v_heads=nv, head_dim=d,
-        query_start_loc=qsl, conv_bias=cb, impl="torch_native",
+        qkv_in,
+        ba,
+        cw,
+        cs_ref,
+        a_log,
+        dtb,
+        ssm,
+        cidx,
+        nw_in,
+        batch_size=B,
+        k_ver=k_ver,
+        num_k_heads=nk,
+        num_v_heads=nv,
+        head_dim=d,
+        query_start_loc=qsl,
+        conv_bias=cb,
+        impl="torch_native",
     )
     assert torch.equal(cs_tl, cs_ref)
     _assert_close(out_tl, out_ref, cos_min=0.9998, max_abs=0.05)
@@ -704,11 +732,21 @@ def test_verify_and_commit_extended_scenarios(
     s_tl = ssm_all0.clone()
     s_ref = ssm_all0.clone()
     fused_gdn_commit(
-        s_tl, rk_tl.unsqueeze(0), rv_tl.unsqueeze(0), rg_tl.unsqueeze(0),
-        dst, lst, impl="tilelang",
+        s_tl,
+        rk_tl.unsqueeze(0),
+        rv_tl.unsqueeze(0),
+        rg_tl.unsqueeze(0),
+        dst,
+        lst,
+        impl="tilelang",
     )
     fused_gdn_commit(
-        s_ref, rk_tl.unsqueeze(0), rv_tl.unsqueeze(0), rg_tl.unsqueeze(0),
-        dst, lst, impl="torch_native",
+        s_ref,
+        rk_tl.unsqueeze(0),
+        rv_tl.unsqueeze(0),
+        rg_tl.unsqueeze(0),
+        dst,
+        lst,
+        impl="torch_native",
     )
     _assert_close(s_tl, s_ref, cos_min=0.9999, max_abs=0.02)

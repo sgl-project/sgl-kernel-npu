@@ -140,12 +140,22 @@ def _build_gdn_prefill_arch22_jit(
 
                                 for local_t in T.serial(seq_len):
                                     if save_ckpt:
-                                        if (ci_val >= 0) and (cd_val >= 0) and (local_t == ckpt_tok):
+                                        if (
+                                            (ci_val >= 0)
+                                            and (cd_val >= 0)
+                                            and (local_t == ckpt_tok)
+                                        ):
                                             if ssm_dtype == "bfloat16":
                                                 T.npuir_cast(s_f32, s_bf16)
-                                                T.copy(s_bf16, ssm_states[cd_val, hv, row0, 0])
+                                                T.copy(
+                                                    s_bf16,
+                                                    ssm_states[cd_val, hv, row0, 0],
+                                                )
                                             else:
-                                                T.copy(s_f32, ssm_states[cd_val, hv, row0, 0])
+                                                T.copy(
+                                                    s_f32,
+                                                    ssm_states[cd_val, hv, row0, 0],
+                                                )
 
                                     t = bos + local_t
 
@@ -306,7 +316,9 @@ def _compile_gdn_prefill_arch22(
 _DUMMY_CACHE: dict[tuple[torch.device, tuple[int, ...], torch.dtype], torch.Tensor] = {}
 
 
-def _get_dummy(device: torch.device, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+def _get_dummy(
+    device: torch.device, shape: tuple[int, ...], dtype: torch.dtype
+) -> torch.Tensor:
     key = (device, shape, dtype)
     t = _DUMMY_CACHE.get(key)
     if t is None:
@@ -354,7 +366,9 @@ def fused_gdn_prefill_arch22(
         z_source=z_source,
         z_offset=z_offset,
     ):
-        raise ValueError("Inputs do not satisfy TileLang arch22 fused_gdn_prefill constraints")
+        raise ValueError(
+            "Inputs do not satisfy TileLang arch22 fused_gdn_prefill constraints"
+        )
 
     nk = int(num_k_heads)
     nv = int(num_v_heads)
@@ -375,18 +389,30 @@ def fused_gdn_prefill_arch22(
     use_sigmoid_gate = str(activation).lower() == "sigmoid" if apply_norm else False
 
     z_src = z_source if (apply_norm and z_source is not None) else mixed_qkv
-    z_off = int(z_offset) if (apply_norm and z_source is not None) else (qkv_dim if apply_norm else 0)
+    z_off = (
+        int(z_offset)
+        if (apply_norm and z_source is not None)
+        else (qkv_dim if apply_norm else 0)
+    )
 
     nw_arg = norm_weight if apply_norm else _get_dummy(dev, (_D,), torch.bfloat16)
     ckpt_ci_arg = (
         ckpt_chunk_idx.to(torch.int32)
         if save_ckpt and ckpt_chunk_idx.dtype != torch.int32
-        else (ckpt_chunk_idx if save_ckpt else torch.full((B_len,), -1, dtype=torch.int32, device=dev))
+        else (
+            ckpt_chunk_idx
+            if save_ckpt
+            else torch.full((B_len,), -1, dtype=torch.int32, device=dev)
+        )
     )
     ckpt_dst_arg = (
         ckpt_dst_slots.to(torch.int32)
         if save_ckpt and ckpt_dst_slots.dtype != torch.int32
-        else (ckpt_dst_slots if save_ckpt else torch.full((B_len,), -1, dtype=torch.int32, device=dev))
+        else (
+            ckpt_dst_slots
+            if save_ckpt
+            else torch.full((B_len,), -1, dtype=torch.int32, device=dev)
+        )
     )
 
     out = torch.zeros((T_len, nv, _D), dtype=mixed_qkv.dtype, device=dev)

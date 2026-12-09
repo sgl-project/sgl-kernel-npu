@@ -720,9 +720,7 @@ def _compile_gdn_prefill_fused(
                     attn_f = S.vmul(
                         S.vmul(S.vld(qk_a_ub[r, 0], "NORM"), vrow_r, m32), eg_le, m32
                     )
-                S.vsts(
-                    bf64_tmp[r, 0], S.vcvt(attn_f, "bfloat16", m32), m32, "PK_B32"
-                )
+                S.vsts(bf64_tmp[r, 0], S.vcvt(attn_f, "bfloat16", m32), m32, "PK_B32")
 
                 l_f = S.vmul(
                     S.vmul(S.vld(kkt_p_ub[r, 0], "NORM"), beta_r, m32), eg_sl, m32
@@ -785,9 +783,7 @@ def _compile_gdn_prefill_fused(
                         update=True,
                     )
                 else:
-                    vd_ptr = S.vsstb(
-                        zero_b16, vd_ptr, nz_stride, m16_128, update=True
-                    )
+                    vd_ptr = S.vsstb(zero_b16, vd_ptr, nz_stride, m16_128, update=True)
             S.mem_bar("VST_VLD")
 
             attn_ptr = S.make_ubuf_ptr(
@@ -1036,12 +1032,8 @@ def _compile_gdn_prefill_fused(
                             S.vdiv(one_f, S.vsqrt(var, m32), m32, precision="ftz_true"),
                             m32,
                         )
-                        z0 = S.vcvt(
-                            S.vld(z_in_ub[r, 0], "UNPK_B16"), "float32", m32
-                        )
-                        z1 = S.vcvt(
-                            S.vld(z_in_ub[r, VL], "UNPK_B16"), "float32", m32
-                        )
+                        z0 = S.vcvt(S.vld(z_in_ub[r, 0], "UNPK_B16"), "float32", m32)
+                        z1 = S.vcvt(S.vld(z_in_ub[r, VL], "UNPK_B16"), "float32", m32)
                         denom0 = S.vadd(one_f, S.vexp(S.vneg(z0, m32), m32), m32)
                         denom1 = S.vadd(one_f, S.vexp(S.vneg(z1, m32), m32), m32)
                         if gate_act == "sigmoid":
@@ -1050,12 +1042,8 @@ def _compile_gdn_prefill_fused(
                         else:
                             gate0 = S.vdiv(z0, denom0, m32, precision="ftz_true")
                             gate1 = S.vdiv(z1, denom1, m32, precision="ftz_true")
-                        y0 = S.vmul(
-                            S.vmul(S.vmul(o0, rstd, m32), w0, m32), gate0, m32
-                        )
-                        y1 = S.vmul(
-                            S.vmul(S.vmul(o1, rstd, m32), w1, m32), gate1, m32
-                        )
+                        y0 = S.vmul(S.vmul(S.vmul(o0, rstd, m32), w0, m32), gate0, m32)
+                        y1 = S.vmul(S.vmul(S.vmul(o1, rstd, m32), w1, m32), gate1, m32)
                         S.vsts(
                             o_bf_ub[r, 0], S.vcvt(y0, "bfloat16", m32), m32, "PK_B32"
                         )
@@ -1270,12 +1258,8 @@ def _compile_gdn_prefill_fused(
                                     he, ho = S.vld2(dh_ub[r, 0], "DINTLV_B32")
                                     S.vsts(h_ub[r, 0], he, m32, "NORM_B32")
                                     S.vsts(h_ub[r, VL], ho, m32, "NORM_B32")
-                                    hb0 = S.vcvt(
-                                        he, "bfloat16", m32, sat=False, part=0
-                                    )
-                                    hb1 = S.vcvt(
-                                        ho, "bfloat16", m32, sat=False, part=1
-                                    )
+                                    hb0 = S.vcvt(he, "bfloat16", m32, sat=False, part=0)
+                                    hb1 = S.vcvt(ho, "bfloat16", m32, sat=False, part=1)
                                     hm = S.vor(
                                         T.reinterpret(hb0, "uint16x128"),
                                         T.reinterpret(hb1, "uint16x128"),
