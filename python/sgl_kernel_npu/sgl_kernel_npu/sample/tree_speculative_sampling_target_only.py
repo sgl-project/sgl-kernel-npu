@@ -142,9 +142,7 @@ def _tree_target_only_block_sum_kernel(
         tl.store(block_sums + req_idx * nvb64 + block_idx, block_sum)
 
 
-@triton.jit(
-    do_not_specialize=["num_draft_tokens", "vocab_size", "num_vocab_blocks"]
-)
+@triton.jit(do_not_specialize=["num_draft_tokens", "vocab_size", "num_vocab_blocks"])
 def _tree_target_only_sample_kernel(
     predicts,
     target_probs,

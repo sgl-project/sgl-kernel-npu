@@ -2,9 +2,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit(
-    do_not_specialize=["bs_upper", "max_num_extend_tokens", "free_page_ptr"]
-)
+@triton.jit(do_not_specialize=["bs_upper", "max_num_extend_tokens", "free_page_ptr"])
 def alloc_extend_kernel(
     pre_lens_ptr,
     seq_lens_ptr,
