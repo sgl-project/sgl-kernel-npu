@@ -468,6 +468,7 @@ def test_causal_conv1d(run_mode, case_index):
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("tokens_per_seq", [1, 4], ids=["decode", "verify"])
 @pytest.mark.parametrize("indices", ["int32", "mixed", "strided"])
 def test_causal_conv1d_packed_update_indices(tokens_per_seq, indices):
