@@ -11,38 +11,48 @@ perf_shape = [(32, 128)]
 
 def generate_data(shape, dtype):
     count, width = shape
-    cache = torch.zeros(20, 4, 1, width, dtype=dtype)[::2]
+    # The model passes singleton page and head axes for both buffers.
+    capacity = max(4, 2 * count)
+    storage = torch.full((2 * capacity, 1, 1, width), -7, dtype=dtype)
+    cache = storage[::2]
     rows = (
-        torch.arange(count * width, dtype=torch.int32)
-        .reshape(count, 1, width)
-        .to(dtype)
+        torch.arange(count * width, dtype=torch.int32).reshape(count, width).to(dtype)
     )
-    slots = torch.arange(count + 1, dtype=torch.int64)
-    slots[::5] = -1
-    slots[1::5] = 40
-    return dict(cache=cache, slot_mapping=slots, rows=rows)
+    slots = torch.arange(count + 1, dtype=torch.int64) * 2
+    slots[0] = -1
+    if count > 1:
+        slots[1] = capacity
+    return dict(cache=cache, slot_mapping=slots, rows=rows), storage
 
 
 @pytest.mark.parametrize(
     "shape,dtype",
-    [((0, 3), torch.int64), ((7, 3), torch.int64), ((32, 128), torch.bfloat16)],
+    [
+        pytest.param(
+            (32, 128), torch.bfloat16, id="qwen3-8-flash-next-decode-b32-key-d128"
+        ),
+        pytest.param((32, 3), torch.int64, id="qwen3-8-flash-next-decode-b32-rope-xyz"),
+        pytest.param((0, 128), torch.bfloat16, id="edge-no-cache-writes"),
+    ],
 )
-def test_qsa_store_cache_rows(shape, dtype):
+def test_store_valid_slots_only(shape, dtype):
     from sgl_kernel_npu.operators.mem_cache import qsa_store_cache_rows
 
+    kwargs, storage = generate_data(shape, dtype)
     executor = check_accuracy(
         qsa_store_cache_rows,
-        kwargs=generate_data(shape, dtype),
+        kwargs=kwargs,
         mutable_kwargs=("cache",),
         standard={"torch.bfloat16": AccuracyStandard(0, 0)},
     )
+    assert (storage[1::2] == -7).all()
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
-def test_qsa_store_cache_rows_invalid_input():
+def test_reject_row_dtype_different_from_cache():
     from sgl_kernel_npu.operators.mem_cache import qsa_store_cache_rows
 
-    data = generate_data((7, 3), torch.int64)
-    data["rows"] = data["rows"].float()
+    kwargs, _ = generate_data((2, 3), torch.int64)
+    kwargs["rows"] = kwargs["rows"].float()
     with pytest.raises(ValueError, match="cache dtype"):
-        qsa_store_cache_rows(**data)
+        qsa_store_cache_rows(**kwargs)

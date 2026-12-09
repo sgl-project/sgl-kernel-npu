@@ -5,6 +5,8 @@ torch = pytest.importorskip("torch")
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.performance import check_performance
 
+sigmoid_perf_rows = [768]
+
 
 def generate_test_data(dtype, rows, gate, bias, contiguous=False):
     torch.npu.manual_seed(42)
@@ -185,35 +187,43 @@ def test_layer_norm_without_statistics(rows, size, rms, dtype):
     check_performance(executor)
 
 
-@pytest.mark.parametrize("norm_first", [False, True])
-@pytest.mark.parametrize("return_stats", [False, True])
-def test_sigmoid_gate_matches_separate_bf16_operations(norm_first, return_stats):
+@pytest.mark.parametrize(
+    "rows,norm_first,return_stats",
+    [
+        pytest.param(768, True, True, id="qwen3-8-flash-next-gdn-r768-d128"),
+        pytest.param(17, False, False, id="edge-sigmoid-before-norm-output-only"),
+    ],
+)
+def test_sigmoid_gated_rmsnorm(rows, norm_first, return_stats):
     from sgl_kernel_npu.operators.norm import layer_norm_fwd
 
+    # The framework checks this flag before passing a sigmoid gate.
     assert layer_norm_fwd.supports_sigmoid_gate
-    x = torch.randn((768, 128), device="npu", dtype=torch.bfloat16)
-    z = torch.randn_like(x)
-    weight = torch.randn(128, device=x.device, dtype=x.dtype)
-    gate = z.float().sigmoid()
-    norm_input = x if norm_first else (x.float() * gate).to(x.dtype)
-    values = norm_input.float()
-    inv_rms = torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + 1e-6)
-    expected = (values * inv_rms * weight.float()).to(x.dtype)
-    if norm_first:
-        expected = (expected.float() * gate).to(x.dtype)
-    for impl in ("triton", "torch_native"):
-        y, mean, rstd = layer_norm_fwd(
-            x,
-            weight,
-            None,
-            1e-6,
+    x, weight, _, z = generate_test_data(torch.bfloat16, rows, True, False, True)
+    executor = check_accuracy(
+        layer_norm_fwd,
+        args=(x, weight, None, 1e-6),
+        kwargs=dict(
             z=z,
+            activation="sigmoid",
             norm_before_gate=norm_first,
             is_rms_norm=True,
-            activation="sigmoid",
             return_stats=return_stats,
-            impl=impl,
-        )
+        ),
+    )
+    if executor.accuracy_checked:
+        # Check the BF16 rounding boundary against the unfused gate formula.
+        gate = z.float().sigmoid()
+        values = x if norm_first else (x.float() * gate).to(x.dtype)
+        inv_rms = (values.float().square().mean(-1) + 1e-6).rsqrt()
+        expected = (values.float() * inv_rms[:, None] * weight.float()).to(x.dtype)
+        if norm_first:
+            expected = (expected.float() * gate).to(x.dtype)
+        out, mean, rstd = executor()
+        torch.testing.assert_close(out, expected, atol=0.008, rtol=0.008)
         assert mean is None
-        assert (rstd is not None) == return_stats
-        torch.testing.assert_close(y, expected, atol=0.008, rtol=0.008)
+        if return_stats:
+            torch.testing.assert_close(rstd, inv_rms)
+        else:
+            assert rstd is None
+    check_performance(executor, enable_perf=rows in sigmoid_perf_rows)

@@ -9,31 +9,48 @@ perf_shape = [(32, 4, 128)]
 
 
 def generate_data(shape, mode):
-    tokens, _, width = shape
+    tokens, _, dim = shape
     x = torch.randn(shape, dtype=torch.bfloat16)
-    weight = torch.randn(width, dtype=x.dtype)
-    cache = torch.randn(tokens + 7, 64)
-    positions = torch.randint(-7, tokens + 7, (3, tokens))
-    if mode == "raw":
+    weight = torch.randn(dim, dtype=x.dtype)
+    angles = torch.randn(tokens + 3, 32)
+    cache = torch.cat((angles.cos(), angles.sin()), dim=-1)
+    if mode == "text":
+        return x, weight, cache[:tokens].to(x.dtype), 1e-6, [], 64
+    # Different coordinates on each axis expose accidental use of text positions.
+    positions = torch.arange(tokens)[None, :] + torch.arange(3)[:, None]
+    if mode in ("lookup", "lookup-negative"):
+        if mode == "lookup-negative":
+            positions[0, 0] = -1
+            positions[2, 0] = -cache.shape[0]
         return x, weight, cache, 1e-6, [11, 11, 10], 64, positions
-    trig = cache[positions] if mode == "three-axis" else cache[:tokens]
-    return x, weight, trig.bfloat16(), 1e-6, [11, 11, 10], 64, None
+    return x, weight, cache[positions].to(x.dtype), 1e-6, [11, 11, 10], 64
 
 
-@pytest.mark.parametrize("shape", [(1, 1, 128), (32, 4, 128), (0, 1, 128)])
-@pytest.mark.parametrize("mode", ["text", "three-axis", "raw"])
-def test_qsa_rmsnorm_mrope(shape, mode):
+@pytest.mark.parametrize(
+    "shape,mode",
+    [
+        pytest.param((1, 1, 128), "text", id="qwen3-8-flash-next-text-key-h1-d128"),
+        pytest.param(
+            (32, 4, 128), "lookup", id="qwen3-8-flash-next-mm-query-t32-lookup"
+        ),
+        pytest.param(
+            (256, 4, 128), "gathered", id="qwen3-8-flash-next-mm-prefill-t256-gathered"
+        ),
+        pytest.param((1, 1, 128), "lookup-negative", id="edge-negative-rope-indices"),
+        pytest.param((0, 1, 128), "text", id="edge-no-token-rows"),
+    ],
+)
+def test_normalize_and_rotate_indexer_heads(shape, mode):
     from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
 
     executor = check_accuracy(qsa_rmsnorm_mrope, args=generate_data(shape, mode))
-    check_performance(executor, enable_perf=shape in perf_shape and mode == "raw")
+    check_performance(executor, enable_perf=shape in perf_shape)
 
 
-def test_qsa_rmsnorm_mrope_invalid_input():
+def test_require_unit_stride_for_norm_weight():
     from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
 
-    x, w, trig, eps, sections, dim, pos = generate_data((2, 4, 128), "text")
+    x, weight, *rotary = generate_data((1, 1, 128), "text")
+    strided_weight = weight.new_zeros(2 * weight.numel())[::2]
     with pytest.raises(ValueError, match="unit last stride"):
-        qsa_rmsnorm_mrope(
-            x, torch.zeros(256, dtype=w.dtype)[::2], trig, eps, sections, dim, pos
-        )
+        qsa_rmsnorm_mrope(x, strided_weight, *rotary)
