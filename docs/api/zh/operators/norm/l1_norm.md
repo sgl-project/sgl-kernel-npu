@@ -44,7 +44,7 @@ $$
 ## triton 后端
 
 - 使用 `l1_norm_kernel`，按行求和并归一化，写入 FP32 输出。
-- 直接使用 `tl.arange(0, H)`。arch22 测试覆盖每个 token 选 10 和 13 个专家的情况。
+- arch22 的路由测试覆盖每个 token 有 10 个和 13 个权重的情况。
 
 ## torch_native 后端
 

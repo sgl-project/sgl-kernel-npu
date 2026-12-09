@@ -2,10 +2,10 @@
 
 ## 芯片支持
 
-| 后端 | arch22 | arch35 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 待验证 |
-| `torch_native` | 支持 | 待验证 |
+| `triton` | 支持 | 未验证 |
+| `torch_native` | 支持 | 未验证 |
 
 ## 函数原型
 
@@ -15,35 +15,35 @@ from sgl_kernel_npu.operators.indexer import qsa_compress_group_slots
 qsa_compress_group_slots(keys, positions, groups, *, impl="auto")
 ```
 
-默认使用 Triton。
+`auto` 默认选择 `triton`。
 
 ## 功能说明
 
-每组 4 个槽位的 key 按 FP32 求平均并转回 BF16，同时取第一个槽位的三轴位置。
+输入每组四个物理槽号，输出四行 key 的均值以及第一个槽的三个位置坐标。四个槽可以不相邻。
 
 ## 参数与返回值
 
-输入、输出和工作区位于同一颗 NPU。
+所有张量位于同一 NPU。
 
-| 参数 | 类型与形状 | 约束 |
+| 参数 | 类型与形状 | 含义与约束 |
 | --- | --- | --- |
-| `keys` | BF16 [S,128] / [S,1,128] | 单个头。 |
-| `positions` | int64 [S,3] | 每个槽位的三轴坐标。 |
-| `groups` | int32/int64 [G,4] | 槽号在 [0,S) 内，允许重复。 |
-| `impl` | str | `"auto"`, `"triton"`, `"torch_native"` |
+| `keys` | BF16 [S, 128] / [S, 1, 128] | S 个单头缓存 key。 |
+| `positions` | int64 [S, 3] | 每个槽的三个位置坐标。 |
+| `groups` | int32/int64 [G, 4] | 每个输出 key 对应四个按 token 顺序排列的槽号，取值在 [0, S)。 |
+| `impl` | str | 仅限关键字，可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 含义 |
 | --- | --- |
-| BF16 [G,1,128] | 分组平均后的 key。 |
-| int64 [G,3] | 每组首槽坐标。 |
+| BF16 [G, 1, 128] | 每组一个 key，FP32 累加再除以四。 |
+| int64 [G, 3] | 取 positions[groups[:, 0]]。 |
 
-## Triton
+## triton 后端
 
-每个 program 直接读取该组的 4 个槽。
+按输入步长读取指定槽位。
 
-## torch_native
+## torch_native 后端
 
-先按槽号取 key，再沿组内维度求均值。
+收集每组四个 key 后计算均值。
 
 ## 调用示例
 
@@ -51,8 +51,9 @@ qsa_compress_group_slots(keys, positions, groups, *, impl="auto")
 import torch
 from sgl_kernel_npu.operators.indexer import qsa_compress_group_slots
 
-k = torch.ones(4, 128, device="npu", dtype=torch.bfloat16)
-p = torch.arange(12, device="npu").reshape(4, 3)
-g = torch.arange(4, device="npu").reshape(1, 4)
-keys, positions = qsa_compress_group_slots(k, p, g, impl="triton")
+keys = torch.randn(8, 1, 128, device="npu", dtype=torch.bfloat16)
+positions = torch.arange(24, device="npu").reshape(8, 3)
+slots = torch.tensor([[5, 0, 2, 7]], device="npu")
+pooled, first = qsa_compress_group_slots(keys, positions, slots)
+assert first.tolist() == [[15, 16, 17]]
 ```

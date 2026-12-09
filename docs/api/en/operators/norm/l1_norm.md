@@ -44,7 +44,7 @@ The public entry point adds neither input validation nor contiguous copies. Trit
 ## triton backend
 
 - Uses `l1_norm_kernel` to sum and normalize each row, writing FP32 output.
-- Uses `tl.arange(0, H)` directly. The arch22 tests cover routing widths of 10 and 13.
+- The arch22 routing tests include 10 and 13 weights per token.
 
 ## torch_native backend
 

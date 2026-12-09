@@ -34,18 +34,18 @@ def layer_norm_fwd(
 
 ## 功能说明
 
-对二维输入逐行、逐组执行 LayerNorm 或 RMSNorm，并支持仿射变换及 SiLU 门控。设输入为 `[M, N]`，组宽 `H = group_size`，组数 `G = N // H`；未指定组宽时 `H = N`。
+对二维输入逐行、逐组执行 LayerNorm 或 RMSNorm，并支持仿射变换及 sigmoid 或 SiLU 门控。设输入为 `[M, N]`，组宽 `H = group_size`，组数 `G = N // H`；未指定组宽时 `H = N`。
 
-存在 `z` 且 `norm_before_gate=False` 时，先令 `u = x * SiLU(z)`；其余情况令 `u = x`。每组按以下规则计算：
+存在 `z` 且 `norm_before_gate=False` 时，先令 `u = x * gate(z)`；其余情况令 `u = x`。每组按以下规则计算：
 
 | 模式 | 统计量与归一化 |
 | --- | --- |
 | LayerNorm | `mean = mean(u)`，`rstd = 1 / sqrt(mean((u - mean) ** 2) + eps)`，`normalized = (u - mean) * rstd` |
 | RMSNorm | `rstd = 1 / sqrt(mean(u ** 2) + eps)`，`normalized = u * rstd`，不返回 mean tensor |
 
-随后乘 `weight`、加可选 `bias`。存在 `z` 且 `norm_before_gate=True` 时，在仿射之后乘 `SiLU(z)`。SiLU 为 `z * sigmoid(z)`。
+随后乘 `weight`、加可选 `bias`。存在 `z` 且 `norm_before_gate=True` 时，在仿射之后乘 `gate(z)`。
 
-传入 `activation="sigmoid"` 时，上式中的 SiLU 换为 sigmoid。门控在归一化前时，乘积先舍入到输入类型；在归一化后时，仿射结果先舍入到输出类型。
+设置 `activation="sigmoid"` 时，门控为 `sigmoid(z)`。默认值和 `"swish"` 使用 SiLU，即 `z * sigmoid(z)`。省略 `z` 时只执行归一化和仿射变换。
 
 ## 参数与返回值
 
@@ -60,7 +60,7 @@ def layer_norm_fwd(
 | `group_size` | `int` 或 `None` | — | — | `None` | 正整数，必须整除 N；None 表示 N。组宽不能超过 `65536 // x.element_size()`。 |
 | `norm_before_gate` | `bool` | — | — | `True` | True：归一化、仿射后门控；False：对门控后的输入归一化。 |
 | `is_rms_norm` | `bool` | — | — | `False` | False 使用 LayerNorm，True 使用 RMSNorm。 |
-| `activation` | `str` 或 `None` | — | — | `None` | `"sigmoid"` 选择 sigmoid，其他值沿用 SiLU。 |
+| `activation` | `str` 或 `None` | — | — | `None` | 有 z 时，传入 `"sigmoid"` 使用 sigmoid 门控，其余值使用 SiLU。 |
 | `return_stats` | `bool` | — | — | `True` | 设为 `False` 可跳过统计量的分配和写回。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
@@ -120,11 +120,11 @@ reference, _, _ = layer_norm_fwd(
     impl="torch_native",
 )
 
-# 推理只需归一化结果时，跳过统计量分配和写回。
+# 在 RMSNorm 之后乘 sigmoid，只返回输出。
 inference, mean, rstd = layer_norm_fwd(
     x, weight, None, 1e-5,
     z=z, group_size=32, is_rms_norm=True,
-    return_stats=False,
+    activation="sigmoid", return_stats=False,
 )
 assert mean is None and rstd is None
 

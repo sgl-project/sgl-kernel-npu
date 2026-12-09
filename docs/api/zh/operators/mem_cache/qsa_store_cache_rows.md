@@ -2,10 +2,10 @@
 
 ## 芯片支持
 
-| 后端 | arch22 | arch35 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 待验证 |
-| `torch_native` | 支持 | 待验证 |
+| `triton` | 支持 | 未验证 |
+| `torch_native` | 支持 | 未验证 |
 
 ## 函数原型
 
@@ -15,34 +15,34 @@ from sgl_kernel_npu.operators.mem_cache import qsa_store_cache_rows
 qsa_store_cache_rows(cache, slot_mapping, rows, *, impl="auto")
 ```
 
-默认使用 Triton。
+`auto` 默认选择 `triton`。
 
 ## 功能说明
 
-按行配对输入和展平的槽号，取两者较短的长度。超出 [0,P*S) 的槽跳过。
+将第 i 行写到 cache[s // S, s % S, 0]，s 为对应的一维槽号。行数与槽号数量取较小值。跳过负数和越界槽，其余缓存保持原值。
 
 ## 参数与返回值
 
-输入、输出和工作区位于同一颗 NPU。
+所有张量位于同一 NPU。
 
-| 参数 | 类型与形状 | 约束 |
+| 参数 | 类型与形状 | 含义与约束 |
 | --- | --- | --- |
-| `cache` | Tensor [P,S,1,D] | 可写、非空的分页缓存，可存 BF16 key 或 int64 位置。 |
-| `slot_mapping` | int32/int64 | 按展平顺序取槽号。有效写入目标应互不重复。 |
-| `rows` | Tensor [N,D] / [N,1,D] | 类型与 cache 一致。 |
-| `impl` | str | `"auto"`, `"triton"`, `"torch_native"` |
+| `cache` | Tensor [P, S, 1, D] | 非空可写缓存，共 P 页、每页 S 个槽，支持跨步的页。 |
+| `slot_mapping` | int32/int64 tensor | 按行展开，有效写入目标须互不重复。 |
+| `rows` | Tensor [N, D] / [N, 1, D] | 与 cache 同 dtype，例如宽度 128 的 BF16 key 或宽度 3 的 int64 坐标。 |
+| `impl` | str | 仅限关键字，可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 含义 |
 | --- | --- |
-| None | 原地更新 cache。 |
+| None | 原地写入 cache。 |
 
-## Triton
+## triton 后端
 
-根据分页缓存的实际步长写入。
+按目标缓存的页、槽和特征步长写入。
 
-## torch_native
+## torch_native 后端
 
-用有效槽对应的页号和行号索引赋值。
+用 PyTorch 索引赋值写入有效槽。
 
 ## 调用示例
 
@@ -50,8 +50,9 @@ qsa_store_cache_rows(cache, slot_mapping, rows, *, impl="auto")
 import torch
 from sgl_kernel_npu.operators.mem_cache import qsa_store_cache_rows
 
-cache = torch.zeros(4, 8, 1, 128, device="npu", dtype=torch.bfloat16)
-slots = torch.tensor([3, -1], device="npu")
+cache = torch.zeros(2, 4, 1, 128, device="npu", dtype=torch.bfloat16)
+slots = torch.tensor([5, -1], device=cache.device)
 rows = cache.new_ones((2, 128))
-qsa_store_cache_rows(cache, slots, rows, impl="triton")
+qsa_store_cache_rows(cache, slots, rows)
+assert cache[1, 1, 0, 0].item() == 1
 ```

@@ -2,7 +2,7 @@
 
 ## Hardware support
 
-| Backend | arch22 | arch35 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Unverified |
 | `torch_native` | Supported | Unverified |
@@ -15,33 +15,33 @@ from sgl_kernel_npu.operators.attention import qsa_sort_count_groups
 qsa_sort_count_groups(indices, *, impl="auto")
 ```
 
-The default selects Triton.
+The default, `auto`, selects `triton`.
 
 ## Description
 
-Sort nonnegative block IDs in ascending order. Count each valid input and pad unused slots with 16777215.
+Prepare each query's 512 block IDs for sparse attention. Sort valid IDs in ascending order, return their count, and fill remaining columns with 16777215. Duplicate IDs count separately.
 
 ## Parameters and return values
 
-Use tensors on the same NPU.
+All tensors are on the same NPU.
 
-| Parameter | Type and shape | Constraints |
+| Parameter | Type and shape | Meaning and constraints |
 | --- | --- | --- |
-| `indices` | int32 [T,512] | Contiguous. Negative entries are invalid. Supply unique valid IDs below 16777215 for GBSA. |
-| `impl` | str | `"auto"`, `"triton"`, `"torch_native"` |
+| `indices` | int32 [T, 512] | Contiguous. Negative IDs denote padding. For GBSA, supply distinct valid IDs below 16777215. |
+| `impl` | str | Keyword-only, one of `"auto"`, `"triton"`, `"torch_native"`. |
 
-| Return | Meaning |
+| Return value | Meaning |
 | --- | --- |
-| int32 [1,T,512] | Sorted IDs with padding. |
-| int32 [1,T] | Valid counts. |
+| int32 [1, T, 512] | Sorted and padded IDs with a leading singleton head dimension. |
+| int32 [1, T] | Number of nonnegative input IDs per query. |
 
-## Triton
+## triton backend
 
-Sort and count share one launch, processing eight rows per tile.
+Sorts the IDs and counts valid entries in one launch.
 
-## torch_native
+## torch_native backend
 
-Masks invalid entries, sorts the IDs and counts valid inputs.
+Uses PyTorch sort and an integer reduction.
 
 ## Example
 
@@ -49,6 +49,9 @@ Masks invalid entries, sorts the IDs and counts valid inputs.
 import torch
 from sgl_kernel_npu.operators.attention import qsa_sort_count_groups
 
-ids = torch.arange(511, -1, -1, device="npu", dtype=torch.int32)[None]
-blocks, counts = qsa_sort_count_groups(ids, impl="triton")
+ids = torch.full((1, 512), -1, device="npu", dtype=torch.int32)
+ids[0, :2] = ids.new_tensor([8, 2])
+blocks, counts = qsa_sort_count_groups(ids)
+assert blocks[0, 0, :3].tolist() == [2, 8, 16777215]
+assert counts.item() == 2
 ```

@@ -2,7 +2,7 @@
 
 ## Hardware support
 
-| Backend | arch22 | arch35 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Unverified |
 | `torch_native` | Supported | Unverified |
@@ -15,34 +15,34 @@ from sgl_kernel_npu.operators.attention import copy_qsa_fia_output
 copy_qsa_fia_output(result, selected, output, *, impl="auto")
 ```
 
-The default selects Triton.
+The default, `auto`, selects `triton`.
 
 ## Description
 
-Copy FIA results for selected rows and write zero for rows without any visible selection.
+Write FIA results back to the batch. For query t, output[t] = result[t] if selected[t] is true, otherwise output[t] = 0. This discards the dummy token used for empty mask rows.
 
 ## Parameters and return values
 
-Use tensors on the same NPU.
+All tensors are on the same NPU.
 
-| Parameter | Type and shape | Constraints |
+| Parameter | Type and shape | Meaning and constraints |
 | --- | --- | --- |
-| `result` | BF16/FP16 [T,H,D] | Contiguous FIA output. |
-| `selected` | bool [T] | Contiguous selection flags returned with the mask. |
-| `output` | Tensor [T,H,D] | Writable, same dtype as result. Supports strided, nonoverlapping rows. |
-| `impl` | str | `"auto"`, `"triton"`, `"torch_native"` |
+| `result` | BF16/FP16 [T, H, D] | Contiguous attention results indexed by query, head and feature. |
+| `selected` | bool [T] | Contiguous row flags returned by build_qsa_fia_mask. |
+| `output` | Tensor [T, H, D] | Writable destination matching result's dtype. Strided views must have nonoverlapping elements. |
+| `impl` | str | Keyword-only, one of `"auto"`, `"triton"`, `"torch_native"`. |
 
-| Return | Meaning |
+| Return value | Meaning |
 | --- | --- |
-| None | Writes output in place. |
+| None | Writes to output in place. |
 
-## Triton
+## triton backend
 
-Fuses selection and the strided copy.
+Copies selected rows and zeroes the others in one kernel.
 
-## torch_native
+## torch_native backend
 
-Uses torch.where and copies into output.
+Selects rows with torch.where and copies them into output.
 
 ## Example
 
@@ -50,8 +50,9 @@ Uses torch.where and copies into output.
 import torch
 from sgl_kernel_npu.operators.attention import copy_qsa_fia_output
 
-x = torch.ones(2, 4, 256, device="npu", dtype=torch.bfloat16)
-selected = torch.tensor([True, False], device="npu")
-out = torch.empty_like(x)
-copy_qsa_fia_output(x, selected, out, impl="triton")
+result = torch.ones(2, 3, 256, dtype=torch.bfloat16, device="npu")
+selected = torch.tensor([True, False], device=result.device)
+out = torch.empty_like(result)
+copy_qsa_fia_output(result, selected, out)
+assert out[:, 0, 0].tolist() == [1, 0]
 ```

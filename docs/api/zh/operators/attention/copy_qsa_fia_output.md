@@ -2,10 +2,10 @@
 
 ## 芯片支持
 
-| 后端 | arch22 | arch35 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 待验证 |
-| `torch_native` | 支持 | 待验证 |
+| `triton` | 支持 | 未验证 |
+| `torch_native` | 支持 | 未验证 |
 
 ## 函数原型
 
@@ -15,34 +15,34 @@ from sgl_kernel_npu.operators.attention import copy_qsa_fia_output
 copy_qsa_fia_output(result, selected, output, *, impl="auto")
 ```
 
-默认使用 Triton。
+`auto` 默认选择 `triton`。
 
 ## 功能说明
 
-有有效选择的行复制 FIA 输出，空行写零。
+将 FIA 输出写回批次。selected[t] 为真时写入 result[t]，为假时整行写零，以丢弃空掩码行的占位 token 结果。
 
 ## 参数与返回值
 
-输入、输出和工作区位于同一颗 NPU。
+所有张量位于同一 NPU。
 
-| 参数 | 类型与形状 | 约束 |
+| 参数 | 类型与形状 | 含义与约束 |
 | --- | --- | --- |
-| `result` | BF16/FP16 [T,H,D] | 连续的 FIA 输出。 |
-| `selected` | bool [T] | 生成掩码时返回的有效行标志，连续。 |
-| `output` | Tensor [T,H,D] | 可写，类型与 result 相同。支持有步长且不重叠的视图。 |
-| `impl` | str | `"auto"`, `"triton"`, `"torch_native"` |
+| `result` | BF16/FP16 [T, H, D] | 连续的 attention 输出，三维依次为 query、头、特征。 |
+| `selected` | bool [T] | build_qsa_fia_mask 返回的连续行标记。 |
+| `output` | Tensor [T, H, D] | 与 result 同 dtype 的可写目标，支持各元素互不重叠的跨步视图。 |
+| `impl` | str | 仅限关键字，可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 含义 |
 | --- | --- |
 | None | 原地写入 output。 |
 
-## Triton
+## triton 后端
 
-合并行选择和带步长写入。
+在一次调用中复制有效行并清零其余行。
 
-## torch_native
+## torch_native 后端
 
-用 torch.where 选择，再复制到 output。
+用 torch.where 选择行，再写入 output。
 
 ## 调用示例
 
@@ -50,8 +50,9 @@ copy_qsa_fia_output(result, selected, output, *, impl="auto")
 import torch
 from sgl_kernel_npu.operators.attention import copy_qsa_fia_output
 
-x = torch.ones(2, 4, 256, device="npu", dtype=torch.bfloat16)
-selected = torch.tensor([True, False], device="npu")
-out = torch.empty_like(x)
-copy_qsa_fia_output(x, selected, out, impl="triton")
+result = torch.ones(2, 3, 256, dtype=torch.bfloat16, device="npu")
+selected = torch.tensor([True, False], device=result.device)
+out = torch.empty_like(result)
+copy_qsa_fia_output(result, selected, out)
+assert out[:, 0, 0].tolist() == [1, 0]
 ```

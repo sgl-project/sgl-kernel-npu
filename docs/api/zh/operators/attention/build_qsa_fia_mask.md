@@ -2,10 +2,10 @@
 
 ## 芯片支持
 
-| 后端 | arch22 | arch35 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 待验证 |
-| `torch_native` | 支持 | 待验证 |
+| `triton` | 支持 | 未验证 |
+| `torch_native` | 支持 | 未验证 |
 
 ## 函数原型
 
@@ -15,48 +15,47 @@ from sgl_kernel_npu.operators.attention import build_qsa_fia_mask
 build_qsa_fia_mask(compact_indices, visible_lens, kv_length, mask_width, workspace, *, impl="auto")
 ```
 
-默认使用 Triton。
+`auto` 默认选择 `triton`。
 
 ## 功能说明
 
-放开选中的完整四 token 块和末尾可见的 1 至 3 个 token。空行临时允许看 token 0，并返回 False 标志供 FIA 输出清零。
+将逻辑块号转换为 FIA 的 token 掩码。将可见长度 L 限制在 [0, kv_length] 内，放行所有选中且块号小于 L // 4 的完整四元块，再放行位置 4 * (L // 4) 到 L − 1 的尾部 token。若该行没有选中 token，仅放行位置 0，并返回 False 标记供调用方清零输出。
 
 ## 参数与返回值
 
-输入、输出和工作区位于同一颗 NPU。
+所有张量位于同一 NPU。
 
-| 参数 | 类型与形状 | 约束 |
+| 参数 | 类型与形状 | 含义与约束 |
 | --- | --- | --- |
-| `compact_indices` | int32 [T,K] | 逻辑块号。忽略无效或尚未完整可见的块。 |
-| `visible_lens` | int32/int64 [T] | 连续，裁剪至 [0,kv_length]。 |
-| `kv_length` | int | KV 长度，正整数。 |
-| `mask_width` | int | 含填充的宽度，至少为 kv_length。 |
-| `workspace` | QSAFIAMaskWorkspace | 与输入同设备，至少容纳 T 行、T × 向上对齐到 32 的 mask_width 字节，以及向上对齐到 8 的 K+1 个更新列。同一流内顺序复用。 |
-| `impl` | str | `"auto"`, `"triton"`, `"torch_native"` |
+| `compact_indices` | int32 [T, K] | 每个 query 一行，跳过负数及不可见的块号。 |
+| `visible_lens` | int32/int64 [T] | 连续的各行可见 token 数。 |
+| `kv_length` | int | KV 的实际 token 数，须为正数。 |
+| `mask_width` | int | 含补齐位置的输出列数，至少为 kv_length。 |
+| `workspace` | QSAFIAMaskWorkspace | 在输入设备分配，至少容纳 T 行、T * round_up(mask_width, 32) 字节掩码和 round_up(K + 1, 8) 个更新列。 |
+| `impl` | str | 仅限关键字，可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 含义 |
 | --- | --- |
-| bool [T,mask_width] | True 表示屏蔽。与工作区共用存储，下次使用时覆盖。 |
-| bool [T] | True 表示有真实选择。与工作区共用存储。 |
+| bool [T, mask_width] | True 表示屏蔽此 token；复用工作区会覆盖这个视图。 |
+| bool [T] | True 表示该行确实选中了 token。复用工作区前请消费结果。 |
 
-## Triton
+## triton 后端
 
-初始化掩码字，生成各行更新位置并散写到掩码。
+在当前流写入调用方的工作区。请在同一流按顺序复用。
 
-## torch_native
+## torch_native 后端
 
-根据可见 token 和块号直接构造布尔掩码。
+用 PyTorch 索引生成相同的布尔掩码。
 
 ## 调用示例
 
 ```python
 import torch
-from sgl_kernel_npu.operators.attention import build_qsa_fia_mask
+from sgl_kernel_npu.operators.attention import QSAFIAMaskWorkspace, build_qsa_fia_mask
 
-from sgl_kernel_npu.operators.attention import QSAFIAMaskWorkspace
-
-ids = torch.tensor([[1, -1]], dtype=torch.int32, device="npu")
-lens = torch.tensor([10], dtype=torch.int32, device="npu")
-scratch = QSAFIAMaskWorkspace(ids.device, 1, 32, 8)
-mask, selected = build_qsa_fia_mask(ids, lens, 10, 32, scratch, impl="triton")
+ids = torch.tensor([[1, -1]], device="npu", dtype=torch.int32)
+visible = ids.new_tensor([10])
+workspace = QSAFIAMaskWorkspace(ids.device, 1, 32, 8)
+mask, selected = build_qsa_fia_mask(ids, visible, 10, 32, workspace)
+assert (~mask[0]).nonzero().flatten().tolist() == [4, 5, 6, 7, 8, 9]
 ```

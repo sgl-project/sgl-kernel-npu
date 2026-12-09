@@ -2,7 +2,7 @@
 
 ## Hardware support
 
-| Backend | arch22 | arch35 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Unverified |
 | `torch_native` | Supported | Unverified |
@@ -15,34 +15,34 @@ from sgl_kernel_npu.operators.mem_cache import qsa_store_cache_rows
 qsa_store_cache_rows(cache, slot_mapping, rows, *, impl="auto")
 ```
 
-The default selects Triton.
+The default, `auto`, selects `triton`.
 
 ## Description
 
-Pair rows and flattened slot IDs up to the shorter input. Skip slots outside [0,P*S).
+Write row i to cache[s // S, s % S, 0] where s is its flattened slot ID. Pair rows and slots up to the shorter length. Skip negative or out-of-capacity IDs and preserve all other cache entries.
 
 ## Parameters and return values
 
-Use tensors on the same NPU.
+All tensors are on the same NPU.
 
-| Parameter | Type and shape | Constraints |
+| Parameter | Type and shape | Meaning and constraints |
 | --- | --- | --- |
-| `cache` | Tensor [P,S,1,D] | Writable, nonempty paged cache. BF16 keys or int64 positions. |
-| `slot_mapping` | int32/int64 | Flattened slot IDs. Live destinations must be unique. |
-| `rows` | Tensor [N,D] / [N,1,D] | Same dtype as cache. |
-| `impl` | str | `"auto"`, `"triton"`, `"torch_native"` |
+| `cache` | Tensor [P, S, 1, D] | Writable nonempty cache, P pages of S slots. Strided pages are supported. |
+| `slot_mapping` | int32/int64 tensor | Flattened in row order. Valid destinations must be unique. |
+| `rows` | Tensor [N, D] / [N, 1, D] | Same dtype as cache, e.g. BF16 keys of width 128 or int64 coordinates of width 3. |
+| `impl` | str | Keyword-only, one of `"auto"`, `"triton"`, `"torch_native"`. |
 
-| Return | Meaning |
+| Return value | Meaning |
 | --- | --- |
-| None | Updates cache in place. |
+| None | Writes to cache in place. |
 
-## Triton
+## triton backend
 
-Uses the actual strides of the paged cache.
+Uses the destination page, slot and feature strides when writing rows.
 
-## torch_native
+## torch_native backend
 
-Uses masked indexing with page and row coordinates.
+Uses PyTorch indexed assignment for valid slots.
 
 ## Example
 
@@ -50,8 +50,9 @@ Uses masked indexing with page and row coordinates.
 import torch
 from sgl_kernel_npu.operators.mem_cache import qsa_store_cache_rows
 
-cache = torch.zeros(4, 8, 1, 128, device="npu", dtype=torch.bfloat16)
-slots = torch.tensor([3, -1], device="npu")
+cache = torch.zeros(2, 4, 1, 128, device="npu", dtype=torch.bfloat16)
+slots = torch.tensor([5, -1], device=cache.device)
 rows = cache.new_ones((2, 128))
-qsa_store_cache_rows(cache, slots, rows, impl="triton")
+qsa_store_cache_rows(cache, slots, rows)
+assert cache[1, 1, 0, 0].item() == 1
 ```
