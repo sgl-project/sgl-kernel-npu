@@ -1,0 +1,3 @@
+# Preserve the style and include order of the imported CANN source.
+DisableFormat: true
+SortIncludes: Never
