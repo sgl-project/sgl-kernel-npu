@@ -752,7 +752,7 @@ def test_verify_and_commit_extended_scenarios(
 def test_fused_gdn_verify_fp32_k16_falls_back_cleanly():
     """FP32 SSM with k_ver > 8 exceeds UB; guard must reject it and auto must fall back."""
     B, k_ver, nk, nv, d = 2, 16, 4, 8, 128
-    qkvz, ba, cw, cs, ssm, alog, dtb, nw, cidx, qsl = _make_verify_inputs(
+    qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
         B, k_ver, nk, nv, d=d, seed=99
     )
     ssm = ssm.to(torch.float32)
@@ -761,7 +761,7 @@ def test_fused_gdn_verify_fp32_k16_falls_back_cleanly():
         ba,
         cw,
         cs,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -778,7 +778,7 @@ def test_fused_gdn_verify_fp32_k16_falls_back_cleanly():
         ba,
         cw,
         cs_auto,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,
@@ -797,7 +797,7 @@ def test_fused_gdn_verify_fp32_k16_falls_back_cleanly():
         ba,
         cw,
         cs_ref,
-        alog,
+        a_log,
         dtb,
         ssm,
         cidx,

@@ -4,6 +4,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 import torch.nn.functional as F
+
 from tests.python.utils.common import (
     get_skip_acc_check,
     get_test_impls,
@@ -429,25 +430,25 @@ def test_can_run_fused_gdn_prefill_rejects_mismatched_shapes():
     qkv = torch.empty((t_tot, (2 * nk + nv) * d), dtype=torch.bfloat16, device=dev)
     a = torch.empty((t_tot, nv), dtype=torch.bfloat16, device=dev)
     b = torch.empty((t_tot, nv), dtype=torch.bfloat16, device=dev)
-    alog = torch.empty((nv,), dtype=torch.float32, device=dev)
+    a_log = torch.empty((nv,), dtype=torch.float32, device=dev)
     dtb = torch.empty((nv,), dtype=torch.bfloat16, device=dev)
     ssm = torch.empty((4, nv, d, d), dtype=torch.bfloat16, device=dev)
     cidx = torch.tensor([0, 1], dtype=torch.int32, device=dev)
     cu = torch.tensor([0, 8, 16], dtype=torch.int32, device=dev)
 
-    assert can_run_fused_gdn_prefill(qkv, a, b, alog, dtb, ssm, cidx, cu, nk, nv)
+    assert can_run_fused_gdn_prefill(qkv, a, b, a_log, dtb, ssm, cidx, cu, nk, nv)
     assert not can_run_fused_gdn_prefill(
-        qkv, a[:-1].contiguous(), b, alog, dtb, ssm, cidx, cu, nk, nv
+        qkv, a[:-1].contiguous(), b, a_log, dtb, ssm, cidx, cu, nk, nv
     )
     assert not can_run_fused_gdn_prefill(
-        qkv, a, b[:, :-1].contiguous(), alog, dtb, ssm, cidx, cu, nk, nv
+        qkv, a, b[:, :-1].contiguous(), a_log, dtb, ssm, cidx, cu, nk, nv
     )
     assert not can_run_fused_gdn_prefill(
-        qkv, a, b, alog[:-1].contiguous(), dtb, ssm, cidx, cu, nk, nv
+        qkv, a, b, a_log[:-1].contiguous(), dtb, ssm, cidx, cu, nk, nv
     )
     assert not can_run_fused_gdn_prefill(
-        qkv, a, b, alog, dtb[:-1].contiguous(), ssm, cidx, cu, nk, nv
+        qkv, a, b, a_log, dtb[:-1].contiguous(), ssm, cidx, cu, nk, nv
     )
     assert not can_run_fused_gdn_prefill(
-        qkv, a, b, alog, dtb, ssm, cidx[:-1].contiguous(), cu, nk, nv
+        qkv, a, b, a_log, dtb, ssm, cidx[:-1].contiguous(), cu, nk, nv
     )
