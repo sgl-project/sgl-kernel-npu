@@ -43,9 +43,12 @@ def ssd_chunk_cumsum_fwd(
     """Return (cumulative A * dt, transformed dt) as FP32 [B, H, C, K].
 
     dt is [B, L, H]. A and optional dt_bias are [H]. Apply bias, optional
-    softplus and dt_limit in order. The default implementation is Triton.
+    softplus and dt_limit in order. chunk_size must be between 1 and 512.
+    The default implementation is Triton.
     """
-    assert chunk_size > 0 and dt.ndim == 3 and A.shape == (dt.shape[-1],)
+    if not 0 < chunk_size <= 512:
+        raise ValueError("chunk_size must be between 1 and 512")
+    assert dt.ndim == 3 and A.shape == (dt.shape[-1],)
     assert dt_bias is None or dt_bias.shape == A.shape
 
     return get_impl_by_name("mamba.ssd_chunk_cumsum_fwd", impl)(

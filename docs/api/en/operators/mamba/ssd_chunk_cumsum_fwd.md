@@ -34,7 +34,7 @@ Tensors reside on the same NPU. Ordinary strided views are supported.
 | --- | --- | --- | --- |
 | `dt` | floating Tensor | required | `[B, L, H]` token step sizes |
 | `A` | floating Tensor | required | `[H]` state decay coefficients |
-| `chunk_size` | int | required | Positive chunk length `K`. The launch supports tested non-power-of-two lengths such as 96. |
+| `chunk_size` | int | required | Chunk length `K` in [1, 512]. Non-power-of-two lengths such as 96 are supported. |
 | `dt_bias` | floating Tensor | `None` | `[H]` bias applied before softplus |
 | `dt_softplus` | bool | `False` | Enable FP32 softplus with threshold 20 |
 | `dt_limit` | pair of floats | `(0.0, +inf)` | Lower and upper clamp bounds |

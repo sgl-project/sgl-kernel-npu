@@ -58,6 +58,31 @@ def test_ssd_cumsum_late_step_preserves_prefix(late_step):
     torch.testing.assert_close(decay.cpu(), expected, atol=0, rtol=1e-6)
 
 
+@pytest.mark.parametrize("chunk_size", [0, 513, 65536])
+@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+def test_ssd_chunk_cumsum_rejects_unsupported_chunk_size(chunk_size, impl):
+    from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
+
+    dt = torch.ones((1, 1, 1), dtype=torch.float32, device="npu")
+    A = -torch.ones(1, dtype=torch.float32, device="npu")
+    with pytest.raises(ValueError, match="chunk_size must be between 1 and 512"):
+        ssd_chunk_cumsum_fwd(dt, A, chunk_size, impl=impl)
+
+
+@pytest.mark.parametrize("dt_dtype", [torch.float32, torch.bfloat16])
+def test_ssd_chunk_cumsum_max_chunk_size(dt_dtype):
+    from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
+
+    dt = torch.ones((1, 513, 8), dtype=dt_dtype, device="npu")
+    A = -torch.full((8,), 0.125, dtype=torch.float32, device="npu")
+    bias = torch.full((8,), 0.25, dtype=torch.float32, device="npu")
+    options = {"dt_bias": bias, "dt_softplus": True}
+    actual = ssd_chunk_cumsum_fwd(dt, A, 512, impl="auto", **options)
+    expected = ssd_chunk_cumsum_fwd(dt, A, 512, impl="torch_native", **options)
+    for got, want in zip(actual, expected, strict=True):
+        torch.testing.assert_close(got, want, rtol=2e-4, atol=2e-5)
+
+
 def generate_bmm_data(shape, mask, strided):
     batch, seqlen, groups, width, _ = shape
     torch.npu.manual_seed(42)
@@ -101,16 +126,32 @@ def test_ssd_bmm(shape, mode):
         (torch.float32, torch.float32),
         (torch.float16, torch.float16),
         (torch.float32, torch.bfloat16),
+        (torch.float16, torch.bfloat16),
     ],
 )
 def test_ssd_bmm_dot_dtype(a_dtype, b_dtype):
     from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
 
-    # Small integer operands make both promotion and output dtype observable.
-    a, b, _ = generate_bmm_data((1, 63, 0, 32, 64), False, False)
-    a = a.float().round().to(a_dtype)
-    b = b.float().round().to(b_dtype)
-    check_accuracy(ssd_bmm_chunk_fwd, (a, b, 64), standard=FP32)
+    if (a_dtype, b_dtype) == (torch.float16, torch.bfloat16):
+        # FP16 preserves this increment, while conversion to BF16 rounds it to 1.
+        a = torch.zeros((1, 1, 32), dtype=a_dtype, device="npu")
+        b = torch.zeros((1, 1, 32), dtype=b_dtype, device="npu")
+        a[0, 0, 0] = 1 + 2**-9
+        b[0, 0, 0] = 1
+        for impl in get_test_impls():
+            require_test_impl(ssd_bmm_chunk_fwd, impl)
+            result = ssd_bmm_chunk_fwd(a, b, 64, output_dtype=torch.float32, impl=impl)
+            torch.testing.assert_close(
+                result[0, 0, 0, 0].cpu(),
+                torch.tensor(1.0, device="cpu"),
+                rtol=0,
+                atol=0,
+            )
+    else:
+        a, b, _ = generate_bmm_data((1, 63, 0, 32, 64), False, False)
+        a = a.float().round().to(a_dtype)
+        b = b.float().round().to(b_dtype)
+        check_accuracy(ssd_bmm_chunk_fwd, (a, b, 64), standard=FP32)
 
 
 def generate_state_data(shape, mode):
