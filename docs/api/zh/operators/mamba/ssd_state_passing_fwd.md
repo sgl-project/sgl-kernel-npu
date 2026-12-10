@@ -6,8 +6,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 不支持 |
-| `torch_native` | 支持 | 不支持 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数签名
 
@@ -39,7 +39,7 @@ def ssd_state_passing_fwd(
 | `chunk_size` | int | `None` | 省略时取 `dA_cumsum.shape[-1]` |
 | `out_dtype` | torch.dtype | `None` | 入口状态的 dtype，默认取 `states.dtype` |
 | `is_cont_batched` | bool | `False` | 按 packed 请求解释初态 |
-| `chunk_offsets` | 整数 Tensor | `None` | 一维逻辑 chunk 起点在物理 chunk 内的偏移。packed 热启动时为兼容 SGLang 接口而必填。两个后端都从 `seq_idx` 推导偏移。 |
+| `chunk_offsets` | 整数 Tensor | `None` | 兼容参数；两个后端均从 `seq_idx` 推导偏移。 |
 | `impl` | str | `auto` | `auto`、`triton` 或 `torch_native` |
 
 ## 返回值

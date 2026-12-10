@@ -166,20 +166,21 @@ def _state_passing_fwd(
     final_states = torch.empty(
         (batch, nheads, dim), device=states.device, dtype=torch.float32
     )
-    if nchunks == 0:
-        if initial_states is None:
-            return out, final_states.zero_()
-        start = initial_states[:1] if is_cont_batched else initial_states
-        return out, final_states.copy_(start)
     if final_states.numel() == 0:
         return out, final_states
+    if nchunks == 0:
+        if initial_states is None:
+            final_states.zero_()
+        elif is_cont_batched:
+            final_states.copy_(initial_states[0])
+        else:
+            final_states.copy_(initial_states)
+        return out, final_states
 
-    # Use smaller tiles for strided loads to fit the unified buffer.
-    unit_stride = states.stride(-1) == 1 and (
-        initial_states is None or initial_states.stride(-1) == 1
-    )
-    max_block = 8192 if unit_stride else 512
-    block_size = min(max_block, triton.next_power_of_2(dim))
+    states = states.contiguous()
+    if initial_states is not None:
+        initial_states = initial_states.contiguous()
+    block_size = min(8192, triton.next_power_of_2(dim))
     grid = (triton.cdiv(dim, block_size), batch, nheads)
     with torch.get_device_module(states.device).device(states.device.index):
         _state_passing_fwd_kernel[grid](

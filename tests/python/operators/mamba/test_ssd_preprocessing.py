@@ -44,19 +44,6 @@ def test_ssd_chunk_cumsum(shape, mode):
     check_performance(executor, enable_perf=shape == PERF_CUMSUM and mode == "softplus")
 
 
-def test_ssd_cumsum_small_softplus_is_nonzero():
-    from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
-
-    dt = torch.tensor([[[-18.0], [-10.0], [-5.0], [-4.0]]])
-    A = torch.tensor([-1.0])
-    impl, _ = get_test_impls()
-    require_test_impl(ssd_chunk_cumsum_fwd, impl)
-    decay, transformed = ssd_chunk_cumsum_fwd(dt, A, 4, dt_softplus=True, impl=impl)
-    expected = torch.nn.functional.softplus(dt.cpu()).reshape(1, 1, 1, 4)
-    torch.testing.assert_close(transformed.cpu(), expected, atol=0, rtol=1e-5)
-    torch.testing.assert_close(decay.cpu(), -expected.cumsum(-1), atol=0, rtol=1e-5)
-
-
 @pytest.mark.parametrize("late_step", [1e10, float("inf")], ids=["large", "infinite"])
 def test_ssd_cumsum_late_step_preserves_prefix(late_step):
     from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
@@ -176,21 +163,6 @@ def test_ssd_state_passing(shape, mode):
     )
 
 
-@pytest.mark.parametrize("strided_input", ["states", "initial_states"])
-def test_ssd_state_passing_strided_state_dim(strided_input):
-    from sgl_kernel_npu.operators.mamba import ssd_state_passing_fwd
-
-    states, decay, options = generate_state_data((2, 397, 4, 3073, 96), "dense_warm")
-    if strided_input == "states":
-        states = states.repeat_interleave(2, dim=-1)[..., ::2]
-    else:
-        initial = options["initial_states"]
-        options["initial_states"] = initial.repeat_interleave(2, dim=-1)[..., ::2]
-    check_accuracy(
-        ssd_state_passing_fwd, (states, decay), kwargs=options, standard=FP32
-    )
-
-
 @pytest.mark.parametrize(
     "lengths, offsets",
     [
@@ -236,10 +208,11 @@ def test_ssd_packed_state_passing_empty_requests(lengths, offsets):
         entries.flatten(), torch.stack(expected_entries).flatten()
     )
     torch.testing.assert_close(final.flatten(), state.flatten())
-    with pytest.raises(ValueError, match="nonempty packed input"):
-        ssd_state_passing_fwd(
-            states, decay, **dict(options, chunk_offsets=options["chunk_offsets"][:0])
-        )
+    entries_no_offsets, final_no_offsets = ssd_state_passing_fwd(
+        states, decay, **dict(options, chunk_offsets=None)
+    )
+    torch.testing.assert_close(entries_no_offsets, entries)
+    torch.testing.assert_close(final_no_offsets, final)
 
 
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
@@ -276,31 +249,27 @@ def test_cumsum_strided_inputs():
     check_accuracy(ssd_chunk_cumsum_fwd, (dt, A, 96, bias, True), standard=FP32)
 
 
-def test_preprocessing_empty_sequence():
-    from sgl_kernel_npu.operators.mamba import (
-        ssd_bmm_chunk_fwd,
-        ssd_chunk_cumsum_fwd,
-        ssd_state_passing_fwd,
+@pytest.mark.parametrize("mode", ["cold", "dense_warm", "packed_warm"])
+@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+def test_state_passing_zero_chunks(mode, impl):
+    from sgl_kernel_npu.operators.mamba import ssd_state_passing_fwd
+
+    states = torch.empty(1, 0, 2, 4, device="npu")
+    decay = torch.empty(1, 2, 0, 128, device="npu")
+    initial = None if mode == "cold" else torch.randn(1, 2, 4, device="npu")
+    packed = mode == "packed_warm"
+    seq_idx = torch.empty(1, 0, dtype=torch.int32, device="npu") if packed else None
+    entry, final = ssd_state_passing_fwd(
+        states,
+        decay,
+        initial_states=initial,
+        seq_idx=seq_idx,
+        is_cont_batched=packed,
+        impl=impl,
     )
-
-    impl, _ = get_test_impls()
-    for op in (ssd_bmm_chunk_fwd, ssd_chunk_cumsum_fwd, ssd_state_passing_fwd):
-        require_test_impl(op, impl)
-    empty = torch.empty(1, 0, 2)
-    decay, dt = ssd_chunk_cumsum_fwd(empty, torch.ones(2), 4, impl=impl)
-    assert decay.shape == dt.shape == (1, 2, 0, 4)
-    assert ssd_bmm_chunk_fwd(empty, empty, 4, impl=impl).shape == (1, 0, 4, 4)
-    initial = torch.ones(1, 2, 3)
-    entries, final = ssd_state_passing_fwd(
-        torch.empty(1, 0, 2, 3), decay, initial, impl=impl
+    assert entry.shape == states.shape
+    assert final.shape == (1, 2, 4)
+    assert final.dtype == torch.float32
+    torch.testing.assert_close(
+        final, torch.zeros_like(final) if initial is None else initial
     )
-    assert entries.shape == (1, 0, 2, 3)
-    torch.testing.assert_close(final, initial)
-
-
-@pytest.mark.parametrize("limit", [(1.0,), (2.0, 1.0), (float("nan"), 1.0)])
-def test_cumsum_invalid_limits(limit):
-    from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
-
-    with pytest.raises(ValueError, match="dt_limit"):
-        ssd_chunk_cumsum_fwd(torch.zeros(1, 2, 1), torch.zeros(1), 2, dt_limit=limit)

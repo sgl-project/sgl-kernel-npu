@@ -6,8 +6,8 @@ Compute the chunk-local pairwise products used by the Mamba2 SSD scan.
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Unsupported |
-| `torch_native` | Supported | Unsupported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Function Signature
 

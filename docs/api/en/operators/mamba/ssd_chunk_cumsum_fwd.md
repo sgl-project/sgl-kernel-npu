@@ -6,8 +6,8 @@ Transform the token step sizes and compute the cumulative state decay used by Ma
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Unsupported |
-| `torch_native` | Supported | Unsupported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Function Signature
 

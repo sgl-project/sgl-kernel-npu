@@ -95,7 +95,6 @@ def _bmm_chunk_fwd_kernel(
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
     if HAS_SEQ_IDX:
-        chunk_size_limit = min(chunk_size, seqlen - pid_c * chunk_size)
         seq_idx_m = tl.load(
             seq_idx_ptr + offs_m * stride_seq_idx_seqlen,
             mask=offs_m < chunk_size_limit,
@@ -162,9 +161,9 @@ def _bmm_chunk_fwd(a, b, chunk_size, seq_idx=None, causal=False, output_dtype=No
             else tl.float32
         )
     )
-    if chunk_size >= 128 and k >= 64 and dot_dtype in (tl.bfloat16, tl.float16):
+    if dot_dtype in (tl.bfloat16, tl.float16):
         block_m = block_n = 128
-        block_k = 128 if k > 64 else 64
+        block_k = 64
         num_warps = 4
     else:
         block_m = block_n = 64

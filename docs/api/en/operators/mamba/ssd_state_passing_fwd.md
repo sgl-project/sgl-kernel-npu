@@ -6,8 +6,8 @@ Propagate recurrent states between physical chunks of Mamba2 SSD prefill.
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Unsupported |
-| `torch_native` | Supported | Unsupported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Function Signature
 
@@ -39,7 +39,7 @@ Tensors reside on the same NPU. Ordinary strided views are supported.
 | `chunk_size` | int | `None` | Inferred from `dA_cumsum.shape[-1]` when omitted |
 | `out_dtype` | torch.dtype | `None` | Entry-state dtype, defaults to `states.dtype` |
 | `is_cont_batched` | bool | `False` | Enable packed interpretation of initial states |
-| `chunk_offsets` | integer Tensor | `None` | 1-D logical-chunk start offsets within each physical chunk. Required for packed warm starts to match the SGLang API. Both backends derive the offsets from `seq_idx`. |
+| `chunk_offsets` | integer Tensor | `None` | Compatibility parameter; both backends derive offsets from `seq_idx`. |
 | `impl` | str | `auto` | `auto`, `triton`, or `torch_native` |
 
 ## Return values
