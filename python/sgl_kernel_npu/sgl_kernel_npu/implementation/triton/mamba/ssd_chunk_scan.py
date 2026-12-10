@@ -21,8 +21,8 @@ def _load_previous_states(
     HAS_INITSTATES: tl.constexpr,
     stride_states_hdim: tl.constexpr,
     stride_states_dstate: tl.constexpr,
-    stride_init_states_batch: tl.constexpr,
-    stride_init_states_head: tl.constexpr,
+    stride_init_states_batch,
+    stride_init_states_head,
     stride_init_states_hdim: tl.constexpr,
     stride_init_states_dstate: tl.constexpr,
 ):
@@ -68,89 +68,79 @@ def _chunk_scan_fwd_kernel(
     chunk_size: tl.constexpr,
     hdim: tl.constexpr,
     dstate: tl.constexpr,
-    stride_cb_batch: tl.constexpr,
-    stride_cb_chunk: tl.constexpr,
-    stride_cb_head: tl.constexpr,
+    stride_cb_batch,
+    stride_cb_chunk,
+    stride_cb_head,
     stride_cb_csize_m: tl.constexpr,
     stride_cb_csize_k: tl.constexpr,
-    stride_x_batch: tl.constexpr,
-    stride_x_seqlen: tl.constexpr,
-    stride_x_head: tl.constexpr,
+    stride_x_batch,
+    stride_x_seqlen,
+    stride_x_head,
     stride_x_hdim: tl.constexpr,
-    stride_z_batch: tl.constexpr,
-    stride_z_seqlen: tl.constexpr,
-    stride_z_head: tl.constexpr,
+    stride_z_batch,
+    stride_z_seqlen,
+    stride_z_head,
     stride_z_hdim: tl.constexpr,
-    stride_out_batch: tl.constexpr,
-    stride_out_seqlen: tl.constexpr,
-    stride_out_head: tl.constexpr,
+    stride_out_batch,
+    stride_out_seqlen,
+    stride_out_head,
     stride_out_hdim: tl.constexpr,
-    stride_out_x_batch: tl.constexpr,
-    stride_out_x_seqlen: tl.constexpr,
-    stride_out_x_head: tl.constexpr,
+    stride_out_x_batch,
+    stride_out_x_seqlen,
+    stride_out_x_head,
     stride_out_x_hdim: tl.constexpr,
-    stride_dt_batch: tl.constexpr,
-    stride_dt_chunk: tl.constexpr,
-    stride_dt_head: tl.constexpr,
+    stride_dt_batch,
+    stride_dt_chunk,
+    stride_dt_head,
     stride_dt_csize: tl.constexpr,
-    stride_dA_cs_batch: tl.constexpr,
-    stride_dA_cs_chunk: tl.constexpr,
-    stride_dA_cs_head: tl.constexpr,
+    stride_dA_cs_batch,
+    stride_dA_cs_chunk,
+    stride_dA_cs_head,
     stride_dA_cs_csize: tl.constexpr,
-    stride_seq_idx_batch: tl.constexpr,
-    stride_seq_idx_seqlen: tl.constexpr,
-    stride_C_batch: tl.constexpr,
-    stride_C_seqlen: tl.constexpr,
-    stride_C_head: tl.constexpr,
+    stride_seq_idx_batch,
+    stride_seq_idx_seqlen,
+    stride_C_batch,
+    stride_C_seqlen,
+    stride_C_head,
     stride_C_dstate: tl.constexpr,
-    stride_states_batch: tl.constexpr,
-    stride_states_chunk: tl.constexpr,
-    stride_states_head: tl.constexpr,
+    stride_states_batch,
+    stride_states_chunk,
+    stride_states_head,
     stride_states_hdim: tl.constexpr,
     stride_states_dstate: tl.constexpr,
-    stride_init_states_batch: tl.constexpr,
-    stride_init_states_head: tl.constexpr,
+    stride_init_states_batch,
+    stride_init_states_head,
     stride_init_states_hdim: tl.constexpr,
     stride_init_states_dstate: tl.constexpr,
-    stride_D_head: tl.constexpr,
-    IS_CAUSAL: tl.constexpr,
+    stride_D_head,
     HAS_D: tl.constexpr,
     D_HAS_HDIM: tl.constexpr,
     HAS_Z: tl.constexpr,
     HAS_SEQ_IDX: tl.constexpr,
-    BLOCK_SIZE_DSTATE: tl.constexpr,
     HAS_INITSTATES: tl.constexpr,
-    FULL_CHUNK: tl.constexpr,
-    WIDE_OFFSETS: tl.constexpr,
-    c_base,
     BLOCK_SIZE_M: tl.constexpr,
     BLOCK_SIZE_N: tl.constexpr,
     BLOCK_SIZE_K: tl.constexpr,
+    STATE_TILE_K: tl.constexpr,
 ):
     pid_bc = tl.program_id(axis=1).to(tl.int64)
     pid_c = pid_bc // batch
     pid_b = pid_bc - pid_c * batch
     pc = pid_c
-    if FULL_CHUNK or not HAS_INITSTATES:
-        c_idx = c_base + pid_c
-        c_off = 0
+    if not HAS_INITSTATES:
+        c_idx = pid_c
+        c_off = tl.full((), 0, tl.int64)
     else:
         c_idx = tl.load(chunk_indices_ptr + pc)
         c_off = tl.load(chunk_offsets_ptr + pc)
 
-    pid_h = tl.program_id(axis=2)
-    if WIDE_OFFSETS:
-        pid_h = pid_h.to(tl.int64)
+    pid_h = tl.program_id(axis=2).to(tl.int64)
     num_pid_n = tl.cdiv(hdim, BLOCK_SIZE_N)
     pid_m = tl.program_id(axis=0) // num_pid_n
     pid_n = tl.program_id(axis=0) % num_pid_n
 
-    chunk_address = c_idx
-    offset_address = c_off
-    if WIDE_OFFSETS:
-        chunk_address = c_idx.to(tl.int64)
-        if HAS_INITSTATES and not FULL_CHUNK:
-            offset_address = c_off.to(tl.int64)
+    chunk_address = c_idx.to(tl.int64)
+    offset_address = c_off.to(tl.int64)
 
     # Rebase pointers to the pseudo-chunk start.
     cb_ptr += (
@@ -213,10 +203,7 @@ def _chunk_scan_fwd_kernel(
     )
     init_row = tl.full((), -1, tl.int64)
 
-    if FULL_CHUNK:
-        chunk_size_limit = chunk_size
-    else:
-        chunk_size_limit = min(chunk_size, seqlen - c_idx * chunk_size)
+    chunk_size_limit = min(chunk_size, seqlen - c_idx * chunk_size)
     if HAS_SEQ_IDX:
         seq_idx_ptr += (
             pid_b * stride_seq_idx_batch
@@ -276,13 +263,8 @@ def _chunk_scan_fwd_kernel(
 
     acc = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
 
-    if FULL_CHUNK:
-        limit_m = chunk_size
-    else:
-        limit_m = chunk_size_limit - c_off
-    offs_k_dstate = tl.arange(
-        0, BLOCK_SIZE_DSTATE if BLOCK_SIZE_DSTATE <= 128 else BLOCK_SIZE_K
-    )
+    limit_m = chunk_size_limit - c_off
+    offs_k_dstate = tl.arange(0, STATE_TILE_K)
     C_ptrs = C_ptr + (
         offs_m[:, None] * stride_C_seqlen + offs_k_dstate[None, :] * stride_C_dstate
     )
@@ -294,21 +276,20 @@ def _chunk_scan_fwd_kernel(
             scale_m = tl.exp(dA_cs_m - dA_cs_m_boundary)
     else:
         scale_m = tl.exp(dA_cs_m)
-    if BLOCK_SIZE_DSTATE <= 128:
+    for k in range(0, dstate, STATE_TILE_K):
         C = tl.load(
             C_ptrs,
-            mask=(offs_m[:, None] < limit_m) & (offs_k_dstate[None, :] < dstate),
+            mask=(offs_m[:, None] < limit_m) & (offs_k_dstate[None, :] < dstate - k),
             other=0.0,
         )
-
         prev_states = _load_previous_states(
             prev_states_ptr,
             initstates_ptr,
             init_row,
             pid_h,
-            offs_k_dstate,
+            offs_k_dstate + k,
             offs_n,
-            (offs_k_dstate[:, None] < dstate) & (offs_n[None, :] < hdim),
+            (offs_k_dstate[:, None] < dstate - k) & (offs_n[None, :] < hdim),
             C_ptr.dtype.element_ty,
             HAS_INITSTATES,
             stride_states_hdim,
@@ -318,35 +299,9 @@ def _chunk_scan_fwd_kernel(
             stride_init_states_hdim,
             stride_init_states_dstate,
         )
-        acc = tl.dot(C, prev_states) * scale_m[:, None]
-    else:
-        for k in range(0, dstate, BLOCK_SIZE_K):
-            C = tl.load(
-                C_ptrs,
-                mask=(offs_m[:, None] < limit_m)
-                & (offs_k_dstate[None, :] < dstate - k),
-                other=0.0,
-            )
-            prev_states = _load_previous_states(
-                prev_states_ptr,
-                initstates_ptr,
-                init_row,
-                pid_h,
-                offs_k_dstate + k,
-                offs_n,
-                (offs_k_dstate[:, None] < dstate - k) & (offs_n[None, :] < hdim),
-                C_ptr.dtype.element_ty,
-                HAS_INITSTATES,
-                stride_states_hdim,
-                stride_states_dstate,
-                stride_init_states_batch,
-                stride_init_states_head,
-                stride_init_states_hdim,
-                stride_init_states_dstate,
-            )
-            acc += tl.dot(C, prev_states)
-            C_ptrs += BLOCK_SIZE_K * stride_C_dstate
-        acc *= scale_m[:, None]
+        acc += tl.dot(C, prev_states)
+        C_ptrs += STATE_TILE_K * stride_C_dstate
+    acc *= scale_m[:, None]
 
     offs_k = tl.arange(0, BLOCK_SIZE_K)
     cb_ptrs = cb_ptr + (
@@ -357,21 +312,20 @@ def _chunk_scan_fwd_kernel(
     )
     dt_ptrs = dt_ptr + offs_k * stride_dt_csize
     dA_cumsum_ptrs = dA_cumsum_ptr + offs_k * stride_dA_cs_csize
-    if (
-        IS_CAUSAL
-        and not HAS_INITSTATES
-        and chunk_size % BLOCK_SIZE_M == 0
-        and BLOCK_SIZE_M % BLOCK_SIZE_K == 0
-    ):
-        K_MAX = (pid_m + 1) * BLOCK_SIZE_M
-    else:
-        # Round up so a short pseudo-chunk tail still runs.
+    # Cold chunks start at offset zero; masked loads handle partial tails.
+    # Keeping the loop bound independent of seqlen avoids a slow dynamic loop.
+    if not HAS_INITSTATES:
         K_MAX = (
-            chunk_size_limit - c_off
-            if not IS_CAUSAL
-            else min((pid_m + 1) * BLOCK_SIZE_M, chunk_size_limit - c_off)
+            tl.cdiv(min((pid_m + 1) * BLOCK_SIZE_M, chunk_size), BLOCK_SIZE_K)
+            * BLOCK_SIZE_K
         )
-        K_MAX = ((K_MAX + BLOCK_SIZE_K - 1) // BLOCK_SIZE_K) * BLOCK_SIZE_K
+    else:
+        K_MAX = (
+            tl.cdiv(
+                min((pid_m + 1) * BLOCK_SIZE_M, chunk_size_limit - c_off), BLOCK_SIZE_K
+            )
+            * BLOCK_SIZE_K
+        )
     for k in range(0, K_MAX, BLOCK_SIZE_K):
         cb = tl.load(
             cb_ptrs,
@@ -388,9 +342,8 @@ def _chunk_scan_fwd_kernel(
             tl.float32
         )
         cb *= dt_k
-        if IS_CAUSAL:
-            mask = offs_m[:, None] >= k + offs_k[None, :]
-            cb = tl.where(mask, cb, 0.0)
+        mask = offs_m[:, None] >= k + offs_k[None, :]
+        cb = tl.where(mask, cb, 0.0)
         cb = cb.to(x_ptr.dtype.element_ty)
         x = tl.load(
             x_ptrs,
@@ -462,10 +415,6 @@ def _chunk_scan_fwd(
     chunk_offsets=None,
     initial_states=None,
     out=None,
-    _block_size_m=None,
-    _block_size_n=None,
-    _block_size_k=None,
-    _num_warps=None,
 ):
     """Chunked scan: inter-chunk C @ prev_state plus intra-chunk cb @ x.
 
@@ -482,34 +431,12 @@ def _chunk_scan_fwd(
     out_x = torch.empty_like(x) if z is not None else None
     if out.numel() == 0:
         return out_x
-    original_out = out
-    if out.stride(-1) != 1:
-        out = torch.empty(out.shape, device=out.device, dtype=out.dtype)
-    # Keep the common path's index widths for Ascend vector code generation.
-    wide_offsets = any(
-        sum((size - 1) * stride for size, stride in zip(t.shape, t.stride())) >= 2**31
-        for t in (
-            cb,
-            x,
-            dt,
-            dA_cumsum,
-            C,
-            states,
-            D,
-            z,
-            seq_idx,
-            out,
-            out_x,
-            initial_states,
-        )
-        if t is not None
-    )
+    assert out.stride(-1) == 1
     out_x_strides = out_x.stride() if out_x is not None else (0, 0, 0, 0)
 
-    BLOCK_M = 128 if _block_size_m is None else _block_size_m
-    BLOCK_N = 32 if _block_size_n is None else _block_size_n
-    BLOCK_K = 64 if _block_size_k is None else _block_size_k
-    num_warps = _num_warps if _num_warps is not None else 4
+    BLOCK_M, BLOCK_K, num_warps = 128, 64, 4
+    # Use wider output tiles to reduce repeated loads and program count.
+    BLOCK_N = min(64, max(32, triton.next_power_of_2(headdim)))
 
     z_strides = (
         (z.stride(0), z.stride(1), z.stride(2), z.stride(3))
@@ -517,25 +444,15 @@ def _chunk_scan_fwd(
         else (0, 0, 0, 0)
     )
 
-    def launch(
-        n_prog,
-        full,
-        c_base,
-        chunk_meta_num,
-        seq_t,
-        init_t,
-        has_init,
-        *,
-        tokens=chunk_size,
-    ):
-        def grid(META):
-            return (
-                triton.cdiv(tokens, META["BLOCK_SIZE_M"])
-                * triton.cdiv(headdim, META["BLOCK_SIZE_N"]),
-                n_prog,
-                nheads,
-            )
+    def grid(META):
+        return (
+            triton.cdiv(chunk_size, META["BLOCK_SIZE_M"])
+            * triton.cdiv(headdim, META["BLOCK_SIZE_N"]),
+            len(chunk_offsets) if initial_states is not None else batch * nchunks,
+            nheads,
+        )
 
+    with torch.get_device_module(x.device).device(x.device.index):
         _chunk_scan_fwd_kernel[grid](
             cb,
             x,
@@ -544,14 +461,14 @@ def _chunk_scan_fwd(
             out_x,
             dt,
             dA_cumsum,
-            seq_t,
+            seq_idx,
             C,
             states,
             D,
-            init_t,
+            initial_states,
             chunk_indices,
             chunk_offsets,
-            chunk_meta_num,
+            len(chunk_indices) if chunk_indices is not None else 0,
             batch,
             seqlen,
             nheads // ngroups,
@@ -584,7 +501,11 @@ def _chunk_scan_fwd(
             dA_cumsum.stride(2),
             dA_cumsum.stride(1),
             dA_cumsum.stride(3),
-            *((seq_t.stride(0), seq_t.stride(1)) if seq_t is not None else (0, 0)),
+            *(
+                (seq_idx.stride(0), seq_idx.stride(1))
+                if seq_idx is not None
+                else (0, 0)
+            ),
             C.stride(0),
             C.stride(1),
             C.stride(2),
@@ -596,66 +517,25 @@ def _chunk_scan_fwd(
             states.stride(4),
             *(
                 (
-                    init_t.stride(0),
-                    init_t.stride(1),
-                    init_t.stride(2),
-                    init_t.stride(3),
+                    initial_states.stride(0),
+                    initial_states.stride(1),
+                    initial_states.stride(2),
+                    initial_states.stride(3),
                 )
-                if init_t is not None
+                if initial_states is not None
                 else (0, 0, 0, 0)
             ),
             D.stride(0) if D is not None else 0,
-            True,
             D is not None,
             D.dim() == 2 if D is not None else True,
-            BLOCK_SIZE_DSTATE=max(triton.next_power_of_2(dstate), 16),
             HAS_Z=z is not None,
-            HAS_SEQ_IDX=seq_t is not None,
-            HAS_INITSTATES=has_init,
-            FULL_CHUNK=full,
-            WIDE_OFFSETS=wide_offsets,
-            c_base=c_base,
+            HAS_SEQ_IDX=seq_idx is not None,
+            HAS_INITSTATES=initial_states is not None,
             BLOCK_SIZE_M=BLOCK_M,
             BLOCK_SIZE_N=BLOCK_N,
             BLOCK_SIZE_K=BLOCK_K,
+            STATE_TILE_K=min(128, max(16, triton.next_power_of_2(dstate))),
             num_warps=num_warps,
         )
 
-    with torch.get_device_module(x.device).device(x.device.index):
-        if (
-            initial_states is None
-            and chunk_size % BLOCK_M == 0
-            and BLOCK_M % BLOCK_K == 0
-        ):
-            # Full chunks can still contain request boundaries.
-            full_chunks, tail = divmod(seqlen, chunk_size)
-            if full_chunks:
-                launch(batch * full_chunks, True, 0, 0, seq_idx, None, False)
-            if tail:
-                launch(
-                    batch,
-                    False,
-                    full_chunks,
-                    0,
-                    seq_idx,
-                    None,
-                    False,
-                    tokens=tail,
-                )
-        else:
-            launch(
-                n_prog=(
-                    len(chunk_offsets)
-                    if initial_states is not None
-                    else batch * nchunks
-                ),
-                full=False,
-                c_base=0,
-                chunk_meta_num=(len(chunk_indices) if chunk_indices is not None else 0),
-                seq_t=seq_idx,
-                init_t=initial_states,
-                has_init=initial_states is not None,
-            )
-    if out is not original_out:
-        original_out.copy_(out)
     return out_x

@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Unsupported |
-| `torch_native` | Supported | Unsupported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Function Signature
 
@@ -44,7 +44,7 @@ Place tensors on one device. `Q = ceil(L/K)` and `G` divides `H`. The entry poin
 | `seq_idx` | Tensor | `None` | Integer request labels `[Bsz, L]` for packed rows. Required for packed warm prefill. |
 | `chunk_indices`, `chunk_offsets` | Tensor | `None` | Paired 1-D integer physical chunk IDs and offsets. Required for packed warm prefill. |
 | `initial_states` | Tensor | `None` | Floating-point per-request initial states `[R, H, P, N]` for a single packed batch row. For dense prefill, pass the chunk-entry states produced by state passing in `states`. |
-| `out` | Tensor | `None` | Required preallocated floating-point output shaped like x. It must be on the same device as x, writable, and non-overlapping. Padded views with the same logical shape are supported. |
+| `out` | Tensor | `None` | Required preallocated floating-point output shaped like x. It must be on the same device as x, writable, and non-overlapping. For Triton, the last dimension must have stride 1; outer dimensions may be strided, including padded views. |
 | `impl` | str | `"auto"` | Select `"auto"`, `"triton"`, or `"torch_native"`. |
 
 | Result | Type | Description |

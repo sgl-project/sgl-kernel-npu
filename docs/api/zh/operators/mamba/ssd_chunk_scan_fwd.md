@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 不支持 |
-| `torch_native` | 支持 | 不支持 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数签名
 
@@ -44,7 +44,7 @@ packed 热前缀使用 `seq_idx` 中的请求编号，以及 `chunk_indices` 和
 | `seq_idx` | Tensor | `None` | packed 行的整数请求编号 `[Bsz, L]`。packed 热前缀必填。 |
 | `chunk_indices`、`chunk_offsets` | Tensor | `None` | 配对的一维整数物理 chunk 编号和偏移。packed 热前缀必填。 |
 | `initial_states` | Tensor | `None` | 单 batch packed 热前缀的浮点请求初态 `[R, H, P, N]`。普通 batch 通过 `states` 接收 state passing 生成的 chunk 入口状态。 |
-| `out` | Tensor | `None` | 必填的预分配浮点输出，形状同 x。输出须与 x 同设备，视图可写且元素互不重叠。同形状的带 padding 视图可用。 |
+| `out` | Tensor | `None` | 必填的预分配浮点输出，形状同 x。输出须与 x 同设备，视图可写且元素互不重叠。Triton 后端要求最内维 stride 为 1，外层维度允许非连续，也支持带 padding 的视图。 |
 | `impl` | str | `"auto"` | 可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 类型 | 说明 |

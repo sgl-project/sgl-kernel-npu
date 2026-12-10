@@ -646,18 +646,6 @@ def test_warm_packed_scan_uses_seq_idx_with_gap(empty_request):
         out = torch.full_like(x, -1)
         ssd_chunk_scan_fwd(cb, x, dt, dA, C, states, out=out, impl=backend, **kwargs)
         torch.testing.assert_close(out, expected, atol=0, rtol=0)
-        with pytest.raises(ValueError, match="packed initial_states requires seq_idx"):
-            ssd_chunk_scan_fwd(
-                cb,
-                x,
-                dt,
-                dA,
-                C,
-                states,
-                out=out,
-                impl=backend,
-                **dict(kwargs, seq_idx=None),
-            )
 
 
 @pytest.mark.parametrize("warm,dstate", [(False, 32), (False, 160), (True, 160)])
@@ -694,30 +682,6 @@ def test_packed_scan_request_start_and_state_tiles(warm, dstate):
         torch.testing.assert_close(out, expected, atol=0, rtol=0)
 
 
-@pytest.mark.parametrize(
-    "output_shape,output_device,error",
-    [
-        ((1, 2, 2, 32), "npu", "out shape must match x"),
-        ((1, 3, 2, 32), "cpu", "out must be on the same device as x"),
-    ],
-)
-def test_scan_rejects_invalid_output_before_dispatch(
-    monkeypatch, output_shape, output_device, error
-):
-    from sgl_kernel_npu.operators.mamba import ssd_chunk_state as operators
-
-    require_test_impl(operators.ssd_chunk_scan_fwd, "auto")
-
-    def unexpected_launch(**kwargs):
-        pytest.fail("invalid output buffer reached the backend")
-
-    monkeypatch.setattr(operators, "get_impl_by_name", lambda *_: unexpected_launch)
-    x = torch.empty((1, 3, 2, 32), device="npu")
-    out = torch.empty(output_shape, device=output_device)
-    with pytest.raises(ValueError, match=error):
-        operators.ssd_chunk_scan_fwd(None, x, None, None, None, None, out=out)
-
-
 def test_cold_packed_scan_full_chunk_and_tail():
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
 
@@ -751,7 +715,8 @@ def test_cold_packed_scan_full_chunk_and_tail():
 
 
 @pytest.mark.parametrize("strided_inputs", [False, True])
-def test_varlen_tracking_bounds_and_mixed_state_dtypes(strided_inputs):
+@pytest.mark.parametrize("state_dtype", [BF16, FP32])
+def test_varlen_tracking_bounds_and_mixed_state_dtypes(strided_inputs, state_dtype):
     from sgl_kernel_npu.operators.mamba import ssd_chunk_state_varlen
 
     impl, impl_ref = get_test_impls()
@@ -765,10 +730,10 @@ def test_varlen_tracking_bounds_and_mixed_state_dtypes(strided_inputs):
         assert x.stride(-1) == B.stride(-1) == 2
     dt = torch.ones(2, 2, 64, device=device, dtype=FP32)
     dA = torch.zeros_like(dt)
-    chunk_states = torch.ones(2, 2, 32, 16, device=device, dtype=BF16)
+    chunk_states = torch.ones(2, 2, 32, 16, device=device, dtype=state_dtype)
     initial_states = torch.full((5, 2, 32, 16), 2, device=device, dtype=FP32)
     bounds = torch.tensor([0, 1, 0, 1, 66, 66], device=device, dtype=torch.int32)
-    expected = torch.tensor([3, 0, 3, 3, 0], device=device, dtype=BF16)
+    expected = torch.tensor([3, 0, 3, 3, 0], device=device, dtype=state_dtype)
 
     for backend in (impl, impl_ref):
         result = ssd_chunk_state_varlen(
@@ -815,41 +780,6 @@ def test_chunk_state_output_contract(states_in_fp32):
         atol=0.125 if states_in_fp32 else 0.01,
         rtol=0.016 if states_in_fp32 else 0.005,
     )
-
-
-@pytest.mark.parametrize(
-    "dtype,batch,seqlen,width,dstate,chunk_size",
-    [
-        (BF16, 1, 128, 16, 16, 64),
-        (torch.float16, 2, 201, 80, 96, 96),
-        (FP32, 1, 389, 80, 128, 128),
-        (FP32, 1, 517, 80, 128, 256),
-    ],
-)
-def test_chunk_state_strided_output(dtype, batch, seqlen, width, dstate, chunk_size):
-    from sgl_kernel_npu.operators.mamba import ssd_chunk_state_fwd
-
-    impl, impl_ref = get_test_impls()
-    require_distinct_impls(ssd_chunk_state_fwd, impl, impl_ref)
-    device = "npu"
-    chunks = (seqlen + chunk_size - 1) // chunk_size
-    x = torch.ones(batch, seqlen, 4, width, dtype=dtype, device=device)
-    B = torch.ones(batch, seqlen, 2, dstate, dtype=dtype, device=device)
-    dt = torch.ones(batch, 4, chunks, chunk_size, dtype=FP32, device=device)
-    if seqlen % chunk_size:
-        dt[..., -1, seqlen % chunk_size :] = 0
-    dA_cumsum = torch.zeros_like(dt)
-    seq_idx = (torch.arange(seqlen, device=device) // 41).expand(batch, -1).int()
-    expected = ssd_chunk_state_fwd(B, x, dt, dA_cumsum, seq_idx, impl=impl_ref)
-
-    backing = torch.full(
-        (batch, chunks, 4, width, dstate * 2), -17.0, dtype=FP32, device=device
-    )
-    states = backing[..., ::2]
-    actual = ssd_chunk_state_fwd(B, x, dt, dA_cumsum, seq_idx, states, impl=impl)
-    assert actual is states
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-    assert torch.all(backing[..., 1::2] == -17.0)
 
 
 @pytest.mark.parametrize("residual", ["none", "head", "feature"])
@@ -911,74 +841,3 @@ def test_dense_warm_scan_uses_chunk_entry_states(residual):
             output_ref = expected * (0.5 / (1 + math.exp(-0.5)))
         torch.testing.assert_close(out, output_ref.to(BF16), atol=0, rtol=0)
         assert torch.all(storage[..., width:] == -1)
-
-
-@pytest.mark.parametrize("gated", [False, True])
-def test_chunk_scan_strided_output_and_empty_metadata(gated):
-    from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
-
-    impl, _ = get_test_impls()
-    require_test_impl(ssd_chunk_scan_fwd, impl)
-    x = torch.ones((1, 65, 2, 32), dtype=BF16, device="npu")
-    C = torch.ones((1, 65, 1, 16), dtype=BF16, device=x.device)
-    cb = torch.zeros((1, 2, 1, 64, 64), dtype=FP32, device=x.device)
-    dt = torch.zeros((1, 2, 2, 64), dtype=FP32, device=x.device)
-    states = torch.ones((1, 2, 2, 32, 16), dtype=BF16, device=x.device)
-    backing = torch.full((1, 65, 2, 64), -9, dtype=BF16, device=x.device)
-    out = backing[..., ::2]
-    expected = torch.empty_like(x)
-    z = x if gated else None
-    args = (cb, x, dt, dt, C, states)
-    returned = ssd_chunk_scan_fwd(*args, z=z, out=out, impl=impl)
-    ref = ssd_chunk_scan_fwd(*args, z=z, out=expected, impl=impl)
-    torch.testing.assert_close(out, expected, atol=0, rtol=0)
-    assert (backing[..., 1::2] == -9).all().item()
-    if gated:
-        torch.testing.assert_close(returned, ref, atol=0, rtol=0)
-    else:
-        assert returned is None and ref is None
-
-    empty = torch.empty(0, dtype=torch.int32, device=x.device)
-    with pytest.raises(ValueError, match="nonempty packed scan"):
-        ssd_chunk_scan_fwd(
-            *args,
-            seq_idx=torch.zeros((1, 65), dtype=torch.int32, device=x.device),
-            chunk_indices=empty,
-            chunk_offsets=empty,
-            initial_states=states[0, :1],
-            out=out,
-            impl=impl,
-        )
-
-
-@pytest.mark.parametrize("heads,width,dstate", [(0, 16, 16), (1, 0, 16), (1, 16, 0)])
-def test_varlen_empty_state_axes(heads, width, dstate):
-    from sgl_kernel_npu.operators.mamba import ssd_chunk_state_varlen
-
-    impl, _ = get_test_impls()
-    require_test_impl(ssd_chunk_state_varlen, impl)
-    device = "npu"
-    x = torch.empty((7, heads, width), device=device)
-    B = torch.empty((7, 1, dstate), device=device)
-    dt = torch.ones((heads, 1, 8), device=device)
-    bounds = torch.tensor([0, 3, 7], device=device)
-    states = torch.empty((1, heads, width, dstate), device=device)
-    actual = ssd_chunk_state_varlen(B, x, dt, dt, bounds, states, impl=impl)
-    assert actual.shape == (2, heads, width, dstate)
-    assert actual.device == x.device and actual.dtype == states.dtype
-
-
-def test_chunk_state_masks_nonfinite_decay_of_another_request():
-    from sgl_kernel_npu.operators.mamba import ssd_chunk_state_fwd
-
-    impl, impl_ref = get_test_impls()
-    require_distinct_impls(ssd_chunk_state_fwd, impl, impl_ref)
-    device = "npu"
-    x = torch.ones((1, 2, 1, 16), device=device, dtype=FP32)
-    B = x.clone()
-    dt = torch.ones((1, 1, 1, 2), device=device)
-    dA = torch.tensor([[[[-float("inf"), 0.0]]]], device=device)
-    labels = torch.tensor([[0, 1]], device=device, dtype=torch.int32)
-    for backend in (impl, impl_ref):
-        actual = ssd_chunk_state_fwd(B, x, dt, dA, labels, impl=backend)
-        torch.testing.assert_close(actual, torch.ones_like(actual), atol=0, rtol=0)

@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 不支持 |
-| `torch_native` | 支持 | 不支持 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数签名
 
@@ -34,7 +34,7 @@ def ssd_chunk_state_fwd(
 | `x` | Tensor | 必填 | 浮点输入 `[Bsz, L, H, P]`。已验证 BF16。 |
 | `dt`、`dA_cumsum` | Tensor | 必填 | FP32 步长与 chunk 内累积衰减 `[Bsz, H, Q, K]`。 |
 | `seq_idx` | Tensor | `None` | 整数请求编号 `[Bsz, L]`。 |
-| `states` | Tensor | `None` | 可写浮点输出 `[Bsz, Q, H, P, N]`。 |
+| `states` | Tensor | `None` | 可写浮点输出 `[Bsz, Q, H, P, N]`。Triton 后端要求最内维 stride 为 1，外层维度允许非连续。 |
 | `states_in_fp32` | bool | `True` | 仅在分配输出时生效，`False` 使用 `B.dtype`。 |
 | `impl` | str | `"auto"` | 可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 

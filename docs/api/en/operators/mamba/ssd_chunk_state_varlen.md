@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Unsupported |
-| `torch_native` | Supported | Unsupported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Function Signature
 
@@ -22,7 +22,7 @@ def ssd_chunk_state_varlen(
 
 ## Description
 
-Reconstructs the final state for each `[start, end)` interval. Computes the tail-chunk `xᵀ @ (B × decay × dt)` and adds the decayed boundary state. A multi-chunk interval uses the last chunk's entry state. An interval contained in its tail chunk uses the optional request initial state. Cast scaled B to `x.dtype` and accumulate in FP32. Empty, reversed, and out-of-range intervals produce zero state.
+Reconstructs the final state for each `[start, end)` interval. Computes the tail-chunk `xᵀ @ (B × decay × dt)` and adds the decayed boundary state. A multi-chunk interval uses the last chunk's entry state. An interval contained in its tail chunk uses the optional request initial state. Cast scaled B to `x.dtype` and accumulate in FP32. Empty and reversed intervals produce zero state; other bounds must be valid.
 
 ## Parameters and return value
 
