@@ -155,12 +155,19 @@ def test_device_utils_core_counts_and_helpers(
         pkg.generation.get_hardware().generation is pkg.generation.Generation.ARCH35
     )
 
-    # Raising RuntimeError when both torch.npu and acl fail avoids silent mis-tiling
+    # Verify pyACL fallback returns exact hardware core counts when torch_npu query fails
     monkeypatch.setattr(
         dev_utils.torch.npu,
         "get_device_properties",
         lambda _idx: (_ for _ in ()).throw(RuntimeError("mock")),
     )
+    dev_utils.clear_npu_core_counts_cache()
+    assert dev_utils.get_npu_core_counts(current_dev) == (
+        props.cube_core_num,
+        props.vector_core_num,
+    )
+
+    # Raising RuntimeError when both torch.npu and acl fail avoids silent mis-tiling
     monkeypatch.setitem(sys.modules, "acl", None)
     dev_utils.clear_npu_core_counts_cache()
     with pytest.raises(RuntimeError, match="Failed to detect NPU AIC/AIV core counts"):

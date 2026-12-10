@@ -6,6 +6,8 @@ from functools import lru_cache
 
 import torch
 
+_ACL_DEV_ATTR_CUBE_CORE_NUM = 102
+_ACL_DEV_ATTR_VECTOR_CORE_NUM = 201
 _ACL_DEV_ATTR_NPU_ARCH = 601
 _ARCH_ID_ARCH35 = 3510
 _SOC_FAMILY_ARCH35 = 260
@@ -24,8 +26,8 @@ def _get_npu_core_counts_cached(device_index: int) -> tuple[int, int]:
     try:
         import acl
 
-        aic, ret1 = acl.rt.get_device_info(device_index, 1)  # AICORE count
-        aiv, ret2 = acl.rt.get_device_info(device_index, 2)  # VECTOR count
+        aic, ret1 = acl.rt.get_device_info(device_index, _ACL_DEV_ATTR_CUBE_CORE_NUM)
+        aiv, ret2 = acl.rt.get_device_info(device_index, _ACL_DEV_ATTR_VECTOR_CORE_NUM)
         if ret1 == 0 and ret2 == 0 and aic > 0 and aiv > 0:
             return int(aic), int(aiv)
     except Exception:
