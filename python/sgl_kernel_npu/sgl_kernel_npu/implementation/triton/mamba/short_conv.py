@@ -70,12 +70,11 @@ def launch_info(x, weight, dilation, *, single_token=False):
     )
 
 
-@triton.jit(do_not_specialize=["TASKS"])
+@triton.jit
 def _packed_conv(
     X,
     Weight,
     Out,
-    TASKS,
     C: tl.constexpr,
     T: tl.constexpr,
     W: tl.constexpr,
@@ -83,23 +82,24 @@ def _packed_conv(
     D: tl.constexpr,
     BLOCK: tl.constexpr,
     LOAD: tl.constexpr,
-    REUSE: tl.constexpr,
+    TASKS: tl.constexpr,
+    GRID: tl.constexpr,
 ):
     channel = tl.arange(0, BLOCK)
     iw = tl.arange(0, BLOCK * K)
-    num_c_tiles: tl.constexpr = (C + BLOCK - 1) // BLOCK
     # Reuse is safe only if this program visits the same channels in each batch.
+    REUSE: tl.constexpr = TASKS > GRID and GRID % ((C + BLOCK - 1) // BLOCK) == 0
     if REUSE:
-        c0 = (tl.program_id(0) % num_c_tiles) * BLOCK
+        c0 = (tl.program_id(0) % ((C + BLOCK - 1) // BLOCK)) * BLOCK
         w = tl.load(Weight + c0 * K + iw)
         w0 = tl.gather(w, channel * K, 0).to(tl.float32)
         w1 = tl.gather(w, channel * K + 1, 0).to(tl.float32)
         w2 = tl.gather(w, channel * K + 2, 0).to(tl.float32)
         w3 = tl.gather(w, channel * K + 3, 0).to(tl.float32)
-    for task in range(tl.program_id(0), TASKS, tl.num_programs(0)):
+    for task in range(tl.program_id(0), TASKS, GRID):
         # One task covers one batch row and one consecutive group of channels.
-        b = task // num_c_tiles
-        c0 = (task % num_c_tiles) * BLOCK
+        b = task // ((C + BLOCK - 1) // BLOCK)
+        c0 = (task % ((C + BLOCK - 1) // BLOCK)) * BLOCK
         ix = tl.arange(0, LOAD)
         x = tl.load(
             X + b * C * T + c0 * T + ix,
@@ -140,13 +140,10 @@ def short_conv(conv_input, weight, dilation, *, single_token=False):
     out = torch.empty((b, width, c), dtype=conv_input.dtype, device=conv_input.device)
     if b:
         block = info["block_size"]
-        num_c_tiles = (c + block - 1) // block
-        reuse = info["tasks"] > info["grid"] and info["grid"] % num_c_tiles == 0
         _packed_conv[(info["grid"],)](
             conv_input,
             weight,
             out,
-            info["tasks"],
             c,
             t,
             width,
@@ -154,7 +151,8 @@ def short_conv(conv_input, weight, dilation, *, single_token=False):
             dilation,
             block,
             triton.next_power_of_2(block * t),
-            reuse,
+            info["tasks"],
+            info["grid"],
             enable_fp_fusion=False,
         )
     return out.squeeze(1) if single_token else out

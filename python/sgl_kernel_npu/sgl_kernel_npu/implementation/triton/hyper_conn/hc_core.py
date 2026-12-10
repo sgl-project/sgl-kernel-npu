@@ -21,13 +21,14 @@ def _grid(tensor, tasks):
     return (min(tasks, _vector_cores(tensor.device.index)),)
 
 
-@triton.jit(do_not_specialize=["ROWS"])
-def _mix(X, G, Y, ROWS, BLOCK: tl.constexpr):
+@triton.jit
+def _mix(X, G, Y, ROWS: tl.constexpr, BLOCK: tl.constexpr):
     head = tl.arange(0, 4)
-    num_blocks: tl.constexpr = tl.cdiv(2560, BLOCK)
-    for task in range(tl.program_id(0), ROWS * num_blocks, tl.num_programs(0)):
-        row = (task // num_blocks).to(tl.int64)
-        col = (task % num_blocks) * BLOCK + tl.arange(0, BLOCK)
+    for task in range(
+        tl.program_id(0), ROWS * tl.cdiv(2560, BLOCK), tl.num_programs(0)
+    ):
+        row = (task // tl.cdiv(2560, BLOCK)).to(tl.int64)
+        col = (task % tl.cdiv(2560, BLOCK)) * BLOCK + tl.arange(0, BLOCK)
         offset = row * 10240 + head[:, None] * 2560 + col[None, :]
         x = tl.load(X + offset, col[None, :] < 2560, other=0).to(tl.float32)
         logits = tl.load(G + offset, col[None, :] < 2560, other=0)
@@ -35,13 +36,14 @@ def _mix(X, G, Y, ROWS, BLOCK: tl.constexpr):
         tl.store(Y + row * 2560 + col, y, col < 2560)
 
 
-@triton.jit(do_not_specialize=["ROWS"])
-def _combine(B, R, G, Y, ROWS, BLOCK: tl.constexpr):
+@triton.jit
+def _combine(B, R, G, Y, ROWS: tl.constexpr, BLOCK: tl.constexpr):
     head = tl.arange(0, 4)
-    num_blocks: tl.constexpr = tl.cdiv(2560, BLOCK)
-    for task in range(tl.program_id(0), ROWS * num_blocks, tl.num_programs(0)):
-        row = (task // num_blocks).to(tl.int64)
-        col = (task % num_blocks) * BLOCK + tl.arange(0, BLOCK)
+    for task in range(
+        tl.program_id(0), ROWS * tl.cdiv(2560, BLOCK), tl.num_programs(0)
+    ):
+        row = (task // tl.cdiv(2560, BLOCK)).to(tl.int64)
+        col = (task % tl.cdiv(2560, BLOCK)) * BLOCK + tl.arange(0, BLOCK)
         logits = tl.load(G + row * 4 + head)
         gate = 2.0 * tl.sigmoid(logits * 0.25)
         block = tl.load(B + row * 2560 + col, col < 2560, other=0).to(tl.float32)
