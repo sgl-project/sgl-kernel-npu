@@ -4,8 +4,6 @@ import pytest
 
 torch = pytest.importorskip("torch")
 import torch.nn.functional as F
-
-from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
     get_test_impls,
@@ -13,7 +11,6 @@ from tests.python.utils.common import (
     require_test_impl,
 )
 from tests.python.utils.performance import check_performance
-from tests.python.utils.standards import AccuracyStandard
 
 # Production Qwen3.8-27B (16/48, GQA=3) and Qwen3.5-9B / Qwen3.6-35B-A3B (16/32, GQA=2)
 perf_shape = [
@@ -309,15 +306,11 @@ def test_fused_gdn_prefill_tilelang_extended_scenarios(ssm_dtype, activation):
         fused_gdn_prefill,
     )
     from sgl_kernel_npu.operators.utils.tilelang_utils import (
-        tilelang_available,
-        tilelang_npuir_available,
+        tilelang_available_for_generation,
     )
 
-    if not (
-        torch.npu.is_available()
-        and (tilelang_available() or tilelang_npuir_available())
-    ):
-        pytest.skip("Requires Ascend NPU with TileLang-Ascend (arch35 or arch22 NPUIR)")
+    if not (torch.npu.is_available() and tilelang_available_for_generation()):
+        pytest.skip("Requires Ascend NPU with generation-matching TileLang toolchain")
 
     torch.npu.manual_seed(77)
     nk, nv, d = 12, 24, 128  # non-power-of-2 NK!
@@ -401,6 +394,7 @@ def test_fused_gdn_prefill_tilelang_extended_scenarios(ssm_dtype, activation):
     for bi, sl in enumerate(seq_lens):
         if cache_indices[bi].item() >= 0 and sl > 0:
             valid_mask[cu_list[bi] : cu_list[bi + 1]] = True
+    assert o_tl[:tv][~valid_mask].abs().max().item() == 0.0
     cos_o = F.cosine_similarity(
         o_tl[:tv][valid_mask].float().flatten(),
         o_ref[:tv][valid_mask].float().flatten(),
@@ -424,3 +418,36 @@ def test_fused_gdn_prefill_tilelang_extended_scenarios(ssm_dtype, activation):
                     dim=0,
                 ).item()
                 assert cos_c > 0.9998, f"Ckpt cosine too low: {cos_c}"
+
+
+def test_can_run_fused_gdn_prefill_rejects_mismatched_shapes():
+    """can_run_fused_gdn_prefill must reject mismatched a/b/A_log/dt_bias/cache_indices."""
+    from sgl_kernel_npu.operators.attention.gdn import can_run_fused_gdn_prefill
+
+    dev = torch.device("npu")
+    t_tot, nk, nv, d = 16, 4, 8, 128
+    qkv = torch.empty((t_tot, (2 * nk + nv) * d), dtype=torch.bfloat16, device=dev)
+    a = torch.empty((t_tot, nv), dtype=torch.bfloat16, device=dev)
+    b = torch.empty((t_tot, nv), dtype=torch.bfloat16, device=dev)
+    alog = torch.empty((nv,), dtype=torch.float32, device=dev)
+    dtb = torch.empty((nv,), dtype=torch.bfloat16, device=dev)
+    ssm = torch.empty((4, nv, d, d), dtype=torch.bfloat16, device=dev)
+    cidx = torch.tensor([0, 1], dtype=torch.int32, device=dev)
+    cu = torch.tensor([0, 8, 16], dtype=torch.int32, device=dev)
+
+    assert can_run_fused_gdn_prefill(qkv, a, b, alog, dtb, ssm, cidx, cu, nk, nv)
+    assert not can_run_fused_gdn_prefill(
+        qkv, a[:-1].contiguous(), b, alog, dtb, ssm, cidx, cu, nk, nv
+    )
+    assert not can_run_fused_gdn_prefill(
+        qkv, a, b[:, :-1].contiguous(), alog, dtb, ssm, cidx, cu, nk, nv
+    )
+    assert not can_run_fused_gdn_prefill(
+        qkv, a, b, alog[:-1].contiguous(), dtb, ssm, cidx, cu, nk, nv
+    )
+    assert not can_run_fused_gdn_prefill(
+        qkv, a, b, alog, dtb[:-1].contiguous(), ssm, cidx, cu, nk, nv
+    )
+    assert not can_run_fused_gdn_prefill(
+        qkv, a, b, alog, dtb, ssm, cidx[:-1].contiguous(), cu, nk, nv
+    )

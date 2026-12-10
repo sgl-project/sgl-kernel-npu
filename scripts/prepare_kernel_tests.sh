@@ -88,6 +88,32 @@ fi
 TRITON_RUNTIME_VERSION="$(python3 -c 'import triton; print(triton.__version__)' 2>/dev/null || echo unknown)"
 echo "Installed Triton-Ascend ${ACTUAL_TRITON_VERSION} (triton runtime ${TRITON_RUNTIME_VERSION})"
 
+# Optional TileLang-Ascend (arch35 SimdVF/MixedKernel) or tilelang-mlir-ascend (arch22 NPUIR).
+# Install from TILELANG_ASCEND_WHL when explicitly provided, or reuse a pre-installed
+# package on dedicated TileLang CI runners without failing non-TileLang environments.
+if [ -n "${TILELANG_ASCEND_WHL:-}" ]; then
+    echo "Installing TileLang from override: ${TILELANG_ASCEND_WHL}"
+    pip install --no-deps "${TILELANG_ASCEND_WHL}"
+fi
+TILELANG_STATUS="$(
+    python3 -c '
+import importlib.util
+from pathlib import Path
+spec = importlib.util.find_spec("tilelang")
+if spec is None:
+    print("absent")
+else:
+    locs = spec.submodule_search_locations or ()
+    modes = []
+    if any((Path(loc) / "ascend" / "language" / "simd.py").is_file() for loc in locs):
+        modes.append("arch35-simd")
+    if any((Path(loc) / "language" / "customize_npuir.py").is_file() for loc in locs):
+        modes.append("arch22-npuir")
+    print("available:" + (",".join(modes) if modes else "unknown"))
+' 2>/dev/null || echo "absent"
+)"
+echo "Optional TileLang runtime status: ${TILELANG_STATUS}"
+
 # Install other test dependencies
 uv pip install expecttest einops pytest packaging ninja
 

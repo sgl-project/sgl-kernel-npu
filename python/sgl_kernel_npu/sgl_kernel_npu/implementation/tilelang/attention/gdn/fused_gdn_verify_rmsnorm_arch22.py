@@ -5,9 +5,7 @@ from typing import Optional
 
 import torch
 
-from .....operators.attention.gdn.fused_gdn_verify_rmsnorm import (
-    can_run_fused_gdn_verify_rmsnorm,
-)
+from ._common import can_run_fused_gdn_verify_rmsnorm
 from ._npuir_common import (
     DTYPE_TO_TL,
     CachedNpuirKernel,

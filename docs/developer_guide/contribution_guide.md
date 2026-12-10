@@ -29,6 +29,7 @@ Suggested layout (Triton and torch_native illustrate the directory conventions; 
 ```text
 python/sgl_kernel_npu/sgl_kernel_npu/
 ├── implementation/
+│   ├── tilelang/<module>/example_op.py
 │   ├── triton/<module>/example_op.py
 │   └── torch_native/<module>/example_op.py
 └── operators/<module>/

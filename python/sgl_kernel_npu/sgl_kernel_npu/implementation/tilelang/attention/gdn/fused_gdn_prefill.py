@@ -39,8 +39,8 @@ import torch
 from tilelang.ascend.language import simd as S
 from tilelang.layout import make_ascend_compact_nz_layout
 
-from ...utils import get_npu_core_counts
-from ._common import DTYPE_TO_TL, device_index_of, normalize_activation
+from ....utils.device_utils import device_index_of, get_npu_core_counts
+from ._common import DTYPE_TO_TL, can_run_fused_gdn_prefill, normalize_activation
 
 _BT = 64
 _D = 128
@@ -1480,81 +1480,7 @@ def _compile_gdn_prefill_fused(
     return tilelang.compile(tl_fused_gdn_prefill, target="ascend")
 
 
-def can_run_fused_gdn_prefill_tilelang(
-    mixed_qkv: torch.Tensor,
-    a: torch.Tensor,
-    b: torch.Tensor,
-    A_log: torch.Tensor,
-    dt_bias: torch.Tensor,
-    ssm_states: torch.Tensor,
-    cache_indices: torch.Tensor,
-    cu_seqlens: torch.Tensor,
-    num_k_heads: int,
-    num_v_heads: int,
-    norm_weight: Optional[torch.Tensor] = None,
-    activation: str = "silu",
-    z_source: Optional[torch.Tensor] = None,
-    z_offset: int = 0,
-) -> bool:
-    """Return True if TileLang-Ascend fused_gdn_prefill supports the given tensors."""
-    NK = int(num_k_heads)
-    NV = int(num_v_heads)
-    if NK <= 0 or NV <= 0 or NV % NK != 0:
-        return False
-    expected_qkv = (2 * NK + NV) * _D
-    if (
-        mixed_qkv.ndim != 2
-        or mixed_qkv.dtype != torch.bfloat16
-        or not mixed_qkv.is_contiguous()
-        or mixed_qkv.shape[-1] < expected_qkv
-    ):
-        return False
-    if not (
-        a.is_contiguous()
-        and b.is_contiguous()
-        and A_log.is_contiguous()
-        and dt_bias.is_contiguous()
-        and ssm_states.is_contiguous()
-        and cache_indices.is_contiguous()
-        and cu_seqlens.is_contiguous()
-    ):
-        return False
-    if (
-        a.dtype not in DTYPE_TO_TL
-        or b.dtype not in DTYPE_TO_TL
-        or A_log.dtype not in DTYPE_TO_TL
-        or dt_bias.dtype not in DTYPE_TO_TL
-        or ssm_states.dtype not in DTYPE_TO_TL
-    ):
-        return False
-    if ssm_states.ndim != 4 or ssm_states.shape[1:] != (NV, _D, _D):
-        return False
-    if cache_indices.dtype != torch.int32 or cu_seqlens.dtype != torch.int32:
-        return False
-    if norm_weight is not None:
-        if (
-            norm_weight.ndim != 1
-            or norm_weight.shape[0] != _D
-            or norm_weight.dtype not in DTYPE_TO_TL
-            or not norm_weight.is_contiguous()
-        ):
-            return False
-        try:
-            normalize_activation(activation)
-        except ValueError:
-            return False
-        z_src = z_source if z_source is not None else mixed_qkv
-        z_off = int(z_offset) if z_source is not None else expected_qkv
-        if (
-            z_src.ndim != 2
-            or z_src.dtype != torch.bfloat16
-            or not z_src.is_contiguous()
-            or z_src.shape[0] < mixed_qkv.shape[0]
-            or z_off < 0
-            or z_off + NV * _D > z_src.shape[-1]
-        ):
-            return False
-    return True
+can_run_fused_gdn_prefill_tilelang = can_run_fused_gdn_prefill
 
 
 def fused_gdn_prefill(
@@ -1585,7 +1511,7 @@ def fused_gdn_prefill(
     D = _D
     BT = _BT
     expected_qkv = (2 * NK + NV) * D
-    if not can_run_fused_gdn_prefill_tilelang(
+    if not can_run_fused_gdn_prefill(
         mixed_qkv,
         a,
         b,
@@ -1600,6 +1526,8 @@ def fused_gdn_prefill(
         activation=activation,
         z_source=z_source,
         z_offset=z_offset,
+        ckpt_chunk_idx=ckpt_chunk_idx,
+        ckpt_dst_slots=ckpt_dst_slots,
     ):
         raise ValueError(
             f"Unsupported inputs for TileLang fused_gdn_prefill: "
@@ -1672,7 +1600,9 @@ def fused_gdn_prefill(
         nw_dtype = "bfloat16"
 
     tril_le, eye64 = _get_prefill_masks(mixed_qkv)
-    out = torch.empty((T_tot, NV, D), dtype=torch.bfloat16, device=dev)
+    # Zero-initialize so skipped negative-slot sequences (cache_indices[i_n] < 0)
+    # and trailing padded tokens match torch_native / arch22 semantics.
+    out = torch.zeros((T_tot, NV, D), dtype=torch.bfloat16, device=dev)
 
     fused_kernel = _compile_gdn_prefill_fused(
         nk=NK,

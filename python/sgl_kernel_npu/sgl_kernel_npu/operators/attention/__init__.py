@@ -20,6 +20,9 @@ from .fused_infer_attention_score import (
     fused_infer_attention_score_v2_get_max_workspace,
     fused_infer_attention_score_v2_out,
 )
+from .fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+    fused_quant_scatter_copy_sparse_flash_attention_v2,
+)
 from .fused_scatter_copy_sparse_flash_attention_split import (
     fused_scatter_copy_sparse_flash_attention_split,
 )
@@ -85,6 +88,7 @@ __all__ = [
     "fused_infer_attention_score_v2",
     "fused_infer_attention_score_v2_get_max_workspace",
     "fused_infer_attention_score_v2_out",
+    "fused_quant_scatter_copy_sparse_flash_attention_v2",
     "get_mixed_quant_sparse_flash_mla_metadata_size",
     "get_sparse_flash_mla_metadata_size",
     "gqa_share_sparse_decode",

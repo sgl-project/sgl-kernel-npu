@@ -4,22 +4,19 @@ import pytest
 import torch
 import torch_npu  # noqa: F401
 from sgl_kernel_npu.operators.attention.gdn import (
+    can_run_fused_gdn_verify_rmsnorm,
     create_gdn_verify_workspace,
     fused_gdn_commit,
     fused_gdn_decode_rmsnorm,
     fused_gdn_verify_rmsnorm,
 )
 from sgl_kernel_npu.operators.utils.tilelang_utils import (
-    tilelang_available,
-    tilelang_npuir_available,
+    tilelang_available_for_generation,
 )
 
 pytestmark = pytest.mark.skipif(
-    not (
-        torch.npu.is_available()
-        and (tilelang_available() or tilelang_npuir_available())
-    ),
-    reason="Requires Ascend NPU with TileLang-Ascend or TileLang-NPUIR installed",
+    not (torch.npu.is_available() and tilelang_available_for_generation()),
+    reason="Requires Ascend NPU with generation-matching TileLang toolchain",
 )
 
 
@@ -750,3 +747,68 @@ def test_verify_and_commit_extended_scenarios(
         impl="torch_native",
     )
     _assert_close(s_tl, s_ref, cos_min=0.9999, max_abs=0.02)
+
+
+def test_fused_gdn_verify_fp32_k16_falls_back_cleanly():
+    """FP32 SSM with k_ver > 8 exceeds UB; guard must reject it and auto must fall back."""
+    B, k_ver, nk, nv, d = 2, 16, 4, 8, 128
+    qkvz, ba, cw, cs, ssm, cidx, alog, dtb, nw = _make_verify_inputs(
+        B, k_ver, nk, nv, d=d, seed=99
+    )
+    ssm = ssm.to(torch.float32)
+    assert not can_run_fused_gdn_verify_rmsnorm(
+        qkvz,
+        ba,
+        cw,
+        cs,
+        alog,
+        dtb,
+        ssm,
+        cidx,
+        nw,
+        batch_size=B,
+        k_ver=k_ver,
+        num_k_heads=nk,
+        num_v_heads=nv,
+        head_dim=d,
+    )
+    cs_auto, cs_ref = cs.clone(), cs.clone()
+    out_auto, rk_auto, rv_auto, rg_auto = fused_gdn_verify_rmsnorm(
+        qkvz,
+        ba,
+        cw,
+        cs_auto,
+        alog,
+        dtb,
+        ssm,
+        cidx,
+        nw,
+        batch_size=B,
+        k_ver=k_ver,
+        num_k_heads=nk,
+        num_v_heads=nv,
+        head_dim=d,
+        impl="auto",
+    )
+    out_ref, rk_ref, rv_ref, rg_ref = fused_gdn_verify_rmsnorm(
+        qkvz,
+        ba,
+        cw,
+        cs_ref,
+        alog,
+        dtb,
+        ssm,
+        cidx,
+        nw,
+        batch_size=B,
+        k_ver=k_ver,
+        num_k_heads=nk,
+        num_v_heads=nv,
+        head_dim=d,
+        impl="torch_native",
+    )
+    assert torch.equal(cs_auto, cs_ref)
+    assert torch.equal(out_auto, out_ref)
+    assert torch.equal(rk_auto, rk_ref)
+    assert torch.equal(rv_auto, rv_ref)
+    assert torch.equal(rg_auto, rg_ref)

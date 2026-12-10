@@ -28,11 +28,8 @@ import tilelang.ascend.language as T
 import torch
 from tilelang.ascend.language import simd as S
 
-from .....operators.attention.gdn.fused_gdn_verify_rmsnorm import (
-    can_run_fused_gdn_verify_rmsnorm,
-)
-from ...utils import get_npu_core_counts
-from ._common import DTYPE_TO_TL, device_index_of, normalize_activation
+from ....utils.device_utils import device_index_of, get_npu_core_counts
+from ._common import DTYPE_TO_TL, can_run_fused_gdn_verify_rmsnorm, normalize_activation
 
 
 def _make_verify_vf_macros(

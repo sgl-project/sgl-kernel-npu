@@ -1,4 +1,18 @@
-"""Optional TileLang-Ascend runtime detection for arch35 auto-dispatch."""
+"""Optional TileLang-Ascend runtime detection for arch35 and arch22 auto-dispatch.
+
+Supports both Ascend TileLang ecosystems as optional runtime-JIT backends with
+zero import-time side effects:
+
+- **Ascend 950 (``arch35`` / ``dav-3510``)**: ``tile-ai/tilelang-ascend``
+  (``SimdVF`` / ``MixedKernel``, requires ``tilelang/ascend/language/simd.py``,
+  ``bisheng``, ``ld.lld``, and CANN 9.2+ ``c_api/asc_simd.h``).
+- **Ascend 910B / A2 / A3 (``arch22`` / ``dav-c220``)**:
+  ``tile-ai/tilelang-mlir-ascend`` (``target="npuir"``, requires
+  ``tilelang/language/customize_npuir.py`` and ``bishengir-compile``).
+
+Set ``SGL_NPU_DISABLE_TILELANG=1`` to disable all TileLang backend dispatch at
+runtime.
+"""
 
 from __future__ import annotations
 
@@ -8,11 +22,17 @@ import shutil
 from functools import lru_cache
 from pathlib import Path
 
+from .generation import Generation, get_hardware
+
 _ASC_SIMD_RELPATHS = (
     Path("asc/include/c_api/asc_simd.h"),
     Path("x86_64-linux/asc/include/c_api/asc_simd.h"),
     Path("aarch64-linux/asc/include/c_api/asc_simd.h"),
 )
+
+
+def _tilelang_disabled_by_env() -> bool:
+    return os.environ.get("SGL_NPU_DISABLE_TILELANG", "0") == "1"
 
 
 def _find_bisheng() -> Path | None:
@@ -56,14 +76,7 @@ def _has_asc_simd_header(bisheng_path: Path) -> bool:
 
 
 @lru_cache(maxsize=1)
-def tilelang_available() -> bool:
-    """Return True when TileLang-Ascend and its CANN 9.2+ toolchain are ready.
-
-    Performs pure filesystem/spec checks without importing ``tilelang`` so
-    operator discovery keeps zero import side effects.
-    """
-    if os.environ.get("SGL_NPU_DISABLE_TILELANG", "0") == "1":
-        return False
+def _tilelang_arch35_toolchain_ready() -> bool:
     spec = importlib.util.find_spec("tilelang")
     if spec is None:
         return False
@@ -81,14 +94,7 @@ def tilelang_available() -> bool:
 
 
 @lru_cache(maxsize=1)
-def tilelang_npuir_available() -> bool:
-    """Return True when tilelang-mlir-ascend (target="npuir") is ready for arch22.
-
-    Performs pure filesystem/spec checks without importing ``tilelang`` so
-    operator discovery keeps zero import side effects.
-    """
-    if os.environ.get("SGL_NPU_DISABLE_TILELANG", "0") == "1":
-        return False
+def _tilelang_npuir_toolchain_ready() -> bool:
     spec = importlib.util.find_spec("tilelang")
     if spec is None:
         return False
@@ -98,3 +104,47 @@ def tilelang_npuir_available() -> bool:
     ):
         return False
     return shutil.which("bishengir-compile") is not None
+
+
+def clear_tilelang_availability_cache() -> None:
+    """Clear cached filesystem probes (useful in tests or post-install checks)."""
+    _tilelang_arch35_toolchain_ready.cache_clear()
+    _tilelang_npuir_toolchain_ready.cache_clear()
+
+
+def tilelang_available() -> bool:
+    """Return True when TileLang-Ascend and its CANN 9.2+ toolchain are ready (arch35).
+
+    Performs pure filesystem/spec checks without importing ``tilelang`` so
+    operator discovery keeps zero import side effects.
+    """
+    if _tilelang_disabled_by_env():
+        return False
+    return _tilelang_arch35_toolchain_ready()
+
+
+def tilelang_npuir_available() -> bool:
+    """Return True when tilelang-mlir-ascend (``target="npuir"``) is ready (arch22).
+
+    Performs pure filesystem/spec checks without importing ``tilelang`` so
+    operator discovery keeps zero import side effects.
+    """
+    if _tilelang_disabled_by_env():
+        return False
+    return _tilelang_npuir_toolchain_ready()
+
+
+def tilelang_available_for_generation(generation: Generation | None = None) -> bool:
+    """Return True when the matching TileLang backend is ready for ``generation``."""
+    if _tilelang_disabled_by_env():
+        return False
+    if generation is None:
+        try:
+            generation = get_hardware().generation
+        except Exception:
+            return False
+    if generation is Generation.ARCH35:
+        return tilelang_available()
+    if generation is Generation.ARCH22:
+        return tilelang_npuir_available()
+    return False

@@ -17,9 +17,8 @@ import tilelang.ascend.language as T
 import torch
 from tilelang.ascend.language import simd as S
 
-from .....operators.attention.gdn.fused_gdn_commit import can_run_fused_gdn_commit
-from ...utils import get_npu_core_counts
-from ._common import DTYPE_TO_TL, device_index_of
+from ....utils.device_utils import device_index_of, get_npu_core_counts
+from ._common import DTYPE_TO_TL, can_run_fused_gdn_commit
 
 
 @lru_cache(maxsize=64)

@@ -68,6 +68,18 @@ python3 -m pytest tests/python/operators/sampler/test_apply_token_bitmask.py \
 
 The wheel build tag contains the architecture, `all` or `custom`, a hash of the resolved native IDs and, when present, a fingerprint of the bundled dependencies. These wheels share one distribution name. Installing a different selection replaces the previous one. Restart Python after switching to load the new shared library. See the [API index](api/en/API_list.md) for the implementation names each operator accepts.
 
+## Optional TileLang backends (`arch35` and `arch22`)
+
+TileLang operator implementations under `sgl_kernel_npu/implementation/tilelang/` are **optional pure-Python runtime-JIT backends** with no hard dependency in `setup.py` and no CMake/C++ build changes. Operator discovery probes the environment without importing `tilelang` via `sgl_kernel_npu.operators.utils.tilelang_utils` and falls back to `triton` or `torch_native` when unavailable:
+
+| Architecture | TileLang Backend | Upstream Package | Required Runtime Toolchain | Detection Helper |
+| --- | --- | --- | --- | --- |
+| `arch35` (Ascend 950) | `SimdVF` / `MixedKernel` (`ascendc`) | [`tile-ai/tilelang-ascend`](https://github.com/tile-ai/tilelang-ascend) (CANN 9.2+, e.g. `tilelang 0.1.16`) | `tilelang/ascend/language/simd.py`, `bisheng`, `ld.lld`, `c_api/asc_simd.h` | `tilelang_available()` |
+| `arch22` (Ascend 910B / A2 / A3) | `NPUIR` (`target="npuir"`) | [`tile-ai/tilelang-mlir-ascend`](https://github.com/tile-ai/tilelang-mlir-ascend) (AscendNPU IR) | `tilelang/language/customize_npuir.py`, `bishengir-compile` | `tilelang_npuir_available()` |
+
+- Set `SGL_NPU_DISABLE_TILELANG=1` to disable all TileLang backend dispatch at runtime.
+- In CI or local test setup, pass `TILELANG_ASCEND_WHL=/path/or/url/to/tilelang.whl` to `scripts/prepare_kernel_tests.sh` (or use a runner image with TileLang pre-installed).
+
 ## Native installer
 
 Use `--artifact run` to build a standalone native installer. Its `--install-path` option selects the installation directory. To load the installed resources, source `vendors/sgl_kernel_npu/bin/set_env.bash` under that directory in the calling shell.
