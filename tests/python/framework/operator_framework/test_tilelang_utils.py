@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import importlib.machinery
 import sys
-from types import SimpleNamespace
+
+import pytest
 
 
 def _make_fake_tilelang_spec(root):
@@ -126,41 +127,41 @@ def test_arch22_npuir_probe_checks_all_prerequisites(
     assert tl_utils.tilelang_npuir_available() is False
 
 
-def test_get_npu_core_counts_real_and_generation_defaults(
+def test_device_utils_core_counts_and_helpers(
     npu_runtime, package_factory, monkeypatch
 ):
-    """get_npu_core_counts matches real NPU properties and falls back per generation."""
+    """Shared implementation device utils match NPU properties and raise on failure."""
     import torch_npu
 
     pkg = package_factory()
-    impl_utils = pkg.import_module("implementation.tilelang.utils")
-    impl_utils.get_npu_core_counts.cache_clear()
+    dev_utils = pkg.import_module("implementation.utils.device_utils")
+    dev_utils.clear_npu_core_counts_cache()
 
-    props = torch_npu.npu.get_device_properties(torch_npu.npu.current_device())
-    aic, aiv = impl_utils.get_npu_core_counts(torch_npu.npu.current_device())
-    assert aic == props.cube_core_num
-    assert aiv == props.vector_core_num
+    current_dev = torch_npu.npu.current_device()
+    props = torch_npu.npu.get_device_properties(current_dev)
+    assert dev_utils.get_npu_core_counts(current_dev) == (
+        props.cube_core_num,
+        props.vector_core_num,
+    )
+    assert dev_utils.get_npu_core_counts() == (
+        props.cube_core_num,
+        props.vector_core_num,
+    )
 
-    # Verify generation-aware fallback when torch.npu & acl queries are unavailable
+    t = npu_runtime.torch.empty(1, device="npu")
+    assert dev_utils.device_index_of(t) == current_dev
+    assert isinstance(dev_utils.is_arch35(), bool)
+    assert dev_utils.is_arch35() is (
+        pkg.generation.get_hardware().generation is pkg.generation.Generation.ARCH35
+    )
+
+    # Raising RuntimeError when both torch.npu and acl fail avoids silent mis-tiling
     monkeypatch.setattr(
-        impl_utils.torch.npu,
+        dev_utils.torch.npu,
         "get_device_properties",
         lambda _idx: (_ for _ in ()).throw(RuntimeError("mock")),
     )
     monkeypatch.setitem(sys.modules, "acl", None)
-
-    monkeypatch.setattr(
-        impl_utils,
-        "get_hardware",
-        lambda: SimpleNamespace(generation=impl_utils.Generation.ARCH22),
-    )
-    impl_utils.get_npu_core_counts.cache_clear()
-    assert impl_utils.get_npu_core_counts(0) == (20, 40)
-
-    monkeypatch.setattr(
-        impl_utils,
-        "get_hardware",
-        lambda: SimpleNamespace(generation=impl_utils.Generation.ARCH35),
-    )
-    impl_utils.get_npu_core_counts.cache_clear()
-    assert impl_utils.get_npu_core_counts(0) == (28, 56)
+    dev_utils.clear_npu_core_counts_cache()
+    with pytest.raises(RuntimeError, match="Failed to detect NPU AIC/AIV core counts"):
+        dev_utils.get_npu_core_counts(0)
