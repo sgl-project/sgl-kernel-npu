@@ -42,6 +42,10 @@ def qsa_sparse_attention(q, k, v, slots, softmax_scale=None, *, impl="auto"):
 | --- | --- | --- | --- | --- |
 | `output` | Tensor | `q.shape` | BF16 | 输入设备；新分配的连续张量。 |
 
+## tilelang
+
+在 `arch35` 且安装 TileLang-Ascend（CANN 9.2+）时可用。通过预扫描 SimdVF 与双级流水 Cube+Vector MixedKernel 加速，要求头维度 `D` 为 64 的倍数且 `64 <= D <= 256`、GQA 分组可分解为 `<= 16` 的子组且 KV 元素数 `<= 2^31 - 1`。显式指定 `impl="tilelang"` 时对不支持的形状直接抛出 `ValueError` 而非回退。
+
 ## triton
 
 启动前检查输入元数据，支持 graph capture 及原地更新输入后的 replay。在 `arch35` 上对 `6 <= Hq // Hkv <= 16` 且 `D ∈ {64, 128, 256, 512}` 走双循环 Cube GQA 路径；其他形状与 `arch22` 走向量稀疏路径。

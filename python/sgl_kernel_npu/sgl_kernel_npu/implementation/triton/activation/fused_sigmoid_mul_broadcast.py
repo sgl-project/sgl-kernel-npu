@@ -4,6 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ...utils.device_utils import device_index_of, get_npu_core_counts
 from ..utils.triton_utils import get_device_properties
 
 
@@ -138,8 +139,42 @@ def fused_gate_sigmoid_mul_add(
     final_hidden_states: torch.Tensor,
 ) -> None:
     """In-place final_hidden_states += shared_output * sigmoid(hidden_states @ gate_weight)."""
+    if hidden_states.device.type != "npu":
+        raise ValueError(
+            f"hidden_states must be on an NPU device, got {hidden_states.device}"
+        )
+    if (
+        gate_weight.device != hidden_states.device
+        or shared_output.device != hidden_states.device
+        or final_hidden_states.device != hidden_states.device
+    ):
+        raise ValueError("All input tensors must be on the same NPU device")
+    if hidden_states.ndim != 2:
+        raise ValueError(
+            f"hidden_states must be 2D [M, D], got shape {tuple(hidden_states.shape)}"
+        )
+    if (
+        shared_output.shape != hidden_states.shape
+        or final_hidden_states.shape != hidden_states.shape
+    ):
+        raise ValueError(
+            "shared_output and final_hidden_states must match hidden_states shape"
+        )
+    allowed_dtypes = (torch.bfloat16, torch.float16, torch.float32)
+    for name, tensor in (
+        ("hidden_states", hidden_states),
+        ("gate_weight", gate_weight),
+        ("shared_output", shared_output),
+        ("final_hidden_states", final_hidden_states),
+    ):
+        if tensor.dtype not in allowed_dtypes:
+            raise ValueError(f"Unsupported {name} dtype {tensor.dtype}")
     num_rows, hidden_dim = hidden_states.shape
-    if num_rows == 0:
+    if gate_weight.numel() != hidden_dim:
+        raise ValueError(
+            f"gate_weight must have {hidden_dim} elements, got {gate_weight.numel()}"
+        )
+    if num_rows == 0 or hidden_dim == 0:
         return
     h = hidden_states.contiguous()
     w = gate_weight.reshape(hidden_dim).contiguous()
@@ -150,7 +185,7 @@ def fused_gate_sigmoid_mul_add(
         else final_hidden_states.contiguous()
     )
 
-    _, num_vectorcore = get_device_properties()
+    _, num_vectorcore = get_npu_core_counts(device_index_of(hidden_states))
     grid = (min(num_rows, num_vectorcore),)
     if hidden_dim <= _MAX_SINGLE_PASS_GATE_DIM:
         block = max(16, triton.next_power_of_2(hidden_dim))

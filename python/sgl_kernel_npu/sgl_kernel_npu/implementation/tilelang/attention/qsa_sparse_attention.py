@@ -25,7 +25,7 @@ import tilelang.ascend.language as T
 import torch
 from tilelang.ascend.language import simd as S
 
-from ..utils import get_npu_core_counts
+from ...utils.device_utils import get_npu_core_counts
 
 _MAX_SPLITS = 16
 _VL = 64
@@ -69,7 +69,13 @@ def can_run_sparse_attention(q, k, v, slots) -> bool:
         return False
     if dim != k.shape[2] or dim < _VL or dim > _MAX_TILELANG_DIM or dim % _VL != 0:
         return False
-    if k.shape[0] > 2**31 - 1 or slots.shape[1] > 2**31 - 1:
+    if (
+        k.shape[0] > 2**31 - 1
+        or slots.shape[1] > 2**31 - 1
+        or k.numel() > 2**31 - 1
+        or v.numel() > 2**31 - 1
+        or slots.numel() > 2**31 - 1
+    ):
         return False
     return (
         k.stride() == v.stride() == (kv_heads * dim, dim, 1)

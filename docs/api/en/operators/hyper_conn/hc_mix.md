@@ -26,7 +26,7 @@ General Hyper-Connection sigmoid-gated mixing for positive integers `(hc, hs, L)
 
 All tensors are on the same NPU. Inputs are not modified; zero rows return empty output.
 
-Let `h = SiLU(x @ down.T / hc)` and `g = sigmoid(h @ up.T)`. Reshape `x` and `g` to `[R, hc, hs]`; output `sum(g * x, dim=1) / hc`. Intermediates are FP32; only the output rounds to BF16.
+Let `h = SiLU(x @ down.T / hc)` and `g = sigmoid(h @ up.T)`. Reshape `x` and `g` to `[R, hc, hs]`; output `sum(g * x, dim=1) / hc`. Both fast backends run BF16 GEMMs (`down`/`up` projections and BF16 SiLU activation) with FP32 accumulation, SiLU, and weighted-sum reduction, rounding the final output to BF16.
 
 ## Parameters and return value
 
@@ -41,6 +41,10 @@ Let `h = SiLU(x @ down.T / hc)` and `g = sigmoid(h @ up.T)`. Reshape `x` and `g`
 | Return | Type | Shape | Dtype | Device / layout |
 | --- | --- | --- | --- | --- |
 | `output` | Tensor | [R, hs] | BF16 | Input device; contiguous, newly allocated. |
+
+## tilelang
+
+Available on `arch35` when TileLang-Ascend (CANN 9.2+) is installed and `hs` is a multiple of 64 in `[64, 8192]`. Small batches (`R <= 32`) with 16-aligned `L <= 512` use fused Cube MixedKernels; larger batches combine `F.linear` with TileLang SimdVF kernels. Explicit `impl="tilelang"` raises `ValueError` on unsupported shapes.
 
 ## triton
 

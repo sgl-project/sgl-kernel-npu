@@ -8,7 +8,7 @@ import tilelang.ascend.language as T
 import torch
 from tilelang.ascend.language import simd as S
 
-from ..utils import get_npu_core_counts
+from ...utils.device_utils import device_index_of, get_npu_core_counts
 
 _VL = 64
 # Each AIV holds x_ub, w_ub, y_ub of length D in BF16 (6 * D bytes); cap at 16384 (~96 KB << 256 KB UB).
@@ -134,7 +134,7 @@ def grouped_gemma_rmsnorm(x, weight, group_size, eps):
     if rows == 0:
         return out
     num_groups = width // group_size
-    _, num_aiv = get_npu_core_counts(x.device.index or 0)
+    _, num_aiv = get_npu_core_counts(device_index_of(x))
     kernel = _compile_grouped_gemma_rmsnorm(num_aiv, num_groups, group_size)
     kernel(x, weight, out, rows, float(eps))
     return out

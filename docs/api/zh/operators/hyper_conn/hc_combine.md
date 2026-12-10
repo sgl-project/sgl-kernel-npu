@@ -60,6 +60,10 @@ output[r, h*hs+d] = residual[r, h*hs+d] + gate[r, h] * block[r, d]
 | --- | --- | --- | --- | --- |
 | `output` | Tensor \| tuple[Tensor, Tensor] | `[R, hc*hs]`（或一对） | BF16 | 输入设备；新分配的连续张量。提供 `norm_weight` 时返回 `(output, output_normed)`。 |
 
+## tilelang
+
+在 `arch35` 且安装 TileLang-Ascend（CANN 9.2+）时可用，要求 `hs` 为 `[64, 8192]` 内的 64 倍数。将 FP32 门控点积、门控残差融合与可选下层 Grouped Gemma RMSNorm 融合进单个 AIV SimdVF 核。显式指定 `impl="tilelang"` 时对不支持的形状抛出 `ValueError`。
+
 ## triton
 
 启动前检查输入元数据，支持任意正整数 `(hc, hs)`、graph capture 以及原地更新输入后的 replay。

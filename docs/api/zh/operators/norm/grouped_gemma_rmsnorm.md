@@ -42,6 +42,10 @@ def grouped_gemma_rmsnorm(x, weight, group_size, eps, *, impl="auto"):
 | --- | --- | --- | --- | --- |
 | `output` | Tensor | `x.shape` | BF16 | 输入设备；新分配的连续张量。 |
 
+## tilelang
+
+在 `arch35` 且安装 TileLang-Ascend（CANN 9.2+）时可用，要求 `x`/`weight` 连续 BF16 且 `group_size` 为 `[64, 16384]` 内的 64 倍数，走单遍 AIV SimdVF 核。显式指定 `impl="tilelang"` 时对不支持的形状抛出 `ValueError`。
+
 ## triton
 
 启动前检查输入元数据，支持任意正整数 `(G, D)`、graph capture 以及原地更新输入后的 replay。

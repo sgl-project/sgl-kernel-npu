@@ -26,7 +26,7 @@ def hc_mix(x, down, up, hc, hs, *, impl="auto"):
 
 所有张量位于同一 NPU，输入不修改；零行返回空输出。
 
-令 `h = SiLU(x @ down.T / hc)`、`g = sigmoid(h @ up.T)`，将 `x` 和 `g` 变为 `[R, hc, hs]`，输出 `sum(g * x, dim=1) / hc`。中间值为 FP32，仅输出舍入到 BF16。
+令 `h = SiLU(x @ down.T / hc)`、`g = sigmoid(h @ up.T)`，将 `x` 和 `g` 变为 `[R, hc, hs]`，输出 `sum(g * x, dim=1) / hc`。两个加速后端均以 BF16 执行投影 GEMM 与 SiLU 激活存储，在 FP32 中执行累加、SiLU 与加权求和，最终结果舍入到 BF16。
 
 ## 参数与返回值
 
@@ -41,6 +41,10 @@ def hc_mix(x, down, up, hc, hs, *, impl="auto"):
 | 返回值 | 类型 | 形状 | 类型 | 设备 / 布局 |
 | --- | --- | --- | --- | --- |
 | `output` | Tensor | [R, hs] | BF16 | 输入设备；新分配的连续张量。 |
+
+## tilelang
+
+在 `arch35` 且安装 TileLang-Ascend（CANN 9.2+）时可用，要求 `hs` 为 `[64, 8192]` 内的 64 倍数。小 batch（`R <= 32`）且 `L <= 512` 为 16 倍数时走融合 Cube MixedKernel，其余走 `F.linear` 搭配 TileLang SimdVF 核。显式指定 `impl="tilelang"` 时对不支持的形状抛出 `ValueError`。
 
 ## triton
 

@@ -20,7 +20,7 @@ import torch
 import torch.nn.functional as F
 from tilelang.ascend.language import simd as S
 
-from ..utils import get_npu_core_counts
+from ...utils.device_utils import device_index_of, get_npu_core_counts
 
 DIRECT_ROWS = 8192
 CHUNK_ROWS = 4096
@@ -652,7 +652,7 @@ def mix(x, down, up, hc, hs):
     rows = x.shape[0]
     lowrank = down.shape[0]
     width = hc * hs
-    num_aic, num_aiv = get_npu_core_counts(x.device.index or 0)
+    num_aic, num_aiv = get_npu_core_counts(device_index_of(x))
     down_bk = _choose_down_bk(width)
     use_cube = (
         rows <= 32
@@ -696,7 +696,7 @@ def _mix_large(x, down, up, hc, hs, num_aiv):
 
 def combine(block, residual, normed, weight, hc, hs):
     rows = residual.shape[0]
-    _, num_aiv = get_npu_core_counts(residual.device.index or 0)
+    _, num_aiv = get_npu_core_counts(device_index_of(residual))
     out = torch.empty_like(residual)
     kernel = _compile_combine(False, num_aiv, hc, hs)
     kernel(block, residual, normed, weight, out, rows)
@@ -705,7 +705,7 @@ def combine(block, residual, normed, weight, hc, hs):
 
 def combine_and_norm(block, residual, normed, weight, norm_weight, norm_eps, hc, hs):
     rows = residual.shape[0]
-    _, num_aiv = get_npu_core_counts(residual.device.index or 0)
+    _, num_aiv = get_npu_core_counts(device_index_of(residual))
     out = torch.empty_like(residual)
     out_norm = torch.empty_like(residual)
     kernel = _compile_combine(True, num_aiv, hc, hs)

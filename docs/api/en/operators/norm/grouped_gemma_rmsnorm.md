@@ -42,6 +42,10 @@ Each group computes `x * rsqrt(mean(x*x) + eps) * (1 + weight)` with FP32 statis
 | --- | --- | --- | --- | --- |
 | `output` | Tensor | `x.shape` | BF16 | Input device; contiguous, newly allocated. |
 
+## tilelang
+
+Available on `arch35` when TileLang-Ascend (CANN 9.2+) is installed, `x`/`weight` are contiguous BF16, and `group_size` is a multiple of 64 in `[64, 16384]`. Runs a single-pass AIV SimdVF kernel. Explicit `impl="tilelang"` raises `ValueError` on unsupported shapes.
+
 ## triton
 
 Checks input metadata before launch. Supports arbitrary positive `(G, D)`, graph capture, and replay after in-place input updates.

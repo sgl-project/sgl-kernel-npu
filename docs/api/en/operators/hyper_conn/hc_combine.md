@@ -60,6 +60,10 @@ All tensors are on the same NPU. Inputs are not modified; zero rows return empty
 | --- | --- | --- | --- | --- |
 | `output` | Tensor \| tuple[Tensor, Tensor] | `[R, hc*hs]` (or pair) | BF16 | Input device; contiguous, newly allocated. Returns `(output, output_normed)` when `norm_weight` is provided. |
 
+## tilelang
+
+Available on `arch35` when TileLang-Ascend (CANN 9.2+) is installed and `hs` is a multiple of 64 in `[64, 8192]`. Fuses FP32 gate dot-product, gated residual combine, and optional next-layer Grouped Gemma RMSNorm into a single AIV SimdVF kernel. Explicit `impl="tilelang"` raises `ValueError` on unsupported shapes.
+
 ## triton
 
 Checks input metadata before launch. Supports arbitrary positive `(hc, hs)`, graph capture, and replay after in-place input updates.

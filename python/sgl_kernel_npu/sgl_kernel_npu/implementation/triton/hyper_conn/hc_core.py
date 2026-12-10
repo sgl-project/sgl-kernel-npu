@@ -6,7 +6,8 @@ import torch
 import torch.nn.functional as F
 import triton
 import triton.language as tl
-from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+from ...utils.device_utils import is_arch35 as _is_arch35
 
 _MAX_SINGLE_PASS_NORM = 4096
 
@@ -391,7 +392,7 @@ def _combine_and_norm_pow2_arch22(
 
 def _use_pow2_arch22(tensor: torch.Tensor, hc: int, hs: int) -> bool:
     return (
-        get_hardware().generation == Generation.ARCH22
+        not _is_arch35()
         and tensor.dtype == torch.bfloat16
         and 1 <= hc <= 8
         and 16 <= hs <= _MAX_SINGLE_PASS_NORM
@@ -479,7 +480,7 @@ def mix_chunked(x, down, up, hc, hs, return_extra_rows: int = 0):
 def _combine_gates_fp32(normed, weight, hc):
     rows, width = normed.shape
     hc_pad = _hc_pad(hc)
-    is_arch35 = get_hardware().generation == Generation.ARCH35
+    is_arch35 = _is_arch35()
     max_chunk = 4096 if is_arch35 else 2048
     max_split_elems = 16384 if is_arch35 else 8192
     splits = 0
