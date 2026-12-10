@@ -16,7 +16,8 @@ from typing import Optional
 import torch
 import triton
 import triton.language as tl
-from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+from ._common import is_arch22 as _is_arch22
 
 __all__ = [
     "qsa_index_q_norm_rope_store",
@@ -45,6 +46,7 @@ _TRITON_VER = tuple(int(x) for x in triton.__version__.split(".")[:2] if x.isdig
         "POS_STRIDE",
         "QK_STRIDE_R",
         "K_BUF_STRIDE_R",
+        "COS_SIN_STRIDE_R",
         "HEAD_DIM_RT",
         "EPS",
         "PROGRAMS",
@@ -64,6 +66,7 @@ def _qsa_index_q_prep_kernel(
     POS_STRIDE,
     QK_STRIDE_R,
     K_BUF_STRIDE_R,
+    COS_SIN_STRIDE_R,
     HEAD_DIM_RT,
     EPS,
     PROGRAMS,
@@ -146,25 +149,31 @@ def _qsa_index_q_prep_kernel(
 
         # Gather cos/sin via contiguous 1D loads per axis (avoids indirect-stride
         # MLIR errors on Triton 3.2 / arch22 while remaining identical on arch35).
-        c_raw = tl.load(CosSin_ptr + pos0 * ROTARY_DIM + r_offs, mask=r_mask, other=1.0)
+        c_raw = tl.load(
+            CosSin_ptr + pos0 * COS_SIN_STRIDE_R + r_offs, mask=r_mask, other=1.0
+        )
         s_raw = tl.load(
-            CosSin_ptr + pos0 * ROTARY_DIM + HALF + r_offs, mask=r_mask, other=0.0
+            CosSin_ptr + pos0 * COS_SIN_STRIDE_R + HALF + r_offs, mask=r_mask, other=0.0
         )
         if NUM_AXES > 1:
             c1 = tl.load(
-                CosSin_ptr + pos1 * ROTARY_DIM + r_offs, mask=r_mask, other=1.0
+                CosSin_ptr + pos1 * COS_SIN_STRIDE_R + r_offs, mask=r_mask, other=1.0
             )
             s1 = tl.load(
-                CosSin_ptr + pos1 * ROTARY_DIM + HALF + r_offs, mask=r_mask, other=0.0
+                CosSin_ptr + pos1 * COS_SIN_STRIDE_R + HALF + r_offs,
+                mask=r_mask,
+                other=0.0,
             )
             c_raw = tl.where(ax == 1, c1, c_raw)
             s_raw = tl.where(ax == 1, s1, s_raw)
         if NUM_AXES > 2:
             c2 = tl.load(
-                CosSin_ptr + pos2 * ROTARY_DIM + r_offs, mask=r_mask, other=1.0
+                CosSin_ptr + pos2 * COS_SIN_STRIDE_R + r_offs, mask=r_mask, other=1.0
             )
             s2 = tl.load(
-                CosSin_ptr + pos2 * ROTARY_DIM + HALF + r_offs, mask=r_mask, other=0.0
+                CosSin_ptr + pos2 * COS_SIN_STRIDE_R + HALF + r_offs,
+                mask=r_mask,
+                other=0.0,
             )
             c_raw = tl.where(ax == 2, c2, c_raw)
             s_raw = tl.where(ax == 2, s2, s_raw)
@@ -221,6 +230,7 @@ def _qsa_index_q_prep_kernel(
         "NUM_GROUPS",
         "K_BUF_STRIDE_R",
         "COMP_STRIDE_R",
+        "COS_SIN_STRIDE_R",
         "EPS",
         "PROGRAMS",
     ]
@@ -237,6 +247,7 @@ def _qsa_index_k_compress_kernel(
     NUM_GROUPS,
     K_BUF_STRIDE_R,
     COMP_STRIDE_R,
+    COS_SIN_STRIDE_R,
     EPS,
     PROGRAMS,
     COMPRESS_RATIO: tl.constexpr,
@@ -316,12 +327,16 @@ def _qsa_index_k_compress_kernel(
         pos2 = tl.load(RopeBuf_ptr + loc0 * 3 + 2).to(tl.int64)
         p = tl.where(ax == 0, pos0, tl.where(ax == 1, pos1, pos2))
         c = (
-            tl.load(CosSin_ptr + p * ROTARY_DIM + r_offs, mask=r_mask, other=1.0)
+            tl.load(CosSin_ptr + p * COS_SIN_STRIDE_R + r_offs, mask=r_mask, other=1.0)
             .to(compute_dtype)
             .to(tl.float32)
         )
         s = (
-            tl.load(CosSin_ptr + p * ROTARY_DIM + HALF + r_offs, mask=r_mask, other=0.0)
+            tl.load(
+                CosSin_ptr + p * COS_SIN_STRIDE_R + HALF + r_offs,
+                mask=r_mask,
+                other=0.0,
+            )
             .to(compute_dtype)
             .to(tl.float32)
         )
@@ -497,16 +512,28 @@ def qsa_index_q_norm_rope_store(
             raise ValueError(
                 f"positions must have 1 or 3 axes, got shape {tuple(positions.shape)}"
             )
+        if qk.dtype not in (torch.bfloat16, torch.float16):
+            raise ValueError(f"Unsupported qk dtype {qk.dtype}")
+        if (
+            key_state_buffer.ndim != 2
+            or key_state_buffer.shape[1] < head_dim
+            or key_state_buffer.stride(1) != 1
+        ):
+            raise ValueError(
+                "key_state_buffer must be 2D row-contiguous [slots, head_dim]"
+            )
+        if (
+            rope_position_buffer.ndim != 2
+            or rope_position_buffer.shape[1] != 3
+            or not rope_position_buffer.is_contiguous()
+        ):
+            raise ValueError("rope_position_buffer must be contiguous [slots, 3]")
         if not qk.is_contiguous():
             qk = qk.contiguous()
         if not positions.is_contiguous():
             positions = positions.contiguous()
         if not cache_loc.is_contiguous():
             cache_loc = cache_loc.contiguous()
-        if not key_state_buffer.is_contiguous():
-            key_state_buffer = key_state_buffer.contiguous()
-        if not rope_position_buffer.is_contiguous():
-            rope_position_buffer = rope_position_buffer.contiguous()
         cores = _vector_cores(qk.device.index or 0)
         programs = min(num_tokens, cores)
         _qsa_index_k_store_kernel[(programs,)](
@@ -630,6 +657,7 @@ def qsa_index_q_norm_rope_store(
         pos_stride,
         qk.stride(0),
         key_state_buffer.stride(0),
+        cos_sin_cache.stride(0),
         head_dim,
         float(eps),
         programs,
@@ -761,6 +789,7 @@ def qsa_index_k_compress_store(
         num_groups,
         key_state_buffer.stride(0),
         compressed_k_buffer.stride(0),
+        cos_sin_cache.stride(0),
         float(eps),
         programs,
         COMPRESS_RATIO=int(compress_ratio),
@@ -1052,13 +1081,8 @@ def qsa_logical_to_physical(
         return out
 
     cores = _vector_cores(logical_indices.device.index or 0)
-    is_arch22 = get_hardware().generation == Generation.ARCH22
-    if (
-        ratio > 1
-        and query_positions is not None
-        and query_positions.numel() >= rows
-        and (is_arch22 or dense_prefix_limit > 0)
-    ):
+    is_arch22 = _is_arch22()
+    if ratio > 1 and query_positions is not None and query_positions.numel() >= rows:
         qpos = query_positions[:rows]
         if not qpos.is_contiguous():
             qpos = qpos.contiguous()

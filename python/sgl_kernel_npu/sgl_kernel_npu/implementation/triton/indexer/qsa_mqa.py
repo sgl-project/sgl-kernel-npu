@@ -27,7 +27,8 @@ from functools import lru_cache
 import torch
 import triton
 import triton.language as tl
-from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+from ._common import is_arch22 as _is_arch22
 
 __all__ = ["packed", "paged"]
 
@@ -165,7 +166,7 @@ def packed(q, k, starts, ends):
     # Short K[48,1,128] or K[257,1,128] keeps 16x128 tiles to avoid wasting
     # a wide key tile and splitting an already small query workload.
     # This changes tile geometry only; packed ranges and output stay identical.
-    is_arch22 = get_hardware().generation == Generation.ARCH22
+    is_arch22 = _is_arch22()
     bq_limit, bn = (8, 256) if (width >= 1024 and not is_arch22) else (16, 128)
     bq = min(bq_limit, max(4, triton.next_power_of_2(rows)))
     programs = min(
@@ -311,7 +312,7 @@ def paged(q, cache, table, lengths, width, min_scored_len: int = 0):
     out = torch.empty((rows, width), device=q.device, dtype=torch.float32)
     if not rows or not width:
         return out
-    bn = 128 if get_hardware().generation == Generation.ARCH22 else 256
+    bn = 128 if _is_arch22() else 256
     cores = _compute_cores(q.device.index)
     if min_scored_len > 0:
         if rows >= 8:

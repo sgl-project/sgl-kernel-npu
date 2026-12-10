@@ -5,7 +5,8 @@ from functools import lru_cache
 import torch
 import triton
 import triton.language as tl
-from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+from ._common import is_arch22
 
 _INT32_MAX = 2**31 - 1
 # A 2051-column output uses three tiles, with three entries in the last tile.
@@ -188,10 +189,7 @@ def expand_blocks(blocks, positions, lengths, ratio, topk):
     # On Ascend 910B (arch22, Triton 3.2), tl.gather in _expand_prefix does not
     # lower reliably and 192 KB UB constrains tiling; _expand_native with bitwise
     # alignment runs cleanly on AI Vector Core with zero AI_CPU FloorDiv.
-    if (
-        expansion_branch(blocks, ratio, topk) == "native_direct"
-        or get_hardware().generation == Generation.ARCH22
-    ):
+    if expansion_branch(blocks, ratio, topk) == "native_direct" or is_arch22():
         chunk_rows = max(1, _NATIVE_CHUNK_ELEMENTS // width)
         if rows <= chunk_rows:
             return _expand_native(blocks, positions, lengths, ratio, topk)
