@@ -25,6 +25,8 @@ copy_qsa_fia_output(result, selected, output, *, impl="auto")
 
 所有张量位于同一 NPU。
 
+调用方须保证 `result` 和 `output` 的内存区域不部分重叠。例如，传入 `result=buf[:2]` 和 `output=buf[1:3]` 时，写入 `output[0]` 可能覆盖尚未读取的 `result[1]`。
+
 | 参数 | 类型与形状 | 含义与约束 |
 | --- | --- | --- |
 | `result` | BF16/FP16 [T, H, D] | 连续的 attention 输出，三维依次为 query、头、特征。 |

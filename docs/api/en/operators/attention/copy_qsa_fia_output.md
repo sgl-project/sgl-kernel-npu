@@ -25,6 +25,8 @@ Write FIA results back to the batch. For query t, output[t] = result[t] if selec
 
 All tensors are on the same NPU.
 
+Callers must ensure that `result` and `output` do not partially overlap in memory. For example, with `result=buf[:2]` and `output=buf[1:3]`, writing `output[0]` can overwrite `result[1]` before it is read.
+
 | Parameter | Type and shape | Meaning and constraints |
 | --- | --- | --- |
 | `result` | BF16/FP16 [T, H, D] | Contiguous attention results indexed by query, head and feature. |
