@@ -47,6 +47,11 @@ The normalized values are multiplied by `weight` and added to the optional `bias
 
 For `activation="sigmoid"`, the gate is `sigmoid(z)`. The default and `"swish"` use SiLU, which is `z * sigmoid(z)`. With no `z`, the operation only normalizes and applies the affine transform.
 
+With sigmoid gating, both backends round an intermediate value before continuing in FP32:
+
+- `norm_before_gate=False`: round `x * sigmoid(z)` to `x.dtype` before computing the normalization statistics.
+- `norm_before_gate=True`: round the affine output to the output dtype (`out.dtype` if supplied, otherwise `x.dtype`) before multiplying by `sigmoid(z)`.
+
 ## Parameters and return values
 
 | Parameter | Type | Shape | Dtype | Default | Description and constraints |

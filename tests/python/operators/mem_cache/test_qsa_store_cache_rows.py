@@ -55,6 +55,7 @@ def test_store_valid_slots_only(shape, dtype):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 def test_reject_row_dtype_different_from_cache():
     from sgl_kernel_npu.operators.mem_cache import qsa_store_cache_rows
 

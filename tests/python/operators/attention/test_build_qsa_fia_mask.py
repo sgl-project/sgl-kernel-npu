@@ -67,6 +67,7 @@ def test_fia_mask_and_selected_rows(shape, kv_length):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 def test_reject_mask_wider_than_workspace():
     from sgl_kernel_npu.operators.attention import build_qsa_fia_mask
 

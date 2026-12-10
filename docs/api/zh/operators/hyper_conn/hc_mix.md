@@ -20,11 +20,11 @@ def hc_mix(x, down, up, hc, hs, *, impl="auto"):
 
 ## 说明
 
-HC 门控混合：连续 BF16 x[R,10240]、down[320,10240]、up[10240,320]，hc=4、hs=2560。使用 FP32 投影和 SiLU(x@down.T/4)，再对四个分支做 sigmoid 门控平均，输出 BF16[R,2560]。SiLU 复用 `fused_sigmoid_mul` 的 Triton 实现。
+HC 门控混合：连续 BF16 x[R,10240]、down[320,10240]、up[10240,320]，hc=4、hs=2560。对四个分支做 sigmoid 门控平均，输出 BF16[R,2560]。
 
 所有张量位于同一 NPU，输入不修改；零行返回空输出。
 
-令 `h = SiLU(x @ down.T / 4)`、`g = sigmoid(h @ up.T)`，将 x 和 g 变为 `[R,4,2560]`，输出 `sum(g*x, dim=1)/4`。中间值为 FP32，仅输出舍入到 BF16。
+令 `h = SiLU(x @ down.T / 4)`、`g = sigmoid(h @ up.T)`，将 x 和 g 变为 `[R,4,2560]`，输出 `sum(g*x, dim=1)/4`。
 
 ## 参数与返回值
 
@@ -41,6 +41,8 @@ HC 门控混合：连续 BF16 x[R,10240]、down[320,10240]、up[10240,320]，hc=
 | `output` | Tensor | [R,2560] | BF16 | 输入设备；新分配的连续张量。 |
 
 ## triton
+
+下投影将 BF16 的 `x` 和 `down.T` 相乘，得到 FP32 结果。上投影把 `up.T` 转成 FP32，再与 FP32 的 SiLU 结果相乘。四路混合后的输出写为 BF16。
 
 默认实现。启动前检查输入元数据，支持 graph capture，以及原地更新输入后的 replay。
 

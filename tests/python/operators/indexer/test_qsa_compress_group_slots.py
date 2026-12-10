@@ -41,6 +41,7 @@ def test_pool_keys_and_take_first_slots_position(shape, packed):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 def test_require_four_slots_per_group():
     from sgl_kernel_npu.operators.indexer import qsa_compress_group_slots
 

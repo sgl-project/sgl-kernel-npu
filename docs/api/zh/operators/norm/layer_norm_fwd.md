@@ -47,6 +47,11 @@ def layer_norm_fwd(
 
 设置 `activation="sigmoid"` 时，门控为 `sigmoid(z)`。默认值和 `"swish"` 使用 SiLU，即 `z * sigmoid(z)`。省略 `z` 时只执行归一化和仿射变换。
 
+使用 sigmoid 门控时，两个后端都会先将中间值转为指定类型，再转回 FP32 继续计算。
+
+- `norm_before_gate=False`：先将 `x * sigmoid(z)` 转为 `x.dtype`，再计算归一化统计量。
+- `norm_before_gate=True`：先将仿射结果转为输出类型（传入 `out` 时为 `out.dtype`，否则为 `x.dtype`），再乘 `sigmoid(z)`。
+
 ## 参数与返回值
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |

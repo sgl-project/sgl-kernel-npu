@@ -34,6 +34,7 @@ def test_sort_blocks_and_count_valid_entries(shape):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 def test_reject_incomplete_topk_width():
     from sgl_kernel_npu.operators.attention import qsa_sort_count_groups
 

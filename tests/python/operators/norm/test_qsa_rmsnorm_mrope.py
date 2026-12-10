@@ -60,6 +60,7 @@ def test_normalize_and_rotate_indexer_heads(shape, mode):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 def test_require_unit_stride_for_norm_weight():
     from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
 

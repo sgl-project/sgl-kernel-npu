@@ -44,6 +44,7 @@ def test_copy_selected_fia_rows(shape, head_stride):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 def test_require_selection_flag_for_each_query():
     from sgl_kernel_npu.operators.attention import copy_qsa_fia_output
 
