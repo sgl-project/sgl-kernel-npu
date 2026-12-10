@@ -10,6 +10,31 @@ _SUPPORTED_GENERATIONS = (Generation.ARCH35,)
 _torch_native_fn = None
 
 
+def validate_fused_fp8_kv_layout(
+    *,
+    kv_lora_rank: int,
+    qk_rope_head_dim: int,
+    index_head_dim: int,
+    page_size: int,
+) -> None:
+    """Validate the shared FP8 pool layout before allocating LIM and Copy-SFA caches.
+
+    Copy-SFA uses 512 NoPE and 64 RoPE features per token. The paired
+    quantized indexer uses 128 features. Both caches use 128-token pages.
+    """
+    if (
+        kv_lora_rank != 512
+        or qk_rope_head_dim != 64
+        or index_head_dim != 128
+        or page_size != 128
+    ):
+        raise ValueError(
+            "Fused FP8 KV requires 512 NoPE features, 64 RoPE features, "
+            "128 index features and 128 tokens per page. "
+            f"Got {kv_lora_rank=}, {qk_rope_head_dim=}, {index_head_dim=}, {page_size=}."
+        )
+
+
 @register_impl(_OP, "auto", supported_generations=_SUPPORTED_GENERATIONS)
 @register_impl(_OP, "ascendc", supported_generations=_SUPPORTED_GENERATIONS)
 def _ascendc_impl(*args, **kwargs) -> None:
