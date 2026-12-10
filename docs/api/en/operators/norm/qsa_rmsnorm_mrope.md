@@ -29,7 +29,7 @@ All tensors are on the same NPU.
 
 | Parameter | Type and shape | Meaning and constraints |
 | --- | --- | --- |
-| `tensor` | BF16 [T, H, D] | Input features with last stride 1. |
+| `tensor` | BF16 [T, H, D] | Input features with last stride 1. Triton supports head widths D up to 128. |
 | `weight` | BF16 [D] | Contiguous Gemma scale offset. |
 | `cos_sin` | BF16/FP32 tensor | Cosines followed by sines, last stride 1. Pass text rows [T, R], gathered axis rows [3, T, R], or a lookup table [P, R] with positions. |
 | `eps` | float | Added to the mean square before taking its inverse square root. |

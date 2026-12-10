@@ -27,7 +27,7 @@ qsa_store_cache_rows(cache, slot_mapping, rows, *, impl="auto")
 
 | 参数 | 类型与形状 | 含义与约束 |
 | --- | --- | --- |
-| `cache` | Tensor [P, S, 1, D] | 非空可写缓存，共 P 页、每页 S 个槽，支持跨步的页。 |
+| `cache` | Tensor [P, S, 1, D] | 非空可写缓存，共 P 页、每页 S 个槽，支持跨步的页。 Triton 支持的行宽 D 最大为 128。 |
 | `slot_mapping` | int32/int64 tensor | 按行展开，有效写入目标须互不重复。 |
 | `rows` | Tensor [N, D] / [N, 1, D] | 与 cache 同 dtype，例如宽度 128 的 BF16 key 或宽度 3 的 int64 坐标。 |
 | `impl` | str | 仅限关键字，可选 `"auto"`、`"triton"`、`"torch_native"`。 |

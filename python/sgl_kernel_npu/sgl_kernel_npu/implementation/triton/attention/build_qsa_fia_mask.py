@@ -5,6 +5,8 @@ import torch
 import triton
 import triton.language as tl
 
+_MAX_BLOCKS_PER_QUERY = 512
+
 
 @triton.jit(do_not_specialize=["mask_words"])
 def _initialize_qsa_mask_words_kernel(
@@ -99,6 +101,10 @@ def build_qsa_fia_mask(
     # Dense DMA stores must not share a 32-byte block with another row.
     mask_words = triton.cdiv(mask_width, 32) * 8
     groups = compact_indices.shape[1]
+    if groups > _MAX_BLOCKS_PER_QUERY:
+        raise ValueError(
+            f"Triton supports up to {_MAX_BLOCKS_PER_QUERY} block IDs per query"
+        )
     update_width = triton.cdiv(groups + 1, 8) * 8
     storage, words, indices, updates, selected = workspace.views(
         rows, mask_words, update_width

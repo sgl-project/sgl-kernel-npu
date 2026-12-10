@@ -6,6 +6,8 @@ import torch
 import triton
 import triton.language as tl
 
+_MAX_ROW_WIDTH = 128
+
 
 @triton.jit
 def _store_qsa_rows_kernel(
@@ -65,6 +67,8 @@ def qsa_store_cache_rows(
         raise ValueError("cache, slots and rows must share a device")
     if cache.ndim != 4 or cache.shape[2] != 1:
         raise ValueError("QSA cache must be [pages, page_size, 1, width]")
+    if cache.shape[3] > _MAX_ROW_WIDTH:
+        raise ValueError(f"Triton supports cache row widths up to {_MAX_ROW_WIDTH}")
     if not all(cache.shape):
         raise ValueError("QSA cache dimensions must be nonzero")
     if rows.ndim == 3:

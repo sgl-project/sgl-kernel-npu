@@ -79,3 +79,12 @@ def test_reject_mask_wider_than_workspace():
     ids, visible, length, width, workspace = generate_data((2, 1), 5)
     with pytest.raises(ValueError, match="workspace"):
         build_qsa_fia_mask(ids, visible, length, width + 32, workspace)
+
+
+@pytest.mark.extra_checks
+def test_reject_more_than_512_block_ids_per_query():
+    from sgl_kernel_npu.operators.attention import build_qsa_fia_mask
+
+    args = generate_data((1, 513), 2052)
+    with pytest.raises(ValueError, match="512 block IDs per query"):
+        build_qsa_fia_mask(*args)

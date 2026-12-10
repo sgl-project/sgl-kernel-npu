@@ -27,7 +27,7 @@ All tensors are on the same NPU.
 
 | Parameter | Type and shape | Meaning and constraints |
 | --- | --- | --- |
-| `cache` | Tensor [P, S, 1, D] | Writable nonempty cache, P pages of S slots. Strided pages are supported. |
+| `cache` | Tensor [P, S, 1, D] | Writable nonempty cache, P pages of S slots. Strided pages are supported. Triton supports row widths D up to 128. |
 | `slot_mapping` | int32/int64 tensor | Flattened in row order. Valid destinations must be unique. |
 | `rows` | Tensor [N, D] / [N, 1, D] | Same dtype as cache, e.g. BF16 keys of width 128 or int64 coordinates of width 3. |
 | `impl` | str | Keyword-only, one of `"auto"`, `"triton"`, `"torch_native"`. |

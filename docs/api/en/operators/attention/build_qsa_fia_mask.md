@@ -27,7 +27,7 @@ All tensors are on the same NPU.
 
 | Parameter | Type and shape | Meaning and constraints |
 | --- | --- | --- |
-| `compact_indices` | int32 [T, K] | One row per query. Negative or invisible block IDs are ignored. |
+| `compact_indices` | int32 [T, K] | One row per query. Negative or invisible block IDs are ignored. Triton supports up to 512 block IDs per query (K ≤ 512). |
 | `visible_lens` | int32/int64 [T] | Contiguous visible token counts. |
 | `kv_length` | int | Positive number of KV tokens. |
 | `mask_width` | int | Output columns including padding, at least kv_length. |

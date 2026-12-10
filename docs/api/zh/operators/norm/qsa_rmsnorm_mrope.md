@@ -29,7 +29,7 @@ qsa_rmsnorm_mrope(tensor, weight, cos_sin, eps, mrope_section, rope_dim, positio
 
 | 参数 | 类型与形状 | 含义与约束 |
 | --- | --- | --- |
-| `tensor` | BF16 [T, H, D] | 输入特征，末维步长为 1。 |
+| `tensor` | BF16 [T, H, D] | 输入特征，末维步长为 1。 Triton 支持的头宽 D 最大为 128。 |
 | `weight` | BF16 [D] | 连续的 Gemma 缩放偏移量。 |
 | `cos_sin` | BF16/FP32 tensor | 先余弦后正弦，末维步长为 1。可传文本行 [T, R]、三轴已选行 [3, T, R]，或搭配 positions 的查找表 [P, R]。 |
 | `eps` | float | 求平方根倒数前加到均方上。 |

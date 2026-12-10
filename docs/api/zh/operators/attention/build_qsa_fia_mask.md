@@ -27,7 +27,7 @@ build_qsa_fia_mask(compact_indices, visible_lens, kv_length, mask_width, workspa
 
 | 参数 | 类型与形状 | 含义与约束 |
 | --- | --- | --- |
-| `compact_indices` | int32 [T, K] | 每个 query 一行，跳过负数及不可见的块号。 |
+| `compact_indices` | int32 [T, K] | 每个 query 一行，跳过负数及不可见的块号。 Triton 每个 query 最多接收 512 个块号（K ≤ 512）。 |
 | `visible_lens` | int32/int64 [T] | 连续的各行可见 token 数。 |
 | `kv_length` | int | KV 的实际 token 数，须为正数。 |
 | `mask_width` | int | 含补齐位置的输出列数，至少为 kv_length。 |

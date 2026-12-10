@@ -63,3 +63,12 @@ def test_reject_row_dtype_different_from_cache():
     kwargs["rows"] = kwargs["rows"].float()
     with pytest.raises(ValueError, match="cache dtype"):
         qsa_store_cache_rows(**kwargs)
+
+
+@pytest.mark.extra_checks
+def test_reject_cache_row_wider_than_128():
+    from sgl_kernel_npu.operators.mem_cache import qsa_store_cache_rows
+
+    kwargs, _ = generate_data((1, 129), torch.bfloat16)
+    with pytest.raises(ValueError, match="row widths up to 128"):
+        qsa_store_cache_rows(**kwargs)

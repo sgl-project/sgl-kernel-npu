@@ -68,3 +68,12 @@ def test_require_unit_stride_for_norm_weight():
     strided_weight = weight.new_zeros(2 * weight.numel())[::2]
     with pytest.raises(ValueError, match="unit last stride"):
         qsa_rmsnorm_mrope(x, strided_weight, *rotary)
+
+
+@pytest.mark.extra_checks
+def test_reject_head_wider_than_128_with_valid_rope_width():
+    from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
+
+    args = generate_data((1, 1, 129), "text")
+    with pytest.raises(ValueError, match="head dimensions up to 128"):
+        qsa_rmsnorm_mrope(*args)
