@@ -385,6 +385,7 @@ ascendc_compile_options(sparse_flash_attention_kernel PRIVATE
 
 # create shared library
 add_library(${OP_PLUGIN_NAME} SHARED ${OP_SRCS})
+sgl_target_torch_standard(${OP_PLUGIN_NAME} "${TORCH_VERSION}")
 
 target_link_libraries(${OP_PLUGIN_NAME} PRIVATE
         ${A3_ONLY_KERNEL_TARGETS}
