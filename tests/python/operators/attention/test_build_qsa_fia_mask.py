@@ -23,7 +23,8 @@ def generate_data(shape, kv_length):
     blocks = torch.arange(topk, dtype=torch.int32).repeat(rows, 1)
     # Select the most recent complete blocks, including IDs above 511 in long prompts.
     blocks = visible[:, None] // 4 - 1 - blocks
-    blocks[:, 1::2] = -1
+    # Keep the last row dense: at length 2051 it needs all 512 blocks plus the tail.
+    blocks[:-1, 1::2] = -1
     # A padded row opens token zero for FIA but must report selected=False.
     if rows:
         visible[0] = 0
@@ -62,7 +63,11 @@ def test_fia_mask_and_selected_rows(shape, kv_length):
         )
         args[-1].words.fill_(0)
         args[-1].selected.fill_(True)
-        assert_accuracy(executor(), expected)
+        mask, selected = executor()
+        assert_accuracy((mask, selected), expected)
+        if kv_length == 2051:
+            assert not mask[-1, :kv_length].any()
+            assert mask[-1, kv_length:].all()
         executor.accuracy_checked = True
     check_performance(executor, enable_perf=shape in perf_shape)
 
