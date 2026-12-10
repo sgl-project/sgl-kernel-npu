@@ -6,8 +6,6 @@
 | --- | --- | --- |
 | `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
-| `tilelang` | 未实现 | 未实现 |
-| `ascendc` | 未实现 | 未实现 |
 
 默认 `impl="auto"` 与 `triton` 注册到同一入口。
 
@@ -16,7 +14,7 @@
 ```python
 from sgl_kernel_npu.operators.sample import markov_greedy_add_argmax_triton
 
-def markov_greedy_add_argmax_triton(*, base_logits, bias, impl="auto", **kwargs):
+def markov_greedy_add_argmax_triton(*, base_logits, bias, impl="auto"):
     ...
 ```
 
@@ -35,3 +33,23 @@ def markov_greedy_add_argmax_triton(*, base_logits, bias, impl="auto", **kwargs)
 | 返回值 | 类型 | Shape / dtype | 描述 |
 | --- | --- | --- | --- |
 | `indices` | `torch.Tensor` | `[B]`，`torch.int64` | 在输入设备上新建的词表索引；`B` 可为 0。 |
+
+## triton 后端
+
+使用 Triton-Ascend 向量核融合执行逐行相加与 argmax，不将中间和张量写入 HBM。小 batch 场景按 4096 词表块切分并行后再归约以吃满向量核，大 batch 场景走持久单遍行扫描核并将行数标记为动态参数（消除不同 batch 下的重复编译）。在 Triton-Ascend 3.2 与 3.6 上均保证与 PyTorch 一致的混合精度舍入结果。
+
+## torch_native 后端
+
+直接调用 `torch.argmax(base_logits + bias, dim=-1)` 作为独立精度参考实现。
+
+## 调用示例
+
+```python
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.sample import markov_greedy_add_argmax_triton
+
+base_logits = torch.randn(16, 151936, dtype=torch.bfloat16, device="npu")
+bias = torch.randn(16, 151936, dtype=torch.bfloat16, device="npu")
+indices = markov_greedy_add_argmax_triton(base_logits=base_logits, bias=bias)
+```

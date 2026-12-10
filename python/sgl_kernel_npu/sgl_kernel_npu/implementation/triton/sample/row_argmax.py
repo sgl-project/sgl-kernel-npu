@@ -15,10 +15,10 @@ shaped around Ascend DMA behaviour rather than around the reduction.
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.implementation.triton.sample._common import is_arch35 as _is_arch35
 from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
     get_device_properties,
 )
-from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 # 8192 FP32 elements (= 32 KB input tile) fits arch35's 248 KB UB with
 # auto-multi-buffer and arch22's 192 KB UB with multibuffer=False (auto
@@ -79,7 +79,7 @@ def row_argmax(x: torch.Tensor) -> torch.Tensor:
     out = torch.empty(rows, dtype=torch.int64, device=x.device)
     if rows == 0:
         return out
-    is_arch35 = get_hardware().generation == Generation.ARCH35
+    is_arch35 = _is_arch35()
     if x.dtype == torch.float32:
         tile = _TILE_FP32
     elif is_arch35:

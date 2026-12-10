@@ -10,20 +10,20 @@ from typing import Callable, Optional
 import torch
 import triton
 import triton.language as tl
-from sgl_kernel_npu.implementation.triton.sample.markov_greedy import (
+from sgl_kernel_npu.implementation.triton.sample._common import (
     _IS_TRITON_LT_33,
     _STEP_DTYPES,
     _round_step_dtype,
 )
+from sgl_kernel_npu.implementation.triton.sample._common import is_arch35 as _is_arch35
 from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
     get_device_properties,
 )
-from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 
 @functools.lru_cache(maxsize=None)
 def _arch35_bishengir_opts(*items):
-    if get_hardware().generation != Generation.ARCH35:
+    if not _is_arch35():
         return {}
     try:
         from triton.backends.ascend.compiler import NPUOptions
@@ -304,7 +304,7 @@ def _launch_partial(
 ):
     # Returns the [rows, parts * 2] (value, index bits) candidates of each block.
     rows, padded = base_logits.shape
-    is_arch35 = get_hardware().generation == Generation.ARCH35
+    is_arch35 = _is_arch35()
     use_i64_philox = _IS_TRITON_LT_33 and exp_noise is None
     bitexact_cast = _IS_TRITON_LT_33 and step_dtype != torch.float32
     # The padded width fixes the transport shape on every rank; WIDTH masks padding.

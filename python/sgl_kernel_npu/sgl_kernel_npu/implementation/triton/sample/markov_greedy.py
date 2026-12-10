@@ -4,64 +4,25 @@ import torch
 import torch.nn.functional as F
 import triton
 import triton.language as tl
+from sgl_kernel_npu.implementation.triton.sample._common import (
+    _IS_TRITON_LT_33,
+    _STEP_DTYPES,
+    _round_step_dtype,
+)
+from sgl_kernel_npu.implementation.triton.sample._common import is_arch35 as _is_arch35
 from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
     get_device_properties,
 )
-from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 # The small-batch path splits a row into 4096-token tiles to expose parallel
 # work across the vocabulary when there are fewer rows than vector cores.
 _BLOCK_V = 4096
 _IDX_SENTINEL = tl.constexpr(2147483647)
-_STEP_DTYPES = {
-    torch.float16: tl.float16,
-    torch.bfloat16: tl.bfloat16,
-    torch.float32: tl.float32,
-}
-
-
-def _triton_version_lt_33() -> bool:
-    parts = []
-    for token in triton.__version__.split(".")[:2]:
-        digits = "".join(ch for ch in token if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
-    return tuple(parts) < (3, 3)
-
-
-_IS_TRITON_LT_33 = _triton_version_lt_33()
 
 
 @triton.jit
 def _maximum_with_nan(a, b):
     return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
-
-
-@triton.jit
-def _round_step_dtype(
-    value,
-    STEP_DTYPE: tl.constexpr,
-    BITEXACT_CAST: tl.constexpr = False,
-):
-    if BITEXACT_CAST and STEP_DTYPE == tl.bfloat16:
-        # Triton-Ascend 3.2 folds .to(tl.bfloat16).to(tl.float32) into a no-op;
-        # round to nearest-even in uint32 so BF16 ties match torch.add.
-        bits = value.to(tl.uint32, bitcast=True)
-        rounding_bias = 0x7FFF + ((bits >> 16) & 1)
-        rounded = ((bits + rounding_bias) & 0xFFFF0000).to(tl.float32, bitcast=True)
-        return tl.where(value == value, rounded, value)
-    if BITEXACT_CAST and STEP_DTYPE == tl.float16:
-        # Triton-Ascend 3.2 also folds .to(tl.float16).to(tl.float32).
-        bits = value.to(tl.uint32, bitcast=True)
-        rounding_bias = 0x0FFF + ((bits >> 13) & 1)
-        normal = ((bits + rounding_bias) & 0xFFFFE000).to(tl.float32, bitcast=True)
-        ax = tl.abs(value)
-        sub_mag = (ax + 0.5) - 0.5
-        sub = tl.where(value < 0.0, -sub_mag, sub_mag)
-        out = tl.where(ax < 6.103515625e-5, sub, normal)
-        inf_val = tl.where(value < 0.0, -float("inf"), float("inf"))
-        out = tl.where(tl.abs(out) >= 65536.0, inf_val, out)
-        return tl.where(value == value, out, value)
-    return value.to(STEP_DTYPE).to(tl.float32)
 
 
 @triton.jit
@@ -264,7 +225,7 @@ def markov_greedy_add_argmax_triton(
         return out
     step_dtype = _STEP_DTYPES[torch.promote_types(base_logits.dtype, bias.dtype)]
     cores = get_device_properties()[1]
-    is_arch35 = get_hardware().generation == Generation.ARCH35
+    is_arch35 = _is_arch35()
     bitexact_cast = _IS_TRITON_LT_33 and step_dtype != tl.float32
     arch22_tile = 2048 if (bitexact_cast and step_dtype == tl.float16) else 4096
     row_tile = (

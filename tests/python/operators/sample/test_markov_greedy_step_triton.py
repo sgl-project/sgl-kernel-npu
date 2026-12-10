@@ -6,6 +6,7 @@ from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 
 perf_shape = [(1, 129280, 256)]
+add_argmax_perf_shape = [(16, 248320)]
 
 
 def generate_test_data(rows, vocab, hidden, dtype):
@@ -50,7 +51,8 @@ def test_markov_greedy_add_argmax(rows, vocab, dtype):
         "base_logits": torch.randn(rows, vocab, dtype=dtype),
         "bias": torch.randn(rows, vocab, dtype=dtype),
     }
-    check_accuracy(markov_greedy_add_argmax_triton, kwargs=kwargs)
+    executor = check_accuracy(markov_greedy_add_argmax_triton, kwargs=kwargs)
+    check_performance(executor, enable_perf=(rows, vocab) in add_argmax_perf_shape)
 
 
 @pytest.mark.extra_checks

@@ -69,8 +69,13 @@ def _add_argmax_torch_native_impl(**kwargs):
 
 
 @register_operator("sample.markov_greedy_add_argmax_triton")
-def markov_greedy_add_argmax_triton(*, base_logits, bias, impl="auto", **kwargs):
-    """Dispatch fused add+argmax over pre-projected Markov bias to the selected backend."""
+def markov_greedy_add_argmax_triton(*, base_logits, bias, impl="auto"):
+    """Compute ``(base_logits + bias).argmax(dim=-1)`` with exact promoted rounding.
+
+    ``impl="auto"`` selects the Triton backend. Both ``base_logits`` and
+    ``bias`` must be 2-D ``[B, V]`` floating-point tensors (FP32/FP16/BF16)
+    with matching shapes, ``V > 0``, and unit column stride.
+    """
     return get_impl_by_name("sample.markov_greedy_add_argmax_triton", impl)(
         base_logits=base_logits, bias=bias
     )
