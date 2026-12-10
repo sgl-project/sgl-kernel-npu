@@ -195,6 +195,22 @@ def test_decode_graph_padding(impl, dtype, pad_slot_id, extra):
             torch.testing.assert_close(out[rows], expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("impl", ["auto", "triton"])
+@pytest.mark.parametrize("shape", [(0, 128), (0, 128, 1)])
+@pytest.mark.parametrize("indices_present", [True, False])
+def test_decode_empty_batch(impl, shape, indices_present):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    x = torch.empty(shape, dtype=torch.float16, device="npu")
+    weight = torch.randn(128, 4, dtype=x.dtype, device=x.device)
+    state = torch.randn(2, 128, 3, dtype=x.dtype, device=x.device)
+    original = state.clone()
+    indices = torch.empty(0, dtype=torch.int32, device=x.device) if indices_present else None
+    out = causal_conv1d_update(x, state, weight, conv_state_indices=indices, impl=impl)
+    assert out.shape == x.shape and out.dtype == x.dtype and out.device == x.device
+    torch.testing.assert_close(state, original, rtol=0, atol=0)
+
+
 def test_decode_without_state_indices():
     from sgl_kernel_npu.operators.mamba import causal_conv1d_update
 

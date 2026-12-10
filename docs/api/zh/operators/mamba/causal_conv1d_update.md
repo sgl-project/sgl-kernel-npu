@@ -49,10 +49,10 @@ def causal_conv1d_update(
 | `bias` | Tensor or None | `None` | 可选卷积偏置 [channels]。 |
 | `activation` | str, bool or None | `None` | `'silu'`、`'swish'` 和 `True` 启用 SiLU，`None` 或 `False` 关闭激活。 |
 | `cache_seqlens` | Tensor or None | `None` | 保留的 [batch] 元数据；当前路径不实现环形缓存索引。 |
-| `conv_state_indices` | Tensor or None | `None` | 整数 [batch] 状态槽映射。 |
+| `conv_state_indices` | Tensor or None | `None` | 整数 [batch] 状态槽映射；普通 decode 的 `auto`/`triton` 在为 None 时使用前 B 个槽位。 |
 | `num_accepted_tokens` | Tensor or None | `None` | 整数 [batch]；投机历史起点为 accepted_count-1。 |
 | `intermediate_conv_window` | Tensor or None | `None` | 可写逐步历史 [pool,steps,channels,width-1]。 |
-| `pad_slot_id` | int or None | `-1` | 补齐槽哨兵；update 的 Triton 路径跳过匹配请求。 |
+| `pad_slot_id` | int or None | `-1` | 补齐槽哨兵；普通 decode 的 `auto`/`triton` 跳过匹配显式索引的状态更新。None 关闭掩码。 |
 | `metadata` | object or None | `None` | 保留参数，当前不使用。 |
 | `validate_data` | bool | `False` | 启用 update 原有元数据断言。 |
 | `impl` | str | `'auto'` | auto 选择 triton；可显式选择后端。 |
@@ -64,11 +64,13 @@ def causal_conv1d_update(
 ## triton 后端
 
 - cache_seqlens 和 num_accepted_tokens 都为 None 时，使用 PyTorch 处理普通 decode；带相关元数据时进入 Triton 更新分支。
+- 普通 decode 的补齐行输出未定义；默认槽映射不检查 `pad_slot_id`。
 - Triton 分支从选定历史位置读取窗口，逐 token 卷积并原地写入 x；同时更新状态，并可保存每步中间窗口。
 
 ## torch_native 后端
 
 - 普通 decode 将历史窗口与新输入拼接，通过 FP32 分组 conv1d 计算，转回输入 dtype 后应用可选 SiLU。
+- 普通 decode 直接使用索引，不屏蔽 `pad_slot_id`；索引 `-1` 会选择最后一个槽位。`auto`/`triton` 的默认槽映射不适用于该后端。
 - 多 token 分支用 PyTorch 按接受位置选取历史并逐步更新输出、状态及可选中间窗口。
 
 ## 示例

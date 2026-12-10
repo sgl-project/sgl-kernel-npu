@@ -14,6 +14,9 @@ PAD_SLOT_ID = -1
 def causal_conv1d_update_decode(
     x, conv_state, weight, bias, activation, conv_state_indices, pad_slot_id=PAD_SLOT_ID
 ):
+    if x.shape[0] == 0:
+        return torch.empty_like(x)
+
     if conv_state_indices is None:
         selected = conv_state[: x.shape[0]]
         out, new_state = torch_causal_conv1d_update_npu(
