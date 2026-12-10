@@ -3,6 +3,7 @@
 import torch
 
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
+from .mem_cache_utils import check_cache_move_layout
 
 _triton_fn = None
 _torch_native_fn = None
@@ -46,14 +47,23 @@ def move_mla_kv_cache(
 ) -> None:
     """Move MLA latent and RoPE rows in place from a source snapshot.
 
-    ``k_cache`` and ``rope_cache`` are FP16/BF16 [layers, pages, slots, 1, dim].
+    ``k_cache`` and ``rope_cache`` are FP16/BF16 [layers, pages, slots, 1, dim]
+    tensors with matching layer, page, and slot sizes.
     ``tgt_loc`` and ``src_loc`` are matching int32/int64 slot lists, with unique
     non-identity targets and optional repeated self-copy padding. ``page_size``
-    is the slots per page. With ``use_fia_nz`` the buffers are contiguous packed
-    [layers, pages, dim/16, slots, 16] storage; the reserved padding slot must
-    not be a target of a real move in that case. Otherwise the buffers are ND.
+    matches the positive slot size of both tensors. With ``use_fia_nz`` the
+    buffers have packed contiguous [layers, pages, dim/16, slots, 16] storage
+    and widths divisible by 16. The reserved padding slot cannot be a real
+    destination. ND uses contiguous rows with a fixed slot stride across pages.
     ``impl`` selects a backend; ``auto`` selects Triton.
     """
+    check_cache_move_layout(k_cache, rope_cache, use_fia_nz=use_fia_nz)
+    if page_size <= 0 or page_size != k_cache.shape[2]:
+        raise ValueError(
+            "page_size must match the positive slot dimension of both caches."
+        )
+    if k_cache.shape[3] != 1 or rope_cache.shape[3] != 1:
+        raise ValueError("MLA caches require one head per slot.")
     return get_impl_by_name("mem_cache.move_mla_kv_cache", impl)(
         k_cache, rope_cache, tgt_loc, src_loc, page_size, use_fia_nz
     )

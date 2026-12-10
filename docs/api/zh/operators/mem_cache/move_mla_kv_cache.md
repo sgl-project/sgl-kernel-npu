@@ -26,7 +26,7 @@ def move_mla_kv_cache(k_cache, rope_cache, tgt_loc, src_loc, page_size, use_fia_
 | 参数 | 类型、形状及约束 |
 | --- | --- |
 | `k_cache` | FP16/BF16 `[layers,pages,slots,1,dim]`；latent 缓存。 |
-| `rope_cache` | 布局同 `k_cache`；RoPE 行宽可以不同。 |
+| `rope_cache` | 布局及层数、页数、每页槽数与 `k_cache` 一致。RoPE 行宽可以不同。 |
 | `tgt_loc` | int32/int64；平铺目标槽，非原地目标不可重复。 |
 | `src_loc` | int32/int64；对应的平铺源槽，可重复或与目标交叠。 |
 | `page_size` | 正整数；每页逻辑槽数，须与两个缓存的槽数维度一致。 |
@@ -34,6 +34,8 @@ def move_mla_kv_cache(k_cache, rope_cache, tgt_loc, src_loc, page_size, use_fia_
 | `impl` | str：`auto`、`triton` 或 `torch_native`，默认 `auto`。 |
 
 源和目标索引的元素数必须相等，且索引须在有效槽位范围内。槽位 `s` 的逻辑页号和页内位置分别是 `s // page_size`、`s % page_size`。可用重复的原位复制作为补齐。NZ 布局的补齐槽不能同时是实际搬运目标。
+
+ND 布局下，两个缓存的每行数据必须连续。槽位步长可以大于行宽，以支持共用分配的视图。缓存有多个页时，页步长必须等于 `page_size * stride(2)`。
 
 | 返回值 | 类型和含义 |
 | --- | --- |

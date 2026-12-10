@@ -26,12 +26,14 @@ Move MHA cache rows in place from a source snapshot, preserving 16-bit payloads 
 | Parameter | Type, shape and constraints |
 | --- | --- |
 | `keys` | FP16/BF16 `[layers,pages,slots,heads,dim]`; key cache with uniform row strides and contiguous row payloads. |
-| `values` | Same layout as `keys`; value row width may differ. |
+| `values` | Same layout and layer, page, and slot sizes as `keys`. Value row width may differ. |
 | `tgt_loc` | 1-D int32/int64; flattened destination slots. Non-identity targets are unique. |
 | `src_loc` | 1-D int32/int64; paired flattened source slots. Sources may repeat or overlap destinations. |
 | `impl` | str; `auto`, `triton`, or `torch_native` (default `auto`). |
 
 The index tensors must have equal lengths and valid slot indices. A slot `s` addresses page `s // slots` and in-page position `s % slots`. Repeated self-copies may serve as padding.
+
+Both buffers must have contiguous row payloads. The slot stride can exceed the row width to allow shared-allocation views. When a buffer has multiple pages, its page stride must equal `slots * stride(2)`.
 
 | Return value | Type and meaning |
 | --- | --- |

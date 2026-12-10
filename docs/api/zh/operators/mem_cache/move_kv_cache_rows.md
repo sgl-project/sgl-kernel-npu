@@ -26,12 +26,14 @@ def move_kv_cache_rows(keys, values, tgt_loc, src_loc, *, impl="auto"): ...
 | 参数 | 类型、形状及约束 |
 | --- | --- |
 | `keys` | FP16/BF16 `[layers,pages,slots,heads,dim]`；步长均一、行内连续的 K 缓存。 |
-| `values` | 布局同 `keys`；V 行宽可以不同。 |
+| `values` | 布局及层数、页数、每页槽数与 `keys` 一致。V 行宽可以不同。 |
 | `tgt_loc` | 一维 int32/int64；平铺目标槽，非原地目标不可重复。 |
 | `src_loc` | 一维 int32/int64；对应的平铺源槽，可重复或与目标交叠。 |
 | `impl` | str：`auto`、`triton` 或 `torch_native`，默认 `auto`。 |
 
 源和目标索引长度必须相等，且索引须在有效槽位范围内。槽位 `s` 的页号是 `s // slots`，页内位置是 `s % slots`。可用重复的原位复制作为补齐。
+
+两个缓存的每行数据必须连续。槽位步长可以大于行宽，以支持共用分配的视图。缓存有多个页时，页步长必须等于 `slots * stride(2)`。
 
 | 返回值 | 类型和含义 |
 | --- | --- |

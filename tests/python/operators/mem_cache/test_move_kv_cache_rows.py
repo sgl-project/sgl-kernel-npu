@@ -10,6 +10,26 @@ from tests.python.operators.mem_cache.mem_cache_utils import check_move
 perf_shape = [(48, 128, 4, 128, 72)]
 
 
+@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+@pytest.mark.parametrize("case", ["dtype", "page-stride", "head-stride"])
+def test_rejects_unsupported_cache_layout(impl, case):
+    cache = torch.zeros((1, 4, 4, 4, 16), device="npu", dtype=torch.bfloat16)
+    expected = "uniform slot strides"
+    if case == "dtype":
+        cache = cache.float()
+        expected = "FP16 or BF16"
+    elif case == "page-stride":
+        cache = cache[:, ::2]
+    else:
+        cache = cache[:, :, :, ::2]
+
+    other = torch.zeros(cache.shape, device="npu", dtype=torch.bfloat16)
+    source = torch.tensor([0], device="npu", dtype=torch.int32)
+    target = torch.tensor([1], device="npu", dtype=torch.int32)
+    with pytest.raises(ValueError, match=expected):
+        move_kv_cache_rows(other, cache, target, source, impl=impl)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
 @pytest.mark.parametrize(
     "index_dtype", [torch.int32, torch.int64], ids=["strided-i32", "strided-i64"]

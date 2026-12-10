@@ -10,6 +10,30 @@ from tests.python.operators.mem_cache.mem_cache_utils import check_move
 perf_shape = [(27, 128, 512, 64, 12)]
 
 
+@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+@pytest.mark.parametrize(
+    "case,use_nz,page_size,expected",
+    [
+        pytest.param("packed", False, 2, "page_size", id="nd-page-size"),
+        pytest.param("packed", True, 2, "page_size", id="nz-page-size"),
+        pytest.param("width", True, 4, "widths divisible by 16", id="nz-width"),
+        pytest.param("stride", True, 4, "contiguous storage", id="nz-stride"),
+    ],
+)
+def test_rejects_unsupported_cache_layout(impl, case, use_nz, page_size, expected):
+    cache = torch.zeros((1, 4, 4, 1, 32), device="npu", dtype=torch.bfloat16)
+    if case == "width":
+        cache = cache[..., :24].contiguous()
+    elif case == "stride":
+        cache = cache[:, ::2]
+
+    other = torch.zeros((*cache.shape[:-1], 16), device="npu", dtype=torch.bfloat16)
+    source = torch.tensor([0], device="npu", dtype=torch.int32)
+    target = torch.tensor([1], device="npu", dtype=torch.int32)
+    with pytest.raises(ValueError, match=expected):
+        move_mla_kv_cache(other, cache, target, source, page_size, use_nz, impl=impl)
+
+
 def pack(logical, use_nz, page):
     layers, slots, dim = logical.shape
     if use_nz:
