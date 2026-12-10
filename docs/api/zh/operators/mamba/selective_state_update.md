@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 不支持 |
-| `torch_native` | 支持 | 不支持 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数签名
 
@@ -29,7 +29,7 @@ def selective_state_update(
 `y = sum(s × C)`。提供 `D` 时加 `x × D`，提供 `z` 时乘 `SiLU(z)`。
 递推前先应用可选的 `dt_bias` 和 softplus，输出与状态按目标缓冲区的 dtype 写回。
 
-省略映射时使用持久池前 `Bsz` 行。padding 或越界的持久槽从零状态计算输出，对持久池和中间池跳过写入。无效中间槽跳过对应快照。一次调用内的有效可写槽应互不重叠。
+省略映射时使用持久池前 `Bsz` 行。padding 槽从零状态计算输出，对持久池和中间池跳过写入。其他槽索引必须有效。一次调用内的有效可写槽应互不重叠。
 
 ## 参数与返回值
 
@@ -53,7 +53,7 @@ head 数、head 维度和状态维度必须为正数。只有一个 head 时，`
 | `disable_state_update` | bool | `False` | 保留持久状态，供 MTP verify 使用。 |
 | `intermediate_states_buffer` | Tensor | `None` | 连续浮点快照池 `[slots, cache_steps, H, P, N]`。仅在有持久槽映射时写快照。 |
 | `cache_steps` | int | `None` | 快照池步数。提供快照池时必填且至少为 `T`。 |
-| `retrieve_parent_token` | Tensor | `None` | `int32` 或 `int64` 父步索引 `[Bsz, T]`，用于 `torch_native`。需要快照池和持久槽映射。根节点之后，非负值指向先前的步，负值沿用当前工作状态。 |
+| `retrieve_parent_token` | Tensor | `None` | 保留以兼容调用方，必须为 `None`。 |
 | `intermediate_state_indices` | Tensor | `None` | `int32` 或 `int64` 的快照槽映射 `[Bsz]`，缺省时沿用持久槽映射。 |
 | `impl` | str | `"auto"` | 可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
@@ -63,11 +63,11 @@ head 数、head 维度和状态维度必须为正数。只有一个 head 时，`
 
 ## triton 后端
 
-在 NPU 上融合逐 token 递推。固定形状的 NPU Graph 可在重放时更新槽映射。树 draft 的父步索引由上游回退或 `torch_native` 处理。
+在 NPU 上融合逐 token 递推。固定形状的 NPU Graph 可在重放时更新槽映射。树 draft 需要回退到上游实现。
 
 ## torch_native 后端
 
-用 PyTorch 逐步计算 FP32 参考结果。传入父步索引时需要有效的快照池和已经生成的父快照。
+用 PyTorch 逐步计算 FP32 参考结果。不支持树 draft 的父步索引。
 
 ## 示例
 

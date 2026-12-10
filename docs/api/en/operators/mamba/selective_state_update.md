@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Unsupported |
-| `torch_native` | Supported | Unsupported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Function Signature
 
@@ -29,7 +29,7 @@ For each token, compute `s = s × exp(A × dt) + x × dt × B` in FP32, then red
 `y = sum(s × C)`. Optionally add `x × D` and apply the `SiLU(z)` gate.
 Apply optional `dt_bias` and softplus before the recurrence. Cast outputs and state to their destination dtypes.
 
-With no map, use the first `Bsz` persistent slots. Padding and out-of-range persistent slots compute output from zero state and skip writes to both pools. An invalid intermediate slot skips its snapshot. Valid writable slots must be disjoint in a call.
+With no map, use the first `Bsz` persistent slots. Padding slots compute output from zero state and skip writes to both pools. All other slot indices must be valid. Valid writable slots must be disjoint in a call.
 
 ## Parameters and return value
 
@@ -53,7 +53,7 @@ The head count and both head and state dimensions must be positive. For a single
 | `disable_state_update` | bool | `False` | Preserve persistent state during MTP verification. |
 | `intermediate_states_buffer` | Tensor | `None` | Contiguous floating-point snapshot pool `[slots, cache_steps, H, P, N]`. A persistent slot map is required for snapshots. |
 | `cache_steps` | int | `None` | Snapshot capacity. Required with a snapshot pool and at least `T`. |
-| `retrieve_parent_token` | Tensor | `None` | `int32` or `int64` parent indices `[Bsz, T]` for `torch_native`. Requires a snapshot pool and persistent slot map. After the root, a nonnegative index refers to an earlier step and a negative value keeps the working state. |
+| `retrieve_parent_token` | Tensor | `None` | Reserved for compatibility; must be `None`. |
 | `intermediate_state_indices` | Tensor | `None` | `int32` or `int64` snapshot slot map `[Bsz]`. Defaults to the persistent slot map. |
 | `impl` | str | `"auto"` | Select `"auto"`, `"triton"`, or `"torch_native"`. |
 
@@ -63,11 +63,11 @@ The head count and both head and state dimensions must be positive. For a single
 
 ## Triton backend
 
-Fuses the per-token recurrence on NPU. Fixed-shape NPU Graph replay can update the slot map. Tree drafts require an upstream fallback or `torch_native` for parent-step indices.
+Fuses the per-token recurrence on NPU. Fixed-shape NPU Graph replay can update the slot map. Tree drafts require an upstream fallback.
 
 ## Torch-native backend
 
-Computes the FP32 reference recurrence step by step in PyTorch. Parent-step indices require a valid snapshot pool and previously generated parent snapshots.
+Computes the FP32 reference recurrence step by step in PyTorch. Tree drafts are not supported.
 
 ## Example
 

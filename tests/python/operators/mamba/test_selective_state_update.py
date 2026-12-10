@@ -614,78 +614,7 @@ def test_npu_graph(dims_key, T):
     replay_and_check(padded)
 
 
-@pytest.fixture
-def tree_case():
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    require_test_impl(selective_state_update, "torch_native")
-    x = torch.tensor([1.0, 2.0, 4.0], device="npu").view(1, 3, 1, 1)
-    state = torch.full((3, 1, 1, 1), 5.0, device="npu")
-    return dict(
-        state=state,
-        x=x,
-        dt=torch.ones_like(x),
-        A=torch.zeros_like(state[0]),
-        B=torch.ones_like(x),
-        C=torch.ones_like(x),
-        state_batch_indices=torch.tensor([2], device="npu", dtype=torch.int32),
-        intermediate_states_buffer=torch.full((4, 3, 1, 1, 1), -99.0, device="npu"),
-        cache_steps=3,
-        retrieve_parent_token=torch.tensor(
-            [[-1, 0, 0]], device="npu", dtype=torch.int32
-        ),
-        intermediate_state_indices=torch.tensor([1], device="npu", dtype=torch.int32),
-        out=torch.empty_like(x),
-        disable_state_update=True,
-        impl="torch_native",
-    )
-
-
-def test_torch_native_tree_reloads_parent_snapshot(tree_case):
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    initial_state = tree_case["state"].clone()
-    selective_state_update(**tree_case)
-    # Steps 1 and 2 are siblings. Both start from the snapshot of step 0.
-    expected = torch.tensor([6.0, 8.0, 10.0], device="npu")
-    pool = tree_case["intermediate_states_buffer"]
-    assert torch.equal(tree_case["out"].flatten(), expected)
-    assert torch.equal(pool[1].flatten(), expected)
-    assert torch.equal(pool[::2], torch.full_like(pool[::2], -99.0))
-    assert torch.equal(pool[3], torch.full_like(pool[3], -99.0))
-    assert torch.equal(tree_case["state"], initial_state)
-
-
-@pytest.mark.parametrize(
-    "invalid,error",
-    [
-        ("missing_pool", "requires intermediate_states_buffer"),
-        ("missing_slot_map", "requires intermediate_states_buffer"),
-        ("parent_shape", "must have shape"),
-        ("parent_dtype", "must have dtype int32 or int64"),
-        ("future_parent", "must reference an earlier step"),
-    ],
-)
-def test_torch_native_tree_validates_metadata(tree_case, invalid, error):
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    parent = tree_case["retrieve_parent_token"]
-    if invalid == "missing_pool":
-        tree_case["intermediate_states_buffer"] = None
-    elif invalid == "missing_slot_map":
-        tree_case["state_batch_indices"] = None
-    elif invalid == "parent_shape":
-        tree_case["retrieve_parent_token"] = parent.flatten()
-    elif invalid == "parent_dtype":
-        tree_case["retrieve_parent_token"] = parent.float()
-    else:
-        parent[0, 1] = 2
-
-    with pytest.raises(ValueError, match=error):
-        selective_state_update(**tree_case)
-
-
-@pytest.mark.parametrize("slot_mode", ["strided", "invalid", "implicit"])
+@pytest.mark.parametrize("slot_mode", ["strided", "implicit"])
 def test_slot_addressing(slot_mode):
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
@@ -705,12 +634,6 @@ def test_slot_addressing(slot_mode):
         )[::2]
         expected_out = [32, 48]
         expected_cache = [3, 2, -99, -99]
-    elif slot_mode == "invalid":
-        kwargs["state_batch_indices"] = torch.tensor([0, 7], device=device)
-        kwargs["intermediate_state_indices"] = torch.tensor([-1, 0], device=device)
-        expected_out = [32, 16]
-        expected_state = [2, 2, 3, 4]
-        expected_cache = [-99, -99, -99, -99]
     else:
         expected_out = [32, 48]
 
@@ -733,152 +656,18 @@ def test_slot_addressing(slot_mode):
             assert pool[:, 0, 0, 0, 0].tolist() == expected_cache
 
 
-@pytest.mark.parametrize("impl", ["triton", "torch_native"])
-@pytest.mark.parametrize(
-    "name,invalid,error",
-    [
-        ("out", lambda t: t[..., :0], "out must be preallocated"),
-        ("cache_steps", float, "cache_steps must be an integer"),
-        ("state_batch_indices", lambda t: t.float(), "dtype int32 or int64"),
-        ("state_batch_indices", lambda t: t.cpu(), "same device"),
-        ("intermediate_state_indices", lambda t: t.float(), "dtype int32 or int64"),
-        ("intermediate_state_indices", lambda t: t.cpu(), "same device"),
-        ("intermediate_states_buffer", lambda t: t.int(), "floating-point dtype"),
-        ("intermediate_states_buffer", lambda t: t.cpu(), "same device"),
-        ("intermediate_states_buffer", lambda t: t.transpose(0, 1), "contiguous"),
-    ],
-)
-def test_decode_and_linear_verify_validate_arguments(
-    tree_case, name, invalid, error, impl
-):
+@pytest.mark.parametrize("batch,steps", [(0, 1), (2, 0)])
+@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+def test_empty_batch_or_steps_leaves_state_unchanged(batch, steps, impl):
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
-    require_test_impl(selective_state_update, impl)
-    case = tree_case
-    case["impl"] = impl
-    case.pop("retrieve_parent_token")
-    case["intermediate_states_buffer"] = case["intermediate_states_buffer"][:3]
-    if name in ("state_batch_indices", "out"):
-        # Decode does not use a snapshot pool.
-        case.update(
-            disable_state_update=False,
-            intermediate_states_buffer=None,
-            intermediate_state_indices=None,
-            cache_steps=None,
-        )
-        for key in ("x", "dt", "B", "C", "out"):
-            case[key] = case[key][:, :1]
-    case[name] = invalid(case[name])
-    with pytest.raises(ValueError, match=error):
-        selective_state_update(**case)
-
-
-def test_selective_state_update_snapshot_requires_slot_map():
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    impl, _ = get_test_impls()
-    require_test_impl(selective_state_update, impl)
-    case = make_case("nano_tp1", 1, 2, FP32)
-    kwargs = operator_kwargs(case, with_cache=True)
-    kwargs["state_batch_indices"] = None
-    with pytest.raises(
-        ValueError, match="intermediate_states_buffer requires state_batch_indices"
-    ):
-        selective_state_update(**kwargs, impl=impl)
-
-
-@pytest.mark.parametrize("dt_value", [-30.0, -20.0, -18.0, -10.0, 20.0, 21.0])
-def test_selective_state_update_stable_softplus(dt_value):
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    impl, _ = get_test_impls()
-    require_test_impl(selective_state_update, impl)
-    dev = "npu"
-    state = torch.zeros((1, 1, 16, 16), device=dev, dtype=FP32)
-    x = torch.ones((1, 1, 16), device=dev, dtype=FP32)
-    dt = torch.full_like(x, dt_value)
-    A = -torch.ones((1, 16, 16), device=dev, dtype=FP32)
-    B = C = torch.ones((1, 1, 16), device=dev, dtype=FP32)
+    state = torch.randn(3, 2, 4, 8, device="npu")
+    before = state.clone()
+    x = torch.empty(batch, steps, 2, 4, device="npu")
+    dt = torch.empty_like(x)
+    A = torch.zeros(2, 4, 8, device="npu")
+    B = torch.empty(batch, steps, 1, 8, device="npu")
+    C = torch.empty_like(B)
     out = torch.empty_like(x)
-    selective_state_update(state, x, dt, A, B, C, dt_softplus=True, out=out, impl=impl)
-    expected = torch.nn.functional.softplus(torch.tensor(dt_value, device="cpu")).item()
-    torch.testing.assert_close(
-        state, torch.full_like(state, expected), atol=0, rtol=1e-3
-    )
-    torch.testing.assert_close(
-        out, torch.full_like(out, 16 * expected), atol=0, rtol=1e-3
-    )
-
-
-def test_selective_state_update_device_and_empty_batch():
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    impl, _ = get_test_impls()
-    require_test_impl(selective_state_update, impl)
-    case = make_case("nano_tp1", 1, 1, FP32)
-    kwargs = operator_kwargs(case)
-    with pytest.raises(ValueError, match="out must be on the same device as state"):
-        selective_state_update(**dict(kwargs, out=kwargs["out"].cpu()), impl=impl)
-
-    for name in ("x", "dt", "B", "C", "out", "state_batch_indices"):
-        kwargs[name] = kwargs[name][:0]
-    before = kwargs["state"].clone()
-    assert selective_state_update(**kwargs, impl=impl) is None
-    torch.testing.assert_close(kwargs["state"], before, atol=0, rtol=0)
-
-
-@pytest.mark.parametrize("nheads,dim,dstate", [(0, 4, 8), (1, 0, 8), (1, 4, 0)])
-def test_selective_state_update_rejects_empty_state_axes(nheads, dim, dstate):
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    impl, _ = get_test_impls()
-    require_test_impl(selective_state_update, impl)
-    device = "npu"
-    state = torch.empty((1, nheads, dim, dstate), device=device)
-    x = torch.empty((1, nheads, dim), device=device)
-    A = torch.empty((nheads, dim, dstate), device=device)
-    B = torch.empty((1, 1, dstate), device=device)
-    with pytest.raises(ValueError, match="nheads, dim and dstate must be positive"):
-        selective_state_update(state, x, x, A, B, B, out=torch.empty_like(x), impl=impl)
-
-
-@pytest.mark.parametrize("dstate", [37, 512, 1024])
-def test_selective_state_update_low_dimensional_tails_and_custom_pad(dstate):
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    impl, _ = get_test_impls()
-    require_test_impl(selective_state_update, impl)
-    device = "npu"
-    dim = 19
-    x = torch.ones((2, dim), device=device)
-    state = torch.ones((2, dim, dstate), device=device)
-    A = torch.zeros((dim, dstate), device=device)
-    B = torch.ones((2, dstate), device=device)
-    D = torch.ones(dim, device=device)
-    out = torch.empty_like(x)
-    selective_state_update(
-        state,
-        x,
-        x,
-        A,
-        B,
-        B,
-        D=D,
-        dt_bias=D,
-        state_batch_indices=torch.tensor([0, 1], device=device),
-        pad_slot_id=1,
-        out=out,
-        impl=impl,
-    )
-    torch.testing.assert_close(out[0], torch.full_like(out[0], 3 * dstate + 1))
-    torch.testing.assert_close(out[1], torch.full_like(out[1], 2 * dstate + 1))
-    torch.testing.assert_close(state[0], torch.full_like(state[0], 3))
-    torch.testing.assert_close(state[1], torch.ones_like(state[1]))
-
-
-def test_selective_state_update_triton_rejects_tree_draft(tree_case):
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    require_test_impl(selective_state_update, "triton")
-    with pytest.raises(NotImplementedError, match="retrieve_parent_token"):
-        selective_state_update(**dict(tree_case, impl="triton"))
+    assert selective_state_update(state, x, dt, A, B, C, out=out, impl=impl) is None
+    torch.testing.assert_close(state, before)

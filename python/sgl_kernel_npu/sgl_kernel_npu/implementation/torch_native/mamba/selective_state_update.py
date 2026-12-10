@@ -1,22 +1,7 @@
 """Torch-native selective state update (FP32 oracle).
 
-Matches the deterministic FP32 update order of the SGLang Triton kernel
-(SGLang d52beb86d73a). The public slot-pool contract also
-bounds-checks persistent and intermediate slot indices.
-
-* ``state`` is a persistent pool indexed by ``state_batch_indices``; rows with
-  a padding or out-of-range slot read a zero state, still produce an output row,
-  and never write the persistent state or the intermediate pool.
-* The recurrent update runs in FP32 regardless of the input/state dtypes;
-  outputs and state snapshots are cast back to the destination dtypes.
-* With ``intermediate_states_buffer`` the post-step state of every non-pad row
-  is written to ``[cache_idx, step]`` of a pool laid out as
-  ``[slots, cache_steps, nheads, dim, dstate]``. ``cache_idx`` comes from
-  ``intermediate_state_indices`` when provided, else from the slot map, else
-  from the batch row; the pool is only written when the persistent state
-  itself is slot-indexed, matching the baseline kernel.
-* ``retrieve_parent_token`` reloads the parent-step snapshot before each
-  non-root step of an EAGLE tree draft; linear drafts leave it ``None``.
+The recurrent update runs in FP32. Slot indices must be valid except for the
+padding slot, which does not write to the persistent or intermediate pool.
 
 All tensors are 4-D normalized by the public operator before reaching this
 implementation.
@@ -49,7 +34,7 @@ def selective_state_update(
     retrieve_parent_token=None,
     intermediate_state_indices=None,
 ):
-    state_slots, nheads, dim, dstate = state.shape
+    _, nheads, dim, dstate = state.shape
     batch, T, _, _ = x.shape
     ngroups = B.shape[2]
     device = state.device
@@ -59,9 +44,9 @@ def selective_state_update(
         slots = state_batch_indices.to(device=device, dtype=torch.long)
     else:
         slots = torch.arange(batch, device=device)
-    valid_state_slot = (slots >= 0) & (slots < state_slots)
-    if has_slots:
-        valid_state_slot &= slots != pad_slot_id
+    valid_state_slot = (
+        slots != pad_slot_id if has_slots else torch.ones_like(slots, dtype=torch.bool)
+    )
 
     # The explicit intermediate slot map takes precedence over the state map.
     if intermediate_states_buffer is not None:
@@ -69,20 +54,12 @@ def selective_state_update(
             cache_rows = intermediate_state_indices.to(device=device, dtype=torch.long)
         else:
             cache_rows = slots
-        valid_cache_row = (
-            valid_state_slot
-            & (cache_rows >= 0)
-            & (cache_rows < intermediate_states_buffer.shape[0])
-        )
+        valid_cache_row = valid_state_slot
 
     # Gather the working state; pad rows start from zeros like the kernel's
     # masked load with other=0.0.
     if not has_slots:
         working = state[:batch].to(torch.float32).clone()
-    elif state_slots == 0:
-        working = torch.zeros(
-            (batch, nheads, dim, dstate), device=device, dtype=torch.float32
-        )
     else:
         gather_rows = torch.where(valid_state_slot, slots, 0)
         working = state[gather_rows].to(torch.float32)
@@ -96,32 +73,8 @@ def selective_state_update(
     dt_f = dt.to(torch.float32)
     z_f = z.to(torch.float32) if z is not None else None
 
-    if retrieve_parent_token is not None:
-        parent = retrieve_parent_token.to(device=device, dtype=torch.long)
-        steps = torch.arange(T, device=device)[1:]
-        if (valid_cache_row[:, None] & (parent[:, 1:] >= steps)).any().item():
-            raise ValueError("retrieve_parent_token must reference an earlier step")
-
     ratio = nheads // ngroups
     for step in range(T):
-        if retrieve_parent_token is not None and step > 0:
-            # A negative parent keeps the working state.
-            parent_step = parent[:, step]
-            reload = valid_cache_row & (parent_step >= 0)
-            if reload.any():
-                safe_rows = torch.where(
-                    reload, cache_rows, torch.zeros_like(cache_rows)
-                )
-                safe_steps = torch.where(
-                    reload, parent_step, torch.zeros_like(parent_step)
-                )
-                parent_state = intermediate_states_buffer[safe_rows, safe_steps].to(
-                    torch.float32
-                )
-                working = torch.where(
-                    reload[:, None, None, None], parent_state, working
-                )
-
         x_t = x_f[:, step]
         dt_t = dt_f[:, step]
         if dt_bias_f is not None:

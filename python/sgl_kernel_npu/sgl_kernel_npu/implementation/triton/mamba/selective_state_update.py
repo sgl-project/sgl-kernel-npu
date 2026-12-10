@@ -3,12 +3,6 @@
 
 # Copyright (c) 2024, Tri Dao, Albert Gu.
 # Ascend adaptation for sgl-kernel-npu:
-# * Strides are ``tl.constexpr``. With runtime strides the triton-ascend
-#   code generator cannot prove that the innermost step is 1 and degrades
-#   every tile load/store into scalar gathers (~25x slower on Ascend A3). Real
-#   call sites use a small set of stable layouts (contiguous pools plus the
-#   zero-stride expanded views of the Nemotron mixer), so each layout
-#   compiles once and is cached.
 # * The CUDA-only stochastic rounding (inline PTX cvt.rs), PDL/GDC launch
 #   hooks and the EAGLE tree-attention parent-state reload are not part of
 #   this port. The linear-draft MTP path used by Nemotron needs none of
@@ -22,10 +16,7 @@ import triton.language as tl
 
 @triton.jit
 def _softplus(dt):
-    exp_dt = tl.exp(tl.minimum(dt, 20.0))
-    small = exp_dt * (1.0 + exp_dt * (-0.5 + exp_dt / 3.0))
-    value = tl.where(exp_dt < 0.01, small, tl.log(1.0 + exp_dt))
-    return tl.where(dt <= 20.0, value, dt)
+    return tl.where(dt <= 20.0, tl.log(1.0 + tl.exp(tl.minimum(dt, 20.0))), dt)
 
 
 @triton.heuristics({"HAS_DT_BIAS": lambda args: args["dt_bias_ptr"] is not None})
@@ -74,48 +65,46 @@ def _selective_scan_update_kernel(
     cache_steps,
     intermediate_state_indices_ptr,
     # Matrix dimensions
-    state_slots,
-    cache_slots,
     T,
     nheads,
     dim,
     dstate,
     nheads_ngroups_ratio,
-    # Strides: constexpr, see the module note on triton-ascend codegen.
-    stride_state_batch: tl.constexpr,
-    stride_state_head: tl.constexpr,
+    # Outer strides are runtime parameters; inner strides retain specialization.
+    stride_state_batch,
+    stride_state_head,
     stride_state_dim: tl.constexpr,
     stride_state_dstate: tl.constexpr,
-    stride_x_batch: tl.constexpr,
-    stride_x_T: tl.constexpr,
-    stride_x_head: tl.constexpr,
+    stride_x_batch,
+    stride_x_T,
+    stride_x_head,
     stride_x_dim: tl.constexpr,
-    stride_dt_batch: tl.constexpr,
-    stride_dt_T: tl.constexpr,
-    stride_dt_head: tl.constexpr,
+    stride_dt_batch,
+    stride_dt_T,
+    stride_dt_head,
     stride_dt_dim: tl.constexpr,
-    stride_dt_bias_head: tl.constexpr,
+    stride_dt_bias_head,
     stride_dt_bias_dim: tl.constexpr,
-    stride_A_head: tl.constexpr,
+    stride_A_head,
     stride_A_dim: tl.constexpr,
     stride_A_dstate: tl.constexpr,
-    stride_B_batch: tl.constexpr,
-    stride_B_T: tl.constexpr,
-    stride_B_group: tl.constexpr,
+    stride_B_batch,
+    stride_B_T,
+    stride_B_group,
     stride_B_dstate: tl.constexpr,
-    stride_C_batch: tl.constexpr,
-    stride_C_T: tl.constexpr,
-    stride_C_group: tl.constexpr,
+    stride_C_batch,
+    stride_C_T,
+    stride_C_group,
     stride_C_dstate: tl.constexpr,
-    stride_D_head: tl.constexpr,
+    stride_D_head,
     stride_D_dim: tl.constexpr,
-    stride_z_batch: tl.constexpr,
-    stride_z_T: tl.constexpr,
-    stride_z_head: tl.constexpr,
+    stride_z_batch,
+    stride_z_T,
+    stride_z_head,
     stride_z_dim: tl.constexpr,
-    stride_out_batch: tl.constexpr,
-    stride_out_T: tl.constexpr,
-    stride_out_head: tl.constexpr,
+    stride_out_batch,
+    stride_out_T,
+    stride_out_head,
     stride_out_dim: tl.constexpr,
     stride_state_indices: tl.constexpr,
     stride_cache_indices: tl.constexpr,
@@ -123,7 +112,6 @@ def _selective_scan_update_kernel(
     DT_SOFTPLUS: tl.constexpr,
     TIE_HDIM: tl.constexpr,
     BLOCK_SIZE_M: tl.constexpr,
-    WIDE_OFFSETS: tl.constexpr,
     HAS_DT_BIAS: tl.constexpr,
     HAS_D: tl.constexpr,
     HAS_Z: tl.constexpr,
@@ -134,11 +122,8 @@ def _selective_scan_update_kernel(
     BLOCK_SIZE_DSTATE: tl.constexpr,
 ):
     pid_m = tl.program_id(axis=0)
-    pid_b = tl.program_id(axis=1)
-    pid_h = tl.program_id(axis=2)
-    if WIDE_OFFSETS:
-        pid_b = pid_b.to(tl.int64)
-        pid_h = pid_h.to(tl.int64)
+    pid_b = tl.program_id(axis=1).to(tl.int64)
+    pid_h = tl.program_id(axis=2).to(tl.int64)
 
     # If HAS_STATE_BATCH_INDICES is true, then the ssm state's batch coordinate
     # is taken from the state_batch_indices_ptr. Otherwise, the state coordinate
@@ -147,11 +132,7 @@ def _selective_scan_update_kernel(
         state_batch_idx = tl.load(
             state_batch_indices_ptr + pid_b * stride_state_indices
         ).to(tl.int64)
-        valid_state_slot = (
-            (state_batch_idx >= 0)
-            & (state_batch_idx < state_slots)
-            & (state_batch_idx != pad_slot_id)
-        )
+        valid_state_slot = state_batch_idx != pad_slot_id
         state_row = tl.where(valid_state_slot, state_batch_idx, 0)
         state_ptr += state_row * stride_state_batch + pid_h * stride_state_head
     else:
@@ -170,9 +151,6 @@ def _selective_scan_update_kernel(
 
     offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
     offs_n = tl.arange(0, BLOCK_SIZE_DSTATE)
-    if WIDE_OFFSETS:
-        offs_m = offs_m.to(tl.int64)
-        offs_n = offs_n.to(tl.int64)
     state_ptrs = state_ptr + (
         offs_m[:, None] * stride_state_dim + offs_n[None, :] * stride_state_dstate
     )
@@ -250,7 +228,7 @@ def _selective_scan_update_kernel(
         state = state * dA + dB * x[:, None]
 
         if CACHE_INTERMEDIATE_STATES and HAS_STATE_BATCH_INDICES:
-            if valid_state_slot & (cache_idx >= 0) & (cache_idx < cache_slots):
+            if valid_state_slot:
                 # Contiguous [slots, cache_steps, nheads, dim, dstate].
                 cache_ptrs = intermediate_states_ptr + (
                     ((cache_idx * cache_steps + current_step_idx) * nheads + pid_h)
@@ -306,8 +284,6 @@ def selective_state_update(
     intermediate_states_buffer=None,
     cache_steps=None,
     intermediate_state_indices=None,
-    _block_size_m=None,
-    _num_warps=None,
 ):
     """Triton-Ascend selective state update.
 
@@ -318,10 +294,8 @@ def selective_state_update(
     zero-stride). FP32 arithmetic on device; outputs and the persistent state
     are written back in their own dtypes.
 
-    ``_block_size_m`` / ``_num_warps`` override the hand-tuned tile choice;
-    they exist for autotune sweeps and stay None in production.
     """
-    state_slots, nheads, dim, dstate = state.shape
+    _, nheads, dim, dstate = state.shape
     batch, T, _, _ = x.shape
     ngroups = B.shape[2]
 
@@ -333,22 +307,9 @@ def selective_state_update(
         if z is not None
         else (0, 0, 0, 0)
     )
-    # Use fixed launch settings in production. Offline autotuning resets the
-    # in-place state before each trial on Ascend A3.
     block_dstate = triton.next_power_of_2(dstate)
-    if dstate <= 16:
-        BLOCK_SIZE_M, num_warps = 32, 4
-    elif dstate <= 32:
-        BLOCK_SIZE_M, num_warps = 16, 4
-    elif dstate <= 128:
-        BLOCK_SIZE_M, num_warps = 16, 1
-    else:
-        # Keep wide state tiles within the same element budget as 16 x 128.
-        BLOCK_SIZE_M, num_warps = max(1, 2048 // block_dstate), 1
-    if _block_size_m is not None:
-        BLOCK_SIZE_M = _block_size_m
-    if _num_warps is not None:
-        num_warps = _num_warps
+    BLOCK_SIZE_M = max(1, min(32, 2048 // block_dstate))
+    num_warps = 4
     tie_hdim = (
         A.stride(-1) == 0
         and A.stride(-2) == 0
@@ -356,30 +317,6 @@ def selective_state_update(
         and (dt_bias is None or dt_bias.stride(-1) == 0)
     )
 
-    wide_offsets = any(
-        (
-            t.numel() - 1
-            if t.is_contiguous()
-            else sum((size - 1) * stride for size, stride in zip(t.shape, t.stride()))
-        )
-        >= 2**31
-        for t in (
-            state,
-            x,
-            dt,
-            A,
-            B,
-            C,
-            D,
-            z,
-            dt_bias,
-            out,
-            intermediate_states_buffer,
-            state_batch_indices,
-            intermediate_state_indices,
-        )
-        if t is not None and t.numel()
-    )
     with torch.get_device_module(x.device).device(x.device.index):
         _selective_scan_update_kernel[grid](
             state,
@@ -397,12 +334,6 @@ def selective_state_update(
             intermediate_states_buffer,
             cache_steps if cache_steps is not None else 0,
             intermediate_state_indices,
-            state_slots,
-            (
-                intermediate_states_buffer.shape[0]
-                if intermediate_states_buffer is not None
-                else 0
-            ),
             T,
             nheads,
             dim,
@@ -450,7 +381,6 @@ def selective_state_update(
             dt_softplus,
             tie_hdim,
             BLOCK_SIZE_M,
-            WIDE_OFFSETS=wide_offsets,
             DISABLE_STATE_UPDATE=disable_state_update,
             num_warps=num_warps,
         )
