@@ -9,6 +9,12 @@ _OP = "attention.fused_quant_scatter_copy_sparse_flash_attention_v2"
 _SUPPORTED_GENERATIONS = (Generation.ARCH35,)
 _torch_native_fn = None
 
+# The native Copy-SFA and quantized LIM kernels fix these dimensions and share a page size.
+_NOPE_DIM = 512
+_ROPE_DIM = 64
+_INDEX_DIM = 128
+_PAGE_SIZE = 128
+
 
 def validate_fused_fp8_kv_layout(
     *,
@@ -17,20 +23,16 @@ def validate_fused_fp8_kv_layout(
     index_head_dim: int,
     page_size: int,
 ) -> None:
-    """Validate the shared FP8 pool layout before allocating LIM and Copy-SFA caches.
-
-    Copy-SFA uses 512 NoPE and 64 RoPE features per token. The paired
-    quantized indexer uses 128 features. Both caches use 128-token pages.
-    """
+    """Raise ValueError if the FP8 pool layout is incompatible with LIM or Copy-SFA."""
     if (
-        kv_lora_rank != 512
-        or qk_rope_head_dim != 64
-        or index_head_dim != 128
-        or page_size != 128
+        kv_lora_rank != _NOPE_DIM
+        or qk_rope_head_dim != _ROPE_DIM
+        or index_head_dim != _INDEX_DIM
+        or page_size != _PAGE_SIZE
     ):
         raise ValueError(
-            "Fused FP8 KV requires 512 NoPE features, 64 RoPE features, "
-            "128 index features and 128 tokens per page. "
+            f"Fused FP8 KV requires {_NOPE_DIM} NoPE features, {_ROPE_DIM} RoPE features, "
+            f"{_INDEX_DIM} index features and {_PAGE_SIZE} tokens per page. "
             f"Got {kv_lora_rank=}, {qk_rope_head_dim=}, {index_head_dim=}, {page_size=}."
         )
 
