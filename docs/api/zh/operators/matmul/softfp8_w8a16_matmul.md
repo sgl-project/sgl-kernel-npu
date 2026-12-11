@@ -2,12 +2,12 @@
 
 ## 芯片支持
 
-| 实现 | arch22（A2/A3，2201） | arch35（A5，3510） |
+| 实现 | arch22（2201） | arch35（3510） |
 | --- | --- | --- |
 | `ascendc` | 支持 | 不支持 |
 | `torch_native` | 支持 | 未验证 |
 
-在 arch22（Ascend A2/A3，2201）上，`auto` 默认选择 `ascendc`，不进行静默回退。
+在 arch22（2201）上，`auto` 默认选择 `ascendc`，不进行静默回退。
 
 ## 函数原型
 
@@ -45,7 +45,7 @@ $$
 | --- | --- | --- | --- | --- |
 | 结果 | Tensor | `[M, N]` | BF16 | 新分配的连续输出张量。 |
 
-所有输入张量必须位于同一设备且内存连续。`M`、`K`、`N` 需满足 `uint32_t` 范围且 `K >= 1`、`N >= 1`。当 `M == 0` 时返回空张量 `[0, N]`（BF16）。`ascendc` 后端要求运行在 Ascend A2/A3 NPU 上且输入为 ND 存储格式。
+所有输入张量必须位于同一设备且内存连续。`M`、`K`、`N` 需满足 `uint32_t` 范围且 `K >= 1`、`N >= 1`。当 `M == 0` 时返回空张量 `[0, N]`（BF16）。`ascendc` 后端要求运行在 arch22（2201）NPU 上且输入为 ND 存储格式。
 
 ## ascendc 后端
 
@@ -74,7 +74,7 @@ torch.testing.assert_close(output, reference, atol=1e-2, rtol=1e-2)
 
 ## 构建与测试
 
-在仓库根目录（已初始化 `third_party/catlass` 子模块）构建并安装单算子 wheel，然后在 Ascend A2/A3 设备上运行算子测试。
+在仓库根目录（已初始化 `third_party/catlass` 子模块）构建并安装单算子 wheel，然后在 arch22（2201）设备上运行算子测试。
 
 ```bash
 python3 setup.py --make-clean --arch-version 2201 --ops softfp8_w8a16_matmul \

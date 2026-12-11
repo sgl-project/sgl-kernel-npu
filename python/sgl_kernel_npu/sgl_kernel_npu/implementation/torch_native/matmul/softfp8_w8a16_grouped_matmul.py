@@ -95,18 +95,24 @@ def softfp8_w8a16_grouped_matmul(mat1, mat2, scale, group_list, out_dtype="bf16"
     if any(dim > _UINT32_MAX for dim in (g, m, k, n)):
         raise ValueError("G, M, K and N must fit uint32_t")
 
-    if m == 0:
-        return torch.empty((0, n), dtype=torch.bfloat16, device=mat1.device)
-
     ends = group_list.detach().cpu().tolist()
-    output = torch.zeros((m, n), dtype=torch.bfloat16, device=mat1.device)
-    start = 0
-    for group_idx, end in enumerate(ends):
-        if end < start or end > m:
+    prev = 0
+    for end in ends:
+        if end < prev or end > m:
             raise ValueError(
                 f"group_list must be non-decreasing cumulative ends within [0, {m}], "
                 f"got {ends}"
             )
+        prev = end
+    if prev != m:
+        raise ValueError(f"group_list final prefix sum must equal M={m}, got {prev}")
+
+    if m == 0:
+        return torch.empty((0, n), dtype=torch.bfloat16, device=mat1.device)
+
+    output = torch.zeros((m, n), dtype=torch.bfloat16, device=mat1.device)
+    start = 0
+    for group_idx, end in enumerate(ends):
         if end == start:
             continue
         weight_bf16 = _dequant_fp8_e4m3fn_blockwise(mat2[group_idx], scale[group_idx])

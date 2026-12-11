@@ -2,12 +2,12 @@
 
 ## Hardware support
 
-| Implementation | arch22 (A2/A3, 2201) | arch35 (A5, 3510) |
+| Implementation | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
 | `ascendc` | Supported | Unsupported |
 | `torch_native` | Supported | Unverified |
 
-`auto` selects `ascendc` on arch22 (Ascend A2/A3, 2201) without silent fallback.
+`auto` selects `ascendc` on arch22 (2201) without silent fallback.
 
 ## Signature
 
@@ -40,7 +40,7 @@ where $p_{-1} = 0$ and $p_g = \text{group\_list}[g]$. Empty groups ($p_g = p_{g-
 | `mat1` | Tensor | `[M, K]` | BF16 | Required | Contiguous ND token activations partitioned along `M`; `K >= 1`, `M >= 0`. |
 | `mat2` | Tensor | `[G, K, N]` | UINT8 | Required | Contiguous ND raw FP8 E4M3FN expert weights; `G >= 1`, `N >= 1`. |
 | `scale` | Tensor | `[G, ceil(K / 128), ceil(N / 128)]` | FP32 | Required | Contiguous ND per-expert per-`128 x 128` block dequantization scales. |
-| `group_list` | Tensor | `[G]` | INT64 | Required | Contiguous 1D non-decreasing cumulative end row indices for each group. |
+| `group_list` | Tensor | `[G]` | INT64 | Required | Contiguous 1D non-decreasing cumulative end row indices for each group, satisfying `0 <= group_list[0] <= ... <= group_list[G - 1] == M`. |
 | `out_dtype` | str | — | — | `"bf16"` | Output dtype name; currently accepts `"bf16"` or `"bfloat16"`. |
 | `impl` | str | — | — | `"auto"` | Keyword-only. Supports `auto`, `ascendc`, and `torch_native`. |
 
@@ -48,7 +48,7 @@ where $p_{-1} = 0$ and $p_g = \text{group\_list}[g]$. Empty groups ($p_g = p_{g-
 | --- | --- | --- | --- | --- |
 | Result | Tensor | `[M, N]` | BF16 | Newly allocated contiguous output tensor. |
 
-All input tensors must share the same device and be contiguous. `G`, `M`, `K`, and `N` must fit `uint32_t`, with `G >= 1`, `K >= 1`, and `N >= 1`. When `M == 0`, an empty `[0, N]` BF16 tensor is returned. `ascendc` requires an Ascend A2/A3 NPU and ND storage format.
+All input tensors must share the same device and be contiguous. `G`, `M`, `K`, and `N` must fit `uint32_t`, with `G >= 1`, `K >= 1`, and `N >= 1`. Expert prefix sums in `group_list` must stay within `[0, M]` in non-decreasing order with `group_list[G - 1] == M` (all zeros when `M == 0`). When `M == 0`, an empty `[0, N]` BF16 tensor is returned. `ascendc` requires an arch22 (2201) NPU and ND storage format.
 
 ## ascendc backend
 
@@ -79,7 +79,7 @@ torch.testing.assert_close(output, reference, atol=1e-2, rtol=1e-2)
 
 ## Build and test
 
-From the repository root (with `third_party/catlass` initialized), build and install the single-operator wheel, then run the operator tests on Ascend A2/A3.
+From the repository root (with `third_party/catlass` initialized), build and install the single-operator wheel, then run the operator tests on an arch22 (2201) NPU.
 
 ```bash
 python3 setup.py --make-clean --arch-version 2201 --ops softfp8_w8a16_grouped_matmul \

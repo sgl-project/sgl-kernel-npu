@@ -14,6 +14,7 @@
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
 #include <torch_npu/csrc/core/npu/NPUFormat.h>
+#include <torch_npu/csrc/core/npu/NPUGraphsUtils.h>
 
 #include <limits>
 #include <string>
@@ -67,6 +68,18 @@ at::Tensor softfp8_w8a16_grouped_matmul(const at::Tensor &mat1, const at::Tensor
                 "G, M, K and N must fit uint32_t");
 
     const c10::DeviceGuard guard(mat1.device());
+    if (c10_npu::currentStreamCaptureStatusMayInitCtx() == c10_npu::CaptureStatus::None) {
+        auto groupListCpu = groupList.to(at::kCPU).contiguous();
+        const int64_t *ends = groupListCpu.data_ptr<int64_t>();
+        int64_t prev = 0;
+        for (int64_t i = 0; i < g; ++i) {
+            const int64_t cur = ends[i];
+            TORCH_CHECK(cur >= prev && cur <= m, "groupList must be non-decreasing cumulative ends within [0, ", m,
+                        "], got groupList[", i, "]=", cur, " after ", prev);
+            prev = cur;
+        }
+        TORCH_CHECK(prev == m, "groupList final prefix sum must equal M=", m, ", got ", prev);
+    }
     auto output = at::empty({m, n}, mat1.options());
     if (m == 0) {
         return output;

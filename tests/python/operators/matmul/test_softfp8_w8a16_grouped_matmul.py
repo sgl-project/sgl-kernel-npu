@@ -14,6 +14,9 @@ _BLOCK_SIZE = 128
 _ACCURACY_STANDARD = {"torch.bfloat16": AccuracyStandard(atol=1e-2, rtol=1e-2)}
 
 _SPARSE_128_EXPERTS = tuple(4 if i % 4 == 0 else 0 for i in range(128))
+_SPARSE_513_EXPERTS = tuple(
+    2 if i == 0 else (3 if i == 256 else (4 if i == 512 else 0)) for i in range(513)
+)
 
 # Representative MoE grouped-matmul cases monitored for performance.
 PERF_CASES = [
@@ -53,6 +56,12 @@ GROUPED_MATMUL_CASES = [
         1536,
         2048,
         id="moe-128-experts-sparse-decode",
+    ),
+    pytest.param(
+        _SPARSE_513_EXPERTS,
+        256,
+        256,
+        id="moe-513-experts-fallback-sparse",
     ),
     pytest.param(
         (0, 13, 257, 0, 513, 1),
@@ -162,6 +171,11 @@ def test_softfp8_w8a16_grouped_matmul(group_sizes, n, k):
         "k-mismatch",
         "scale-shape",
         "group-list-length",
+        "group-list-negative",
+        "group-list-decreasing",
+        "group-list-final-below-m",
+        "group-list-final-above-m",
+        "group-list-empty-m-nonzero",
         "noncontiguous-weight",
         "out-dtype",
     ],
@@ -190,6 +204,17 @@ def test_softfp8_w8a16_grouped_matmul_rejects_invalid_input(invalid):
         scale = scale[:, :1, :].contiguous()
     elif invalid == "group-list-length":
         group_list = group_list[:1].contiguous()
+    elif invalid == "group-list-negative":
+        group_list = torch.tensor([-1, 5], dtype=torch.int64, device="npu")
+    elif invalid == "group-list-decreasing":
+        group_list = torch.tensor([3, 2], dtype=torch.int64, device="npu")
+    elif invalid == "group-list-final-below-m":
+        group_list = torch.tensor([2, 4], dtype=torch.int64, device="npu")
+    elif invalid == "group-list-final-above-m":
+        group_list = torch.tensor([2, 6], dtype=torch.int64, device="npu")
+    elif invalid == "group-list-empty-m-nonzero":
+        mat1 = mat1[:0].contiguous()
+        group_list = torch.tensor([0, 1], dtype=torch.int64, device="npu")
     elif invalid == "noncontiguous-weight":
         mat2 = mat2.transpose(1, 2)
     elif invalid == "out-dtype":

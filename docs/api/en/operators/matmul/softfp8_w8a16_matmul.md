@@ -2,12 +2,12 @@
 
 ## Hardware support
 
-| Implementation | arch22 (A2/A3, 2201) | arch35 (A5, 3510) |
+| Implementation | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
 | `ascendc` | Supported | Unsupported |
 | `torch_native` | Supported | Unverified |
 
-`auto` selects `ascendc` on arch22 (Ascend A2/A3, 2201) without silent fallback.
+`auto` selects `ascendc` on arch22 (2201) without silent fallback.
 
 ## Signature
 
@@ -45,7 +45,7 @@ Weights are stored as raw FP8 E4M3FN bit patterns in `uint8` and scaled per `128
 | --- | --- | --- | --- | --- |
 | Result | Tensor | `[M, N]` | BF16 | Newly allocated contiguous output tensor. |
 
-All input tensors must share the same device and be contiguous. `M`, `K`, and `N` must fit `uint32_t`, with `K >= 1` and `N >= 1`. When `M == 0`, an empty `[0, N]` BF16 tensor is returned. `ascendc` requires an Ascend A2/A3 NPU and ND storage format.
+All input tensors must share the same device and be contiguous. `M`, `K`, and `N` must fit `uint32_t`, with `K >= 1` and `N >= 1`. When `M == 0`, an empty `[0, N]` BF16 tensor is returned. `ascendc` requires an arch22 (2201) NPU and ND storage format.
 
 ## ascendc backend
 
@@ -74,7 +74,7 @@ torch.testing.assert_close(output, reference, atol=1e-2, rtol=1e-2)
 
 ## Build and test
 
-From the repository root (with `third_party/catlass` initialized), build and install the single-operator wheel, then run the operator tests on Ascend A2/A3.
+From the repository root (with `third_party/catlass` initialized), build and install the single-operator wheel, then run the operator tests on an arch22 (2201) NPU.
 
 ```bash
 python3 setup.py --make-clean --arch-version 2201 --ops softfp8_w8a16_matmul \

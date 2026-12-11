@@ -34,7 +34,7 @@ def _torch_native_impl(mat1, mat2, scale, out_dtype):
 def softfp8_w8a16_matmul(mat1, mat2, scale, out_dtype="bf16", *, impl="auto"):
     """Compute BF16 x blockwise-scaled Soft-FP8 E4M3FN matrix multiplication.
 
-    ``auto`` selects ``ascendc`` on arch22 (Ascend A2/A3) without silent
+    ``auto`` selects ``ascendc`` on arch22 (2201) without silent
     fallback. Weights are stored as raw FP8 E4M3FN bit patterns in ``uint8``
     and dequantized on the fly with per-128x128 FP32 block scales before BF16
     matrix multiplication with FP32 accumulation.

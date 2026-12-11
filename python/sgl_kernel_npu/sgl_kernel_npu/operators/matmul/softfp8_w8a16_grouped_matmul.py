@@ -38,7 +38,7 @@ def softfp8_w8a16_grouped_matmul(
 ):
     """Compute grouped BF16 x blockwise-scaled Soft-FP8 E4M3FN matrix multiplication.
 
-    ``auto`` selects ``ascendc`` on arch22 (Ascend A2/A3) without silent
+    ``auto`` selects ``ascendc`` on arch22 (2201) without silent
     fallback. Tokens are partitioned along the M axis according to the
     cumulative row boundaries in ``group_list``, and each expert's weights are
     dequantized from raw FP8 E4M3FN bits with per-128x128 FP32 block scales.
@@ -50,7 +50,8 @@ def softfp8_w8a16_grouped_matmul(
         scale: Contiguous ``torch.float32`` block-scale tensor of shape
             ``[G, ceil(K / 128), ceil(N / 128)]``.
         group_list: Contiguous 1D ``torch.int64`` tensor of shape ``[G]``
-            containing cumulative token end indices for each expert.
+            containing non-decreasing cumulative token end indices in
+            ``[0, M]`` with ``group_list[-1] == M``.
         out_dtype: Output dtype name. Currently only ``"bf16"`` (or
             ``"bfloat16"``) is supported. Default ``"bf16"``.
         impl: Keyword-only backend selector. ``"auto"`` (default) selects
