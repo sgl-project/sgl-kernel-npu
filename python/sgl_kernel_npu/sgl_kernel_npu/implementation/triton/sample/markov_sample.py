@@ -10,28 +10,86 @@ from typing import Callable, Optional
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.implementation.triton.sample._common import (
+    _IS_TRITON_LT_33,
+    _STEP_DTYPES,
+    _round_step_dtype,
+)
+from sgl_kernel_npu.implementation.triton.sample._common import is_arch35 as _is_arch35
 from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
     get_device_properties,
 )
 
+
+@functools.lru_cache(maxsize=None)
+def _arch35_bishengir_opts(*items):
+    if not _is_arch35():
+        return {}
+    try:
+        from triton.backends.ascend.compiler import NPUOptions
+
+        fields = NPUOptions.__dataclass_fields__
+    except Exception:
+        return {}
+    return {k: v for k, v in items if (f := fields.get(k)) is not None and f.init}
+
+
 # A 1024-word tile keeps the live Philox and reduction vectors within UB.
 _BLOCK = 1024
-# Without Philox temporaries, larger tiles reduce the number of partials on A3.
+# Triton-Ascend 3.2 int64 Philox uses smaller blocks to stay within 192 KB UB.
+_PHILOX_BLOCK_TRITON32 = 512
+# Without Philox temporaries, larger tiles reduce the number of partials on A3/A5;
+# arch22 caps at 2048 so softcap/vocab_limit/store stay within 192 KB UB.
 _PRECOMPUTED_BLOCK = 4096
+_PRECOMPUTED_BLOCK_ARCH22 = 2048
 _NO_INDEX = tl.constexpr(2147483647)
 # 2**-32: maps a 32-bit Philox word to a uniform in (0, 1].
 _UNIFORM_SCALE = tl.constexpr(2.3283064365386963e-10)
 _PHILOX_ROUNDS = 10
-_ROUND_CODE = {torch.float32: 0, torch.bfloat16: 1, torch.float16: 2}
 
 
 @triton.jit
-def _round_to_step_dtype(value, ROUND: tl.constexpr):
-    if ROUND == 1:
-        value = value.to(tl.bfloat16).to(tl.float32)
-    if ROUND == 2:
-        value = value.to(tl.float16).to(tl.float32)
-    return value
+def _tanh(x):
+    # Numerically stable exp-based tanh; libdevice.tanh fails in Triton-Ascend 3.2.
+    ax = tl.abs(x)
+    e = tl.exp(-2.0 * ax)
+    t = (1.0 - e) / (1.0 + e)
+    return tl.where(x >= 0.0, t, -t)
+
+
+@triton.jit
+def _mul32_i64(a, b: tl.constexpr):
+    # (high, low) 32-bit words of unsigned a * b using non-overflowing int64 halves.
+    b_lo: tl.constexpr = b & 0xFFFF
+    b_hi: tl.constexpr = b >> 16
+    p_lo = a * b_lo
+    p_hi = a * b_hi
+    high = (p_hi + (p_lo >> 16)) >> 16
+    low = (((p_hi & 0xFFFF) << 16) + p_lo) & 0xFFFFFFFF
+    return high, low
+
+
+@triton.jit
+def _philox_i64(key, c0, c1, c2, c3, n_rounds: tl.constexpr):
+    # Bit-exact Philox4x32-10 in int64 for Triton-Ascend 3.2, avoiding both its
+    # tl.philox umulhi mismatch and tl.interleave expand_shape alignment errors.
+    key64 = key.to(tl.int64)
+    k0 = key64 & 0xFFFFFFFF
+    k1 = (key64 >> 32) & 0xFFFFFFFF
+    c0 = c0.to(tl.int64) & 0xFFFFFFFF
+    c1 = c1.to(tl.int64) & 0xFFFFFFFF
+    c2 = c2.to(tl.int64) & 0xFFFFFFFF
+    c3 = c3.to(tl.int64) & 0xFFFFFFFF
+    for _ in tl.static_range(n_rounds):
+        hi_b, lo_b = _mul32_i64(c2, 0xCD9E8D57)
+        hi_a, lo_a = _mul32_i64(c0, 0xD2511F53)
+        c0 = (hi_b ^ c1 ^ k0) & 0xFFFFFFFF
+        c1 = lo_b
+        c2 = (hi_a ^ c3 ^ k1) & 0xFFFFFFFF
+        c3 = lo_a
+        k0 = (k0 + 0x9E3779B9) & 0xFFFFFFFF
+        k1 = (k1 + 0xBB67AE85) & 0xFFFFFFFF
+    return c0, c1, c2, c3
 
 
 @triton.jit
@@ -44,7 +102,7 @@ def _negative_log1p_negative(uniform):
     return tl.where(uniform == 0.0, 0.0, noise)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS", "KEY", "STEP", "vocab_limit"])
 def _markov_sample_partial_kernel(
     B,
     X,
@@ -64,14 +122,20 @@ def _markov_sample_partial_kernel(
     ROWS,
     KEY,
     STEP,
+    softcap,
+    vocab_limit,
     BLOCK: tl.constexpr,
-    ROUND: tl.constexpr,
+    STEP_DTYPE: tl.constexpr,
     HAS_BIAS: tl.constexpr,
     STORE: tl.constexpr,
     SELECT: tl.constexpr,
     SAMPLE: tl.constexpr,
     USE_EXP_NOISE: tl.constexpr,
     PHILOX_ROUNDS: tl.constexpr,
+    SOFTCAP: tl.constexpr = False,
+    LIMIT: tl.constexpr = False,
+    BITEXACT_CAST: tl.constexpr = False,
+    USE_I64_PHILOX: tl.constexpr = False,
 ):
     for task in range(tl.program_id(0), ROWS * PARTS, tl.num_programs(0)):
         row, part = task // PARTS, task % PARTS
@@ -81,7 +145,13 @@ def _markov_sample_partial_kernel(
         value = tl.load(X + row * XS + i, in_shard, 0).to(tl.float32)
         if HAS_BIAS:
             value += tl.load(B + row * BS + i, valid, 0).to(tl.float32)
-        value = _round_to_step_dtype(value, ROUND)
+        value = _round_step_dtype(value, STEP_DTYPE, BITEXACT_CAST)
+        if SOFTCAP:
+            value = _round_step_dtype(
+                _tanh(value / softcap) * softcap, STEP_DTYPE, BITEXACT_CAST
+            )
+        if LIMIT:
+            value = tl.where(i + VOCAB_START < vocab_limit, value, -float("inf"))
         if STORE:
             tl.store(L + row * LS + i, value.to(L.dtype.element_ty), in_shard)
         if SELECT:
@@ -104,6 +174,7 @@ def _markov_sample_partial_kernel(
                 SAMPLE,
                 USE_EXP_NOISE,
                 PHILOX_ROUNDS,
+                USE_I64_PHILOX,
             )
 
 
@@ -127,6 +198,7 @@ def _select_block(
     SAMPLE: tl.constexpr,
     USE_EXP_NOISE: tl.constexpr,
     PHILOX_ROUNDS: tl.constexpr,
+    USE_I64_PHILOX: tl.constexpr = False,
 ):
     key = value
     if SAMPLE:
@@ -137,20 +209,41 @@ def _select_block(
         if USE_EXP_NOISE:
             exp_noise = tl.load(E + row * ES + i, valid, 1.0)
         else:
-            # One Philox call yields four words; word k goes to token 4 * q + k.
-            quad = (part * BLOCK + VOCAB_START) // 4 + tl.arange(0, BLOCK // 4)
-            lane = tl.zeros([BLOCK // 4], tl.int64)
-            w0, w1, w2, w3 = tl.philox(
-                KEY,
-                quad.to(tl.uint32),
-                (lane + row).to(tl.uint32),
-                (lane + STEP).to(tl.uint32),
-                ((lane + tl.load(OFFSET)) & 0xFFFFFFFF).to(tl.uint32),
-                PHILOX_ROUNDS,
-            )
-            bits = tl.interleave(tl.interleave(w0, w2), tl.interleave(w1, w3))
-            # Triton-Ascend can sign-extend Philox uint32 words when widening.
-            bits = bits.to(tl.int64) & 0xFFFFFFFF
+            if USE_I64_PHILOX:
+                g = i + VOCAB_START
+                quad = g // 4
+                rem = (g & 3).to(tl.int64)
+                lane = tl.zeros([BLOCK], tl.int64)
+                w0, w1, w2, w3 = _philox_i64(
+                    KEY,
+                    quad,
+                    lane + row,
+                    lane + STEP,
+                    (lane + tl.load(OFFSET)) & 0xFFFFFFFF,
+                    PHILOX_ROUNDS,
+                )
+                # Pure int64 bitmask select avoids Triton 3.2 hivmc i1/i8
+                # memref mismatch on tl.where(i1, i64, i64).
+                m0 = -(rem & 1)
+                m1 = -((rem >> 1) & 1)
+                w01 = w0 ^ ((w0 ^ w1) & m0)
+                w23 = w2 ^ ((w2 ^ w3) & m0)
+                bits = w01 ^ ((w01 ^ w23) & m1)
+            else:
+                # One Philox call yields four words; word k goes to token 4 * q + k.
+                quad = (part * BLOCK + VOCAB_START) // 4 + tl.arange(0, BLOCK // 4)
+                lane = tl.zeros([BLOCK // 4], tl.int64)
+                w0, w1, w2, w3 = tl.philox(
+                    KEY,
+                    quad.to(tl.uint32),
+                    (lane + row).to(tl.uint32),
+                    (lane + STEP).to(tl.uint32),
+                    ((lane + tl.load(OFFSET)) & 0xFFFFFFFF).to(tl.uint32),
+                    PHILOX_ROUNDS,
+                )
+                bits = tl.interleave(tl.interleave(w0, w2), tl.interleave(w1, w3))
+                # Triton-Ascend can sign-extend Philox uint32 words when widening.
+                bits = bits.to(tl.int64) & 0xFFFFFFFF
             uniform = (bits.to(tl.float32) + 0.5) * _UNIFORM_SCALE
             exp_noise = _negative_log1p_negative(uniform)
         key = value / temperature - tl.log(exp_noise)
@@ -164,7 +257,7 @@ def _select_block(
     tl.store(P + (row * PARTS + part) * 2 + 1, idx.to(tl.float32, bitcast=True))
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["BS"])
 def _markov_sample_finish_kernel(
     P,
     OUT,
@@ -206,20 +299,36 @@ def _launch_partial(
     exp_noise=None,
     vocab_start=0,
     select=True,
+    softcap=None,
+    vocab_limit=None,
 ):
     # Returns the [rows, parts * 2] (value, index bits) candidates of each block.
     rows, padded = base_logits.shape
+    is_arch35 = _is_arch35()
+    use_i64_philox = _IS_TRITON_LT_33 and exp_noise is None
+    bitexact_cast = _IS_TRITON_LT_33 and step_dtype != torch.float32
     # The padded width fixes the transport shape on every rank; WIDTH masks padding.
-    block = (
-        _BLOCK
-        if exp_noise is None
-        else min(_PRECOMPUTED_BLOCK, triton.next_power_of_2(padded))
-    )
+    if exp_noise is None:
+        block = _PHILOX_BLOCK_TRITON32 if use_i64_philox else _BLOCK
+    else:
+        max_precomputed = _PRECOMPUTED_BLOCK if is_arch35 else _PRECOMPUTED_BLOCK_ARCH22
+        block = min(max_precomputed, triton.next_power_of_2(padded))
     parts = triton.cdiv(padded, block)
     assert parts > 0
     partial = torch.empty(
         (rows, parts, 2), device=base_logits.device, dtype=torch.float32
     )
+    launch_kwargs = {"num_warps": 1}
+    if not is_arch35 and use_i64_philox:
+        launch_kwargs["multibuffer"] = False
+    elif is_arch35:
+        launch_kwargs.update(
+            _arch35_bishengir_opts(
+                ("vf_fusion_mode", "all-op"),
+                ("enable_auto_vectorize_v2", True),
+                ("hfusion_enable_multiple_consumer_fusion", True),
+            )
+        )
     _markov_sample_partial_kernel[(min(rows * parts, get_device_properties()[1]),)](
         base_logits if bias is None else bias,
         base_logits,
@@ -239,15 +348,21 @@ def _launch_partial(
         rows,
         key,
         step,
+        float(softcap or 0.0),
+        int(vocab_limit or 0),
         block,
-        _ROUND_CODE[step_dtype],
+        _STEP_DTYPES[step_dtype],
         bias is not None,
         store is not None,
         select,
         has_sampled_rows is not False,
         exp_noise is not None,
         _PHILOX_ROUNDS,
-        num_warps=1,
+        softcap is not None and softcap > 0,
+        vocab_limit is not None,
+        bitexact_cast,
+        use_i64_philox,
+        **launch_kwargs,
     )
     return partial.view(rows, parts * 2)
 
@@ -270,7 +385,7 @@ def _check(
     assert temperatures.shape == (base_logits.shape[0],)
     assert temperatures.dtype == torch.float32 and temperatures.stride(0) == 1
     assert offset.dtype == torch.int64 and offset.numel() == 1
-    assert step_dtype in _ROUND_CODE, step_dtype
+    assert step_dtype in _STEP_DTYPES, step_dtype
     # Philox words go to tokens in quads of global ids.
     assert vocab_start % 4 == 0, vocab_start
     if logits_out is not None:
@@ -297,6 +412,8 @@ def markov_sample_step_triton(
     logits_out: Optional[torch.Tensor] = None,
     has_sampled_rows: Optional[bool] = None,
     exp_noise: Optional[torch.Tensor] = None,
+    softcap: Optional[float] = None,
+    vocab_limit: Optional[int] = None,
 ) -> torch.Tensor:
     """Add bias, round to step_dtype and select global token ids on NPU.
 
@@ -348,7 +465,16 @@ def markov_sample_step_triton(
         local = torch.empty(
             base_logits.shape, device=base_logits.device, dtype=step_dtype
         )
-        launch(base_logits, bias, width=width, store=local, select=False)
+        launch(
+            base_logits,
+            bias,
+            width=width,
+            store=local,
+            select=False,
+            vocab_start=vocab_start,
+            softcap=softcap,
+            vocab_limit=vocab_limit,
+        )
         full = gather_logits(local)[:, : logits_out.shape[1]]
         gathered = launch(full, None, width=full.shape[1], store=logits_out)
     else:
@@ -358,6 +484,8 @@ def markov_sample_step_triton(
             width=width,
             store=logits_out,
             vocab_start=vocab_start,
+            softcap=softcap,
+            vocab_limit=vocab_limit,
         )
         gathered = partial if gather is None else gather(partial)
     parts = gathered.shape[1] // 2
