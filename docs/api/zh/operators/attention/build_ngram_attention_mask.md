@@ -14,7 +14,7 @@
 ```python
 from sgl_kernel_npu.operators.attention import build_ngram_attention_mask
 
-def build_ngram_attention_mask(tree_mask, prefix_lens, draft_token_num, padded_kv_len, *, impl="auto"): ...
+def build_ngram_attention_mask(tree_mask, prefix_lens, draft_token_num, padded_kv_len, *, out=None, impl="auto"): ...
 ```
 
 ## 功能说明
@@ -29,15 +29,16 @@ def build_ngram_attention_mask(tree_mask, prefix_lens, draft_token_num, padded_k
 | `prefix_lens` | 连续 int32/int64 `[B]`；非负的可见前缀长度。 |
 | `draft_token_num` | 正整数 `D`；含根节点的树宽。 |
 | `padded_kv_len` | int；补齐后的键宽，非空批次至少为最大前缀长度加 `D`。 |
+| `out` | 可选的连续 bool `[B,1,D,padded_kv_len]` 缓冲区，与输入在同一设备，且存储不得与任一输入重叠。默认 `None`，由算子创建输出缓冲区。 |
 | `impl` | str：`auto`、`triton` 或 `torch_native`，默认 `auto`。 |
 
 | 返回值 | 类型和含义 |
 | --- | --- |
-| mask | bool `[B,1,D,padded_kv_len]`，与 `tree_mask` 在同一设备。 |
+| mask | bool `[B,1,D,padded_kv_len]`，与 `tree_mask` 在同一设备。提供 `out` 时写入并返回该缓冲区。 |
 
 ## triton 后端
 
-单次 kernel launch 将紧凑的树祖先矩阵展开成分页 FIA 掩码。
+单次 kernel launch 将紧凑的树祖先矩阵展开成分页 FIA 掩码。调用方可通过 `out` 复用输出缓冲区。补齐后的键宽在运行时传入。
 
 ## torch_native 后端
 
@@ -53,5 +54,6 @@ from sgl_kernel_npu.operators.attention import build_ngram_attention_mask
 device = "npu"
 mask = torch.tensor([[[1, 0], [1, 1]]], dtype=torch.bool, device=device)
 lens = torch.tensor([3], dtype=torch.int32, device=device)
-out = build_ngram_attention_mask(mask, lens, 2, 5, impl="triton")
+out = torch.empty((1, 1, 2, 5), dtype=torch.bool, device=device)
+build_ngram_attention_mask(mask, lens, 2, 5, out=out, impl="triton")
 ```

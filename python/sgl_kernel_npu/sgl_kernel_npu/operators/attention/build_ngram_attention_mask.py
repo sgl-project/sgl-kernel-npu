@@ -40,6 +40,7 @@ def build_ngram_attention_mask(
     draft_token_num: int,
     padded_kv_len: int,
     *,
+    out: torch.Tensor | None = None,
     impl: str = "auto",
 ) -> torch.Tensor:
     """Build the paged FIA mask, where True blocks attention.
@@ -48,9 +49,22 @@ def build_ngram_attention_mask(
     view). ``prefix_lens`` is contiguous int32/int64 [B]. ``draft_token_num`` is
     D and ``padded_kv_len`` is the padded key width, at least the largest prefix
     plus D. The mask keeps each prefix and each node's ancestors visible.
-    ``impl`` selects a backend; ``auto`` selects Triton. Returns a bool
-    [B, 1, D, padded_kv_len] tensor on the input device.
+    ``out``, if supplied, is a contiguous bool [B, 1, D, padded_kv_len]
+    buffer on the input device that does not overlap either input. The
+    function fills and returns that buffer, or creates one when omitted.
+    ``impl`` selects a backend; ``auto`` selects Triton.
     """
+    if out is not None:
+        shape = (prefix_lens.numel(), 1, draft_token_num, padded_kv_len)
+        if (
+            out.shape != shape
+            or out.dtype != torch.bool
+            or out.device != tree_mask.device
+            or not out.is_contiguous()
+        ):
+            raise ValueError(
+                f"out must be contiguous bool with shape {shape} on {tree_mask.device}."
+            )
     return get_impl_by_name("attention.build_ngram_attention_mask", impl)(
-        tree_mask, prefix_lens, draft_token_num, padded_kv_len
+        tree_mask, prefix_lens, draft_token_num, padded_kv_len, out=out
     )

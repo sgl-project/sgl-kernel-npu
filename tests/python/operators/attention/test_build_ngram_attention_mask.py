@@ -36,6 +36,41 @@ def test_paged_ancestor_mask(prefixes, d, kv_len):
     check_performance(executor, enable_perf=False)
 
 
+@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+@pytest.mark.parametrize(
+    "prefixes,kv_len",
+    [
+        pytest.param([3, 127], 257, id="active-batch-unaligned-key-tail"),
+        pytest.param([], 128, id="empty-active-batch"),
+    ],
+)
+def test_reuses_out_buffer(impl, prefixes, kv_len):
+    inputs = generate_mask_inputs([-1, 0, 0, 2], prefixes, torch.int64, kv_len)
+    ref_impl = "torch_native" if impl == "auto" else "auto"
+    expected = build_ngram_attention_mask(*inputs, impl=ref_impl)
+    storage = torch.zeros(
+        (len(prefixes) + 1, 1, inputs[2], kv_len), dtype=torch.bool, device="npu"
+    )
+    out = storage[: len(prefixes)]
+    assert build_ngram_attention_mask(*inputs, out=out, impl=impl) is out
+    torch.testing.assert_close(out.cpu(), expected.cpu())
+    assert not storage[-1].cpu().any()
+
+
+@pytest.mark.parametrize("invalid", ["shape", "dtype", "device", "stride"])
+def test_rejects_incompatible_out_buffer(invalid):
+    inputs = generate_mask_inputs([-1, 0], [1], torch.int32, 128)
+    out = torch.empty((1, 1, 2, 256), dtype=torch.bool, device="npu")
+    if invalid == "dtype":
+        out = out[..., :128].contiguous().to(torch.uint8)
+    elif invalid == "device":
+        out = out[..., :128].contiguous().cpu()
+    elif invalid == "stride":
+        out = out[..., ::2]
+    with pytest.raises(ValueError, match="out must be contiguous bool with shape"):
+        build_ngram_attention_mask(*inputs, out=out)
+
+
 @pytest.mark.parametrize("prefix_dtype", [torch.int32, torch.int64], ids=["i32", "i64"])
 @pytest.mark.parametrize(
     "prefixes,kv_len",
