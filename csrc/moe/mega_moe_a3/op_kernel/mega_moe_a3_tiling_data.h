@@ -48,9 +48,9 @@ struct MegaMoeA3TilingData {
     int32_t rowBatch;      // received rows processed by one pass of the pipeline
     int32_t timing;        // 1: record phase cycles into the workspace
     int32_t reserved0;
-    float clamp;           // clamp limit c; 0 disables clamping
-    float alpha;           // swigluoai alpha / situ beta
-    float beta;            // swigluoai beta / situ linear_beta (0 disables the up transform)
+    float clamp;  // clamp limit c; 0 disables clamping
+    float alpha;  // swigluoai alpha / situ beta
+    float beta;   // swigluoai beta / situ linear_beta (0 disables the up transform)
     float reserved1;
 
     // ---- symmetric window layout (bytes, relative to epHcclBuffer_[rank]) ----

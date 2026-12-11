@@ -29,13 +29,13 @@
 
 namespace mega_moe_a3 {
 
-constexpr int64_t kAlign = 512;                        // byte alignment of every window/workspace region
-constexpr int64_t kHeadReserved = 16 * 1024 * 1024;    // HCCL head area of the symmetric window; left untouched
-constexpr int64_t kTailReserved = 1024 * 1024;         // HCCL tail sync area; left untouched
-constexpr int64_t kMaxRowBatch = 2048;                 // rows processed by one pass of the GMM1/act/GMM2 pipeline
-constexpr int32_t kTileM = 128;                        // rows per expert M-tile
-constexpr int32_t kTileN = 256;                        // weight columns per Matmul call
-constexpr int32_t kFlagStride = 512;                   // byte distance between the three flag groups
+constexpr int64_t kAlign = 512;                      // byte alignment of every window/workspace region
+constexpr int64_t kHeadReserved = 16 * 1024 * 1024;  // HCCL head area of the symmetric window; left untouched
+constexpr int64_t kTailReserved = 1024 * 1024;       // HCCL tail sync area; left untouched
+constexpr int64_t kMaxRowBatch = 2048;               // rows processed by one pass of the GMM1/act/GMM2 pipeline
+constexpr int32_t kTileM = 128;                      // rows per expert M-tile
+constexpr int32_t kTileN = 256;                      // weight columns per Matmul call
+constexpr int32_t kFlagStride = 512;                 // byte distance between the three flag groups
 
 constexpr int32_t kActSwiglu = 0;
 constexpr int32_t kActSwigluClamp = 1;
@@ -139,7 +139,7 @@ struct Unit {
 
 // m[e] = rows of local expert e, rowBase[e] = first window row of expert e.
 // cnt is [P][E], cnt[s * E + e] = pairs sent by source rank s to local expert e.
-inline void ExpertTotals(const int32_t* cnt, int32_t epSize, int32_t localExperts, int32_t* m, int32_t* rowBase)
+inline void ExpertTotals(const int32_t *cnt, int32_t epSize, int32_t localExperts, int32_t *m, int32_t *rowBase)
 {
     int32_t base = 0;
     for (int32_t e = 0; e < localExperts; ++e) {
@@ -154,7 +154,7 @@ inline void ExpertTotals(const int32_t* cnt, int32_t epSize, int32_t localExpert
 }
 
 // Units in (expert asc, M-tile asc) order. Returns the unit count; -1 if it exceeds maxUnits.
-inline int32_t BuildUnits(const int32_t* m, const int32_t* rowBase, int32_t localExperts, Unit* units, int32_t maxUnits)
+inline int32_t BuildUnits(const int32_t *m, const int32_t *rowBase, int32_t localExperts, Unit *units, int32_t maxUnits)
 {
     int32_t n = 0;
     for (int32_t e = 0; e < localExperts; ++e) {
@@ -180,7 +180,7 @@ inline int32_t MaxUnits(int32_t localExperts, int64_t maxRecvRows)
 
 // Batches are maximal runs of whole units whose row sum is at most rowBatch.
 // batchEnd[b] is the index one past the last unit of batch b. Returns the batch count.
-inline int32_t BuildBatches(const Unit* units, int32_t nUnits, int32_t rowBatch, int32_t* batchEnd, int32_t maxBatches)
+inline int32_t BuildBatches(const Unit *units, int32_t nUnits, int32_t rowBatch, int32_t *batchEnd, int32_t maxBatches)
 {
     int32_t n = 0;
     int32_t acc = 0;
@@ -204,7 +204,7 @@ inline int32_t BuildBatches(const Unit* units, int32_t nUnits, int32_t rowBatch,
 }
 
 // Rows of the batch that precede unit u.
-inline int32_t RowsBefore(const Unit* units, int32_t uBegin, int32_t u)
+inline int32_t RowsBefore(const Unit *units, int32_t uBegin, int32_t u)
 {
     int32_t rows = 0;
     for (int32_t i = uBegin; i < u; ++i) {
@@ -214,7 +214,7 @@ inline int32_t RowsBefore(const Unit* units, int32_t uBegin, int32_t u)
 }
 
 // Source rank of the received row `offsetInExpert` of local expert e.
-inline int32_t RowSource(const int32_t* cnt, int32_t epSize, int32_t localExperts, int32_t e, int32_t offsetInExpert)
+inline int32_t RowSource(const int32_t *cnt, int32_t epSize, int32_t localExperts, int32_t e, int32_t offsetInExpert)
 {
     int32_t acc = 0;
     for (int32_t s = 0; s < epSize; ++s) {

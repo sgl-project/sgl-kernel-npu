@@ -30,6 +30,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
+import traceback
 import warnings
 
 import torch
@@ -70,6 +72,15 @@ SLOT_NAMES = [
 ]
 
 FALLBACK_MESSAGE = ".*falling back to cann_ops_transformer.*"
+
+
+def progress(message):
+    """Stage marker, streamed through pytest by test_mega_moe_a3.py."""
+
+    print(
+        f"[mega_moe_a3_worker rank {os.environ.get('RANK', '?')}] {message}",
+        flush=True,
+    )
 
 
 def parse_args():
@@ -139,6 +150,13 @@ def parse_args():
     )
     parser.add_argument(
         "--timing", action="store_true", help="record kernel phase cycles"
+    )
+    parser.add_argument(
+        "--stage",
+        type=int,
+        default=0,
+        help="diagnostic: stop the kernel after this stage (1 entry/epoch barrier, "
+        "2 counts exchanged, 3 rows dispatched, 4 GMM1 done) and print the probe row",
     )
     parser.add_argument(
         "--label", default="", help="case label carried into the JSON report"
@@ -224,6 +242,30 @@ def call(impl, x, ids, weights, mask, w, buffer, kwargs):
         x_active_mask=mask,
         impl=impl,
         **kwargs,
+    )
+
+
+PROBE_STUCK_BASE = 1000
+PROBE_AIC_COLUMN = 64
+
+
+def dump_probe(stamps):
+    """Prints row 15 of the kernel's stamp tensor: one value per core.
+
+    ``1..15`` is the last stage that core reached, ``>= PROBE_STUCK_BASE`` is a
+    WaitFlags call that timed out, encoded group * 256 + slot * 16 + stage.
+    """
+
+    if stamps is None:
+        print("[mega_moe_a3] probe: the wrapper recorded no stamp tensor", flush=True)
+        return
+    row = stamps.cpu().to(torch.int64)[15].tolist()
+    aiv = {c: v for c, v in enumerate(row[:PROBE_AIC_COLUMN]) if v}
+    aic = {c - PROBE_AIC_COLUMN: v for c, v in enumerate(row) if c >= PROBE_AIC_COLUMN and v}
+    stages = sorted({v for v in list(aiv.values()) + list(aic.values()) if v < PROBE_STUCK_BASE})
+    print(
+        f"[mega_moe_a3] probe stages={stages} aiv={aiv} aic={aic}",
+        flush=True,
     )
 
 
@@ -370,7 +412,10 @@ def body(args, w, buffer, kwargs, summary, device):
     )
     if args.input_mode == "zero":
         x = torch.zeros_like(x)
-    x = (x * mask.unsqueeze(1).to(torch.bfloat16)).to(device)
+    # x is built on CPU; mask already lives on the NPU. Apply the row mask on
+    # the CPU copy and only then move the result, otherwise this CPU x NPU
+    # multiply raises "Expected all tensors to be on the same device".
+    x = (x * mask.cpu().unsqueeze(1).to(torch.bfloat16)).to(device)
     active = mask.to(torch.bool)
 
     expected_counts = routing_histogram(ids, mask, args.num_experts, world)
@@ -381,12 +426,32 @@ def body(args, w, buffer, kwargs, summary, device):
     payload = {"x": x, "ids": ids, "weights": weights, "mask": mask}
     provider = None
     if not args.skip_provider:
+        progress("provider call start")
         provider = call(PROVIDER, **payload, w=w, buffer=buffer, kwargs=kwargs)
         torch.npu.synchronize()
+        progress("provider call done")
     native, fell_back = None, []
     if not args.skip_native:
+        progress("native call start")
+        started = time.monotonic()
         native, fell_back = run_native(args, payload, w, buffer, kwargs)
+        # Printed before the device sync on purpose: if this line never appears the
+        # host side of the call is blocked, not the kernel.
+        progress(f"native op returned after {time.monotonic() - started:.3f}s")
         torch.npu.synchronize()
+        progress("native call done")
+        if args.timing or args.stage:
+            from sgl_kernel_npu.implementation.ascendc_a3.mega_moe_a3 import (
+                last_phase_cycles,
+            )
+
+            dump_probe(last_phase_cycles())
+        if args.stage:
+            progress(f"stage {args.stage} completed; stopping the run")
+            # SystemExit is caught by torchrun's error propagation, which then
+            # reports the child as failed and keeps the agent alive until its
+            # own timeout. The rung has already printed what it had to say.
+            os._exit(0)
 
     for name, result in (("provider", provider), ("native", native)):
         if result is None:
@@ -520,7 +585,23 @@ def main():
     local_rank = int(os.environ.get("LOCAL_RANK", rank))
     torch.npu.set_device(local_rank % torch.npu.device_count())
     device = torch.device("npu", local_rank % torch.npu.device_count())
+    if args.timing or args.stage:
+        os.environ["SGL_MEGA_MOE_A3_TIMING"] = "1"
+    if args.stage:
+        os.environ["SGL_MEGA_MOE_A3_STAGE"] = str(args.stage)
+    progress(f"device set: {device}")
     torch.distributed.init_process_group("hccl")
+    progress("process group initialized")
+
+    # The CANN provider's symmetric-buffer constructor looks the HCCL
+    # communicator up by name with init_comm=False, so the communicator must
+    # already exist. init_process_group alone does not create it on the
+    # torch_npu versions this test runs on; production callers do the same
+    # explicit initialization before get_symm_buffer_for_mega_moe.
+    backend = dist.group.WORLD._get_backend(device)
+    if not backend.get_hccl_comm_name(rank, init_comm=True):
+        raise RuntimeError("failed to initialize the MegaMoE EP communicator")
+    progress("HCCL communicator initialized")
 
     if args.skip_native and args.skip_provider:
         raise SystemExit(
@@ -537,12 +618,14 @@ def main():
     params = json.loads(args.activation_params) if args.activation_params else None
     local_experts = args.num_experts // world
 
+    progress(f"building {local_experts} expert weights")
     experts = [
         make_expert_weights(
             rank * local_experts + local, args.hidden, args.inter, device
         )
         for local in range(local_experts)
     ]
+    progress("expert weights built")
     keys = ["w1", "w2", "s13", "s2", "w13", "w2i", "s13f", "s2f"]
     w = {key: [expert[index] for expert in experts] for index, key in enumerate(keys)}
 
@@ -552,6 +635,7 @@ def main():
     if params:
         kwargs["activation_params"] = params
 
+    progress("creating symmetric buffer")
     buffer = get_symm_buffer_for_mega_moe(
         dist.group.WORLD,
         num_experts=args.num_experts,
@@ -563,6 +647,10 @@ def main():
         dispatch_quant_mode=2,
         dispatch_quant_out_dtype=torch.int8,
         impl=PROVIDER,
+    )
+    progress(
+        "symmetric buffer ready: "
+        f"ccl_buffer_size={int(getattr(buffer, 'ccl_buffer_size', 0))}"
     )
     summary = {
         "schema": 1,
@@ -593,9 +681,12 @@ def main():
 
     failure = ""
     try:
+        progress("body start")
         body(args, w, buffer, kwargs, summary, device)
+        progress("body done")
     except BaseException as error:  # noqa: BLE001 - re-raised together on every rank
         failure = f"rank {rank}: {type(error).__name__}: {error}"
+        traceback.print_exc()
     finally:
         torch.npu.synchronize()
         buffer.destroy()

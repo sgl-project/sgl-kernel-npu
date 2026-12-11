@@ -42,10 +42,13 @@ import functools
 import importlib.util
 import json
 import os
+import shlex
 import signal
 import socket
 import subprocess
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -99,6 +102,8 @@ _MIN_SPEEDUP = float(os.environ.get("SGL_MEGA_MOE_A3_MIN_SPEEDUP", "0"))
 
 _ACCURACY_ITERS = (5, 2)
 _COST_ITERS = (30, 8)
+_WORKER_TIMEOUT = int(os.environ.get("SGL_MEGA_MOE_A3_WORKER_TIMEOUT", "1800"))
+_WORKER_HEARTBEAT = 10
 
 
 # ---------------------------------------------------------------------------
@@ -801,10 +806,41 @@ def worker_arguments(case, iters, warmup, tmp_path):
     return arguments
 
 
+def _pump_worker_output(stream, log, label):
+    """Tee the worker's stdout/stderr to pytest and to worker.log."""
+
+    try:
+        for raw in iter(stream.readline, b""):
+            log.write(raw)
+            log.flush()
+            text = raw.decode("utf-8", errors="replace").rstrip()
+            if text:
+                print(f"[mega_moe_a3:{label}] {text}", flush=True)
+    finally:
+        stream.close()
+
+
+def _kill_worker(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def run_worker(case, tmp_path, iters, warmup):
-    """Run one torchrun job and return its JSON report."""
+    """Run one torchrun job and return its JSON report.
+
+    The worker's output is streamed to pytest as well as worker.log: a hang
+    before the report is written must be visible in the pytest log, not hidden
+    in a temporary file.
+    """
 
     world_size = case["world_size"]
+    label = case["label"]
     report_path = Path(tmp_path) / "report.json"
     log_path = Path(tmp_path) / "worker.log"
     command = [
@@ -819,31 +855,97 @@ def run_worker(case, tmp_path, iters, warmup):
     ]
     env = os.environ.copy()
     env.setdefault("HCCL_BUFFSIZE", "512")
+    # HCCL's default root-info port 16666 collides with a previous run or a
+    # second communicator. The provider initializes an HCCL communicator inside
+    # get_symm_buffer_for_mega_moe; give it a range instead of one fixed port.
+    env.setdefault("HCCL_NPU_SOCKET_PORT_RANGE", "50000-50100")
     env["SGL_MEGA_MOE_A3_NATIVE"] = "auto"
+
+    print(
+        f"[mega_moe_a3] START {label} world={world_size} "
+        f"hidden={case['hidden']} inter={case['inter']} topk={case['topk']} "
+        f"tokens={case['tokens']} capacity={case['capacity']} "
+        f"iters={iters} warmup={warmup}",
+        flush=True,
+    )
+    print(
+        "[mega_moe_a3] CMD " + " ".join(shlex.quote(part) for part in command),
+        flush=True,
+    )
+
     with log_path.open("wb") as log:
         process = subprocess.Popen(
             command,
             cwd=ROOT,
             env=env,
-            stdout=log,
+            stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        reader = threading.Thread(
+            target=_pump_worker_output,
+            args=(process.stdout, log, label),
+            daemon=True,
+        )
+        reader.start()
+        started = time.monotonic()
+        returncode = None
+        timed_out = False
         try:
-            returncode = process.wait(timeout=1800)
+            while True:
+                try:
+                    returncode = process.wait(timeout=_WORKER_HEARTBEAT)
+                    break
+                except subprocess.TimeoutExpired:
+                    elapsed = time.monotonic() - started
+                    print(
+                        f"[mega_moe_a3] RUNNING {label} elapsed={elapsed:.0f}s",
+                        flush=True,
+                    )
+                    if elapsed >= _WORKER_TIMEOUT:
+                        timed_out = True
+                        print(
+                            f"[mega_moe_a3] TIMEOUT {label} after {elapsed:.0f}s; "
+                            "killing the whole torchrun process group",
+                            flush=True,
+                        )
+                        _kill_worker(process)
+                        returncode = process.wait()
+                        break
         finally:
             # Killing only torchrun leaves workers holding NPU memory.
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            process.wait()
+            _kill_worker(process)
+            reader.join(timeout=10)
+
+    elapsed = time.monotonic() - started
     tail = log_path.read_text(errors="replace").splitlines()[-120:]
+    print(
+        f"[mega_moe_a3] DONE {label} returncode={returncode} elapsed={elapsed:.1f}s",
+        flush=True,
+    )
+    if timed_out:
+        pytest.fail(
+            f"{label}: worker exceeded {_WORKER_TIMEOUT}s; last output:\n"
+            + "\n".join(tail)
+        )
     if returncode:
-        pytest.fail(f"{case['label']}: worker exited {returncode}\n" + "\n".join(tail))
+        pytest.fail(f"{label}: worker exited {returncode}\n" + "\n".join(tail))
     if not report_path.is_file():
-        pytest.fail(f"{case['label']}: worker wrote no report\n" + "\n".join(tail))
-    return json.loads(report_path.read_text())
+        pytest.fail(f"{label}: worker wrote no report\n" + "\n".join(tail))
+
+    report = json.loads(report_path.read_text())
+    metrics = report.get("accuracy", {}).get("native_vs_provider") or {}
+    performance = report.get("performance") or {}
+    print(
+        f"[mega_moe_a3] REPORT {label} "
+        f"rel_rms={metrics.get('rel_rms')} "
+        f"max_rel={metrics.get('max_rel')} "
+        f"provider_us={performance.get('provider_us')} "
+        f"native_us={performance.get('native_us')} "
+        f"speedup={performance.get('speedup')}",
+        flush=True,
+    )
+    return report
 
 
 def assert_accuracy(report, case):

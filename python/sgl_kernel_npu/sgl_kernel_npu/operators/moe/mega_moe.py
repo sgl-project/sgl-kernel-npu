@@ -39,7 +39,9 @@ except ImportError:  # pragma: no cover - the implementation package is optional
     MegaMoeA3NotSupported = None
     _NATIVE_MODULE = False
     _NATIVE_AUTO = False
-_AUTO_GENERATIONS = _SUPPORTED_GENERATIONS - _ARCH22 if _NATIVE_AUTO else _SUPPORTED_GENERATIONS
+_AUTO_GENERATIONS = (
+    _SUPPORTED_GENERATIONS - _ARCH22 if _NATIVE_AUTO else _SUPPORTED_GENERATIONS
+)
 
 
 @register_impl("moe.mega_moe", "auto", supported_generations=_AUTO_GENERATIONS)
@@ -65,7 +67,9 @@ def _ascendc_a3_impl(*args: Any, **kwargs: Any):
     # A host-side rejection of the native op itself is not turned into a fallback:
     # the ranks already agreed on the kernel, and switching one rank would leave
     # the others waiting inside the collective.
-    warnings.warn(f"mega_moe: falling back to cann_ops_transformer ({reason})", stacklevel=2)
+    warnings.warn(
+        f"mega_moe: falling back to cann_ops_transformer ({reason})", stacklevel=2
+    )
     mega_moe_fn, _ = _load_backend()
     return mega_moe_fn(*args, **kwargs)
 

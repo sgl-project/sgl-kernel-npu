@@ -28,11 +28,10 @@
 using namespace AscendC;
 using optiling::MegaMoeA3TilingData;
 
-extern "C" __global__ __aicore__ void sgl_mega_moe_a3(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds,
-                                                      GM_ADDR topkWeights, GM_ADDR weight1, GM_ADDR weight2,
-                                                      GM_ADDR scale1, GM_ADDR scale2, GM_ADDR xActiveMask,
-                                                      GM_ADDR epoch, GM_ADDR timeOut, GM_ADDR y, GM_ADDR tokenNums,
-                                                      GM_ADDR workspace, GM_ADDR tiling)
+extern "C" __global__ __aicore__ void sgl_mega_moe_a3(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds, GM_ADDR topkWeights,
+                                                      GM_ADDR weight1, GM_ADDR weight2, GM_ADDR scale1, GM_ADDR scale2,
+                                                      GM_ADDR xActiveMask, GM_ADDR epoch, GM_ADDR timeOut, GM_ADDR y,
+                                                      GM_ADDR tokenNums, GM_ADDR workspace, GM_ADDR tiling)
 {
     REGISTER_TILING_DEFAULT(MegaMoeA3TilingData);
     GET_TILING_DATA_WITH_STRUCT(MegaMoeA3TilingData, tilingData, tiling);
@@ -40,8 +39,8 @@ extern "C" __global__ __aicore__ void sgl_mega_moe_a3(GM_ADDR context, GM_ADDR x
     TPipe pipe;
     AscendCUtils::SetOverflow(1);
     GM_ADDR userWs = GetUserWorkspace(workspace);
-    mega_moe_a3::MegaMoeA3 op(context, x, topkIds, topkWeights, weight1, weight2, scale1, scale2, xActiveMask, epoch, timeOut,
-                              y, tokenNums, userWs, &tilingData, &pipe);
+    mega_moe_a3::MegaMoeA3 op(context, x, topkIds, topkWeights, weight1, weight2, scale1, scale2, xActiveMask, epoch,
+                              timeOut, y, tokenNums, userWs, &tilingData, &pipe);
     if ASCEND_IS_AIC {
         op.ProcessAic();
     } else {

@@ -76,6 +76,15 @@ constexpr int32_t TIME_AIC_GMM2 = 14;
 
 constexpr int32_t TIME_STRIDE = 128;  // int64 slots per phase row of wsTime
 
+// Diagnostics driven by the optional time_out tensor. Row TIME_PROBE of that
+// tensor holds one value per core: column aivIdx_ for a vector core, column
+// 64 + cubeIdx_ for a cube core. 1..15 is the last stage the core reached;
+// values >= kProbeStuckBase mean a WaitFlags call gave up at
+// kProbeStuckBase + group * 256 + slot * 16 + stage.
+constexpr int32_t TIME_PROBE = 15;
+constexpr int64_t kProbeStuckBase = 1000;
+constexpr int64_t kProbeSpinLimit = 1 << 17;  // ~16 ms of Dcci + load per slot
+
 // Cross-call flags are 64-bit tags derived from the call epoch. A tag matches
 // neither a stale flag of an earlier call nor leftover HCCL buffer content.
 constexpr uint64_t kFlagMult = 0x9E3779B97F4A7C15ULL;
@@ -83,7 +92,7 @@ constexpr uint64_t kFlagSalt = 0x5A5A5A5A5A5A5A5AULL;
 
 // int8 ND activations x int8 fractal-NZ weights -> int32 accumulators.
 // Matmul configuration: one 256-column weight block per call, M up to 128.
-constexpr MatmulConfig GetMmConfig()
+__aicore__ constexpr MatmulConfig GetMmConfig()
 {
     MatmulConfig cfg = GetMDLConfig(false, false, 0, true, false, false, true);
     cfg.singleCoreM = kTileM;
@@ -95,7 +104,7 @@ constexpr MatmulConfig GetMmConfig()
     return cfg;
 }
 
-constexpr MatmulApiStaticTiling GetMmStaticTiling(MatmulApiStaticTiling t)
+__aicore__ constexpr MatmulApiStaticTiling GetMmStaticTiling(MatmulApiStaticTiling t)
 {
     t.stepM = 1;
     t.stepN = 1;
@@ -118,7 +127,7 @@ struct MmTypes {
     using MatmulObj = matmul::MatmulImpl<AT, BT, CT, BiasT, kTiling>;
 };
 
-__aicore__ inline void Dcci(__gm__ void* addr)
+__aicore__ inline void Dcci(__gm__ void *addr)
 {
     GlobalTensor<uint8_t> t;
     t.SetGlobalBuffer(reinterpret_cast<GM_ADDR>(addr));
@@ -128,13 +137,13 @@ __aicore__ inline void Dcci(__gm__ void* addr)
     __asm__ __volatile__("");
 }
 
-__aicore__ inline int64_t LoadI64(__gm__ int64_t* addr)
+__aicore__ inline int64_t LoadI64(__gm__ int64_t *addr)
 {
     Dcci(addr);
     return *addr;
 }
 
-__aicore__ inline void StoreI64(__gm__ int64_t* addr, int64_t value)
+__aicore__ inline void StoreI64(__gm__ int64_t *addr, int64_t value)
 {
     *addr = value;
     Dcci(addr);
@@ -147,11 +156,11 @@ __aicore__ inline int64_t EpochTag(int32_t epoch)
 
 // Address of element `index` of a TensorList input (a device array of pointers).
 template <typename T>
-__aicore__ inline __gm__ T* TensorAddr(uint32_t index, GM_ADDR list)
+__aicore__ inline __gm__ T *TensorAddr(uint32_t index, GM_ADDR list)
 {
-    __gm__ uint64_t* base = reinterpret_cast<__gm__ uint64_t*>(list);
+    __gm__ uint64_t *base = reinterpret_cast<__gm__ uint64_t *>(list);
     uint64_t offset = *base;
-    return reinterpret_cast<__gm__ T*>(*(base + (offset >> 3) + index));
+    return reinterpret_cast<__gm__ T *>(*(base + (offset >> 3) + index));
 }
 
 template <HardEvent ev>
@@ -161,7 +170,7 @@ __aicore__ inline void PipeSync()
     WaitFlag<ev>(EVENT_ID0);
 }
 
-__aicore__ inline void GmToUb(const LocalTensor<uint8_t>& dst, GM_ADDR src, uint32_t bytes)
+__aicore__ inline void GmToUb(const LocalTensor<uint8_t> &dst, GM_ADDR src, uint32_t bytes)
 {
     GlobalTensor<uint8_t> g;
     g.SetGlobalBuffer(src);
@@ -169,7 +178,7 @@ __aicore__ inline void GmToUb(const LocalTensor<uint8_t>& dst, GM_ADDR src, uint
 }
 
 // `blocks` blocks of `blockBytes` bytes, `gapBytes` of GM between consecutive blocks.
-__aicore__ inline void GmToUb2D(const LocalTensor<uint8_t>& dst, GM_ADDR src, uint16_t blocks, uint32_t blockBytes,
+__aicore__ inline void GmToUb2D(const LocalTensor<uint8_t> &dst, GM_ADDR src, uint16_t blocks, uint32_t blockBytes,
                                 uint32_t gapBytes)
 {
     GlobalTensor<uint8_t> g;
@@ -178,21 +187,20 @@ __aicore__ inline void GmToUb2D(const LocalTensor<uint8_t>& dst, GM_ADDR src, ui
                 DataCopyPadExtParams<uint8_t>{false, 0, 0, 0});
 }
 
-__aicore__ inline void UbToGm(GM_ADDR dst, const LocalTensor<uint8_t>& src, uint32_t bytes)
+__aicore__ inline void UbToGm(GM_ADDR dst, const LocalTensor<uint8_t> &src, uint32_t bytes)
 {
     GlobalTensor<uint8_t> g;
     g.SetGlobalBuffer(dst);
-    DataCopyPad(g, src, DataCopyExtParams{1, bytes, 0, 0, 0}, DataCopyPadExtParams<uint8_t>{false, 0, 0, 0});
+    DataCopyPad(g, src, DataCopyExtParams{1, bytes, 0, 0, 0});
 }
 
 // `blocks` blocks of `blockBytes` bytes from UB, `gapBytes` of GM between consecutive blocks.
-__aicore__ inline void UbToGm2D(GM_ADDR dst, const LocalTensor<uint8_t>& src, uint16_t blocks, uint32_t blockBytes,
+__aicore__ inline void UbToGm2D(GM_ADDR dst, const LocalTensor<uint8_t> &src, uint16_t blocks, uint32_t blockBytes,
                                 uint32_t gapBytes)
 {
     GlobalTensor<uint8_t> g;
     g.SetGlobalBuffer(dst);
-    DataCopyPad(g, src, DataCopyExtParams{blocks, blockBytes, 0, gapBytes / 32, 0},
-                DataCopyPadExtParams<uint8_t>{false, 0, 0, 0});
+    DataCopyPad(g, src, DataCopyExtParams{blocks, blockBytes, 0, gapBytes / 32, 0});
 }
 
 __aicore__ inline int32_t Min32(int32_t a, int32_t b)
@@ -206,15 +214,28 @@ __aicore__ inline int64_t NzColOffset(int32_t block, int32_t k)
     return static_cast<int64_t>(block) * kTileN * ((k + 15) / 16 * 16);
 }
 
-class MegaMoeA3 {
+class MegaMoeA3
+{
 public:
     __aicore__ inline MegaMoeA3(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds, GM_ADDR topkWeights, GM_ADDR weight1,
                                 GM_ADDR weight2, GM_ADDR scale1, GM_ADDR scale2, GM_ADDR xActiveMask, GM_ADDR epoch,
-                                GM_ADDR timeOut, GM_ADDR y, GM_ADDR tokenNums, GM_ADDR userWs, MegaMoeA3TilingData* td,
-                                TPipe* pipe)
-        : td_(td), pipe_(pipe), ctx_(reinterpret_cast<const __gm__ uint64_t*>(context)), x_(x), topkIds_(topkIds),
-          topkWeights_(topkWeights), weight1_(weight1), weight2_(weight2), scale1_(scale1), scale2_(scale2),
-          xActiveMask_(xActiveMask), epochTensor_(epoch), timeOut_(timeOut), y_(y), tokenNums_(tokenNums)
+                                GM_ADDR timeOut, GM_ADDR y, GM_ADDR tokenNums, GM_ADDR userWs, MegaMoeA3TilingData *td,
+                                TPipe *pipe)
+        : td_(td),
+          pipe_(pipe),
+          ctx_(reinterpret_cast<const __gm__ uint64_t *>(context)),
+          x_(x),
+          topkIds_(topkIds),
+          topkWeights_(topkWeights),
+          weight1_(weight1),
+          weight2_(weight2),
+          scale1_(scale1),
+          scale2_(scale2),
+          xActiveMask_(xActiveMask),
+          epochTensor_(epoch),
+          timeOut_(timeOut),
+          y_(y),
+          tokenNums_(tokenNums)
     {
         cap_ = td->cap;
         h_ = td->hidden;
@@ -230,6 +251,8 @@ public:
         beta_ = td->beta;
         rowBatch_ = td->rowBatch;
         timing_ = td->timing;
+        // 0: production, 1: stamps and bounded waits, 10 + N: also stop after stage N.
+        probe_ = timing_ >= 10 ? timing_ - 10 : 0;
         prefetch_ = td->reserved0;
         offA_ = td->offA;
         offScaleA_ = td->offScaleA;
@@ -250,7 +273,14 @@ public:
 
         cubeIdx_ = static_cast<int32_t>(GetBlockIdx());
         cubeNum_ = static_cast<int32_t>(GetBlockNum());
-        aivIdx_ = cubeIdx_ + static_cast<int32_t>(GetSubBlockIdx()) * cubeNum_;
+        // GetBlockIdx() is already the global AIV index on the vector side of a
+        // MIX_AIC_1_2 launch: the two AIVs sharing cube core i report 2*i and
+        // 2*i+1, and GetSubBlockIdx() is GetBlockIdx() % 2. Adding it to the
+        // cube index again skips half the indices (1, 3, ... never occur) and
+        // duplicates the rest, which breaks every aivIdx_-strided row loop and
+        // leaves the SetFlag(aivIdx_) / WaitFlags(group, P) handshake with fewer
+        // than P writers, so the wait never completes.
+        aivIdx_ = static_cast<int32_t>(GetBlockIdx());
         aivNum_ = 2 * cubeNum_;
 
         // Rows handled by one activation / dequantization pass: the float tile of
@@ -259,7 +289,9 @@ public:
         if (rbRows_ < 1) {
             rbRows_ = 1;
         }
-        maxUnits_ = MaxUnits(e_, static_cast<int64_t>(cap_) * p_ * k_);
+        // Same upper bound as mega_moe_a3::MaxUnits; that helper is host-only
+        // and cannot be called from an aicore constructor.
+        maxUnits_ = static_cast<int32_t>(e_ + (static_cast<int64_t>(cap_) * p_ * k_ + kTileM - 1) / kTileM);
     }
 
     __aicore__ inline void ProcessAiv();
@@ -304,6 +336,10 @@ private:
             ubBytes_ = off;
             return;
         }
+        // DataCopyPad UB->GM requires the UB source to be 32-byte aligned. The
+        // per-source local-expert count slice is not, so stage it here.
+        oSlice_ = off;
+        off += Align(static_cast<int64_t>(e_) * 4);
         oIds_ = off;
         off += Align(static_cast<int64_t>(64 * k_) * 4);
         oMisc_ = off;
@@ -345,12 +381,12 @@ private:
         if (hasMask_ == 0) {
             return true;
         }
-        return reinterpret_cast<const __gm__ int8_t*>(xActiveMask_)[token] != 0;
+        return reinterpret_cast<const __gm__ int8_t *>(xActiveMask_)[token] != 0;
     }
 
     __aicore__ inline float RouteWeight(int32_t token, int32_t kk) const
     {
-        return reinterpret_cast<const __gm__ float*>(topkWeights_)[static_cast<int64_t>(token) * k_ + kk];
+        return reinterpret_cast<const __gm__ float *>(topkWeights_)[static_cast<int64_t>(token) * k_ + kk];
     }
 
     __aicore__ inline void MarkTime(int32_t slot, int32_t core)
@@ -358,30 +394,71 @@ private:
         if (timing_ != 0) {
             // Stamps go to the caller's tensor when it supplied one, else to the workspace.
             GM_ADDR base = timeOut_ != nullptr ? timeOut_ : wsTime_;
-            *(reinterpret_cast<__gm__ int64_t*>(base) + slot * TIME_STRIDE + core) =
+            *(reinterpret_cast<__gm__ int64_t *>(base) + slot * TIME_STRIDE + core) =
                 static_cast<int64_t>(GetSystemCycle());
         }
+    }
+
+    // Column of this core in the TIME_PROBE row of time_out.
+    __aicore__ inline int32_t ProbeColumn() const
+    {
+        if ASCEND_IS_AIV {
+            return aivIdx_;
+        }
+        return 64 + cubeIdx_;
+    }
+
+    // Writes this core's last reached stage. Only active when the caller asked for
+    // stamps; a plain call (time_out absent) pays one pointer test per stage.
+    __aicore__ inline void MarkStage(int32_t stage)
+    {
+        stage_ = stage;
+        if (timeOut_ == nullptr) {
+            return;
+        }
+        *(reinterpret_cast<__gm__ int64_t *>(timeOut_) + TIME_PROBE * TIME_STRIDE + ProbeColumn()) =
+            static_cast<int64_t>(stage);
+    }
+
+    // Records a WaitFlags slot that stayed without this call's tag for
+    // kProbeSpinLimit polls: group 0..2 (counts, rows arrived, outputs pushed),
+    // slot is the source rank, stage_ the stage the core had reached.
+    __aicore__ inline void RecordStuck(int64_t groupByteOffset, int32_t slot)
+    {
+        if (timeOut_ == nullptr) {
+            return;
+        }
+        const int64_t group = groupByteOffset / kFlagStride;
+        const int64_t value = kProbeStuckBase + group * 256 + static_cast<int64_t>(slot) * 16 + stage_;
+        *(reinterpret_cast<__gm__ int64_t *>(timeOut_) + TIME_PROBE * TIME_STRIDE + ProbeColumn()) = value;
     }
 
     // Writes this call's tag into slot `rank` of a flag group of rank `rank`'s window.
     __aicore__ inline void SetFlag(int32_t rank, int64_t groupByteOffset)
     {
-        StoreI64(reinterpret_cast<__gm__ int64_t*>(Win(rank) + offFlags_ + groupByteOffset) + me_, tag_);
+        StoreI64(reinterpret_cast<__gm__ int64_t *>(Win(rank) + offFlags_ + groupByteOffset) + me_, tag_);
     }
 
     // Spins until `count` flags of a local group carry this call's tag.
     __aicore__ inline void WaitFlags(int64_t groupByteOffset, int32_t count)
     {
-        __gm__ int64_t* flags = reinterpret_cast<__gm__ int64_t*>(Win(me_) + offFlags_ + groupByteOffset);
+        __gm__ int64_t *flags = reinterpret_cast<__gm__ int64_t *>(Win(me_) + offFlags_ + groupByteOffset);
         for (int32_t s = 0; s < count; ++s) {
+            int64_t spins = 0;
             while (LoadI64(flags + s) != tag_) {
+                // A caller that asked for stamps also asked for a bounded wait, so
+                // a missing flag ends the call instead of the device.
+                if (timeOut_ != nullptr && ++spins > kProbeSpinLimit) {
+                    RecordStuck(groupByteOffset, s);
+                    break;
+                }
             }
         }
     }
 
     // Builds the unit list (expert asc, M-tile asc) from the per-expert row counts.
-    __aicore__ inline int32_t BuildUnits(const LocalTensor<int32_t>& m, const LocalTensor<int32_t>& rowBase,
-                                         const LocalTensor<int32_t>& units)
+    __aicore__ inline int32_t BuildUnits(const LocalTensor<int32_t> &m, const LocalTensor<int32_t> &rowBase,
+                                         const LocalTensor<int32_t> &units)
     {
         int32_t n = 0;
         for (int32_t e = 0; e < e_; ++e) {
@@ -398,8 +475,8 @@ private:
     }
 
     // Batches are maximal runs of whole units whose row sum fits rowBatch_.
-    __aicore__ inline int32_t BuildBatches(const LocalTensor<int32_t>& units, int32_t nUnits,
-                                           const LocalTensor<int32_t>& batchEnd)
+    __aicore__ inline int32_t BuildBatches(const LocalTensor<int32_t> &units, int32_t nUnits,
+                                           const LocalTensor<int32_t> &batchEnd)
     {
         int32_t n = 0;
         int32_t acc = 0;
@@ -422,13 +499,13 @@ private:
     __aicore__ inline void PhaseExchangeCounts();
     __aicore__ inline float QuantizeRow(GM_ADDR src, int32_t count);
     __aicore__ inline void PhaseDispatch();
-    __aicore__ inline void LoadScales(GM_ADDR src, const LocalTensor<float>& dst);
-    __aicore__ inline void Silu(const LocalTensor<float>& out, const LocalTensor<float>& gate, int32_t count);
-    __aicore__ inline void TanhExp(const LocalTensor<float>& out, const LocalTensor<float>& src,
-                                   const LocalTensor<float>& tmp, int32_t count);
-    __aicore__ inline void Activate(const LocalTensor<float>& out, const LocalTensor<float>& gate,
-                                    const LocalTensor<float>& up, int32_t count);
-    __aicore__ inline void FillUnitRows(int32_t uBegin, int32_t uEnd, int32_t* rowsOut);
+    __aicore__ inline void LoadScales(GM_ADDR src, const LocalTensor<float> &dst);
+    __aicore__ inline void Silu(const LocalTensor<float> &out, const LocalTensor<float> &gate, int32_t count);
+    __aicore__ inline void TanhExp(const LocalTensor<float> &out, const LocalTensor<float> &src,
+                                   const LocalTensor<float> &tmp, int32_t count);
+    __aicore__ inline void Activate(const LocalTensor<float> &out, const LocalTensor<float> &gate,
+                                    const LocalTensor<float> &up, int32_t count);
+    __aicore__ inline void FillUnitRows(int32_t uBegin, int32_t uEnd, int32_t *rowsOut);
     __aicore__ inline void EpilogueAct(int32_t uBegin, int32_t uEnd);
     __aicore__ inline void QuantizeActRows(int32_t rows);
     __aicore__ inline void EpilogueDequant(int32_t uBegin, int32_t uEnd);
@@ -438,10 +515,10 @@ private:
     // ------------------------------------------------------------------ cube phases
     __aicore__ inline void RunGmm1(int32_t expert, int32_t rows, int32_t srcRow, int32_t block, int32_t unitRow);
     __aicore__ inline void RunGmm2(int32_t expert, int32_t rows, int32_t block, int32_t unitRow);
-    __aicore__ inline void PrefetchWeights(const LocalTensor<int32_t>& units, int32_t uEnd);
+    __aicore__ inline void PrefetchWeights(const LocalTensor<int32_t> &units, int32_t uEnd);
 
-    MegaMoeA3TilingData* td_;
-    TPipe* pipe_;
+    MegaMoeA3TilingData *td_;
+    TPipe *pipe_;
     MmTypes::MatmulObj mm_;
     GlobalTensor<int8_t> aGm_;
     GlobalTensor<int8_t> bGm_;
@@ -449,7 +526,7 @@ private:
     GlobalTensor<int32_t> c2Gm_;
 
     // inputs
-    const __gm__ uint64_t* ctx_;
+    const __gm__ uint64_t *ctx_;
     GM_ADDR x_;
     GM_ADDR topkIds_;
     GM_ADDR topkWeights_;
@@ -478,6 +555,8 @@ private:
     float beta_ = 0.0f;
     int32_t rowBatch_ = 0;
     int32_t timing_ = 0;
+    int32_t probe_ = 0;
+    int32_t stage_ = 0;
     int32_t prefetch_ = 0;
     int32_t rbRows_ = 16;
     int32_t maxUnits_ = 0;
@@ -523,6 +602,7 @@ private:
     int64_t oUnits_ = 0;
     int64_t oBatch_ = 0;
     int64_t oUnitRow_ = 0;
+    int64_t oSlice_ = 0;
     int64_t oIds_ = 0;
     int64_t oMisc_ = 0;
     int64_t oXb_ = 0;
@@ -639,14 +719,25 @@ __aicore__ inline void MegaMoeA3::PhaseExchangeCounts()
 
     if (aivIdx_ == 0) {
         // The cube cores read the local-expert slice from the workspace.
+        // The source slice starts at me_ * e_ elements, which is not 32-byte
+        // aligned, so copy it into the aligned staging buffer first.
+        LocalTensor<int32_t> slice = At<int32_t>(oSlice_);
         for (int32_t s = 0; s < p_; ++s) {
-            UbToGm(wsCounts_ + static_cast<int64_t>(s) * e_ * 4,
-                   full[s * eg_ + me_ * e_].ReinterpretCast<uint8_t>(), static_cast<uint32_t>(e_) * 4U);
+            for (int32_t e = 0; e < e_; ++e) {
+                slice.SetValue(e, full.GetValue(s * eg_ + me_ * e_ + e));
+            }
+            PipeSync<HardEvent::S_MTE3>();
+            UbToGm(wsCounts_ + static_cast<int64_t>(s) * e_ * 4, slice.ReinterpretCast<uint8_t>(),
+                   static_cast<uint32_t>(e_) * 4U);
         }
         UbToGm(tokenNums_, m.ReinterpretCast<uint8_t>(), static_cast<uint32_t>(e_) * 4U);
         PipeSync<HardEvent::MTE3_S>();
     }
     SyncAll<true>();
+    MarkStage(4);
+    if (probe_ == 2) {
+        return;
+    }
     CrossCoreSetFlag<0x2, PIPE_MTE3>(FLAG_COUNTS);
 }
 
@@ -737,12 +828,12 @@ __aicore__ inline void MegaMoeA3::PhaseDispatch()
                     // exactly zero: publish an empty slot (meta = -1, scale = 0) so the
                     // receiver skips it and the row stays deterministic.
                     pair.SetValue(0, 0);
-                    pair.SetValue(1, -1);
+                    pair.SetValue(8, -1);
                     PipeSync<HardEvent::S_MTE3>();
                     UbToGm(Win(dst) + offScaleA_ + static_cast<int64_t>(dstRow) * 4, pair.ReinterpretCast<uint8_t>(),
                            4);
-                    UbToGm(Win(dst) + offMetaA_ + static_cast<int64_t>(dstRow) * 4,
-                           pair[1].ReinterpretCast<uint8_t>(), 4);
+                    UbToGm(Win(dst) + offMetaA_ + static_cast<int64_t>(dstRow) * 4, pair[8].ReinterpretCast<uint8_t>(),
+                           4);
                     PipeSync<HardEvent::MTE3_S>();
                     continue;
                 }
@@ -757,13 +848,14 @@ __aicore__ inline void MegaMoeA3::PhaseDispatch()
                 scaleBits.f = scale;
                 pair.SetValue(0, scaleBits.i);
                 // The pair index travels with the row and addresses the output slot.
-                pair.SetValue(1, t * k_ + kk);
+                // Index 8 is a 32-byte offset: DataCopyPad needs a 32-byte-aligned
+                // UB source, and pair[1] is only 4-byte aligned.
+                pair.SetValue(8, t * k_ + kk);
                 PipeSync<HardEvent::V_MTE3>();
                 PipeSync<HardEvent::S_MTE3>();
                 UbToGm(Win(dst) + offA_ + static_cast<int64_t>(dstRow) * h_, rowQ, static_cast<uint32_t>(h_));
                 UbToGm(Win(dst) + offScaleA_ + static_cast<int64_t>(dstRow) * 4, pair.ReinterpretCast<uint8_t>(), 4);
-                UbToGm(Win(dst) + offMetaA_ + static_cast<int64_t>(dstRow) * 4,
-                       pair[1].ReinterpretCast<uint8_t>(), 4);
+                UbToGm(Win(dst) + offMetaA_ + static_cast<int64_t>(dstRow) * 4, pair[8].ReinterpretCast<uint8_t>(), 4);
                 // oXq_ and pair are rewritten by the next pair of this token.
                 PipeSync<HardEvent::MTE3_S>();
             }
@@ -774,18 +866,22 @@ __aicore__ inline void MegaMoeA3::PhaseDispatch()
         SetFlag(aivIdx_, kFlagStride);
     }
     WaitFlags(kFlagStride, p_);
+    MarkStage(6);
+    if (probe_ == 3) {
+        return;
+    }
     CrossCoreSetFlag<0x2, PIPE_MTE3>(FLAG_A_READY);
 }
 
 // Loads kTileN fp32 per-channel scales of one weight column block.
-__aicore__ inline void MegaMoeA3::LoadScales(GM_ADDR src, const LocalTensor<float>& dst)
+__aicore__ inline void MegaMoeA3::LoadScales(GM_ADDR src, const LocalTensor<float> &dst)
 {
     GmToUb(dst.ReinterpretCast<uint8_t>(), src, kTileN * 4U);
     PipeSync<HardEvent::MTE2_V>();
 }
 
 // out = silu(gate) = gate / (1 + exp(-gate))
-__aicore__ inline void MegaMoeA3::Silu(const LocalTensor<float>& out, const LocalTensor<float>& gate, int32_t count)
+__aicore__ inline void MegaMoeA3::Silu(const LocalTensor<float> &out, const LocalTensor<float> &gate, int32_t count)
 {
     Muls(out, gate, -1.0f, count);
     PipeBarrier<PIPE_V>();
@@ -798,8 +894,8 @@ __aicore__ inline void MegaMoeA3::Silu(const LocalTensor<float>& out, const Loca
 }
 
 // out = tanh(src) = 1 - 2 / (exp(2 * src) + 1); saturates to +-1 at the extremes.
-__aicore__ inline void MegaMoeA3::TanhExp(const LocalTensor<float>& out, const LocalTensor<float>& src,
-                                           const LocalTensor<float>& tmp, int32_t count)
+__aicore__ inline void MegaMoeA3::TanhExp(const LocalTensor<float> &out, const LocalTensor<float> &src,
+                                          const LocalTensor<float> &tmp, int32_t count)
 {
     Muls(tmp, src, 2.0f, count);
     PipeBarrier<PIPE_V>();
@@ -819,8 +915,8 @@ __aicore__ inline void MegaMoeA3::TanhExp(const LocalTensor<float>& out, const L
 
 // out = activation(gate, up); gate and up are dequantized fp32 tiles and are
 // modified in place. Formulas follow the stock kernel's gated_activation.hpp.
-__aicore__ inline void MegaMoeA3::Activate(const LocalTensor<float>& out, const LocalTensor<float>& gate,
-                                           const LocalTensor<float>& up, int32_t count)
+__aicore__ inline void MegaMoeA3::Activate(const LocalTensor<float> &out, const LocalTensor<float> &gate,
+                                           const LocalTensor<float> &up, int32_t count)
 {
     const bool clampGate = (activation_ == kActSwigluClamp || activation_ == kActSwigluOai) && clamp_ > 0.0f;
     const bool clampUp =
@@ -891,7 +987,7 @@ __aicore__ inline void MegaMoeA3::Activate(const LocalTensor<float>& out, const 
 }
 
 // unitRowTab[u] = rows of the current batch that precede unit u; returns the batch row count.
-__aicore__ inline void MegaMoeA3::FillUnitRows(int32_t uBegin, int32_t uEnd, int32_t* rowsOut)
+__aicore__ inline void MegaMoeA3::FillUnitRows(int32_t uBegin, int32_t uEnd, int32_t *rowsOut)
 {
     LocalTensor<int32_t> units = At<int32_t>(oUnits_);
     LocalTensor<int32_t> unitRowTab = At<int32_t>(oUnitRow_);
@@ -930,11 +1026,10 @@ __aicore__ inline void MegaMoeA3::EpilogueAct(int32_t uBegin, int32_t uEnd)
         const int32_t rows = units.GetValue(ui * 4 + 2);
         const int32_t srcRow = units.GetValue(ui * 4 + 3);
         const int32_t unitRow = At<int32_t>(oUnitRow_).GetValue(ui);
-        const GM_ADDR s1 = reinterpret_cast<GM_ADDR>(TensorAddr<float>(expert, scale1_));
+        GM_ADDR s1 = reinterpret_cast<GM_ADDR>(TensorAddr<float>(expert, scale1_));
         LoadScales(s1 + static_cast<int64_t>(c) * kTileN * 4, sbGate);
         LoadScales(s1 + (i_ + static_cast<int64_t>(c) * kTileN) * 4, sbUp);
-        const GM_ADDR c1Base =
-            c1_ + (static_cast<int64_t>(unitRow) * rowStride + static_cast<int64_t>(c) * kTileN) * 4;
+        GM_ADDR c1Base = c1_ + (static_cast<int64_t>(unitRow) * rowStride + static_cast<int64_t>(c) * kTileN) * 4;
         for (int32_t r0 = 0; r0 < rows; r0 += rbRows_) {
             const int32_t rb = Min32(rbRows_, rows - r0);
             const int64_t rowOff = static_cast<int64_t>(r0) * rowStride * 4;
@@ -1131,9 +1226,26 @@ __aicore__ inline void MegaMoeA3::ProcessAiv()
     ub_ = ubBuf_.Get<uint8_t>();
     LoadWindowTable();
     MarkTime(TIME_AIV_ENTRY, aivIdx_);
+    MarkStage(1);
 
+    if (probe_ == 5) {
+        return;  // entry only: nothing but the mark above has run
+    }
     // Call epoch: one persistent counter per communicator, incremented on device.
     LocalTensor<int32_t> epochLocal = At<int32_t>(oMisc_ + 3072);
+    if (probe_ == 7) {
+        // Barrier only, so its own failure is separable from the epoch copies.
+        SyncAll<true>();
+        MarkStage(2);
+        return;
+    }
+    if (probe_ == 8) {
+        // Same barrier with the cube cores joining: tells apart "AIV-only mode is
+        // unusable here" from "the barrier itself is unusable".
+        SyncAll<false>();
+        MarkStage(2);
+        return;
+    }
     if (aivIdx_ == 0) {
         GmToUb(epochLocal.ReinterpretCast<uint8_t>(), epochTensor_, 4);
         PipeSync<HardEvent::MTE2_S>();
@@ -1144,7 +1256,14 @@ __aicore__ inline void MegaMoeA3::ProcessAiv()
         UbToGm(wsEpoch_, epochLocal.ReinterpretCast<uint8_t>(), 4);
         PipeSync<HardEvent::MTE3_S>();
     }
+    if (probe_ == 6) {
+        return;  // epoch written, barrier not entered
+    }
     SyncAll<true>();
+    MarkStage(2);
+    if (probe_ == 1) {
+        return;
+    }
     GmToUb(epochLocal.ReinterpretCast<uint8_t>(), wsEpoch_, 4);
     PipeSync<HardEvent::MTE2_S>();
     epoch_ = epochLocal.GetValue(0);
@@ -1152,16 +1271,18 @@ __aicore__ inline void MegaMoeA3::ProcessAiv()
 
     PhaseCountLocal();
     SyncAll<true>();
+    MarkStage(3);
     PhaseExchangeCounts();
     MarkTime(TIME_AIV_COUNTS, aivIdx_);
+    MarkStage(5);
     PhaseDispatch();
     MarkTime(TIME_AIV_ROWS, aivIdx_);
 
     // Unit plan of the received rows; identical to the plan of the cube cores.
     LocalTensor<int32_t> units = At<int32_t>(oUnits_);
     LocalTensor<int32_t> batchEnd = At<int32_t>(oBatch_);
-    const int32_t nUnits = BuildUnits(At<int32_t>(oMeta_), At<int32_t>(oMeta_ + Align(static_cast<int64_t>(e_) * 4)),
-                                       units);
+    const int32_t nUnits =
+        BuildUnits(At<int32_t>(oMeta_), At<int32_t>(oMeta_ + Align(static_cast<int64_t>(e_) * 4)), units);
     const int32_t nBatches = BuildBatches(units, nUnits, batchEnd);
 
     int32_t uBegin = 0;
@@ -1171,6 +1292,10 @@ __aicore__ inline void MegaMoeA3::ProcessAiv()
         int32_t rows = 0;
         FillUnitRows(uBegin, uEnd, &rows);
         CrossCoreWaitFlag<0x2>(FLAG_GMM1_DONE);
+        MarkStage(7);
+        if (probe_ == 4) {
+            return;
+        }
         SyncAll<true>();
         if (b + 1 == nBatches) {
             MarkTime(TIME_AIV_GMM1, aivIdx_);
@@ -1180,10 +1305,12 @@ __aicore__ inline void MegaMoeA3::ProcessAiv()
         QuantizeActRows(rows);
         SyncAll<true>();
         CrossCoreSetFlag<0x2, PIPE_MTE3>(FLAG_A2_READY);
+        MarkStage(8);
         if (b + 1 == nBatches) {
             MarkTime(TIME_AIV_A2, aivIdx_);
         }
         CrossCoreWaitFlag<0x2>(FLAG_GMM2_DONE);
+        MarkStage(9);
         SyncAll<true>();
         if (b + 1 == nBatches) {
             MarkTime(TIME_AIV_GMM2, aivIdx_);
@@ -1196,14 +1323,18 @@ __aicore__ inline void MegaMoeA3::ProcessAiv()
         batchRowBase += rows;
         uBegin = uEnd;
     }
+    MarkStage(10);
     if (aivIdx_ < p_) {
         SetFlag(aivIdx_, 2 * kFlagStride);
     }
     MarkTime(TIME_AIV_PUSHED, aivIdx_);
+    MarkStage(11);
     WaitFlags(2 * kFlagStride, p_);
     MarkTime(TIME_AIV_DREADY, aivIdx_);
+    MarkStage(12);
     PhaseCombine();
     MarkTime(TIME_AIV_DONE, aivIdx_);
+    MarkStage(13);
 }
 
 // ======================================================================== cube side
@@ -1214,13 +1345,12 @@ __aicore__ inline void MegaMoeA3::RunGmm1(int32_t expert, int32_t rows, int32_t 
     // Every weight block is read exactly once per call, so it is not cached in L2.
     bGm_.SetGlobalBuffer(TensorAddr<int8_t>(expert, weight1_) + NzColOffset(block, h_));
     bGm_.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-    aGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(Win(me_) + offA_ + static_cast<int64_t>(srcRow) * h_));
+    aGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t *>(Win(me_) + offA_ + static_cast<int64_t>(srcRow) * h_));
     mm_.SetOrgShape(rows, 2 * i_, h_);
     mm_.SetSingleShape(rows, kTileN, h_);
     mm_.SetTensorA(aGm_[0], false);
     mm_.SetTensorB(bGm_, false);
-    mm_.template IterateAll<false>(c1Gm_[static_cast<int64_t>(unitRow) * 2 * i_ +
-                                            static_cast<int64_t>(block) * kTileN],
+    mm_.template IterateAll<false>(c1Gm_[static_cast<int64_t>(unitRow) * 2 * i_ + static_cast<int64_t>(block) * kTileN],
                                    0);
 }
 
@@ -1229,13 +1359,12 @@ __aicore__ inline void MegaMoeA3::RunGmm2(int32_t expert, int32_t rows, int32_t 
 {
     bGm_.SetGlobalBuffer(TensorAddr<int8_t>(expert, weight2_) + NzColOffset(block, i_));
     bGm_.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-    aGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(a2_ + static_cast<int64_t>(unitRow) * i_));
+    aGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t *>(a2_ + static_cast<int64_t>(unitRow) * i_));
     mm_.SetOrgShape(rows, h_, i_);
     mm_.SetSingleShape(rows, kTileN, i_);
     mm_.SetTensorA(aGm_[0], false);
     mm_.SetTensorB(bGm_, false);
-    mm_.template IterateAll<false>(c2Gm_[static_cast<int64_t>(unitRow) * h_ + static_cast<int64_t>(block) * kTileN],
-                                   0);
+    mm_.template IterateAll<false>(c2Gm_[static_cast<int64_t>(unitRow) * h_ + static_cast<int64_t>(block) * kTileN], 0);
 }
 
 // Streams this core's first GMM1 weight blocks through L2 while the dispatched
@@ -1244,7 +1373,7 @@ __aicore__ inline void MegaMoeA3::RunGmm2(int32_t expert, int32_t rows, int32_t 
 // A 256-column block of a fractal-NZ [K, N] int8 matrix is 256 * AlignUp16(K)
 // contiguous bytes: its eight 32-column fractals are adjacent because the
 // column fractal is the outer dimension of the NZ layout.
-__aicore__ inline void MegaMoeA3::PrefetchWeights(const LocalTensor<int32_t>& units, int32_t uEnd)
+__aicore__ inline void MegaMoeA3::PrefetchWeights(const LocalTensor<int32_t> &units, int32_t uEnd)
 {
     if (prefetch_ == 0 || uEnd == 0) {
         return;
@@ -1259,7 +1388,8 @@ __aicore__ inline void MegaMoeA3::PrefetchWeights(const LocalTensor<int32_t>& un
     int32_t done = 0;
     for (int32_t t = cubeIdx_; t < totalTiles && done < 2; t += cubeNum_, ++done) {
         GlobalTensor<uint8_t> g;
-        g.SetGlobalBuffer(TensorAddr<int8_t>(units.GetValue((t / nBlocks) * 4), weight1_) + NzColOffset(t % nBlocks, h_));
+        g.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t *>(
+            TensorAddr<int8_t>(units.GetValue((t / nBlocks) * 4), weight1_) + NzColOffset(t % nBlocks, h_)));
         g.SetL2CacheHint(CacheMode::CACHE_MODE_NORMAL);
         for (int64_t off = 0; off < tileBytes; off += chunkBytes) {
             const int64_t rest = tileBytes - off;
@@ -1281,10 +1411,22 @@ __aicore__ inline void MegaMoeA3::ProcessAic()
     pipe_->InitBuffer(ubBuf_, static_cast<uint32_t>(ubBytes_));
     ub_ = ubBuf_.Get<uint8_t>();
     LoadWindowTable();
-    c1Gm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(c1_));
-    c2Gm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(c2_));
+    c1Gm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(c1_));
+    c2Gm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(c2_));
 
+    MarkStage(1);
+    if (probe_ == 8) {
+        SyncAll<false>();
+        MarkStage(2);
+        return;
+    }
+    if (probe_ >= 1 && probe_ <= 7) {
+        // Stages 1..7 measure the vector side only; it stops before it needs this
+        // core, so waiting for a flag here would hang.
+        return;
+    }
     CrossCoreWaitFlag<0x2>(FLAG_COUNTS);
+    MarkStage(2);
     LocalTensor<int32_t> cnt = At<int32_t>(oFull_);
     LocalTensor<int32_t> m = At<int32_t>(oMeta_);
     LocalTensor<int32_t> rowBase = At<int32_t>(oMeta_ + Align(static_cast<int64_t>(e_) * 4));
@@ -1309,6 +1451,7 @@ __aicore__ inline void MegaMoeA3::ProcessAic()
     PrefetchWeights(units, nBatches > 0 ? batchEnd.GetValue(0) : 0);
 
     CrossCoreWaitFlag<0x2>(FLAG_A_READY);
+    MarkStage(3);
     MarkTime(TIME_AIC_ROWS, cubeIdx_);
 
     const int32_t nb1 = 2 * i_ / kTileN;
@@ -1335,11 +1478,16 @@ __aicore__ inline void MegaMoeA3::ProcessAic()
         }
         PipeBarrier<PIPE_ALL>();
         CrossCoreSetFlag<0x2, PIPE_FIX>(FLAG_GMM1_DONE);
+        MarkStage(4);
+        if (probe_ == 4) {
+            return;
+        }
         if (b + 1 == nBatches) {
             MarkTime(TIME_AIC_GMM1, cubeIdx_);
         }
 
         CrossCoreWaitFlag<0x2>(FLAG_A2_READY);
+        MarkStage(5);
         if (b + 1 == nBatches) {
             MarkTime(TIME_AIC_A2, cubeIdx_);
         }
@@ -1356,6 +1504,7 @@ __aicore__ inline void MegaMoeA3::ProcessAic()
         }
         PipeBarrier<PIPE_ALL>();
         CrossCoreSetFlag<0x2, PIPE_FIX>(FLAG_GMM2_DONE);
+        MarkStage(6);
         if (b + 1 == nBatches) {
             MarkTime(TIME_AIC_GMM2, cubeIdx_);
         }

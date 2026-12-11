@@ -64,14 +64,33 @@ def native_mode() -> str:
 
 
 def timing_enabled() -> bool:
-    return os.environ.get("SGL_MEGA_MOE_A3_TIMING", "0").strip().lower() in ("1", "true", "on")
+    return os.environ.get("SGL_MEGA_MOE_A3_TIMING", "0").strip().lower() in (
+        "1",
+        "true",
+        "on",
+    )
+
+
+def probe_stage() -> int:
+    """Which stage the kernel stops after: 0 is a full run.
+
+    The kernel returns from ``stage`` instead of continuing, which turns an
+    unknown hang into a set of runs whose last completed stage is visible in
+    ``last_phase_cycles``. Diagnostics only; the value reaches the kernel as the
+    ``timing`` attribute, where 10 + stage selects the stop.
+    """
+
+    try:
+        return max(0, int(os.environ.get("SGL_MEGA_MOE_A3_STAGE", "0")))
+    except ValueError:
+        return 0
 
 
 def last_phase_cycles() -> Optional[torch.Tensor]:
     """Phase cycle stamps of the last call as ``int64[16, 128]`` on the host, or None.
 
-    Row ``slot`` holds one stamp per core: ``slot * 128 + core``. Vector cores are
-    indexed ``block * 1 + subblock * cube_cores``, cube cores by block. Slots:
+    Row ``slot`` holds one stamp per core: ``slot * 128 + core``. Vector cores use
+    their global AIV index (0..2N-1), cube cores their block index. Slots:
     0 entry, 1 counts exchanged, 2 rows arrived, 3 GMM1 done, 4 activation
     quantized, 5 GMM2 done, 6 outputs pushed, 7 incoming outputs arrived,
     8 combine done (vector cores); 9..14 = entry, counts, rows, GMM1,
@@ -88,7 +107,9 @@ def clear_scale_cache() -> None:
     _scale_cache.clear()
 
 
-def window_bytes(cap: int, ep_size: int, topk: int, hidden: int, num_experts: int) -> int:
+def window_bytes(
+    cap: int, ep_size: int, topk: int, hidden: int, num_experts: int
+) -> int:
     """Bytes of the symmetric window the kernel needs; mirrors ComputeWindowLayout."""
 
     def align(value: int) -> int:
@@ -103,22 +124,35 @@ def window_bytes(cap: int, ep_size: int, topk: int, hidden: int, num_experts: in
     return off_flags + 3 * FLAG_STRIDE + TAIL_RESERVED
 
 
-def _activation_args(activation: str, clamp: Optional[float], params: Optional[dict]) -> tuple[int, float, float, float]:
+def _activation_args(
+    activation: str, clamp: Optional[float], params: Optional[dict]
+) -> tuple[int, float, float, float]:
     clamp = float(clamp) if clamp is not None else 0.0
     params = params or {}
     if activation == "swiglu":
-        return (ACT_SWIGLU_CLAMP, clamp, 0.0, 0.0) if clamp > 0 else (ACT_SWIGLU, 0.0, 0.0, 0.0)
+        return (
+            (ACT_SWIGLU_CLAMP, clamp, 0.0, 0.0)
+            if clamp > 0
+            else (ACT_SWIGLU, 0.0, 0.0, 0.0)
+        )
     if activation == "swiglustep":
         if clamp <= 0:
             return ACT_SWIGLU, 0.0, 0.0, 0.0
         return ACT_SWIGLU_STEP, clamp, 0.0, 0.0
     if activation == "swigluoai":
-        return ACT_SWIGLU_OAI, clamp, float(params.get("alpha", 1.702)), float(params.get("beta", 1.0))
+        return (
+            ACT_SWIGLU_OAI,
+            clamp,
+            float(params.get("alpha", 1.702)),
+            float(params.get("beta", 1.0)),
+        )
     if activation == "situglu":
         beta = float(params.get("beta", 1.0))
         linear_beta = float(params.get("linear_beta", 0.0))
         if beta <= 0 or linear_beta < 0:
-            raise MegaMoeA3NotSupported(f"invalid situglu parameters beta={beta}, linear_beta={linear_beta}")
+            raise MegaMoeA3NotSupported(
+                f"invalid situglu parameters beta={beta}, linear_beta={linear_beta}"
+            )
         return ACT_SITU, 0.0, beta, linear_beta
     raise MegaMoeA3NotSupported(f"activation {activation!r} is not implemented")
 
@@ -128,12 +162,16 @@ def _compact_scale(scale: torch.Tensor, channels: int) -> torch.Tensor:
 
     if scale.dtype == torch.float32:
         if scale.numel() != channels:
-            raise MegaMoeA3NotSupported("per-channel scale length does not match the weight")
+            raise MegaMoeA3NotSupported(
+                "per-channel scale length does not match the weight"
+            )
         return scale.contiguous()
     if scale.dtype not in (torch.int64, torch.uint64):
         raise MegaMoeA3NotSupported(f"unsupported scale dtype {scale.dtype}")
     if scale.numel() != channels:
-        raise MegaMoeA3NotSupported("per-channel scale length does not match the weight")
+        raise MegaMoeA3NotSupported(
+            "per-channel scale length does not match the weight"
+        )
     cached = _scale_cache.get(scale.data_ptr())
     if cached is not None and cached[0] is scale:
         return cached[1]
@@ -158,22 +196,46 @@ def _epoch_tensor(sym_buffer: Any) -> torch.Tensor:
 
 
 def _check(
-    x, topk_ids, topk_weights, l1_weights, l2_weights, sym_buffer, l1_weights_sf, l2_weights_sf, l1_bias, l2_bias,
-    activation, activation_clamp, activation_params,
+    x,
+    topk_ids,
+    topk_weights,
+    l1_weights,
+    l2_weights,
+    sym_buffer,
+    l1_weights_sf,
+    l2_weights_sf,
+    l1_bias,
+    l2_bias,
+    activation,
+    activation_clamp,
+    activation_params,
 ):
     """Raises MegaMoeA3NotSupported; returns (configuration key, activation arguments, intermediate size)."""
 
     if not hasattr(torch.ops.npu, _NATIVE_OP):
-        raise MegaMoeA3NotSupported("torch.ops.npu.mega_moe_a3 is not built into this wheel")
+        raise MegaMoeA3NotSupported(
+            "torch.ops.npu.mega_moe_a3 is not built into this wheel"
+        )
     if l1_bias is not None or l2_bias is not None:
-        raise MegaMoeA3NotSupported("only int8 weights without compensation bias are supported")
-    if not isinstance(l1_weights, (list, tuple)) or not isinstance(l2_weights, (list, tuple)):
+        raise MegaMoeA3NotSupported(
+            "only int8 weights without compensation bias are supported"
+        )
+    if not isinstance(l1_weights, (list, tuple)) or not isinstance(
+        l2_weights, (list, tuple)
+    ):
         raise MegaMoeA3NotSupported("weights must be per-expert lists")
     cap, hidden = int(x.shape[0]), int(x.shape[1])
     experts = len(l1_weights)
     topk = int(topk_ids.shape[1])
-    if experts == 0 or len(l2_weights) != experts or x.dim() != 2 or x.dtype != torch.bfloat16:
-        raise MegaMoeA3NotSupported("x must be bf16 [tokens, hidden] with non-empty weight lists")
+    if (
+        experts == 0
+        or len(l2_weights) != experts
+        or x.dim() != 2
+        or x.dtype != torch.bfloat16
+    ):
+        raise MegaMoeA3NotSupported(
+            "x must be bf16 [tokens, hidden] with non-empty weight lists"
+        )
     inter = int(l2_weights[0].shape[0])
     ep_size = int(getattr(sym_buffer, "ep_world_size", 0))
     num_experts = int(getattr(sym_buffer, "num_experts", 0))
@@ -196,24 +258,49 @@ def _check(
         raise MegaMoeA3NotSupported("shape outside the native kernel's limits")
     needed = window_bytes(cap, ep_size, topk, hidden, num_experts)
     if needed > win_size:
-        raise MegaMoeA3NotSupported(f"the symmetric window is {win_size} bytes, the kernel needs {needed}")
-    code, clamp, alpha, beta = _activation_args(activation, activation_clamp, activation_params)
+        raise MegaMoeA3NotSupported(
+            f"the symmetric window is {win_size} bytes, the kernel needs {needed}"
+        )
+    code, clamp, alpha, beta = _activation_args(
+        activation, activation_clamp, activation_params
+    )
     # Mirrors the host tiling: alpha is situ's beta or swigluoai's alpha and must be
     # positive there; the swiglu variants pass 0 because they use neither parameter.
     if code in (ACT_SITU, ACT_SWIGLU_OAI) and (alpha <= 0.0 or beta < 0.0):
-        raise MegaMoeA3NotSupported(f"invalid activation parameters alpha={alpha}, beta={beta}")
-    if l1_weights_sf is None or l2_weights_sf is None or len(l1_weights_sf) != experts or len(l2_weights_sf) != experts:
-        raise MegaMoeA3NotSupported("int8 weights need one per-channel scale list per stage")
+        raise MegaMoeA3NotSupported(
+            f"invalid activation parameters alpha={alpha}, beta={beta}"
+        )
+    if (
+        l1_weights_sf is None
+        or l2_weights_sf is None
+        or len(l1_weights_sf) != experts
+        or len(l2_weights_sf) != experts
+    ):
+        raise MegaMoeA3NotSupported(
+            "int8 weights need one per-channel scale list per stage"
+        )
     for expert in range(experts):
         w13, w2 = l1_weights[expert], l2_weights[expert]
         if w13.dtype != torch.int8 or w2.dtype != torch.int8:
             raise MegaMoeA3NotSupported("only int8 expert weights are supported")
-        if tuple(w13.shape) != (hidden, 2 * inter) or tuple(w2.shape) != (inter, hidden):
+        if tuple(w13.shape) != (hidden, 2 * inter) or tuple(w2.shape) != (
+            inter,
+            hidden,
+        ):
             raise MegaMoeA3NotSupported("expert weight shapes are inconsistent")
     return (code, clamp, alpha, beta), inter
 
 
-def _config_key(x, l1_weights, l2_weights, sym_buffer, topk_ids, activation, activation_clamp, activation_params) -> tuple:
+def _config_key(
+    x,
+    l1_weights,
+    l2_weights,
+    sym_buffer,
+    topk_ids,
+    activation,
+    activation_clamp,
+    activation_params,
+) -> tuple:
     """Identifies one kernel configuration from raw values; identical on every rank, never raises."""
 
     def shape(tensor, index):
@@ -222,10 +309,16 @@ def _config_key(x, l1_weights, l2_weights, sym_buffer, topk_ids, activation, act
         except (IndexError, TypeError, AttributeError):
             return -1
 
-    first1 = l1_weights[0] if isinstance(l1_weights, (list, tuple)) and l1_weights else None
-    first2 = l2_weights[0] if isinstance(l2_weights, (list, tuple)) and l2_weights else None
+    first1 = (
+        l1_weights[0] if isinstance(l1_weights, (list, tuple)) and l1_weights else None
+    )
+    first2 = (
+        l2_weights[0] if isinstance(l2_weights, (list, tuple)) and l2_weights else None
+    )
     try:
-        code, clamp, alpha, beta = _activation_args(activation, activation_clamp, activation_params)
+        code, clamp, alpha, beta = _activation_args(
+            activation, activation_clamp, activation_params
+        )
     except Exception:  # noqa: BLE001 - the key only has to be identical everywhere
         code, clamp, alpha, beta = -1, 0.0, 0.0, 0.0
     return (
@@ -257,8 +350,12 @@ def _agreed_native(key: tuple, local_ok: bool, group: Any) -> bool:
 
     decision = _decision_cache.get(key)
     if decision is None:
-        flag = torch.tensor([0 if local_ok else 1], dtype=torch.int32, device=torch.npu.current_device())
-        torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MAX, group=group)
+        flag = torch.tensor(
+            [0 if local_ok else 1], dtype=torch.int32, device=torch.npu.current_device()
+        )
+        torch.distributed.all_reduce(
+            flag, op=torch.distributed.ReduceOp.MAX, group=group
+        )
         decision = int(flag.item()) == 0
         _decision_cache[key] = decision
     return decision
@@ -281,18 +378,40 @@ def run(
     activation_clamp: Optional[float] = None,
     activation_params: Optional[dict] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    key = _config_key(x, l1_weights, l2_weights, sym_buffer, topk_ids, activation, activation_clamp, activation_params)
+    key = _config_key(
+        x,
+        l1_weights,
+        l2_weights,
+        sym_buffer,
+        topk_ids,
+        activation,
+        activation_clamp,
+        activation_params,
+    )
     group = getattr(sym_buffer, "group", None)
     local_ok, reason, act, inter = True, "", None, 0
     try:
         act, inter = _check(
-            x, topk_ids, topk_weights, l1_weights, l2_weights, sym_buffer, l1_weights_sf, l2_weights_sf, l1_bias,
-            l2_bias, activation, activation_clamp, activation_params,
+            x,
+            topk_ids,
+            topk_weights,
+            l1_weights,
+            l2_weights,
+            sym_buffer,
+            l1_weights_sf,
+            l2_weights_sf,
+            l1_bias,
+            l2_bias,
+            activation,
+            activation_clamp,
+            activation_params,
         )
     except MegaMoeA3NotSupported as error:
         local_ok, reason = False, str(error)
     if group is not None and not _agreed_native(key, local_ok, group):
-        raise MegaMoeA3NotSupported(reason or "another rank of the communicator cannot run the native kernel")
+        raise MegaMoeA3NotSupported(
+            reason or "another rank of the communicator cannot run the native kernel"
+        )
     if not local_ok:
         raise MegaMoeA3NotSupported(reason)
     code, clamp, alpha, beta = act
@@ -304,9 +423,12 @@ def run(
     win_size = int(getattr(sym_buffer, "ccl_buffer_size"))
 
     global _last_phase_cycles
+    stage = probe_stage()
     time_out = None
-    if timing_enabled():
-        time_out = torch.zeros((PHASE_SLOTS, TIME_STRIDE), dtype=torch.int64, device=x.device)
+    if timing_enabled() or stage:
+        time_out = torch.zeros(
+            (PHASE_SLOTS, TIME_STRIDE), dtype=torch.int64, device=x.device
+        )
     y, token_nums = torch.ops.npu.mega_moe_a3(
         sym_buffer.context,
         x.contiguous(),
@@ -327,7 +449,7 @@ def run(
         clamp,
         alpha,
         beta,
-        1 if time_out is not None else 0,
+        0 if time_out is None else 10 + stage if stage else 1,
     )
     _last_phase_cycles = time_out
     return y, token_nums

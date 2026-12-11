@@ -50,7 +50,7 @@ struct Inputs {
     bool hasMask = false;
 };
 
-uint32_t ListLen(gert::TilingContext* ctx, size_t index)
+uint32_t ListLen(gert::TilingContext *ctx, size_t index)
 {
     uint32_t len = 0;
     while (ctx->GetDynamicInputTensor(index, len) != nullptr) {
@@ -59,9 +59,9 @@ uint32_t ListLen(gert::TilingContext* ctx, size_t index)
     return len;
 }
 
-int64_t TensorBytes(gert::TilingContext* ctx, size_t index, uint32_t item)
+int64_t TensorBytes(gert::TilingContext *ctx, size_t index, uint32_t item)
 {
-    const gert::StorageShape* shape = ctx->GetDynamicInputShape(index, item);
+    const gert::StorageShape *shape = ctx->GetDynamicInputShape(index, item);
     if (shape == nullptr) {
         return -1;
     }
@@ -73,9 +73,9 @@ int64_t TensorBytes(gert::TilingContext* ctx, size_t index, uint32_t item)
 }
 
 // Elements of an OPTIONAL (non-list) input; 0 when the input is absent or empty.
-int64_t OptionalElements(gert::TilingContext* ctx, size_t index)
+int64_t OptionalElements(gert::TilingContext *ctx, size_t index)
 {
-    const gert::StorageShape* shape = ctx->GetOptionalInputShape(index);
+    const gert::StorageShape *shape = ctx->GetOptionalInputShape(index);
     if (shape == nullptr) {
         return 0;
     }
@@ -86,7 +86,7 @@ int64_t OptionalElements(gert::TilingContext* ctx, size_t index)
     return elements;
 }
 
-bool SameBytes(gert::TilingContext* ctx, size_t index, uint32_t len, int64_t expected)
+bool SameBytes(gert::TilingContext *ctx, size_t index, uint32_t len, int64_t expected)
 {
     for (uint32_t item = 0; item < len; ++item) {
         const int64_t bytes = TensorBytes(ctx, index, item);
@@ -98,27 +98,27 @@ bool SameBytes(gert::TilingContext* ctx, size_t index, uint32_t len, int64_t exp
 }
 
 // Device-side UB footprint; must match MegaMoeA3::InitUbLayout(true).
-int64_t VectorUbBytes(const Inputs& in)
+int64_t VectorUbBytes(const Inputs &in)
 {
     auto align = [](int64_t v) { return (v + 511) / 512 * 512; };
     const int64_t maxUnits = mega_moe_a3::MaxUnits(in.experts, in.cap * in.epSize * in.topk);
     int64_t bytes = align(64 * 8) + align(in.numExperts * 4) * 2 + align(in.epSize * in.numExperts * 4) +
                     align(in.numExperts * 4) + align(in.experts * 4) * 2 + align(maxUnits * 16) + align(maxUnits * 4) +
-                    align(64 * in.topk * 4) * 2 + 4096;
+                    align(in.experts * 4) + align(64 * in.topk * 4) * 2 + 4096;
     bytes += align(in.hidden * 2) + align(in.hidden * 4) * 4 + align(in.hidden * 2) + align(in.hidden);
     return bytes;
 }
 
-ge::graphStatus TilingMegaMoeA3(gert::TilingContext* ctx)
+ge::graphStatus TilingMegaMoeA3(gert::TilingContext *ctx)
 {
-    const auto* attrs = ctx->GetAttrs();
+    const auto *attrs = ctx->GetAttrs();
     if (attrs == nullptr || ctx->GetPlatformInfo() == nullptr) {
         return ge::GRAPH_FAILED;
     }
     Inputs in;
-    const gert::StorageShape* xShape = ctx->GetInputShape(1);
-    const gert::StorageShape* idsShape = ctx->GetInputShape(2);
-    const gert::StorageShape* ctxShape = ctx->GetInputShape(0);
+    const gert::StorageShape *xShape = ctx->GetInputShape(1);
+    const gert::StorageShape *idsShape = ctx->GetInputShape(2);
+    const gert::StorageShape *ctxShape = ctx->GetInputShape(0);
     if (xShape == nullptr || idsShape == nullptr || ctxShape == nullptr || xShape->GetStorageShape().GetDimNum() < 2 ||
         idsShape->GetStorageShape().GetDimNum() < 2 || xShape->GetStorageShape().GetDim(1) <= 0) {
         return ge::GRAPH_FAILED;
@@ -171,15 +171,16 @@ ge::graphStatus TilingMegaMoeA3(gert::TilingContext* ctx)
         in.numExperts == in.experts * in.epSize && in.numExperts % 8 == 0 &&
         in.epSize * in.numExperts * 4 <= kMaxFullCountsBytes && in.winSize > 0 &&
         in.activation >= optiling::MEGA_MOE_A3_ACT_SWIGLU && in.activation <= optiling::MEGA_MOE_A3_ACT_SITU &&
-        activationParamsOk &&
-        ctx->GetInputDesc(1)->GetDataType() == ge::DT_BF16 && ctx->GetInputDesc(2)->GetDataType() == ge::DT_INT32 &&
-        ctx->GetDynamicInputDesc(4, 0) != nullptr &&
+        activationParamsOk && ctx->GetInputDesc(1)->GetDataType() == ge::DT_BF16 &&
+        ctx->GetInputDesc(2)->GetDataType() == ge::DT_INT32 && ctx->GetDynamicInputDesc(4, 0) != nullptr &&
         ctx->GetDynamicInputDesc(4, 0)->GetDataType() == ge::DT_INT8 && ctx->GetDynamicInputDesc(6, 0) != nullptr &&
         ctx->GetDynamicInputDesc(6, 0)->GetDataType() == ge::DT_FLOAT &&
         ctxShape->GetStorageShape().GetDim(0) >= static_cast<int64_t>(16 + 8 * in.epSize) / 4 &&
         SameBytes(ctx, 4, w1Num, (in.hidden + 15) / 16 * 16 * 2 * in.inter) &&
         SameBytes(ctx, 5, w1Num, (in.inter + 15) / 16 * 16 * in.hidden) &&
-        SameBytes(ctx, 6, w1Num, 2 * in.inter * 4) && SameBytes(ctx, 7, w1Num, in.hidden * 4) &&
+        // TensorBytes counts elements, not bytes. int8 weights are one byte
+        // per element, but the fp32 scales carry one element per channel.
+        SameBytes(ctx, 6, w1Num, 2 * in.inter) && SameBytes(ctx, 7, w1Num, in.hidden) &&
         2 * aicNum <= static_cast<int64_t>(optiling::MEGA_MOE_A3_MAX_AIV);
     if (!ok) {
         return ge::GRAPH_FAILED;
@@ -251,7 +252,7 @@ ge::graphStatus TilingMegaMoeA3(gert::TilingContext* ctx)
     data.mm.depthA1 = 8;
     data.mm.depthB1 = 8;
 
-    auto* raw = ctx->GetRawTilingData();
+    auto *raw = ctx->GetRawTilingData();
     if (raw == nullptr || raw->GetCapacity() < sizeof(data)) {
         return ge::GRAPH_FAILED;
     }
@@ -259,7 +260,7 @@ ge::graphStatus TilingMegaMoeA3(gert::TilingContext* ctx)
     raw->SetDataSize(sizeof(data));
     ctx->SetBlockDim(static_cast<uint32_t>(aicNum));
     ctx->SetTilingKey(0);
-    auto* workspace = ctx->GetWorkspaceSizes(1);
+    auto *workspace = ctx->GetWorkspaceSizes(1);
     if (workspace == nullptr) {
         return ge::GRAPH_FAILED;
     }
@@ -267,23 +268,23 @@ ge::graphStatus TilingMegaMoeA3(gert::TilingContext* ctx)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus InferShapeMegaMoeA3(gert::InferShapeContext* ctx)
+ge::graphStatus InferShapeMegaMoeA3(gert::InferShapeContext *ctx)
 {
-    const gert::Shape* xShape = ctx->GetInputShape(1);
+    const gert::Shape *xShape = ctx->GetInputShape(1);
     if (xShape == nullptr || xShape->GetDimNum() != 2) {
         return ge::GRAPH_FAILED;
     }
-    auto* y = ctx->GetOutputShape(0);
+    auto *y = ctx->GetOutputShape(0);
     y->SetDimNum(2);
     y->SetDim(0, xShape->GetDim(0));
     y->SetDim(1, xShape->GetDim(1));
-    auto* nums = ctx->GetOutputShape(1);
+    auto *nums = ctx->GetOutputShape(1);
     nums->SetDimNum(1);
-    nums->SetDim(0, ctx->GetAttrs()->GetInt(0) / std::max<int64_t>(1, *ctx->GetAttrs()->GetInt(1)));
+    nums->SetDim(0, *ctx->GetAttrs()->GetInt(0) / std::max<int64_t>(1, *ctx->GetAttrs()->GetInt(1)));
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus InferDataTypeMegaMoeA3(gert::InferDataTypeContext* ctx)
+ge::graphStatus InferDataTypeMegaMoeA3(gert::InferDataTypeContext *ctx)
 {
     ctx->SetOutputDataType(0, ge::DT_BF16);
     ctx->SetOutputDataType(1, ge::DT_INT32);
@@ -296,7 +297,7 @@ namespace ops {
 class SglMegaMoeA3 : public OpDef
 {
 public:
-    explicit SglMegaMoeA3(const char* name) : OpDef(name)
+    explicit SglMegaMoeA3(const char *name) : OpDef(name)
     {
         this->Input("context").ParamType(REQUIRED).DataType({ge::DT_INT32}).Format({ge::FORMAT_ND});
         this->Input("x").ParamType(REQUIRED).DataType({ge::DT_BF16}).Format({ge::FORMAT_ND});
