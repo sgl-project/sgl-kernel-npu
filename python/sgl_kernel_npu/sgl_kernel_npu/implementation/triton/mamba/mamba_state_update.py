@@ -14,6 +14,8 @@ follow gpu kernel: https://github.com/sgl-project/sglang/blob/main/python/sglang
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import torch
 import triton
 import triton.language as tl
@@ -86,6 +88,44 @@ def move_cache_dynamic_last_kernel_h_block(
             tl.store(dst_base_addr + linear_offset, src_block, mask=mask)
 
 
+@lru_cache(maxsize=None)
+def _is_ascend_910b3(device):
+    return torch.npu.get_device_name(device) == "Ascend910B3"
+
+
+@triton.jit
+def _move_single_cache_by_layer(
+    dst,
+    src,
+    dst_indices,
+    src_indices,
+    last_steps,
+    SRC_LAYER_STRIDE: tl.constexpr,
+    SRC_SLOT_STRIDE: tl.constexpr,
+    SRC_STEP_STRIDE: tl.constexpr,
+    DST_LAYER_STRIDE: tl.constexpr,
+    DST_SLOT_STRIDE: tl.constexpr,
+    BLOCK: tl.constexpr,
+    TILES: tl.constexpr,
+):
+    step = tl.load(last_steps).to(tl.int64)
+    if step >= 0:
+        layer = tl.program_id(0).to(tl.int64)
+        src_slot = tl.load(src_indices).to(tl.int64)
+        dst_slot = tl.load(dst_indices).to(tl.int64)
+        src_base = (
+            src
+            + layer * SRC_LAYER_STRIDE
+            + src_slot * SRC_SLOT_STRIDE
+            + step * SRC_STEP_STRIDE
+        )
+        dst_base = dst + layer * DST_LAYER_STRIDE + dst_slot * DST_SLOT_STRIDE
+        offsets = tl.arange(0, BLOCK)
+        for tile in range(TILES):
+            tile_offsets = tile * BLOCK + offsets
+            tl.store(dst_base + tile_offsets, tl.load(src_base + tile_offsets))
+
+
 def move_intermediate_cache(
     ssm_states,
     intermediate_state_cache,
@@ -122,6 +162,36 @@ def move_intermediate_cache(
     assert len(src_indices_tensor) == len(
         last_steps_tensor
     ), "Source indices lengths must match"
+
+    # A single request can use one vector program per layer on Ascend 910B3.
+    if (
+        len(dst_indices_tensor) == 1
+        and h_block_size == 2
+        and L > 1
+        and (H, V, K) == (16, 128, 128)
+        and ssm_states.shape[0] == L
+        and ssm_states.shape[2:] == (H, V, K)
+        and ssm_states.dtype == intermediate_state_cache.dtype == torch.bfloat16
+        and ssm_states.is_contiguous()
+        and intermediate_state_cache.is_contiguous()
+        and _is_ascend_910b3(ssm_states.device)
+    ):
+        block = 2 * V * K
+        _move_single_cache_by_layer[(L,)](
+            ssm_states,
+            intermediate_state_cache,
+            dst_indices_tensor,
+            src_indices_tensor,
+            last_steps_tensor,
+            layer_stride,
+            size_stride,
+            draft_stride,
+            dst_layer_stride,
+            dst_size_stride,
+            BLOCK=block,
+            TILES=H * V * K // block,
+        )
+        return ssm_states
 
     # Grid: one thread per valid index
     grid = (len(dst_indices_tensor),)

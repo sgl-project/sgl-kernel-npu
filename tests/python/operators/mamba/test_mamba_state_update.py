@@ -90,6 +90,15 @@ def test_move_cache(shape, kda, transposed):
     _check_inplace(op, generate_move_data(shape, transposed), shape in perf_shape)
 
 
+@pytest.mark.parametrize("step", [0, -1], ids=["copy", "skip"])
+def test_single_request_wide_heads(step):
+    from sgl_kernel_npu.operators.mamba import move_intermediate_cache
+
+    args = generate_move_data((3, 2, 2, 16, 128, 128, 1), False)
+    args[-1].fill_(step)
+    _check_inplace(move_intermediate_cache, args, False, exact_output=True)
+
+
 def generate_rollback_data(shape, transposed):
     layers, pool, dims, draft, requests = shape
     window = 3 + draft - 1
