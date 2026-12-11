@@ -1,12 +1,20 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.12)
 
 project(PTAExtensionOPS)
 
 execute_process(
-  COMMAND python3 -c "import site; print(site.getsitepackages()[0])"
-  OUTPUT_VARIABLE python_site_packages_path
+  COMMAND python3 -c "import pathlib, site, torch; print(site.getsitepackages()[0]); print(pathlib.Path(torch.__file__).parent); print(torch.__version__)"
+  RESULT_VARIABLE torch_result
+  OUTPUT_VARIABLE torch_info
+  OUTPUT_STRIP_TRAILING_WHITESPACE
 )
-string(STRIP "${python_site_packages_path}" python_site_packages_path)
+if(NOT torch_result EQUAL 0)
+    message(FATAL_ERROR "The build Python must provide torch")
+endif()
+string(REPLACE "\n" ";" torch_info "${torch_info}")
+list(GET torch_info 0 python_site_packages_path)
+list(GET torch_info 1 PYTORCH_INSTALL_PATH)
+list(GET torch_info 2 torch_version)
 set(CMAKE_SKIP_RPATH TRUE)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-conversion-null")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-deprecated-declarations")
@@ -18,7 +26,6 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-common")
 set(CMAKE_CXX_FLAGS "-fstack-protector-all -Wl,-z,relro,-z,now,-z,noexecstack -fPIE -pie ${CMAKE_CXX_FLAGS}")
 set(CMAKE_CXX_FLAGS "-fabi-version=11 ${CMAKE_CXX_FLAGS}")
 set(CMAKE_CXX_FLAGS "-Wl,-Bsymbolic -rdynamic -Wl,--no-undefined ${CMAKE_CXX_FLAGS}")
-set(PYTORCH_INSTALL_PATH ${python_site_packages_path}/torch)
 set(PYTORCH_NPU_INSTALL_PATH ${python_site_packages_path}/torch_npu)
 
 set(LD_FLAGS_GLOBAL "-shared -rdynamic -ldl -Wl,-z,relro \
@@ -51,7 +58,8 @@ add_library(PTAExtensionOPS SHARED
     ./plugin/sparse_block_estimate.cpp
     ./plugin/layernorm.cpp)
 
-target_compile_features(PTAExtensionOPS PRIVATE cxx_std_17)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/torch_cxx_standard.cmake")
+sgl_target_torch_standard(PTAExtensionOPS "${torch_version}")
 if(DEFINED ENV{USER_ABI_VERSION})
     string(STRIP "$ENV{USER_ABI_VERSION}" ABI)
     if(NOT (ABI STREQUAL "0" OR ABI STREQUAL "1"))

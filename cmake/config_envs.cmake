@@ -7,67 +7,61 @@ endif ()
 
 # get torch path, torch npu path, pybind11 path via python script
 execute_process(
-        COMMAND ${PYTHON_EXECUTABLE} "-c"
-        "import torch; import torch_npu; import os; import pybind11;
-torch_dir = os.path.realpath(os.path.dirname(torch.__file__));
-torch_npu_dir = os.path.realpath(os.path.dirname(torch_npu.__file__));
-pybind11_dir = os.path.realpath(os.path.dirname(pybind11.__file__));
-abi_enabled=torch.compiled_with_cxx11_abi();
-print(torch_dir, torch_npu_dir, pybind11_dir, abi_enabled, end='');
-quit(0)
+        COMMAND "${PYTHON_EXECUTABLE}" "-c"
+        "import os
+import torch
+import torch_npu
+import pybind11
+
+print()
+print('__SGL_ENV_FIELD__:TORCH_DIR=', os.path.realpath(os.path.dirname(torch.__file__)), sep='')
+print('__SGL_ENV_FIELD__:TORCH_NPU_DIR=', os.path.realpath(os.path.dirname(torch_npu.__file__)), sep='')
+print('__SGL_ENV_FIELD__:PYBIND11_DIR=', os.path.realpath(os.path.dirname(pybind11.__file__)), sep='')
+print('__SGL_ENV_FIELD__:TORCH_API_ENABLED=', torch.compiled_with_cxx11_abi(), sep='')
+print('__SGL_ENV_FIELD__:TORCH_VERSION=', torch.__version__, sep='')
         "
         RESULT_VARIABLE EXEC_RESULT
-        OUTPUT_VARIABLE OUTPUT_ENV_DEFINES)
+        OUTPUT_VARIABLE OUTPUT_ENV_DEFINES
+        ERROR_VARIABLE EXEC_ERROR)
 
-# if failed to run the python script
-if (NOT ${EXEC_RESULT} EQUAL 0)
-    message(FATAL_ERROR "failed to get run python script to get ENVS like TORCH_DIR etc")
-else ()
-    message(STATUS "run python script successfully, output string is [${OUTPUT_ENV_DEFINES}]")
-endif ()
+set(torch_probe_error "")
+if(NOT EXEC_RESULT STREQUAL "0")
+    set(torch_probe_error "Torch build environment probe failed (${EXEC_RESULT})")
+else()
+    # Read only labeled lines so Python startup logs and spaces in paths are harmless.
+    set(missing_fields)
+    foreach(field IN ITEMS TORCH_DIR TORCH_NPU_DIR PYBIND11_DIR TORCH_API_ENABLED TORCH_VERSION)
+        string(REGEX MATCH "(^|\n)__SGL_ENV_FIELD__:${field}=([^\r\n]+)" record "${OUTPUT_ENV_DEFINES}")
+        if(record)
+            set(${field} "${CMAKE_MATCH_2}")
+        else()
+            list(APPEND missing_fields "${field}")
+        endif()
+    endforeach()
+    if(missing_fields)
+        list(JOIN missing_fields ", " missing_fields)
+        set(torch_probe_error "Torch build environment probe did not report ${missing_fields}")
+    endif()
+endif()
 
-# extract TORCH_DIR and set it
-execute_process(
-        COMMAND sh -c "echo \"${OUTPUT_ENV_DEFINES}\" | awk '{print $1}'"
-        OUTPUT_VARIABLE TORCH_DIR
-        RESULT_VARIABLE EXEC_RESULT
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-# extract TORCH_NPU_DIR and set it
-execute_process(
-        COMMAND sh -c "echo \"${OUTPUT_ENV_DEFINES}\" | awk '{print $2}'"
-        OUTPUT_VARIABLE TORCH_NPU_DIR
-        RESULT_VARIABLE EXEC_RESULT
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-# extract PYBIND11_DIR and set it
-execute_process(
-        COMMAND sh -c "echo \"${OUTPUT_ENV_DEFINES}\" | awk '{print $3}'"
-        OUTPUT_VARIABLE PYBIND11_DIR
-        RESULT_VARIABLE EXEC_RESULT
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-# extract PYTROCH_ABI and set it
-execute_process(
-        COMMAND sh -c "echo \"${OUTPUT_ENV_DEFINES}\" | awk '{print $4}'"
-        OUTPUT_VARIABLE TORCH_API_ENABLED
-        RESULT_VARIABLE EXEC_RESULT
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-)
+if(torch_probe_error)
+    message(FATAL_ERROR
+        "${torch_probe_error}\nPython stderr:\n${EXEC_ERROR}\nPython stdout:\n${OUTPUT_ENV_DEFINES}")
+endif()
 
 message(STATUS "SOC_VERSION=${SOC_VERSION}")
 message(STATUS "TORCH_DIR=${TORCH_DIR}")
 message(STATUS "TORCH_NPU_DIR=${TORCH_NPU_DIR}")
 message(STATUS "PYBIND11_DIR=${PYBIND11_DIR}")
+message(STATUS "TORCH_VERSION=${TORCH_VERSION}")
+
+include("${CMAKE_CURRENT_LIST_DIR}/torch_cxx_standard.cmake")
 
 # set _GLIBCXX_USE_CXX11_ABI
-if (${TORCH_API_ENABLED} STREQUAL "True")
+if(TORCH_API_ENABLED STREQUAL "True")
     add_compile_options(-D_GLIBCXX_USE_CXX11_ABI=1)
     message(STATUS "_GLIBCXX_USE_CXX11_ABI=1")
-else ()
+else()
     add_compile_options(-D_GLIBCXX_USE_CXX11_ABI=0)
     message(STATUS "_GLIBCXX_USE_CXX11_ABI=0")
-endif ()
+endif()

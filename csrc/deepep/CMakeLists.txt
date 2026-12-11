@@ -32,7 +32,7 @@ list(APPEND SOURCES_DEEPEP
 )
 
 pybind11_add_module(deep_ep_cpp pybind_extension.cpp ${SOURCES_DEEPEP})
-set_target_properties(deep_ep_cpp PROPERTIES CXX_STANDARD 17)
+sgl_target_torch_standard(deep_ep_cpp "${TORCH_VERSION}")
 
 # Define __DAV_C310__ for C310/A5 chip builds so that #ifdef __DAV_C310__ guards
 # work in host/pybind compilation context (they only exist natively in AscendC device compilation)
