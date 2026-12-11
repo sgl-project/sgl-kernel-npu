@@ -41,7 +41,7 @@ private:
 
     int device_id;
 
-    HcclComm ep_comm;
+    HcclComm ep_comm = nullptr;
 
     bool available = false;
 

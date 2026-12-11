@@ -95,6 +95,7 @@ private:
     __gm__ HcclOpResParam *epWinContext_{nullptr};
     __gm__ HcclOpResParam *tpWinContext_{nullptr};
     uint32_t axisBS_{0};
+    uint32_t realMaxBs_{0};
     uint32_t axisH_{0};
     uint32_t axisK_{0};
     uint32_t aivNum_{0};
@@ -180,6 +181,7 @@ __aicore__ inline void
 CamMoeCombineNormal<TemplateMC2TypeFunc>::InitTilingData(const CamMoeCombineNormalTilingData *tilingData)
 {
     axisBS_ = tilingData->camMoeCombineNormalInfo.bs;
+    realMaxBs_ = tilingData->camMoeCombineNormalInfo.realMaxBs;
     axisH_ = tilingData->camMoeCombineNormalInfo.h;
     axisK_ = tilingData->camMoeCombineNormalInfo.k;
     aivNum_ = tilingData->camMoeCombineNormalInfo.aivNum;
@@ -297,6 +299,9 @@ __aicore__ inline void CamMoeCombineNormal<TemplateMC2TypeFunc>::CopyBufferToSha
                                                                                    uint32_t srcTokenId,
                                                                                    uint32_t srcTopkId, uint32_t tkIndex)
 {
+    if (srcRankId >= epWorldSize_ || srcTokenId >= realMaxBs_ || srcTopkId >= axisK_) {
+        return;
+    }
     uint32_t tokenOffset = tkIndex * axisH_;
     GM_ADDR dstGM = GetBufferAddrByRankId(srcRankId) + (srcTokenId * axisK_ + srcTopkId) * h512AlignRecvXLen_;
     GlobalTensor<XType> dstWindow;
@@ -318,6 +323,9 @@ __aicore__ inline void CamMoeCombineNormal<TemplateMC2TypeFunc>::SetStatusBySrcI
                                                                                     uint32_t srcTokenId,
                                                                                     uint32_t srcTopkId)
 {
+    if (srcRankId >= epWorldSize_ || srcTokenId >= realMaxBs_ || srcTopkId >= axisK_) {
+        return;
+    }
     LocalTensor<uint32_t> statusTensor = stateBuf_.Get<uint32_t>();
     GM_ADDR stateGM = GetStateAddrByRankId(srcRankId) + (srcTokenId * axisK_ + srcTopkId) * UB_32_ALIGN;
     GlobalTensor<uint32_t> stateGMTensor;

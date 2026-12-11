@@ -466,6 +466,14 @@ static bool CheckAttrs(gert::TilingContext *context, CamMoeCombineNormalTilingDa
     OP_TILING_CHECK(maxRoundPtr == nullptr, OP_LOGE(nodeName, "maxRound is null."), return false);
     auto perRoundTokensPtr = attrs->GetAttrPointer<int64_t>(ATTR_PER_ROUND_TOKENS_INDEX);
     OP_TILING_CHECK(perRoundTokensPtr == nullptr, OP_LOGE(nodeName, "perRoundTokens is null."), return false);
+    OP_TILING_CHECK((*perRoundTokensPtr <= 0) || (*perRoundTokensPtr > static_cast<int64_t>(UINT32_MAX)),
+                    OP_LOGE(nodeName, "perRoundTokens must be in (0, %ld], but got %ld.",
+                            static_cast<int64_t>(UINT32_MAX), *perRoundTokensPtr),
+                    return false);
+    OP_TILING_CHECK(
+        (*maxRoundPtr <= 0) || (*maxRoundPtr > static_cast<int64_t>(UINT32_MAX)),
+        OP_LOGE(nodeName, "maxRound must be in (0, %ld], but got %ld.", static_cast<int64_t>(UINT32_MAX), *maxRoundPtr),
+        return false);
     tilingData.camMoeCombineNormalInfo.maxRound = static_cast<uint32_t>(*maxRoundPtr);
     tilingData.camMoeCombineNormalInfo.perRoundTokens = static_cast<uint32_t>(*perRoundTokensPtr);
     return true;

@@ -449,6 +449,8 @@ __aicore__ inline void ComputePerTileDynamic(__ubuf__ T *srcAddr, __ubuf__ float
             MicroAPI::Max(vTileMax, vInFP32Zero, vInFP32One, maskAll);
             MicroAPI::ReduceMax(vTileMax, vTileMax, dataMask2);
             MicroAPI::Duplicate(vTileMax, vTileMax, maskAll);
+            MicroAPI::Adds<float, float, MicroAPI::MaskMergeMode::ZEROING>(vTileMax, vTileMax, 1e-12f,
+                                                                           maskAll);  // 全零行保护，避免除零
             MicroAPI::Div(vDynScale, vMaxVal, vTileMax, maskAll);
             MicroAPI::Mul(vSmooth0, vSmooth0, vDynScale, maskAll);
             MicroAPI::Mul(vSmooth1, vSmooth1, vDynScale, maskAll);

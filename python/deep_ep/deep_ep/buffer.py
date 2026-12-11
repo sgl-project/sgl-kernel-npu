@@ -67,8 +67,7 @@ class Buffer:
             backend = group._get_backend(torch.device("npu"))
             moe_all_to_all_group_name = backend.get_hccl_comm_name(self.rank)
         except Exception as e:
-            print("get_hccl_comm_name failed", e)
-            moe_all_to_all_group_name = ""
+            raise RuntimeError(f"get_hccl_comm_name failed for rank {self.rank}") from e
 
         self.moe_all_to_all_group_name = moe_all_to_all_group_name
 

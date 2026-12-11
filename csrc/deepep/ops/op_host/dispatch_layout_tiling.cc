@@ -124,6 +124,12 @@ static ge::graphStatus GetAttrAndSetTilingData(gert::TilingContext *context, con
             OP_LOGE(nodeName, "localRankSizePtr is invalid, only support (0, %ld], but got localRankSize=%ld.",
                     MAX_LOCAL_RANKSIZE, *localRankSizePtr),
             return ge::GRAPH_FAILED);
+    } else {
+        OP_TILING_CHECK(
+            (*localRankSizePtr <= 0) || (*localRankSizePtr > static_cast<int64_t>(UINT32_MAX)),
+            OP_LOGE(nodeName, "localRankSizePtr is invalid, must be in (0, %ld], but got localRankSize=%ld.",
+                    static_cast<int64_t>(UINT32_MAX), *localRankSizePtr),
+            return ge::GRAPH_FAILED);
     }
 
     OP_TILING_CHECK((*numTokensPtr < 0) || (*numTokensPtr > static_cast<int64_t>(UINT32_MAX)),
@@ -144,6 +150,10 @@ static ge::graphStatus GetAttrAndSetTilingData(gert::TilingContext *context, con
                     OP_LOGE(nodeName, "rankId is invalid, must be in [0, %ld], but got rankId=%ld.",
                             static_cast<int64_t>(UINT32_MAX), *rankIdPtr),
                     return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        *rankIdPtr >= *numRanksPtr,
+        OP_LOGE(nodeName, "rankId must be < numRanks, but got rankId=%ld, numRanks=%ld.", *rankIdPtr, *numRanksPtr),
+        return ge::GRAPH_FAILED);
     tilingData.dispatchLayoutInfo.rankId = static_cast<uint32_t>(*rankIdPtr);
 
     return ge::GRAPH_SUCCESS;

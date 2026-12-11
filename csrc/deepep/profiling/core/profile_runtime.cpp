@@ -177,16 +177,18 @@ ProfileLaunchContext PrepareLaunch(const ProfileOpRegistration &registration, co
         return ctx;
     }
     session::EnsureOpSession(registration, launchConfig);
-    TORCH_CHECK(session::GetProfileBuffer(registration.opKey).defined() &&
-                    session::GetProfileBuffer(registration.opKey).numel() > 0,
-                schema.opName ? schema.opName : "profile", " session is active but profile buffer is missing.");
+    const at::Tensor profileBuffer = session::GetProfileBuffer(registration.opKey);
+    TORCH_CHECK(profileBuffer.defined() && profileBuffer.numel() > 0, schema.opName ? schema.opName : "profile",
+                " session is active but profile buffer is missing.");
     if (session::GetCapturedLaunches(registration.opKey) >= session::GetExpectedLaunches()) {
         session::IncrementDroppedLaunches(registration.opKey);
         ctx.enabled = false;
         return ctx;
     }
     ctx.launchId = session::GetCapturedLaunches(registration.opKey);
-    ctx.profileBuffer = &session::GetProfileBuffer(registration.opKey);
+    // Hold an owning reference so the buffer stays valid even if a concurrent ExportAndReset clears the session map.
+    ctx.ownedProfileBuffer = profileBuffer;
+    ctx.profileBuffer = &ctx.ownedProfileBuffer;
     ctx.profileBufferBytes = static_cast<int64_t>(session::GetProfileBufferBytes(registration.opKey));
     return ctx;
 }
