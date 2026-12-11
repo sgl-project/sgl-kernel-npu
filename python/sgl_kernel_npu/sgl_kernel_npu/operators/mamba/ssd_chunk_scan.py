@@ -24,6 +24,7 @@ def _chunk_scan_triton(
     initial_states=None,
     out=None,
 ):
+    assert out is None or out.stride(-1) == 1
     if initial_states is not None:
         chunk_indices = chunk_indices.contiguous()
         chunk_offsets = chunk_offsets.contiguous()
@@ -137,13 +138,23 @@ def ssd_chunk_scan_fwd(
         out (Tensor): Preallocated output with the same shape as x.
         impl (str): "auto", "triton" or "torch_native". Default: "auto".
     """
-    assert out is not None and out.shape == x.shape and out.stride(-1) == 1
+    assert out is not None and out.shape == x.shape
     assert (chunk_indices is None) == (chunk_offsets is None)
     if seq_idx is None and chunk_indices is None:
         initial_states = None
     assert initial_states is None or (seq_idx is not None and chunk_offsets is not None)
     assert C.shape[:2] == x.shape[:2] and dA_cumsum.shape == dt.shape
     assert x.shape[2] % C.shape[2] == 0
+    batch, seqlen, heads, headdim = x.shape
+    if dt.ndim != 4 or dt.shape[:2] != (batch, heads):
+        raise ValueError("dt must match input batch and heads")
+    nchunks, chunk_size = dt.shape[2:]
+    if chunk_size <= 0 or nchunks != (seqlen + chunk_size - 1) // chunk_size:
+        raise ValueError("dt must cover the input sequence with physical chunks")
+    if cb.shape != (batch, nchunks, C.shape[2], chunk_size, chunk_size):
+        raise ValueError("cb has an invalid shape")
+    if states.shape != (batch, nchunks, heads, headdim, C.shape[3]):
+        raise ValueError("states has an invalid shape")
     x = _ensure_last_dim_contiguous(x)
     C = _ensure_last_dim_contiguous(C)
     z = _ensure_last_dim_contiguous(z) if z is not None else None

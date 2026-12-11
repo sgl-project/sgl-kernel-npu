@@ -34,7 +34,7 @@ Place tensors on one device. `Q = ceil(L/K)` and `G` divides `H`. The entry poin
 | `x` | Tensor | Required | Floating-point inputs `[Bsz, L, H, P]`. BF16 is verified. |
 | `dt`, `dA_cumsum` | Tensor | Required | FP32 steps and within-chunk cumulative decay `[Bsz, H, Q, K]`. |
 | `seq_idx` | Tensor | `None` | Integer request labels `[Bsz, L]`. |
-| `states` | Tensor | `None` | Writable floating-point output `[Bsz, Q, H, P, N]`. For Triton, the last dimension must have stride 1; outer dimensions may be strided. |
+| `states` | Tensor | `None` | Writable FP16, BF16, or FP32 output `[Bsz, Q, H, P, N]` on the same device as `x`. For Triton, the last dimension must have stride 1; outer dimensions may be strided. |
 | `states_in_fp32` | bool | `True` | Applies when allocating output. `False` selects `B.dtype`. |
 | `impl` | str | `"auto"` | Select `"auto"`, `"triton"`, or `"torch_native"`. |
 

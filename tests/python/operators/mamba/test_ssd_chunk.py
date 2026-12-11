@@ -841,3 +841,57 @@ def test_dense_warm_scan_uses_chunk_entry_states(residual):
             output_ref = expected * (0.5 / (1 + math.exp(-0.5)))
         torch.testing.assert_close(out, output_ref.to(BF16), atol=0, rtol=0)
         assert torch.all(storage[..., width:] == -1)
+
+
+def test_chunk_metadata_rejected_before_dispatch():
+    from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd, ssd_chunk_state_fwd
+
+    x = torch.zeros(1, 5, 2, 4)
+    coeff = torch.zeros(1, 5, 1, 3)
+    dt = torch.zeros(1, 2, 2, 4)
+    states = torch.zeros(1, 2, 2, 4, 3)
+    cb = torch.zeros(1, 2, 1, 4, 4)
+    with pytest.raises(ValueError, match="states"):
+        ssd_chunk_state_fwd(coeff, x, dt, dt, states=states[:, :1])
+    with pytest.raises(ValueError, match="states"):
+        ssd_chunk_state_fwd(coeff, x, dt, dt, states=states.to(torch.int32))
+    with pytest.raises(ValueError, match="states"):
+        ssd_chunk_state_fwd(
+            coeff, x, dt, dt, states=torch.empty(states.shape, device="meta")
+        )
+    with pytest.raises(ValueError, match="cb"):
+        ssd_chunk_scan_fwd(cb[:, :1], x, dt, dt, coeff, states, out=torch.empty_like(x))
+    with pytest.raises(ValueError, match="states"):
+        ssd_chunk_scan_fwd(cb, x, dt, dt, coeff, states[:, :1], out=torch.empty_like(x))
+    with pytest.raises(ValueError, match="dt"):
+        ssd_chunk_scan_fwd(
+            cb, x, dt[:, :, :1], dt[:, :, :1], coeff, states, out=torch.empty_like(x)
+        )
+
+
+def test_native_strided_destinations():
+    from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd, ssd_chunk_state_fwd
+
+    x = torch.randn(1, 5, 2, 4)
+    coeff = torch.randn(1, 5, 1, 3)
+    dt = torch.ones(1, 2, 2, 4)
+    decay = torch.zeros_like(dt)
+    expected = ssd_chunk_state_fwd(coeff, x, dt, decay, impl="torch_native")
+    states = torch.empty(1, 2, 2, 4, 6)[..., ::2]
+    result = ssd_chunk_state_fwd(
+        coeff, x, dt, decay, states=states, impl="torch_native"
+    )
+    assert result is states
+    torch.testing.assert_close(result, expected)
+    cb = torch.randn(1, 2, 1, 4, 4)
+    out = torch.empty(1, 5, 2, 8)[..., ::2]
+    with pytest.raises(AssertionError):
+        ssd_chunk_state_fwd(coeff, x, dt, decay, states=states, impl="triton")
+    with pytest.raises(AssertionError):
+        ssd_chunk_scan_fwd(cb, x, dt, decay, coeff, states, out=out, impl="triton")
+    expected_out = torch.empty_like(x)
+    ssd_chunk_scan_fwd(cb, x, dt, decay, coeff, states, out=out, impl="torch_native")
+    ssd_chunk_scan_fwd(
+        cb, x, dt, decay, coeff, states, out=expected_out, impl="torch_native"
+    )
+    torch.testing.assert_close(out, expected_out)
