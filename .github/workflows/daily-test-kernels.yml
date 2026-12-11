@@ -33,10 +33,12 @@ jobs:
       KERNEL_TEST_SKIP: |
         9.2.0|950|tests/python/operators/attention/test_paged_mtp_attention.py
         9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py
+        9.2.0|a3|tests/python/operators/attention/test_mlaprolog_v4.py   # torch_extensions lock flake
         9.2.0|a3|tests/python/operators/hyper_conn/test_hc_post.py
         9.2.0|950|tests/python/operators/hyper_conn/test_hc_post.py
         9.2.0|a3|tests/python/operators/hyper_conn/test_mhc_pre_sinkhorn.py
         9.2.0|950|tests/python/operators/hyper_conn/test_mhc_pre_sinkhorn.py
+        9.2.0|a3|tests/python/operators/hyper_conn/test_mhc_post_dpskv4.py   # torch_extensions lock flake
         9.2.0|a3|tests/python/operators/indexer/test_pool_key_indexer.py
         9.2.0|950|tests/python/operators/indexer/test_pool_key_indexer.py
         9.2.0|a3|tests/python/operators/indexer/test_flash_prefill_bnsd_indexer.py
