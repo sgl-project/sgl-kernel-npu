@@ -29,13 +29,13 @@ For each token, compute `s = s × exp(A × dt) + x × dt × B` in FP32, then red
 `y = sum(s × C)`. Optionally add `x × D` and apply the `SiLU(z)` gate.
 Apply optional `dt_bias` and softplus before the recurrence. Cast outputs and state to their destination dtypes.
 
-With no map, use the first `Bsz` persistent slots. Padding slots compute output from zero state and skip writes to both pools. All other slot indices must be valid. Valid writable slots must be disjoint in a call.
+With no map, use the first `Bsz` persistent slots. Padding slots compute output from zero state and skip writes to both pools. All other slot indices must be valid. Active persistent write slots must be unique within a batch, as must active snapshot write slots.
 
 ## Parameters and return value
 
 Place all tensors on the same device. `H` is the head count, `P` the head dimension, `N` the state dimension, and `G` the B/C group count. `G` divides `H`. For x, dt, z, and out, 3-D inputs are `[Bsz, H, P]` (T=1) and 2-D inputs are `[Bsz, P]` (T=H=1). B and C follow the same rule with `[Bsz, G, N]` and `[Bsz, N]`. For T > 1, keep all four axes even with a single head or group. Triton supports common strided layouts and zero-stride broadcasts of `A/dt/D/dt_bias`.
 
-The head count and both head and state dimensions must be positive. For a single head, `state` may use `[slots, P, N]`, `A` may use `[P, N]`, and `D` and `dt_bias` may use `[P]`.
+The head count and both head and state dimensions must be positive. Triton supports `1 <= N <= 128`. For a single head, `state` may use `[slots, P, N]`, `A` may use `[P, N]`, and `D` and `dt_bias` may use `[P]`.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ The head count and both head and state dimensions must be positive. For a single
 | `out` | Tensor | `None` | Required preallocated floating-point output, shaped like `x`. |
 | `disable_state_update` | bool | `False` | Preserve persistent state during MTP verification. |
 | `intermediate_states_buffer` | Tensor | `None` | Contiguous floating-point snapshot pool `[slots, cache_steps, H, P, N]`. A persistent slot map is required for snapshots. |
-| `cache_steps` | int | `None` | Snapshot capacity. Required with a snapshot pool and at least `T`. |
+| `cache_steps` | int | `None` | Required with a snapshot pool; must equal its second dimension and be at least `T`. |
 | `retrieve_parent_token` | Tensor | `None` | Reserved for compatibility; must be `None`. |
 | `intermediate_state_indices` | Tensor | `None` | `int32` or `int64` snapshot slot map `[Bsz]`. Defaults to the persistent slot map. |
 | `impl` | str | `"auto"` | Select `"auto"`, `"triton"`, or `"torch_native"`. |

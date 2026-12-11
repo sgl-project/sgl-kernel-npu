@@ -49,6 +49,8 @@ def _triton_impl(
     retrieve_parent_token=None,
     intermediate_state_indices=None,
 ):
+    if not 1 <= state.shape[-1] <= 128:
+        raise ValueError("Triton supports dstate from 1 to 128")
     global _triton_fn
     if _triton_fn is None:
         from ...implementation.triton.mamba.selective_state_update import (
@@ -160,7 +162,9 @@ def selective_state_update(
     persistent state in place and writing ``out`` in its own dtype. The state
     pool is addressed through ``state_batch_indices``, or by batch row
     when the map is omitted. A padding slot starts from zero and leaves both
-    pools untouched. Other slot indices must be valid.
+    pools untouched. Other slot indices must be valid. Active writable persistent
+    slots and active writable snapshot slots must each be unique within a batch.
+    Triton supports dstate from 1 to 128.
 
     Args:
         state (Tensor): Floating [slots, nheads, dim, dstate] (or 3-D
@@ -200,9 +204,41 @@ def selective_state_update(
     state, x, dt, A, B, C, D, z, dt_bias, out = _normalize(
         state, x, dt, A, B, C, D, z, dt_bias, out
     )
-    assert dt.shape == x.shape and out.shape == x.shape
-    assert C.shape == B.shape and x.shape[2] % B.shape[2] == 0
-    assert intermediate_states_buffer is None or state_batch_indices is not None
+    if state.ndim != 4 or x.ndim != 4 or A.ndim != 3 or B.ndim != 4 or C.ndim != 4:
+        raise ValueError("invalid normalized tensor dimensions")
+    slots, heads, dim, dstate = state.shape
+    batch, steps, xheads, xdim = x.shape
+    if (heads, dim) != (xheads, xdim) or A.shape != (heads, dim, dstate):
+        raise ValueError("state, x and A dimensions must match")
+    if dt.shape != x.shape or out.shape != x.shape:
+        raise ValueError("dt and out must match x")
+    if (
+        B.shape != C.shape
+        or B.shape[:2] != (batch, steps)
+        or B.shape[-1] != dstate
+        or B.shape[2] == 0
+        or heads % B.shape[2] != 0
+    ):
+        raise ValueError("B and C dimensions must match state and x")
+    if steps and state_batch_indices is None and slots < batch:
+        raise ValueError("state pool must have at least batch slots")
+    if intermediate_states_buffer is not None:
+        pool = intermediate_states_buffer
+        if state_batch_indices is None:
+            raise ValueError("snapshot pool requires state_batch_indices")
+        if (
+            pool.ndim != 5
+            or not pool.is_contiguous()
+            or pool.shape[2:] != (heads, dim, dstate)
+            or pool.device != state.device
+        ):
+            raise ValueError(
+                "snapshot pool must be contiguous and match state dimensions and device"
+            )
+        if cache_steps is None or cache_steps != pool.shape[1] or steps > cache_steps:
+            raise ValueError(
+                "cache_steps must match snapshot capacity and cover all steps"
+            )
     if x.shape[0] == 0 or x.shape[1] == 0:
         return None
     return update(

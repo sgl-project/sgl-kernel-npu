@@ -671,3 +671,92 @@ def test_empty_batch_or_steps_leaves_state_unchanged(batch, steps, impl):
     out = torch.empty_like(x)
     assert selective_state_update(state, x, dt, A, B, C, out=out, impl=impl) is None
     torch.testing.assert_close(state, before)
+
+
+def test_rejects_invalid_metadata_before_dispatch():
+    from sgl_kernel_npu.operators.mamba import selective_state_update
+
+    state = torch.zeros(2, 2, 4, 8)
+    x = torch.zeros(2, 3, 2, 4)
+    A = torch.zeros(2, 4, 8)
+    B = torch.zeros(2, 3, 1, 8)
+    out = torch.empty_like(x)
+    slots = torch.arange(2)
+
+    def call(**kwargs):
+        args = dict(state=state, x=x, dt=x, A=A, B=B, C=B, out=out)
+        args.update(kwargs)
+        return selective_state_update(**args)
+
+    with pytest.raises(ValueError, match="dimensions"):
+        call(state=state[:, :1])
+    with pytest.raises(ValueError, match="pool"):
+        call(state=state[:1])
+    with pytest.raises(ValueError, match="B and C"):
+        call(B=B[:, :, :, :-1], C=B[:, :, :, :-1])
+    with pytest.raises(ValueError, match="state, x and A"):
+        call(A=A[:, :, :-1])
+    with pytest.raises(ValueError, match="cache_steps"):
+        call(
+            state_batch_indices=slots,
+            intermediate_states_buffer=torch.zeros(2, 4, 2, 4, 8),
+            cache_steps=3,
+        )
+    with pytest.raises(ValueError, match="cache_steps"):
+        call(
+            state_batch_indices=slots,
+            intermediate_states_buffer=torch.zeros(2, 2, 2, 4, 8),
+            cache_steps=2,
+        )
+    with pytest.raises(ValueError, match="cache_steps"):
+        call(
+            state_batch_indices=slots,
+            intermediate_states_buffer=torch.zeros(2, 4, 2, 4, 8),
+        )
+    with pytest.raises(ValueError, match="snapshot pool"):
+        call(
+            state_batch_indices=slots,
+            intermediate_states_buffer=torch.zeros(2, 4, 2, 4, 16)[..., ::2],
+            cache_steps=4,
+        )
+    with pytest.raises(ValueError, match="dstate"):
+        call(
+            state=torch.zeros(2, 2, 4, 129),
+            A=torch.zeros(2, 4, 129),
+            B=torch.zeros(2, 3, 1, 129),
+            C=torch.zeros(2, 3, 1, 129),
+        )
+
+
+def test_zero_steps_without_state_slots():
+    from sgl_kernel_npu.operators.mamba import selective_state_update
+
+    state = torch.empty(0, 2, 4, 8)
+    x = torch.empty(2, 0, 2, 4)
+    coeff = torch.empty(2, 0, 1, 8)
+    assert (
+        selective_state_update(
+            state, x, x, torch.empty(2, 4, 8), coeff, coeff, out=torch.empty_like(x)
+        )
+        is None
+    )
+
+
+def test_snapshot_capacity_exceeds_steps():
+    from sgl_kernel_npu.operators.mamba import selective_state_update
+
+    case = make_case("super_tp8", 2, 2, FP32, separate_cache_rows=True)
+    actual = operator_kwargs(case, with_cache=True)
+    pool = actual["intermediate_states_buffer"]
+    actual["intermediate_states_buffer"] = torch.full(
+        (2, 4, *pool.shape[2:]), -7, device=pool.device
+    )
+    actual["cache_steps"] = 4
+    expected = clone_inputs(actual)
+    selective_state_update(**actual, impl="triton")
+    selective_state_update(**expected, impl="torch_native")
+    assert_accuracy(
+        actual["intermediate_states_buffer"],
+        expected["intermediate_states_buffer"],
+        standard=state_standard(FP32),
+    )

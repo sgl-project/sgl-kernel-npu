@@ -29,13 +29,13 @@ def selective_state_update(
 `y = sum(s × C)`。提供 `D` 时加 `x × D`，提供 `z` 时乘 `SiLU(z)`。
 递推前先应用可选的 `dt_bias` 和 softplus，输出与状态按目标缓冲区的 dtype 写回。
 
-省略映射时使用持久池前 `Bsz` 行。padding 槽从零状态计算输出，对持久池和中间池跳过写入。其他槽索引必须有效。一次调用内的有效可写槽应互不重叠。
+省略映射时使用持久池前 `Bsz` 行。padding 槽从零状态计算输出，对持久池和中间池跳过写入。其他槽索引必须有效。同一批次内有效的持久状态写入槽必须互不相同，快照写入槽也必须互不相同。
 
 ## 参数与返回值
 
 所有张量必须在同一设备。H 为 head 数，P 为 head 维度，N 为状态维度，G 为 B/C 的组数，G 必须整除 H。x、dt、z 和 out 的三维形式为 `[Bsz, H, P]`（T=1），二维形式为 `[Bsz, P]`（T=H=1）。B、C 对应的布局为 `[Bsz, G, N]` 和 `[Bsz, N]`。T > 1 时，即使只有一个 head 或 group，也须保留四个维度。Triton 支持常见的带 stride 布局及 A/dt/D/dt_bias 的零 stride 广播。
 
-head 数、head 维度和状态维度必须为正数。只有一个 head 时，`state` 可以使用 `[slots, P, N]`，`A` 可以使用 `[P, N]`，`D` 和 `dt_bias` 可以使用 `[P]`。
+head 数、head 维度和状态维度必须为正数。Triton 支持 `1 <= N <= 128`。只有一个 head 时，`state` 可以使用 `[slots, P, N]`，`A` 可以使用 `[P, N]`，`D` 和 `dt_bias` 可以使用 `[P]`。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ head 数、head 维度和状态维度必须为正数。只有一个 head 时，`
 | `out` | Tensor | `None` | 必须传入的预分配浮点输出，形状同 `x`。 |
 | `disable_state_update` | bool | `False` | 保留持久状态，供 MTP verify 使用。 |
 | `intermediate_states_buffer` | Tensor | `None` | 连续浮点快照池 `[slots, cache_steps, H, P, N]`。仅在有持久槽映射时写快照。 |
-| `cache_steps` | int | `None` | 快照池步数。提供快照池时必填且至少为 `T`。 |
+| `cache_steps` | int | `None` | 提供快照池时必填，必须等于池的第二维且至少为 `T`。 |
 | `retrieve_parent_token` | Tensor | `None` | 保留以兼容调用方，必须为 `None`。 |
 | `intermediate_state_indices` | Tensor | `None` | `int32` 或 `int64` 的快照槽映射 `[Bsz]`，缺省时沿用持久槽映射。 |
 | `impl` | str | `"auto"` | 可选 `"auto"`、`"triton"`、`"torch_native"`。 |
