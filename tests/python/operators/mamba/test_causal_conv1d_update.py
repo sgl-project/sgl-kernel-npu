@@ -140,10 +140,26 @@ def test_speculative(shape, dtype):
     _check(causal_conv1d_update, kwargs, shape, original_standard=False)
 
 
-@pytest.mark.parametrize("impl", ["auto", "triton"])
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
-@pytest.mark.parametrize("pad_slot_id", [-1, 0, 7, 99999])
-@pytest.mark.parametrize("extra", [0, 2])
+@pytest.mark.parametrize(
+    "impl,dtype,pad_slot_id,extra",
+    [
+        pytest.param(
+            impl,
+            dtype,
+            pad,
+            extra,
+            marks=(
+                ()
+                if impl == "auto" and dtype == torch.bfloat16 and extra == 2
+                else pytest.mark.extra_checks
+            ),
+        )
+        for impl in ("auto", "triton")
+        for dtype in (torch.float16, torch.bfloat16, torch.float32)
+        for pad in (-1, 0, 7, 99999)
+        for extra in (0, 2)
+    ],
+)
 def test_decode_graph_padding(impl, dtype, pad_slot_id, extra):
     from sgl_kernel_npu.operators.mamba import causal_conv1d_update
 
@@ -205,7 +221,9 @@ def test_decode_empty_batch(impl, shape, indices_present):
     weight = torch.randn(128, 4, dtype=x.dtype, device=x.device)
     state = torch.randn(2, 128, 3, dtype=x.dtype, device=x.device)
     original = state.clone()
-    indices = torch.empty(0, dtype=torch.int32, device=x.device) if indices_present else None
+    indices = (
+        torch.empty(0, dtype=torch.int32, device=x.device) if indices_present else None
+    )
     out = causal_conv1d_update(x, state, weight, conv_state_indices=indices, impl=impl)
     assert out.shape == x.shape and out.dtype == x.dtype and out.device == x.device
     torch.testing.assert_close(state, original, rtol=0, atol=0)
@@ -299,3 +317,26 @@ def test_decode_graph_state_view_with_storage_offset(window_start, dtype):
             signal = torch.cat((input_history, x[rows].unsqueeze(-1)), dim=-1)
             expected_out = (signal.float() * weight.float()).sum(-1).to(dtype)
             torch.testing.assert_close(out[rows], expected_out, rtol=0.02, atol=0.02)
+
+
+@pytest.mark.parametrize(
+    "indices,expected_indices,pad_slot_id",
+    [([-1, 1], [3, 1], None), ([-2, -1], [2, -1], -1)],
+)
+def test_decode_negative_index_without_padding(indices, expected_indices, pad_slot_id):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    x = torch.randn(2, 128, device="npu")
+    weight = torch.randn(128, 4, device=x.device)
+    initial = torch.randn(4, 128, 3, device=x.device)
+    state, expected_state = initial.clone(), initial.clone()
+    negative = torch.tensor(indices, device=x.device, dtype=torch.int32)
+    positive = torch.tensor(expected_indices, device=x.device, dtype=torch.int32)
+    expected = causal_conv1d_update(
+        x, expected_state, weight, conv_state_indices=positive, pad_slot_id=pad_slot_id
+    )
+    actual = causal_conv1d_update(
+        x, state, weight, conv_state_indices=negative, pad_slot_id=pad_slot_id
+    )
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(state, expected_state, rtol=0, atol=0)

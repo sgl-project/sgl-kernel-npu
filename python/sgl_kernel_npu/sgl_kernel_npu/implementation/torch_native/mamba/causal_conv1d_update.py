@@ -33,6 +33,9 @@ def causal_conv1d_update_decode(
         safe_indices = torch.where(valid, indices, 0)
         indices = torch.where(valid, indices, safe_indices.index_select(0, first))
 
+    # index_select does not accept Python-style negative indices. Keep out-of-range
+    # indices invalid rather than wrapping them modulo the pool size.
+    indices = torch.where(indices < 0, indices + conv_state.shape[0], indices)
     selected = conv_state.index_select(0, indices)
 
     out, new_state = torch_causal_conv1d_update_npu(
