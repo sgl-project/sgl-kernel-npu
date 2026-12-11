@@ -47,6 +47,8 @@ output[r, h*2560+d] = residual[r, h*2560+d] + gate[r, h] * block[r, d]
 
 ## triton
 
+门控投影将 BF16 的 `normed` 和 `weight.T` 相乘，得到 FP32 结果。门控和残差相加都用 FP32 计算，最终输出写为 BF16。
+
 默认实现。启动前检查输入元数据，支持 graph capture，以及原地更新输入后的 replay。
 
 ## torch_native

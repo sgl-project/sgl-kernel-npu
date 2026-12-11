@@ -32,7 +32,7 @@ The denominator does not take absolute values or add epsilon. This operation can
 
 | Parameter | Type | Shape | Dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- | --- |
-| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`, `torch.float16`, `torch.bfloat16` | Required | `H > 0`. Triton requires a contiguous NPU tensor and a power-of-two `H`. |
+| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`, `torch.float16`, `torch.bfloat16` | Required | `H > 0`. Triton requires a contiguous NPU tensor. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"` or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description |
@@ -44,7 +44,7 @@ The public entry point adds neither input validation nor contiguous copies. Trit
 ## triton backend
 
 - Uses `l1_norm_kernel` to sum and normalize each row, writing FP32 output.
-- Uses `tl.arange(0, H)`, requiring a power-of-two width.
+- The arch22 routing tests include 10 and 13 weights per token.
 
 ## torch_native backend
 

@@ -36,6 +36,10 @@ def generate_test_data(shape, router_experts, dtype):
         pytest.param((1, 8), None, id="shape0"),
         pytest.param((17, 16), None, id="shape1"),
         pytest.param((0, 8), None, id="shape2"),
+        # Qwen3-Next's default router selects 10 of 512 experts per token.
+        pytest.param((16, 10), 512, id="qwen3-next-t16-top10"),
+        # Exercise an odd batch size and an odd routing width together.
+        pytest.param((23, 13), 512, id="odd-rows-t23-top13"),
         # Qwen3-30B-A3B routes each token to 8 of 128 experts.
         # Token counts below represent selected decode/prefill workloads.
         pytest.param((1, 8), 128, id="qwen3-30b-a3b-decode-t1-top8"),

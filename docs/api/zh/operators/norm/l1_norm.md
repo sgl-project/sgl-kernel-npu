@@ -32,7 +32,7 @@ $$
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | `H > 0`；Triton 要求连续的 NPU tensor，且 `H` 为 2 的幂。 |
+| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | `H > 0`；Triton 要求连续的 NPU tensor。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述 |
@@ -44,7 +44,7 @@ $$
 ## triton 后端
 
 - 使用 `l1_norm_kernel`，按行求和并归一化，写入 FP32 输出。
-- 使用 `tl.arange(0, H)`，需要 2 的幂宽度。
+- arch22 的路由测试覆盖每个 token 有 10 个和 13 个权重的情况。
 
 ## torch_native 后端
 

@@ -18,6 +18,8 @@ def grouped_gemma_rmsnorm(x, weight, group_size, eps, *, impl="auto"):
     ...
 ```
 
+选择融合路径前，可调用同模块的 `can_use_grouped_gemma_rmsnorm(x, weight, group_size)` 检查设备、布局、数据类型和分组形状。
+
 ## 说明
 
 分组 Gemma RMSNorm：连续 BF16 x[R,10240]、weight[10240]，group_size=2560，eps 为有限正数。每组独立计算均方，乘以 FP32 的 (1+weight)，输出 BF16。Triton 实现复用已有归一化 kernel。

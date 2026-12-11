@@ -25,6 +25,7 @@ from .memfabric.kv_transfer import (
 )
 from .prefill_plan import prefill_plan
 from .prepare_sparse_kv_offload_rows import prepare_sparse_kv_offload_rows
+from .qsa_store_cache_rows import qsa_store_cache_rows
 from .reshape_and_cache import reshape_and_cache
 from .scatter_kpool_tail_updates import scatter_kpool_tail_updates
 from .scatter_nd_update import scatter_nd_update_
@@ -56,6 +57,7 @@ __all__ = [
     "kv_rmsnorm_rope_cache",
     "prepare_sparse_kv_offload_rows",
     "prefill_plan",
+    "qsa_store_cache_rows",
     "reshape_and_cache",
     "scatter_kpool_tail_updates",
     "scatter_nd_update_",

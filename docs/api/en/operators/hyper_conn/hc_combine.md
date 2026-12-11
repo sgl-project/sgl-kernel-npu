@@ -47,6 +47,8 @@ All tensors are on the same NPU. Inputs are not modified; zero rows return empty
 
 ## triton
 
+The gate projection multiplies BF16 `normed` and `weight.T` and returns FP32. The gate and residual addition are computed in FP32, and the output is stored in BF16.
+
 Default implementation. Checks input metadata before launch. Supports graph capture and replay after in-place input updates.
 
 ## torch_native
