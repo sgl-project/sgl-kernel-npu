@@ -109,7 +109,7 @@ def _ascendc_impl(
 
 
 @register_impl("attention.sparse_flash_attention", "torch_native")
-def _torch_native_impl(*args, **kwargs):
+def _torch_native_impl(query, key, *args, **kwargs):
     global _torch_native_fn
     if _torch_native_fn is None:
         from ...implementation.torch_native.attention.sparse_flash_attention import (
@@ -117,7 +117,10 @@ def _torch_native_impl(*args, **kwargs):
         )
 
         _torch_native_fn = torch_native_sparse_flash_attention
-    return _torch_native_fn(*args, **kwargs)
+    output_dtype = query.dtype
+    if query.dtype == key.dtype == torch.bfloat16:
+        output_dtype = torch.float32
+    return _torch_native_fn(query, key, *args, output_dtype=output_dtype, **kwargs)
 
 
 @register_operator("attention.sparse_flash_attention")
@@ -147,7 +150,9 @@ def sparse_flash_attention(
 
     ``sparse_mode=0`` with ``layout_kv='PA_BSND'``/``'TND'`` is the DSA path
     used by production. ``softmax_max``/``softmax_sum`` are empty unless
-    ``return_softmax_lse`` is true.
+    ``return_softmax_lse`` is true. The ascendc and torch_native backends return
+    float32 attention output for BF16 inputs. See the SFA API reference for
+    shapes and constraints.
     """
     return get_impl_by_name("attention.sparse_flash_attention", impl)(
         query,

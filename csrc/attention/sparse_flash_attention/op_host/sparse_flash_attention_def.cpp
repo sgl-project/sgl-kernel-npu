@@ -19,7 +19,8 @@ public:
     explicit SglSparseFlashAttention(const char *name) : OpDef(name)
     {
         // Each CANN build targets one architecture.
-        constexpr auto packedKvType = std::string_view(SGL_CANN_CONFIGS[0]) == "ascend950" ? ge::DT_UINT8 : ge::DT_INT8;
+        constexpr bool arch35 = std::string_view(SGL_CANN_CONFIGS[0]) == "ascend950";
+        constexpr auto packedKvType = arch35 ? ge::DT_UINT8 : ge::DT_INT8;
         this->Input("query")
             .ParamType(REQUIRED)
             .DataType({ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16})
@@ -67,7 +68,7 @@ public:
             .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND});
         this->Output("attention_out")
             .ParamType(REQUIRED)
-            .DataType({ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16})
+            .DataType({ge::DT_FLOAT16, ge::DT_FLOAT, ge::DT_BF16})
             .Format({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND})
             .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND});
         // Empty tensors are passed when return_softmax_lse is false.

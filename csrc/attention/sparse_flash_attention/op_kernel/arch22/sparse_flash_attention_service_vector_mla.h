@@ -1352,18 +1352,27 @@ __aicore__ inline void SFAVectorService<SFAT>::Bmm2CastAndCopyOut(const RunInfo 
                                                                   uint32_t wsMStart, uint32_t dealRowCount,
                                                                   uint32_t columnCount, uint32_t actualColumnCount)
 {
-    LocalTensor<OUT_T> tmpBmm2ResCastTensor = outputBuff1.Get<OUT_T>();
-    WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
-    if constexpr (IsSameType<OUT_T, bfloat16_t>::value) {  // bf16 采取四舍六入五成双模式
-        Cast(tmpBmm2ResCastTensor, bmm2ResUb, AscendC::RoundMode::CAST_RINT, dealRowCount * columnCount);
+    if constexpr (IsSameType<OUT_T, float>::value) {
+        constexpr uint64_t directOutEvent = 6;
+        SetFlag<AscendC::HardEvent::V_MTE3>(directOutEvent);
+        WaitFlag<AscendC::HardEvent::V_MTE3>(directOutEvent);
+        Bmm2DataCopyOutTrans(info, bmm2ResUb, wsMStart, dealRowCount, columnCount, actualColumnCount);
+        // Wait for the writeback before the vector pipeline can reuse tmpBuff1.
+        SetFlag<AscendC::HardEvent::MTE3_V>(directOutEvent);
+        WaitFlag<AscendC::HardEvent::MTE3_V>(directOutEvent);
     } else {
-        Cast(tmpBmm2ResCastTensor, bmm2ResUb, AscendC::RoundMode::CAST_ROUND, dealRowCount * columnCount);
-    }
+        LocalTensor<OUT_T> tmpBmm2ResCastTensor = outputBuff1.Get<OUT_T>();
+        WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
+        // BF16 writeback is only instantiated for packed KV.
+        constexpr auto roundMode =
+            IsSameType<OUT_T, bfloat16_t>::value ? AscendC::RoundMode::CAST_RINT : AscendC::RoundMode::CAST_ROUND;
+        Cast(tmpBmm2ResCastTensor, bmm2ResUb, roundMode, dealRowCount * columnCount);
 
-    SetFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
-    WaitFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
-    Bmm2DataCopyOutTrans(info, tmpBmm2ResCastTensor, wsMStart, dealRowCount, columnCount, actualColumnCount);
-    SetFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
+        SetFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
+        WaitFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
+        Bmm2DataCopyOutTrans(info, tmpBmm2ResCastTensor, wsMStart, dealRowCount, columnCount, actualColumnCount);
+        SetFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
+    }
 }
 
 template <typename SFAT>

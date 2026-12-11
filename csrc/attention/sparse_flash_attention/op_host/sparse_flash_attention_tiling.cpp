@@ -975,8 +975,10 @@ ge::graphStatus SFATilingCheck::CheckSoftmaxSumShape()
 
 ge::graphStatus SFATilingCheck::CheckAttenOut()
 {
+    const bool fp32Out = inputQType_ == ge::DT_BF16 && inputKvType_ == ge::DT_BF16;
+    const auto expectedOutType = fp32Out ? ge::DT_FLOAT : inputQType_;
     if (ge::GRAPH_SUCCESS !=
-            CheckDTypeConsistency(opParamInfo_.attenOut.desc->GetDataType(), inputQType_, ATTEN_OUT_NAME) ||
+            CheckDTypeConsistency(opParamInfo_.attenOut.desc->GetDataType(), expectedOutType, ATTEN_OUT_NAME) ||
         ge::GRAPH_SUCCESS != CheckAttenOutShape() || ge::GRAPH_SUCCESS != CheckSoftmaxMaxShape() ||
         ge::GRAPH_SUCCESS != CheckSoftmaxSumShape()) {
         return ge::GRAPH_FAILED;
