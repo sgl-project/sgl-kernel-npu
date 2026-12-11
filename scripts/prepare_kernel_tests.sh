@@ -8,9 +8,12 @@ fi
 cd "${GITHUB_WORKSPACE}"
 
 WHEEL_PATH=""
-if [[ $# -gt 0 ]]; then
+DEPENDENCIES_ONLY=false
+if [[ $# -eq 1 && "$1" == --dependencies-only ]]; then
+    DEPENDENCIES_ONLY=true
+elif [[ $# -gt 0 ]]; then
     if [[ $# -ne 2 || "$1" != --wheel ]]; then
-        echo "Usage: $0 [--wheel PATH]" >&2
+        echo "Usage: $0 [--wheel PATH | --dependencies-only]" >&2
         exit 2
     fi
     WHEEL_PATH="$2"
@@ -90,6 +93,10 @@ echo "Installed Triton-Ascend ${ACTUAL_TRITON_VERSION} (triton runtime ${TRITON_
 
 # Install other test dependencies
 uv pip install expecttest einops pytest packaging ninja
+
+if [[ "$DEPENDENCIES_ONLY" == true ]]; then
+    exit 0
+fi
 
 # --- Step 2: Build a wheel or install an existing CI artifact ---
 
