@@ -1,7 +1,10 @@
-"""Shared impl-selection checks."""
+"""Shared implementation selection, checks and executor construction."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
+
+import pytest
 
 _IMPL_PAIR = ContextVar("test_impl_pair", default=("auto", "torch_native"))
 _SKIP_ACC_CHECK = ContextVar("skip_accuracy_check", default=None)
@@ -15,6 +18,43 @@ def get_skip_acc_check():
 def get_test_impls():
     """Read the current test's implementation choices."""
     return _IMPL_PAIR.get()
+
+
+def make_executor(
+    operator,
+    args=(),
+    *,
+    kwargs=None,
+    impl=None,
+    impl_ref=None,
+    accuracy_checked=False,
+):
+    """Bind inputs and implementation metadata without executing the operator.
+
+    Omitted implementation names use the current test configuration. Inputs are
+    retained by reference, not copied or refreshed. This helper does not resolve
+    registry entries or perform accuracy checks. Set accuracy_checked=True only
+    after a successful manual comparison of these inputs and implementations.
+    """
+    if not isinstance(accuracy_checked, bool):
+        raise TypeError("accuracy_checked must be bool")
+    if impl is None or impl_ref is None:
+        default_impl, default_impl_ref = get_test_impls()
+        if impl is None:
+            impl = default_impl
+        if impl_ref is None:
+            impl_ref = default_impl_ref
+    kwargs = dict(kwargs or {})
+    if "impl" in kwargs:
+        raise ValueError(
+            "Select impl via check_accuracy or make_executor or test configuration, "
+            "not operator kwargs"
+        )
+    executor = partial(operator, *tuple(args), **kwargs, impl=impl)
+    executor.impl = impl
+    executor.impl_ref = impl_ref
+    executor.accuracy_checked = accuracy_checked
+    return executor
 
 
 @contextmanager
@@ -36,17 +76,15 @@ def require_distinct_impls(operator, impl, impl_ref):
         get_impl,
     )
 
-    unsupported = None
     try:
         actual_entry = get_impl(operator, impl)
     except UnsupportedGenerationError as error:
-        unsupported = error
-    # Reference errors take priority over a DUT generation skip.
-    comparison_entry = get_impl(operator, impl_ref)
-    if unsupported is not None:
+        # Skip before resolving the reference: both sides may be unavailable
+        # when the whole operator targets another generation.
         import pytest
 
-        pytest.skip(str(unsupported))
+        pytest.skip(str(error))
+    comparison_entry = get_impl(operator, impl_ref)
     if actual_entry is comparison_entry:
         raise ValueError(
             f"{operator!r}: {impl!r} and {impl_ref!r} resolve to the "
@@ -67,3 +105,27 @@ def require_test_impl(operator, impl):
         import pytest
 
         pytest.skip(str(error))
+
+
+def triton_at_least(major, minor):
+    """Return whether the installed Triton-Ascend is at least ``major.minor``.
+
+    Triton-Ascend ships with the CANN release (3.2.2 with CANN 9.1.0, 3.6 with
+    CANN 9.2.0). Unknown version strings are treated as supported so tests are
+    never skipped silently.
+    """
+    try:
+        import triton
+    except ImportError:
+        return True
+
+    try:
+        parts = triton.__version__.split(".")
+        return (int(parts[0]), int(parts[1])) >= (major, minor)
+    except (AttributeError, IndexError, ValueError):
+        return True
+
+
+def skip_unless_triton_at_least(major, minor, reason):
+    """Pytest skip mark for cases that need a newer Triton-Ascend."""
+    return pytest.mark.skipif(not triton_at_least(major, minor), reason=reason)

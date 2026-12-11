@@ -5,7 +5,7 @@ import deep_ep
 import torch
 import torch.distributed as dist
 from test_common import normal_test
-from utils import calc_diff, init_dist, per_token_cast_back
+from utils import calc_diff, get_diff_threshold, init_dist, per_token_cast_back
 
 RANK_OFFSET = 128
 
@@ -91,10 +91,8 @@ def low_latency_test(
         combined_x,
     )
     assert torch.isnan(combined_x).sum().item() == 0
-    if dispatch_use_fp8:
-        assert diff < 1e-4, f"Error: {diff=}"
-    else:
-        assert diff < 1e-5, f"Error: {diff=}"
+    threshold = get_diff_threshold("pertoken_fp8_e4m3" if dispatch_use_fp8 else "bf16")
+    assert diff < threshold, f"Error: {diff=}, {threshold=}"
 
 
 def test_loop(local_rank: int, num_local_ranks: int, args: argparse.Namespace):
