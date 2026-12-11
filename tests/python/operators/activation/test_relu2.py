@@ -12,7 +12,11 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tests.python.utils.accuracy import check_accuracy
-from tests.python.utils.common import get_test_impls, require_test_impl
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    get_test_impls,
+    require_test_impl,
+)
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -41,20 +45,32 @@ def generate_test_data(shape, dtype, mode="normal"):
     return (x,)
 
 
-@pytest.mark.parametrize("dtype", DTYPES)
-@pytest.mark.parametrize("mode", ["normal", "zero", "negative"])
 @pytest.mark.parametrize(
-    "shape",
+    "shape,dtype,mode",
     [
-        pytest.param((1, 7688), id="nemotron-h-tp1-decode"),
-        pytest.param((32, 7688), id="nemotron-h-tp1-decode-batched"),
-        pytest.param((32, 3844), id="nemotron-h-tp2-decode-batched"),
-        pytest.param((4096, 7688), id="nemotron-h-tp1-prefill"),
-        pytest.param((4, 16, 256), id="n-dimensional"),
-        pytest.param((), id="scalar"),
-        pytest.param((2048,), id="one-tile"),
-        pytest.param((2049,), id="tile-plus-one"),
-        pytest.param((7, 33), id="odd-rows-unaligned-width"),
+        pytest.param(
+            shape,
+            dtype,
+            mode,
+            marks=(
+                ()
+                if mode == "normal" and shape in PERF_SHAPES + [(2049,)]
+                else pytest.mark.extra_checks
+            ),
+        )
+        for shape in [
+            (1, 7688),
+            (32, 7688),
+            (32, 3844),
+            (4096, 7688),
+            (4, 16, 256),
+            (),
+            (2048,),
+            (2049,),
+            (7, 33),
+        ]
+        for dtype in DTYPES
+        for mode in ("normal", "zero", "negative")
     ],
 )
 def test_relu2(shape, dtype, mode):
@@ -84,6 +100,8 @@ def test_relu2_empty(dtype):
 def test_relu2_non_contiguous(dtype, layout):
     from sgl_kernel_npu.operators.activation import relu2
 
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     (x,) = generate_test_data((33, 7), dtype)
     if layout == "transpose":
         view = x.T
@@ -104,6 +122,8 @@ def test_relu2_non_contiguous(dtype, layout):
 def test_relu2_special_values(dtype):
     from sgl_kernel_npu.operators.activation import relu2
 
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     impl, _ = get_test_impls()
     require_test_impl(relu2, impl)
     x = torch.tensor(
