@@ -89,12 +89,60 @@ first layout/format after the output and count checks pass. Generic
 `--csv-path`/`--prof-dir` do not capture child-process results; preserve stdout
 and record device, CANN/provider/torch versions alongside measurements.
 
+## Native A3 kernel (`mega_moe_a3`)
+
+`test_mega_moe_a3.py` validates the in-tree arch22 kernel, which handles the
+provider's symmetric buffer itself and is therefore an interchangeable impl
+(`ascendc_a3`) rather than a `torch_native` reference. The provider is the
+accuracy authority for it, and the same two-layer split as above applies:
+
+- Exact invariants, asserted in the worker: output shape/dtype, finiteness,
+  inactive rows exactly zero, and `expert_token_nums` equal both to the
+  provider's counts and to a routing histogram gathered from the ids.
+- Tolerances, asserted in pytest and handed to the worker on the command line so
+  only one place defines them: `rel_rms <= 1e-2` plus elementwise `rtol=1e-2`
+  with `atol` at 5% of the provider RMS. The comment above the constants derives
+  the bound from the kernel's single arithmetic difference, the bf16 store of the
+  activation before quantizing.
+- Cost: `test_device_cost_against_provider` times both paths on identical inputs
+  and prints `provider us / native us / speedup`. It has no default threshold, so
+  a run on a shared host reports numbers instead of failing; set
+  `SGL_MEGA_MOE_A3_MIN_SPEEDUP=<x>` to gate on the ratio.
+- Device-free design cases stay in the same file: quantization rule, the four
+  activation formulas and their codes, the window layout cross-checked against
+  `tests/csrc/mega_moe_a3/test_layout.cpp`, the rank-agreement key, and the torch
+  reference against a dense per-pair implementation.
+
+The matrix covers the GLM-5.3-flash decode geometry at EP4/EP8/EP16, one token
+up to a full capacity, skewed routing, spread masks, all-masked and all-zero
+inputs, a zero routing weight, top-k 1 and 8, `inter == hidden`, the minimum
+shape, activations with and without clamp, a 4096-row case that needs several
+2048-row batches, and the `gelu` fallback contract.
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0,1,2,3 python -m pytest -m extra_checks -v -s \
+  tests/python/operators/moe/test_mega_moe_a3.py
+```
+
 ## Validation status
 
 A5 accuracy and interface tests passed, as reported in [PR #928](https://github.com/sgl-project/sgl-kernel-npu/pull/928).
 A3 correctness and hardware performance measurements remain pending. The
 multi-NPU tests are opt-in through `-m extra_checks`; this contribution does
 not add or modify GitHub workflows.
+
+## 中文说明：自研 A3 算子
+
+`test_mega_moe_a3.py` 校验 arch22 自研算子。它自己处理 provider 的对称通信 buffer，
+因此是可互换的 impl（`ascendc_a3`），不需要 `torch_native` 参考。精度基准是 provider，
+仍按两层划分：可精确判定的不变量（形状、dtype、无 NaN/Inf、mask 无效行严格为 0、
+`expert_token_nums` 与 provider 及独立路由直方图完全相等）由 worker 断言；容差判定
+（`rel_rms <= 1e-2` 与逐元素 `rtol=1e-2`、`atol=5%` provider RMS）只在 pytest 里定义，
+并通过命令行传给 worker，避免两处阈值漂移。性能用例在同输入下分别计时两条路径并打印
+`provider us / native us / speedup`；默认不设门槛，需要断言时设
+`SGL_MEGA_MOE_A3_MIN_SPEEDUP`。同一文件还包含无需设备的用例：量化公式、四种激活公式与
+编码、窗口布局（与 C++ 布局单测交叉验证）、rank 一致性键，以及 torch 参考与稠密实现
+的等价性。
 
 ## 中文说明
 

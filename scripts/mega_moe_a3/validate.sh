@@ -2,10 +2,14 @@
 # Device validation of the native A3 MegaMoE kernel (run on the A3 host).
 #
 #   1. build a wheel that contains only mega_moe_a3 and install it
-#   2. run the correctness / latency worker for a set of shapes
-#   3. collect the JSON summaries in $OUT_DIR
+#   2. smoke-run one configuration through the worker, for fast feedback
+#   3. run the pytest matrix, which compares every case against the provider
 #
 # Usage: scripts/mega_moe_a3/validate.sh [NPU_PER_NODE] [OUT_DIR]
+#
+# The tolerances and the case list live in the test file only; this script does
+# not restate them. Results land in $OUT_DIR: the pytest CSV, the smoke-run JSON
+# and every log.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 NPROC="${1:-8}"
@@ -25,21 +29,23 @@ fi
 echo "installing $wheel"
 pip install --force-reinstall --no-deps "$wheel"
 
-run() {
-  local name="$1"; shift
-  echo "=== ${name}"
-  torchrun --standalone --nnodes=1 --nproc-per-node="${NPROC}" \
-    tests/python/operators/moe/mega_moe_a3_worker.py --json-out "${OUT_DIR}/${name}.json" "$@" \
-    2>&1 | tee "${OUT_DIR}/${name}.log" | tail -60
-}
+# Smoke run: one decoded token on $NPROC ranks. A structural problem shows up
+# here in seconds instead of after the full matrix.
+echo "=== smoke: one token on ${NPROC} ranks"
+HCCL_BUFFSIZE=512 torchrun --standalone --nnodes=1 --nproc-per-node="${NPROC}" \
+  tests/python/operators/moe/mega_moe_a3_worker.py \
+  --tokens 1 --iters 20 --label smoke-t1 \
+  --rtol 1e-2 --atol-rms 5e-2 \
+  --json-out "${OUT_DIR}/smoke_t1.json" \
+  2>&1 | tee "${OUT_DIR}/smoke_t1.log" | tail -40
 
-run glm53_flash_decode_t1 --tokens 1  --iters 50
-run glm53_flash_decode_t6 --tokens 6  --iters 50 --timing
-run glm53_flash_decode_t32 --tokens 32 --iters 50
-run glm53_flash_decode_t96 --tokens 96 --iters 50
-run glm53_flash_skew_t96 --tokens 96 --skew 0.9 --iters 50
-run swiglustep --tokens 6 --activation swiglustep --clamp 7.0 --iters 10
-run shape_h512_i512 --hidden 512 --inter 512 --topk 2 --num-experts $((8 * NPROC)) --tokens 5 --capacity 16 --iters 10
+# Full matrix. Cases that need more ranks than this host has report as skips.
+echo "=== matrix"
+python -m pytest -m extra_checks -v -s -rs \
+  tests/python/operators/moe/test_mega_moe_a3.py \
+  --csv-path "${OUT_DIR}/summary.csv" \
+  2>&1 | tee "${OUT_DIR}/pytest.log" | tail -120
 
 echo
-echo "Summaries written to ${OUT_DIR}/. Please send back the *.json and *.log files."
+echo "Results in ${OUT_DIR}/: summary.csv, smoke_t1.json, pytest.log, smoke_t1.log"
+echo "Please send back summary.csv, pytest.log and the smoke JSON/log files."

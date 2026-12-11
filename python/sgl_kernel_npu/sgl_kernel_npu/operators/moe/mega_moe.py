@@ -25,12 +25,19 @@ _ARCH22 = frozenset({Generation.ARCH22})
 
 # ``SGL_MEGA_MOE_A3_NATIVE=auto`` makes ``impl="auto"`` the native A3 kernel
 # (``torch.ops.npu.mega_moe_a3``) on arch22, with provider fallback. The default
-# keeps the provider for both generations.
+# keeps the provider for both generations. ``impl="ascendc_a3"`` selects the
+# native kernel explicitly, independently of that variable.
 try:
-    from ...implementation.ascendc_a3.mega_moe_a3 import native_mode
+    from ...implementation.ascendc_a3.mega_moe_a3 import (
+        MegaMoeA3NotSupported,
+        native_mode,
+    )
 
+    _NATIVE_MODULE = True
     _NATIVE_AUTO = native_mode() == "auto"
 except ImportError:  # pragma: no cover - the implementation package is optional
+    MegaMoeA3NotSupported = None
+    _NATIVE_MODULE = False
     _NATIVE_AUTO = False
 _AUTO_GENERATIONS = _SUPPORTED_GENERATIONS - _ARCH22 if _NATIVE_AUTO else _SUPPORTED_GENERATIONS
 
@@ -49,7 +56,7 @@ def _ascendc_a3_impl(*args: Any, **kwargs: Any):
 
     import warnings
 
-    from ...implementation.ascendc_a3.mega_moe_a3 import MegaMoeA3NotSupported, run
+    from ...implementation.ascendc_a3.mega_moe_a3 import run
 
     try:
         return run(*args, **kwargs)
@@ -63,10 +70,18 @@ def _ascendc_a3_impl(*args: Any, **kwargs: Any):
     return mega_moe_fn(*args, **kwargs)
 
 
-if _NATIVE_AUTO:
-    _ascendc_a3_impl = register_impl("moe.mega_moe", "auto", supported_generations=_ARCH22)(
-        register_impl("moe.mega_moe", "ascendc_a3", supported_generations=_ARCH22)(_ascendc_a3_impl)
-    )
+# ``ascendc_a3`` is addressable on arch22 whether or not the environment switched
+# ``auto`` to it, so tests and callers select the kernel with ``impl="ascendc_a3"``
+# instead of depending on import-time environment order. It only exists when the
+# wheel carries the native module.
+if _NATIVE_MODULE:
+    _ascendc_a3_impl = register_impl(
+        "moe.mega_moe", "ascendc_a3", supported_generations=_ARCH22
+    )(_ascendc_a3_impl)
+    if _NATIVE_AUTO:
+        _ascendc_a3_impl = register_impl(
+            "moe.mega_moe", "auto", supported_generations=_ARCH22
+        )(_ascendc_a3_impl)
 
 
 @register_operator("moe.mega_moe")
@@ -75,6 +90,8 @@ def mega_moe(*args: Any, impl: str = "auto", **kwargs: Any):
 
     auto selects cann_ops_transformer (CANN 9.2), or the native A3 kernel on
     arch22 when SGL_MEGA_MOE_A3_NATIVE=auto is set at import time.
+    ascendc_a3 (arch22 only) selects the native kernel explicitly; the same
+    provider is its fallback for calls outside the kernel's limits.
 
     Forward provider arguments unchanged: x [T,H], topk_ids/topk_weights [T,K],
     per-expert l1_weights/l2_weights and a live sym_buffer. Optional scales,
