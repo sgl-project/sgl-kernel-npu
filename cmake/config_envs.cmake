@@ -13,31 +13,41 @@ import torch
 import torch_npu
 import pybind11
 
-print(os.path.realpath(os.path.dirname(torch.__file__)))
-print(os.path.realpath(os.path.dirname(torch_npu.__file__)))
-print(os.path.realpath(os.path.dirname(pybind11.__file__)))
-print(torch.compiled_with_cxx11_abi())
-print(torch.__version__)
+print()
+print('__SGL_ENV_FIELD__:TORCH_DIR=', os.path.realpath(os.path.dirname(torch.__file__)), sep='')
+print('__SGL_ENV_FIELD__:TORCH_NPU_DIR=', os.path.realpath(os.path.dirname(torch_npu.__file__)), sep='')
+print('__SGL_ENV_FIELD__:PYBIND11_DIR=', os.path.realpath(os.path.dirname(pybind11.__file__)), sep='')
+print('__SGL_ENV_FIELD__:TORCH_API_ENABLED=', torch.compiled_with_cxx11_abi(), sep='')
+print('__SGL_ENV_FIELD__:TORCH_VERSION=', torch.__version__, sep='')
         "
         RESULT_VARIABLE EXEC_RESULT
         OUTPUT_VARIABLE OUTPUT_ENV_DEFINES
-        OUTPUT_STRIP_TRAILING_WHITESPACE)
+        ERROR_VARIABLE EXEC_ERROR)
 
+set(torch_probe_error "")
 if(NOT EXEC_RESULT STREQUAL "0")
-    message(FATAL_ERROR "The build Python must provide torch, torch_npu and pybind11")
+    set(torch_probe_error "Torch build environment probe failed (${EXEC_RESULT})")
+else()
+    # Read only labeled lines so Python startup logs and spaces in paths are harmless.
+    set(missing_fields)
+    foreach(field IN ITEMS TORCH_DIR TORCH_NPU_DIR PYBIND11_DIR TORCH_API_ENABLED TORCH_VERSION)
+        string(REGEX MATCH "(^|\n)__SGL_ENV_FIELD__:${field}=([^\r\n]+)" record "${OUTPUT_ENV_DEFINES}")
+        if(record)
+            set(${field} "${CMAKE_MATCH_2}")
+        else()
+            list(APPEND missing_fields "${field}")
+        endif()
+    endforeach()
+    if(missing_fields)
+        list(JOIN missing_fields ", " missing_fields)
+        set(torch_probe_error "Torch build environment probe did not report ${missing_fields}")
+    endif()
 endif()
 
-# Use one field per line so paths can contain spaces.
-string(REPLACE "\n" ";" env_fields "${OUTPUT_ENV_DEFINES}")
-list(LENGTH env_fields field_count)
-if(NOT field_count EQUAL 5)
-    message(FATAL_ERROR "Expected five fields from the Torch build environment probe")
+if(torch_probe_error)
+    message(FATAL_ERROR
+        "${torch_probe_error}\nPython stderr:\n${EXEC_ERROR}\nPython stdout:\n${OUTPUT_ENV_DEFINES}")
 endif()
-list(GET env_fields 0 TORCH_DIR)
-list(GET env_fields 1 TORCH_NPU_DIR)
-list(GET env_fields 2 PYBIND11_DIR)
-list(GET env_fields 3 TORCH_API_ENABLED)
-list(GET env_fields 4 TORCH_VERSION)
 
 message(STATUS "SOC_VERSION=${SOC_VERSION}")
 message(STATUS "TORCH_DIR=${TORCH_DIR}")

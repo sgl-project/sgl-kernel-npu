@@ -6,7 +6,7 @@ SGLang-Kernel-NPU provides NPU inference operators for [SGLang](https://github.c
 
 ## Build and install the operator wheel
 
-Use the **repository-root `setup.py`** to build `sgl-kernel-npu`. Start in the repository root on Linux with the CANN development toolkit, a C++17 compiler, CMake 3.20 or newer, and a Python build environment with matching PyTorch and `torch_npu`. The example uses a common toolkit location and targets **arch 2201**. For **arch 3510**, use `--arch-version 3510`.
+Use the **repository-root `setup.py`** to build `sgl-kernel-npu`. Start in the repository root on Linux with the CANN development toolkit, CMake 3.20 or newer, and a Python build environment with matching PyTorch and `torch_npu`. The host compiler must support C++17 for PyTorch versions before 2.14 and C++20 for PyTorch 2.14 or newer. The example uses a common toolkit location and targets **arch 2201**. For **arch 3510**, use `--arch-version 3510`.
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh

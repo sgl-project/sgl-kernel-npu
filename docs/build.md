@@ -8,7 +8,7 @@ Use the [repository-root `setup.py`](../setup.py) to build the `sgl-kernel-npu` 
 
 ## Build a wheel
 
-Start in the repository root on Linux. Initialize the CANN development toolkit installed on your build host. The example uses one common installation path. You need CMake 3.20 or newer and a C++17 compiler. For a wheel, use a Python environment with matching PyTorch and `torch_npu`, Python development headers, `setuptools` and `wheel`. The [release workflow](../.github/workflows/build_and_release.yml) shows the project's build environment and dependency setup.
+Start in the repository root on Linux. Initialize the CANN development toolkit installed on your build host. The example uses one common installation path. You need CMake 3.20 or newer and a host compiler that supports C++17 for PyTorch versions before 2.14 or C++20 for PyTorch 2.14 or newer. For a wheel, use a Python environment with matching PyTorch and `torch_npu`, Python development headers, `setuptools` and `wheel`. The [release workflow](../.github/workflows/build_and_release.yml) shows the project's build environment and dependency setup.
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
