@@ -241,6 +241,13 @@ ge::graphStatus TilingCausalConv1d(gert::TilingContext *context)
     const bool hasCacheIndices = HasElements(context, 5);
     const bool hasInitialState = HasElements(context, 6);
     const bool hasNumAccept = HasElements(context, 7);
+    const auto *queryDesc = context->GetOptionalInputDesc(4);
+    const auto *cacheDesc = context->GetOptionalInputDesc(5);
+    const bool queryInt32 = queryDesc && HasElements(context, 4) && queryDesc->GetDataType() == ge::DT_INT32;
+    const bool cacheInt32 = cacheDesc && hasCacheIndices && cacheDesc->GetDataType() == ge::DT_INT32;
+    if (queryInt32 != cacheInt32 || (queryInt32 && (inputMode != 0 || runMode != CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE))) {
+        return ge::GRAPH_FAILED;
+    }
 
     platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());
     const int32_t maxAivCore = static_cast<int32_t>(platform.GetCoreNumAiv());
@@ -248,6 +255,7 @@ ge::graphStatus TilingCausalConv1d(gert::TilingContext *context)
     ComputeTilingData(dim, cuSeqlen, seqLen, batch, inputMode, width, state.GetDim(1), state.GetDim(0), activationMode,
                       padSlotId, hasBias, hasCacheIndices, hasInitialState, hasNumAccept, dtype == ge::DT_BF16,
                       maxAivCore, runMode, tilingData);
+    tilingData.useInt32Indices = queryInt32;
     const int64_t totalBlocks = runMode == CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE
                                     ? tilingData.batch * tilingData.baseDimCnt
                                     : tilingData.tokenBlockCnt * tilingData.baseDimCnt;

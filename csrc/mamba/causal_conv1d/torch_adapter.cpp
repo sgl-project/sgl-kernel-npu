@@ -23,6 +23,11 @@ bool HasElements(const c10::optional<at::Tensor> &tensor)
     return tensor.has_value() && tensor->defined() && tensor->numel() > 0;
 }
 
+bool IsContiguousInt32Index(const at::Tensor &tensor)
+{
+    return tensor.scalar_type() == at::kInt && tensor.dim() == 1 && tensor.is_contiguous();
+}
+
 // Legacy metadata/bias pointers are read as dense spans after the original dtype
 // conversion, regardless of their Tensor strides. Do not add a contiguous copy.
 std::shared_ptr<aclTensor> raw_pointer_descriptor(const at::Tensor &tensor, aclDataType dtype)
@@ -93,11 +98,14 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
     const bool hasCache = HasElements(cache_indices);
     const bool hasInitial = HasElements(has_initial_state);
     const bool hasAccepted = HasElements(num_accepted_tokens);
+    // A strided int32 view must still follow the legacy conversion before raw-pointer access.
+    const bool useInt32Indices = inputMode == 0 && run_mode == 1 && hasQuery && hasCache &&
+                                 IsContiguousInt32Index(*query_start_loc) && IsContiguousInt32Index(*cache_indices);
     auto y = at::empty_like(x);
     at::Tensor biasTensor, queryTensor, cacheTensor, initialTensor, acceptedTensor;
     if (hasBias) biasTensor = *bias;
-    if (hasQuery) queryTensor = query_start_loc->to(at::kLong);
-    if (hasCache) cacheTensor = cache_indices->to(at::kLong);
+    if (hasQuery) queryTensor = useInt32Indices ? *query_start_loc : query_start_loc->to(at::kLong);
+    if (hasCache) cacheTensor = useInt32Indices ? *cache_indices : cache_indices->to(at::kLong);
     if (hasInitial) initialTensor = has_initial_state->to(at::kLong);
     if (hasAccepted) acceptedTensor = num_accepted_tokens->to(at::kInt);
 
@@ -111,8 +119,9 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
     auto weightDesc = sgl_cann::tensor_descriptor(weight, aclDtype);
     auto stateDesc = sgl_cann::tensor_descriptor(conv_states, aclDtype);
     auto biasDesc = hasBias ? raw_pointer_descriptor(biasTensor, aclDtype) : std::shared_ptr<aclTensor>{};
-    auto queryDesc = hasQuery ? raw_pointer_descriptor(queryTensor, ACL_INT64) : std::shared_ptr<aclTensor>{};
-    auto cacheDesc = hasCache ? raw_pointer_descriptor(cacheTensor, ACL_INT64) : std::shared_ptr<aclTensor>{};
+    const auto indexDtype = useInt32Indices ? ACL_INT32 : ACL_INT64;
+    auto queryDesc = hasQuery ? raw_pointer_descriptor(queryTensor, indexDtype) : std::shared_ptr<aclTensor>{};
+    auto cacheDesc = hasCache ? raw_pointer_descriptor(cacheTensor, indexDtype) : std::shared_ptr<aclTensor>{};
     auto initialDesc = hasInitial ? raw_pointer_descriptor(initialTensor, ACL_INT64) : std::shared_ptr<aclTensor>{};
     auto acceptedDesc = hasAccepted ? raw_pointer_descriptor(acceptedTensor, ACL_INT32) : std::shared_ptr<aclTensor>{};
     auto yDesc = sgl_cann::tensor_descriptor(y, aclDtype);

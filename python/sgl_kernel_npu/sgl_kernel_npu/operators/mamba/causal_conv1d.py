@@ -124,11 +124,10 @@ def causal_conv1d(
         conv_states: Mutable contiguous Tensor [slots,S,D], same dtype as x;
             each live slot holds at least K-1 history rows.
         bias: Optional Tensor [D], same dtype as x; defaults to None.
-        query_start_loc: Optional Tensor [B+1] of packed token boundaries,
-            converted to int64; defaults to None. Required for 2D x in both modes,
-            ignored for 3D x.
-        cache_indices: Optional Tensor [B], converted to int64; defaults to
-            None (sequence b uses slot b).
+        query_start_loc: Optional Tensor [B+1] of packed token boundaries.
+            Defaults to None. Required for 2D x in both modes, ignored for 3D x.
+        cache_indices: Optional Tensor [B]. Defaults to None (sequence b uses
+            slot b).
         has_initial_state: Optional Tensor [B], converted to int64; nonzero
             makes prefill read history. Defaults to None (zero history),
             ignored by update.
@@ -145,7 +144,10 @@ def causal_conv1d(
 
     All tensors share a device (NPU for ascendc). Empty optional tensors count
     as absent. State writes store raw input/history, preserving unused rows.
-    Optional metadata/bias use dense physical spans after dtype conversion.
+    For packed update on ascendc, both index tensors are read directly when
+    they are contiguous 1D int32 tensors. On its general path, ascendc converts
+    present index tensors to int64. Optional ascendc metadata and bias use
+    dense physical spans after any dtype conversion.
     See the API page for speculative history selection and writeback.
     """
     return get_impl_by_name("mamba.causal_conv1d", impl)(
