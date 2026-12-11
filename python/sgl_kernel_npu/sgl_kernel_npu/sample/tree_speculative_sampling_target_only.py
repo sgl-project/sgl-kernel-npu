@@ -4,7 +4,7 @@ import triton.language as tl
 from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["threshold_single", "threshold_acc", "vocab_size"])
 def _tree_target_only_accept_kernel(
     predicts,
     accept_index,
@@ -21,10 +21,11 @@ def _tree_target_only_accept_kernel(
     threshold_acc,
     num_draft_tokens: tl.constexpr,
     num_speculative_tokens: tl.constexpr,
-    vocab_size: tl.constexpr,
+    vocab_size,
 ):
-    req_idx = tl.program_id(0)
+    req_idx = tl.program_id(0).to(tl.int64)
     row_offset = req_idx * num_draft_tokens
+    vocab64 = vocab_size.to(tl.int64)
 
     cur_prob_row = tl.full((), 0, tl.int64)
     cur_node = tl.full((), 0, tl.int64)
@@ -52,7 +53,7 @@ def _tree_target_only_accept_kernel(
             if (path_active == 1) & (accepted_at_depth == 0) & (cur_node != -1):
                 draft_token = tl.load(candidates + row_offset + cur_node).to(tl.int64)
                 draft_idx = tl.load(retrive_index + row_offset + cur_node).to(tl.int64)
-                prob_offset = (row_offset + cur_prob_row) * vocab_size + draft_token
+                prob_offset = (row_offset + cur_prob_row) * vocab64 + draft_token
                 target_prob_single = tl.load(target_probs + prob_offset).to(tl.float32)
                 prob_acc += target_prob_single
 
@@ -92,30 +93,40 @@ def _tree_target_only_accept_kernel(
     tl.store(metadata + metadata_offset + 1, last_accepted_idx)
 
 
-@triton.jit
+@triton.jit(
+    do_not_specialize=[
+        "batch_size",
+        "num_draft_tokens",
+        "vocab_size",
+        "num_vocab_blocks",
+    ]
+)
 def _tree_target_only_block_sum_kernel(
     target_probs,
     rejected_probs,
     metadata,
     block_sums,
-    batch_size: tl.constexpr,
-    num_draft_tokens: tl.constexpr,
-    vocab_size: tl.constexpr,
+    batch_size,
+    num_draft_tokens,
+    vocab_size,
     vocab_block_size: tl.constexpr,
-    num_vocab_blocks: tl.constexpr,
+    num_vocab_blocks,
 ):
     program_idx = tl.program_id(0)
     num_programs = tl.num_programs(0)
     total_blocks = batch_size * num_vocab_blocks
+    vocab64 = vocab_size.to(tl.int64)
+    draft64 = num_draft_tokens.to(tl.int64)
+    nvb64 = num_vocab_blocks.to(tl.int64)
 
     for flat_block_idx in tl.range(program_idx, total_blocks, num_programs):
-        req_idx = flat_block_idx // num_vocab_blocks
+        req_idx = (flat_block_idx // num_vocab_blocks).to(tl.int64)
         block_idx = flat_block_idx % num_vocab_blocks
         vocab_offsets = block_idx * vocab_block_size + tl.arange(0, vocab_block_size)
         vocab_mask = vocab_offsets < vocab_size
 
         target_row = tl.load(metadata + req_idx * 2).to(tl.int64)
-        probs_offset = (req_idx * num_draft_tokens + target_row) * vocab_size
+        probs_offset = (req_idx * draft64 + target_row) * vocab64
         target = tl.load(
             target_probs + probs_offset + vocab_offsets,
             mask=vocab_mask,
@@ -128,10 +139,10 @@ def _tree_target_only_block_sum_kernel(
         ).to(tl.float32)
         residual = tl.maximum(target - rejected, 0.0)
         block_sum = tl.sum(residual, axis=0)
-        tl.store(block_sums + req_idx * num_vocab_blocks + block_idx, block_sum)
+        tl.store(block_sums + req_idx * nvb64 + block_idx, block_sum)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["num_draft_tokens", "vocab_size", "num_vocab_blocks"])
 def _tree_target_only_sample_kernel(
     predicts,
     target_probs,
@@ -139,13 +150,16 @@ def _tree_target_only_sample_kernel(
     metadata,
     block_sums,
     uniform_samples_for_final_sampling,
-    num_draft_tokens: tl.constexpr,
-    vocab_size: tl.constexpr,
+    num_draft_tokens,
+    vocab_size,
     vocab_block_size: tl.constexpr,
-    num_vocab_blocks: tl.constexpr,
+    num_vocab_blocks,
     pad_num_vocab_blocks: tl.constexpr,
 ):
-    req_idx = tl.program_id(0)
+    req_idx = tl.program_id(0).to(tl.int64)
+    vocab64 = vocab_size.to(tl.int64)
+    draft64 = num_draft_tokens.to(tl.int64)
+    nvb64 = num_vocab_blocks.to(tl.int64)
     metadata_offset = req_idx * 2
     target_row = tl.load(metadata + metadata_offset).to(tl.int64)
     output_idx = tl.load(metadata + metadata_offset + 1).to(tl.int64)
@@ -153,7 +167,7 @@ def _tree_target_only_sample_kernel(
     block_offsets = tl.arange(0, pad_num_vocab_blocks)
     block_mask = block_offsets < num_vocab_blocks
     sums = tl.load(
-        block_sums + req_idx * num_vocab_blocks + block_offsets,
+        block_sums + req_idx * nvb64 + block_offsets,
         mask=block_mask,
         other=0.0,
     ).to(tl.float32)
@@ -170,7 +184,7 @@ def _tree_target_only_sample_kernel(
     local_offsets = tl.arange(0, vocab_block_size)
     vocab_offsets = selected_block * vocab_block_size + local_offsets
     vocab_mask = vocab_offsets < vocab_size
-    probs_offset = (req_idx * num_draft_tokens + target_row) * vocab_size
+    probs_offset = (req_idx * draft64 + target_row) * vocab64
     target_probs_block = tl.load(
         target_probs + probs_offset + vocab_offsets,
         mask=vocab_mask,
