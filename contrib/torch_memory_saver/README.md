@@ -105,5 +105,16 @@ python contrib/torch_memory_saver/test/cpu_backup.py  torch
 python contrib/torch_memory_saver/test/rl_example.py  torch
 ```
 
+### Pause synchronization regression
+
+```bash
+# One idle chip
+ASCEND_RT_VISIBLE_DEVICES=0 python contrib/torch_memory_saver/test/test_pause.py
+
+# Two ranks, one idle chip per rank
+ASCEND_RT_VISIBLE_DEVICES=0,1 HCCL_NPU_SOCKET_PORT_RANGE=auto HCCL_HOST_SOCKET_PORT_RANGE=auto \
+  torchrun --standalone --nproc-per-node=2 contrib/torch_memory_saver/test/test_pause.py
+```
+
 ### FAQ
 1. Since PTA accesses aclrtMallocAlign32 via dlopen + dlsym, it is not possible to override this interface using LD_PRELOAD. As a result, the preload mode and the feature of releasing activation value memory in graph mode are currently unsupported. This functionality is under development.
