@@ -117,3 +117,19 @@ fused_quant_scatter_copy_sparse_flash_attention_v2(
 )
 assert result.shape == (1, 8, 512)
 ```
+
+## validate_fused_fp8_kv_layout
+
+`validate_fused_fp8_kv_layout(*, kv_lora_rank: int, qk_rope_head_dim: int, index_head_dim: int, page_size: int) -> None`
+
+在 arch35 上分配 FP8 KV 池前，可用此函数检查 Copy-SFA 和量化 LIM 所需的布局。Copy-SFA 要求 NoPE 和 RoPE 维度分别为 512 和 64，LIM 要求索引维度为 128，二者每页均为 128 个 token。校验通过时返回 `None`，任一参数不匹配时抛出 `ValueError`。
+
+```python
+from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+    validate_fused_fp8_kv_layout,
+)
+
+validate_fused_fp8_kv_layout(
+    kv_lora_rank=512, qk_rope_head_dim=64, index_head_dim=128, page_size=128
+)
+```
