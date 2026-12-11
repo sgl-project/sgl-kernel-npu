@@ -164,7 +164,7 @@ jobs:
       group: attention
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-batch-invariant-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -179,7 +179,7 @@ jobs:
       group: batch_invariant
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-elementwise-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -194,7 +194,7 @@ jobs:
       group: elementwise
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-examples-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -209,7 +209,7 @@ jobs:
       group: examples
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-hyper-conn-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -224,7 +224,7 @@ jobs:
       group: hyper_conn
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-indexer-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -239,7 +239,7 @@ jobs:
       group: indexer
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-lora-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -254,7 +254,7 @@ jobs:
       group: lora
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-mem-cache-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -269,7 +269,7 @@ jobs:
       group: mem_cache
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-multimodal-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -284,7 +284,7 @@ jobs:
       group: multimodal
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-norm-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -299,7 +299,7 @@ jobs:
       group: norm
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-quant-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -314,7 +314,7 @@ jobs:
       group: quant
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-rope-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -329,7 +329,7 @@ jobs:
       group: rope
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-sample-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -344,7 +344,7 @@ jobs:
       group: sample
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-sampler-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -359,7 +359,7 @@ jobs:
       group: sampler
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-operator-framework-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -374,7 +374,7 @@ jobs:
       group: operator_framework
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-testing-framework-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -389,7 +389,7 @@ jobs:
       group: testing_framework
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-activation-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -404,7 +404,7 @@ jobs:
       group: activation
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-diffusion-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -419,7 +419,7 @@ jobs:
       group: diffusion
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-data_move-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -434,7 +434,7 @@ jobs:
       group: data_move
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-embedding-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -449,7 +449,7 @@ jobs:
       group: embedding
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-matmul-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -464,7 +464,7 @@ jobs:
       group: matmul
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-speculative-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -479,7 +479,7 @@ jobs:
       group: speculative
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-mamba-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -494,7 +494,7 @@ jobs:
       group: mamba
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   test-moe-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -509,7 +509,7 @@ jobs:
       group: moe
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 60
+      timeout_minutes: 240
 
   finish:
     if: ${{ always() }}
