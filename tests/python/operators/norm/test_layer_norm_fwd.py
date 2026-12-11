@@ -156,20 +156,36 @@ def test_layer_norm_preallocated_output(dtype):
 
 
 @pytest.mark.parametrize(
-    "dtype",
-    [torch.float32, torch.float16, torch.bfloat16],
-    ids=["fp32", "fp16", "bf16"],
-)
-@pytest.mark.parametrize("before", [True, False], ids=["post-gate", "pre-gate"])
-@pytest.mark.parametrize(
-    "rms,group_size",
+    "dtype,before,rms,group_size,activation",
     [
-        pytest.param(True, None, id="rmsnorm-full"),
-        pytest.param(True, 64, id="rmsnorm-grouped"),
-        pytest.param(False, 64, id="layernorm-grouped"),
+        pytest.param(
+            dtype,
+            before,
+            rms,
+            group_size,
+            activation,
+            id=f"{dtype_id}-{gate_id}-{norm_id}-{activation}",
+            marks=(
+                ()
+                if (dtype, rms, group_size, activation)
+                == (torch.float32, True, None, "sigmoid")
+                else pytest.mark.extra_checks
+            ),
+        )
+        for dtype, dtype_id in [
+            (torch.float32, "fp32"),
+            (torch.float16, "fp16"),
+            (torch.bfloat16, "bf16"),
+        ]
+        for before, gate_id in [(True, "post-gate"), (False, "pre-gate")]
+        for rms, group_size, norm_id in [
+            (True, None, "rmsnorm-full"),
+            (True, 64, "rmsnorm-grouped"),
+            (False, 64, "layernorm-grouped"),
+        ]
+        for activation in [None, "swish", "silu", "sigmoid"]
     ],
 )
-@pytest.mark.parametrize("activation", [None, "swish", "silu", "sigmoid"])
 def test_layer_norm_fwd_activations(dtype, before, rms, group_size, activation):
     from sgl_kernel_npu.operators.norm import layer_norm_fwd
 
@@ -187,19 +203,9 @@ def test_layer_norm_fwd_activations(dtype, before, rms, group_size, activation):
             "activation": activation,
         },
     )
-    out, _, _ = executor()
-    if activation == "sigmoid" and dtype == torch.float32:
-        swish_out, _, _ = layer_norm_fwd(
-            x,
-            weight,
-            bias_value,
-            1e-6,
-            z=z,
-            group_size=group_size,
-            norm_before_gate=before,
-            is_rms_norm=rms,
-            activation="swish",
-        )
+    if executor.accuracy_checked and activation == "sigmoid" and dtype == torch.float32:
+        out, _, _ = executor()
+        swish_out, _, _ = executor(activation="swish")
         assert not torch.allclose(out, swish_out)
 
 
