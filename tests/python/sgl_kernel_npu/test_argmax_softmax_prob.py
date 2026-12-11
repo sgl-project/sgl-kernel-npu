@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 import torch
 from sgl_kernel_npu.sample.argmax_softmax_prob import argmax_softmax_prob_fused
@@ -62,5 +64,20 @@ def test_ties_keep_the_lower_index():
     assert torch.equal(argmax, torch.full((4,), 100, dtype=torch.int64, device="npu"))
 
 
+def test_fully_masked_tiles_before_finite_logits():
+    # A fixed tile width puts the first finite logits after two masked tiles.
+    logits = torch.full((3, 384), float("-inf"))
+    logits[0, 259] = logits[0, 270] = 2.0
+    logits[2, 11] = logits[2, 263] = 1.0
+    ref_argmax, ref_prob = argmax_softmax_prob_golden(logits)
+
+    argmax, prob = argmax_softmax_prob_fused(logits.npu(), block_v=128)
+
+    torch.testing.assert_close(argmax.cpu(), ref_argmax, rtol=0, atol=0)
+    torch.testing.assert_close(
+        prob.cpu(), ref_prob, rtol=1e-6, atol=1e-6, equal_nan=True
+    )
+
+
 if __name__ == "__main__":
-    pytest.main([__file__, "-q"])
+    raise SystemExit(pytest.main([__file__, "-q", *sys.argv[1:]]))
