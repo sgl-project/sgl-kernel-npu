@@ -2,6 +2,7 @@
 
 import torch
 
+from ...utils.norm_utils import SUPPORTED_GATE_ACTIVATIONS, validate_gate_activation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
@@ -78,7 +79,6 @@ def _torch_native_impl(
         if return_stats
         else None
     )
-    # activation is accepted but ignored by the original kernel; gating is always SiLU.
     _torch_native_fn(
         x.reshape(rows, groups, size),
         weight.reshape(1, groups, size),
@@ -90,6 +90,7 @@ def _torch_native_impl(
         eps,
         norm_before_gate,
         is_rms_norm,
+        activation,
     )
     return output, mean, rstd
 
@@ -110,17 +111,19 @@ def layer_norm_fwd(
     *,
     impl="auto",
 ):
-    """Grouped LayerNorm or RMSNorm with optional affine bias and SiLU gating.
+    """Grouped LayerNorm or RMSNorm with optional affine bias and gating.
 
     x is [rows, hidden]; group_size defaults to hidden and must divide it.
     When norm_before_gate is True, gate the affine-normalized output; otherwise
-    gate x before computing normalization statistics. The legacy activation
-    argument is accepted but ignored: the kernel always uses SiLU for z.
+    gate x before computing normalization statistics. activation selects the
+    gate function for z ("swish", "silu", or "sigmoid"; None defaults to
+    "swish").
 
     Return (out, mean, rstd), with FP32 statistics flattened in group-major
     order. mean is None for RMSNorm. Both statistics are None when
     return_stats=False. A supplied out is written in place and
     returned by identity. impl selects auto (Triton), triton, or torch_native."""
+    activation = validate_gate_activation(activation)
     rows, hidden = x.shape
     size = hidden if group_size is None else group_size
     assert hidden % size == 0
