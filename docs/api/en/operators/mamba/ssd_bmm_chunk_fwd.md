@@ -33,7 +33,7 @@ Tensors reside on the same NPU. Ordinary strided views are supported with the la
 | --- | --- | --- | --- |
 | `a`, `b` | floating Tensor | required | Matching `[B, L, F]` or `[B, L, G, F]`. Dot operands use BF16 if either input is BF16, otherwise FP16 if either is FP16, otherwise FP32. |
 | `chunk_size` | int | required | Positive chunk length `K` |
-| `seq_idx` | integer Tensor | `None` | `[B, L]` request ID per token |
+| `seq_idx` | integer Tensor | `None` | `[B, L]` request ID per token; uint8/16/32/64 or int8/16/32/64, on the same device as `a` |
 | `causal` | bool | `False` | Fifth positional argument. Allows skipping tiles wholly above the diagonal. |
 | `output_dtype` | torch.dtype | `None` | Defaults to `a.dtype`. This is the sixth positional argument, after `causal`. |
 | `impl` | str | `auto` | `auto`, `triton`, or `torch_native` |

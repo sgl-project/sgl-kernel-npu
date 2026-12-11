@@ -33,7 +33,7 @@ def ssd_bmm_chunk_fwd(
 | --- | --- | --- | --- |
 | `a`、`b` | 浮点 Tensor | 必填 | 形状均为 `[B, L, F]` 或 `[B, L, G, F]`。任一输入为 BF16 时点积用 BF16，否则依次选 FP16、FP32。 |
 | `chunk_size` | int | 必填 | 正整数 chunk 长度 `K` |
-| `seq_idx` | 整数 Tensor | `None` | `[B, L]`，逐 token 请求 ID |
+| `seq_idx` | 整数 Tensor | `None` | `[B, L]`，逐 token 请求 ID；支持 uint8/16/32/64、int8/16/32/64，设备与 `a` 相同 |
 | `causal` | bool | `False` | 第五个位置参数，可跳过完全位于对角线上方的 tile。 |
 | `output_dtype` | torch.dtype | `None` | 默认取 `a.dtype`，位于 `causal` 之后，可作为第六个位置参数传入。 |
 | `impl` | str | `auto` | `auto`、`triton` 或 `torch_native` |

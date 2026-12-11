@@ -85,6 +85,8 @@ def ssd_state_passing_fwd(
     batch, nchunks, nheads, dim = states.shape
     if chunk_size is None:
         chunk_size = dA_cumsum.shape[-1]
+    if nchunks > 0 and chunk_size <= 0:
+        raise ValueError("chunk_size must be positive for a nonempty scan")
     assert dA_cumsum.shape == (batch, nheads, nchunks, chunk_size)
     assert not (initial_states is not None and is_cont_batched) or (
         batch == 1 and seq_idx is not None

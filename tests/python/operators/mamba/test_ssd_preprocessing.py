@@ -314,3 +314,74 @@ def test_state_passing_zero_chunks(mode, impl):
     torch.testing.assert_close(
         final, torch.zeros_like(final) if initial is None else initial
     )
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        torch.zeros(1, 3, dtype=torch.int32),
+        torch.zeros(1, 4, dtype=torch.float32),
+        torch.zeros(1, 4, dtype=torch.bool),
+        torch.zeros(1, 4, dtype=torch.complex64),
+        torch.empty(1, 4, dtype=torch.int32, device="meta"),
+    ],
+)
+def test_bmm_rejects_invalid_labels(labels):
+    from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
+
+    a = torch.zeros(1, 4, 8)
+    with pytest.raises(ValueError, match="seq_idx"):
+        ssd_bmm_chunk_fwd(a, a, 4, seq_idx=labels)
+
+
+@pytest.mark.parametrize("chunk_size", [None, 0])
+def test_state_passing_rejects_empty_decay_width(chunk_size):
+    from sgl_kernel_npu.operators.mamba import ssd_state_passing_fwd
+
+    states = torch.zeros(1, 2, 1, 4)
+    decay = torch.zeros(1, 1, 2, 0)
+    with pytest.raises(ValueError, match="chunk_size must be positive"):
+        ssd_state_passing_fwd(states, decay, chunk_size=chunk_size)
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.int8, torch.int16])
+def test_bmm_narrow_integer_labels(dtype):
+    from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
+
+    a = torch.randn(1, 4, 32, device="npu", dtype=torch.float16)
+    labels = torch.tensor([[0, 0, 1, 1]], device="npu", dtype=dtype)
+    actual = ssd_bmm_chunk_fwd(a, a, 4, seq_idx=labels, impl="auto")
+    expected = ssd_bmm_chunk_fwd(a, a, 4, seq_idx=labels, impl="torch_native")
+    torch.testing.assert_close(actual, expected, atol=0.1, rtol=0.01)
+
+
+@pytest.mark.parametrize(
+    "dtype,high", [(torch.uint16, 2**15), (torch.uint32, 2**31), (torch.uint64, 2**63)]
+)
+@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+def test_bmm_wide_unsigned_labels(dtype, high, impl):
+    from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
+
+    values = [0, high + 1, high + 1, high * 2 - 1, 0]
+    labels = torch.tensor([values], dtype=dtype, device="cpu").to("npu")
+    a = torch.ones(1, 5, 32, dtype=torch.float16, device="npu")
+    actual = ssd_bmm_chunk_fwd(
+        a, a, 8, seq_idx=labels, output_dtype=torch.float32, impl=impl
+    )
+    expected = torch.tensor(
+        [[32.0 if i == j else 0.0 for j in values] for i in values], device="cpu"
+    )
+    torch.testing.assert_close(actual[0, 0, :5, :5].cpu(), expected, rtol=0, atol=0)
+    assert torch.count_nonzero(actual[0, 0, 5:, :]) == 0
+    assert torch.count_nonzero(actual[0, 0, :, 5:]) == 0
+
+
+def test_bmm_rejects_quantized_labels():
+    from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
+
+    a = torch.zeros(1, 4, 8, device="cpu")
+    labels = torch.quantize_per_tensor(
+        torch.zeros(1, 4, device="cpu"), 1.0, 0, torch.qint8
+    )
+    with pytest.raises(ValueError, match="integer dtype"):
+        ssd_bmm_chunk_fwd(a, a, 4, seq_idx=labels)

@@ -27,6 +27,10 @@ def chunk_bmm(a, b, chunk_size, seq_idx, output_dtype):
     out = a_blocks @ b_blocks.transpose(-1, -2)
 
     if seq_idx is not None:
+        # torch-npu equality does not support unsigned integers wider than 8 bits.
+        # Converting uint64 to int64 preserves equality, including high-bit values.
+        if seq_idx.dtype in (torch.uint16, torch.uint32, torch.uint64):
+            seq_idx = seq_idx.to(torch.int64)
         seq = F.pad(seq_idx, (0, pad)).reshape(batch, nchunks, chunk_size)
         valid = torch.arange(nchunks * chunk_size, device=a.device) < seqlen
         valid = valid.reshape(nchunks, chunk_size)
