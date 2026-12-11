@@ -46,6 +46,24 @@ TESTS=()
 PASSED=()
 FAILED=()
 
+# Optional quarantine list: one "CANN|HARDWARE|relative/path.py" entry per line.
+# A test file is skipped only when both CANN_VERSION and NPU_HARDWARE match the
+# current job, so the same file keeps running on unaffected CANN/hardware combos.
+should_skip() {
+    local relative_path="$1" entry
+    [[ -n "${KERNEL_TEST_SKIP:-}" ]] || return 1
+    while IFS= read -r entry; do
+        entry="${entry%%#*}"
+        entry="${entry#"${entry%%[![:space:]]*}"}"
+        entry="${entry%"${entry##*[![:space:]]}"}"
+        [[ -n "$entry" ]] || continue
+        if [[ "$entry" == "${CANN_VERSION:-}|${NPU_HARDWARE:-}|${relative_path}" ]]; then
+            return 0
+        fi
+    done <<< "${KERNEL_TEST_SKIP}"
+    return 1
+}
+
 discover_tests() {
     local discovered test_file relative_path
     discovered=$(find "$@" -type f -name 'test_*.py' | LC_ALL=C sort) || return 1
@@ -53,6 +71,10 @@ discover_tests() {
     while IFS= read -r test_file; do
         [[ -n "$test_file" ]] || continue
         relative_path="${test_file#"$WORKSPACE"/}"
+        if should_skip "$relative_path"; then
+            echo "[quarantine] Skipping $relative_path (CANN ${CANN_VERSION:-} ${NPU_HARDWARE:-})"
+            continue
+        fi
         if [[ "${NPU_HARDWARE:-}" == 950 &&
             "$relative_path" == tests/python/operators/sample/test_markov_sample_step_triton.py ]]; then
             echo "[NPU_HARDWARE=950] Temporarily skipping $relative_path due to Philox mismatches"

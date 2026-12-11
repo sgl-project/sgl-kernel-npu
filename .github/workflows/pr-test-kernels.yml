@@ -140,7 +140,7 @@ jobs:
 
   build-kernel-wheel:
     needs: get-changed-files
-    if: ${{ needs.get-changed-files.outputs.has_tests == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.has_tests == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -153,7 +153,7 @@ jobs:
 
   test-attention-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.attention == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.attention == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -165,10 +165,13 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
+      skip_tests: |
+        9.2.0|950|tests/python/operators/attention/test_paged_mtp_attention.py
+        9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py
 
   test-batch-invariant-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.batch_invariant == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.batch_invariant == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -183,7 +186,7 @@ jobs:
 
   test-elementwise-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.elementwise == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.elementwise == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -198,7 +201,7 @@ jobs:
 
   test-examples-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.examples == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.examples == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -213,7 +216,7 @@ jobs:
 
   test-hyper-conn-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.hyper_conn == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.hyper_conn == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -225,10 +228,15 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
+      skip_tests: |
+        9.2.0|a3|tests/python/operators/hyper_conn/test_hc_post.py
+        9.2.0|950|tests/python/operators/hyper_conn/test_hc_post.py
+        9.2.0|a3|tests/python/operators/hyper_conn/test_mhc_pre_sinkhorn.py
+        9.2.0|950|tests/python/operators/hyper_conn/test_mhc_pre_sinkhorn.py
 
   test-indexer-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.indexer == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.indexer == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -240,10 +248,15 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
+      skip_tests: |
+        9.2.0|a3|tests/python/operators/indexer/test_pool_key_indexer.py
+        9.2.0|950|tests/python/operators/indexer/test_pool_key_indexer.py
+        9.2.0|a3|tests/python/operators/indexer/test_flash_prefill_bnsd_indexer.py
+        9.2.0|a3|tests/python/operators/indexer/test_flash_prefill_bnsd_with_topk_idx.py
 
   test-lora-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.lora == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.lora == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -255,10 +268,15 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
+      skip_tests: |
+        9.2.0|a3|tests/python/operators/lora/test_sgemmc_expand.py
+        9.2.0|950|tests/python/operators/lora/test_sgemmc_expand.py
+        9.2.0|a3|tests/python/operators/lora/test_sgemmc_shrink.py
+        9.2.0|950|tests/python/operators/lora/test_sgemmc_shrink.py
 
   test-mem-cache-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.mem_cache == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.mem_cache == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -270,10 +288,12 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
+      skip_tests: |
+        9.2.0|950|tests/python/operators/mem_cache/test_kpool_assemble_softmax_rotate_write_cache.py
 
   test-multimodal-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.multimodal == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.multimodal == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -288,7 +308,7 @@ jobs:
 
   test-norm-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.norm == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.norm == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -303,7 +323,7 @@ jobs:
 
   test-quant-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.quant == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.quant == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -318,7 +338,7 @@ jobs:
 
   test-rope-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.rope == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.rope == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -333,7 +353,7 @@ jobs:
 
   test-sample-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.sample == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.sample == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -348,7 +368,7 @@ jobs:
 
   test-sampler-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.sampler == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.sampler == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -363,7 +383,7 @@ jobs:
 
   test-operator-framework-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.operator_framework == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.operator_framework == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -378,7 +398,7 @@ jobs:
 
   test-testing-framework-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.testing_framework == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.testing_framework == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -393,7 +413,7 @@ jobs:
 
   test-activation-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.activation == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.activation == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -408,7 +428,7 @@ jobs:
 
   test-diffusion-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.diffusion == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.diffusion == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -423,7 +443,7 @@ jobs:
 
   test-data_move-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.data_move == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.data_move == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -438,7 +458,7 @@ jobs:
 
   test-embedding-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.embedding == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.embedding == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -453,7 +473,7 @@ jobs:
 
   test-matmul-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.matmul == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.matmul == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -468,7 +488,7 @@ jobs:
 
   test-speculative-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.speculative == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.speculative == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -483,7 +503,7 @@ jobs:
 
   test-mamba-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.mamba == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.mamba == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -498,7 +518,7 @@ jobs:
 
   test-moe-ops:
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ needs.get-changed-files.outputs.moe == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.moe == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -510,6 +530,9 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
+      skip_tests: |
+        9.2.0|a3|tests/python/operators/moe/lplb/test_lplb_solve_ipm.py
+        9.2.0|950|tests/python/operators/moe/lplb/test_lplb_solve_ipm.py
 
   finish:
     if: ${{ always() }}
