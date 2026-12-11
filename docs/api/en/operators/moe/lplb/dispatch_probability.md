@@ -8,11 +8,11 @@
 | `triton_cann920` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
-`triton_cann920` requires CANN 9.2.x; selecting it explicitly on another release raises `RuntimeError`.
+`triton_cann920` requires CANN >= 9.2.0. Selecting it explicitly on an older release raises `RuntimeError`.
 
 ## Signature
 
-`auto` selects `triton_cann920` on CANN 9.2.x and `triton` on other releases.
+`auto` selects `triton_cann920` on CANN >= 9.2.0 and `triton` on older releases.
 
 ```python
 from sgl_kernel_npu.operators.moe import dispatch_probability
@@ -45,7 +45,7 @@ All tensors must be on the same NPU device.
 | `log2phy_prob` | Tensor | `Required` | Contiguous float32 [num_logical,max_copies] replica probabilities. |
 | `log2phy_map` | Tensor | `Required` | Contiguous int32/int64 [num_logical,max_copies] physical ids; `-1` marks an unused replica. Shape and device must match `log2phy_prob`. |
 | `random_vals` | Tensor \| None | `None` | Optional contiguous float32 [numel(topk_ids)] uniform samples in `[0, 1)`. Fresh values are drawn when omitted. |
-| `impl` | str | `'auto'` | auto selects triton_cann920 on CANN 9.2.x and triton otherwise; explicit backend selection. |
+| `impl` | str | `'auto'` | auto selects triton_cann920 on CANN >= 9.2.0 and triton on older releases. Supports explicit backend selection. |
 
 | Return | Type | Description |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ All tensors must be on the same NPU device.
 ## triton_cann920 backend
 
 - Same contract as `triton`, but keeps `num_logical` and `max_copies` as compile-time constants and transposes the resident table with `tl.trans`, so the table does not need power-of-two padding.
-- `auto` selects this backend on CANN 9.2.x; an explicit request on another release is rejected before launch.
+- `auto` selects this backend on CANN >= 9.2.0. An explicit request on an older release is rejected before launch.
 - Table and gather tiles are validated against the same 32768-element UB budget before launch.
 
 ## torch_native backend
