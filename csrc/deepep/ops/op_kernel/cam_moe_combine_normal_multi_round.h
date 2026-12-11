@@ -600,6 +600,9 @@ __aicore__ inline void CamMoeCombineNormalMultiRound<TemplateMC2TypeFunc>::CopyB
                                                                                              uint32_t srcTopkId,
                                                                                              uint32_t tkIndex)
 {
+    if (srcRankId >= epWorldSize_ || srcTokenId >= perRoundTokens_ || srcTopkId >= axisK_) {
+        return;
+    }
     uint64_t tokenOffset = tkIndex * (uint64_t)axisH_;
 
     GM_ADDR dstGM = (__gm__ uint8_t *)(reinterpret_cast<uint64_t>(GetBufferAddrByRankId(srcRankId)) +
@@ -623,6 +626,9 @@ __aicore__ inline void CamMoeCombineNormalMultiRound<TemplateMC2TypeFunc>::SetSt
                                                                                               uint32_t srcTokenId,
                                                                                               uint32_t srcTopkId)
 {
+    if (srcRankId >= epWorldSize_ || srcTokenId >= perRoundTokens_ || srcTopkId >= axisK_) {
+        return;
+    }
     uint32_t stateOffset = roundMagic_ * STATE_WIN_SIZE_HALF;
     GM_ADDR stateGM = GetStateAddrByRankId(srcRankId) + stateOffset + (srcTokenId * axisK_ + srcTopkId) * UB_32_ALIGN;
     GlobalTensor<uint32_t> stateGMTensor;

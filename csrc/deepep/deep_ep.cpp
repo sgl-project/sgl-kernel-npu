@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
+#include <limits>
 #include <vector>
 #include <pybind11/functional.h>
 
@@ -103,7 +104,13 @@ Buffer::Buffer(int64_t rank, int64_t num_ranks, int64_t num_nvl_bytes, int64_t n
     }
 }
 
-Buffer::~Buffer() noexcept(false) {}
+Buffer::~Buffer() noexcept(false)
+{
+    if (ep_comm != nullptr) {
+        HcclCommDestroy(ep_comm);
+        ep_comm = nullptr;
+    }
+}
 
 bool Buffer::is_available() const
 {
@@ -871,19 +878,24 @@ Buffer::low_latency_dispatch(const at::Tensor &x, const at::Tensor &topk_idx,
     static_cast<void>(use_ue8m0);
     static_cast<void>(use_mxfp4);
 
-    auto num_tokens = static_cast<int>(x.size(0)), hidden = static_cast<int>(x.size(1));
-    auto num_scales = hidden / 128, num_topk = static_cast<int>(topk_idx.size(1));
+    int64_t num_tokens = x.size(0), hidden = x.size(1);
+    int64_t num_scales = hidden / 128, num_topk = topk_idx.size(1);
     EP_HOST_ASSERT(num_ranks > shared_expert_rank_num);
+    EP_HOST_ASSERT(num_topk > 0);
+    EP_HOST_ASSERT(num_max_dispatch_tokens_per_rank > 0);
+    EP_HOST_ASSERT(num_max_dispatch_tokens_per_rank <= std::numeric_limits<int64_t>::max() / num_ranks);
     int32_t num_local_experts = num_experts / (num_ranks - shared_expert_rank_num);
     int64_t global_bs = num_max_dispatch_tokens_per_rank * num_ranks;
-    auto num_max_tokens = 0;
+    int64_t num_max_tokens = 0;
     if (rank < shared_expert_rank_num) {
         num_max_tokens = global_bs / shared_expert_rank_num;
         num_local_experts = 1;
     } else {  // moe expert
-        num_max_tokens = global_bs * std::min(num_topk, num_local_experts);
+        num_max_tokens = global_bs * std::min(num_topk, static_cast<int64_t>(num_local_experts));
     }
-    auto max_size = std::max(num_tokens * num_topk, num_max_tokens * 128);
+    EP_HOST_ASSERT(num_max_tokens <= std::numeric_limits<int64_t>::max() / 128);
+    EP_HOST_ASSERT(num_tokens <= std::numeric_limits<int64_t>::max() / num_topk);
+    int64_t max_size = std::max(num_tokens * num_topk, num_max_tokens * 128);
     const bool is_mxfp8_quant = quant_mode_name == "mx_fp8_e4m3" || quant_mode_name == "mx_fp8_e5m2";
     const bool is_mxfp4_quant = quant_mode_name == "mx_fp4_e2m1";
     const bool is_pertoken_fp8_quant = quant_mode_name == "pertoken_fp8_e4m3";

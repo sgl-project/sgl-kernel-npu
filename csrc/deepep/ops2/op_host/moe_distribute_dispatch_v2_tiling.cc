@@ -1210,6 +1210,10 @@ static ge::graphStatus MoeDistributeDispatchA2CheckCommAlg(gert::TilingContext *
 {
     isLayered = false;
     auto attrs = context->GetAttrs();
+    if (attrs == nullptr) {
+        OP_LOGE(K_INNER_DEBUG, "attrs is nullptr.");
+        return ge::GRAPH_FAILED;
+    }
     auto commAlg = attrs->GetAttrPointer<char>(static_cast<int>(ATTR_COMM_ALG_INDEX));
 
     const char *hcclIntraPcieEnable = getenv("HCCL_INTRA_PCIE_ENABLE");
@@ -1225,7 +1229,8 @@ static ge::graphStatus MoeDistributeDispatchA2CheckCommAlg(gert::TilingContext *
                 "ENV HCCL_INTRA_PCIE_ENABLE != 1 or HCCL_INTRA_ROCE_ENABLE != 0, use default fullmesh algorithm.");
     }
 
-    if (commAlg == nullptr || strlen(commAlg) == 0) {
+    if (commAlg == nullptr || strnlen(commAlg, MAX_GROUP_NAME_LENGTH) == 0 ||
+        strnlen(commAlg, MAX_GROUP_NAME_LENGTH) == MAX_GROUP_NAME_LENGTH) {
         OP_LOGE(K_INNER_DEBUG, "Attr commAlg is invalid, please configure fullmesh or hierarchy.");
         return GRAPH_FAILED;
     }
@@ -1342,11 +1347,15 @@ static ge::graphStatus MoeDistributeDispatchA2TilingFuncImpl(gert::TilingContext
 static ge::graphStatus MoeDistributeDispatchV2TilingFunc(gert::TilingContext *context)
 {
     fe::PlatFormInfos *platformInfoPtr = context->GetPlatformInfo();
+    if (platformInfoPtr == nullptr) {
+        OP_LOGE(context->GetNodeName(), "platformInfoPtr is nullptr.");
+        return ge::GRAPH_FAILED;
+    }
     fe::PlatFormInfos &platformInfo = *platformInfoPtr;
 
     std::string socVersion;
     (void)platformInfo.GetPlatformResWithLock("version", "Short_SoC_version", socVersion);
-    ge::graphStatus ret;
+    ge::graphStatus ret = ge::GRAPH_SUCCESS;
     if (socVersion == "Ascend910B") {
         ret = MoeDistributeDispatchA2TilingFuncImpl(context);
     } else {

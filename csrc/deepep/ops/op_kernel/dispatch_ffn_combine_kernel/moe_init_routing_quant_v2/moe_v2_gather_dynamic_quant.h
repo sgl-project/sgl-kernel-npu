@@ -60,6 +60,7 @@ private:
     int64_t cols_scale_;
     int64_t n;
     int64_t k;
+    int64_t expertNum;
     int64_t totalLength;
     int64_t activateRows;
     int64_t currentLoopRows;
@@ -223,6 +224,9 @@ __aicore__ inline void MoeV2GatherDynamicQuant<T>::CopyOutXQuantEH(int64_t progr
         }
         int32_t srcIdx = indicesLocal.GetValue(i);
         int32_t expertIdx = indicesLocal.GetValue(currentLoopRowsAlign + i);
+        if (srcIdx < 0 || srcIdx >= this->totalLength || expertIdx < 0 || expertIdx >= this->expertNum) {
+            continue;
+        }
 
         if constexpr (IsSameType<T, float>::value) {
             DataCopyPad(inLocal, inputXGm[srcIdx / this->k * this->cols], copyInParams, {false, 0, 0, 0});
@@ -468,6 +472,7 @@ __aicore__ inline void MoeV2GatherDynamicQuant<T>::Init(GM_ADDR inputX, GM_ADDR 
     this->cols_scale_ = this->cols + ALIGN_512;
     this->n = tilingData->n;
     this->k = tilingData->k;
+    this->expertNum = tilingData->expertNum;
     this->totalLength = tilingData->n * tilingData->k;
     this->dropPadMode = tilingData->dropPadMode;
     this->smoothType = tilingData->smoothType;
