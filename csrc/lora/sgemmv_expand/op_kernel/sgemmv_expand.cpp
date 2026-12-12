@@ -229,11 +229,18 @@ private:
     __aicore__ inline void CopyInW(int32_t progress, int32_t numElements = W_IN_TILE_NUM_ELEMENTS)
     {
         AscendC::LocalTensor<W_T> wLocal = inQueueW_.AllocTensor<W_T>();
-        DataCopy(wLocal,
-                 wGm_[reqLoRAWeightOffset_ + progress * (W_IN_TILE_NUM_ELEMENTS / reqInternalLoRARank_) * maxLoRARank_],
-                 {static_cast<uint16_t>(numElements / reqInternalLoRARank_),
-                  static_cast<uint16_t>((reqLoRARank_ * sizeof(W_T) + DATA_VECTOR_BLOCK - 1) / DATA_VECTOR_BLOCK),
-                  static_cast<uint16_t>((maxLoRARank_ - reqLoRARank_) * sizeof(W_T) / DATA_VECTOR_BLOCK), 0});
+        const auto weightOffset =
+            reqLoRAWeightOffset_ + progress * (W_IN_TILE_NUM_ELEMENTS / reqInternalLoRARank_) * maxLoRARank_;
+        if (maxLoRARank_ == LORA_RANK_8) {
+            // Compact rank-8 rows occupy 16 bytes. Copy the tile as one
+            // contiguous span to avoid transferring a 32-byte block per row.
+            DataCopy(wLocal, wGm_[weightOffset], numElements);
+        } else {
+            DataCopy(wLocal, wGm_[weightOffset],
+                     {static_cast<uint16_t>(numElements / reqInternalLoRARank_),
+                      static_cast<uint16_t>((reqLoRARank_ * sizeof(W_T) + DATA_VECTOR_BLOCK - 1) / DATA_VECTOR_BLOCK),
+                      static_cast<uint16_t>((maxLoRARank_ - reqLoRARank_) * sizeof(W_T) / DATA_VECTOR_BLOCK), 0});
+        }
         inQueueW_.EnQue(wLocal);
     }
 
