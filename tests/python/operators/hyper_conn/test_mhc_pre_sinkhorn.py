@@ -1,6 +1,10 @@
 import pytest
 
 torch = pytest.importorskip("torch")
+pytest.importorskip("torch_npu")
+
+# Register the wheel's custom OPP paths before configure_npu initializes CANN.
+import sgl_kernel_npu  # noqa: F401
 
 from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
