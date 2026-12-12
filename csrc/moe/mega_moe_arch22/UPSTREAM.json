@@ -72,8 +72,34 @@
     "deps/common/utils/mc2_exception_dump.h": [
       {
         "count": 1,
+        "new": "#include <fcntl.h>\n#include <sys/stat.h>\n#include <sys/types.h>\n#include <unistd.h>\n#include <errno.h>\n#include <algorithm>\n#include <cctype>\n#include <ctime>",
+        "old": "#include <fcntl.h>\n#include <sys/stat.h>\n#include <errno.h>"
+      },
+      {
+        "count": 1,
         "new": "#if __has_include(\"version/runtime_version.h\") && __has_include(\"version/metadef_version.h\")\n#include \"version/runtime_version.h\"\n#include \"version/metadef_version.h\"\n#endif\n#ifndef RUNTIME_VERSION_NUM\n#define RUNTIME_VERSION_NUM 0\n#endif\n#ifndef METADEF_VERSION_NUM\n#define METADEF_VERSION_NUM 0\n#endif",
         "old": "#include \"version/runtime_version.h\"\n#include \"version/metadef_version.h\""
+      }
+    ],
+    "op_kernel/arch22/mega_moe_arch22.h": [
+      {
+        "count": 1,
+        "new": "#include \"moe_distribute_base.h\"",
+        "old": "#include \"../../../common/op_kernel/moe_distribute_base.h\""
+      }
+    ],
+    "op_kernel/arch22/mega_moe_exception_dump_policy.h": [
+      {
+        "count": 1,
+        "new": "#include \"mc2_exception_dump.h\"",
+        "old": "#include \"../../../common/op_kernel/mc2_exception_dump.h\""
+      }
+    ],
+    "op_kernel/arch22/utils/hccl_shmem.hpp": [
+      {
+        "count": 1,
+        "new": "#include \"moe_distribute_base.h\"",
+        "old": "#include \"../../../../common/op_kernel/moe_distribute_base.h\""
       }
     ]
   },
@@ -120,7 +146,7 @@
       "registration_renamed": false,
       "upstream": "mc2/common/op_host/op_tiling/mc2_tiling_utils.h (GetSocVersion only)",
       "upstream_sha256": "9242fccfc2eeaf5e7c437d8a7b206e56e70b882d25119eea6416671a38077822",
-      "vendored_sha256": "6a786766b5f89065c664c8cb0a67878f25c86d86656ed1798f791946c9858eca"
+      "vendored_sha256": "f1042331c563ea4006b64961c13e5283ffb451ffdc67016ee9db80ad8a44b9f4"
     },
     "deps/3rd/mat_mul_v3/op_kernel/arch35/mat_mul_tiling_data.h": {
       "codespell_fixed": false,
@@ -208,7 +234,7 @@
       "registration_renamed": false,
       "upstream": "mc2/common/utils/mc2_exception_dump.h",
       "upstream_sha256": "ff0e09a11867e336f5910991698e830d1c5fcc4774e1ab71cca442b1c19ed9ca",
-      "vendored_sha256": "69f6563c243a21879c9b7dc68bdc0e68d79edfbae250142dd81fbd014855d601"
+      "vendored_sha256": "73b0e83a96c46cbe2d9bb13b875c0f4262994715e04d480bfd1db7a1b67b7b60"
     },
     "deps/common/utils/mc2_hcom_topo_info.h": {
       "codespell_fixed": true,
@@ -308,19 +334,19 @@
     },
     "op_kernel/arch22/mega_moe_arch22.h": {
       "codespell_fixed": true,
-      "compat_edited": false,
+      "compat_edited": true,
       "registration_renamed": false,
       "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_arch22.h",
       "upstream_sha256": "604a7fceb18d61878a8b097642672075d92ecdbf9297a4177d8d09d4dc2691c7",
-      "vendored_sha256": "8beae04fd7cf5353ed6475aec71d5caae424e10fdfa578e07a97722736e4cccd"
+      "vendored_sha256": "100da09303ad34b484a203ab405dd4ac748d342fcd179bc6aee3bfe1c0ef020d"
     },
     "op_kernel/arch22/mega_moe_exception_dump_policy.h": {
       "codespell_fixed": false,
-      "compat_edited": false,
+      "compat_edited": true,
       "registration_renamed": false,
       "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_exception_dump_policy.h",
       "upstream_sha256": "e1350b7329c46a85e72429ffdf3022845fc99e7f6d4eb42b8c3934960f170ac1",
-      "vendored_sha256": "05365b73a077d9f414408bd7f6b65656276ce0b530042f517003946e4fd2d1aa"
+      "vendored_sha256": "29eec129c2aa2f81fcb7371782a23a434a37eec3eaaee974a22b9c7a7e8b3f82"
     },
     "op_kernel/arch22/mega_moe_independent_shared.hpp": {
       "codespell_fixed": false,
@@ -596,11 +622,11 @@
     },
     "op_kernel/arch22/utils/hccl_shmem.hpp": {
       "codespell_fixed": false,
-      "compat_edited": false,
+      "compat_edited": true,
       "registration_renamed": false,
       "upstream": "mc2/mega_moe/op_kernel/arch22/utils/hccl_shmem.hpp",
       "upstream_sha256": "f4204739ad0e0f6466af197d66f09178b7d6fa91044f9197ac4a2b2e31d19a1f",
-      "vendored_sha256": "b8d69ea8c01cb1a9eaecaa0801d2642cd6ee918dc0fc7372f0f1ffa7baa8574d"
+      "vendored_sha256": "a72597cf0728e15d718d91d41e462907fe2c997ed7a285ea85af142b9e181ff2"
     },
     "op_kernel/arch22/utils/layout3d.hpp": {
       "codespell_fixed": false,

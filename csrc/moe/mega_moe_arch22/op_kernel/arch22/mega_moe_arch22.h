@@ -35,7 +35,7 @@ using namespace AscendC;
 #include "kernel_operator.h"
 #endif
 
-#include "../../../common/op_kernel/moe_distribute_base.h"
+#include "moe_distribute_base.h"
 
 #include "mega_moe_tiling_a2a3.h"
 

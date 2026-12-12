@@ -13,6 +13,7 @@
 #include "exe_graph/runtime/storage_shape.h"
 #include "graph/types.h"
 #include "graph/utils/type_utils.h"
+#include "op_host/util/math_util.h"
 
 namespace Ops {
 namespace Base {

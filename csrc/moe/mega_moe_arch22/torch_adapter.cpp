@@ -253,13 +253,14 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
 
     uint64_t workspace_size = 0;
     aclOpExecutor *executor = nullptr;
-    const auto status = query(
-        context_d.get(), x_d.get(), ids_d.get(), weights_d.get(), w1.get(), w2.get(), s1.get(), s2.get(), b1.get(),
-        b2.get(), mask_d.get(), nullptr, sw1.get(), sw2.get(), ss1.get(), ss2.get(), sb1.get(), sb2.get(),
-        rank_mask_d.get(), moe_expert_num, ep_world_size, ccl_buffer_size, max_recv_token_num, dispatch_quant_mode,
-        kGeDtypeUndefined, kGeDtypeUndefined, combine_quant_mode, comm_alg.c_str(), num_max_tokens_per_rank,
-        activation.c_str(), params_guard.get(), kGeDtypeUndefined, false, false, 0, topo_type, rank_num_per_server,
-        topk_weights_type, combine_comm_mode, y_d.get(), counts_d.get(), &workspace_size, &executor);
+    const auto status =
+        query(context_d.get(), x_d.get(), ids_d.get(), weights_d.get(), w1.get(), w2.get(), s1.get(), s2.get(),
+              b1.get(), b2.get(), mask_d.get(), nullptr, sw1.get(), sw2.get(), ss1.get(), ss2.get(), sb1.get(),
+              sb2.get(), rank_mask_d.get(), moe_expert_num, ep_world_size, ccl_buffer_size, max_recv_token_num,
+              dispatch_quant_mode, kGeDtypeUndefined, kGeDtypeUndefined, combine_quant_mode,
+              const_cast<char *>(comm_alg.c_str()), num_max_tokens_per_rank, const_cast<char *>(activation.c_str()),
+              params_guard.get(), kGeDtypeUndefined, false, false, 0, topo_type, rank_num_per_server, topk_weights_type,
+              combine_comm_mode, y_d.get(), counts_d.get(), &workspace_size, &executor);
     TORCH_CHECK(status == ACL_SUCCESS, "MegaMoE workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(workspace_size <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
                 "MegaMoE workspace exceeds Tensor allocation limit");

@@ -26,7 +26,12 @@
 #include <stdio.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include <errno.h>
+#include <algorithm>
+#include <cctype>
+#include <ctime>
 #include <vector>
 #include <map>
 #if __has_include("version/runtime_version.h") && __has_include("version/metadef_version.h")

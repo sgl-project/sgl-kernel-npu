@@ -156,7 +156,6 @@ sgl_register_operator(
     KERNEL_INCLUDE_DIRECTORIES
         op_kernel/arch22
         deps/common/op_kernel
-        deps/common/utils
         ${CMAKE_CURRENT_LIST_DIR}/../../../third_party/catlass/include
     KERNEL_COMPILE_DEFINITIONS CATLASS_ARCH=2201
     KERNEL_COMPILE_OPTIONS --cce-auto-sync=on

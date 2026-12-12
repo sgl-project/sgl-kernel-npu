@@ -18,7 +18,7 @@
 #ifndef MEGA_MOE_EXCEPTION_DUMP_POLICY
 #define MEGA_MOE_EXCEPTION_DUMP_POLICY
 
-#include "../../../common/op_kernel/mc2_exception_dump.h"
+#include "mc2_exception_dump.h"
 #include "mega_moe_tiling_a2a3.h"
 
 namespace MC2MegaMoeAdump {
