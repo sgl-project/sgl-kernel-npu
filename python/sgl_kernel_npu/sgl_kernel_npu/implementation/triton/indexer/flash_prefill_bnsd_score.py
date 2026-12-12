@@ -1,9 +1,7 @@
 """Triton implementation of the prefill block-score operator.
 
-Standalone copy of ``flash_prefill_bnsd_score`` from
-``indexer/flash_block_score_prefill.py``: the kernel is byte-identical, the
-wrapper only gains a ``score_type`` assertion, and the helpers it needs are
-copied here instead of importing the legacy module.
+Derived from ``indexer/flash_block_score_prefill.py``. Small dot tiles
+are padded for A3 compatibility while logical block sizes stay unchanged.
 """
 
 from typing import Optional
@@ -108,7 +106,11 @@ def _prefill_bnsd_score_kernel(
     off_d = tl.arange(0, BLOCK_SIZE_D)  # [D]
     off_n = tl.arange(0, BLOCK_SIZE_N)  # [N]
     # Flatten (query-row, head-within-group) to 1D: small-H 2D fails Ascend stride alignment.
-    off_qh = tl.arange(0, BLOCK_SIZE_Q * BLOCK_SIZE_H)  # [BSQ*H]
+    # Pad short dot tiles without changing the query stride or block mappings.
+    if BLOCK_SIZE_Q * BLOCK_SIZE_H < 16:
+        off_qh = tl.arange(0, 16)
+    else:
+        off_qh = tl.arange(0, BLOCK_SIZE_Q * BLOCK_SIZE_H)
     qi = off_qh // BLOCK_SIZE_H  # query row within the block
     hh = off_qh % BLOCK_SIZE_H  # head index within the GQA group
     pid_h_base = pid_kh * gqa_group_size
@@ -116,6 +118,8 @@ def _prefill_bnsd_score_kernel(
     head_flat = pid_h_base + hh  # actual idx-head index per row
     # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
     row_valid = (q_token_raw < q_end) & (hh < gqa_group_size)
+    if BLOCK_SIZE_Q * BLOCK_SIZE_H < 16:
+        row_valid = row_valid & (qi < BLOCK_SIZE_Q)
     q_token_flat = tl.maximum(q_start, tl.minimum(q_token_raw, q_end - 1))
 
     # Q load: [BSQ*H, D]
@@ -143,6 +147,9 @@ def _prefill_bnsd_score_kernel(
 
             key_pos = logical_block * block_size + off_n  # [N]
             pos_mask = key_pos < seq_len
+            if BLOCK_SIZE_N > block_size:
+                # Padded columns must not read into another physical page.
+                pos_mask = (off_n < block_size) & pos_mask
 
             k_offsets = (
                 physical_block * stride_k_block
@@ -382,6 +389,11 @@ def flash_prefill_bnsd_score(
         dtype=torch.float32,
     )
 
+    block_size_n = triton.next_power_of_2(page_size * blocks_per_step)
+    if blocks_per_step == 1:
+        # Avoid unaligned vector accesses on A3 with CANN 9.2.
+        block_size_n = max(32, block_size_n)
+
     grid = (all_seqblock_q * num_score_chunks, num_kv_heads)
     _prefill_bnsd_score_kernel[grid](
         q,
@@ -415,7 +427,7 @@ def flash_prefill_bnsd_score(
         BLOCK_SIZE_Q,
         triton.next_power_of_2(gqa_group_size),
         triton.next_power_of_2(head_dim),
-        triton.next_power_of_2(page_size * blocks_per_step),
+        block_size_n,
         score_type,
         blocks_per_step,
         num_warps=_SCORE_NW,
