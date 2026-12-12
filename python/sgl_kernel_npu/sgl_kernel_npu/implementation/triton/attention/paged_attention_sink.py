@@ -1210,19 +1210,6 @@ def paged_attention_sink_prefill(
     block_size_n = min(128, triton.next_power_of_2(page_size))
     cube_num = _num_cores("cube")
 
-    task_b, task_q_block, task_q_head, core_task_offsets = _build_lpt_schedule(
-        cu_q_lens,
-        seqlens_kv,
-        num_q_heads,
-        num_kv_heads,
-        q.shape[0],
-        _QUERY_TILE,
-        block_size_n,
-        page_size,
-        block_tables.shape[1],
-        cube_num,
-        gqa_interleave,
-    )
     pages = _prepare_pages(block_tables)
 
     sink_enabled = sinks is not None
@@ -1233,7 +1220,23 @@ def paged_attention_sink_prefill(
     output = torch.empty_like(q)
     grid = (cube_num,)
 
+    def _schedule(query_tile):
+        return _build_lpt_schedule(
+            cu_q_lens,
+            seqlens_kv,
+            num_q_heads,
+            num_kv_heads,
+            q.shape[0],
+            query_tile,
+            block_size_n,
+            page_size,
+            block_tables.shape[1],
+            cube_num,
+            gqa_interleave,
+        )
+
     if not (page_size < 128 and 128 % page_size == 0):
+        task_b, task_q_block, task_q_head, core_task_offsets = _schedule(_QUERY_TILE)
         _paged_prefill_kernel[grid](
             q,
             k_cache,
@@ -1282,51 +1285,67 @@ def paged_attention_sink_prefill(
         return output
 
     page_aggregation_num = 128 // page_size
-    _paged_prefill_page_aggregation_kernel[grid](
-        q,
-        k_cache,
-        v_cache,
-        output,
-        aux_mask,
-        task_b,
-        task_q_block,
-        task_q_head,
-        core_task_offsets,
-        pages.shape[1],
-        cu_q_lens,
-        seqlens_kv,
-        pages,
-        sinks_pass,
-        q.stride(0),
-        q.stride(1),
-        q.stride(2),
-        *_kv_strides(k_cache),
-        *_kv_strides(v_cache),
-        output.stride(0),
-        output.stride(1),
-        output.stride(2),
-        pages.stride(0),
-        pages.stride(1),
-        aux_mask.stride(0),
-        aux_mask.stride(1),
-        sinks_pass.stride(0),
-        softmax_scale,
-        aux_mask.shape[0],
-        page_size,
-        num_q_heads,
-        num_kv_heads,
-        gqa_interleave,
-        head_dim,
-        BLOCK_SIZE_M=_QUERY_TILE,
-        BLOCK_SIZE_N=block_size_n,
-        BLOCK_SIZE_D=head_dim,
-        PAGE_AGGREGATION_NUM=page_aggregation_num,
-        SINK_ENABLED=sink_enabled,
-        enable_dynamic_cv_pipeline=True,
-        enable_cube_block_merge=True,
-        enable_buffer_insert_optimization=True,
-        enable_ub_refine_opt=True,
-    )
+
+    def _launch_page_aggregation(query_tile):
+        task_b, task_q_block, task_q_head, core_task_offsets = _schedule(query_tile)
+        _paged_prefill_page_aggregation_kernel[grid](
+            q,
+            k_cache,
+            v_cache,
+            output,
+            aux_mask,
+            task_b,
+            task_q_block,
+            task_q_head,
+            core_task_offsets,
+            pages.shape[1],
+            cu_q_lens,
+            seqlens_kv,
+            pages,
+            sinks_pass,
+            q.stride(0),
+            q.stride(1),
+            q.stride(2),
+            *_kv_strides(k_cache),
+            *_kv_strides(v_cache),
+            output.stride(0),
+            output.stride(1),
+            output.stride(2),
+            pages.stride(0),
+            pages.stride(1),
+            aux_mask.stride(0),
+            aux_mask.stride(1),
+            sinks_pass.stride(0),
+            softmax_scale,
+            aux_mask.shape[0],
+            page_size,
+            num_q_heads,
+            num_kv_heads,
+            gqa_interleave,
+            head_dim,
+            BLOCK_SIZE_M=query_tile,
+            BLOCK_SIZE_N=block_size_n,
+            BLOCK_SIZE_D=head_dim,
+            PAGE_AGGREGATION_NUM=page_aggregation_num,
+            SINK_ENABLED=sink_enabled,
+            enable_dynamic_cv_pipeline=True,
+            enable_cube_block_merge=True,
+            enable_buffer_insert_optimization=True,
+            enable_ub_refine_opt=True,
+        )
+
+    # Page aggregation can exceed the UB budget on A2/A3 for large head_dim tiles
+    # (e.g. head_dim=128, page_size=64). The A5 arch35 tile fits, so only fall back
+    # to a smaller query tile when the backend actually reports a UB overflow;
+    # otherwise keep the default tile to avoid any performance regression.
+    for query_tile in (_QUERY_TILE, 64, 32):
+        try:
+            _launch_page_aggregation(query_tile)
+            return output
+        except Exception as exc:
+            if query_tile > 32 and "ub overflow" in str(exc).lower():
+                continue
+            raise
     return output
 
 
