@@ -73,21 +73,17 @@ def make_routing(mode, rows, hidden, topk, num_experts, world_size, rank, device
     return x, ids.to(torch.int32), weights
 
 
-def make_int_weights(rows, cols, count, device, seed, quant_mode):
+def make_int_weights(rows, cols, count, device, seed, quant_mode, bf16_nz=False):
     generator = torch.Generator().manual_seed(seed)
     if quant_mode == "bf16":
-        # Arch22 (Atlas A2/A3) requires BF16 expert weights in FORMAT_ND; the
-        # BF16 + FRACTAL_NZ signatures are Ascend 950 only. The tiling rejects
-        # NZ here: mega_moe_tiling_arch22.cpp CheckWeight1Input ->
-        # "FORMAT_ND for BF16 or FORMAT_FRACTAL_NZ for INT8/INT4", and
-        # CheckSharedGateWeight then requires the shared group to use the same
-        # format as the routed group. Keep the random bf16 tensors dense.
         weights = [
             (torch.randn((rows, cols), generator=generator) * 0.05)
             .to(torch.bfloat16)
             .to(device)
             for _ in range(count)
         ]
+        if bf16_nz:
+            weights = [torch_npu.npu_format_cast(w, 29) for w in weights]
         return weights, None, None
 
     int4 = quant_mode == "w4a8"
@@ -295,9 +291,7 @@ def main():
             # experts instead so a mask-less call stays valid.
             pad_row = torch.arange(padded_rows - real_rows, device=device)[:, None]
             pad_slot = torch.arange(args.topk, device=device)[None, :]
-            ids[real_rows:] = ((pad_row + pad_slot) % args.num_experts).to(
-                torch.int32
-            )
+            ids[real_rows:] = ((pad_row + pad_slot) % args.num_experts).to(torch.int32)
         if args.mask_mode != "invalid-ids":
             # arch22 CompactIndex dispatch allocates one index slot per
             # (source rank, expert, token) inside a communication batch. A token
@@ -348,6 +342,10 @@ def main():
         sw1 = ss1 = sb1 = sw2 = ss2 = sb2 = None
         if args.shared_experts > 0:
             shared_quant = "bf16" if args.shared_dtype == "bf16" else args.quant_mode
+            # CheckWeight1Input requires routed BF16 in ND, while
+            # CheckSharedGateWeight requires shared_weight1 to match the routed
+            # weight1 format (NZ when routing is W8A8/W4A8).
+            shared_bf16_nz = shared_quant == "bf16" and args.quant_mode != "bf16"
             sw1, ss1, sb1 = make_int_weights(
                 args.hidden,
                 2 * args.intermediate,
@@ -355,6 +353,7 @@ def main():
                 device,
                 seed_base + 2,
                 shared_quant,
+                bf16_nz=shared_bf16_nz,
             )
             sw2, ss2, sb2 = make_int_weights(
                 args.intermediate,
@@ -363,6 +362,7 @@ def main():
                 device,
                 seed_base + 3,
                 shared_quant,
+                bf16_nz=shared_bf16_nz,
             )
 
         quant_mode_id = 0 if args.quant_mode == "bf16" else 2
@@ -414,6 +414,10 @@ def main():
                 and args.quant_mode == "w8a8"
             ),
         }
+        if rank == 0:
+            print(
+                "MEGA_MOE_ARCH22_CASE " + json.dumps(result, sort_keys=True), flush=True
+            )
 
         with ExitStack() as cleanup:
             native_group = group
@@ -490,6 +494,53 @@ def main():
                 metrics = error_metrics(cmp_new, cmp_old)
                 result["provider_vs_ascendc"] = metrics
                 atol = args.atol_rms * max(metrics["rms"], 1e-6)
+                if metrics["rel_rms"] > args.rtol:
+                    valid_metrics = error_metrics(
+                        cmp_new[:real_rows], cmp_old[:real_rows]
+                    )
+                    pad_metrics = (
+                        error_metrics(cmp_new[real_rows:], cmp_old[real_rows:])
+                        if cmp_new.shape[0] > real_rows
+                        else None
+                    )
+                    diag = {
+                        "case": vars(args),
+                        "ep": world_size,
+                        "valid_rows": valid_metrics,
+                        "pad_rows": pad_metrics,
+                        "rms_new": torch.as_tensor(cmp_new, dtype=torch.float32)
+                        .square()
+                        .mean()
+                        .sqrt()
+                        .item(),
+                        "rms_old": torch.as_tensor(cmp_old, dtype=torch.float32)
+                        .square()
+                        .mean()
+                        .sqrt()
+                        .item(),
+                    }
+                    if weights.dtype == torch.bfloat16:
+                        fp32_kwargs = dict(call_kwargs, topk_weights=weights.float())
+                        out_new_f32w, _ = sgl_mega_moe(
+                            sym_buffer=native_buf, impl="ascendc", **fp32_kwargs
+                        )
+                        diag["ascendc_bf16_vs_fp32_weights"] = error_metrics(
+                            cmp_new, out_new_f32w[: cmp_new.shape[0]]
+                        )
+                        try:
+                            out_old_f32w, _ = provider_mega_moe(
+                                sym_buffer=ref_buf, **fp32_kwargs
+                            )
+                            diag["provider_bf16_vs_fp32_weights"] = error_metrics(
+                                cmp_old, out_old_f32w[: cmp_old.shape[0]]
+                            )
+                        except Exception as exc:
+                            diag["provider_bf16_vs_fp32_weights_error"] = str(exc)
+                    torch.npu.synchronize()
+                    print(
+                        "MEGA_MOE_ARCH22_DIAG " + json.dumps(diag, sort_keys=True),
+                        flush=True,
+                    )
                 assert (
                     metrics["rel_rms"] <= args.rtol
                 ), f"rel_rms {metrics['rel_rms']} > {args.rtol}"

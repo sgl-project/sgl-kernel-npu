@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[4]
 WORKER = Path(__file__).with_name("mega_moe_arch22_worker.py")
 RESULT_PREFIX = "MEGA_MOE_ARCH22_RESULT "
-TAIL_LINES = 60
+TAIL_LINES = 200
 
 PROD = dict(hidden=4096, intermediate=2048, num_experts=288, topk=8, quant_mode="w8a8")
 SMALL = dict(hidden=2048, intermediate=1024, num_experts=256, topk=8, quant_mode="w8a8")
