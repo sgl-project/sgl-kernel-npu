@@ -138,3 +138,205 @@ def test_speculative(shape, dtype):
 
     kwargs = generate_data(shape, dtype, True, True)
     _check(causal_conv1d_update, kwargs, shape, original_standard=False)
+
+
+@pytest.mark.parametrize(
+    "impl,dtype,pad_slot_id,extra",
+    [
+        pytest.param(
+            impl,
+            dtype,
+            pad,
+            extra,
+            marks=(
+                ()
+                if impl == "auto" and dtype == torch.bfloat16 and extra == 2
+                else pytest.mark.extra_checks
+            ),
+        )
+        for impl in ("auto", "triton")
+        for dtype in (torch.float16, torch.bfloat16, torch.float32)
+        for pad in (-1, 0, 7, 99999)
+        for extra in (0, 2)
+    ],
+)
+def test_decode_graph_padding(impl, dtype, pad_slot_id, extra):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    torch.manual_seed(125 + extra)
+    x = torch.randn(4, 128, dtype=dtype, device="npu")
+    weight = torch.randn(128, 4, dtype=dtype, device=x.device)
+    initial = torch.randn(2, 8, 3 + extra, 128, dtype=dtype, device=x.device)
+    backing = initial.clone()
+    state = backing[1, :, -3:, :].transpose(1, 2)
+    indices = torch.tensor([1, pad_slot_id, 3, 5], dtype=torch.int32, device=x.device)
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        out = causal_conv1d_update(
+            x,
+            state,
+            weight,
+            conv_state_indices=indices,
+            pad_slot_id=pad_slot_id,
+            impl=impl,
+        )
+    candidate = 0 if pad_slot_id != 0 else 6
+    last_slot = 7 if pad_slot_id != 7 else 5
+    patterns = (
+        [1, pad_slot_id, 3, candidate],
+        [pad_slot_id, last_slot, 3, candidate],
+        [candidate, 2, 3, 4],
+        [pad_slot_id] * 4,
+    )
+    for pattern in patterns:
+        backing.copy_(initial)
+        indices.copy_(torch.tensor(pattern, dtype=torch.int32, device=x.device))
+        expected_backing = initial.clone()
+        expected_state = expected_backing[1, :, -3:, :].transpose(1, 2)
+        rows = [row for row, slot in enumerate(pattern) if slot != pad_slot_id]
+        if rows:
+            rows_t = torch.tensor(rows, device=x.device)
+            expected = causal_conv1d_update(
+                x.index_select(0, rows_t),
+                expected_state,
+                weight,
+                conv_state_indices=indices.index_select(0, rows_t),
+                pad_slot_id=None,
+                impl=impl,
+            )
+        graph.replay()
+        torch.npu.synchronize()
+        torch.testing.assert_close(backing, expected_backing, rtol=0, atol=0)
+        if rows:
+            torch.testing.assert_close(out[rows], expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("impl", ["auto", "triton"])
+@pytest.mark.parametrize("shape", [(0, 128), (0, 128, 1)])
+@pytest.mark.parametrize("indices_present", [True, False])
+def test_decode_empty_batch(impl, shape, indices_present):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    x = torch.empty(shape, dtype=torch.float16, device="npu")
+    weight = torch.randn(128, 4, dtype=x.dtype, device=x.device)
+    state = torch.randn(2, 128, 3, dtype=x.dtype, device=x.device)
+    original = state.clone()
+    indices = (
+        torch.empty(0, dtype=torch.int32, device=x.device) if indices_present else None
+    )
+    out = causal_conv1d_update(x, state, weight, conv_state_indices=indices, impl=impl)
+    assert out.shape == x.shape and out.dtype == x.dtype and out.device == x.device
+    torch.testing.assert_close(state, original, rtol=0, atol=0)
+
+
+def test_decode_without_state_indices():
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    x = torch.randn(2, 128, device="npu")
+    weight = torch.randn(128, 4, device=x.device)
+    initial = torch.randn(4, 3, 128, device=x.device)
+    state = initial.clone().transpose(1, 2)
+    expected_state = initial.clone().transpose(1, 2)
+    expected = causal_conv1d_update(
+        x,
+        expected_state,
+        weight,
+        conv_state_indices=torch.arange(2, device=x.device),
+        pad_slot_id=None,
+    )
+    actual = causal_conv1d_update(x, state, weight)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(state, expected_state, rtol=0, atol=0)
+
+
+def test_decode_nontrailing_state_view():
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    x = torch.randn(4, 128, dtype=torch.bfloat16, device="npu")
+    weight = torch.randn(128, 4, dtype=x.dtype, device=x.device)
+    initial = torch.randn(2, 8, 5, 128, dtype=x.dtype, device=x.device)
+    backing = initial.clone()
+    state = backing[1, :, :3, :].transpose(1, 2)
+    indices = torch.tensor([1, -1, 3, 5], dtype=torch.int32, device=x.device)
+    expected_backing = initial.clone()
+    expected_state = expected_backing[1, :, :3, :].transpose(1, 2)
+    rows = torch.tensor([0, 2, 3], device=x.device)
+    expected = causal_conv1d_update(
+        x.index_select(0, rows),
+        expected_state,
+        weight,
+        conv_state_indices=indices.index_select(0, rows),
+        pad_slot_id=None,
+    )
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        out = causal_conv1d_update(x, state, weight, conv_state_indices=indices)
+    backing.copy_(initial)
+    graph.replay()
+    torch.npu.synchronize()
+    torch.testing.assert_close(backing, expected_backing, rtol=0, atol=0)
+    torch.testing.assert_close(out.index_select(0, rows), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("window_start", [0, 1, 2])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_decode_graph_state_view_with_storage_offset(window_start, dtype):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    torch.manual_seed(800 + window_start)
+    x = torch.randn(4, 128, dtype=dtype, device="npu")
+    weight = torch.randn(128, 4, dtype=dtype, device=x.device)
+    initial = torch.randn(2, 8, 5, 128, dtype=dtype, device=x.device)
+    backing = initial.clone()
+    state = backing[1, 1:7, window_start : window_start + 3, :].transpose(1, 2)
+    indices = torch.tensor([0, -1, 2, 5], dtype=torch.int32, device=x.device)
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        out = causal_conv1d_update(x, state, weight, conv_state_indices=indices)
+    for pattern in ([0, -1, 2, 5], [-1, 5, -1, 0], [-1] * 4):
+        backing.copy_(initial)
+        indices.copy_(torch.tensor(pattern, dtype=torch.int32, device=x.device))
+        expected_backing = initial.clone()
+        for row, slot in enumerate(pattern):
+            if slot != -1:
+                expected_backing[1, 1 + slot, window_start : window_start + 2, :] = (
+                    initial[1, 1 + slot, window_start + 1 : window_start + 3, :]
+                )
+                expected_backing[1, 1 + slot, window_start + 2, :] = x[row]
+        graph.replay()
+        torch.npu.synchronize()
+        torch.testing.assert_close(backing, expected_backing, rtol=0, atol=0)
+        rows = [row for row, slot in enumerate(pattern) if slot != -1]
+        if rows:
+            input_history = torch.stack(
+                [
+                    initial[1, 1 + pattern[row], window_start : window_start + 3, :].T
+                    for row in rows
+                ]
+            )
+            signal = torch.cat((input_history, x[rows].unsqueeze(-1)), dim=-1)
+            expected_out = (signal.float() * weight.float()).sum(-1).to(dtype)
+            torch.testing.assert_close(out[rows], expected_out, rtol=0.02, atol=0.02)
+
+
+@pytest.mark.parametrize(
+    "indices,expected_indices,pad_slot_id",
+    [([-1, 1], [3, 1], None), ([-2, -1], [2, -1], -1)],
+)
+def test_decode_negative_index_without_padding(indices, expected_indices, pad_slot_id):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    x = torch.randn(2, 128, device="npu")
+    weight = torch.randn(128, 4, device=x.device)
+    initial = torch.randn(4, 128, 3, device=x.device)
+    state, expected_state = initial.clone(), initial.clone()
+    negative = torch.tensor(indices, device=x.device, dtype=torch.int32)
+    positive = torch.tensor(expected_indices, device=x.device, dtype=torch.int32)
+    expected = causal_conv1d_update(
+        x, expected_state, weight, conv_state_indices=positive, pad_slot_id=pad_slot_id
+    )
+    actual = causal_conv1d_update(
+        x, state, weight, conv_state_indices=negative, pad_slot_id=pad_slot_id
+    )
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(state, expected_state, rtol=0, atol=0)

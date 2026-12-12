@@ -49,7 +49,7 @@ def causal_conv1d_fn_native(
 
     out = out[..., :seqlen]
     if return_final_states:
-        base = seqlens - (width - 1) * (~has_initial_state)
+        base = seqlens if initial_states is not None else seqlens - (width - 1)
         positions = base.unsqueeze(1) + torch.arange(
             width - 1, device=seqlens.device
         ).unsqueeze(0)

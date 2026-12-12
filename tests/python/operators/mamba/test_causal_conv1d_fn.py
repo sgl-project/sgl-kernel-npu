@@ -1,3 +1,5 @@
+from itertools import accumulate
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -70,3 +72,57 @@ def test_causal_conv1d_fn(shape, initial, activation):
         )
         executor.accuracy_checked = True
     check_performance(executor, enable_perf=shape in perf_shape)
+
+
+@pytest.mark.parametrize("width", [2, 3, 4])
+@pytest.mark.parametrize(
+    "lengths,flags",
+    [
+        ([1, 2, 3], [False, False, False]),
+        ([1, 2, 3], [True, True, True]),
+        ([1, 2, 3], [True, False, True]),
+        ([5, 2, 4], [True, False, True]),
+    ],
+)
+def test_mixed_initial_state_history(width, lengths, flags):
+    """Cold rows in a warm batch must save their own last width-1 inputs."""
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_fn
+
+    torch.manual_seed(1000 * width + sum(lengths))
+    dim, batch = 8, len(lengths)
+    weight = torch.randn(dim, width, dtype=torch.float32)
+    bias = torch.randn(dim, dtype=torch.float32)
+    cache = torch.randn(batch + 1, dim, width - 1, dtype=torch.float32)
+    starts = torch.tensor([0] + list(accumulate(lengths)), dtype=torch.int32)
+    slots = list(range(batch))
+    x = torch.randn(dim, int(starts[-1]), dtype=torch.float32)
+
+    expected_out = torch.zeros_like(x)
+    expected_cache = cache.clone()
+    for request in range(batch):
+        begin, end = int(starts[request]), int(starts[request + 1])
+        history = (
+            cache[slots[request]].clone()
+            if flags[request]
+            else torch.zeros(dim, width - 1)
+        )
+        signal = torch.cat((history, x[:, begin:end]), dim=-1)
+        expected_out[:, begin:end] = F.conv1d(
+            signal.unsqueeze(0), weight.unsqueeze(1), bias, groups=dim
+        )[0]
+        expected_cache[slots[request]] = signal[:, -(width - 1) :]
+
+    actual = causal_conv1d_fn(
+        x,
+        weight,
+        bias,
+        query_start_loc=starts,
+        cache_indices=torch.tensor(slots, dtype=torch.int32),
+        has_initial_state=torch.tensor(flags),
+        conv_states=cache,
+        activation=None,
+    )
+    assert_accuracy(actual, expected_out)
+    assert_accuracy(
+        cache, expected_cache, standard={str(cache.dtype): AccuracyStandard(0, 0)}
+    )
