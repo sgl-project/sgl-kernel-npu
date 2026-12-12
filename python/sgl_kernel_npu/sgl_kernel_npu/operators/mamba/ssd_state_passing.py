@@ -1,0 +1,103 @@
+"""Public SSD preprocessing operator."""
+
+from ..utils.registry import get_impl_by_name, register_impl, register_operator
+
+_state_passing_triton_fn = None
+_state_passing_torch_native_fn = None
+
+
+@register_impl("mamba.ssd_state_passing_fwd", "auto")
+@register_impl("mamba.ssd_state_passing_fwd", "triton")
+def _state_passing_triton(
+    states,
+    dA_cumsum,
+    initial_states,
+    seq_idx,
+    chunk_size,
+    out_dtype,
+    is_cont_batched,
+):
+    global _state_passing_triton_fn
+    if _state_passing_triton_fn is None:
+        from ...implementation.triton.mamba.ssd_state_passing import _state_passing_fwd
+
+        _state_passing_triton_fn = _state_passing_fwd
+    return _state_passing_triton_fn(
+        states,
+        dA_cumsum,
+        initial_states,
+        seq_idx,
+        chunk_size,
+        out_dtype,
+        is_cont_batched,
+    )
+
+
+@register_impl("mamba.ssd_state_passing_fwd", "torch_native")
+def _state_passing_torch_native(
+    states,
+    dA_cumsum,
+    initial_states,
+    seq_idx,
+    chunk_size,
+    out_dtype,
+    is_cont_batched,
+):
+    global _state_passing_torch_native_fn
+    if _state_passing_torch_native_fn is None:
+        from ...implementation.torch_native.mamba.ssd_state_passing import state_passing
+
+        _state_passing_torch_native_fn = state_passing
+    return _state_passing_torch_native_fn(
+        states,
+        dA_cumsum,
+        initial_states,
+        seq_idx,
+        chunk_size,
+        out_dtype,
+        is_cont_batched,
+    )
+
+
+@register_operator("mamba.ssd_state_passing_fwd")
+def ssd_state_passing_fwd(
+    states,
+    dA_cumsum,
+    initial_states=None,
+    seq_idx=None,
+    chunk_size=None,
+    out_dtype=None,
+    is_cont_batched=False,
+    chunk_offsets=None,
+    *,
+    impl="auto",
+):
+    """Return chunk entry states [B, C, H, D] and FP32 final states [B, H, D].
+
+    states is [B, C, H, D] and dA_cumsum is [B, H, C, K]. Packed warm
+    prefill takes per-request initial_states, seq_idx and logical chunk
+    offsets for SGLang API compatibility. Both backends derive offsets from
+    seq_idx. Request IDs are nondecreasing and index initial_states directly.
+    Gaps from empty requests are supported. With per-batch initial states and
+    is_cont_batched=False, the initial state is carried across the whole row.
+    The default implementation is Triton.
+    """
+    batch, nchunks, nheads, dim = states.shape
+    if chunk_size is None:
+        chunk_size = dA_cumsum.shape[-1]
+    if nchunks > 0 and chunk_size <= 0:
+        raise ValueError("chunk_size must be positive for a nonempty scan")
+    assert dA_cumsum.shape == (batch, nheads, nchunks, chunk_size)
+    assert not (initial_states is not None and is_cont_batched) or (
+        batch == 1 and seq_idx is not None
+    )
+
+    return get_impl_by_name("mamba.ssd_state_passing_fwd", impl)(
+        states,
+        dA_cumsum,
+        initial_states,
+        seq_idx,
+        chunk_size,
+        out_dtype,
+        is_cont_batched,
+    )
