@@ -122,7 +122,8 @@ fi
 SMOKE_STEP=$(( TOTAL_STEPS - 1 ))
 echo "==> [${SMOKE_STEP}/${TOTAL_STEPS}] Smoke test (GLM-5.3-Flash W8A8 decode shape, 1 token)"
 SMOKE_CARDS=$(( CARDS < 4 ? CARDS : 4 ))
-python3 -m torch.distributed.run --standalone --nnodes=1 --nproc-per-node="${SMOKE_CARDS}" \
+python3 -m torch.distributed.run --nnodes=1 --nproc-per-node="${SMOKE_CARDS}" \
+    --rdzv-backend=c10d --rdzv-endpoint=127.0.0.1:0 \
     tests/python/operators/moe/mega_moe_arch22_worker.py \
     --tokens 1 --capacity 96 --hidden 4096 --intermediate 2048 \
     --num-experts 288 --topk 8 --quant-mode w8a8 \

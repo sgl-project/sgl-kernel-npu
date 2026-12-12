@@ -1,6 +1,7 @@
 """torchrun worker comparing impl='ascendc' (vendored upstream) vs impl='cann_ops_transformer' (old path)."""
 
 import argparse
+import faulthandler
 import json
 import os
 from contextlib import ExitStack
@@ -25,12 +26,16 @@ from cann_ops_transformer.ops import mega_moe as provider_mega_moe
 from sgl_kernel_npu.operators.moe import mega_moe as sgl_mega_moe
 
 
-def make_routing(mode, rows, topk, num_experts, world_size, rank, device):
+def make_routing(mode, rows, hidden, topk, num_experts, world_size, rank, device):
     if rows == 0:
         return (
+            torch.empty((0, hidden), dtype=torch.bfloat16, device=device),
             torch.empty((0, topk), dtype=torch.int32, device=device),
             torch.empty((0, topk), dtype=torch.float32, device=device),
         )
+    x = torch.randn(
+        (rows, hidden), generator=torch.Generator().manual_seed(300 + rank)
+    ).to(device)
     if mode == "balanced":
         base = torch.arange(rows, device=device)[:, None] * topk + rank
         ids = (base + torch.arange(topk, device=device)[None, :]) % num_experts
@@ -58,7 +63,7 @@ def make_routing(mode, rows, topk, num_experts, world_size, rank, device):
         )
     else:
         raise ValueError(f"Unknown routing mode: {mode}")
-    return ids.to(torch.int32), weights
+    return x, ids.to(torch.int32), weights
 
 
 def make_int_weights(rows, cols, count, device, seed, quant_mode):
@@ -184,6 +189,7 @@ def time_path(fn, warmup, iters, group, device):
 
 
 def main():
+    faulthandler.enable()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tokens", type=int, default=6)
     parser.add_argument("--capacity", type=int, default=96)
@@ -228,6 +234,9 @@ def main():
     torch.npu.set_device(local_rank)
     torch_npu.npu.config.allow_internal_format = True
     torch.set_num_threads(1)
+    # Single-node worker: bind the c10d store to IPv4 loopback so hosts without
+    # a resolvable localhost/hostname do not stall in getaddrinfo.
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
     dist.init_process_group("hccl", timeout=timedelta(minutes=20))
     group = dist.group.WORLD
     rank = dist.get_rank(group)
@@ -242,6 +251,7 @@ def main():
         x_real, ids_real, w_real = make_routing(
             args.routing,
             real_rows,
+            args.hidden,
             args.topk,
             args.num_experts,
             world_size,
@@ -383,6 +393,9 @@ def main():
                 )
                 torch.npu.synchronize()
 
+            # ProcessGroupHCCL initializes lazily; SymmBuffer looks up an existing
+            # HCCL handle by comm name (same as mega_moe_quant_worker.py).
+            native_group._get_backend(device).get_hccl_comm_name(rank)
             native_buf = create_provider_buffer(native_group, **buffer_kwargs)
             cleanup.callback(native_buf.destroy)
             cleanup.callback(torch.npu.synchronize)

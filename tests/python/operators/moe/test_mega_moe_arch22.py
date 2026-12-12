@@ -55,9 +55,10 @@ def run_case(arguments, ep_size, timeout=1800):
         sys.executable,
         "-m",
         "torch.distributed.run",
-        "--standalone",
         "--nnodes=1",
         f"--nproc-per-node={ep_size}",
+        "--rdzv-backend=c10d",
+        "--rdzv-endpoint=127.0.0.1:0",
         str(WORKER),
         *arguments,
     ]

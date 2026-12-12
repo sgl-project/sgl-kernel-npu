@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_mega_moe.h"
+#include "acl_holders.h"
 
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
@@ -12,9 +13,11 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -42,22 +45,25 @@ aclDataType to_acl_dtype(at::ScalarType dtype)
     }
 }
 
-std::shared_ptr<aclTensor> tensor_desc(const at::Tensor &tensor, aclDataType dtype, aclFormat format,
-                                       const std::vector<int64_t> &storage_sizes)
+using sgl_mega_moe_arch22::AclTensorPtr;
+using sgl_mega_moe_arch22::TensorListHolder;
+
+AclTensorPtr tensor_desc(const at::Tensor &tensor, aclDataType dtype, aclFormat format,
+                         const std::vector<int64_t> &storage_sizes)
 {
-    auto *desc =
-        aclCreateTensor(tensor.sizes().data(), tensor.dim(), dtype, tensor.strides().data(), tensor.storage_offset(),
-                        format, storage_sizes.data(), storage_sizes.size(), tensor.data_ptr());
+    auto *desc = aclCreateTensor(tensor.sizes().data(), tensor.dim(), dtype, tensor.strides().data(),
+                                 tensor.storage_offset(), format, storage_sizes.data(), storage_sizes.size(),
+                                 const_cast<void *>(tensor.storage().data()));
     TORCH_CHECK(desc != nullptr, "MegaMoE aclCreateTensor failed: ", aclGetRecentErrMsg());
-    return {desc, [](aclTensor *value) { aclDestroyTensor(value); }};
+    return AclTensorPtr(desc);
 }
 
-std::shared_ptr<aclTensor> nd_desc(const at::Tensor &tensor, aclDataType dtype)
+AclTensorPtr nd_desc(const at::Tensor &tensor, aclDataType dtype)
 {
     return tensor_desc(tensor, dtype, ACL_FORMAT_ND, tensor.sizes().vec());
 }
 
-std::shared_ptr<aclTensor> weight_desc(const at::Tensor &tensor, bool packed_int4)
+AclTensorPtr weight_desc(const at::Tensor &tensor, bool packed_int4)
 {
     TORCH_CHECK(tensor.defined() && tensor.device().type() == c10::DeviceType::PrivateUse1,
                 "MegaMoE weights must be defined NPU tensors");
@@ -73,71 +79,67 @@ std::shared_ptr<aclTensor> weight_desc(const at::Tensor &tensor, bool packed_int
             strides[i - 1] = strides[i] * shape[i];
         }
         auto *desc = aclCreateTensor(shape.data(), shape.size(), ACL_INT4, strides.data(), tensor.storage_offset(),
-                                     ACL_FORMAT_FRACTAL_NZ, shape.data(), shape.size(), tensor.data_ptr());
+                                     ACL_FORMAT_FRACTAL_NZ, shape.data(), shape.size(),
+                                     const_cast<void *>(tensor.storage().data()));
         TORCH_CHECK(desc != nullptr, "MegaMoE packed INT4 descriptor failed: ", aclGetRecentErrMsg());
-        return {desc, [](aclTensor *value) { aclDestroyTensor(value); }};
+        return AclTensorPtr(desc);
     }
     const auto format = static_cast<aclFormat>(at_npu::native::get_npu_format(tensor));
     return tensor_desc(tensor, to_acl_dtype(tensor.scalar_type()), format,
                        at_npu::native::get_npu_storage_sizes(tensor));
 }
 
-class TensorListHolder
+std::pair<aclDataType, aclFormat> weight_dtype_format(const at::Tensor &tensor, bool packed_int4)
 {
-public:
-    TensorListHolder() = default;
-
-    TensorListHolder(const std::vector<at::Tensor> &tensors, bool packed_int4)
-    {
-        init(tensors, [&](const at::Tensor &tensor) { return weight_desc(tensor, packed_int4); });
+    if (packed_int4) {
+        return {ACL_INT4, ACL_FORMAT_FRACTAL_NZ};
     }
+    return {to_acl_dtype(tensor.scalar_type()), static_cast<aclFormat>(at_npu::native::get_npu_format(tensor))};
+}
 
-    TensorListHolder(const std::vector<at::Tensor> &tensors, aclDataType dtype)
-    {
-        init(tensors, [dtype](const at::Tensor &tensor) {
-            TORCH_CHECK(tensor.defined() && tensor.device().type() == c10::DeviceType::PrivateUse1,
-                        "MegaMoE tensor list entries must be NPU tensors");
-            return nd_desc(tensor, dtype);
-        });
-    }
+TensorListHolder weight_list(const std::vector<at::Tensor> &tensors, bool packed_int4,
+                             aclDataType placeholder_dtype = ACL_INT8,
+                             aclFormat placeholder_format = ACL_FORMAT_FRACTAL_NZ)
+{
+    return TensorListHolder(tensors, placeholder_dtype, placeholder_format,
+                            [&](const at::Tensor &tensor) { return weight_desc(tensor, packed_int4); });
+}
 
-    ~TensorListHolder()
+TensorListHolder nd_list(const std::vector<at::Tensor> &tensors, aclDataType dtype)
+{
+    return TensorListHolder(tensors, dtype, ACL_FORMAT_ND, [dtype](const at::Tensor &tensor) {
+        TORCH_CHECK(tensor.defined() && tensor.device().type() == c10::DeviceType::PrivateUse1,
+                    "MegaMoE tensor list entries must be NPU tensors");
+        return nd_desc(tensor, dtype);
+    });
+}
+
+using InitHugeMemFn = int (*)(void *, bool);
+using HugeMemFn = void (*)(void *, bool);
+
+struct HugeMemGuard {
+    HugeMemFn uninit = nullptr;
+    HugeMemFn release = nullptr;
+
+    HugeMemGuard()
     {
-        if (list_ != nullptr) {
-            aclDestroyTensorList(list_);
+        auto *init = reinterpret_cast<InitHugeMemFn>(sgl_cann::try_op_api_symbol("InitHugeMemThreadLocal"));
+        uninit = reinterpret_cast<HugeMemFn>(sgl_cann::try_op_api_symbol("UnInitHugeMemThreadLocal"));
+        release = reinterpret_cast<HugeMemFn>(sgl_cann::try_op_api_symbol("ReleaseHugeMem"));
+        if (init != nullptr) {
+            init(nullptr, false);
         }
     }
 
-    TensorListHolder(const TensorListHolder &) = delete;
-    TensorListHolder &operator=(const TensorListHolder &) = delete;
-
-    const aclTensorList *get() const
+    ~HugeMemGuard()
     {
-        return list_;
+        if (uninit != nullptr) {
+            uninit(nullptr, false);
+        }
     }
 
-private:
-    template <typename MakeDesc>
-    void init(const std::vector<at::Tensor> &tensors, MakeDesc make_desc)
-    {
-        if (tensors.empty()) {
-            list_ = aclCreateTensorList(nullptr, 0);
-            TORCH_CHECK(list_ != nullptr, "MegaMoE aclCreateTensorList(empty) failed: ", aclGetRecentErrMsg());
-            return;
-        }
-        descs_.reserve(tensors.size());
-        raw_.reserve(tensors.size());
-        for (const auto &tensor : tensors) {
-            descs_.emplace_back(make_desc(tensor));
-            raw_.push_back(descs_.back().get());
-        }
-        list_ = aclCreateTensorList(raw_.data(), raw_.size());
-        TORCH_CHECK(list_ != nullptr, "MegaMoE aclCreateTensorList failed: ", aclGetRecentErrMsg());
-    }
-
-    std::vector<std::shared_ptr<aclTensor>> descs_;
-    std::vector<const aclTensor *> raw_;
-    aclTensorList *list_ = nullptr;
+    HugeMemGuard(const HugeMemGuard &) = delete;
+    HugeMemGuard &operator=(const HugeMemGuard &) = delete;
 };
 
 const std::vector<at::Tensor> &or_empty(const c10::optional<std::vector<at::Tensor>> &opt)
@@ -184,7 +186,8 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
     int64_t max_recv_token_num, int64_t dispatch_quant_mode, int64_t combine_quant_mode, const std::string &comm_alg,
     int64_t num_max_tokens_per_rank, const std::string &activation, double activation_clamp,
     const c10::optional<std::vector<double>> &activation_params, int64_t topo_type, int64_t rank_num_per_server,
-    int64_t topk_weights_type, int64_t combine_comm_mode)
+    int64_t topk_weights_type, int64_t combine_comm_mode, int64_t dispatch_quant_out_dtype,
+    int64_t shared_expert_quant_out_dtype)
 {
     (void)activation_clamp;
     const char *soc_name = aclrtGetSocName();
@@ -218,57 +221,76 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
     at::Tensor y = at::empty({bs, hidden}, x.options().dtype(x.scalar_type()));
     at::Tensor expert_token_nums = at::empty({moe_expert_num / ep_world_size}, x.options().dtype(at::kInt));
 
-    auto context_d = nd_desc(context, ACL_INT32);
-    auto x_d = nd_desc(x, to_acl_dtype(x.scalar_type()));
-    auto ids_d = nd_desc(topk_ids, ACL_INT32);
-    auto weights_d = nd_desc(topk_weights, to_acl_dtype(topk_weights.scalar_type()));
-    TensorListHolder w1(weight1, packed_int4);
-    TensorListHolder w2(weight2, packed_int4);
-    TensorListHolder s1(or_empty(weight_scales1), ACL_UINT64);
-    TensorListHolder s2(or_empty(weight_scales2), ACL_UINT64);
-    TensorListHolder b1(or_empty(bias1), ACL_FLOAT);
-    TensorListHolder b2(or_empty(bias2), ACL_FLOAT);
-    auto mask_d = optional_desc(x_active_mask, ACL_INT8);
-    TensorListHolder sw1(or_empty(shared_weight1), packed_int4);
-    TensorListHolder sw2(or_empty(shared_weight2), packed_int4);
-    TensorListHolder ss1(or_empty(shared_weight_scales1), ACL_UINT64);
-    TensorListHolder ss2(or_empty(shared_weight_scales2), ACL_UINT64);
-    TensorListHolder sb1(or_empty(shared_bias1), ACL_FLOAT);
-    TensorListHolder sb2(or_empty(shared_bias2), ACL_FLOAT);
-    auto rank_mask_d = optional_desc(mask_buffer, ACL_INT32);
-    auto y_d = nd_desc(y, to_acl_dtype(y.scalar_type()));
-    auto counts_d = nd_desc(expert_token_nums, ACL_INT32);
+    auto resources = std::make_shared<sgl_mega_moe_arch22::MegaMoeResources>();
+    resources->context_d = nd_desc(context, ACL_INT32);
+    resources->x_d = nd_desc(x, to_acl_dtype(x.scalar_type()));
+    resources->ids_d = nd_desc(topk_ids, ACL_INT32);
+    resources->weights_d = nd_desc(topk_weights, to_acl_dtype(topk_weights.scalar_type()));
+    resources->w1 = weight_list(weight1, packed_int4);
+    resources->w2 = weight_list(weight2, packed_int4);
+    resources->s1 = nd_list(or_empty(weight_scales1), ACL_UINT64);
+    resources->s2 = nd_list(or_empty(weight_scales2), ACL_UINT64);
+    resources->b1 = nd_list(or_empty(bias1), ACL_FLOAT);
+    resources->b2 = nd_list(or_empty(bias2), ACL_FLOAT);
+    resources->mask_d = optional_desc(x_active_mask, ACL_INT8);
+    const auto [w1_dtype, w1_format] = weight_dtype_format(weight1[0], packed_int4);
+    const auto [w2_dtype, w2_format] = weight_dtype_format(weight2[0], packed_int4);
+    const auto &shared_w1 = or_empty(shared_weight1);
+    const auto &shared_w2 = or_empty(shared_weight2);
+    const bool shared_packed_int4_1 = !shared_w1.empty() && shared_w1[0].scalar_type() == at::kInt;
+    const bool shared_packed_int4_2 = !shared_w2.empty() && shared_w2[0].scalar_type() == at::kInt;
+    resources->sw1 = weight_list(shared_w1, shared_packed_int4_1, w1_dtype, w1_format);
+    resources->sw2 = weight_list(shared_w2, shared_packed_int4_2, w2_dtype, w2_format);
+    resources->ss1 = nd_list(or_empty(shared_weight_scales1), ACL_UINT64);
+    resources->ss2 = nd_list(or_empty(shared_weight_scales2), ACL_UINT64);
+    resources->sb1 = nd_list(or_empty(shared_bias1), ACL_FLOAT);
+    resources->sb2 = nd_list(or_empty(shared_bias2), ACL_FLOAT);
+    resources->rank_mask_d = optional_desc(mask_buffer, ACL_INT32);
+    resources->y_d = nd_desc(y, to_acl_dtype(y.scalar_type()));
+    resources->counts_d = nd_desc(expert_token_nums, ACL_INT32);
 
     const auto params = checked_activation_params(
         activation, activation_params.has_value() ? activation_params.value() : std::vector<double>{});
-    auto *float_array = aclCreateFloatArray(params.data(), params.size());
-    TORCH_CHECK(float_array != nullptr, "MegaMoE aclCreateFloatArray failed: ", aclGetRecentErrMsg());
-    const auto params_guard =
-        std::shared_ptr<aclFloatArray>(float_array, [](aclFloatArray *value) { aclDestroyFloatArray(value); });
+    resources->params_guard = sgl_mega_moe_arch22::make_float_array(params);
 
     static const auto query = reinterpret_cast<decltype(&aclnnSglMegaMoeGetWorkspaceSize)>(
         sgl_cann::op_api_symbol("aclnnSglMegaMoeGetWorkspaceSize"));
     static const auto execute =
         reinterpret_cast<decltype(&aclnnSglMegaMoe)>(sgl_cann::op_api_symbol("aclnnSglMegaMoe"));
 
+    const int64_t shared_quant_out_dtype =
+        shared_expert_quant_out_dtype == kGeDtypeUndefined ? dispatch_quant_out_dtype : shared_expert_quant_out_dtype;
+    std::string comm_alg_buf(comm_alg);
+    std::string activation_buf(activation);
+    const HugeMemGuard huge_mem_guard;
     uint64_t workspace_size = 0;
     aclOpExecutor *executor = nullptr;
     const auto status =
-        query(context_d.get(), x_d.get(), ids_d.get(), weights_d.get(), w1.get(), w2.get(), s1.get(), s2.get(),
-              b1.get(), b2.get(), mask_d.get(), nullptr, sw1.get(), sw2.get(), ss1.get(), ss2.get(), sb1.get(),
-              sb2.get(), rank_mask_d.get(), moe_expert_num, ep_world_size, ccl_buffer_size, max_recv_token_num,
-              dispatch_quant_mode, kGeDtypeUndefined, kGeDtypeUndefined, combine_quant_mode,
-              const_cast<char *>(comm_alg.c_str()), num_max_tokens_per_rank, const_cast<char *>(activation.c_str()),
-              params_guard.get(), kGeDtypeUndefined, false, false, 0, topo_type, rank_num_per_server, topk_weights_type,
-              combine_comm_mode, y_d.get(), counts_d.get(), &workspace_size, &executor);
+        query(resources->context_d.get(), resources->x_d.get(), resources->ids_d.get(), resources->weights_d.get(),
+              resources->w1.get(), resources->w2.get(), resources->s1.get(), resources->s2.get(), resources->b1.get(),
+              resources->b2.get(), resources->mask_d.get(), nullptr, resources->sw1.get(), resources->sw2.get(),
+              resources->ss1.get(), resources->ss2.get(), resources->sb1.get(), resources->sb2.get(),
+              resources->rank_mask_d.get(), moe_expert_num, ep_world_size, ccl_buffer_size, max_recv_token_num,
+              dispatch_quant_mode, dispatch_quant_out_dtype, shared_quant_out_dtype, combine_quant_mode,
+              comm_alg_buf.data(), num_max_tokens_per_rank, activation_buf.data(), resources->params_guard.get(),
+              kGeDtypeUndefined, false, false, 0, topo_type, rank_num_per_server, topk_weights_type, combine_comm_mode,
+              resources->y_d.get(), resources->counts_d.get(), &workspace_size, &executor);
     TORCH_CHECK(status == ACL_SUCCESS, "MegaMoE workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(workspace_size <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
                 "MegaMoE workspace exceeds Tensor allocation limit");
 
     auto workspace = at::empty({static_cast<int64_t>(workspace_size)}, x.options().dtype(at::kByte));
     auto stream = c10_npu::getCurrentNPUStream().stream(false);
-    auto launch = [workspace, workspace_size, executor, stream]() -> int {
+    auto inputs = std::make_tuple(context, x, topk_ids, topk_weights, weight1, weight2, weight_scales1, weight_scales2,
+                                  bias1, bias2, x_active_mask, shared_weight1, shared_weight2, shared_weight_scales1,
+                                  shared_weight_scales2, shared_bias1, shared_bias2, mask_buffer);
+    auto keep_alive = std::make_shared<decltype(inputs)>(std::move(inputs));
+    const auto release_huge_mem = huge_mem_guard.release;
+    auto launch = [keep_alive, resources, workspace, workspace_size, executor, stream, release_huge_mem]() -> int {
         const auto result = execute(workspace_size ? workspace.data_ptr() : nullptr, workspace_size, executor, stream);
+        if (release_huge_mem != nullptr) {
+            release_huge_mem(nullptr, false);
+        }
         TORCH_CHECK(result == ACL_SUCCESS, "MegaMoE execution failed: ", aclGetRecentErrMsg());
         return result;
     };
@@ -289,7 +311,8 @@ TORCH_LIBRARY_FRAGMENT(npu, m)
         "int max_recv_token_num=0, int dispatch_quant_mode=0, int combine_quant_mode=0, str comm_alg='', "
         "int num_max_tokens_per_rank=0, str activation='swiglu', float activation_clamp=-1.0, "
         "float[]? activation_params=None, int topo_type=0, int rank_num_per_server=2, "
-        "int topk_weights_type=0, int combine_comm_mode=0) -> (Tensor, Tensor)");
+        "int topk_weights_type=0, int combine_comm_mode=0, "
+        "int dispatch_quant_out_dtype=28, int shared_expert_quant_out_dtype=28) -> (Tensor, Tensor)");
 }
 
 TORCH_LIBRARY_IMPL(npu, PrivateUse1, m)

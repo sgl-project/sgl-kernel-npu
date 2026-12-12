@@ -101,6 +101,36 @@ def check_arch22_ascendc_supported(
     return None
 
 
+_GE_DTYPE_UNDEFINED = 28
+_GE_DTYPE_BY_TORCH_DTYPE = {
+    torch.int8: 2,
+    torch.float16: 1,
+    torch.bfloat16: 27,
+}
+_GE_DTYPE_BY_SCALAR_TYPE = {
+    1: 2,
+    5: 1,
+    15: 27,
+    28: _GE_DTYPE_UNDEFINED,
+}
+
+
+def _quant_out_dtype_to_ge(value) -> int:
+    if value is None:
+        return _GE_DTYPE_UNDEFINED
+    if isinstance(value, torch.dtype):
+        if value not in _GE_DTYPE_BY_TORCH_DTYPE:
+            raise ValueError(f"Unsupported arch22 quant out dtype: {value!r}")
+        return _GE_DTYPE_BY_TORCH_DTYPE[value]
+    if isinstance(value, int) and not isinstance(value, bool):
+        if value in _GE_DTYPE_BY_SCALAR_TYPE:
+            return _GE_DTYPE_BY_SCALAR_TYPE[value]
+        raise ValueError(f"Unsupported arch22 quant out dtype value: {value!r}")
+    raise TypeError(
+        f"arch22 quant out dtype must be torch.dtype, int or None, got {type(value).__name__}"
+    )
+
+
 def mega_moe_arch22(
     x: torch.Tensor,
     topk_ids: torch.Tensor,
@@ -181,4 +211,10 @@ def mega_moe_arch22(
         rank_num_per_server=getattr(sym_buffer, "rank_num_per_server", 2),
         topk_weights_type=getattr(sym_buffer, "topk_weights_type", 0),
         combine_comm_mode=getattr(sym_buffer, "combine_comm_mode", 0),
+        dispatch_quant_out_dtype=_quant_out_dtype_to_ge(
+            getattr(sym_buffer, "dispatch_quant_out_dtype", None)
+        ),
+        shared_expert_quant_out_dtype=_quant_out_dtype_to_ge(
+            shared_expert_quant_out_dtype
+        ),
     )
