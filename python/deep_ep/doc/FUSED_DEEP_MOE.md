@@ -11,11 +11,20 @@ English | [中文](#中文)
 </div>
 
 > [!IMPORTANT]
-> This API is available on both A3 and A5 in the current codebase, but the A5 path is not identical to the A3 path. In particular, A5 has different weight dtype/layout support, capacity handling, and second-return-value semantics.
+> The A3 and MX FusedDeepMoE paths have different weight dtype and layout support, capacity handling, and second return values.
 
 ---
 
 ## English
+
+### Ascend950 and Ascend960 builds
+
+| Build target | Command | Launch mode for `FuseMode.FUSED_DEEP_MOE` |
+| --- | --- | --- |
+| Ascend950 (A5) | `bash build.sh -a deepep Ascend950` | 1C2V |
+| Ascend960 (A6) | `bash build.sh -a deepep Ascend960` | 1C1V |
+
+The Ascend960 target uses the same Python call and the MX tensor and return-value contract described below for A5. The build defines `DEEPEP_USE_MX_FUSED_MOE` for both targets to select the shared MX path. Host tiling and the kernel entry select one AIV per block for both Ascend960 architectures, DAV_9201 and DAV_9202. Ascend960 compilation, on-device accuracy, and performance validation are pending.
 
 ### Introduction
 
@@ -219,6 +228,15 @@ Inputs must satisfy CANN's platform-specific requirements. Callers must provide 
 <a id="中文"></a>
 
 ## 中文
+
+### Ascend950 和 Ascend960 构建
+
+| 构建目标 | 命令 | `FuseMode.FUSED_DEEP_MOE` 启动模式 |
+| --- | --- | --- |
+| Ascend950（A5） | `bash build.sh -a deepep Ascend950` | 1C2V |
+| Ascend960（A6） | `bash build.sh -a deepep Ascend960` | 1C1V |
+
+Ascend960 沿用相同的 Python 调用方式，以及下文 A5 路径的 MX 张量和返回值约定。构建时两个目标都定义 `DEEPEP_USE_MX_FUSED_MOE`，选用共用的 MX 实现。对于 Ascend960 的 DAV_9201 和 DAV_9202 架构，host tiling 和 kernel 启动都按每个 block 一个 AIV 配置。Ascend960 的编译、上板精度和性能仍待验证。
 
 ### 介绍
 
