@@ -1,9 +1,11 @@
-"""Registered MegaMoE interface backed by cann_ops_transformer MC2."""
+"""Registered MegaMoE interface backed by cann_ops_transformer or vendored arch22 AscendC."""
 
-from typing import Any
+import os
+from typing import Any, Dict
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
+from .mega_moe_arch22 import check_arch22_ascendc_supported, mega_moe_arch22
 
 _mega_moe_fn = None
 _get_symm_buffer_fn = None
@@ -19,11 +21,40 @@ def _load_backend():
     return _mega_moe_fn, _get_symm_buffer_fn
 
 
-# Only ARCH22 and ARCH35 are supported; do not opt future architectures in.
+_ARCH22_ONLY = frozenset({Generation.ARCH22})
 _SUPPORTED_GENERATIONS = frozenset({Generation.ARCH22, Generation.ARCH35})
 
 
 @register_impl("moe.mega_moe", "auto", supported_generations=_SUPPORTED_GENERATIONS)
+def _auto_impl(*args: Any, **kwargs: Any):
+    if _auto_prefers_ascendc(kwargs):
+        return mega_moe_arch22(*args, **kwargs)
+    mega_moe_fn, _ = _load_backend()
+    return mega_moe_fn(*args, **kwargs)
+
+
+def _auto_prefers_ascendc(kwargs: Dict[str, Any]) -> bool:
+    choice = os.environ.get("SGL_MEGA_MOE_ARCH22_IMPL", "ascendc").strip().lower()
+    if choice in ("cann_ops_transformer", "provider", "off", "0"):
+        return False
+    if choice not in ("ascendc", "auto", "1"):
+        raise ValueError(
+            "SGL_MEGA_MOE_ARCH22_IMPL must be 'ascendc' or 'cann_ops_transformer', "
+            f"got {choice!r}"
+        )
+    reason = check_arch22_ascendc_supported(
+        activation=kwargs.get("activation", "swiglu"),
+        scales=kwargs.get("scales"),
+        weight1_type=kwargs.get("weight1_type"),
+        weight2_type=kwargs.get("weight2_type"),
+        shared_expert_quant_out_dtype=kwargs.get("shared_expert_quant_out_dtype"),
+        shared_weight1_type=kwargs.get("shared_weight1_type"),
+        shared_weight2_type=kwargs.get("shared_weight2_type"),
+        shared_l1_weights=kwargs.get("shared_l1_weights"),
+    )
+    return reason is None
+
+
 @register_impl(
     "moe.mega_moe", "cann_ops_transformer", supported_generations=_SUPPORTED_GENERATIONS
 )
@@ -32,18 +63,24 @@ def _cann_ops_transformer_impl(*args: Any, **kwargs: Any):
     return mega_moe_fn(*args, **kwargs)
 
 
+@register_impl("moe.mega_moe", "ascendc", supported_generations=_ARCH22_ONLY)
+def _ascendc_impl(*args: Any, **kwargs: Any):
+    return mega_moe_arch22(*args, **kwargs)
+
+
 @register_operator("moe.mega_moe")
 def mega_moe(*args: Any, impl: str = "auto", **kwargs: Any):
     """Dispatch tokens, run expert FFNs, and combine.
 
-    auto selects cann_ops_transformer (CANN 9.2).
+    On ARCH22 (Atlas A2/A3), auto selects the vendored upstream AscendC
+    implementation (ops-transformer@026e530ae, SglMegaMoe) when supported, and
+    falls back to cann_ops_transformer otherwise. Set
+    SGL_MEGA_MOE_ARCH22_IMPL=cann_ops_transformer to force the toolkit provider.
+    On ARCH35, auto selects cann_ops_transformer.
 
     Forward provider arguments unchanged: x [T,H], topk_ids/topk_weights [T,K],
-    per-expert l1_weights/l2_weights and a live sym_buffer. Optional scales,
-    biases, active mask and activation parameters follow the installed CANN
-    provider. Return (output [T,H], local expert token counts). Tensor dtypes
-    and layouts depend on architecture/quantization; see the bilingual API docs.
-    The caller owns buffer lifetime and collective ordering on every EP rank.
+    per-expert l1_weights/l2_weights and a live sym_buffer. Return
+    (output [T,H], local expert token counts).
     """
 
     return get_impl_by_name("moe.mega_moe", impl)(*args, **kwargs)
@@ -68,12 +105,8 @@ def _cann_ops_transformer_buffer_impl(*args: Any, **kwargs: Any):
 def get_symm_buffer_for_mega_moe(*args: Any, impl: str = "auto", **kwargs: Any):
     """Create an EP communication buffer.
 
-    auto selects cann_ops_transformer (CANN 9.2).
-
-    Forward the process group and num_experts, num_max_tokens_per_rank,
-    num_topk, hidden, intermediate_hidden and quantization options unchanged.
-    All ranks must use compatible capacity/layout settings. The returned
-    provider object is not cached here; synchronize work before destroy().
+    auto selects cann_ops_transformer (shared Mc2MoeContext ABI used by both
+    the provider MegaMoe and the vendored SglMegaMoe).
     """
 
     return get_impl_by_name("moe.get_symm_buffer_for_mega_moe", impl)(*args, **kwargs)
