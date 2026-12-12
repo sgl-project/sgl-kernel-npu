@@ -69,7 +69,7 @@ Ascend 向量单元没有分块 Cholesky 原语，因此 KKT 系统用 UB 内的
 
 ## triton_cann920 后端
 
-- 与 `triton` 算法和契约相同，但前向、后向消元扫描用 `tl.static_range` 完全展开，并缓存 launcher；这在 CANN 9.2.x 上编译开销很低。
+- 与 `triton` 算法和契约相同，但前向、后向消元扫描保持 `tl.range` 循环、不展开，并缓存 launcher。若用 `tl.static_range` 展开这 48 步扫描，Triton-Ascend 编译 48x82 生产 shape 需要数十分钟，而不是几秒。
 - `auto` 在 CANN 9.2.x 上选择此后端；在其他版本上显式选择会在启动前被拒绝。
 - 启动前同样执行常驻 tile 与广播 tile 的预算校验。
 
