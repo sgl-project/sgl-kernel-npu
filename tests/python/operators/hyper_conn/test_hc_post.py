@@ -1,5 +1,7 @@
 """Public recipes hc_post smoke tests for both supported input layouts."""
 
+import re
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -37,11 +39,11 @@ def test_hc_post(shape, dtype, weight_dtype):
 
     inputs = generate_test_data(shape, dtype, weight_dtype)
     impl, _ = get_test_impls()
-    if impl == "auto" and detect_cann_version().startswith("9.2."):
-        message = r"hc_post auto supports CANN 9\.1\.0 only; detected CANN 9\.2\."
-        with pytest.raises(RuntimeError, match=message):
-            hc_post(*inputs, impl=impl)
+    if impl != "auto" or (version := detect_cann_version()) == "9.1.0":
+        executor = check_accuracy(hc_post, args=inputs)
+        check_performance(executor, enable_perf=False)
         return
 
-    executor = check_accuracy(hc_post, args=inputs)
-    check_performance(executor, enable_perf=False)
+    message = f"hc_post auto supports CANN 9.1.0 only; detected CANN {version}."
+    with pytest.raises(RuntimeError, match=re.escape(message)):
+        hc_post(*inputs, impl=impl)
