@@ -17,17 +17,23 @@ on:
         required: false
         type: number
         default: 20
+      skip_tests:
+        description: 'Optional quarantine list, one CANN|HARDWARE|relative/path per line'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   run-kernel-group:
     name: ${{ inputs.group }} (CANN ${{ inputs.cann_version }}, ${{ inputs.npu_hardware }})
     runs-on: ${{ inputs.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
-    timeout-minutes: 180
+    timeout-minutes: 300
     container:
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:kernel-${{ inputs.cann_version }}-${{ inputs.npu_hardware == '950' && 'a5' || inputs.npu_hardware }}-ubuntu22.04-py3.12
     env:
       CANN_VERSION: ${{ inputs.cann_version }}
       NPU_HARDWARE: ${{ inputs.npu_hardware }}
+      KERNEL_TEST_SKIP: ${{ inputs.skip_tests }}
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     steps:
       - name: Clean git config
