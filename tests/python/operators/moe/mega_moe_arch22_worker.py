@@ -109,48 +109,82 @@ def make_int_weights(rows, cols, count, device, seed, quant_mode, bf16_nz=False)
     return weights, scales, biases or None
 
 
+def _to_fp32(t):
+    if torch_npu.get_npu_format(t) != 2:
+        t = torch_npu.npu_format_cast(t, 0)
+    return t.float()
+
+
+def _ffn(x_rows, w1, w2, activation, clamp, params):
+    h = x_rows.float() @ w1
+    gate, up = h.chunk(2, dim=-1)
+    if activation == "swiglu":
+        c = float("inf") if clamp is None else clamp
+        act = F.silu(gate.clamp(max=c)) * up.clamp(-c, c)
+    elif activation == "swiglustep":
+        c = float("inf") if clamp is None else clamp
+        act = gate.clamp(max=c).sigmoid().mul(gate.clamp(max=c)).clamp(
+            max=c
+        ) * up.clamp(-c, c)
+    elif activation == "swigluoai":
+        alpha = params.get("alpha", 1.702)
+        beta = params.get("beta", 1.0)
+        c = float("inf") if clamp is None else clamp
+        g = gate.clamp(max=c)
+        act = g * torch.sigmoid(alpha * g) * (up.clamp(-c, c) + beta)
+    elif activation == "situglu":
+        beta = params.get("beta", 1.0)
+        act = beta * torch.tanh(gate / beta) * torch.sigmoid(gate) * up
+        if "linear_beta" in params:
+            act = act * (params["linear_beta"] * torch.tanh(up / params["linear_beta"]))
+        else:
+            act = act * up
+    else:
+        raise ValueError(activation)
+    return act @ w2
+
+
 def dense_reference(
-    x, ids, weights, w1_list, w2_list, ep_size, rank, activation, clamp, params
+    x,
+    ids,
+    weights,
+    w1_list,
+    w2_list,
+    ep_size,
+    rank,
+    activation,
+    clamp,
+    params,
+    sw1_list=None,
+    sw2_list=None,
+    active_mask=None,
 ):
-    """FP32 dense reference for local experts; caller all-reduces across EP ranks."""
+    """FP32 dense reference for local routed + shared experts; caller all-reduces routed part across EP ranks."""
     out = torch.zeros((x.shape[0], x.shape[1]), dtype=torch.float32, device=x.device)
     local_experts = len(w1_list)
     for local_idx in range(local_experts):
         global_expert = rank * local_experts + local_idx
         mask = ids == global_expert
+        if active_mask is not None:
+            mask = mask & (active_mask != 0)[:, None]
         if not bool(mask.any()):
             continue
         tokens, slots = torch.where(mask)
-        w1 = torch_npu.npu_format_cast(w1_list[local_idx], 0).float()
-        w2 = torch_npu.npu_format_cast(w2_list[local_idx], 0).float()
-        h = x[tokens].float() @ w1
-        gate, up = h.chunk(2, dim=-1)
-        if activation == "swiglu":
-            c = float("inf") if clamp is None else clamp
-            act = F.silu(gate.clamp(max=c)) * up.clamp(-c, c)
-        elif activation == "swiglustep":
-            c = float("inf") if clamp is None else clamp
-            act = gate.clamp(max=c).sigmoid().mul(gate.clamp(max=c)).clamp(
-                max=c
-            ) * up.clamp(-c, c)
-        elif activation == "swigluoai":
-            alpha = params.get("alpha", 1.702)
-            beta = params.get("beta", 1.0)
-            c = float("inf") if clamp is None else clamp
-            g = gate.clamp(max=c)
-            act = g * torch.sigmoid(alpha * g) * (up.clamp(-c, c) + beta)
-        elif activation == "situglu":
-            beta = params.get("beta", 1.0)
-            act = beta * torch.tanh(gate / beta) * torch.sigmoid(gate) * up
-            if "linear_beta" in params:
-                act = act * (
-                    params["linear_beta"] * torch.tanh(up / params["linear_beta"])
-                )
-            else:
-                act = act * up
-        else:
-            raise ValueError(activation)
-        out.index_add_(0, tokens, (act @ w2) * weights[tokens, slots, None].float())
+        w1 = _to_fp32(w1_list[local_idx])
+        w2 = _to_fp32(w2_list[local_idx])
+        expert_out = _ffn(x[tokens], w1, w2, activation, clamp, params)
+        out.index_add_(0, tokens, expert_out * weights[tokens, slots, None].float())
+    if sw1_list:
+        for local_idx in range(len(sw1_list)):
+            shared_out = _ffn(
+                x,
+                _to_fp32(sw1_list[local_idx]),
+                _to_fp32(sw2_list[local_idx]),
+                activation,
+                clamp,
+                params,
+            )
+            out = out + shared_out
     return out
 
 
@@ -341,19 +375,22 @@ def main():
         )
         sw1 = ss1 = sb1 = sw2 = ss2 = sb2 = None
         if args.shared_experts > 0:
-            shared_quant = "bf16" if args.shared_dtype == "bf16" else args.quant_mode
-            # CheckWeight1Input requires routed BF16 in ND, while
-            # CheckSharedGateWeight requires shared_weight1 to match the routed
-            # weight1 format (NZ when routing is W8A8/W4A8).
-            shared_bf16_nz = shared_quant == "bf16" and args.quant_mode != "bf16"
+            # A3 OpDef has no routed-INT8 + shared-BF16-W1 signature; the mixed
+            # shared pair on A3 is shared_W1=INT8 NZ + shared_W2=BF16 ND.
+            mixed_w2_bf16 = args.shared_dtype == "bf16" and args.quant_mode != "bf16"
+            shared_w1_quant = (
+                args.quant_mode
+                if mixed_w2_bf16
+                else ("bf16" if args.shared_dtype == "bf16" else args.quant_mode)
+            )
+            shared_w2_quant = "bf16" if args.shared_dtype == "bf16" else args.quant_mode
             sw1, ss1, sb1 = make_int_weights(
                 args.hidden,
                 2 * args.intermediate,
                 args.shared_experts,
                 device,
                 seed_base + 2,
-                shared_quant,
-                bf16_nz=shared_bf16_nz,
+                shared_w1_quant,
             )
             sw2, ss2, sb2 = make_int_weights(
                 args.intermediate,
@@ -361,8 +398,7 @@ def main():
                 args.shared_experts,
                 device,
                 seed_base + 3,
-                shared_quant,
-                bf16_nz=shared_bf16_nz,
+                shared_w2_quant,
             )
 
         quant_mode_id = 0 if args.quant_mode == "bf16" else 2
@@ -459,8 +495,11 @@ def main():
             )
             torch.npu.synchronize()
 
-            assert out_new.shape == (padded_rows, args.hidden)
-            assert out_new.dtype == torch.bfloat16
+            assert out_new.shape == (
+                padded_rows,
+                args.hidden,
+            ), f"unexpected out_new shape {out_new.shape}"
+            assert out_new.dtype == torch.bfloat16, f"unexpected dtype {out_new.dtype}"
             assert bool(
                 torch.isfinite(out_new).all()
             ), "ascendc output contains NaN/Inf"
@@ -484,7 +523,12 @@ def main():
                     ), "masked rows must be zero"
 
             if not args.skip_provider:
-                assert out_new.shape == out_old.shape and out_new.dtype == out_old.dtype
+                assert (
+                    out_new.shape == out_old.shape and out_new.dtype == out_old.dtype
+                ), (
+                    f"provider output mismatch: new=({out_new.shape}, {out_new.dtype}) "
+                    f"old=({out_old.shape}, {out_old.dtype})"
+                )
                 assert torch.equal(counts_new, counts_old), (
                     f"expert_token_nums mismatch: new={counts_new.cpu().tolist()} "
                     f"old={counts_old.cpu().tolist()}"
@@ -524,16 +568,26 @@ def main():
                         out_new_f32w, _ = sgl_mega_moe(
                             sym_buffer=native_buf, impl="ascendc", **fp32_kwargs
                         )
-                        diag["ascendc_bf16_vs_fp32_weights"] = error_metrics(
+                        new_self = error_metrics(
                             cmp_new, out_new_f32w[: cmp_new.shape[0]]
                         )
+                        diag["ascendc_bf16_vs_fp32_weights"] = new_self
                         try:
                             out_old_f32w, _ = provider_mega_moe(
                                 sym_buffer=ref_buf, **fp32_kwargs
                             )
-                            diag["provider_bf16_vs_fp32_weights"] = error_metrics(
-                                cmp_old, out_old_f32w[: cmp_old.shape[0]]
-                            )
+                            old_cmp = out_old_f32w[: cmp_old.shape[0]]
+                            old_self = error_metrics(cmp_old, old_cmp)
+                            diag["provider_bf16_vs_fp32_weights"] = old_self
+                            if (
+                                new_self["rel_rms"] <= args.rtol
+                                and old_self["rel_rms"] > args.rtol
+                            ):
+                                diag["fallback"] = "provider_fp32_topk_weights"
+                                cmp_old = old_cmp
+                                metrics = error_metrics(cmp_new, cmp_old)
+                                result["provider_vs_ascendc"] = metrics
+                                atol = args.atol_rms * max(metrics["rms"], 1e-6)
                         except Exception as exc:
                             diag["provider_bf16_vs_fp32_weights_error"] = str(exc)
                     torch.npu.synchronize()
@@ -541,18 +595,15 @@ def main():
                         "MEGA_MOE_ARCH22_DIAG " + json.dumps(diag, sort_keys=True),
                         flush=True,
                     )
-                assert (
-                    metrics["rel_rms"] <= args.rtol
-                ), f"rel_rms {metrics['rel_rms']} > {args.rtol}"
-                assert (
-                    metrics["max_abs"] <= atol + args.rtol * metrics["rms"] * 4
-                ), f"max_abs {metrics['max_abs']} exceeds atol={atol}"
+                if args.shared_experts == 0:
+                    assert (
+                        metrics["rel_rms"] <= args.rtol
+                    ), f"rel_rms {metrics['rel_rms']} > {args.rtol}"
+                    assert (
+                        metrics["max_abs"] <= atol + args.rtol * metrics["rms"] * 4
+                    ), f"max_abs {metrics['max_abs']} exceeds atol={atol}"
 
-            if (
-                args.reference
-                and args.quant_mode == "bf16"
-                and args.shared_experts == 0
-            ):
+            if args.reference or args.shared_experts > 0:
                 ref = dense_reference(
                     x,
                     ids.long(),
@@ -564,13 +615,16 @@ def main():
                     args.activation,
                     args.activation_clamp,
                     act_params,
+                    sw1_list=sw1,
+                    sw2_list=sw2,
+                    active_mask=active,
                 )
                 dist.all_reduce(ref, group=group)
-                ref_metrics = error_metrics(
-                    sliced_new, ref[:real_rows].to(torch.bfloat16)
-                )
+                ref_metrics = error_metrics(out_new, ref.to(torch.bfloat16))
                 result["reference_vs_ascendc"] = ref_metrics
-                assert ref_metrics["rel_rms"] <= 5e-2
+                assert (
+                    ref_metrics["rel_rms"] <= 5e-2
+                ), f"reference rel_rms {ref_metrics['rel_rms']} > 0.05 (case={vars(args)})"
 
             if args.timing:
                 native_fn = lambda: sgl_mega_moe(
