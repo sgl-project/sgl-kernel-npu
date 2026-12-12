@@ -1,0 +1,690 @@
+{
+  "catlass_commit": "70eda02b1271ff0e8c47db94469fae576feba97b",
+  "clang_format_version": "clang-format version 18.1.8",
+  "codespell_fixes": {
+    "deps/common/op_kernel/moe_distribute_base.h": [
+      {
+        "count": 1,
+        "new": "// DAVID implementation",
+        "old": "// DAVID implmentation"
+      }
+    ],
+    "deps/common/utils/mc2_hcom_topo_info.h": [
+      {
+        "count": 1,
+        "new": "CLOS_TOPO = 0,",
+        "old": "CLOS = 0,"
+      },
+      {
+        "count": 1,
+        "new": "///< \u4ea4\u6362\u4e92\u8054\u62d3\u6251",
+        "old": "///< CLOS/\u4ea4\u6362\u4e92\u8054\u62d3\u6251"
+      }
+    ],
+    "op_host/mega_moe_def.cpp": [
+      {
+        "count": 1,
+        "new": "redeclare the full list",
+        "old": "re-declare the full list"
+      },
+      {
+        "count": 1,
+        "new": "// below. Redeclaring it with",
+        "old": "// below. Re-declaring it with"
+      }
+    ],
+    "op_kernel/arch22/a2_a3_copy_helpers.hpp": [
+      {
+        "count": 5,
+        "new": "copy_in",
+        "old": "copyIn"
+      }
+    ],
+    "op_kernel/arch22/mega_moe_arch22.h": [
+      {
+        "count": 5,
+        "new": "origX",
+        "old": "originalX"
+      },
+      {
+        "count": 5,
+        "new": "origY",
+        "old": "originalY"
+      }
+    ],
+    "op_kernel/arch22/mega_moe_kernel_a2.hpp": [
+      {
+        "count": 2,
+        "new": "copy_in",
+        "old": "copyIn"
+      }
+    ],
+    "op_kernel/arch22/mega_moe_kernel_a2_bf16_w4a8.hpp": [
+      {
+        "count": 1,
+        "new": "// gmm out reuses workspace",
+        "old": "// gmm out resues workspace"
+      }
+    ]
+  },
+  "commit": "026e530aebf4d77a41bf2eeb8d0dfff32d9ee6ce",
+  "compat_fixes": {
+    "deps/common/utils/mc2_exception_dump.h": [
+      {
+        "count": 1,
+        "new": "#include <fcntl.h>\n#include <sys/stat.h>\n#include <sys/types.h>\n#include <unistd.h>\n#include <errno.h>\n#include <algorithm>\n#include <cctype>\n#include <ctime>",
+        "old": "#include <fcntl.h>\n#include <sys/stat.h>\n#include <errno.h>"
+      },
+      {
+        "count": 1,
+        "new": "#if __has_include(\"version/runtime_version.h\") && __has_include(\"version/metadef_version.h\")\n#include \"version/runtime_version.h\"\n#include \"version/metadef_version.h\"\n#endif\n#ifndef RUNTIME_VERSION_NUM\n#define RUNTIME_VERSION_NUM 0\n#endif\n#ifndef METADEF_VERSION_NUM\n#define METADEF_VERSION_NUM 0\n#endif",
+        "old": "#include \"version/runtime_version.h\"\n#include \"version/metadef_version.h\""
+      }
+    ],
+    "op_kernel/arch22/mega_moe_arch22.h": [
+      {
+        "count": 1,
+        "new": "#include \"moe_distribute_base.h\"",
+        "old": "#include \"../../../common/op_kernel/moe_distribute_base.h\""
+      }
+    ],
+    "op_kernel/arch22/mega_moe_exception_dump_policy.h": [
+      {
+        "count": 1,
+        "new": "#include \"mc2_exception_dump.h\"",
+        "old": "#include \"../../../common/op_kernel/mc2_exception_dump.h\""
+      }
+    ],
+    "op_kernel/arch22/utils/hccl_shmem.hpp": [
+      {
+        "count": 1,
+        "new": "#include \"moe_distribute_base.h\"",
+        "old": "#include \"../../../../common/op_kernel/moe_distribute_base.h\""
+      }
+    ]
+  },
+  "edits": {
+    "op_host/mega_moe_def.cpp": [
+      {
+        "new": "class SglMegaMoe : public OpDef",
+        "old": "class MegaMoe : public OpDef"
+      },
+      {
+        "new": "explicit SglMegaMoe(const char *name)",
+        "old": "explicit MegaMoe(const char *name)"
+      },
+      {
+        "new": "OP_ADD(SglMegaMoe);",
+        "old": "OP_ADD(MegaMoe);"
+      }
+    ],
+    "op_host/mega_moe_infershape.cpp": [
+      {
+        "new": "IMPL_OP_INFERSHAPE(SglMegaMoe)",
+        "old": "IMPL_OP_INFERSHAPE(MegaMoe)"
+      }
+    ],
+    "op_host/op_tiling/arch22/mega_moe_tiling_arch22.cpp": [
+      {
+        "new": "IMPL_OP_OPTILING(SglMegaMoe)",
+        "old": "IMPL_OP_OPTILING(MegaMoe)"
+      },
+      {
+        "new": "IMPL_OP(SglMegaMoe).ExceptionDumpParseFunc",
+        "old": "IMPL_OP(MegaMoe).ExceptionDumpParseFunc"
+      }
+    ],
+    "op_kernel/arch22/mega_moe.cpp": [
+      {
+        "new": "__global__ __aicore__ void sgl_mega_moe(",
+        "old": "__global__ __aicore__ void mega_moe("
+      }
+    ]
+  },
+  "files": {
+    "compat/mc2_tiling_utils.h": {
+      "registration_renamed": false,
+      "upstream": "mc2/common/op_host/op_tiling/mc2_tiling_utils.h (GetSocVersion only)",
+      "upstream_sha256": "9242fccfc2eeaf5e7c437d8a7b206e56e70b882d25119eea6416671a38077822",
+      "vendored_sha256": "f1042331c563ea4006b64961c13e5283ffb451ffdc67016ee9db80ad8a44b9f4"
+    },
+    "deps/3rd/mat_mul_v3/op_kernel/arch35/mat_mul_tiling_data.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/3rd/mat_mul_v3/op_kernel/arch35/mat_mul_tiling_data.h",
+      "upstream_sha256": "d499b3e4fda757ed9d808812286e0e7907e9b3624288f58bd76f7077b4ae58cd",
+      "vendored_sha256": "3aa8a2662c6379d34143d054d93ffd9f9ae658e1dda9a67396b017f02f6a106a"
+    },
+    "deps/3rd/mat_mul_v3/op_kernel/mat_mul_v3_tiling_data.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/3rd/mat_mul_v3/op_kernel/mat_mul_v3_tiling_data.h",
+      "upstream_sha256": "fc7560047e7bbf307b9fc82419aaebb8e39d1f8159fab5fd6676431db132fa31",
+      "vendored_sha256": "fc7560047e7bbf307b9fc82419aaebb8e39d1f8159fab5fd6676431db132fa31"
+    },
+    "deps/3rd/quant_batch_matmul_v3/op_kernel/arch35/qbmv3_arch35_tiling_data.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/3rd/quant_batch_matmul_v3/op_kernel/arch35/qbmv3_arch35_tiling_data.h",
+      "upstream_sha256": "83d36dff27ccc91b0e1ec0ca50286a843450ef36af29351ff87e39d91b37c0bf",
+      "vendored_sha256": "6a751c865794991dee0e45a22226e2173d14834ea3ee56bce2c4008a5cea1573"
+    },
+    "deps/common/op_kernel/apace/utils/op_state_dump_struct.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/op_kernel/apace/utils/op_state_dump_struct.h",
+      "upstream_sha256": "3426bea6ab3677559a95e52800292f81ba364e8794352ddbe88edbeb01a1ca48",
+      "vendored_sha256": "55f7daf01831ccd34d3f5b577dcf4546d07a1871b81ab832887a05ed9451aa80"
+    },
+    "deps/common/op_kernel/mc2_exception_dump.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/op_kernel/mc2_exception_dump.h",
+      "upstream_sha256": "d19dea8d628ddef64e7ab355fa46ba464102c386fa73b068af9a748d0ee768bc",
+      "vendored_sha256": "27fcc5ca257e7d5d1b1ff4091a13c695a0e49abd76bcfa18e3666920f82f07de"
+    },
+    "deps/common/op_kernel/mc2_moe_context.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/op_kernel/mc2_moe_context.h",
+      "upstream_sha256": "84e914e319a3295846d7544e56d732f4869621ef4cb51afccf1e6f64a6ac11cf",
+      "vendored_sha256": "2baa5085e4fd1c2ba4a7b7f8db2bd7e3bf643256161cac0b697837c0e0f3bc81"
+    },
+    "deps/common/op_kernel/mc2_tiling_struct.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/op_kernel/mc2_tiling_struct.h",
+      "upstream_sha256": "3830bbf18bee8ea3185db91da4049c28ce19f90ecb15ccbd0928ffac120e54d7",
+      "vendored_sha256": "9bdea35b7a025e479a2f056464bbc97e8e89651eae1cf3108ad99383aa6ec336"
+    },
+    "deps/common/op_kernel/moe_distribute_base.h": {
+      "codespell_fixed": true,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/op_kernel/moe_distribute_base.h",
+      "upstream_sha256": "3f09a735483871b840af0c9f638ee39c02b51707bc39fae25df623e9368297b1",
+      "vendored_sha256": "7d28867065e476f1901dac20252f7c7b50057bcc362bf463c5c95e62464380fa"
+    },
+    "deps/common/op_kernel/moe_distribute_comm_ctx.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/op_kernel/moe_distribute_comm_ctx.h",
+      "upstream_sha256": "1b4419c6c2ece867cb07455edf5c97f5dce33e27b2901ac99e450415583eab18",
+      "vendored_sha256": "2371962e52970347d035a0e55b646e9ddf969c94ccfd58c91b018afbb094e73a"
+    },
+    "deps/common/utils/mc2_common_log.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/utils/mc2_common_log.h",
+      "upstream_sha256": "61d4220324a8ee2cc097cf8a234a05eed632df514b5d00ea191420822e145df6",
+      "vendored_sha256": "6e6422844c535195d3e64ee0d899ac1a5260e9b4dd88964c63fa92cea0849f72"
+    },
+    "deps/common/utils/mc2_exception_dump.h": {
+      "codespell_fixed": false,
+      "compat_edited": true,
+      "registration_renamed": false,
+      "upstream": "mc2/common/utils/mc2_exception_dump.h",
+      "upstream_sha256": "ff0e09a11867e336f5910991698e830d1c5fcc4774e1ab71cca442b1c19ed9ca",
+      "vendored_sha256": "73b0e83a96c46cbe2d9bb13b875c0f4262994715e04d480bfd1db7a1b67b7b60"
+    },
+    "deps/common/utils/mc2_hcom_topo_info.h": {
+      "codespell_fixed": true,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/utils/mc2_hcom_topo_info.h",
+      "upstream_sha256": "e909d67d7081fad5f9661581e5e92f2623d93c3810ce518d19726dc22d709500",
+      "vendored_sha256": "ae3af76a317885af29038fd19a7951a1a8bccd3d2208f1d24c73a5bedc89d0f8"
+    },
+    "deps/common/utils/mc2_log.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/utils/mc2_log.h",
+      "upstream_sha256": "3b3b7b829c129609c8c09b253c9550733632800f10be106c205064e065efbd52",
+      "vendored_sha256": "e7cda6c11f66725baf47f89a71b5c80af7c29deed2e687f0e4c7290aff7c02fc"
+    },
+    "deps/common/utils/mc2_log_compat.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/utils/mc2_log_compat.h",
+      "upstream_sha256": "2e937034fc96829131b256d7358ffe0e83c630bcec2bc695816960b42226ae5a",
+      "vendored_sha256": "c0d9c039f7debb4b6465f0e4d58541210e5adbdc4430ddd01aa9ad7bd4211a6d"
+    },
+    "deps/common/utils/urma_comm_ctx_dump.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/common/utils/urma_comm_ctx_dump.h",
+      "upstream_sha256": "6f0bcc2748322c409ab3907b3c239041830d84dab334eaed5b390d8aff15bd18",
+      "vendored_sha256": "6f0bcc2748322c409ab3907b3c239041830d84dab334eaed5b390d8aff15bd18"
+    },
+    "op_host/mega_moe_def.cpp": {
+      "codespell_fixed": true,
+      "compat_edited": false,
+      "registration_renamed": true,
+      "upstream": "mc2/mega_moe/op_host/mega_moe_def.cpp",
+      "upstream_sha256": "1912787474813374013ccb558f065c7942c824d026bb3f8d65bb68dbcec7a158",
+      "vendored_sha256": "b76558dd3d42d8cd1c51bc17dce1d78bdb5516db7b2a074efa67c264db10bb1b"
+    },
+    "op_host/mega_moe_infershape.cpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": true,
+      "upstream": "mc2/mega_moe/op_host/mega_moe_infershape.cpp",
+      "upstream_sha256": "b6cc81ce700cc2bea3495f38edabdb74dd82a90f8a0dc61b781a89a1a065413a",
+      "vendored_sha256": "97526b316f1ba8418f1f69519fbedf141b66abe467b9a2bb813eff91f86b5da1"
+    },
+    "op_host/op_tiling/arch22/mega_moe_dedup_layout.cpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_host/op_tiling/arch22/mega_moe_dedup_layout.cpp",
+      "upstream_sha256": "001bbf47b5a50f6a4a96ad3d53977b2040492396715cef5f30df45b0c151de3d",
+      "vendored_sha256": "13375461e47747c60b45eeb6980250cae90c7377d8cbf0694a966e5191e0cd85"
+    },
+    "op_host/op_tiling/arch22/mega_moe_dedup_layout.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_host/op_tiling/arch22/mega_moe_dedup_layout.h",
+      "upstream_sha256": "4d4d42434d691eab68f8f91359571f2e70f84eb663384461117e6a9accd78efe",
+      "vendored_sha256": "b5ef819ee6e561d267e5a690d1bcd0498a5ad3cc7b0fc0cd6f8bcc76ba019507"
+    },
+    "op_host/op_tiling/arch22/mega_moe_tiling_arch22.cpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": true,
+      "upstream": "mc2/mega_moe/op_host/op_tiling/arch22/mega_moe_tiling_arch22.cpp",
+      "upstream_sha256": "6a9109542337e74381d53529ccef35737ce8848896f8081c48d1fae3149d211f",
+      "vendored_sha256": "7fa4ea79c5e9226624d3431602831ecf15516a4c0f5030a6f83c86f49eebb90e"
+    },
+    "op_kernel/arch22/a2_a3_copy_helpers.hpp": {
+      "codespell_fixed": true,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/a2_a3_copy_helpers.hpp",
+      "upstream_sha256": "3f0f5c2f9c5c5e9c6e5af623b7c7a1c0a82c75309cb8fd2972f301fd6686e47c",
+      "vendored_sha256": "d39b2191c5a0968d31f2145a2be2a6aaf171b00b8d132c1a3a2c2fb8209bbc4e"
+    },
+    "op_kernel/arch22/a2_routing_helpers.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/a2_routing_helpers.hpp",
+      "upstream_sha256": "31d853625b4b01b539f4e2119dd4660fb89f700d3b4aaf0c0b0c4dca87783bfb",
+      "vendored_sha256": "c8f2bd5372a5bdc21986761a54107defc6bd6f023768de39767af2b6ef3b4856"
+    },
+    "op_kernel/arch22/mega_moe.cpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": true,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe.cpp",
+      "upstream_sha256": "ea5b55353102281f4e33769b635364c010e0d1211061863359bb8bb8ff753365",
+      "vendored_sha256": "5f15b90e763a2fda9ca730ec54052bef5f2367851c83f4a187667f512500dc6c"
+    },
+    "op_kernel/arch22/mega_moe_arch22.h": {
+      "codespell_fixed": true,
+      "compat_edited": true,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_arch22.h",
+      "upstream_sha256": "604a7fceb18d61878a8b097642672075d92ecdbf9297a4177d8d09d4dc2691c7",
+      "vendored_sha256": "100da09303ad34b484a203ab405dd4ac748d342fcd179bc6aee3bfe1c0ef020d"
+    },
+    "op_kernel/arch22/mega_moe_exception_dump_policy.h": {
+      "codespell_fixed": false,
+      "compat_edited": true,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_exception_dump_policy.h",
+      "upstream_sha256": "e1350b7329c46a85e72429ffdf3022845fc99e7f6d4eb42b8c3934960f170ac1",
+      "vendored_sha256": "29eec129c2aa2f81fcb7371782a23a434a37eec3eaaee974a22b9c7a7e8b3f82"
+    },
+    "op_kernel/arch22/mega_moe_independent_shared.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_independent_shared.hpp",
+      "upstream_sha256": "b9b8c0495b538fdc949508cd9fad880a27383b68910038b82760aa86dd3cbbc2",
+      "vendored_sha256": "aabe89f2ab9490d1836d0ea03ffa9bd740abb44750a40ae01982d10aecfc26a7"
+    },
+    "op_kernel/arch22/mega_moe_kernel_a2.hpp": {
+      "codespell_fixed": true,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_kernel_a2.hpp",
+      "upstream_sha256": "143ea22e3fa179a117656542fb7f8face9523ceca22061b0b40340922d1500c7",
+      "vendored_sha256": "a2c3824247a9e20ace126918ee8f4ce8ccc5d7d825cbfd7edd3485953d04df69"
+    },
+    "op_kernel/arch22/mega_moe_kernel_a2_bf16.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_kernel_a2_bf16.hpp",
+      "upstream_sha256": "603f4da40150587c32ce7ae77c84797faf294c39671cda534306894b0267384f",
+      "vendored_sha256": "4936ad1684d8254b8404c3aa77b40f78b52921efa6d06af78cdcdf7bda9ed081"
+    },
+    "op_kernel/arch22/mega_moe_kernel_a2_bf16_w4a8.hpp": {
+      "codespell_fixed": true,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_kernel_a2_bf16_w4a8.hpp",
+      "upstream_sha256": "441c3ef898724f20495b23887a13faab9b2fd71bba610b997cd7ea74d6134292",
+      "vendored_sha256": "ad56ce22206d9f4e8dd1d3c64c531a9b4d605a816804cdfdfafea99427dce8f9"
+    },
+    "op_kernel/arch22/mega_moe_kernel_a2_int8.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_kernel_a2_int8.hpp",
+      "upstream_sha256": "ca515eb264fd533b88766f984197f6873b7537809e5b5affe4405bead3a9e384",
+      "vendored_sha256": "ad5ea5b59780205a81c6aca5e874d18a82489414d5e99638c8b166cb04657838"
+    },
+    "op_kernel/arch22/mega_moe_kernel_a3.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_kernel_a3.hpp",
+      "upstream_sha256": "707d8a4a19ac813f94860276e552b16f57f0e1c2a755bf902af57de7384a978f",
+      "vendored_sha256": "d686352919bd5589db10951dfbb7368c55146ba59fee68aa90e02a73350ee16f"
+    },
+    "op_kernel/arch22/mega_moe_kernel_a3_compact_index.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_kernel_a3_compact_index.hpp",
+      "upstream_sha256": "aee68b1161af203aa7ad76d3ad3d2e72ea99ed8de5f63af047ecd5d7aa6d1b88",
+      "vendored_sha256": "25567372f67376d8c85157b6bc85d462982810f745133490db685aa540900dc6"
+    },
+    "op_kernel/arch22/mega_moe_kernel_a3_dedup.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_kernel_a3_dedup.hpp",
+      "upstream_sha256": "c146393c2608df59a505d2a29aa253b3c17d1741cc412d42937d331441daa043",
+      "vendored_sha256": "52c46bf155a48611cd1f9125e06a5d09edd6aa9037aeccf0dbc087beaa055ce2"
+    },
+    "op_kernel/arch22/mega_moe_shared_expert.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_shared_expert.hpp",
+      "upstream_sha256": "9675c1874b6dd08c6a210f23d7cf1b19cff14419ffc5b483e85fa27cab312eb4",
+      "vendored_sha256": "a386cf5ef3254e29dff44f9cedcd3b8ebca6204ebdb8a1e025701e8c8471a997"
+    },
+    "op_kernel/arch22/mega_moe_shared_output.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_shared_output.hpp",
+      "upstream_sha256": "1b4c92397a4bbd1f8a2d151e76907d4f6651f1b52c2aa329987cac60a695d536",
+      "vendored_sha256": "bc4e12be724268ddfb9c835e2fc19029d33a664d33440ca371f510c24f9c8097"
+    },
+    "op_kernel/arch22/mega_moe_shared_schedule.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_shared_schedule.h",
+      "upstream_sha256": "42b5285ae16f70bcbe79400ea13cd4ba07b3730b75146236ecb5aa24e433f995",
+      "vendored_sha256": "2cf2e3dcde7378fcdfd5293bcd9722a2db128171d14915b7a32c169d4ba29426"
+    },
+    "op_kernel/arch22/mega_moe_tiling_a2a3.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_tiling_a2a3.h",
+      "upstream_sha256": "ba0de2302bca1914db4fae866cf0d10c3832cd38dd7efa1ac20f7e48c31153e0",
+      "vendored_sha256": "acd69692bd169f6524512c318e957d5e6a6ffb398bde6e8ba42f907e5f6eac32"
+    },
+    "op_kernel/arch22/mega_moe_tiling_key.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_tiling_key.h",
+      "upstream_sha256": "6d80e6b4363fcdbe6b5909d30c14e626d2f1b3b9a8b3c46bd20c0e70b733a822",
+      "vendored_sha256": "9a6f39b7ded1405e953ebbbb6277098d1508b711a446afd6b55da2f7ea5e9e0d"
+    },
+    "op_kernel/arch22/moe_permute_prologue/moe_compact_index_routing.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/moe_permute_prologue/moe_compact_index_routing.hpp",
+      "upstream_sha256": "19fd7bc34c57997c31c98a8712ddb036ce039fba8c1ee968b0743bac505b9add",
+      "vendored_sha256": "2ba1603ac884c71935653f5c11f89b95e88603b1cfbede2194f56efaaebd47c2"
+    },
+    "op_kernel/arch22/moe_permute_prologue/moe_permute_prologue.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/moe_permute_prologue/moe_permute_prologue.hpp",
+      "upstream_sha256": "ef5c956318a0ca8c83cf7324f30c5a6cf4cffe9aa17064996c8dc68c25823a34",
+      "vendored_sha256": "0c791aa9d1bb2db98c34ea590f790c96efa475abd531fc61c24a24039954670d"
+    },
+    "op_kernel/arch22/moe_permute_prologue/moe_permute_prologue_dedup.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/moe_permute_prologue/moe_permute_prologue_dedup.hpp",
+      "upstream_sha256": "c22b12d72e69250119096daeb76a482308b15920fe0fb45a7d785ffe78b11a5e",
+      "vendored_sha256": "d7035dc4e9da1646e638ac9381fcbb383cb3230dcc592ec9dd600d4b55374237"
+    },
+    "op_kernel/arch22/moe_permute_prologue/moe_permute_prologue_tiling.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/moe_permute_prologue/moe_permute_prologue_tiling.h",
+      "upstream_sha256": "c50a20c9da081b2a3656bdd9296d455e0589364ed59fe53db06f45da537fb924",
+      "vendored_sha256": "8161becfc8c7abcf7a2e061fc6de5db9f1f32ddede944bc2e4b55b0f7dcac205"
+    },
+    "op_kernel/arch22/unpermute/mc2_mega_moe_moe_token_unpermute.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/unpermute/mc2_mega_moe_moe_token_unpermute.h",
+      "upstream_sha256": "3c23b429d04d95bb3d4f7955868029df9ae9bdfd1dfe9170d382785732b97563",
+      "vendored_sha256": "f1a32b9cea46ee3d44a54d65f9330ffe42377c40f35ae6022fcd01848d725a92"
+    },
+    "op_kernel/arch22/unpermute/mc2_mega_moe_moe_token_unpermute_tiling.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/unpermute/mc2_mega_moe_moe_token_unpermute_tiling.h",
+      "upstream_sha256": "7d16ea32ad406de0928d081783d4f99d4d58352f9b98ba9981802c3b8a2be53e",
+      "vendored_sha256": "9f6a1b681d16ff4b617e88371799de5a5647dccf7ec4998396d150209f7734c8"
+    },
+    "op_kernel/arch22/unpermute/mc2_mega_moe_moe_token_unpermute_ub_budget.h": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/unpermute/mc2_mega_moe_moe_token_unpermute_ub_budget.h",
+      "upstream_sha256": "46d968b8a1e386b32369bf4ee253f35025efc2375610be704f5180e865836edb",
+      "vendored_sha256": "de91b63c0e688773b57b3d58101d2644cfe0b4ca9bcdeb7e0261738162f84e5c"
+    },
+    "op_kernel/arch22/utils/block_epilogue_pertoken_row.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/block_epilogue_pertoken_row.hpp",
+      "upstream_sha256": "5dfddaadcbedda50bcb5ef9e22229ed8d8b9a3df5a83651144bcce1ce3be6993",
+      "vendored_sha256": "b255cf891a1999c84be43761a2295d581489634c63b67f9a4d4bb7123170e099"
+    },
+    "op_kernel/arch22/utils/block_epilogue_pertoken_swiglu.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/block_epilogue_pertoken_swiglu.hpp",
+      "upstream_sha256": "1ec7ce3ebfbc9fb6b5a149974337c141462145417865889e1c11b28ee039fc97",
+      "vendored_sha256": "b0dba9fa8d814b3d12fa61d7448577559c1e72add98f7f883ec60b3acedfd971"
+    },
+    "op_kernel/arch22/utils/block_epilogue_pertoken_v2.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/block_epilogue_pertoken_v2.hpp",
+      "upstream_sha256": "f483b2d95a1d4b399751531a6a14aaf01a2945e74912dcbbefcd1ddfa0ff79bb",
+      "vendored_sha256": "ee6dd7032993915d6c5667f72ba2c8e3b9d7a15538559e62204762753ae60462"
+    },
+    "op_kernel/arch22/utils/block_epilogue_w4a8post_pertoken_dedup.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/block_epilogue_w4a8post_pertoken_dedup.hpp",
+      "upstream_sha256": "80b009681d3a9872cbbe7a6008da93221b3e623c1a7c347465ca10fd07d87d31",
+      "vendored_sha256": "6d4a9f345e5873b82b8f3af569a0cf3b785aa238d2924e77e4a2abc75e632ac2"
+    },
+    "op_kernel/arch22/utils/block_epilogue_w4a8post_pertoken_swiglu.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/block_epilogue_w4a8post_pertoken_swiglu.hpp",
+      "upstream_sha256": "de0f52a6f460aaf249b5e1eba652e9b538f6f807528c4e0eb3598cb59d3d68a5",
+      "vendored_sha256": "2d3834b7129e81a34f5711ede034639f62b22dc3ec33db6a488f8453c27f79df"
+    },
+    "op_kernel/arch22/utils/block_epilogue_w4a8post_pertoken_v2.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/block_epilogue_w4a8post_pertoken_v2.hpp",
+      "upstream_sha256": "7077b4ea5fcc608e89534fdfd648241a34a2ef21382b8077492f9bf5a807178c",
+      "vendored_sha256": "15f99e0212469eb9cd28eee7ea83d7ca5790aa12919c1231724922f6ca0efd57"
+    },
+    "op_kernel/arch22/utils/block_mmad_preload_async_fixpipe_quant.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/block_mmad_preload_async_fixpipe_quant.hpp",
+      "upstream_sha256": "b8927b588ee2ac33ea187a84e06eceaa3dc5da029a77e961ad5237f934dc00ff",
+      "vendored_sha256": "05116dc28e19253515aab6bb0c46583145b9eed1b1a4aa40b91004d54aab5534"
+    },
+    "op_kernel/arch22/utils/block_mmad_w4a4.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/block_mmad_w4a4.hpp",
+      "upstream_sha256": "1328fb66e57d4d2e80b31ff3244b74c487f29f815ea165936f0a66a1d7033692",
+      "vendored_sha256": "b06dc7583c570fd74c98c796067526c335a3767ae17b279f95ed1f6d8a2e078a"
+    },
+    "op_kernel/arch22/utils/const_args.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/const_args.hpp",
+      "upstream_sha256": "ad59ea719be25e2ee615b77efb454404ca646036ab0b7938c1eeaf2c2115d2f6",
+      "vendored_sha256": "8a862e91f8c6cf68341dabb8a52fc8e96500b006f7e04162906b85d5737f3966"
+    },
+    "op_kernel/arch22/utils/copy_gm_to_l1_custom.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/copy_gm_to_l1_custom.hpp",
+      "upstream_sha256": "06df73967b3bf43cf603f637497d486c471cff92babf8dd5a03d100eef54100b",
+      "vendored_sha256": "d243e3622592b06820448988d96d44997ca07dd4aec1c854b91cde4b88efd1f3"
+    },
+    "op_kernel/arch22/utils/copy_l0c_to_gm_custom.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/copy_l0c_to_gm_custom.hpp",
+      "upstream_sha256": "e8d89cd9f8a5f5c98af570ffa072fb08b43ed318d7b8f146e1f8c4ec81fbfcdb",
+      "vendored_sha256": "b8ff5ff24c7b00aad9bcc08d65ca290d4431350c1391afe56c6d6a7e899eb6ec"
+    },
+    "op_kernel/arch22/utils/dispatch_policy_custom.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/dispatch_policy_custom.hpp",
+      "upstream_sha256": "07dcfd3c6f850bfd919f62743830693a8d8f0b6f73f0cd3f8d09fd6492227bad",
+      "vendored_sha256": "910f5013cbfe0cbff4465ba963894496cd7330fffec9b734b5f759d1bbbab74b"
+    },
+    "op_kernel/arch22/utils/gated_activation.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/gated_activation.hpp",
+      "upstream_sha256": "373cf29271f88c9087867760e5f11e9d9c4b06ba823bbf1e9e78ca7556269c74",
+      "vendored_sha256": "41feb401a6f71a2b2f1512913db9fb05847ec4f750ff4099111cc0e14b8a2ae5"
+    },
+    "op_kernel/arch22/utils/get_tensor_addr.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/get_tensor_addr.hpp",
+      "upstream_sha256": "b602a790eb59c6aa001f152dada715bd49ae1ca64347665df8850cdd0df3a74f",
+      "vendored_sha256": "c5946ec77d17d760e7af74aee43fe263af2ff2fae3e9c832c9b26f3324d7a720"
+    },
+    "op_kernel/arch22/utils/hccl_shmem.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": true,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/hccl_shmem.hpp",
+      "upstream_sha256": "f4204739ad0e0f6466af197d66f09178b7d6fa91044f9197ac4a2b2e31d19a1f",
+      "vendored_sha256": "a72597cf0728e15d718d91d41e462907fe2c997ed7a285ea85af142b9e181ff2"
+    },
+    "op_kernel/arch22/utils/layout3d.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/layout3d.hpp",
+      "upstream_sha256": "18467fb5d86e7cbf73cdc2ebb6d460e4cc373e94bc55bb360d355b4f8d7e9108",
+      "vendored_sha256": "9b7b6f9701539a77dbb37d5224ded1e5fd28a1f261d9f205e2c866cf86f309cd"
+    },
+    "op_kernel/arch22/utils/per_token_v2_route_utils.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/per_token_v2_route_utils.hpp",
+      "upstream_sha256": "5b33d78a89a1e94a172c61cedb84610b78dbd807963eb86479bf8d34062f5d20",
+      "vendored_sha256": "995dcfc7e37c3c90bc6e3edea593b4062bbc072fb92c6d426aef105381196be9"
+    },
+    "op_kernel/arch22/utils/routing_count_utils.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/routing_count_utils.hpp",
+      "upstream_sha256": "a650e624620067ec18a6aba34507f84c55961ec74306ca1a54dc3468d0831940",
+      "vendored_sha256": "e69f64beff7e124f5375ee663189f596dd39ad0b71094eefabef702ec027a4de"
+    },
+    "op_kernel/arch22/utils/select_helper.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/select_helper.hpp",
+      "upstream_sha256": "8931961aa194ef06939298c76be5416cf8632cf90b67c48741113a747dbf2cf0",
+      "vendored_sha256": "7fc3d98a0ed8c896e7fb68e1d2b262b5249f41ce92770935404c022d6521442d"
+    },
+    "op_kernel/arch22/utils/shared_w8_dequant.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/shared_w8_dequant.hpp",
+      "upstream_sha256": "e4837cfd29bcddc49262a94fe8c8d54301be80fa4a22d56cfe024e817ba8bd6c",
+      "vendored_sha256": "1e4ae77aaed8b48b1e6e0d1416b3daf0c26b2ee2acbbfdcee804a3de81704f4f"
+    },
+    "op_kernel/arch22/utils/swiglu_epilogue_common.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/swiglu_epilogue_common.hpp",
+      "upstream_sha256": "07af7ad10893f7a74917a37e45c012edadbd9919ce0c5a13025692b8698f495c",
+      "vendored_sha256": "003c95ca7c04bef536e1acb021b1503bb6aab29bf08b9d993cedd99d857e8f7f"
+    },
+    "op_kernel/arch22/utils/weight_l2_prefetch.hpp": {
+      "codespell_fixed": false,
+      "compat_edited": false,
+      "registration_renamed": false,
+      "upstream": "mc2/mega_moe/op_kernel/arch22/utils/weight_l2_prefetch.hpp",
+      "upstream_sha256": "39b3f2e68f727a9e8f9eb5f95267610869baeb7ae9347ea4ae1d9b454b0e32cf",
+      "vendored_sha256": "ba7fee59fe643601af46708ece21f3b6706ccca011973f6194c45f77ab226eb1"
+    }
+  },
+  "repository": "https://gitcode.com/cann/ops-transformer.git",
+  "resolved_head": "026e530aebf4d77a41bf2eeb8d0dfff32d9ee6ce"
+}

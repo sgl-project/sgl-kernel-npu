@@ -35,7 +35,7 @@ mega_moe(*args, impl="auto", **kwargs)
 | `x` | 必填 | NPU Tensor `[T,H]`；测试的输入为 BF16。A3 的 T 为 buffer 容量，调用方负责补齐；A5 使用实际 token 数。 |
 | `topk_ids` | 必填 | NPU int32 `[T,K]`，全局专家编号；E 必须可被 EP world size 整除。 |
 | `topk_weights` | 必填 | NPU `[T,K]`；A3 测试 FP32，A5 测试 BF16/FP32。 |
-| `l1_weights`, `l2_weights` | 必填 | 本 rank 的专家权重 TensorList；A3 BF16 `[H,2I]` / `[I,H]` NZ；量化与 A5 的布局见后端说明。 |
+| `l1_weights`, `l2_weights` | 必填 | 本 rank 的专家权重 TensorList；A3 BF16 `[H,2I]` / `[I,H]` ND、INT8/INT4 NZ（BF16 传 NZ 会在 tiling 阶段报错，NZ 的 BF16 签名属于 A5）；量化与 A5 的布局见后端说明。 |
 | `sym_buffer` | 必填 | 同一 EP group 创建的有效 provider buffer；不可跨不同配置复用。 |
 | `l1_weights_sf`, `l2_weights_sf` | `None` | 可选量化 scale TensorList；BF16 路径不传或 None，量化模式必须与权重格式匹配。 |
 | `l1_bias`, `l2_bias` | `None` | 可选补偿 bias；A3 W4A8 使用，A5 必须 None。 |
@@ -54,7 +54,7 @@ mega_moe(*args, impl="auto", **kwargs)
 
 原始算子文档：[ops-transformer MegaMoE](https://gitcode.com/cann/ops-transformer/blob/be9c0b2766e827b523c4a2b8728e738d470b5a36/mc2/mega_moe/docs/torchapi_mega_moe.md)。该固定版本文档包含 provider 的完整签名、默认值、量化公式与布局约束；实际调用时应使用与安装版本匹配的文档。
 
-A3 覆盖 BF16、W8A8、W4A8；A5 覆盖 MXFP8 E4M3/E5M2、MXFP4 E2M1 和 MXFP8-W4。A5 使用独立的平台权重布局、ND E8M0 scales；FP4 存储需按 provider 要求打包，A8W4-FP 使用 FRACTAL_NZ_C0_32。不能将 A3 权重直接用于 A5。
+A3 覆盖 BF16（ND 权重）、W8A8、W4A8；A5 覆盖 MXFP8 E4M3/E5M2、MXFP4 E2M1 和 MXFP8-W4。A5 使用独立的平台权重布局、ND E8M0 scales；FP4 存储需按 provider 要求打包，A8W4-FP 使用 FRACTAL_NZ_C0_32。不能将 A3 权重直接用于 A5。
 
 此接口保留 `*args/**kwargs`，不重新定义外部 provider 的默认参数或限制。详细限制以匹配版本的 provider 为准。
 
