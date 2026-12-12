@@ -9,6 +9,7 @@
 #include "tiling/platform/platform_ascendc.h"
 #include "defines.h"
 #include "torch_helper.h"
+#include "sgl_log.h"
 #include "aclrtlaunch_situ_mxfp8_quant.h"
 
 namespace sglang {
@@ -17,6 +18,10 @@ namespace npu_kernel {
 HOST_API std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x, const at::Tensor &group_list,
                                                              int64_t group_list_type, double beta, double linear_beta)
 {
+    SGL_LOG_DEBUG("situ_mxfp8_quant entry: dim=%d size0=%zd size1=%zd dtype=%d"
+                 " group_list_type=%ld",
+                 x.dim(), (ssize_t)x.size(0), (ssize_t)x.size(1),
+                 (int)x.scalar_type(), (long)group_list_type);
     TORCH_CHECK(x.dim() == 2, "x must be 2D [capacity, 2 * hidden], got dim=", x.dim());
     TORCH_CHECK(x.scalar_type() == at::kBFloat16, "x must be BF16, got ", x.scalar_type());
     TORCH_CHECK(x.is_contiguous(), "x must be contiguous");

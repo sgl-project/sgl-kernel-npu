@@ -1,5 +1,6 @@
 from typing import Optional
 
+import logging
 import torch
 import triton
 import triton.language as tl
@@ -209,6 +210,15 @@ def situ_and_mul_quant(
     half_cols = h // 2
     # quant only for small d (3072/6144); large d (33792) -> unquant fallback.
     do_quant = need_quant and (half_cols <= 6144)
+    if need_quant and not do_quant:
+        # slow-path selection: quantization was requested but the
+        # fused quant kernel only supports d/2 <= 6144; large d
+        # (e.g. 33792) takes the unquantized fallback path.
+        logging.getLogger(__name__).info(
+            "situ_and_mul_quant: d/2=%d exceeds the fused quant limit "
+            "(6144); taking the unquantized fallback path",
+            half_cols,
+        )
     out_dtype = torch.int8 if do_quant else x.dtype
     out = torch.empty((s, half_cols), dtype=out_dtype, device=x.device)
     scale = torch.empty((s,), dtype=torch.float32, device=x.device)

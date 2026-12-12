@@ -26,6 +26,7 @@
 #include "torch_npu/csrc/core/npu/NPUStream.h"
 #include "torch_npu/csrc/framework/OpCommand.h"
 #include "common_tiling.h"
+#include "sgl_log.h"
 
 namespace sglang {
 namespace npu_kernel {
@@ -119,6 +120,7 @@ public:
  */
 #define EXEC_KERNEL_CMD(kernel_name, blockdim, ...)                                            \
     do {                                                                                       \
+        SGL_LOG_DEBUG("launch kernel %s", #kernel_name);                                       \
         auto acl_stream = c10_npu::getCurrentNPUStream().stream(false);                        \
         auto converted_params = sglang::npu_kernel::TorchNpuHelper::ConvertTypes(__VA_ARGS__); \
         auto acl_call = [acl_stream, blockdim, converted_params]() -> int {                    \
@@ -130,7 +132,12 @@ public:
                 converted_params);                                                             \
             return 0;                                                                          \
         };                                                                                     \
-        at_npu::native::OpCommand::RunOpApi(#kernel_name, acl_call);                           \
+        try {                                                                                  \
+            at_npu::native::OpCommand::RunOpApi(#kernel_name, acl_call);                       \
+        } catch (const std::exception &e) {                                                    \
+            SGL_LOG_ERROR("kernel %s launch failed: %s", #kernel_name, e.what());              \
+            throw;                                                                             \
+        }                                                                                      \
     } while (false)
 
 #endif  // SGL_KERNEL_NPU_TORCH_NPU_HELPER_H

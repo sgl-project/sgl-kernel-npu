@@ -27,6 +27,7 @@
 #include "stub/aclrtlaunch_causal_conv1d.h"
 #include "defines.h"
 #include "torch_helper.h"
+#include "sgl_log.h"
 #include "common.h"
 #include "causal_conv1d.h"
 #include "../op_kernel/causal_conv1d_tiling_data.h"
@@ -262,6 +263,9 @@ HOST_API at::Tensor causal_conv1d_impl(const at::Tensor &x, const at::Tensor &we
                                        const at::Tensor &num_accepted_tokens, int64_t activation_mode,
                                        int64_t pad_slot_id, int64_t run_mode)
 {
+    SGL_LOG_DEBUG("causal_conv1d entry: x=%zdx%zd dtype=%d pads=%ld run_mode=%ld",
+                 (ssize_t)x.size(0), (ssize_t)x.size(1), (int)x.scalar_type(),
+                 (long)pad_slot_id, (long)run_mode);
     TORCH_CHECK(x.defined(), "x tensor must be defined");
     TORCH_CHECK(weight.defined(), "weight tensor must be defined");
     TORCH_CHECK(conv_states.defined(), "conv_states tensor must be defined");
