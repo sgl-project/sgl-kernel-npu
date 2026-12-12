@@ -46,7 +46,14 @@ def make_routing(mode, rows, hidden, topk, num_experts, world_size, rank, device
             dim=-1,
         )
     elif mode == "skewed":
-        ids = torch.zeros((rows, topk), dtype=torch.int64, device=device)
+        # Hotspot: every token routes to the same low-numbered experts, which
+        # all live on rank 0 when local_experts >= topk, so one rank receives
+        # every row in the batch. The ids inside a token must stay distinct:
+        # the A3 CompactIndex dispatch reserves one slot per (source rank,
+        # expert, token) -- see GetA3CompactIndexWindowLayout's "at most one
+        # slot per token for a source/expert pair" -- so repeating expert 0
+        # topk times overflows the slot region by a factor of topk.
+        ids = torch.arange(topk, dtype=torch.int64, device=device).repeat(rows, 1)
         weights = torch.full((rows, topk), 1.0 / topk, device=device)
     elif mode == "all-ranks":
         local_experts = num_experts // world_size
@@ -69,13 +76,16 @@ def make_routing(mode, rows, hidden, topk, num_experts, world_size, rank, device
 def make_int_weights(rows, cols, count, device, seed, quant_mode):
     generator = torch.Generator().manual_seed(seed)
     if quant_mode == "bf16":
+        # Arch22 (Atlas A2/A3) requires BF16 expert weights in FORMAT_ND; the
+        # BF16 + FRACTAL_NZ signatures are Ascend 950 only. The tiling rejects
+        # NZ here: mega_moe_tiling_arch22.cpp CheckWeight1Input ->
+        # "FORMAT_ND for BF16 or FORMAT_FRACTAL_NZ for INT8/INT4", and
+        # CheckSharedGateWeight then requires the shared group to use the same
+        # format as the routed group. Keep the random bf16 tensors dense.
         weights = [
-            torch_npu.npu_format_cast(
-                (torch.randn((rows, cols), generator=generator) * 0.05)
-                .to(torch.bfloat16)
-                .to(device),
-                29,
-            )
+            (torch.randn((rows, cols), generator=generator) * 0.05)
+            .to(torch.bfloat16)
+            .to(device)
             for _ in range(count)
         ]
         return weights, None, None
@@ -275,6 +285,31 @@ def main():
         x[:real_rows] = x_real
         ids[:real_rows] = ids_real
         weights[:real_rows] = w_real
+        if padded_rows > real_rows:
+            # Padding rows carry zero routing weight, so they contribute
+            # nothing, but their ids must still be legal input. Leaving them
+            # at 0 gives every padding token topk copies of expert 0; with
+            # --mask-mode none those rows are dispatched as real tokens and
+            # overflow the CompactIndex slot region (one slot per
+            # (source rank, expert, token)). Spread them over distinct
+            # experts instead so a mask-less call stays valid.
+            pad_row = torch.arange(padded_rows - real_rows, device=device)[:, None]
+            pad_slot = torch.arange(args.topk, device=device)[None, :]
+            ids[real_rows:] = ((pad_row + pad_slot) % args.num_experts).to(
+                torch.int32
+            )
+        if args.mask_mode != "invalid-ids":
+            # arch22 CompactIndex dispatch allocates one index slot per
+            # (source rank, expert, token) inside a communication batch. A token
+            # that selects the same expert twice needs two slots for it and
+            # overruns the region of the next expert, so this is an illegal
+            # input rather than an unsupported shape. Catch it here instead of
+            # letting it surface as a numeric mismatch from the kernel.
+            ordered, _ = ids.long().sort(dim=1)
+            assert not bool((ordered[:, 1:] == ordered[:, :-1]).any()), (
+                "topk_ids repeats an expert inside one token; arch22 CompactIndex "
+                "dispatch allows at most one slot per (source rank, expert, token)"
+            )
 
         active = None
         if args.mask_mode != "none" or args.uneven_bs:
@@ -388,10 +423,23 @@ def main():
                 provider_group._get_backend(device).get_hccl_comm_name(rank)
                 ref_buf = create_provider_buffer(provider_group, **buffer_kwargs)
                 cleanup.callback(ref_buf.destroy)
-                out_old, counts_old = provider_mega_moe(
-                    sym_buffer=ref_buf, **call_kwargs
-                )
-                torch.npu.synchronize()
+                # The provider is a *different* ops-transformer revision than the
+                # vendored csrc/moe/mega_moe_arch22 tree. Name the side that
+                # failed so a rejection here is never reported as a vendored
+                # kernel failure: re-run the same case with --skip-provider to
+                # exercise the vendored path alone.
+                try:
+                    out_old, counts_old = provider_mega_moe(
+                        sym_buffer=ref_buf, **call_kwargs
+                    )
+                    torch.npu.synchronize()
+                except Exception as exc:
+                    raise RuntimeError(
+                        "provider (cann_ops_transformer) rejected this case, before "
+                        "the vendored ascendc path ran. Re-run with --skip-provider "
+                        "to test the vendored path alone.\n"
+                        f"provider error: {type(exc).__name__}: {exc}"
+                    ) from exc
 
             # ProcessGroupHCCL initializes lazily; SymmBuffer looks up an existing
             # HCCL handle by comm name (same as mega_moe_quant_worker.py).

@@ -16,6 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[4]
 WORKER = Path(__file__).with_name("mega_moe_arch22_worker.py")
 RESULT_PREFIX = "MEGA_MOE_ARCH22_RESULT "
+TAIL_LINES = 60
 
 PROD = dict(hidden=4096, intermediate=2048, num_experts=288, topk=8, quant_mode="w8a8")
 SMALL = dict(hidden=2048, intermediate=1024, num_experts=256, topk=8, quant_mode="w8a8")
@@ -75,10 +76,13 @@ def run_case(arguments, ep_size, timeout=1800):
         text=True,
     )
     results = []
+    tail = []
     try:
         assert process.stdout is not None
         for line in process.stdout:
             print(line, end="", flush=True)
+            tail.append(line.rstrip("\n"))
+            del tail[:-TAIL_LINES]
             if RESULT_PREFIX in line:
                 payload = line.split(RESULT_PREFIX, 1)[1].strip()
                 results.append(json.loads(payload))
@@ -92,7 +96,14 @@ def run_case(arguments, ep_size, timeout=1800):
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
     if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, command)
+        # Without the worker tail the traceback only says "exit status 1"; the
+        # tiling/kernel message that explains it lives in the child's stderr,
+        # which is merged into stdout above.
+        detail = "\n".join(tail)
+        raise RuntimeError(
+            f"mega_moe_arch22_worker exited with {process.returncode}: {command}\n"
+            f"--- last {len(tail)} worker output lines ---\n{detail}"
+        )
     return results[-1] if results else {}
 
 
@@ -152,6 +163,12 @@ ACCURACY_CASES = [
     pytest.param(
         8, dict(PROD, tokens=6, capacity=96), {"mask_mode": "none"}, id="mask-none-full"
     ),
+    # Provider parity for the next three axes additionally needs a
+    # cann_ops_transformer revision whose arch22 MegaMoe already carries the
+    # feature; the baseline is an older ops-transformer snapshot than the
+    # vendored csrc/moe/mega_moe_arch22 tree. Re-run a failing case with
+    # --skip-provider to tell "provider cannot express it" from "vendored path
+    # disagrees".
     pytest.param(
         8,
         dict(PROD, tokens=6, capacity=96, topk_weights_dtype="bf16"),
@@ -218,7 +235,8 @@ ACCURACY_CASES = [
         },
         id="act-situglu-linear-beta",
     ),
-    # Shared experts (A3).
+    # Shared experts (A3). See the provider-revision note above for
+    # --skip-provider on the three A3 shared-expert cases.
     pytest.param(
         4,
         dict(SMALL, tokens=16, capacity=32, quant_mode="bf16", shared_experts=1),
