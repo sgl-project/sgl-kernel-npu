@@ -2,9 +2,7 @@
 
 import argparse
 import json
-import math
 import os
-import sys
 from contextlib import ExitStack
 from datetime import timedelta
 from pathlib import Path
@@ -114,7 +112,7 @@ def dense_reference(
         tokens, slots = torch.where(mask)
         w1 = torch_npu.npu_format_cast(w1_list[local_idx], 0).float()
         w2 = torch_npu.npu_format_cast(w2_list[local_idx], 0).float()
-        h = x[tokens].float() @ w1_fp
+        h = x[tokens].float() @ w1
         gate, up = h.chunk(2, dim=-1)
         if activation == "swiglu":
             c = float("inf") if clamp is None else clamp
@@ -141,7 +139,7 @@ def dense_reference(
                 act = act * up
         else:
             raise ValueError(activation)
-        out.index_add_(0, tokens, (act @ w2_fp) * weights[tokens, slots, None].float())
+        out.index_add_(0, tokens, (act @ w2) * weights[tokens, slots, None].float())
     return out
 
 

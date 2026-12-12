@@ -6,7 +6,6 @@ Run serially on an A3 (or A2) host with CANN 9.2.0 and cann_ops_transformer:
 
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
