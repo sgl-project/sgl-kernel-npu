@@ -6,19 +6,14 @@ import torch_npu
 import triton
 import triton.language as tl
 
+from ...utils.device_utils import get_npu_core_counts
+
 
 @cache
 @torch.compiler.assume_constant_result
 def get_device_properties() -> Tuple[int, int]:
     """Return the cached Cube and Vector core counts for this process."""
-    device = torch_npu.npu.current_device()
-    properties = torch_npu.npu.get_device_properties(device)
-
-    num_aicore = properties.cube_core_num
-    num_vectorcore = properties.vector_core_num
-
-    assert num_aicore > 0 and num_vectorcore > 0, "Failed to detect device properties."
-    return num_aicore, num_vectorcore
+    return get_npu_core_counts(torch_npu.npu.current_device())
 
 
 def _floor_power_of_2(x: int) -> int:
