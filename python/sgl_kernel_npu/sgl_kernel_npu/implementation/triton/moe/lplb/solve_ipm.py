@@ -21,8 +21,9 @@ torch reference to float32 tolerance rather than bit-for-bit. Non-convergence is
 reported by returning 0.5 for every entry, exactly like the CUDA kernel.
 
 The CANN 9.2 variant (``solve_ipm_cann92``) runs the same algorithm with the
-forward and backward sweeps fully unrolled through ``tl.static_range`` (cheap to
-compile there, while the 9.1 path needs the rolled ``tl.range`` form).
+forward and backward sweeps kept rolled through ``tl.range``. Unrolling them
+with ``tl.static_range`` makes Triton-Ascend compilation of the 48x82
+production shape take tens of minutes instead of a few seconds.
 """
 
 import torch
@@ -295,38 +296,42 @@ def ipm_kernel_cann92(
 
         # ---- forward: in-place LDL^T elimination of the symmetric KKT matrix ----
         # Only the lower triangle is ever read back, so ``a`` starts as the
-        # masked lower triangle and step k drops column k exactly, folding the
-        # Schur complement and the L[:, k] write-back into one rank-1 update:
-        #   * columns j != k get the usual  a[:, j] - L[:, k] * a[k, j],
-        #   * column k is rewritten to L[:, k] via tvec[k] == 1.
+        # masked lower triangle. For every column j > k the symmetric entry
+        # a[k, j] equals a[j, k], which is already available as ``col[j]``, so
+        # step k applies a[:, j] - L[:, k] * a[j, k] and then rewrites column k
+        # to L[:, k]. Columns j < k already hold L[:, j] and must not be
+        # touched, and the diagonal has to stay zero because the backward sweep
+        # assumes an implicit unit diagonal.
         a = ax2a * lowm
         dinv = tl.zeros([NCP], dtype=tl.float32) + 1.0
         z = ax2c
-        for k in tl.static_range(NC):
+        for k in tl.range(0, NC):
             mcol = tl.where(oc[None, :] == k, 1.0, 0.0)  # [1, NCP]
-            ncol = tl.where(oc[None, :] == k, 0.0, 1.0)  # [1, NCP]
+            upper = tl.where(oc[None, :] > k, 1.0, 0.0)  # [1, NCP]
             mrow = tl.where(oc == k, 1.0, 0.0)  # [NCP]
             nrow = tl.where(oc == k, 0.0, 1.0)  # [NCP]
+            lower = tl.where(oc > k, 1.0, 0.0)  # [NCP]
 
             cmat = a * mcol  # only column k survives
             col = tl.sum(cmat, axis=1)  # a[:, k]
             dk = tl.sum(col * mrow)  # a[k, k]
             inv = 1.0 / tl.maximum(dk, 1e-12)
 
-            lk = (col * inv) * nrow  # L[:, k], unit diagonal implied
-            tvec = mcol - col * ncol  # [1, NCP]
-            a = (a - cmat) + lk[:, None] * tvec
+            lk = (col * inv) * lower  # L[:, k], unit diagonal implied
+            a = a - lk[:, None] * col[None, :] * upper  # Schur on columns > k
+            a = (a - cmat) + lk[:, None] * mcol  # column k <- L[:, k]
 
             dinv = dinv * nrow + inv * mrow
             zi = tl.sum(z * mrow)  # z[k]
             z = z - lk * zi
 
         # ---- backward: L^T delta = D^-1 z  (row sweep) ----
-        # The forward sweep no longer keeps the strictly upper triangle at zero
+        # The forward sweep does not keep the strictly upper triangle at zero
         # (it is never read there), so each extracted row is masked to j <= i.
+        # The diagonal stays zero, matching the implicit unit diagonal.
         at = tl.trans(a)
         v = z * dinv
-        for i in tl.static_range(NC - 1, -1, -1):
+        for i in tl.range(NC - 1, -1, -1):
             mcol = tl.where(oc[None, :] == i, 1.0, 0.0)
             mrow = tl.where(oc == i, 1.0, 0.0)
             crow = tl.where(oc <= i, 1.0, 0.0)  # [NCP]
