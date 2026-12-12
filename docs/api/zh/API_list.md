@@ -224,6 +224,11 @@
 | [qsa_mqa_paged](operators/indexer/qsa_mqa_paged.md) | `triton`, `torch_native` |
 | [qsa_topk](operators/indexer/qsa_topk.md) | `triton`, `torch_native` |
 | [expand_qsa_blocks](operators/indexer/expand_qsa_blocks.md) | `triton`, `torch_native` |
+| [qsa_index_q_norm_rope_store](operators/indexer/qsa_index_prep.md) | `triton`, `torch_native` |
+| [qsa_index_k_compress_store](operators/indexer/qsa_index_prep.md) | `triton`, `torch_native` |
+| [qsa_logical_to_physical](operators/indexer/qsa_index_prep.md) | `triton`, `torch_native` |
+| [fake_quant_compressed_kv](operators/quant/fake_quant_compressed_kv.md) | `triton`, `torch_native` |
+| [fake_quant_compressed_kv_pair](operators/quant/fake_quant_compressed_kv.md) | `triton`, `torch_native` |
 | [qsa_sparse_attention](operators/attention/qsa_sparse_attention.md) | `triton`, `torch_native` |
 | [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `triton`, `torch_native` |
 | [hc_mix](operators/hyper_conn/hc_mix.md) | `triton`, `torch_native` |
