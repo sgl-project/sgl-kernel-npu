@@ -191,6 +191,7 @@
 | [flash_decode_bnsd_with_topk_idx](operators/indexer/flash_decode_bnsd_with_topk_idx.md) | `triton`, `torch_native` |
 | [mega_moe](operators/moe/mega_moe.md) | `cann_ops_transformer` |
 | [get_symm_buffer_for_mega_moe](operators/moe/get_symm_buffer_for_mega_moe.md) | `cann_ops_transformer` |
+| [mega_moe_a3](operators/moe/mega_moe_a3.md) | `ascendc_a3` (arch22, W8A8 decode shapes; becomes `auto` on arch22 with `SGL_MEGA_MOE_A3_NATIVE=auto`) |
 | [append_local_block_to_topk_idx](operators/indexer/append_local_block_to_topk_idx.md) | `triton`, `torch_native` |
 | [flash_prefill_bnsd_indexer](operators/indexer/flash_prefill_bnsd_indexer.md) | `triton`, `torch_native` |
 | [flash_prefill_bnsd_with_topk_idx](operators/indexer/flash_prefill_bnsd_with_topk_idx.md) | `triton`, `torch_native` |
