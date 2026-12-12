@@ -115,8 +115,20 @@ def _to_fp32(t):
     return t.float()
 
 
-def _ffn(x_rows, w1, w2, activation, clamp, params):
+def _dequant_weight(weight, scale):
+    if weight.dtype == torch.int32:
+        raise ValueError("dense_reference does not unpack w4a8 int32 weights")
+    w = _to_fp32(weight)
+    if scale is not None:
+        scale_f = scale.view(torch.int64).to(torch.int32).view(torch.float32)
+        w = w * scale_f[None, :]
+    return w
+
+
+def _ffn(x_rows, w1, w2, activation, clamp, params, b1=None, b2=None):
     h = x_rows.float() @ w1
+    if b1 is not None:
+        h = h + b1.float()
     gate, up = h.chunk(2, dim=-1)
     if activation == "swiglu":
         c = float("inf") if clamp is None else clamp
@@ -141,7 +153,10 @@ def _ffn(x_rows, w1, w2, activation, clamp, params):
             act = act * up
     else:
         raise ValueError(activation)
-    return act @ w2
+    out = act @ w2
+    if b2 is not None:
+        out = out + b2.float()
+    return out
 
 
 def dense_reference(
@@ -155,34 +170,110 @@ def dense_reference(
     activation,
     clamp,
     params,
+    s1_list=None,
+    s2_list=None,
+    b1_list=None,
+    b2_list=None,
     sw1_list=None,
     sw2_list=None,
+    ss1_list=None,
+    ss2_list=None,
+    sb1_list=None,
+    sb2_list=None,
     active_mask=None,
+    group=None,
 ):
-    """FP32 dense reference for local routed + shared experts; caller all-reduces routed part across EP ranks."""
-    out = torch.zeros((x.shape[0], x.shape[1]), dtype=torch.float32, device=x.device)
+    """FP32 reference for local tokens: EP-routed experts + replicated shared experts.
+
+    Each rank owns distinct expert weights and distinct source tokens, so every
+    rank evaluates its local experts on all gathered tokens before all-reducing.
+    Shared experts ignore x_active_mask and are replicated per rank, so they are
+    added once per rank after the all-reduce.
+    """
+    rows, hidden = x.shape
+    max_rows = torch.tensor([rows], dtype=torch.int64, device=x.device)
+    dist.all_reduce(max_rows, op=dist.ReduceOp.MAX, group=group)
+    max_rows = int(max_rows.item())
+
+    def _pad(t, fill):
+        if rows == max_rows:
+            return t
+        pad_shape = (max_rows - rows, *t.shape[1:])
+        return torch.cat(
+            [t, torch.full(pad_shape, fill, dtype=t.dtype, device=t.device)]
+        )
+
+    padded_x = _pad(x, 0)
+    padded_ids = _pad(ids, 0)
+    padded_weights = _pad(weights, 0)
+    all_x = [torch.empty_like(padded_x) for _ in range(ep_size)]
+    all_ids = [torch.empty_like(padded_ids) for _ in range(ep_size)]
+    all_weights = [torch.empty_like(padded_weights) for _ in range(ep_size)]
+    dist.all_gather(all_x, padded_x, group=group)
+    dist.all_gather(all_ids, padded_ids, group=group)
+    dist.all_gather(all_weights, padded_weights, group=group)
+    all_x = torch.stack(all_x)
+    all_ids = torch.stack(all_ids)
+    all_weights = torch.stack(all_weights)
+    if active_mask is not None:
+        padded_active = _pad(active_mask, 0)
+        all_active = [torch.empty_like(padded_active) for _ in range(ep_size)]
+        dist.all_gather(all_active, padded_active, group=group)
+        all_active = torch.stack(all_active)
+    else:
+        all_active = None
+
+    routed = torch.zeros(
+        (ep_size * max_rows, hidden), dtype=torch.float32, device=x.device
+    )
     local_experts = len(w1_list)
     for local_idx in range(local_experts):
         global_expert = rank * local_experts + local_idx
-        mask = ids == global_expert
-        if active_mask is not None:
-            mask = mask & (active_mask != 0)[:, None]
+        mask = all_ids == global_expert
+        if all_active is not None:
+            mask = mask & (all_active != 0)[:, :, None]
         if not bool(mask.any()):
             continue
-        tokens, slots = torch.where(mask)
-        w1 = _to_fp32(w1_list[local_idx])
-        w2 = _to_fp32(w2_list[local_idx])
-        expert_out = _ffn(x[tokens], w1, w2, activation, clamp, params)
-        out.index_add_(0, tokens, expert_out * weights[tokens, slots, None].float())
+        src_ranks, tokens, slots = torch.where(mask)
+        flat_rows = src_ranks * max_rows + tokens
+        w1 = _dequant_weight(
+            w1_list[local_idx], s1_list[local_idx] if s1_list else None
+        )
+        w2 = _dequant_weight(
+            w2_list[local_idx], s2_list[local_idx] if s2_list else None
+        )
+        expert_out = _ffn(
+            all_x[src_ranks, tokens],
+            w1,
+            w2,
+            activation,
+            clamp,
+            params,
+            b1_list[local_idx] if b1_list else None,
+            b2_list[local_idx] if b2_list else None,
+        )
+        routed.index_add_(
+            0,
+            flat_rows,
+            expert_out * all_weights[src_ranks, tokens, slots, None].float(),
+        )
+    dist.all_reduce(routed, group=group)
+    out = routed.view(ep_size, max_rows, hidden)[rank, :rows].clone()
     if sw1_list:
         for local_idx in range(len(sw1_list)):
             shared_out = _ffn(
                 x,
-                _to_fp32(sw1_list[local_idx]),
-                _to_fp32(sw2_list[local_idx]),
+                _dequant_weight(
+                    sw1_list[local_idx], ss1_list[local_idx] if ss1_list else None
+                ),
+                _dequant_weight(
+                    sw2_list[local_idx], ss2_list[local_idx] if ss2_list else None
+                ),
                 activation,
                 clamp,
                 params,
+                sb1_list[local_idx] if sb1_list else None,
+                sb2_list[local_idx] if sb2_list else None,
             )
             out = out + shared_out
     return out
@@ -615,16 +706,28 @@ def main():
                     args.activation,
                     args.activation_clamp,
                     act_params,
+                    s1_list=s1,
+                    s2_list=s2,
+                    b1_list=b1,
+                    b2_list=b2,
                     sw1_list=sw1,
                     sw2_list=sw2,
+                    ss1_list=ss1,
+                    ss2_list=ss2,
+                    sb1_list=sb1,
+                    sb2_list=sb2,
                     active_mask=active,
+                    group=group,
                 )
-                dist.all_reduce(ref, group=group)
                 ref_metrics = error_metrics(out_new, ref.to(torch.bfloat16))
                 result["reference_vs_ascendc"] = ref_metrics
-                assert (
-                    ref_metrics["rel_rms"] <= 5e-2
-                ), f"reference rel_rms {ref_metrics['rel_rms']} > 0.05 (case={vars(args)})"
+                rms_new = out_new.float().square().mean().sqrt().item()
+                assert ref_metrics["rel_rms"] <= 5e-2, (
+                    f"reference rel_rms {ref_metrics['rel_rms']:.6f} > 0.05 "
+                    f"(max_abs={ref_metrics['max_abs']:.6f}, "
+                    f"rms_ref={ref_metrics['rms']:.6f}, rms_new={rms_new:.6f}, "
+                    f"case={vars(args)})"
+                )
 
             if args.timing:
                 native_fn = lambda: sgl_mega_moe(

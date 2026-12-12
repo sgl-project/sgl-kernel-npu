@@ -235,8 +235,10 @@ ACCURACY_CASES = [
         },
         id="act-situglu-linear-beta",
     ),
-    # Shared experts (A3). See the provider-revision note above for
-    # --skip-provider on the three A3 shared-expert cases.
+    # Shared experts (A3) are checked against the FP32 dense reference because
+    # CANN 9.2 provider MegaMoe omits the shared branch. The mixed pair
+    # (routed INT8 NZ + shared_W1 INT8 NZ + shared_W2 BF16 ND) is also rejected
+    # by the provider with EZ1009, so it runs with --skip-provider.
     pytest.param(
         4,
         dict(SMALL, tokens=16, capacity=32, quant_mode="bf16", shared_experts=1),
@@ -249,8 +251,8 @@ ACCURACY_CASES = [
     pytest.param(
         4,
         dict(SMALL, tokens=16, capacity=32, shared_experts=1),
-        {"shared_dtype": "bf16"},
-        id="shared-w8a8-routed-bf16-shared",
+        {"shared_dtype": "bf16", "skip_provider": True},
+        id="shared-w8a8-shared-w2-bf16",
     ),
     # W4A8 packed INT4 + compensation bias.
     pytest.param(
@@ -287,11 +289,17 @@ def test_mega_moe_arch22_accuracy(request, ep_size, shape, extra):
         else:
             arguments.extend([flag, str(value)])
     result = run_case(arguments, ep_size)
-    metrics = result["provider_vs_ascendc"]
+    provider_metrics = result.get("provider_vs_ascendc")
+    ref_metrics = result.get("reference_vs_ascendc")
+    metrics = provider_metrics or ref_metrics
+    assert metrics is not None, f"no accuracy metrics in worker result: {result}"
+    ref_info = (
+        f" ref_rel_rms={ref_metrics['rel_rms']:.5f}" if ref_metrics is not None else ""
+    )
     print(
         f"\n[ACC] ep={ep_size} rows={result['real_rows']}/{result['padded_rows']} "
         f"compact={result['compact_index_eligible']} "
-        f"rel_rms={metrics['rel_rms']:.5f} max_abs={metrics['max_abs']:.5f}",
+        f"rel_rms={metrics['rel_rms']:.5f} max_abs={metrics['max_abs']:.5f}{ref_info}",
         flush=True,
     )
 

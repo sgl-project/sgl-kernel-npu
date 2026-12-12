@@ -5,6 +5,7 @@ import importlib.util
 import shutil
 import subprocess
 import sys
+import types
 import typing
 from pathlib import Path
 
@@ -23,6 +24,7 @@ ARCH22_KERNEL = ROOT / "csrc/moe/mega_moe_arch22/op_kernel/arch22"
 ACL_HOLDERS_TEST = ROOT / "tests/csrc/mega_moe_arch22/test_acl_holders.cpp"
 ACL_HOLDERS_PKG = ROOT / "csrc/moe/mega_moe_arch22"
 MOCK_ACL_INCLUDE = ROOT / "tests/csrc/mega_moe_arch22/mock_acl"
+WORKER_PATH = ROOT / "tests/python/operators/moe/mega_moe_arch22_worker.py"
 
 
 def _load_module(name, path):
@@ -288,3 +290,201 @@ def test_cpp_acl_holders_deferred_lifetime(tmp_path):
     )
     result = subprocess.run([str(binary)], check=True, capture_output=True, text=True)
     assert "test_acl_holders OK" in result.stdout
+
+
+@pytest.fixture()
+def worker_module(monkeypatch):
+    fake_torch_npu = types.ModuleType("torch_npu")
+    fake_torch_npu.get_npu_format = lambda tensor: 2
+    fake_torch_npu.npu_format_cast = lambda tensor, fmt: tensor
+    fake_torch_npu.npu = types.SimpleNamespace(
+        config=types.SimpleNamespace(allow_internal_format=True)
+    )
+    monkeypatch.setitem(sys.modules, "torch_npu", fake_torch_npu)
+
+    fake_cann_pkg = types.ModuleType("cann_ops_transformer")
+    fake_cann_ops = types.ModuleType("cann_ops_transformer.ops")
+    fake_cann_ops.get_symm_buffer_for_mega_moe = lambda *a, **kw: None
+    fake_cann_ops.mega_moe = lambda *a, **kw: None
+    fake_cann_pkg.ops = fake_cann_ops
+    monkeypatch.setitem(sys.modules, "cann_ops_transformer", fake_cann_pkg)
+    monkeypatch.setitem(sys.modules, "cann_ops_transformer.ops", fake_cann_ops)
+
+    fake_sgl_pkg = types.ModuleType("sgl_kernel_npu")
+    fake_sgl_operators = types.ModuleType("sgl_kernel_npu.operators")
+    fake_sgl_moe = types.ModuleType("sgl_kernel_npu.operators.moe")
+    fake_sgl_moe.mega_moe = lambda *a, **kw: None
+    fake_sgl_operators.moe = fake_sgl_moe
+    fake_sgl_pkg.operators = fake_sgl_operators
+    monkeypatch.setitem(sys.modules, "sgl_kernel_npu", fake_sgl_pkg)
+    monkeypatch.setitem(sys.modules, "sgl_kernel_npu.operators", fake_sgl_operators)
+    monkeypatch.setitem(sys.modules, "sgl_kernel_npu.operators.moe", fake_sgl_moe)
+
+    return _load_module("mega_moe_arch22_worker_cpu", WORKER_PATH)
+
+
+def _pack_fp32_scale(scale):
+    return scale.view(torch.int32).to(torch.int64).view(torch.uint64)
+
+
+def _unpack_fp32_scale(bits):
+    return bits.view(torch.int64).to(torch.int32).view(torch.float32)
+
+
+def _single_ffn(x_row, w1, w2, b1=None, b2=None):
+    h = x_row.float() @ w1.float()
+    if b1 is not None:
+        h = h + b1.float()
+    gate, up = h.chunk(2, dim=-1)
+    act = torch.nn.functional.silu(gate) * up
+    out = act @ w2.float()
+    if b2 is not None:
+        out = out + b2.float()
+    return out
+
+
+@pytest.mark.parametrize("quant_mode", ["bf16", "w8a8"])
+def test_dense_reference_matches_global_moe(worker_module, monkeypatch, quant_mode):
+    ep = 2
+    local_experts = 3
+    hidden, inter, topk = 16, 8, 2
+    rows_per_rank = [4, 3]
+    max_rows = max(rows_per_rank)
+    is_quant = quant_mode == "w8a8"
+
+    def make_quant_expert(seed):
+        gen = torch.Generator().manual_seed(seed)
+        w1 = torch.randint(-8, 9, (hidden, 2 * inter), generator=gen, dtype=torch.int8)
+        w2 = torch.randint(-8, 9, (inter, hidden), generator=gen, dtype=torch.int8)
+        s1 = (torch.rand(2 * inter, generator=gen) * 0.02 + 0.005).float()
+        s2 = (torch.rand(hidden, generator=gen) * 0.02 + 0.005).float()
+        b1 = torch.randn(2 * inter, generator=gen).float() * 0.01
+        b2 = torch.randn(hidden, generator=gen).float() * 0.01
+        return w1, w2, _pack_fp32_scale(s1), _pack_fp32_scale(s2), b1, b2
+
+    rank_inputs = []
+    rank_experts = []
+    rank_shared = []
+    for r in range(ep):
+        rows = rows_per_rank[r]
+        gen = torch.Generator().manual_seed(500 + r)
+        x = torch.randn(rows, hidden, generator=gen).bfloat16()
+        ids = torch.randint(
+            0, ep * local_experts, (rows, topk), generator=gen, dtype=torch.int32
+        )
+        ids[0, 0] = 0
+        ids[0, 1] = ep * local_experts - 1
+        weights = torch.softmax(torch.randn(rows, topk, generator=gen), dim=-1)
+        active = torch.tensor([1, 0, 1, 1][:rows], dtype=torch.int8)
+        experts = []
+        for i in range(local_experts):
+            if is_quant:
+                experts.append(make_quant_expert(700 + r * 10 + i))
+            else:
+                eg = torch.Generator().manual_seed(700 + r * 10 + i)
+                w1 = (torch.randn(hidden, 2 * inter, generator=eg) * 0.1).bfloat16()
+                w2 = (torch.randn(inter, hidden, generator=eg) * 0.1).bfloat16()
+                experts.append((w1, w2, None, None, None, None))
+        if is_quant:
+            sw1, _, ss1, _, sb1, _ = make_quant_expert(900 + r)
+            sb2 = (
+                torch.randn(
+                    hidden, generator=torch.Generator().manual_seed(960 + r)
+                ).float()
+                * 0.01
+            )
+        else:
+            sg = torch.Generator().manual_seed(900 + r)
+            sw1 = (torch.randn(hidden, 2 * inter, generator=sg) * 0.1).bfloat16()
+            ss1 = sb1 = sb2 = None
+        sw2 = (
+            torch.randn(inter, hidden, generator=torch.Generator().manual_seed(950 + r))
+            * 0.1
+        ).bfloat16()
+        rank_inputs.append((x, ids, weights, active))
+        rank_experts.append(experts)
+        rank_shared.append((sw1, sw2, ss1, sb1, sb2))
+
+    expected = []
+    for r in range(ep):
+        x, ids, weights, active = rank_inputs[r]
+        exp = torch.zeros(x.shape[0], hidden)
+        for t in range(x.shape[0]):
+            for k in range(topk):
+                if active[t] == 0:
+                    continue
+                owner, li = divmod(int(ids[t, k]), local_experts)
+                w1, w2, s1, s2, b1, b2 = rank_experts[owner][li]
+                if is_quant:
+                    w1 = w1.float() * _unpack_fp32_scale(s1)[None, :]
+                    w2 = w2.float() * _unpack_fp32_scale(s2)[None, :]
+                exp[t] += weights[t, k].float() * _single_ffn(x[t], w1, w2, b1, b2)
+            sw1, sw2, ss1, sb1, sb2 = rank_shared[r]
+            if is_quant:
+                sw1 = sw1.float() * _unpack_fp32_scale(ss1)[None, :]
+            exp[t] += _single_ffn(x[t], sw1, sw2, sb1, sb2)
+        expected.append(exp)
+
+    partials = {}
+    state = {"rank": 0, "total": None}
+
+    def fake_all_reduce(tensor, op=None, group=None):
+        if tensor.numel() == 1:
+            tensor.fill_(max_rows)
+        elif state["total"] is not None:
+            tensor.copy_(state["total"])
+        else:
+            partials[state["rank"]] = tensor.clone()
+
+    def fake_all_gather(out_list, tensor, group=None):
+        index_by_dtype = {
+            torch.bfloat16: 0,
+            torch.int64: 1,
+            torch.float32: 2,
+            torch.int8: 3,
+        }
+        idx = index_by_dtype[tensor.dtype]
+        for r in range(ep):
+            src_t = rank_inputs[r][idx]
+            padded = torch.zeros_like(tensor)
+            padded[: src_t.shape[0]] = src_t
+            out_list[r].copy_(padded)
+
+    monkeypatch.setattr(worker_module.dist, "all_reduce", fake_all_reduce)
+    monkeypatch.setattr(worker_module.dist, "all_gather", fake_all_gather)
+
+    def run_ref(r):
+        x, ids, weights, active = rank_inputs[r]
+        experts = rank_experts[r]
+        sw1, sw2, ss1, sb1, sb2 = rank_shared[r]
+        return worker_module.dense_reference(
+            x,
+            ids.long(),
+            weights.float(),
+            [e[0] for e in experts],
+            [e[1] for e in experts],
+            ep,
+            r,
+            "swiglu",
+            None,
+            {},
+            s1_list=[e[2] for e in experts] if is_quant else None,
+            s2_list=[e[3] for e in experts] if is_quant else None,
+            b1_list=[e[4] for e in experts] if is_quant else None,
+            b2_list=[e[5] for e in experts] if is_quant else None,
+            sw1_list=[sw1],
+            sw2_list=[sw2],
+            ss1_list=[ss1] if is_quant else None,
+            sb1_list=[sb1] if is_quant else None,
+            sb2_list=[sb2] if is_quant else None,
+            active_mask=active,
+        )
+
+    for r in range(ep):
+        state["rank"] = r
+        run_ref(r)
+    state["total"] = partials[0] + partials[1]
+    for r in range(ep):
+        state["rank"] = r
+        actual = run_ref(r)
+        torch.testing.assert_close(actual, expected[r], atol=2e-4, rtol=2e-4)
