@@ -1,0 +1,634 @@
+// Fused dual-bank sparse attention for the GLM loop transformer (LoopLM) on
+// Ascend 950 (dav-3510), written directly against CCE intrinsics.
+//
+// For every flattened TND query row t (H heads, absorbed MLA, output width D):
+//   bank 1: the paired cycle-0 slot's paged KV pool, read at top-K logical
+//           positions (topk_indices, K = CCE_TOPK);
+//   bank 2: the current layer's paged KV pool, read at the causal sliding
+//           window (window_indices, W = CCE_WINDOW);
+//   out[t]  = softmax over the UNION of both banks' selected KV, one pass.
+// Bank 1 contributes CCE_TOPK/CCE_BN candidate tiles and bank 2 CCE_WINDOW/CCE_BN
+// more; every tile feeds the same (row max, denominator, L0C PV accumulator)
+// recurrence, so no cross-bank merge exists anywhere in the kernel.
+//
+// Softmax frame: the exp reference is the row max of the first tile with any
+// valid candidate (fixed-reference online softmax), tracked per row through
+// a sentinel-initialized slot so an empty leading tile can never turn the
+// reference into 0 and expose exp() to raw |score| overflow. Per-tile row
+// maxima are parked and folded into the global max at job end; the
+// denominator is converted into the global-max frame for the sum output
+// (the conversion exponent is <= 0 whenever the row has a valid candidate).
+// Masked candidates carry a -FLT_MAX bias, hence a fully masked row yields
+// out=0 / max=-inf / sum=0. Logits are assumed to stay within ~80 of the
+// reference (bf16 inputs, scale ~1/16): exp() overflow past fp32 range is
+// not defended, the same assumption the production SFA kernel ships with.
+//
+// Gather is paged: logical position i of request b resolves to the physical
+// pool row block_table[b, i/Bs]*Bs + i%Bs; out-of-range positions read the
+// reserved pool row 0 and are masked by the softmax bias. Request b(t) comes
+// from a scan of the cumulative query lengths (TND varlen, inclusive row
+// ends). Rows past the real token count (t >= q_ends[batch - 1], DP/graph
+// padding) are legal inputs: they run the pipeline with clamped reads and are
+// forced fully masked, yielding out=0 / max=-inf / sum=0. The statistics are
+// optional (null max_out/sum_out); `out` does not depend on them.
+//
+// Layout mechanics (NZ fractals, MTE2 scatter staging, event pairing, the
+// cube/vector subcore handshake) follow the repository's production SFA
+// patterns; the code below is written fresh for this operator.
+#include <acl/acl.h>
+#include <cstdint>
+#include <limits>
+
+#ifndef CCE_D_LATENT
+#define CCE_D_LATENT 512
+#endif
+#ifndef CCE_D_ROPE
+#define CCE_D_ROPE 64
+#endif
+#ifndef CCE_TOPK
+#define CCE_TOPK 2048
+#endif
+#ifndef CCE_WINDOW
+#define CCE_WINDOW 128
+#endif
+#ifndef CCE_BM
+#define CCE_BM 64
+#endif
+#ifndef CCE_BN
+#define CCE_BN 128
+#endif
+
+constexpr int kHeadTile = CCE_BM;             // heads per job (one token)
+constexpr int kSubRows = kHeadTile / 2;       // rows per vector subcore
+constexpr int kCandTile = CCE_BN;             // candidates per tile
+constexpr int kHalfCand = kCandTile / 2;      // one L0B half-tile
+constexpr int kTilesBank1 = CCE_TOPK / CCE_BN;
+constexpr int kTilesBank2 = CCE_WINDOW / CCE_BN;
+constexpr int kTiles = kTilesBank1 + kTilesBank2;
+// Three latent rings cover QK(t) / PV(t-1) / gather(t+1) concurrency; two rope
+// rings suffice because PV never reads rope and QK(t) collides only with
+// gather(t+1), one ring apart.
+constexpr int kSlots = 3;
+constexpr int kRopeRings = 2;
+constexpr int kPrefetch = 1;
+constexpr int kRawRows = 32;                  // gather staging rows per pass
+
+// L1 plan (halfword offsets): latent rings | rope rings | Q | probability | Q rope.
+constexpr int kSlotHalf = kHalfCand * CCE_D_LATENT;
+constexpr int kSlotSize = kCandTile * CCE_D_LATENT;
+constexpr int kRopeHalf = kHalfCand * CCE_D_ROPE;
+constexpr int kRopeRingSize = kCandTile * CCE_D_ROPE;
+constexpr int kRopeRingBase = kSlots * kSlotSize;
+constexpr int kQueryOff = kRopeRingBase + kRopeRings * kRopeRingSize;
+constexpr int kProbOff = kQueryOff + kHeadTile * CCE_D_LATENT;
+constexpr int kQueryRopeOff = kProbOff + kHeadTile * kCandTile;
+constexpr int kL1End = kQueryRopeOff + kHeadTile * CCE_D_ROPE;
+
+// L0C plan (byte offsets): scores half0 | scores half1 | PV accumulator.
+constexpr int kScores0Off = 0;
+constexpr int kPvOff = (kHeadTile * kCandTile * 4 > 16384) ? kHeadTile * kCandTile * 4 : 16384;
+constexpr int kScores1Off = kPvOff - kHeadTile * kHalfCand * 4;
+constexpr int kL0cEnd = kPvOff + kHeadTile * CCE_D_LATENT * 4;
+
+// UB plan (byte offsets, per vector subcore). [0, U_PV) holds the two score
+// halves; the PV drain staging reuses the retired f32 accumulator area for
+// tile-max parking and the first gather staging half.
+constexpr int U_PV = kSubRows * kCandTile * 4;
+constexpr int U_ACC = U_PV + kSubRows * CCE_D_LATENT * 4;
+constexpr int U_TILEMAX = U_ACC;
+constexpr int U_STAGEA = U_ACC + kSubRows * 64 * 4;
+constexpr int U_P = U_ACC + kSubRows * CCE_D_LATENT * 4;
+constexpr int U_OUT = U_P + kSubRows * kCandTile * 2;
+constexpr int U_STATS = U_OUT + kSubRows * CCE_D_LATENT * 2;
+constexpr int U_SCRATCH = U_STATS + kSubRows * 16;
+constexpr int U_RAW = ((U_SCRATCH + kCandTile * 4 + 255) / 256) * 256;
+constexpr int kStageBytes = (CCE_D_LATENT / 16) * kRawRows * 16 * 2;
+constexpr int U_END = U_RAW + kStageBytes;
+
+// Capacity envelope (fail loud on config drift; see the design freeze doc).
+static_assert(kHeadTile == 64 && kCandTile == 128, "BM=64/BN=128 split layout only");
+static_assert(CCE_D_LATENT % 16 == 0 && CCE_D_ROPE % 16 == 0, "dim align");
+static_assert(CCE_TOPK % CCE_BN == 0 && CCE_WINDOW % CCE_BN == 0, "tile stream align");
+static_assert(kTiles <= 64, "tile-max parking has 64 slots per row");
+static_assert(kHeadTile * CCE_D_LATENT * 2 <= 65536, "Q resident exceeds L0A");
+static_assert(kHalfCand * CCE_D_LATENT * 2 <= 65536, "K half-tile exceeds L0B");
+static_assert(kL0cEnd <= 262144, "scores + PV accumulator exceed L0C");
+static_assert(kL1End * 2 <= 524288, "L1 rings exceed capacity");
+static_assert(U_STAGEA + kStageBytes <= U_P, "gather staging overlaps probability");
+static_assert(U_END <= 262144, "UB plan exceeds capacity");
+
+constexpr float kMaskedBias = -3.402823466e38f;  // -FLT_MAX: masked-candidate bias
+
+// L0A clobber width: the rope operand and the probability-tile A both reuse
+// the L0A head each tile, so a latent score repairs that many fractal columns.
+constexpr int kRepairCols = (CCE_D_ROPE > kHalfCand ? CCE_D_ROPE : kHalfCand) / 16;
+
+// ---------------------------------------------------------------------------
+// Scalar helpers (either side's scalar pipe).
+// ---------------------------------------------------------------------------
+
+// Row t belongs to the request b with q_ends[b - 1] <= t < q_ends[b], where
+// q_ends[b] is the INCLUSIVE end of request b's rows (cumulative query
+// lengths, read straight from the caller's tensor: no device-side
+// zeros/cat/cumsum/cast before the launch). Advancing while
+// q_ends[b] <= token leaves exactly that b. A linear scan is enough: B is
+// small and the loads hit L2. Padding rows past the last end (t >=
+// q_ends[batch - 1], e.g. DP/graph padding) clamp to the final request so
+// every gather read stays in range; their outputs are masked by forcing the
+// softmax bias fully masked (see the bias loop).
+[aicore] inline int find_request(__gm__ int32_t* q_ends, int batch, int token) {
+    int b = 0;
+    while (b + 1 < batch && q_ends[b] <= token) ++b;
+    return b;
+}
+
+// Logical position -> physical pool row: block_table[b, i/Bs]*Bs + i%Bs.
+// Out-of-range positions (masked, a page beyond the table, or a page id that
+// is negative / outside the pool) read the reserved pool row 0; the softmax
+// bias masks them, so the read is harmless.
+//
+// The page id MUST be bounded by the pool's page count: the two banks have
+// independent page-id spaces (a full-length table next to a smaller SWA
+// sub-pool, or any stale table entry), and a free-running id becomes a GM
+// address far outside the pool. That was observed to raise an AI Core MTE
+// fault ("invalid GM address", 507015) once the offset grew past the mapped
+// range, while a short offset only read another buffer and poisoned the
+// softmax with NaN.
+[aicore] inline int paged_row(int idx, __gm__ int32_t* bt_row, int kv_len,
+    int max_pages, int page_size, int pool_pages) {
+    if (idx < 0 || idx >= kv_len) return 0;
+    int page = idx / page_size;
+    if (page >= max_pages) return 0;
+    int pid = bt_row[page];
+    if (pid < 0 || pid >= pool_pages) return 0;
+    // 64-bit product: a clamped id can still be large (1M-token pool) and the
+    // 32-bit form would wrap before the physical row is formed.
+    return (int)((int64_t)pid * page_size + (idx - page * page_size));
+}
+
+// ---------------------------------------------------------------------------
+// Cube-side helpers.
+// ---------------------------------------------------------------------------
+
+// GM -> L1 ND-to-NZ fractal load (Q / Q rope, resident for the whole job).
+[aicore] inline void load_nz(__cbuf__ bfloat16_t* dst, __gm__ bfloat16_t* src,
+    int rows, int columns, int destination_rows) {
+    set_mte2_nz_para((static_cast<uint64_t>(destination_rows) << 32) | (uint64_t{1} << 16) | 1);
+    copy_gm_to_cbuf_multi_nd2nz((__cbuf__ half*)dst, (__gm__ half*)src,
+        0, columns * 2, 0, rows, columns, 0, false);
+}
+
+// One 64-candidate half of QK^T: scores[64 heads, 64 candidates] += A * B^T.
+// kWidth is the reduction width (latent 512 or rope 64). For the latent width
+// the full Q tile stays resident in L0A and only the clobbered head columns
+// are repaired; the rope width loads its whole (small) operand into the same
+// L0A head. Latent scores must run before rope scores within a tile so the
+// repaired Q head is consumed before the rope operand clobbers it.
+template <int kWidth>
+[aicore] inline void score_half(__cbuf__ bfloat16_t* a_l1, __cbuf__ bfloat16_t* k_l1,
+    __cc__ float* c, bool initialize) {
+    constexpr int kACols = (kWidth == CCE_D_LATENT) ? kRepairCols : (kWidth / 16);
+    auto a = (__ca__ bfloat16_t*)get_imm(0);
+    auto b = (__cb__ bfloat16_t*)get_imm(0);
+    load_cbuf_to_ca(a, a_l1, 0, 0, kHeadTile / 16, kACols, kHeadTile / 16, kHeadTile / 16, 0);
+    load_cbuf_to_cb(b, k_l1, 0, 0, kHalfCand / 16, kWidth / 16, kHalfCand / 16, kHalfCand / 16, false);
+    pipe_barrier(PIPE_ALL);
+    mad(c, a, b, kHeadTile, kWidth, kHalfCand, 0, false, false, initialize);
+    pipe_barrier(PIPE_ALL);
+}
+
+// One 64-candidate half of P * V: the probability half tile (L0A) times the
+// latent half tile (L0B, transposed load) accumulates onto the L0C PV
+// accumulator. The accumulator is initialized by the first PV of the job.
+[aicore] inline void pv_half(__cbuf__ bfloat16_t* prob_l1, __cbuf__ bfloat16_t* v_l1,
+    __cc__ float* pv, int half, bool initialize) {
+    auto a = (__ca__ bfloat16_t*)get_imm(0);
+    auto b = (__cb__ bfloat16_t*)get_imm(0);
+    load_cbuf_to_ca(a, prob_l1 + half * (kHalfCand / 16) * kHeadTile * 16,
+        0, 0, kHeadTile / 16, kHalfCand / 16, kHeadTile / 16, kHeadTile / 16, 0);
+    // The transposed V load strides the latent fractal columns (CCE_D_LATENT/16
+    // of them), NOT the candidate rows; SFA hardcodes this stride as 32.
+    load_cbuf_to_cb(b, v_l1 + half * kSlotHalf,
+        0, 0, kHalfCand / 16, CCE_D_LATENT / 16, kHalfCand / 16, CCE_D_LATENT / 16, true);
+    pipe_barrier(PIPE_ALL);
+    mad(pv, a, b, kHeadTile, kHalfCand, CCE_D_LATENT, 0, false, false, initialize);
+    pipe_barrier(PIPE_ALL);
+}
+
+// L0C -> UB FixPipe drain; each vector subcore receives its kSubRows rows at
+// the same UB offset.
+[aicore] inline void fix_ub(__cc__ float* c, int n, int stride, int offset) {
+    set_loop3_para(uint64_t{1});
+    copy_matrix_cc_to_ub((__ubuf__ float*)get_imm(offset), c, 0, n, kHeadTile, stride, kHeadTile,
+        1, false, 0, 0, 0, 0, false, true, 0, 0, false, false, 0, false, false, false, false, false, false);
+}
+
+// Cube -> both vector subcores handshake (the second subcore answers event+16).
+[aicore] inline void notify_vectors(int event) {
+    set_intra_block(PIPE_FIX, event);
+    set_intra_block(PIPE_FIX, event + 16);
+}
+[aicore] inline void await_vectors(int event) {
+    wait_intra_block(PIPE_S, event);
+    wait_intra_block(PIPE_S, event + 16);
+}
+
+// ---------------------------------------------------------------------------
+// Vector-side helpers.
+// ---------------------------------------------------------------------------
+
+// Gather one 128-candidate tile into the L1 latent/rope rings. Each subcore
+// owns 64 candidates (one L0B half). The MTE2 DMA scatters every 32B column
+// piece of a KV row straight onto its NZ fractal position in the UB staging
+// area, so the MTE3 refill reads 512B bursts with no vector-pipe packing.
+// Bank routing: tiles [0, kTilesBank1) read bank 1, the rest read bank 2.
+[aicore] inline void gather_tile(int tile, int token,
+    __gm__ bfloat16_t* kv1, __gm__ bfloat16_t* kr1, __gm__ int32_t* ids1,
+    __gm__ bfloat16_t* kv2, __gm__ bfloat16_t* kr2, __gm__ int32_t* ids2,
+    __gm__ int32_t* bt_pre, __gm__ int32_t* bt_cur,
+    int kv_len, int max_pages_pre, int max_pages_cur,
+    int pool_pages_pre, int pool_pages_cur, int page_size,
+    int kv_stride_pre, int kr_stride_pre, int kv_stride_cur, int kr_stride_cur,
+    bool padding) {
+    const bool second = tile >= kTilesBank1;
+    __gm__ bfloat16_t* kvp = second ? kv2 : kv1;
+    __gm__ bfloat16_t* krp = second ? kr2 : kr1;
+    // Row pitch in elements: the distance between adjacent tokens of this
+    // bank's pool. A pool is a strided view when it is one part of a packed
+    // row (SGLang's MLA row is 512 latent + 64 rope, and a token-major pool
+    // additionally interleaves the layers), so the pitch is read from the
+    // tensor and never assumed to equal the row width. Within one row the
+    // `width` elements stay contiguous, so only the row base moves.
+    const int kv_stride = second ? kv_stride_cur : kv_stride_pre;
+    const int kr_stride = second ? kr_stride_cur : kr_stride_pre;
+    __gm__ int32_t* row_ids = second ? ids2 + (int64_t)token * CCE_WINDOW
+                                     : ids1 + (int64_t)token * CCE_TOPK;
+    // The two banks own independent page-id spaces: bank 1 resolves through
+    // the prefix table into the full-length pool, bank 2 through the current
+    // table (the SWA sub-pool table under hybrid SWA) into the current pool.
+    __gm__ int32_t* bt_row = second ? bt_cur : bt_pre;
+    const int max_pages = second ? max_pages_cur : max_pages_pre;
+    const int pool_pages = second ? pool_pages_cur : pool_pages_pre;
+    const int first = (second ? tile - kTilesBank1 : tile) * kCandTile;
+    auto staged_a = (__ubuf__ uint16_t*)get_imm(U_STAGEA);
+    auto staged_b = (__ubuf__ uint16_t*)get_imm(U_RAW);
+    auto rope_lin = (__ubuf__ uint16_t*)get_imm(U_OUT);
+    auto lat = (__cbuf__ uint16_t*)get_imm(0) + (tile % kSlots) * kSlotSize;
+    auto rope = (__cbuf__ uint16_t*)get_imm(kRopeRingBase * 2) + (tile % kRopeRings) * kRopeRingSize;
+    const int sub = get_subblockid();
+    // Two 32-row passes stage into disjoint areas, so the second pass's MTE2
+    // never waits on the first pass's MTE3 refill.
+    for (int base = 0; base < kHalfCand; base += kRawRows) {
+        auto staged = base ? staged_b : staged_a;
+        for (int r = 0; r < kRawRows; ++r) {
+            // Padding rows are already fully masked; do not even read their
+            // index memory (the caller does not have to initialise it) and
+            // gather the reserved pool row 0 instead.
+            int idx = padding ? -1 : row_ids[first + sub * kHalfCand + base + r];
+            int phys = paged_row(idx, bt_row, kv_len, max_pages, page_size, pool_pages);
+            // 32B pieces land at staged + c*kRawRows*16 + r*16: NZ fractal
+            // (rg, c) at c*512 + rg*256 halfwords for kRawRows = 32.
+            copy_gm_to_ubuf(staged + r * 16,
+                (__gm__ uint16_t*)kvp + (int64_t)phys * kv_stride,
+                0, CCE_D_LATENT / 16, 1, 0, kRawRows - 1);
+            copy_gm_to_ubuf(rope_lin + (base + r) * CCE_D_ROPE,
+                (__gm__ uint16_t*)krp + (int64_t)phys * kr_stride,
+                0, CCE_D_ROPE / 16, 1, 0, 0);
+        }
+    }
+    set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+    // Latent refill: one 512B burst per 16x16 fractal; srcGap walks the
+    // interleaved staging, dstGap keeps the L1 c*kHalfCand*16 + rg*256 layout.
+    for (int rg = 0; rg < kHalfCand / 16; ++rg) {
+        auto staged = rg < 2 ? staged_a : staged_b;
+        copy_ubuf_to_cbuf(lat + sub * kSlotHalf + rg * 256,
+            staged + (rg & 1) * 256, 0, CCE_D_LATENT / 16, 16, kRawRows - 16, kHalfCand - 16);
+    }
+    // Rope refill: strided bursts transpose the 64-row linear tail.
+    auto rope_dst = rope + sub * kRopeHalf;
+    for (int col = 0; col < CCE_D_ROPE / 16; ++col)
+        copy_ubuf_to_cbuf(rope_dst + col * (kHalfCand * 16),
+            rope_lin + col * 16, 0, kHalfCand, 1, 3, 0);
+    set_intra_block(PIPE_MTE3, 4);
+    // Protect the staging areas before the next gather overwrites them.
+    set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+    wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+}
+
+// Fixed-reference softmax over one tile. scores holds the two 64-column
+// halves as [kSubRows, 64] blocks. The exp reference is the row max of the
+// FIRST tile that has any valid candidate: refs[r] starts at the -FLT_MAX
+// sentinel ("unset") and the first non-empty tile stores its own max, which
+// every later tile reloads. Tiles before that point are fully masked, so
+// their reference is irrelevant (probabilities are exp(-FLT_MAX) = 0) and 0
+// is used purely to keep the subtract finite. Anchoring the reference to a
+// real row max keeps the exp argument a within-row score range — the same
+// overflow envelope as the normal first-tile-max path — instead of |score|,
+// which a zero reference would expose to exp overflow past ~88. The
+// denominator accumulates the fp32 exponentials (>= 1 for every non-empty
+// row: the reference tile's own max contributes exp(0)); probabilities are
+// cast to bf16 for the PV MAD. The unguarded tile max is parked for the
+// job-end fold (a fully masked tile parks the sentinel).
+__simd_vf__ inline void softmax_tile(__ubuf__ float* scores, __ubuf__ float* bias,
+    __ubuf__ float* tile_max, int tile, __ubuf__ float* denoms, __ubuf__ float* refs,
+    __ubuf__ bfloat16_t* probability, float scale) {
+    auto mask = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 x0, off0, m, mc, ref, den, factor, zero;
+    vector_bf16 packed;
+    vector_bool valid0;
+    vbr(factor, scale);
+    vbr(zero, 0.0f);
+    vlds(off0, bias, 0, __cce_simd::NORM);
+    vcmp_eq(valid0, off0, zero, mask);
+    vector_f32 x1, off1;
+    vector_bool valid1;
+    vlds(off1, bias + 64, 0, __cce_simd::NORM);
+    vcmp_eq(valid1, off1, zero, mask);
+    for (int r = 0; r < kSubRows; ++r) {
+        vlds(x0, scores + r * 64, 0, __cce_simd::NORM);
+        vmul(x0, x0, factor, mask);
+        vsel(x0, x0, off0, valid0);
+        vlds(x1, scores + kSubRows * 64 + r * 64, 0, __cce_simd::NORM);
+        vmul(x1, x1, factor, mask);
+        vsel(x1, x1, off1, valid1);
+        vcmax(mc, x0, mask);
+        vdup(mc, mc, mask, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vdup(m, mc, mask, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vcmax(mc, x1, mask);
+        vdup(mc, mc, mask, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vmax(m, m, mc, mask);
+        // Reference state machine (per row, branchless): unset = sentinel.
+        //   ref_for_tile = unset ? (empty ? 0 : m) : stored
+        //   stored'      = unset ? (empty ? sentinel : m) : stored
+        vector_f32 ref_cur, cand, tmp, sent;
+        vector_bool ref_unset, tile_empty;
+        vbr(sent, kMaskedBias);
+        vlds(ref_cur, refs + r, 0, __cce_simd::BRC_B32);
+        vcmp_eq(ref_unset, ref_cur, sent, mask);
+        vcmp_eq(tile_empty, m, sent, mask);
+        vsel(tmp, zero, m, tile_empty);
+        vsel(ref, tmp, ref_cur, ref_unset);
+        vsel(cand, sent, m, tile_empty);
+        vsel(cand, cand, ref_cur, ref_unset);
+        vsts(cand, refs + r, 0, __cce_simd::ONEPT_B32, mask);
+        vsts(m, tile_max + r * 64 + tile, 0, __cce_simd::ONEPT_B32, mask);
+        vlds(den, denoms + r, 0, __cce_simd::BRC_B32);
+        vsub(x0, x0, ref, mask);
+        vexp(x0, x0, mask);
+        vcadd(mc, x0, mask);
+        vadd(den, den, mc, mask);
+        vcvt(packed, x0, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(packed, probability + r * 64, 0, __cce_simd::PK_B32, mask);
+        vsub(x1, x1, ref, mask);
+        vexp(x1, x1, mask);
+        vcadd(mc, x1, mask);
+        vadd(den, den, mc, mask);
+        vcvt(packed, x1, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(packed, probability + kSubRows * 64 + r * 64, 0, __cce_simd::PK_B32, mask);
+        vsts(den, denoms + r, 0, __cce_simd::ONEPT_B32, mask);
+    }
+}
+
+// Job-end statistics: fold the parked per-tile maxima into the global row
+// max, convert the denominator from the reference frame into the global-max
+// frame (den *= exp(ref - m_g); ref is the first non-empty tile's max, so the
+// exponent is <= 0 for every non-empty row), and normalize a fully masked
+// row to max=-inf / sum=0. A fully masked row still has ref == sentinel, so
+// the conversion exp(0) = 1 is harmless and the empty select forces 0.
+__simd_vf__ inline void finalize_stats(__ubuf__ float* tile_max, __ubuf__ float* maxima,
+    __ubuf__ float* denoms, __ubuf__ float* refs) {
+    auto mask = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 x, mc, ref, a, d, sent, zero, ninf;
+    vector_bool empty;
+    vbr(sent, kMaskedBias);
+    vbr(zero, 0.0f);
+    vbr(ninf, -std::numeric_limits<float>::infinity());
+    for (int r = 0; r < kSubRows; ++r) {
+        vlds(x, tile_max + r * 64, 0, __cce_simd::NORM);
+        vcmax(mc, x, mask);
+        vdup(mc, mc, mask, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vcmp_eq(empty, mc, sent, mask);
+        vlds(ref, refs + r, 0, __cce_simd::BRC_B32);
+        vsub(a, ref, mc, mask);
+        vexp(a, a, mask);
+        vsel(a, zero, a, empty);
+        vlds(d, denoms + r, 0, __cce_simd::BRC_B32);
+        vmul(d, d, a, mask);
+        vsts(d, denoms + r, 0, __cce_simd::ONEPT_B32, mask);
+        vsel(mc, ninf, mc, empty);
+        vsts(mc, maxima + r, 0, __cce_simd::ONEPT_B32, mask);
+    }
+}
+
+// fp32 staging -> bf16 output row, scaled by the (reference-frame) reciprocal.
+__simd_vf__ inline void cast_output_row(__ubuf__ float* src, __ubuf__ bfloat16_t* dst,
+    float reciprocal) {
+    vector_f32 x, f;
+    vector_bf16 b;
+    auto mask = pset_b32(__cce_simd::PAT_ALL);
+    vbr(f, reciprocal);
+    for (int j = 0; j < CCE_D_LATENT; j += 64) {
+        vlds(x, src + j, 0, __cce_simd::NORM);
+        vmul(x, x, f, mask);
+        vcvt(b, x, mask, __cce_simd::RoundRType(), __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(b, dst + j, 0, __cce_simd::PK_B32, mask);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kernel.
+// ---------------------------------------------------------------------------
+
+extern "C" __global__ [aicore] __mix__(1, 2) void looplm_sfa(
+    __gm__ bfloat16_t* q, __gm__ bfloat16_t* qr,
+    __gm__ bfloat16_t* kv1, __gm__ bfloat16_t* kr1,
+    __gm__ bfloat16_t* kv2, __gm__ bfloat16_t* kr2,
+    __gm__ int32_t* ids1, __gm__ int32_t* ids2,
+    __gm__ int32_t* block_table, __gm__ int32_t* block_table_cur,
+    __gm__ int32_t* q_ends, __gm__ int32_t* kv_lens,
+    __gm__ bfloat16_t* out, __gm__ float* max_out, __gm__ float* sum_out,
+    int heads, int tokens, int batch,
+    int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
+    int page_size, int kv_stride1, int kr_stride1, int kv_stride2, int kr_stride2,
+    float scale, int groups) {
+#if defined(__DAV_VEC__)
+    // Park -FLT_MAX in the tile-max tail lanes once per block: UB persists
+    // across jobs and every job only overwrites lanes [0, kTiles).
+    auto tile_max_pad = (__ubuf__ float*)get_imm(U_TILEMAX);
+    for (int r = 0; r < kSubRows; ++r)
+        for (int t = kTiles; t < 64; ++t) tile_max_pad[r * 64 + t] = kMaskedBias;
+#endif
+    for (int job = get_block_idx(); job < tokens * (heads / kHeadTile); job += groups) {
+        int token = job / (heads / kHeadTile);
+        int head = job % (heads / kHeadTile) * kHeadTile;
+#if defined(__DAV_CUBE__)
+        auto base = (__cbuf__ bfloat16_t*)get_imm(0);
+        auto query_l1 = base + kQueryOff;
+        auto prob_l1 = base + kProbOff;
+        auto rope_q_l1 = base + kQueryRopeOff;
+        auto a_q = (__ca__ bfloat16_t*)get_imm(0);
+        auto c0 = (__cc__ float*)get_imm(kScores0Off);
+        auto c1 = (__cc__ float*)get_imm(kScores1Off);
+        auto pv = (__cc__ float*)get_imm(kPvOff);
+        auto q_gm = q + ((int64_t)token * heads + head) * CCE_D_LATENT;
+        auto qr_gm = qr + ((int64_t)token * heads + head) * CCE_D_ROPE;
+        // Q and Q rope stay resident in L1 for the whole job; the full Q tile
+        // is moved into L0A once (exactly the 64KB capacity at D=512).
+        load_nz(query_l1, q_gm, kHeadTile, CCE_D_LATENT, kHeadTile);
+        load_nz(rope_q_l1, qr_gm, kHeadTile, CCE_D_ROPE, kHeadTile);
+        pipe_barrier(PIPE_ALL);
+        load_cbuf_to_ca(a_q, query_l1, 0, 0, kHeadTile / 16, CCE_D_LATENT / 16,
+            kHeadTile / 16, kHeadTile / 16, 0);
+        pipe_barrier(PIPE_ALL);
+        for (int t = 0; t < kTiles; ++t) {
+            auto lat = base + (t % kSlots) * kSlotSize;
+            auto rope = base + kRopeRingBase + (t % kRopeRings) * kRopeRingSize;
+            await_vectors(4);
+            // Latent scores before rope scores: the rope operand clobbers only
+            // the L0A head, which the next tile's latent score repairs.
+            score_half<CCE_D_LATENT>(query_l1, lat, c0, true);
+            score_half<CCE_D_LATENT>(query_l1, lat + kSlotHalf, c1, true);
+            score_half<CCE_D_ROPE>(rope_q_l1, rope, c0, false);
+            score_half<CCE_D_ROPE>(rope_q_l1, rope + kRopeHalf, c1, false);
+            if (t > 0) await_vectors(5);
+            fix_ub(c0, kHalfCand, kHalfCand, 0);
+            fix_ub(c1, kHalfCand, kHalfCand, kSubRows * 64 * 4);
+            notify_vectors(0);
+            if (t > 0) {
+                await_vectors(1);
+                auto prev = base + ((t - 1) % kSlots) * kSlotSize;
+                pv_half(prob_l1, prev, pv, 0, t == 1);
+                pv_half(prob_l1, prev, pv, 1, false);
+            }
+        }
+        // Drain the final probability tile into the persistent accumulator,
+        // then fix the fully accumulated output once and hand it to Vector.
+        await_vectors(1);
+        {
+            auto prev = base + ((kTiles - 1) % kSlots) * kSlotSize;
+            pv_half(prob_l1, prev, pv, 0, false);
+            pv_half(prob_l1, prev, pv, 1, false);
+        }
+        fix_ub(pv, CCE_D_LATENT, CCE_D_LATENT, U_PV);
+        notify_vectors(2);
+        await_vectors(3);
+#elif defined(__DAV_VEC__)
+        auto shared = (__ubuf__ float*)get_imm(0);
+        auto scratch = (__ubuf__ float*)get_imm(U_SCRATCH);
+        auto prob = (__ubuf__ uint16_t*)get_imm(U_P);
+        auto result = (__ubuf__ bfloat16_t*)get_imm(U_OUT);
+        auto maxima = (__ubuf__ float*)get_imm(U_STATS);
+        auto denoms = maxima + kSubRows;
+        auto refs = denoms + kSubRows;
+        auto tile_max = (__ubuf__ float*)get_imm(U_TILEMAX);
+        int request = find_request(q_ends, batch, token);
+        int kv_len = kv_lens[request];
+        // Trailing rows past the real token count are padding (DP/graph
+        // padding): they run the full pipeline with safely clamped reads,
+        // but every candidate is masked, so the empty-row path yields
+        // out=0 / max=-inf / sum=0 for them.
+        const bool padding = token >= q_ends[batch - 1];
+        // One table row per bank: bank 1 (top-k, prefix layer) reads the
+        // full-length pool table, bank 2 (window, current layer) reads the
+        // current layer's table. They are the same tensor only when both
+        // banks share a page-id space (one pool); under hybrid SWA the
+        // current layer lives in the window sub-pool and its table differs.
+        __gm__ int32_t* bt_pre = block_table + (int64_t)request * max_pages;
+        __gm__ int32_t* bt_cur = block_table_cur + (int64_t)request * max_pages_cur;
+        for (int r = 0; r < kSubRows; ++r) {
+            denoms[r] = 0.0f;
+            refs[r] = kMaskedBias;  // reference "unset"; first non-empty tile sets it
+        }
+        gather_tile(0, token, kv1, kr1, ids1, kv2, kr2, ids2,
+            bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
+            prefix_pages, current_pages, page_size,
+            kv_stride1, kr_stride1, kv_stride2, kr_stride2, padding);
+        for (int t = 0; t < kTiles; ++t) {
+            if (t + kPrefetch < kTiles)
+                gather_tile(t + kPrefetch, token, kv1, kr1, ids1, kv2, kr2, ids2,
+                    bt_pre, bt_cur, kv_len, max_pages, max_pages_cur,
+                    prefix_pages, current_pages, page_size,
+                    kv_stride1, kr_stride1, kv_stride2, kr_stride2, padding);
+            wait_intra_block(PIPE_S, 0);
+            // Mask bias: 0 for a valid candidate, -FLT_MAX otherwise. The same
+            // bound decides the physical read in paged_row. Padding rows are
+            // forced fully masked here, which routes them through the
+            // empty-row path (out=0 / max=-inf / sum=0).
+            const bool second = t >= kTilesBank1;
+            __gm__ int32_t* row_ids = second ? ids2 + (int64_t)token * CCE_WINDOW
+                                             : ids1 + (int64_t)token * CCE_TOPK;
+            const int first = (second ? t - kTilesBank1 : t) * kCandTile;
+            for (int j = 0; j < kCandTile; ++j) {
+                int idx = row_ids[first + j];
+                scratch[j] = (!padding && idx >= 0 && idx < kv_len) ? 0.0f : kMaskedBias;
+            }
+            set_flag(PIPE_S, PIPE_V, EVENT_ID0);
+            wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
+            softmax_tile(shared, scratch, tile_max, t, denoms, refs,
+                (__ubuf__ bfloat16_t*)prob, scale);
+            set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            if (t + 1 < kTiles) set_intra_block(PIPE_V, 5);
+            // Probability tile UB -> L1: fractal (h*4+j) at (h*4+j)*BM*16,
+            // this subcore's 32 rows at +sub*kSubRows*16.
+            auto prob_l1 = (__cbuf__ uint16_t*)get_imm(kProbOff * 2);
+            for (int h = 0; h < kCandTile / 64; ++h)
+                for (int j = 0; j < 4; ++j)
+                    copy_ubuf_to_cbuf(prob_l1 + (h * 4 + j) * kHeadTile * 16 + get_subblockid() * kSubRows * 16,
+                        prob + h * kSubRows * 64 + j * 16, 0, kSubRows, 1, 3, 0);
+            set_intra_block(PIPE_MTE3, 1);
+        }
+        // The end-of-job fix produced the fully accumulated (still
+        // reference-frame) output in the staging buffer. Normalize with the
+        // reference-frame denominator (the frame cancels in the ratio), then
+        // convert the statistics to the global-max frame for the outputs.
+        wait_intra_block(PIPE_S, 2);
+        auto pv_staging = (__ubuf__ float*)get_imm(U_PV);
+        for (int r = 0; r < kSubRows; ++r) {
+            float den = denoms[r];
+            cast_output_row(pv_staging + r * CCE_D_LATENT, result + r * CCE_D_LATENT,
+                den > 0.0f ? 1.0f / den : 0.0f);
+        }
+        // The output above is normalized in the reference frame and does not
+        // depend on the statistics fold, so a caller that merges nothing
+        // downstream (max_out == nullptr => sum_out == nullptr too) skips it:
+        // `out` is bit-identical either way.
+        if (max_out != nullptr) finalize_stats(tile_max, maxima, denoms, refs);
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+        set_intra_block(PIPE_V, 3);
+        int row = token * heads + head + get_subblockid() * kSubRows;
+        // In-order MTE3 drains over disjoint UB regions; the loop-end barrier
+        // orders them against the next job's scalar stats init.
+        copy_ubuf_to_gm_align_v2(out + (int64_t)row * CCE_D_LATENT, result, 0, 1,
+            kSubRows * CCE_D_LATENT * 2, 0, 0, 0);
+        if (max_out != nullptr) {
+            copy_ubuf_to_gm_align_v2(max_out + row, maxima, 0, 1, kSubRows * 4, 0, 0, 0);
+            copy_ubuf_to_gm_align_v2(sum_out + row, denoms, 0, 1, kSubRows * 4, 0, 0, 0);
+        }
+#endif
+        pipe_barrier(PIPE_ALL);
+    }
+}
+
+extern "C" aclError cce_looplm_sfa_launch(
+    void* q, void* qr, void* kv1, void* kr1, void* kv2, void* kr2,
+    void* ids1, void* ids2, void* block_table, void* block_table_cur,
+    void* q_ends, void* kv_lens,
+    void* out, void* max_out, void* sum_out,
+    int heads, int tokens, int batch,
+    int max_pages, int max_pages_cur, int prefix_pages, int current_pages,
+    int page_size, int kv_stride1, int kr_stride1, int kv_stride2, int kr_stride2,
+    float scale, int groups, aclrtStream stream) {
+    looplm_sfa<<<groups, nullptr, stream>>>(
+        (bfloat16_t*)q, (bfloat16_t*)qr, (bfloat16_t*)kv1, (bfloat16_t*)kr1,
+        (bfloat16_t*)kv2, (bfloat16_t*)kr2, (int32_t*)ids1, (int32_t*)ids2,
+        (int32_t*)block_table, (int32_t*)block_table_cur,
+        (int32_t*)q_ends, (int32_t*)kv_lens,
+        (bfloat16_t*)out, (float*)max_out, (float*)sum_out,
+        heads, tokens, batch, max_pages, max_pages_cur,
+        prefix_pages, current_pages, page_size,
+        kv_stride1, kr_stride1, kv_stride2, kr_stride2, scale, groups);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}
