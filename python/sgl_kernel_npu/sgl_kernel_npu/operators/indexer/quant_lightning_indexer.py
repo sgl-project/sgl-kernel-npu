@@ -6,6 +6,7 @@ from ..utils.cann import detect_cann_version
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 from .indexer_utils import _cann_9_1_indexer_kwargs
 
+_cann_930_fn = None
 _cann_920_fn = None
 _cann_910_fn = None
 _torch_native_fn = None
@@ -17,15 +18,19 @@ def _auto_quant_lightning_indexer(
 ):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = "ops_transformers_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+        return _cann_9_1_quant_lightning_indexer(
+            q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
         )
-    return get_impl_by_name("indexer.quant_lightning_indexer", backend)(
-        q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
+    if cann_version.startswith("9.2."):
+        return _cann_quant_lightning_indexer(
+            q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
+        )
+    if cann_version.startswith("9.3."):
+        return _cann_9_3_quant_lightning_indexer(
+            q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
+        )
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 
@@ -45,6 +50,24 @@ def _cann_quant_lightning_indexer(
         _cann_920_fn = ops.quant_lightning_indexer
 
     return _cann_920_fn(q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs)
+
+
+@register_impl("indexer.quant_lightning_indexer", "cann_ops_transformers_cann930")
+def _cann_9_3_quant_lightning_indexer(
+    q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
+):
+    global _cann_930_fn
+    cann_version = detect_cann_version()
+    if not cann_version.startswith("9.3."):
+        raise RuntimeError(
+            f"This implementation requires CANN 9.3.x, got {cann_version}"
+        )
+    if _cann_930_fn is None:
+        from cann_ops_transformer.ops import quant_lightning_indexer
+
+        _cann_930_fn = quant_lightning_indexer
+
+    return _cann_930_fn(q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs)
 
 
 @register_impl("indexer.quant_lightning_indexer", "ops_transformers_cann910")
@@ -95,7 +118,7 @@ def quant_lightning_indexer(
 ):
     """Return logical compressed-KV top-k indices and optional values.
 
-    impl: auto (SDK-selected), ops_transformers_cann910, cann_ops_transformers_cann920, or torch_native.
+    impl: auto (SDK-selected), ops_transformers_cann910, cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
     """
     indices, values = get_impl_by_name("indexer.quant_lightning_indexer", impl)(

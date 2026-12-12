@@ -11,6 +11,7 @@ from ..utils.registry import get_impl_by_name, register_impl, register_operator
 # Graph setup queries this count to allocate buffers without running the producer.
 _CANN_910_SPARSE_FLASH_MLA_METADATA_INT32_COUNT = 1024
 _CANN_920_SPARSE_FLASH_MLA_METADATA_INT32_COUNT = 2048
+_cann_930_fn = None
 _cann_920_fn = None
 _cann_910_fn = None
 _torch_native_fn = None
@@ -21,10 +22,10 @@ def get_sparse_flash_mla_metadata_size():
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
         return _CANN_910_SPARSE_FLASH_MLA_METADATA_INT32_COUNT
-    if cann_version.startswith("9.2."):
+    if cann_version.startswith(("9.2.", "9.3.")):
         return _CANN_920_SPARSE_FLASH_MLA_METADATA_INT32_COUNT
     raise RuntimeError(
-        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 
@@ -38,14 +39,14 @@ def _auto_sparse_flash_mla_metadata(**kwargs):
     if cann_version.startswith("9.1."):
         if _uses_native_sparse_inputs(kwargs):
             return _cann_9_1_sparse_flash_mla_metadata(**kwargs)
-        backend = "ops_transformers_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
-        )
-    return get_impl_by_name("attention.sparse_flash_mla_metadata", backend)(**kwargs)
+        return _ops_transformers_cann910(**kwargs)
+    if cann_version.startswith("9.2."):
+        return _cann_sparse_flash_mla_metadata(**kwargs)
+    if cann_version.startswith("9.3."):
+        return _cann_9_3_sparse_flash_mla_metadata(**kwargs)
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
+    )
 
 
 @register_impl(
@@ -65,12 +66,36 @@ def _cann_sparse_flash_mla_metadata(**kwargs):
 
         _cann_920_fn = ops.sparse_flash_mla_metadata
 
+    return _call_sparse_flash_mla_metadata(_cann_920_fn, **kwargs)
+
+
+@register_impl(
+    "attention.sparse_flash_mla_metadata",
+    "cann_ops_transformers_cann930",
+    supported_generations={Generation.ARCH22},
+)
+def _cann_9_3_sparse_flash_mla_metadata(**kwargs):
+    global _cann_930_fn
+    cann_version = detect_cann_version()
+    if not cann_version.startswith("9.3."):
+        raise RuntimeError(
+            f"This implementation requires CANN 9.3.x, got {cann_version}"
+        )
+    if _cann_930_fn is None:
+        from cann_ops_transformer.ops import sparse_flash_mla_metadata
+
+        _cann_930_fn = sparse_flash_mla_metadata
+
+    return _call_sparse_flash_mla_metadata(_cann_930_fn, **kwargs)
+
+
+def _call_sparse_flash_mla_metadata(op, **kwargs):
     args = {
         key: value
         for key, value in kwargs.items()
         if key not in ("cu_seqlens_q_cpu", "seqused_ori_kv_cpu")
     }
-    return _cann_920_fn(**args)
+    return op(**args)
 
 
 def _uses_native_sparse_inputs(kwargs):
@@ -185,7 +210,7 @@ def sparse_flash_mla_metadata(
     """Build BF16 attention metadata.
 
     impl: auto (SDK-selected), ops_transformers_cann910,
-        cann_ops_transformers_cann920, or torch_native.
+        cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
     CANN 9.1 explicit sparse inputs use CPU scheduling internally through auto.
     torch_native is an eager correctness reference, not a graph fallback.
     """

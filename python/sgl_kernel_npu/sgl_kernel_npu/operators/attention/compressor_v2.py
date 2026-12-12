@@ -1,4 +1,4 @@
-"""Stateful experimental ops-transformer compressor for CANN 9.2.0 / arch22 and arch35."""
+"""Stateful experimental ops-transformer compressor for arch22 and arch35."""
 
 import torch
 
@@ -30,8 +30,8 @@ def _binding():
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _cann_impl(*args, **kwargs):
-    if detect_cann_version() != "9.2.0":
-        raise RuntimeError("compressor_v2 requires CANN 9.2.0")
+    if detect_cann_version() not in ("9.2.0", "9.3.0"):
+        raise RuntimeError("compressor_v2 requires CANN 9.2.0 or 9.3.0")
     return _binding()(*args, **kwargs)
 
 
@@ -61,7 +61,8 @@ def compressor_v2(
 ):
     """Compress completed token groups and update state_cache in place.
 
-    The default auto implementation uses bundled CANN 9.2.0 operators on A3.
+    The default auto implementation uses bundled CANN 9.2.0 and 9.3.0
+    operators on arch22 and arch35.
 
     Args:
         x (Tensor): Contiguous fp16/bf16 [B,S,H] or packed [T,H] activations.

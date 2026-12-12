@@ -9,6 +9,26 @@ _system_cann_fn = None
 _torch_native_fn = None
 
 
+def _call_bundled_pool_key_indexer(*args, **kwargs):
+    global _bundled_cann_fn
+    if _bundled_cann_fn is None:
+        from ..._third_party.sgl_ops_transformer.ops import (
+            pool_key_indexer as cann_pool_key_indexer,
+        )
+
+        _bundled_cann_fn = cann_pool_key_indexer
+    return _bundled_cann_fn(*args, **kwargs)
+
+
+def _call_system_pool_key_indexer(*args, **kwargs):
+    global _system_cann_fn
+    if _system_cann_fn is None:
+        from cann_ops_transformer.ops import pool_key_indexer as cann_pool_key_indexer
+
+        _system_cann_fn = cann_pool_key_indexer
+    return _system_cann_fn(*args, **kwargs)
+
+
 @register_impl(
     "indexer.pool_key_indexer", "auto", supported_generations={Generation.ARCH22}
 )
@@ -17,18 +37,10 @@ _torch_native_fn = None
     "cann_ops_transformer",
     supported_generations={Generation.ARCH22},
 )
-def _bundled_cann_impl(*args, **kwargs):
-    global _bundled_cann_fn
-    if detect_cann_version() != "9.2.0":
-        raise RuntimeError("pool_key_indexer requires CANN 9.2.0")
-    if _bundled_cann_fn is None:
-        from ..._third_party.sgl_ops_transformer.ops import (
-            pool_key_indexer as cann_pool_key_indexer,
-        )
-
-        _bundled_cann_fn = cann_pool_key_indexer
-
-    return _bundled_cann_fn(*args, **kwargs)
+def _arch22_cann_impl(*args, **kwargs):
+    if detect_cann_version() in ("9.2.0", "9.3.0"):
+        return _call_bundled_pool_key_indexer(*args, **kwargs)
+    raise RuntimeError("pool_key_indexer requires CANN 9.2.0 or 9.3.0")
 
 
 @register_impl(
@@ -39,16 +51,10 @@ def _bundled_cann_impl(*args, **kwargs):
     "cann_ops_transformer",
     supported_generations={Generation.ARCH35},
 )
-def _system_cann_impl(*args, **kwargs):
-    global _system_cann_fn
-    if detect_cann_version() != "9.2.0":
-        raise RuntimeError("pool_key_indexer requires CANN 9.2.0")
-    if _system_cann_fn is None:
-        from cann_ops_transformer.ops import pool_key_indexer as cann_pool_key_indexer
-
-        _system_cann_fn = cann_pool_key_indexer
-
-    return _system_cann_fn(*args, **kwargs)
+def _arch35_cann_impl(*args, **kwargs):
+    if detect_cann_version() not in ("9.2.0", "9.3.0"):
+        raise RuntimeError("pool_key_indexer requires CANN 9.2.0 or 9.3.0")
+    return _call_system_pool_key_indexer(*args, **kwargs)
 
 
 @register_impl("indexer.pool_key_indexer", "torch_native")
@@ -86,9 +92,9 @@ def pool_key_indexer(
 ):
     """Select pooled top-k token indices and append the incomplete tail.
 
-    ``auto`` and ``cann_ops_transformer`` load the bundled ops-transformer binding
-    on A3 and the system CANN binding on A5. ``torch_native`` is an independent reference for
-    BSND/BSND and TND/{TND, PA_BBND} layouts.
+    With CANN 9.2.0 and 9.3.0, ``auto`` and ``cann_ops_transformer`` use
+    the bundled binding on arch22 and the system CANN binding on arch35.
+    ``torch_native`` is an independent reference for BSND/BSND and TND/{TND, PA_BBND}.
     ``pool_tail_k`` requires an int64 Tensor on CPU or NPU; ``actual_seq_*``
     accept the same Tensor inputs or None when optional for the layout.
     ``actual_seq_k`` contains cumulative ends for TND or per-request pool

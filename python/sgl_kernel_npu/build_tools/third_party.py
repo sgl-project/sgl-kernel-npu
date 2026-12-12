@@ -45,7 +45,8 @@ def detect_cann_version():
     for path in (Path(sdk) / "version.cfg", Path(sdk) / "compiler/version.info"):
         if path.is_file():
             match = re.search(
-                r"(?im)^\s*(?:version|version_dir)\s*=\s*(\d+\.\d+\.\d+)\s*$",
+                r"(?im)^[ \t]*(?:version|version_dir)[ \t]*=[ \t]*"
+                r"(\d+\.\d+\.\d+)(?:[-.][a-z][a-z0-9]*(?:[.-][a-z0-9]+)*)?[ \t]*$",
                 path.read_text(),
             )
             if match:
