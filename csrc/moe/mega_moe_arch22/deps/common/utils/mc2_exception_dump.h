@@ -29,8 +29,16 @@
 #include <errno.h>
 #include <vector>
 #include <map>
+#if __has_include("version/runtime_version.h") && __has_include("version/metadef_version.h")
 #include "version/runtime_version.h"
 #include "version/metadef_version.h"
+#endif
+#ifndef RUNTIME_VERSION_NUM
+#define RUNTIME_VERSION_NUM 0
+#endif
+#ifndef METADEF_VERSION_NUM
+#define METADEF_VERSION_NUM 0
+#endif
 #include <dlfcn.h>
 #include <cstring>
 #include <mutex>

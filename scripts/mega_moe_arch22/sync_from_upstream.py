@@ -75,6 +75,28 @@ CODESPELL_EDITS = {
     ],
 }
 
+# Optional CANN internal headers that are absent from some toolkit installs.
+# When missing, RUNTIME_VERSION_NUM / METADEF_VERSION_NUM stay 0 and the
+# optional ExceptionDumpParseFunc hook is compiled out without affecting tiling.
+COMPAT_EDITS = {
+    "deps/common/utils/mc2_exception_dump.h": [
+        (
+            '#include "version/runtime_version.h"\n#include "version/metadef_version.h"',
+            '#if __has_include("version/runtime_version.h") && __has_include("version/metadef_version.h")\n'
+            '#include "version/runtime_version.h"\n'
+            '#include "version/metadef_version.h"\n'
+            "#endif\n"
+            "#ifndef RUNTIME_VERSION_NUM\n"
+            "#define RUNTIME_VERSION_NUM 0\n"
+            "#endif\n"
+            "#ifndef METADEF_VERSION_NUM\n"
+            "#define METADEF_VERSION_NUM 0\n"
+            "#endif",
+            1,
+        ),
+    ],
+}
+
 COMMON_HEADERS = [
     "op_kernel/apace/utils/op_state_dump_struct.h",
     "op_kernel/mc2_exception_dump.h",
@@ -159,10 +181,11 @@ def collect_upstream_files(upstream: Path):
 def render_file(dst_rel: str, raw: bytes) -> bytes:
     reg_edits = [(old, new, 1) for old, new in REGISTRATION_EDITS.get(dst_rel, [])]
     spell_edits = CODESPELL_EDITS.get(dst_rel, [])
-    if not reg_edits and not spell_edits:
+    compat_edits = COMPAT_EDITS.get(dst_rel, [])
+    if not reg_edits and not spell_edits and not compat_edits:
         return raw
     text = raw.decode("utf-8")
-    for old, new, expected in reg_edits + spell_edits:
+    for old, new, expected in reg_edits + spell_edits + compat_edits:
         if old.isidentifier():
             pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(old)}(?![A-Za-z0-9_])")
             count = len(pattern.findall(text))
@@ -277,6 +300,7 @@ def main() -> int:
             "vendored_sha256": sha256(rendered),
             "registration_renamed": dst_rel in REGISTRATION_EDITS,
             "codespell_fixed": dst_rel in CODESPELL_EDITS,
+            "compat_edited": dst_rel in COMPAT_EDITS,
         }
         dest = DEST_ROOT / dst_rel
         if args.verify:
@@ -340,6 +364,10 @@ def main() -> int:
         "codespell_fixes": {
             rel: [{"old": old, "new": new, "count": count} for old, new, count in edits]
             for rel, edits in sorted(CODESPELL_EDITS.items())
+        },
+        "compat_fixes": {
+            rel: [{"old": old, "new": new, "count": count} for old, new, count in edits]
+            for rel, edits in sorted(COMPAT_EDITS.items())
         },
         "files": records,
     }
