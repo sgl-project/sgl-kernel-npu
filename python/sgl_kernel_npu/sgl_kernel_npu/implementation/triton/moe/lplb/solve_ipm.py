@@ -241,7 +241,7 @@ def solve_ipm(A, b, c, num_iters=5, result=None):
 
 
 # ---------------------------------------------------------------------------
-# CANN 9.2: same algorithm, unrolled elimination sweeps and a cached launcher.
+# CANN 9.2: same algorithm, rolled elimination sweeps and a cached launcher.
 # ---------------------------------------------------------------------------
 
 
