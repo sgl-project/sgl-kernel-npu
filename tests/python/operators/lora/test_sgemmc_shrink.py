@@ -11,6 +11,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from tests.python.operators.lora.sgemmc_test_utils import skip_cann_9_2_bf16_model_scale
 from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
@@ -270,17 +271,7 @@ def run_case(case, dtype, *, enable_perf=False):
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("case", MAIN_CASES)
 def test_sgemmc_shrink(case, dtype):
-    if case["name"] == "model-scale-all-ranks" and dtype == torch.bfloat16:
-        try:
-            from sgl_kernel_npu.operators.utils.cann import detect_cann_version
-
-            cann_9_2 = detect_cann_version().startswith("9.2.")
-        except RuntimeError:
-            cann_9_2 = False
-        if cann_9_2:
-            pytest.skip(
-                "sgemmc_shrink BF16 model-scale-all-ranks hits AICore timeout on CANN 9.2.x"
-            )
+    skip_cann_9_2_bf16_model_scale(case, dtype, "sgemmc_shrink")
     run_case(
         case,
         dtype,
