@@ -61,6 +61,24 @@ def test_normalize_and_rotate_indexer_heads(shape, mode):
 
 
 @pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "head_dim,expected",
+    [
+        pytest.param(128, True, id="qwen3-8-flash-next-indexer-d128-rope64"),
+        pytest.param(256, False, id="edge-head-too-wide-d256-rope64"),
+        pytest.param(32, False, id="edge-rope-wider-than-head-d32-rope64"),
+    ],
+)
+def test_can_use_qsa_rmsnorm_mrope_head_dim(head_dim, expected):
+    from sgl_kernel_npu.operators.norm import can_use_qsa_rmsnorm_mrope
+
+    supported = can_use_qsa_rmsnorm_mrope(
+        torch.bfloat16, torch.bfloat16, rope_dim=64, head_dim=head_dim
+    )
+    assert supported is expected
+
+
+@pytest.mark.extra_checks
 def test_require_unit_stride_for_norm_weight():
     from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
 

@@ -17,7 +17,7 @@ qsa_rmsnorm_mrope(tensor, weight, cos_sin, eps, mrope_section, rope_dim, positio
 
 The default, `auto`, selects `triton`.
 
-Before gathering RoPE rows, the caller can check the input and weight dtypes and the rotary width with `can_use_qsa_rmsnorm_mrope(input_dtype, weight_dtype, rope_dim)` from the same module.
+Before gathering RoPE rows, call `can_use_qsa_rmsnorm_mrope(input_dtype, weight_dtype, rope_dim, head_dim=tensor.shape[-1])` to check whether Triton supports the dtypes and widths. The check assumes a head width of 128 if you omit `head_dim`.
 
 ## Description
 

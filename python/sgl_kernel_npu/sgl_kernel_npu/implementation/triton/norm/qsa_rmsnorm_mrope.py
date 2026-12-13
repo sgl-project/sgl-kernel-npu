@@ -5,8 +5,6 @@ import torch
 import triton
 import triton.language as tl
 
-_MAX_HEAD_DIM = 128
-
 
 @triton.jit
 def _qsa_rmsnorm_mrope_kernel(
@@ -137,10 +135,6 @@ def qsa_rmsnorm_mrope(
     rope_dim: int,
     positions=None,
 ) -> torch.Tensor:
-    if tensor.ndim != 3:
-        raise ValueError("QSA norm+RoPE input must be [tokens, heads, head_dim]")
-    if tensor.shape[-1] > _MAX_HEAD_DIM:
-        raise ValueError(f"Triton supports head dimensions up to {_MAX_HEAD_DIM}")
     if (
         tensor.stride(-1) != 1
         or weight.ndim != 1
@@ -151,8 +145,6 @@ def qsa_rmsnorm_mrope(
         )
     if cos_sin.ndim not in (2, 3) or cos_sin.shape[-1] != rope_dim:
         raise ValueError("QSA norm+RoPE received an invalid rotary cache view")
-    if rope_dim > tensor.shape[-1]:
-        raise ValueError("QSA norm+RoPE rotary width exceeds the head dimension")
     if positions is None and cos_sin.shape[-2] != tensor.shape[0]:
         raise ValueError("QSA norm+RoPE token and rotary rows must match")
 

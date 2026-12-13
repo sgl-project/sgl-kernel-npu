@@ -17,7 +17,7 @@ qsa_rmsnorm_mrope(tensor, weight, cos_sin, eps, mrope_section, rope_dim, positio
 
 `auto` 默认选择 `triton`。
 
-收集 RoPE 行之前，可调用同模块的 `can_use_qsa_rmsnorm_mrope(input_dtype, weight_dtype, rope_dim)` 检查输入和权重类型及旋转宽度。
+收集 RoPE 行之前，可调用 `can_use_qsa_rmsnorm_mrope(input_dtype, weight_dtype, rope_dim, head_dim=tensor.shape[-1])` 检查 Triton 是否支持输入和权重类型、旋转宽度及头宽。省略 `head_dim` 时，按头宽 128 判断。
 
 ## 功能说明
 
