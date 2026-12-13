@@ -46,10 +46,12 @@ jobs:
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     steps:
       - name: Clean git config
+        shell: bash
         run: |
           CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'
           git config --global --unset "$CONFIG_KEY" || true
       - name: Clean workspace
+        shell: bash
         run: |
           sudo rm -rf --one-file-system "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.* 2>/dev/null || true
       - name: Checkout code
@@ -59,6 +61,7 @@ jobs:
           clean: true
           submodules: recursive
       - name: Install dependencies
+        shell: bash
         run: |
           pip install uv
           bash scripts/npu_ci_install_dependency.sh --cann-version "9.2.0"
@@ -68,8 +71,10 @@ jobs:
           name: kernel-wheel-9.2.0-${{ matrix.npu_hardware }}-${{ github.sha }}
           path: .ci-wheel
       - name: Set up test dependencies and install kernel wheel
+        shell: bash
         run: bash scripts/prepare_kernel_tests.sh --wheel .ci-wheel/sgl_kernel_npu-*.whl
       - name: Switch Triton-Ascend to 3.6.0.post3 + cann_shmem 1.9.0
+        shell: bash
         run: |
           set -euo pipefail
           PYTAG="$(python3 -c 'import sys; print("cp"+str(sys.version_info.major)+str(sys.version_info.minor))')"
@@ -94,11 +99,13 @@ jobs:
           pip install --force-reinstall --no-deps "${TRITON_URL}"
           python3 -c 'from importlib.metadata import version; print("triton-ascend", version("triton-ascend")); import triton; print("triton", triton.__version__)'
       - name: Show torch_extensions cache state
+        shell: bash
         run: |
           echo "TORCH_EXTENSIONS_DIR=${TORCH_EXTENSIONS_DIR:-<unset>}"
           ls -ld /root/.cache /root/.cache/torch_extensions 2>/dev/null || true
           find /root/.cache/torch_extensions -maxdepth 3 -name lock 2>/dev/null | head -n 20 || true
       - name: Run lock repro (3 rounds x 2 files)
+        shell: bash
         run: |
           set -uo pipefail
           if [ -n "${{ matrix.torch_extensions_dir }}" ]; then
