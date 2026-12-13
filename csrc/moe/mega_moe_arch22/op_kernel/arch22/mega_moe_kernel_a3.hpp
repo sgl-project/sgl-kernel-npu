@@ -1376,7 +1376,7 @@ private:
 
     CATLASS_DEVICE void WaitOverlapWord(__gm__ uint32_t *word, uint32_t value)
     {
-        while (AscendC::ReadGmBypassDCache(word) < value) {
+        while (AscendC::ReadGmByPassDCache(word) < value) {
         }
     }
 
@@ -1413,7 +1413,7 @@ private:
         const uint32_t firstTask = group * params.EP;
         for (uint32_t task = firstTask; task < firstTask + params.EP; ++task) {
             auto slot = DispatchProgressSlot(task % producers);
-            while (AscendC::ReadGmBypassDCache(slot) < task + 1) {
+            while (AscendC::ReadGmByPassDCache(slot) < task + 1) {
                 // Poll the producer's progress directly in GM.
             }
         }

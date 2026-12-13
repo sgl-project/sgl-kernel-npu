@@ -135,6 +135,12 @@ COMPAT_EDITS = {
             1,
         ),
     ],
+    # CANN 9.2 renamed AscendC::ReadGmByPassDCache to ReadGmBypassDCache (capital P);
+    # CANN 9.1 only ships the old spelling. Upstream targets 9.2+, but the old name
+    # still exists on 9.2, so the old spelling compiles on both toolchains.
+    "op_kernel/arch22/mega_moe_kernel_a3.hpp": [
+        ("AscendC::ReadGmBypassDCache(", "AscendC::ReadGmByPassDCache(", 2),
+    ],
 }
 
 COMMON_HEADERS = [

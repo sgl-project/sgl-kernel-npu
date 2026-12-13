@@ -95,6 +95,13 @@
         "old": "#include \"../../../common/op_kernel/mc2_exception_dump.h\""
       }
     ],
+    "op_kernel/arch22/mega_moe_kernel_a3.hpp": [
+      {
+        "count": 2,
+        "new": "AscendC::ReadGmByPassDCache(",
+        "old": "AscendC::ReadGmBypassDCache("
+      }
+    ],
     "op_kernel/arch22/utils/hccl_shmem.hpp": [
       {
         "count": 1,
@@ -390,11 +397,11 @@
     },
     "op_kernel/arch22/mega_moe_kernel_a3.hpp": {
       "codespell_fixed": false,
-      "compat_edited": false,
+      "compat_edited": true,
       "registration_renamed": false,
       "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_kernel_a3.hpp",
       "upstream_sha256": "707d8a4a19ac813f94860276e552b16f57f0e1c2a755bf902af57de7384a978f",
-      "vendored_sha256": "d686352919bd5589db10951dfbb7368c55146ba59fee68aa90e02a73350ee16f"
+      "vendored_sha256": "971f3c46f246c0f6ce932ced4ac77e7a430f1a8dff4ed60ff83362480b1fb37a"
     },
     "op_kernel/arch22/mega_moe_kernel_a3_compact_index.hpp": {
       "codespell_fixed": false,
