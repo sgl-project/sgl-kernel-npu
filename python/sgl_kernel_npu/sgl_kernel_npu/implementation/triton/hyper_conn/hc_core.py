@@ -71,15 +71,9 @@ def _mix_project(x, down, up32, out):
 
 
 def mix(x, down, up, hc, hs):
-    hidden = torch.mm(x, down.T, out_dtype=torch.float32)
-    scaled = hidden * 0.25
-    activated = fused_sigmoid_mul(scaled, scaled)
-    gates = F.linear(activated, up.float())
-    y = x.new_empty((x.shape[0], 2560))
-    _mix[_grid(x, x.shape[0] * 10)](
-        x, gates, y, x.shape[0], 256, enable_fp_fusion=False
-    )
-    return y
+    out = x.new_empty((x.shape[0], hs))
+    _mix_project(x, down, up.float(), out)
+    return out
 
 
 def mix_chunked(x, down, up, hc, hs):
@@ -99,12 +93,9 @@ def _combine_project(block, residual, normed, weight, out):
 
 
 def combine(block, residual, normed, weight, hc, hs):
-    gates = torch.mm(normed, weight.T, out_dtype=torch.float32)
-    y = torch.empty_like(residual)
-    _combine[_grid(residual, residual.shape[0] * 5)](
-        block, residual, gates, y, residual.shape[0], 512, enable_fp_fusion=False
-    )
-    return y
+    out = torch.empty_like(residual)
+    _combine_project(block, residual, normed, weight, out)
+    return out
 
 
 def combine_chunked(block, residual, normed, weight, hc, hs):
