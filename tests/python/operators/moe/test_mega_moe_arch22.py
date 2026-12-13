@@ -22,11 +22,16 @@ PROD = dict(hidden=4096, intermediate=2048, num_experts=288, topk=8, quant_mode=
 SMALL = dict(hidden=2048, intermediate=1024, num_experts=256, topk=8, quant_mode="w8a8")
 
 
-def pytest_generate_tests(metafunc):
-    marker = pytest.mark.extra_checks
-    module = metafunc.definition.parent
-    if module.get_closest_marker(marker.name) is None:
-        module.add_marker(marker)
+def test_mega_moe_arch22_matrix_invariants():
+    """Always-collected sentinel so default `-m "not extra_checks"` runs exit 0."""
+    assert WORKER.is_file(), f"mega_moe_arch22_worker.py missing next to {__file__}"
+    assert ACCURACY_CASES and PERF_CASES
+    for cases in (ACCURACY_CASES, PERF_CASES):
+        for case in cases:
+            ep_size, shape, _ = case.values
+            assert shape["num_experts"] % ep_size == 0, case.id
+            assert shape["capacity"] >= shape["tokens"], case.id
+            assert shape["topk"] <= 8, case.id
 
 
 def visible_devices():
@@ -270,6 +275,7 @@ ACCURACY_CASES = [
 ]
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("ep_size,shape,extra", ACCURACY_CASES)
 def test_mega_moe_arch22_accuracy(request, ep_size, shape, extra):
     require_arch22(request, ep_size)
@@ -330,6 +336,7 @@ PERF_CASES = [
 ]
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("ep_size,shape,extra", PERF_CASES)
 def test_mega_moe_arch22_performance(request, ep_size, shape, extra):
     require_arch22(request, ep_size)

@@ -1,5 +1,6 @@
 """Registered MegaMoE interface backed by cann_ops_transformer or vendored arch22 AscendC."""
 
+import inspect
 import os
 from typing import Any, Dict
 
@@ -24,10 +25,12 @@ def _load_backend():
 _ARCH22_ONLY = frozenset({Generation.ARCH22})
 _SUPPORTED_GENERATIONS = frozenset({Generation.ARCH22, Generation.ARCH35})
 
+_ARCH22_KEYWORDS = frozenset(inspect.signature(mega_moe_arch22).parameters)
+
 
 @register_impl("moe.mega_moe", "auto", supported_generations=_SUPPORTED_GENERATIONS)
 def _auto_impl(*args: Any, **kwargs: Any):
-    if _auto_prefers_ascendc(kwargs):
+    if _auto_prefers_ascendc(kwargs) and _ARCH22_KEYWORDS.issuperset(kwargs):
         return mega_moe_arch22(*args, **kwargs)
     mega_moe_fn, _ = _load_backend()
     return mega_moe_fn(*args, **kwargs)
@@ -77,6 +80,15 @@ def mega_moe(*args: Any, impl: str = "auto", **kwargs: Any):
     falls back to cann_ops_transformer otherwise. Set
     SGL_MEGA_MOE_ARCH22_IMPL=cann_ops_transformer to force the toolkit provider.
     On ARCH35, auto selects cann_ops_transformer.
+
+    Accepted keyword arguments on the arch22 ascendc path: x, topk_ids,
+    topk_weights, l1_weights, l2_weights, sym_buffer, l1_weights_sf,
+    l2_weights_sf, l1_bias, l2_bias, x_active_mask, scales, activation,
+    activation_clamp, activation_params, weight1_type, weight2_type,
+    shared_expert_quant_out_dtype, shared_weight1_type, shared_weight2_type,
+    shared_l1_weights, shared_l2_weights, shared_l1_weights_sf,
+    shared_l2_weights_sf, shared_l1_bias and shared_l2_bias. Calls carrying
+    other keyword arguments are forwarded to cann_ops_transformer unchanged.
 
     Forward provider arguments unchanged: x [T,H], topk_ids/topk_weights [T,K],
     per-expert l1_weights/l2_weights and a live sym_buffer. Return

@@ -512,20 +512,16 @@ public:
         DefineArch92WeightSignatures(aicore_config_arch92);
         this->AICore().AddConfig("ascend960dt", aicore_config_arch92);
 
-        const std::vector<ge::DataType> ioTypes = {
-            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16,
-            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16,
-            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16};
-        const std::vector<ge::DataType> weightTypes = {
-            ge::DT_INT4,    ge::DT_INT4, ge::DT_INT4, ge::DT_INT32,   ge::DT_INT32, ge::DT_INT32,
-            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16,  ge::DT_BF16,
-            ge::DT_INT8,    ge::DT_INT8, ge::DT_INT8, ge::DT_INT8,    ge::DT_INT8,  ge::DT_INT8};
+        const std::vector<ge::DataType> ioTypes = {ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16,
+                                                   ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16,
+                                                   ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16};
+        const std::vector<ge::DataType> weightTypes = {ge::DT_INT4, ge::DT_INT4, ge::DT_INT32, ge::DT_INT32,
+                                                       ge::DT_BF16, ge::DT_BF16, ge::DT_BF16,  ge::DT_BF16,
+                                                       ge::DT_INT8, ge::DT_INT8, ge::DT_INT8,  ge::DT_INT8};
         const std::vector<ge::Format> weightFormats = {
             ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ,
-            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_ND,         ge::FORMAT_ND,
-            ge::FORMAT_ND,         ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ,
-            ge::FORMAT_ND,         ge::FORMAT_ND,         ge::FORMAT_ND,         ge::FORMAT_FRACTAL_NZ,
-            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ};
+            ge::FORMAT_ND,         ge::FORMAT_ND,         ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ,
+            ge::FORMAT_ND,         ge::FORMAT_ND,         ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ};
 
         OpAICoreConfig aicore_config_arch22;
         aicore_config_arch22.Input("context")
@@ -641,9 +637,8 @@ public:
         OpAICoreConfig aicore_config_a3;
         aicore_config_a3 = aicore_config_arch22;
         aicore_config_arch22.Input("topk_weights")
-            .DataType({ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT,
-                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16,
-                       ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT});
+            .DataType({ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16,
+                       ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT});
         aicore_config_a3.Input("topk_weights").DataTypeList({ge::DT_BF16, ge::DT_FLOAT});
 
         // Each added signature uses BF16 x and y.
@@ -677,14 +672,13 @@ public:
         // different weight dtype and I from the routed FFN.
         OpAICoreConfig aicore_config_a2;
         aicore_config_a2 = aicore_config_arch22;
-        // aicore_config_arch22 carries one topk_weights dtype per signature (18). The
+        // aicore_config_arch22 carries one topk_weights dtype per signature (12). The
         // copy inherits it, and opbuild requires it to match the signature count of the
         // SoC it is registered for; redeclare the full list with one entry per signature
         // below. Redeclaring it with DataTypeList does not replace the inherited list.
         aicore_config_a2.Input("topk_weights")
-            .DataType({ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT,
-                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16,
-                       ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT,
+            .DataType({ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16,
+                       ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT,
                        // routed W4 / shared W8 signatures added for A2
                        ge::DT_FLOAT, ge::DT_FLOAT});
 

@@ -4,12 +4,13 @@
 
 | impl | arch22（测试目标 A3） | arch35 (A5) |
 | --- | --- | --- |
-| `auto` | 未验证 | 支持 |
-| `cann_ops_transformer` | 未验证 | 支持 |
+| `auto` | vendored ascendc，不满足时回退 provider（A3 已验证） | 支持 |
+| `ascendc` | 支持（A3 已验证） | 不支持 |
+| `cann_ops_transformer` | 支持 | 支持 |
 
-注册范围仅限 ARCH22 和 ARCH35。A5 精度与接口测试已通过；A3 硬件验证仍待完成。
+注册范围仅限 ARCH22 和 ARCH35。A5 精度与接口测试已通过；vendored ascendc 实现已通过 A3 精度/性能矩阵（`tests/python/operators/moe/test_mega_moe_arch22.py`，需 `-m extra_checks` 运行）。
 
-依赖 CANN 9.2.0、匹配的 PyTorch/torch_npu 和提供 MegaMoE 的 `cann_ops_transformer`（含 JIT 编译依赖 `ninja`）。注册声明不代表所有 provider 版本与输入模式均经过验证。
+vendored ascendc 路径要求 CANN 9.1.0 或 9.2.0、匹配的 PyTorch/torch_npu，无需安装 `cann_ops_transformer`。`cann_ops_transformer` 路径要求 CANN 9.2.0、匹配的 PyTorch/torch_npu 和提供 MegaMoe 的 provider（含 JIT 编译依赖 `ninja`）。注册声明不代表所有 provider 版本与输入模式均经过验证。
 
 ## 函数签名
 
@@ -18,7 +19,7 @@ from sgl_kernel_npu.operators.moe import mega_moe
 mega_moe(*args, impl="auto", **kwargs)
 ```
 
-`auto` 与 `cann_ops_transformer` 是同一实现的别名，不自动回退。首次调用导入 provider，后续缓存函数。除 `impl` 外，参数、对象身份及返回值均原样转发；导入和执行异常原样传播。未知 impl 在导入 provider 前失败。
+arch22 上 `auto` 在调用受支持时选择 vendored ascendc 实现，否则回退 `cann_ops_transformer`；`SGL_MEGA_MOE_ARCH22_IMPL=cann_ops_transformer` 可强制使用 toolkit provider。arch35 上 `auto` 选择 `cann_ops_transformer`。首次调用 provider 时导入并缓存其函数。超出 arch22 ascendc 参数集的关键字参数原样转发给 provider；导入和执行异常原样传播。未知 impl 在导入 provider 前失败。
 
 ## 功能描述
 
@@ -32,7 +33,7 @@ mega_moe(*args, impl="auto", **kwargs)
 
 | 参数 | 默认值 | 类型、shape 与约束 |
 | --- | --- | --- |
-| `x` | 必填 | NPU Tensor `[T,H]`；测试的输入为 BF16。A3 的 T 为 buffer 容量，调用方负责补齐；A5 使用实际 token 数。 |
+| `x` | 必填 | NPU Tensor `[T,H]`；ascendc 路径仅支持 BF16（provider 路径还支持 FP16）。A3 的 T 为 buffer 容量，调用方负责补齐；A5 使用实际 token 数。 |
 | `topk_ids` | 必填 | NPU int32 `[T,K]`，全局专家编号；E 必须可被 EP world size 整除。 |
 | `topk_weights` | 必填 | NPU `[T,K]`；A3 测试 FP32，A5 测试 BF16/FP32。 |
 | `l1_weights`, `l2_weights` | 必填 | 本 rank 的专家权重 TensorList；A3 BF16 `[H,2I]` / `[I,H]` ND、INT8/INT4 NZ（BF16 传 NZ 会在 tiling 阶段报错，NZ 的 BF16 签名属于 A5）；量化与 A5 的布局见后端说明。 |
@@ -49,6 +50,10 @@ mega_moe(*args, impl="auto", **kwargs)
 | --- | --- |
 | `output` | NPU `[T,H]`；BF16 测试与 x 同 dtype；调用方截取 A3 有效 token。 |
 | `expert_token_nums` | 本 rank 专家的接收 token 统计；计数/累积格式遵循 provider 环境配置，测试固定 `MOE_EXPERT_TOKEN_NUMS_TYPE=1`。 |
+
+## ascendc 后端
+
+`impl="ascendc"` 仅在 arch22 可用。它是对上游 ops-transformer MegaMoe（026e530a，注册为 `SglMegaMoe`）的源码级 vendor，与 provider 实现共享 `Mc2MoeContext` buffer ABI，因此 symm buffer 可以互通。支持内容：BF16 `x`、W8A8 / W4A8 / BF16 路由权重、A3 shared experts（含 routed INT8 + shared BF16 混合组合）以及 A3 CompactIndex 快速路径；已验证用例见测试矩阵。激活函数：`swiglu`、`swiglustep`、`swigluoai`、`situglu`。FP8/FP4 权重类型与 `scales` 参数仍仅限 arch35。`x` 必须为 bfloat16。
 
 ## cann_ops_transformer 后端
 

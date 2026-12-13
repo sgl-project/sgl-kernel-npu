@@ -86,6 +86,81 @@ CODESPELL_EDITS = {
 #   mega_moe_arch22/ in this repo's layout) with bare header names resolved
 #   through KERNEL_INCLUDE_DIRECTORIES (deps/common/op_kernel).
 COMPAT_EDITS = {
+    # The arch22 ascendc path executes BF16 x only; upstream's DT_FLOAT16 io
+    # signatures are unreachable through its own tiling, so drop them together
+    # with their per-signature weight and topk_weights entries.
+    "op_host/mega_moe_def.cpp": [
+        (
+            "        const std::vector<ge::DataType> ioTypes = {\n"
+            "            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16,\n"
+            "            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16,\n"
+            "            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16};\n"
+            "        const std::vector<ge::DataType> weightTypes = {\n"
+            "            ge::DT_INT4, ge::DT_INT4, ge::DT_INT4, ge::DT_INT32, ge::DT_INT32, ge::DT_INT32, "
+            "ge::DT_FLOAT16,\n"
+            "            ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_INT8, "
+            "ge::DT_INT8,\n"
+            "            ge::DT_INT8, ge::DT_INT8, ge::DT_INT8, ge::DT_INT8};\n"
+            "        const std::vector<ge::Format> weightFormats = {\n"
+            "            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, "
+            "ge::FORMAT_FRACTAL_NZ,\n"
+            "            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_ND, ge::FORMAT_ND, "
+            "ge::FORMAT_ND,\n"
+            "            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_ND, "
+            "ge::FORMAT_ND,\n"
+            "            ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ};",
+            "        const std::vector<ge::DataType> ioTypes = {\n"
+            "            ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16,\n"
+            "            ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16};\n"
+            "        const std::vector<ge::DataType> weightTypes = {\n"
+            "            ge::DT_INT4, ge::DT_INT4, ge::DT_INT32, ge::DT_INT32, ge::DT_BF16, ge::DT_BF16,\n"
+            "            ge::DT_BF16, ge::DT_BF16, ge::DT_INT8, ge::DT_INT8, ge::DT_INT8, ge::DT_INT8};\n"
+            "        const std::vector<ge::Format> weightFormats = {\n"
+            "            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, "
+            "ge::FORMAT_FRACTAL_NZ,\n"
+            "            ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, "
+            "ge::FORMAT_ND,\n"
+            "            ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ};",
+            1,
+        ),
+        (
+            '        aicore_config_arch22.Input("topk_weights")\n'
+            "            .DataType({ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, "
+            "ge::DT_FLOAT, ge::DT_FLOAT,\n"
+            "                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, "
+            "ge::DT_FLOAT, ge::DT_BF16,\n"
+            "                       ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT});",
+            '        aicore_config_arch22.Input("topk_weights")\n'
+            "            .DataType({ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, "
+            "ge::DT_FLOAT,\n"
+            "                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, "
+            "ge::DT_FLOAT});",
+            1,
+        ),
+        (
+            "per signature (18). The",
+            "per signature (12). The",
+            1,
+        ),
+        (
+            '        aicore_config_a2.Input("topk_weights")\n'
+            "            .DataType({ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, "
+            "ge::DT_FLOAT, ge::DT_FLOAT,\n"
+            "                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, "
+            "ge::DT_FLOAT, ge::DT_BF16,\n"
+            "                       ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT,\n"
+            "                       // routed W4 / shared W8 signatures added for A2\n"
+            "                       ge::DT_FLOAT, ge::DT_FLOAT});",
+            '        aicore_config_a2.Input("topk_weights")\n'
+            "            .DataType({ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, "
+            "ge::DT_FLOAT,\n"
+            "                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, "
+            "ge::DT_FLOAT,\n"
+            "                       // routed W4 / shared W8 signatures added for A2\n"
+            "                       ge::DT_FLOAT, ge::DT_FLOAT});",
+            1,
+        ),
+    ],
     "op_kernel/arch22/mega_moe_arch22.h": [
         (
             '#include "../../../common/op_kernel/moe_distribute_base.h"',

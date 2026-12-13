@@ -105,11 +105,13 @@ TensorListHolder weight_list(const std::vector<at::Tensor> &tensors, bool packed
                             [&](const at::Tensor &tensor) { return weight_desc(tensor, packed_int4); });
 }
 
-TensorListHolder nd_list(const std::vector<at::Tensor> &tensors, aclDataType dtype)
+TensorListHolder nd_list(const std::vector<at::Tensor> &tensors, at::ScalarType expected_dtype, aclDataType dtype)
 {
-    return TensorListHolder(tensors, dtype, ACL_FORMAT_ND, [dtype](const at::Tensor &tensor) {
+    return TensorListHolder(tensors, dtype, ACL_FORMAT_ND, [dtype, expected_dtype](const at::Tensor &tensor) {
         TORCH_CHECK(tensor.defined() && tensor.device().type() == c10::DeviceType::PrivateUse1,
-                    "MegaMoE tensor list entries must be NPU tensors");
+                    "MegaMoE tensor list entries must be defined NPU tensors");
+        TORCH_CHECK(tensor.scalar_type() == expected_dtype, "MegaMoE tensor list entry dtype mismatch: expected ",
+                    expected_dtype, ", got ", tensor.scalar_type());
         return nd_desc(tensor, dtype);
     });
 }
@@ -198,8 +200,7 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1 && context.device() == x.device(),
                 "MegaMoE context and x must be on the same NPU");
     TORCH_CHECK(x.dim() == 2 && topk_ids.dim() == 2, "MegaMoE x and topk_ids must be 2D");
-    TORCH_CHECK(x.scalar_type() == at::kBFloat16 || x.scalar_type() == at::kHalf,
-                "MegaMoE arch22 x must be bfloat16 or float16");
+    TORCH_CHECK(x.scalar_type() == at::kBFloat16, "MegaMoE arch22 x must be bfloat16");
     TORCH_CHECK(topk_ids.scalar_type() == at::kInt, "MegaMoE topk_ids must be int32");
     TORCH_CHECK(topk_weights.scalar_type() == at::kFloat || topk_weights.scalar_type() == at::kBFloat16,
                 "MegaMoE topk_weights must be float32 or bfloat16");
@@ -212,6 +213,36 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
                 "MegaMoE arch22 supports at most ", kMaxSharedExpertsArch22, " local shared experts");
     TORCH_CHECK(!(combine_comm_mode == 1 && !or_empty(shared_weight1).empty()),
                 "MegaMoE arch22 combine_comm_mode=1 with shared experts is not supported");
+    const auto check_on_x_device = [&x](const at::Tensor &tensor, const char *what) {
+        TORCH_CHECK(tensor.device() == x.device(), "MegaMoE ", what, " must be on the same NPU as x");
+    };
+    check_on_x_device(topk_ids, "topk_ids");
+    check_on_x_device(topk_weights, "topk_weights");
+    const auto check_list_on_x_device = [&check_on_x_device](const std::vector<at::Tensor> &tensors, const char *what) {
+        for (const auto &tensor : tensors) {
+            check_on_x_device(tensor, what);
+        }
+    };
+    check_list_on_x_device(weight1, "weight1");
+    check_list_on_x_device(weight2, "weight2");
+    check_list_on_x_device(or_empty(weight_scales1), "weight_scales1");
+    check_list_on_x_device(or_empty(weight_scales2), "weight_scales2");
+    check_list_on_x_device(or_empty(bias1), "bias1");
+    check_list_on_x_device(or_empty(bias2), "bias2");
+    check_list_on_x_device(or_empty(shared_weight1), "shared_weight1");
+    check_list_on_x_device(or_empty(shared_weight2), "shared_weight2");
+    check_list_on_x_device(or_empty(shared_weight_scales1), "shared_weight_scales1");
+    check_list_on_x_device(or_empty(shared_weight_scales2), "shared_weight_scales2");
+    check_list_on_x_device(or_empty(shared_bias1), "shared_bias1");
+    check_list_on_x_device(or_empty(shared_bias2), "shared_bias2");
+    if (x_active_mask.has_value() && x_active_mask->defined()) {
+        TORCH_CHECK(x_active_mask->scalar_type() == at::kChar, "MegaMoE x_active_mask must be int8");
+        check_on_x_device(*x_active_mask, "x_active_mask");
+    }
+    if (mask_buffer.has_value() && mask_buffer->defined()) {
+        TORCH_CHECK(mask_buffer->scalar_type() == at::kInt, "MegaMoE mask_buffer must be int32");
+        check_on_x_device(*mask_buffer, "mask_buffer");
+    }
 
     const bool packed_int4 = weight1[0].scalar_type() == at::kInt;
     const int64_t bs = x.size(0);
@@ -228,10 +259,10 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
     resources->weights_d = nd_desc(topk_weights, to_acl_dtype(topk_weights.scalar_type()));
     resources->w1 = weight_list(weight1, packed_int4);
     resources->w2 = weight_list(weight2, packed_int4);
-    resources->s1 = nd_list(or_empty(weight_scales1), ACL_UINT64);
-    resources->s2 = nd_list(or_empty(weight_scales2), ACL_UINT64);
-    resources->b1 = nd_list(or_empty(bias1), ACL_FLOAT);
-    resources->b2 = nd_list(or_empty(bias2), ACL_FLOAT);
+    resources->s1 = nd_list(or_empty(weight_scales1), at::kLong, ACL_UINT64);
+    resources->s2 = nd_list(or_empty(weight_scales2), at::kLong, ACL_UINT64);
+    resources->b1 = nd_list(or_empty(bias1), at::kFloat, ACL_FLOAT);
+    resources->b2 = nd_list(or_empty(bias2), at::kFloat, ACL_FLOAT);
     resources->mask_d = optional_desc(x_active_mask, ACL_INT8);
     const auto [w1_dtype, w1_format] = weight_dtype_format(weight1[0], packed_int4);
     const auto [w2_dtype, w2_format] = weight_dtype_format(weight2[0], packed_int4);
@@ -241,10 +272,10 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
     const bool shared_packed_int4_2 = !shared_w2.empty() && shared_w2[0].scalar_type() == at::kInt;
     resources->sw1 = weight_list(shared_w1, shared_packed_int4_1, w1_dtype, w1_format);
     resources->sw2 = weight_list(shared_w2, shared_packed_int4_2, w2_dtype, w2_format);
-    resources->ss1 = nd_list(or_empty(shared_weight_scales1), ACL_UINT64);
-    resources->ss2 = nd_list(or_empty(shared_weight_scales2), ACL_UINT64);
-    resources->sb1 = nd_list(or_empty(shared_bias1), ACL_FLOAT);
-    resources->sb2 = nd_list(or_empty(shared_bias2), ACL_FLOAT);
+    resources->ss1 = nd_list(or_empty(shared_weight_scales1), at::kLong, ACL_UINT64);
+    resources->ss2 = nd_list(or_empty(shared_weight_scales2), at::kLong, ACL_UINT64);
+    resources->sb1 = nd_list(or_empty(shared_bias1), at::kFloat, ACL_FLOAT);
+    resources->sb2 = nd_list(or_empty(shared_bias2), at::kFloat, ACL_FLOAT);
     resources->rank_mask_d = optional_desc(mask_buffer, ACL_INT32);
     resources->y_d = nd_desc(y, to_acl_dtype(y.scalar_type()));
     resources->counts_d = nd_desc(expert_token_nums, ACL_INT32);

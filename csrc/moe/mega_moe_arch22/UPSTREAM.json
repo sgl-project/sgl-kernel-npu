@@ -81,6 +81,28 @@
         "old": "#include \"version/runtime_version.h\"\n#include \"version/metadef_version.h\""
       }
     ],
+    "op_host/mega_moe_def.cpp": [
+      {
+        "count": 1,
+        "new": "        const std::vector<ge::DataType> ioTypes = {\n            ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16,\n            ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16, ge::DT_BF16};\n        const std::vector<ge::DataType> weightTypes = {\n            ge::DT_INT4, ge::DT_INT4, ge::DT_INT32, ge::DT_INT32, ge::DT_BF16, ge::DT_BF16,\n            ge::DT_BF16, ge::DT_BF16, ge::DT_INT8, ge::DT_INT8, ge::DT_INT8, ge::DT_INT8};\n        const std::vector<ge::Format> weightFormats = {\n            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ,\n            ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_ND,\n            ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ};",
+        "old": "        const std::vector<ge::DataType> ioTypes = {\n            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16,\n            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16,\n            ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16};\n        const std::vector<ge::DataType> weightTypes = {\n            ge::DT_INT4, ge::DT_INT4, ge::DT_INT4, ge::DT_INT32, ge::DT_INT32, ge::DT_INT32, ge::DT_FLOAT16,\n            ge::DT_BF16, ge::DT_BF16, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_BF16, ge::DT_INT8, ge::DT_INT8,\n            ge::DT_INT8, ge::DT_INT8, ge::DT_INT8, ge::DT_INT8};\n        const std::vector<ge::Format> weightFormats = {\n            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ,\n            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_ND, ge::FORMAT_ND, ge::FORMAT_ND,\n            ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_ND, ge::FORMAT_ND,\n            ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ, ge::FORMAT_FRACTAL_NZ};"
+      },
+      {
+        "count": 1,
+        "new": "        aicore_config_arch22.Input(\"topk_weights\")\n            .DataType({ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT,\n                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT});",
+        "old": "        aicore_config_arch22.Input(\"topk_weights\")\n            .DataType({ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT,\n                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16,\n                       ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT});"
+      },
+      {
+        "count": 1,
+        "new": "per signature (12). The",
+        "old": "per signature (18). The"
+      },
+      {
+        "count": 1,
+        "new": "        aicore_config_a2.Input(\"topk_weights\")\n            .DataType({ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT,\n                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT,\n                       // routed W4 / shared W8 signatures added for A2\n                       ge::DT_FLOAT, ge::DT_FLOAT});",
+        "old": "        aicore_config_a2.Input(\"topk_weights\")\n            .DataType({ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT,\n                       ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16,\n                       ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT,\n                       // routed W4 / shared W8 signatures added for A2\n                       ge::DT_FLOAT, ge::DT_FLOAT});"
+      }
+    ],
     "op_kernel/arch22/mega_moe_arch22.h": [
       {
         "count": 1,
@@ -277,11 +299,11 @@
     },
     "op_host/mega_moe_def.cpp": {
       "codespell_fixed": true,
-      "compat_edited": false,
+      "compat_edited": true,
       "registration_renamed": true,
       "upstream": "mc2/mega_moe/op_host/mega_moe_def.cpp",
       "upstream_sha256": "1912787474813374013ccb558f065c7942c824d026bb3f8d65bb68dbcec7a158",
-      "vendored_sha256": "b76558dd3d42d8cd1c51bc17dce1d78bdb5516db7b2a074efa67c264db10bb1b"
+      "vendored_sha256": "bd5802495ab8c05d6b006f9edf5c902ca627ed6200242b0b32e618d60fa5c91d"
     },
     "op_host/mega_moe_infershape.cpp": {
       "codespell_fixed": false,
