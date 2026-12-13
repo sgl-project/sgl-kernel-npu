@@ -20,8 +20,11 @@ HOST_API std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x
 {
     SGL_LOG_DEBUG("situ_mxfp8_quant entry: dim=%d size0=%zd size1=%zd dtype=%d"
                  " group_list_type=%ld",
-                 x.dim(), (ssize_t)x.size(0), (ssize_t)x.size(1),
-                 (int)x.scalar_type(), (long)group_list_type);
+                 (int)(x.defined() ? x.dim() : -1),
+                 (ssize_t)(x.defined() && x.dim() > 0 ? x.size(0) : -1),
+                 (ssize_t)(x.defined() && x.dim() > 1 ? x.size(1) : -1),
+                 (int)(x.defined() ? static_cast<int>(x.scalar_type()) : -1),
+                 (long)group_list_type);
     TORCH_CHECK(x.dim() == 2, "x must be 2D [capacity, 2 * hidden], got dim=", x.dim());
     TORCH_CHECK(x.scalar_type() == at::kBFloat16, "x must be BF16, got ", x.scalar_type());
     TORCH_CHECK(x.is_contiguous(), "x must be contiguous");

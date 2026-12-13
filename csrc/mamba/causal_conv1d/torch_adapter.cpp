@@ -49,7 +49,9 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
 {
     // Keep required-input checks and metadata conversion in the Torch bridge.
     SGL_LOG_DEBUG("causal_conv1d entry: x_dim=%d weight=%zdx%zd run_mode=%ld",
-                  x.dim(), (ssize_t)weight.size(0), (ssize_t)weight.size(1),
+                  (int)(x.defined() ? x.dim() : -1),
+                  (ssize_t)(weight.defined() && weight.dim() > 0 ? weight.size(0) : -1),
+                  (ssize_t)(weight.defined() && weight.dim() > 1 ? weight.size(1) : -1),
                   (long)run_mode);
     TORCH_CHECK(x.defined(), "x tensor must be defined");
     TORCH_CHECK(weight.defined(), "weight tensor must be defined");

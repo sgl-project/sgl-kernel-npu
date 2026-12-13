@@ -137,6 +137,10 @@ public:
         } catch (const std::exception &e) {                                                    \
             SGL_LOG_ERROR("kernel %s launch failed: %s", #kernel_name, e.what());              \
             throw;                                                                             \
+        } catch (...) {                                                                        \
+            SGL_LOG_ERROR("kernel %s launch failed with a non-standard exception",             \
+                          #kernel_name);                                                       \
+            throw;                                                                             \
         }                                                                                      \
     } while (false)
 

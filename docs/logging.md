@@ -10,23 +10,36 @@ fail a call but records nothing before the failure. The logging module
   call; no re-parse happens afterwards
 - At the default level a disabled log site costs one predictable branch on an
   atomic load: no formatting, no allocation, no lock, no syscall
-- Safe for multi-threaded and multi-process use (in-process lock + `O_APPEND`
-  per-record writes); never throws, including on device-error paths
+- Safe for multi-threaded and multi-process use: per-record writes go through
+  an in-process mutex plus a single `O_APPEND` write, and rotation is
+  serialized across processes with an advisory lock (`<path>.lock`); a
+  process whose file handle was rotated away by another rank detects the
+  inode change on its next record and reopens the active file. The module
+  never throws, including on device-error paths, and remains usable from
+  static destructors during process exit.
 
 ## Usage in code
 
 ```cpp
 #include "sgl_log.h"
 
-SGL_LOG_DEBUG("causal_conv1d entry: x=%zdx%zd dtype=%d", (ssize_t)x.size(0),
-              (ssize_t)x.size(1), (int)x.scalar_type());
+SGL_LOG_DEBUG("causal_conv1d entry: x=%zdx%zd dtype=%d",
+              (ssize_t)(x.defined() && x.dim() > 0 ? x.size(0) : -1),
+              (ssize_t)(x.defined() && x.dim() > 1 ? x.size(1) : -1),
+              (int)(x.defined() ? static_cast<int>(x.scalar_type()) : -1));
 SGL_LOG_INFO("falling back to the native path for head_dim=%d", head_dim);
 SGL_LOG_WARN("slow path selected: num_tokens=%d", num_tokens);
 SGL_LOG_ERROR("kernel %s launch failed: %s", name.c_str(), e.what());
 ```
 
 Arguments of disabled log sites are not evaluated, so expensive expressions
-are safe to pass. Recommended usage by level:
+are safe to pass. **Enabled sites evaluate their arguments eagerly**: the
+operator-entry `DEBUG` sites in this repository pass guarded expressions
+(`defined()` / dimension checks), so an undefined tensor or one with fewer
+dimensions than the format indexes cannot make the log call throw, even
+though the entry logs run before input validation. If you add new log sites,
+guard log-only expressions the same way.
+Recommended usage by level:
 
 | Level | What to log |
 |---|---|
@@ -45,16 +58,18 @@ exception re-raised, which covers all kernels launched through that helper.
 |---|---|---|
 | `SGL_KERNEL_NPU_LOG_LEVEL` | `ERROR`, `WARN`, `INFO`, `DEBUG` (default `WARN`) | minimum level that is emitted |
 | `SGL_KERNEL_NPU_LOG_FILE` | path (default empty) | enable file output at this path |
-| `SGL_KERNEL_NPU_LOG_TO_CONSOLE` | `1`/`0` (default `1`) | enable stderr console output |
-| `SGL_KERNEL_NPU_LOG_MAX_SIZE_MB` | positive integer (default `16`) | rotation threshold per file, in MiB (the unit is MiB despite the MB in the name) |
-| `SGL_KERNEL_NPU_LOG_MAX_FILES` | positive integer (default `3`) | number of rotated segments kept |
+| `SGL_KERNEL_NPU_LOG_TO_CONSOLE` | `1`/`0` (default `1`) | enable stderr console output. Only the literal value `0` disables the console; any other value — including `false` or `off` — is treated as enabled |
+| `SGL_KERNEL_NPU_LOG_MAX_SIZE_MB` | positive integer (default `16`) | rotation threshold per file, in MiB (the unit is MiB despite the MB in the name); very large values are clamped to a safe upper bound |
+| `SGL_KERNEL_NPU_LOG_MAX_FILES` | positive integer (default `3`, clamped to `256`) | number of rotated segments kept; values above 256 are clamped because rotation renames every segment while holding the cross-process lock |
 
 Rotation renames `name` to `name.1`, `name.1` to `name.2`, and so on, keeping
-at most `SGL_KERNEL_NPU_LOG_MAX_FILES` segments; the oldest segment is
-deleted. When several processes write the same file, each record is written
-with a single `O_APPEND` write, which keeps line-level atomicity on local
-filesystems; concurrent rotation is tolerated (the last rename wins, and the
-affected segment may contain records from more than one process).
+the active file plus at most `SGL_KERNEL_NPU_LOG_MAX_FILES` rotated segments
+(a full set occupies `MAX_FILES + 1` files on disk); the oldest segment is
+deleted. When several processes write the same file, every write and every
+rotation runs under an exclusive advisory lock on `<path>.lock`, so records
+are not lost to competing rotations and no process keeps appending into a
+renamed segment. Per-record line atomicity on local filesystems comes from
+the single `O_APPEND` write. The lock file itself is not a log segment.
 
 ## Recommended levels per scenario
 
@@ -77,5 +92,8 @@ work and is not a benchmarking configuration.
 ## Tests
 
 `tests/cpp/test_sgl_log.cpp` covers level filtering, console toggling, file
-output, rotation, multi-threaded and multi-process writers, and lazy argument
-evaluation without requiring an NPU; run `tests/cpp/run_tests.sh`.
+output, rotation, multi-threaded and multi-process writers, concurrent
+multi-process rotation through several generations, clamping of oversized
+numeric settings, and lazy argument evaluation — all without requiring an
+NPU; run `tests/cpp/run_tests.sh`. Each case runs in its own process
+invocation because the configuration is parsed lazily once per process.
