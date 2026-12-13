@@ -16,6 +16,13 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 By default the wheel includes the Python package, all registered native operators supported on the target architecture and the third-party libraries configured for that CANN version and architecture. To compile a single operator while developing it, select its ID with `--ops`. For prerequisites, third-party selection, standalone CANN installers and a public API test, see the [build and installation guide](docs/build.md).
 
+To enable the optional fused PTO kernel for Gated Delta Rule (GDN) prefill, install the PTO wheel and set the environment variable before launching the model:
+
+```bash
+python3 -m pip install "pto-kernels>=0.2.0"
+export GDN_USE_MEGA_GDN=1
+```
+
 The default arch 2201 main wheel includes all five operators from the original `attentions` plugin. Use the public APIs in `sgl_kernel_npu.operators`. Applications that still call `torch.ops.attentions.*` can use the separate plugin wheel. See the [API mapping and compatibility build](docs/build.md#migrated-attentions-operators).
 
 Prebuilt packages are available on the [releases page](https://github.com/sgl-project/sgl-kernel-npu/releases). Match the archive to your NPU, CPU architecture, CANN, PyTorch and Python versions.

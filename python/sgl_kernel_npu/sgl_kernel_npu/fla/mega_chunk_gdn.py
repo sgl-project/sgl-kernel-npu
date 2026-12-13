@@ -7,6 +7,20 @@ HEAD_DIM = 128
 CHUNK_SIZE = 128
 
 
+def get_mega_gdn_kernel(*, required: bool = False):
+    """Load the optional PTO kernel, raising on import failure when required."""
+    try:
+        from pto_kernels import pto_gdn_mega
+    except ImportError as exc:
+        if not required:
+            return None
+        raise ImportError(
+            "pto-kernels could not be found, which is needed for the PTO backend. "
+            "Please install with `pip install pto-kernels`."
+        ) from exc
+    return pto_gdn_mega
+
+
 def _device_key(device: torch.device) -> tuple[str, int]:
     return device.type, 0 if device.index is None else device.index
 
@@ -72,6 +86,8 @@ def run_mega_chunk_gdn(
     torch.Tensor,
     torch.Tensor,
 ]:
+    pto_gdn_mega = get_mega_gdn_kernel(required=True)
+
     if scale is None:
         scale = k.shape[-1] ** -0.5
 
@@ -152,42 +168,42 @@ def run_mega_chunk_gdn(
     o_workspace_gated = torch.zeros_like(o_workspace_qk)
     out = torch.empty_like(v)
 
-    torch.ops.npu.mega_chunk_gdn(
-        q,
-        k,
-        v,
-        g,
-        beta,
-        mask_lower,
-        mask_full,
-        minus_identity,
-        cu32,
-        out,
-        g_sum,
-        g_t,
-        beta_t,
-        A,
-        A_inv_f32,
-        A_inv,
-        w,
-        u,
-        h,
-        v_new,
-        final_state,
-        initial_state,
-        has_initial_state,
-        kkt_workspace,
-        wy_workspace_a1,
-        wy_workspace_a2,
-        h_workspace,
-        o_workspace_qk,
-        o_workspace_qs,
-        o_workspace_gated,
-        block_dim,
-        num_sequences,
-        total_tokens,
-        total_tokens,
-        num_matrices,
+    pto_gdn_mega(
+        q=q,
+        k=k,
+        v=v,
+        g=g,
+        beta=beta,
+        mask_lower=mask_lower,
+        mask_full=mask_full,
+        minus_identity=minus_identity,
+        cu_seqlens=cu32,
+        out=out,
+        g_sum=g_sum,
+        g_t=g_t,
+        beta_t=beta_t,
+        A=A,
+        A_inv_f32=A_inv_f32,
+        A_inv=A_inv,
+        w=w,
+        u=u,
+        s=h,
+        v_new=v_new,
+        final_state=final_state,
+        initial_state=initial_state,
+        has_initial_state=has_initial_state,
+        kkt_workspace=kkt_workspace,
+        wy_workspace_a1=wy_workspace_a1,
+        wy_workspace_a2=wy_workspace_a2,
+        h_workspace=h_workspace,
+        o_workspace_qk=o_workspace_qk,
+        o_workspace_qs=o_workspace_qs,
+        o_workspace_gated=o_workspace_gated,
+        block_dim=block_dim,
+        batch_size=num_sequences,
+        seq_len=total_tokens,
+        total_tokens=total_tokens,
+        num_matrices=num_matrices,
     )
 
     h = h.view(1, num_chunks, num_value_heads, head_dim, head_dim)
