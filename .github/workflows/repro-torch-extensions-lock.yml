@@ -1,0 +1,119 @@
+name: Repro TorchExtensions Lock (CANN 9.2.0, triton 3.6.0.post3)
+
+# Temporary reproduction pipeline for the two torch_extensions lock reports:
+#   - hyper_conn/test_mhc_post_dpskv4.py   (FileNotFoundError: /root/.cache/torch_extensions/py312_cpu/mhc_post/lock)
+#   - attention/test_mlaprolog_v4.py       (FileNotFoundError: /root/.cache/torch_extensions/py312_cpu/inplace_partial_rotary_mul/lock)
+# Runs on both A3 and A5 with the new triton-ascend 3.6.0.post3, 3 rounds each.
+# A second variant exports TORCH_EXTENSIONS_DIR=/tmp/torch_extensions to validate the mitigation.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/repro-torch-extensions-lock.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: repro-torch-extensions-lock-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-kernel-wheel:
+    strategy:
+      fail-fast: false
+      matrix:
+        npu_hardware: [a3, '950']
+    uses: ./.github/workflows/pr-build-kernel-wheel.yml
+    with:
+      cann_version: '9.2.0'
+      npu_hardware: ${{ matrix.npu_hardware }}
+
+  repro-lock:
+    needs: [build-kernel-wheel]
+    name: repro (${{ matrix.npu_hardware }}, ${{ matrix.torch_extensions_dir == '' && 'default-cache' || 'tmp-cache' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        npu_hardware: [a3, '950']
+        torch_extensions_dir: ['', '/tmp/torch_extensions']
+    runs-on: ${{ matrix.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
+    timeout-minutes: 150
+    container:
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:kernel-9.2.0-${{ matrix.npu_hardware == '950' && 'a5' || matrix.npu_hardware }}-ubuntu22.04-py3.12
+    env:
+      CANN_VERSION: "9.2.0"
+      NPU_HARDWARE: ${{ matrix.npu_hardware }}
+      GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
+    steps:
+      - name: Clean git config
+        run: |
+          CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'
+          git config --global --unset "$CONFIG_KEY" || true
+      - name: Clean workspace
+        run: |
+          sudo rm -rf --one-file-system "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.* 2>/dev/null || true
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          clean: true
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          pip install uv
+          bash scripts/npu_ci_install_dependency.sh --cann-version "9.2.0"
+      - name: Download kernel wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-wheel-9.2.0-${{ matrix.npu_hardware }}-${{ github.sha }}
+          path: .ci-wheel
+      - name: Set up test dependencies and install kernel wheel
+        run: bash scripts/prepare_kernel_tests.sh --wheel .ci-wheel/sgl_kernel_npu-*.whl
+      - name: Switch Triton-Ascend to 3.6.0.post3 + cann_shmem 1.9.0
+        run: |
+          set -euo pipefail
+          PYTAG="$(python3 -c 'import sys; print("cp"+str(sys.version_info.major)+str(sys.version_info.minor))')"
+          BASE="https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/triton-ascend/20261211215203"
+          case "$(uname -m)" in
+            aarch64)
+              TRITON_URL="${BASE}/triton_ascend-3.6.0.post3-${PYTAG}-${PYTAG}-manylinux_2_27_aarch64.manylinux_2_34_aarch64.whl"
+              SHMEM_URL="${BASE}/cann_shmem-1.9.0-${PYTAG}-${PYTAG}-linux_aarch64.whl"
+              ;;
+            x86_64)
+              TRITON_URL="${BASE}/triton_ascend-3.6.0.post3-${PYTAG}-${PYTAG}-manylinux_2_27_x86_64.manylinux_2_34_x86_64.whl"
+              SHMEM_URL="${BASE}/cann_shmem-1.9.0-${PYTAG}-${PYTAG}-linux_x86_64.whl"
+              ;;
+            *)
+              echo "Unsupported architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          echo "Installing ${SHMEM_URL}"
+          pip install "${SHMEM_URL}"
+          echo "Installing ${TRITON_URL}"
+          pip install --force-reinstall --no-deps "${TRITON_URL}"
+          python3 -c 'from importlib.metadata import version; print("triton-ascend", version("triton-ascend")); import triton; print("triton", triton.__version__)'
+      - name: Show torch_extensions cache state
+        run: |
+          echo "TORCH_EXTENSIONS_DIR=${TORCH_EXTENSIONS_DIR:-<unset>}"
+          ls -ld /root/.cache /root/.cache/torch_extensions 2>/dev/null || true
+          find /root/.cache/torch_extensions -maxdepth 3 -name lock 2>/dev/null | head -n 20 || true
+      - name: Run lock repro (3 rounds x 2 files)
+        run: |
+          set -uo pipefail
+          if [ -n "${{ matrix.torch_extensions_dir }}" ]; then
+            export TORCH_EXTENSIONS_DIR="${{ matrix.torch_extensions_dir }}"
+            mkdir -p "${TORCH_EXTENSIONS_DIR}"
+          fi
+          echo "Using TORCH_EXTENSIONS_DIR=${TORCH_EXTENSIONS_DIR:-<default>}"
+          fails=0
+          for round in 1 2 3; do
+            for f in tests/python/operators/hyper_conn/test_mhc_post_dpskv4.py tests/python/operators/attention/test_mlaprolog_v4.py; do
+              echo "===== round ${round}: ${f} ====="
+              python3 -m pytest "$f" -q || fails=$((fails+1))
+            done
+          done
+          echo "TOTAL_FAILURES=${fails}"
+          if [ "${fails}" -gt 0 ]; then
+            exit 1
+          fi
