@@ -113,7 +113,15 @@ if [[ -z "$WHEEL_PATH" ]]; then
     npu-smi info -t board -i 0 -c 0 2>&1 || probe_status=$?
     echo "npu-smi exit code: $probe_status"
 
-    python3 setup.py --arch-version "$ARCH_VERSION" --artifact wheel
+    setup_args=(
+        --arch-version "$ARCH_VERSION"
+        --ops "${KERNEL_BUILD_OPS:-all}"
+        --artifact wheel
+    )
+    if [[ -n "${KERNEL_BUILD_THIRD_PARTY:-}" ]]; then
+        setup_args+=(--third-party "$KERNEL_BUILD_THIRD_PARTY")
+    fi
+    python3 setup.py "${setup_args[@]}"
     kernel_wheels=(output/sgl_kernel_npu-*.whl)
 else
     echo "Using prebuilt kernel wheel: $WHEEL_PATH"

@@ -7,8 +7,14 @@ on:
     branches: [ main ]
     paths:
       - ".github/workflows/daily-test-kernels.yml"
+      - "python/sgl_kernel_npu/build_tools/third_party.py"
+      - "python/sgl_kernel_npu/sgl_kernel_npu/implementation/torch_native/indexer/pool_key_indexer.py"
+      - "python/sgl_kernel_npu/sgl_kernel_npu/operators/indexer/pool_key_indexer.py"
       - "scripts/prepare_kernel_tests.sh"
       - "scripts/run_kernel_tests.sh"
+      - "tests/python/operators/indexer/test_pool_key_indexer.py"
+      - "third_party/ops_transformer/**"
+      - "third_party/profiles/cann-9.2.0/ops_transformer.json"
   workflow_dispatch:
 
 concurrency:
@@ -68,9 +74,92 @@ jobs:
         run: |
           bash scripts/run_kernel_tests.sh all
 
+  test_pool_key_indexer_cann92_a3:
+    name: pool_key_indexer (CANN 9.2.0, A3)
+    runs-on: linux-aarch64-a3-800t-2
+    container:
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:kernel-9.2.0-a3-ubuntu22.04-py3.12
+    timeout-minutes: 60
+    env:
+      CANN_VERSION: "9.2.0"
+      NPU_HARDWARE: "a3"
+      KERNEL_BUILD_OPS: "apply_token_bitmask"
+      KERNEL_BUILD_THIRD_PARTY: "ops_transformer"
+      GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
+
+    steps:
+      - name: Clean git config
+        run: |
+          CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'
+          git config --global --unset "$CONFIG_KEY" || true
+
+      - name: Clean workspace
+        run: |
+          sudo rm -rf --one-file-system "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.* 2>/dev/null || true
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          clean: true
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          pip install uv
+          bash scripts/npu_ci_install_dependency.sh --cann-version 9.2.0
+
+      - name: Build pool_key_indexer wheel dependencies
+        run: bash scripts/prepare_kernel_tests.sh
+
+      - name: Verify CANN 9.2.0 on A3
+        run: |
+          python3 - <<'PY'
+          from sgl_kernel_npu.operators.utils.cann import detect_cann_version
+          from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+          cann_version = detect_cann_version()
+          generation = get_hardware().generation
+          if cann_version != "9.2.0":
+              raise SystemExit(f"Expected CANN 9.2.0, found {cann_version}")
+          if generation != Generation.ARCH22:
+              raise SystemExit(f"Expected A3/ARCH22, found {generation}")
+          print(f"Verified CANN {cann_version} on {generation}")
+          PY
+
+      - name: Run pool_key_indexer A3 tests
+        timeout-minutes: 20
+        env:
+          HCCL_BUFFSIZE: 4096
+        run: |
+          python3 -m pytest \
+            tests/python/operators/indexer/test_pool_key_indexer.py \
+            -q --enable-perf=false -ra \
+            --junitxml=/tmp/pool_key_indexer.xml
+
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("/tmp/pool_key_indexer.xml").getroot().iter("testcase")
+          passed = 0
+          skipped = []
+          for case in cases:
+              name = case.get("name", "")
+              if case.find("skipped") is not None:
+                  skipped.append(name)
+              elif case.find("failure") is None and case.find("error") is None:
+                  passed += 1
+
+          unexpected = [name for name in skipped if "fp8" not in name.lower()]
+          if passed < 8:
+              raise SystemExit(f"Expected at least 8 A3 tests to pass, found {passed}")
+          if unexpected:
+              raise SystemExit(f"Unexpected skipped tests: {unexpected}")
+          print(f"Passed {passed} A3 tests; skipped only FP8/A5 cases: {skipped}")
+          PY
+
   finish:
     if: always()
-    needs: [run-daily-kernel-tests]
+    needs: [run-daily-kernel-tests, test_pool_key_indexer_cann92_a3]
     runs-on: ubuntu-latest
     steps:
       - name: Generate test report
@@ -78,6 +167,7 @@ jobs:
           echo "## Daily Kernel Operator Tests Report" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Overall Status**: Kernel=${{ needs.run-daily-kernel-tests.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "**pool_key_indexer (A3/CANN 9.2.0)**: ${{ needs.test_pool_key_indexer_cann92_a3.result }}" >> $GITHUB_STEP_SUMMARY
           echo "**Execution Time**: $(date)" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Workflow Run**: [$GITHUB_RUN_ID](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" >> $GITHUB_STEP_SUMMARY
