@@ -83,7 +83,9 @@ score[j] = sum_h w[h] * relu(dot(q[h], k[j, 0]))
 ### 输入约束
 
 - TND 的累计长度从 0 开始，单调不减，最后一项等于拼接后的总长度。例如两个样本的 Q 长度为 3 和 5 时，`cu_seqlens_q=[0, 3, 8]`。
+- Q 使用 BSND 时，每个样本的有效 Q 长度不能超过 `q.shape[1]`。K 使用 BSND 时，有效 K 长度不能超过 `k.shape[1]`，省略 `seqused_k` 时默认使用该长度。
 - K 不分页时，Q 和 K 的布局必须一致。K 使用 PA_BBND 时，`P` 是总页数，`S` 是每页的位置数，须为 16～1024 内的 16 的倍数。
+- CANN 未定义 TopK 对 NaN 的排序规则。
 - `cmp_ratio > 1` 且 `mask_mode=3` 时必须传入 `cmp_residual_k`，其他情况省略。每个余数都应小于 `cmp_ratio`。
 - CANN 文档中，arch22 的 `topk` 可取 1～2048 或 3072、4096、5120、6144、7168、8192，arch35 可取 1～8192。两者的 `cmp_ratio` 范围均为 1～128。
 
@@ -117,7 +119,7 @@ score[j] = sum_h w[h] * relu(dot(q[h], k[j, 0]))
 
 | 参数 | arch22 | arch35 |
 | --- | --- | --- |
-| metadata | 可省略。未开启候选块模式且输入满足条件时，传入可启用快速路径 | 必传 |
+| metadata | 可省略 | 必传 |
 | BSND 下的 cu_seqlens_q | 可省略，也可按样本传有效长度。例如长度为 3 和 5 时传 `[0, 3, 5]` | 必须省略 |
 | candidate_topk_blocks | 可开启候选块模式 | 只接受 None 或 -1 |
 

@@ -44,7 +44,7 @@ def lightning_indexer_v2_metadata(
 
 根据每个样本的序列长度、Q 和 K 的头数等信息，提前算好每个核负责哪部分 Q 和 K。把结果传给主算子 [lightning_indexer_v2](lightning_indexer_v2.md) 的 `metadata` 参数。
 
-序列长度和其他分核参数相同的层可以复用同一份结果。CANN 主算子在 arch35 上必须传入 `metadata`，在 arch22 上可以省略。arch22 未开启候选块模式且输入满足条件时，传入 `metadata` 可启用快速路径。
+调用 CANN 主算子时，arch22 可以省略 `metadata`，arch35 必须传入。
 
 ## 参数与返回值
 
@@ -56,9 +56,9 @@ def lightning_indexer_v2_metadata(
 | num_heads_k | int | 必传 | K 的头数，固定为 1 |
 | head_dim | int | 必传 | 每个头的维度，固定为 128 |
 | topk | int | 必传 | 每个 query 保留的 K 位置数，分核接口支持 1～8192 |
-| cu_seqlens_q、cu_seqlens_k | int32 `[B+1]` | None | 对应布局为 TND 时必传从 0 开始的累计长度 |
+| cu_seqlens_q、cu_seqlens_k | int32 `[B+1]` | None | 对应布局为 TND 时必传。累计长度从 0 开始，单调不减 |
 | seqused_q、seqused_k | int32 `[B]` | None | 每个样本实际使用的 Q、K 长度。K 分页时必传 `seqused_k` |
-| cmp_residual_k | int32 `[B]` | None | 压缩前的 K 长度除以 `cmp_ratio` 的余数。`cmp_ratio > 1` 且 `mask_mode=3` 时必传 |
+| cmp_residual_k | int32 `[B]` | None | 压缩前的 K 长度除以 `cmp_ratio` 的余数，每个余数都必须小于 `cmp_ratio`。`cmp_ratio > 1` 且 `mask_mode=3` 时必传 |
 | batch_size | int | None | 样本数。优先从 `seqused_q` 的形状推算 B。未传 `seqused_q` 时，BSND 使用 `batch_size`，TND 使用 `cu_seqlens_q` 的元素数减 1 |
 | max_seqlen_q | int | None | Q 的最大序列长度。BSND 填 `q.shape[1]`，TND 可省略，按 -1 处理 |
 | max_seqlen_k | int | None | K 的最大序列长度。BSND 填 `k.shape[1]`，TND 或 PA_BBND 可省略，按 -1 处理 |
@@ -80,7 +80,7 @@ def lightning_indexer_v2_metadata(
 | --- | --- | --- |
 | metadata | 一维 int32 张量 | 与输入位于同一 NPU 上的连续张量。请原样传给主算子 |
 
-上游文档标注的长度为 2048。随包的 [CANN PyTorch 实现](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/torch_extension/lightning_indexer.py#L19-L26) 按设备核数计算实际长度，将 `8 * (cube_core_num + vector_core_num)` 向上取整到 1024 的倍数。请勿自行补齐或截断。
+上游文档标注的长度为 2048。随包的 [CANN PyTorch 实现](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/torch_extension/lightning_indexer.py#L19-L26) 根据设备核数计算实际长度，并向上取整到 1024 的倍数。无需自行调整长度。
 
 ## cann_ops_transformers_cann920 后端
 

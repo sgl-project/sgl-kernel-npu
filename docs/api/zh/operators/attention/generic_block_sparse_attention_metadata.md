@@ -54,7 +54,7 @@ def generic_block_sparse_attention_metadata(
 
 ## 参数与返回值
 
-所有张量位于同一设备。B 是请求数，Hq 和 Hkv 是 Q 和 KV 的头数，Hq 必须是 Hkv 的整数倍。G 是各请求的 Q 块数之和，K 是每行可存的块号个数。
+所有张量位于同一设备。B 是请求数，Hq 和 Hkv 是 Q 和 KV 的头数，`Hq / Hkv` 必须是 1 到 128 的整数。普通模式下，G 是各请求的 Q 块数之和。Union 模式下，G 是为各组预留的总行数。K 是每行可存的块号个数，`K > 0`。
 
 | 参数 | 类型和形状 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -85,7 +85,9 @@ def generic_block_sparse_attention_metadata(
 - [CANN 9.2.0 随包版本](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/generic_block_sparse_attention_metadata/docs/aclnnGenericBlockSparseAttentionMetadata.md) 在 TND 下仅当 `max_seqlen_q` 为正数时检查上限，-1 或 0 表示不检查。普通模式检查每个请求的有效 Q 长度，Union 模式检查组数。例如 9 个有效 Q，每 8 个一组，共 2 组。
 - 因果模式下，KV 长度不能小于 Q 长度。第 i 个 Q 从 0 开始计数，可见长度为 `kv_len - q_len + i + 1`。
 - 非量化时，普通模式 X 为 1。arch22 的 Y 为 1 到 128 之间的 2 的幂，arch35 的 Y 为 1 到 128 的整数。
-- Union 使用 `[8,Y]` 和 `residual_block_mode=0`。主算子必须传入精确掩码。arch22 要求 `8 * Hq / Hkv <= 128`。
+- TND 下，每个请求的有效长度不能超过对应的存储长度。普通模式按 Q 的存储长度分块，补齐的 Q 也占行。
+- Union 使用 `[8,Y]`、`residual_block_mode=0` 和 `is_consistent_topk=False`。主算子必须传入精确掩码。arch22 要求 `8 * Hq / Hkv <= 128`。
+- Union 按请求分别将有效 Q 每 8 个分为一组，不足 8 个也算一组。总组数必须在 1 到 G 之间。块号、计数和掩码的第二维都为 G。例如两个请求分别有 9 和 3 个有效 Q，共 `2 + 1 = 3` 组。若 `G=4`，按请求顺序只使用前 3 行。
 
 ### 返回值
 

@@ -83,7 +83,9 @@ All tensors must be on the same device. `B` is the batch size. CANN requires `0 
 ### Input constraints
 
 - In TND, cumulative lengths start at 0, never decrease, and end at the total concatenated length. For example, query lengths of 3 and 5 give `cu_seqlens_q=[0, 3, 8]`.
+- For BSND queries, each valid query length must be at most `q.shape[1]`. For BSND keys, each valid key length must be at most `k.shape[1]` and defaults to that length if `seqused_k` is omitted.
 - For nonpaged keys, the query and key layouts must match. In PA_BBND, `P` is the total number of pages and `S` is the number of positions per page. `S` must be a multiple of 16 from 16 to 1024.
+- CANN leaves the TopK ordering of NaN values undefined.
 - Supply `cmp_residual_k` when `cmp_ratio > 1` and `mask_mode=3`. Omit it otherwise. Each remainder must be less than `cmp_ratio`.
 - According to the CANN documentation, arch22 accepts `topk` values from 1 to 2048 and the additional values 3072, 4096, 5120, 6144, 7168, and 8192. On arch35 the range is 1 to 8192. Both architectures support `cmp_ratio` values from 1 to 128.
 
@@ -117,7 +119,7 @@ With `candidate_topk_blocks=None`, the operator returns only the first two items
 
 | Parameter | arch22 | arch35 |
 | --- | --- | --- |
-| metadata | Optional. Passing it enables the fast path for eligible inputs when candidate block selection is disabled | Required |
+| metadata | Optional | Required |
 | cu_seqlens_q in BSND | Optional. Supply individual valid lengths after an initial zero. For example, for lengths 3 and 5, pass `[0, 3, 5]` | Must be omitted |
 | candidate_topk_blocks | Candidate block mode is available | Only None or -1 |
 

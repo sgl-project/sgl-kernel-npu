@@ -44,7 +44,7 @@ def lightning_indexer_v2_metadata(
 
 The metadata operator uses each sample's sequence lengths and the query and key head counts to determine which parts of Q and K each core will process. Pass the result as `metadata` to [lightning_indexer_v2](lightning_indexer_v2.md).
 
-Layers with the same sequence lengths and scheduling parameters can reuse the result. For the main CANN operator, `metadata` is required on arch35 and optional on arch22. On arch22, passing it enables the fast path for eligible inputs when candidate block selection is disabled.
+For the main CANN operator, `metadata` is optional on arch22 and required on arch35.
 
 ## Parameters and return value
 
@@ -56,9 +56,9 @@ Layers with the same sequence lengths and scheduling parameters can reuse the re
 | num_heads_k | int | Required | Number of key heads. Must be 1 |
 | head_dim | int | Required | Dimension of each head. Must be 128 |
 | topk | int | Required | Number of key positions to keep per query. The metadata operator accepts values from 1 to 8192 |
-| cu_seqlens_q, cu_seqlens_k | int32 `[B+1]` | None | Cumulative lengths starting at 0. Required when the corresponding layout is TND |
+| cu_seqlens_q, cu_seqlens_k | int32 `[B+1]` | None | Required for the corresponding TND layout. Cumulative lengths must start at 0 and never decrease |
 | seqused_q, seqused_k | int32 `[B]` | None | Valid query and key lengths per sample. Paged keys require `seqused_k` |
-| cmp_residual_k | int32 `[B]` | None | Remainder when dividing each sample's uncompressed key length by `cmp_ratio`. Required when `cmp_ratio > 1` and `mask_mode=3` |
+| cmp_residual_k | int32 `[B]` | None | Remainder when dividing each sample's uncompressed key length by `cmp_ratio`. Each remainder must be less than `cmp_ratio`. Required when `cmp_ratio > 1` and `mask_mode=3` |
 | batch_size | int | None | Number of samples. The operator infers B from the shape of `seqused_q` when provided. Without `seqused_q`, it uses `batch_size` for BSND and the number of elements in `cu_seqlens_q` minus 1 for TND |
 | max_seqlen_q | int | None | Maximum query length. For BSND, pass `q.shape[1]`. For TND, omitting it is equivalent to passing -1 |
 | max_seqlen_k | int | None | Maximum key length. For BSND, pass `k.shape[1]`. For TND or PA_BBND, omitting it is equivalent to passing -1 |
@@ -80,7 +80,7 @@ Layers with the same sequence lengths and scheduling parameters can reuse the re
 | --- | --- | --- |
 | metadata | 1D int32 tensor | Contiguous tensor on the same NPU as the inputs. Pass it unchanged to the main operator |
 
-The upstream documentation lists 2048 elements. The bundled [CANN PyTorch implementation](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/torch_extension/lightning_indexer.py#L19-L26) computes the actual length from the device core counts by rounding `8 * (cube_core_num + vector_core_num)` up to a multiple of 1024. Do not pad or truncate the result.
+The upstream documentation lists 2048 elements. The bundled [CANN PyTorch implementation](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/torch_extension/lightning_indexer.py#L19-L26) calculates the length from the device core counts and rounds it up to a multiple of 1024. No manual adjustment is needed.
 
 ## cann_ops_transformers_cann920 backend
 

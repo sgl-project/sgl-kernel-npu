@@ -68,7 +68,7 @@ For example, let each block hold 4 tokens with 11 visible tokens. With `residual
 
 ## Parameters and return value
 
-All tensors must be on the same device. B is the batch size. The query head count Hq must be a multiple of the KV head count Hkv. G is the total number of query blocks across requests. K is the number of block ID slots per row.
+All tensors must be on the same device. B is the batch size. The ratio of query heads to KV heads (`Hq / Hkv`) must be an integer from 1 to 128. In regular modes, G is the total number of query blocks across requests. In Union mode, G is the number of rows allocated for all groups. K is the number of block ID slots per row and must be positive.
 
 | Parameter | Type and shape | Default | Description |
 | --- | --- | --- | --- |
@@ -78,7 +78,7 @@ All tensors must be on the same device. B is the batch size. The query head coun
 | sparse_block_count | int32 `[Hkv,G]` | Required | Number of valid block IDs at the start of each row, at most K |
 | block_shape | list[int] `[X,Y]` | Required | X tokens per query block and Y tokens per KV block |
 | metadata | int32 `[1024]` | None | Required by CANN. Pass the matching [metadata](generic_block_sparse_attention_metadata.md) output unchanged |
-| attn_mask | int32 `[Hkv,G,K*Y]` | None | Required only for Union. Bit i marks whether query i in the group can see this column |
+| attn_mask | int32 `[Hkv,G,K*Y]` | None | Required for Union. Must be `None` for `mask_mode=0` or `1`. Bit i marks whether query i in the group can see this column |
 | q_dequant_scale, k_dequant_scale, v_dequant_scale | Tensor | None | Dequantization multipliers for Q, K and V. See the quantization table |
 | p_quant_scale | fp32 `[1]` | None | Probability multiplier. Required for mode 7, defaults to 16 for mode 6. Omit otherwise |
 | cu_seqlens_q, cu_seqlens_kv | int64 `[B+1]` | None | Required for the corresponding TND layout. Cumulative storage lengths start at 0 and end at the total row count. Omit `cu_seqlens_kv` for paged KV |
@@ -109,14 +109,16 @@ Q, K and V share the same FP16 or BF16 dtype. Head dimension D ranges from 1 to 
 | BSND / BNSD | `[B,S,H,D]` / `[B,H,S,D]` |
 | PA_BBND / PA_BNBD | `[P,128,Hkv,D]` / `[P,Hkv,128,D]` |
 
-Q and dense KV must be contiguous. Only axis 0 of paged KV may be noncontiguous. A page always holds 128 tokens, independently of sparse block width Y.
+Q and dense KV must be contiguous. Only axis 0 of paged KV may be noncontiguous. A page always holds 128 tokens, independently of sparse block width Y. For both paged K and V, `stride(0)` must be at least `128 * Hkv * D` and a multiple of `Hkv * D`.
 
 ### Block IDs and lengths
 
 - The first `sparse_block_count` IDs in each row must be nonnegative, strictly increasing and within the visible range. Callers must supply valid IDs, counts, lengths and page entries.
 - In causal mode, KV must be at least as long as Q. Query i, numbered from 0, sees `kv_len - q_len + i + 1` tokens.
 - For unquantized inputs, X is 1 outside Union mode. Y is a power of two from 1 to 128 on arch22 and any integer from 1 to 128 on arch35.
-- Union uses `[8,Y]` and `residual_block_mode=0`. Pass the exact mask to the main operator. On arch22, `8 * Hq / Hkv <= 128`.
+- In TND, each valid length must fit within the corresponding stored sequence. Regular modes count query blocks using the stored Q lengths, so padding also occupies rows.
+- Union requires `[8,Y]`, `residual_block_mode=0` and `is_consistent_topk=False`. Pass the exact mask to the main operator. On arch22, `8 * Hq / Hkv <= 128`.
+- Union groups valid queries in sets of eight per request, including any partial group. The total number of groups must be between 1 and G. Block IDs, counts and the mask all have size G along the second axis. For example, requests with 9 and 3 valid queries form `2 + 1 = 3` groups. With `G=4`, only the first 3 rows are used, in request order.
 
 <a name="quantization"></a>
 

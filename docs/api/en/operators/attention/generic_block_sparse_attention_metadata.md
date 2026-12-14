@@ -54,7 +54,7 @@ For example, let each block hold 4 tokens with 11 visible tokens. With `residual
 
 ## Parameters and return value
 
-All tensors must be on the same device. B is the batch size. The query head count Hq must be a multiple of the KV head count Hkv. G is the total number of query blocks across requests. K is the number of block ID slots per row.
+All tensors must be on the same device. B is the batch size. The ratio of query heads to KV heads (`Hq / Hkv`) must be an integer from 1 to 128. In regular modes, G is the total number of query blocks across requests. In Union mode, G is the number of rows allocated for all groups. K is the number of block ID slots per row and must be positive.
 
 | Parameter | Type and shape | Default | Description |
 | --- | --- | --- | --- |
@@ -85,7 +85,9 @@ All tensors must be on the same device. B is the batch size. The query head coun
 - For TND, the [version bundled for CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/generic_block_sparse_attention_metadata/docs/aclnnGenericBlockSparseAttentionMetadata.md) checks the upper bound only when `max_seqlen_q` is positive. Set it to -1 or 0 to skip the check. Regular mode checks the effective Q length per request. Union mode checks the number of groups of eight queries, so 9 valid queries count as 2 groups.
 - In causal mode, KV must be at least as long as Q. Query i, numbered from 0, sees `kv_len - q_len + i + 1` tokens.
 - For unquantized inputs, X is 1 outside Union mode. Y is a power of two from 1 to 128 on arch22 and any integer from 1 to 128 on arch35.
-- Union uses `[8,Y]` and `residual_block_mode=0`. Pass the exact mask to the main operator. On arch22, `8 * Hq / Hkv <= 128`.
+- In TND, each valid length must fit within the corresponding stored sequence. Regular modes count query blocks using the stored Q lengths, so padding also occupies rows.
+- Union requires `[8,Y]`, `residual_block_mode=0` and `is_consistent_topk=False`. Pass the exact mask to the main operator. On arch22, `8 * Hq / Hkv <= 128`.
+- Union groups valid queries in sets of eight per request, including any partial group. The total number of groups must be between 1 and G. Block IDs, counts and the mask all have size G along the second axis. For example, requests with 9 and 3 valid queries form `2 + 1 = 3` groups. With `G=4`, only the first 3 rows are used, in request order.
 
 ### Return values
 
