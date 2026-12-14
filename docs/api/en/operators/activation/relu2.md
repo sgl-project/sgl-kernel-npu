@@ -14,8 +14,8 @@ Omitting `impl` or passing `"auto"` selects `"triton"` without automatic fallbac
 ```python
 from sgl_kernel_npu.operators.activation import relu2
 
-def relu2(x, *, impl="auto"):
-    ...
+
+def relu2(x, *, impl="auto"): ...
 ```
 
 ## Description
@@ -24,12 +24,7 @@ Computes `max(x, 0) ** 2` element by element. Negative values map to zero,
 non-negative values are squared, NaNs propagate, and the output keeps the input dtype.
 
 SGLang's NPU MoE runner uses this operator when a model requests the `relu2`
-activation. Nemotron-H builds its non-gated MoE MLP with
-`mlp_hidden_act="relu2"`; the default config gives
-`moe_intermediate_size=7688` and `hidden_size=4096`, so the operator sees
-grouped gmm1 outputs shaped `[tokens, 7688]` at TP1, or `[tokens, 3844]` per
-rank at TP2.
-[See the Nemotron-H config](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/configs/nemotron_h.py).
+activation.
 
 ## Parameters and return value
 

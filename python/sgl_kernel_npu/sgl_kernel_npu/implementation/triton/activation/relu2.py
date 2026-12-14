@@ -34,12 +34,12 @@ def relu2(x: torch.Tensor) -> torch.Tensor:
     The 2048-element grid-stride tiling follows the other Triton activation
     kernels; one launch covers the whole tensor across the vector cores.
     """
-    x = x.contiguous()
-    out = torch.empty_like(x)
     n = x.numel()
     if n == 0:
-        return out
+        return torch.empty_like(x)
 
+    x = x.contiguous()
+    out = torch.empty_like(x)
     _, num_vectorcore = get_device_properties()
     num_blocks = min(triton.cdiv(n, _ELEM_BLOCK_SIZE), num_vectorcore)
     num_blocks = max(num_blocks, 1)

@@ -14,19 +14,15 @@
 ```python
 from sgl_kernel_npu.operators.activation import relu2
 
-def relu2(x, *, impl="auto"):
-    ...
+
+def relu2(x, *, impl="auto"): ...
 ```
 
 ## 功能说明
 
 逐元素计算 `max(x, 0) ** 2`。负值映射为 0，非负值取平方，输出保持输入的数据类型。NaN 会透传。
 
-SGLang 的 NPU MoE runner 在模型请求 `relu2` 激活时使用这一算子。Nemotron-H 的
-非门控 MoE MLP 配置为 `mlp_hidden_act="relu2"`；默认配置中
-`moe_intermediate_size=7688`、`hidden_size=4096`，因此算子接收的 grouped gmm1
-输出形状为 `[tokens, 7688]`（TP1），TP2 时每个 rank 为 `[tokens, 3844]`。
-[查看 Nemotron-H 配置](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/configs/nemotron_h.py)。
+SGLang 的 NPU MoE runner 在模型请求 `relu2` 激活时使用这一算子。
 
 ## 参数与返回值
 
