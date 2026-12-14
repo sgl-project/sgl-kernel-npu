@@ -49,7 +49,7 @@ def attention_sinks_kernel(
     q = tl.load(query + offset_seq[:, None] + offset_d[None, :]).to(tl.float32)
 
     for page_idx in range(start_page_num, page_num):
-        block_idx = tl.load(block_tables + cur_page_start + page_idx)
+        block_idx = tl.load(block_tables + cur_page_start + page_idx).to(tl.int64)
         mask_page = ((page_idx * PAGE_SIZE + offset_page) < kv_seq_len) & (
             (page_idx * PAGE_SIZE + offset_page) >= start_kv_len
         )
@@ -60,8 +60,12 @@ def attention_sinks_kernel(
             + i_kvh * D
             + offset_d[None, :]
         )
-        k = tl.load(k_cache + offset_k, mask=mask_page[:, None]).to(tl.float32)
-        v = tl.load(v_cache + offset_k, mask=mask_page[:, None]).to(tl.float32)
+        k = tl.load(k_cache + offset_k, mask=mask_page[:, None], other=0.0).to(
+            tl.float32
+        )
+        v = tl.load(v_cache + offset_k, mask=mask_page[:, None], other=0.0).to(
+            tl.float32
+        )
 
         k = tl.trans(k, (1, 0))
         qk = tl.dot(q, k)
@@ -166,13 +170,16 @@ def attention_sinks_prefill_kernel(
 
     for i_s in range(q_start_offset, q_end_offset, Br):
         kv_seq_len = tl.load(kv_seq_lens + i_b) + i_s - q_end_offset + 1
+        tile_q_len = tl.minimum(q_end_offset - i_s, Br)
+        max_kv_len = kv_seq_len + tile_q_len - 1
 
-        page_num = tl.cdiv(kv_seq_len + Br, PAGE_SIZE)
+        page_num = tl.cdiv(max_kv_len, PAGE_SIZE)
         page_num = min(page_num, MAX_BLOCKS)
 
         kv_seq_len_block = kv_seq_len + tl.arange(0, Br)
         start_kv_len_block = tl.zeros([Br], dtype=tl.int32)
 
+        start_kv_len = 0
         start_page_num = 0
         if sliding_window_size != -1:
             start_kv_len = max((kv_seq_len - sliding_window_size).to(tl.int32), 0)
@@ -194,15 +201,22 @@ def attention_sinks_prefill_kernel(
         offset_seq = (tl.arange(0, Br) + i_s) * D * q_head_num
         mask_seq = (tl.arange(0, Br) + i_s) < q_end_offset
         q = tl.load(
-            query + offset_seq[:, None] + offset_q[None, :], mask=mask_seq[:, None]
+            query + offset_seq[:, None] + offset_q[None, :],
+            mask=mask_seq[:, None],
+            other=0.0,
         ).to(tl.float32)
 
         for page_idx in range(start_page_num, page_num):
-            block_idx = tl.load(block_tables + cur_page_start + page_idx)
+            block_idx = tl.load(block_tables + cur_page_start + page_idx).to(tl.int64)
             cur_offset_page = page_idx * PAGE_SIZE + offset_page
             mask_page = (cur_offset_page[None, :] < kv_seq_len_block[:, None]) & (
                 cur_offset_page[None, :] >= start_kv_len_block[:, None]
             )
+            # For sliding_window_size == -1 or >= 1, [start_kv_len, max_kv_len) is
+            # the tile-level union of visible KV positions; slots outside it are
+            # zero-filled. Any NaN in an active V slot visible to another query in
+            # the tile still enters the shared 2D tl.dot(p_exp, v) for masked rows.
+            mask_kv = (cur_offset_page < max_kv_len) & (cur_offset_page >= start_kv_len)
 
             offset_k = (
                 block_idx * PAGE_SIZE * k_head_num * D
@@ -210,8 +224,12 @@ def attention_sinks_prefill_kernel(
                 + i_kvh * D
                 + offset_d[None, :]
             )
-            k = tl.load(k_cache + offset_k).to(tl.float32)
-            v = tl.load(v_cache + offset_k).to(tl.float32)
+            k = tl.load(k_cache + offset_k, mask=mask_kv[:, None], other=0.0).to(
+                tl.float32
+            )
+            v = tl.load(v_cache + offset_k, mask=mask_kv[:, None], other=0.0).to(
+                tl.float32
+            )
 
             k = tl.trans(k, (1, 0))
             qk = tl.dot(q, k)
