@@ -35,22 +35,6 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 `--ops` 选择本仓库 `csrc/` 下登记的算子 ID。详见[`csrc` 算子的 CMake 声明](developer_guide/csrc_operator_cmake_zh.md)。可选的执行单元有 AI Core、AICPU、Host C++ 和直接启动内核的 CCE。比如 `--ops apply_token_bitmask,add_example,transfer_mamba_state` 会各选一个 AI Core、AICPU 和 Host C++ 算子。部分声明还会带入依赖的算子。arch 3510 的 CCE 内核使用工具包中的 `bisheng` 编译。wheel 中会包含 Python 接口、Python 实现源码和目标架构对应的 Python 模块，`--ops` 控制原生编译范围。若要调用某个编译实现，对应原生代码必须已打入 wheel。
 
-### 从 attentions 插件迁移
-
-使用 `--arch-version 2201 --ops all` 时，主 wheel 包含原 `attentions` 插件五个算子的原生实现。可从 `sgl_kernel_npu.operators.attention` 或 `sgl_kernel_npu.operators.norm` 导入公开函数。按需构建时，将下表中的 ID 传给 `--ops`。这五个原生实现仅支持 arch 2201。
-
-| `torch.ops.attentions` 中的旧名称 | `sgl_kernel_npu.operators` 下的公开接口 | 构建 ID |
-| --- | --- | --- |
-| `la` | [`attention.la`](api/zh/operators/attention/laser_attention.md) | `laser_attention` |
-| `ada_block_sparse_attention` | [`attention.ada_block_sparse_attention`](api/zh/operators/attention/ada_block_sparse_attention.md) | `ada_block_sparse_attention` |
-| `sparse_block_estimate` | [`attention.sparse_block_estimate`](api/zh/operators/attention/sparse_block_estimate.md) | `sparse_block_estimate` |
-| `rainfusionattention` | [`attention.rain_fusion_attention`](api/zh/operators/attention/rain_fusion_attention.md) | `rain_fusion_attention` |
-| `layernorm` | [`norm.layer_norm`](api/zh/operators/norm/layer_norm.md) | `layer_norm` |
-
-前三个 ID 选择 AI Core 算子，后两个选择调用 CANN 内置 ACLNN 算子的 Host 适配。
-
-仍需导入 `attentions` 并调用 `torch.ops.attentions.*` 的应用使用独立插件 wheel。[发布工作流](../.github/workflows/build_and_release.yml)仍通过 `bash build.sh -a attentions` 构建该插件。
-
 ### 检查安装并运行测试
 
 在同一个 Python 环境启动新进程。以下命令读取**已安装 wheel** 的构建清单，其中列有架构、实际选入的原生算子 ID 和随包交付的第三方依赖。

@@ -16,7 +16,6 @@ SGL_KERNEL_NPU_BUILD_TARGET="Ascend910"
 DEEPEP_VARIANT="deepep"
 DEEPEP_IS_A5_BUILD="OFF"
 
-BUILD_ATTENTIONS_MODULE="OFF"
 BUILD_DEEPEP_MODULE="OFF"
 BUILD_KERNELS_MODULE="OFF"
 BUILD_MEMORY_SAVER_MODULE="OFF"
@@ -41,7 +40,6 @@ Usage:
     ./build.sh -a deepep2 [SOC_VERSION]         Build deep_ep for A2 (compatible alias).
     ./build.sh -a kernels [SOC_VERSION]         Build the deprecated sgl-kernel-npu wheel.
     ./build.sh -a memory-saver                  Build torch_memory_saver.
-    ./build.sh -a attentions                    Build the plugin for torch.ops.attentions.* callers.
 
 Omitting SOC_VERSION auto-detects it with npu-smi; hosts without a device fall
 back to Ascend910_9382, the value every target used to default to.
@@ -54,7 +52,6 @@ Deprecated kernel packaging:
     For new operators and the release wheel, use the repository-root setup.py
     with the architecture of the target NPU, for example:
         python3 setup.py --arch-version 2201
-    The default arch 2201 wheel includes the five operators from attentions.
     See docs/build.md or docs/build_zh.md for build options and the public APIs.
 
 TARGET:
@@ -63,7 +60,6 @@ TARGET:
     deepep2        Build deep_ep with ops2 for A2 (compatible alias).
     kernels        Build the legacy sgl-kernel-npu wheel (deprecated).
     memory-saver   Build torch_memory_saver only.
-    attentions     Build the separate wheel for the original torch.ops.attentions.* API.
 
 SOC_VERSION:
     Ascend910B1         A2 chip. Valid for deepep/deepep2/kernels.
@@ -137,7 +133,6 @@ function configure_build_target()
 {
     case "$BUILD_TARGET" in
         all )
-            BUILD_ATTENTIONS_MODULE="ON"
             BUILD_DEEPEP_MODULE="ON"
             BUILD_KERNELS_MODULE="ON"
             BUILD_MEMORY_SAVER_MODULE="ON"
@@ -157,11 +152,8 @@ function configure_build_target()
         memory-saver )
             BUILD_MEMORY_SAVER_MODULE="ON"
             ;;
-        attentions )
-            BUILD_ATTENTIONS_MODULE="ON"
-            ;;
         * )
-            die "Invalid target '$BUILD_TARGET'. Allowed values: all|deepep|deepep2|kernels|memory-saver|attentions"
+            die "Invalid target '$BUILD_TARGET'. Allowed values: all|deepep|deepep2|kernels|memory-saver"
             ;;
     esac
 }
@@ -553,16 +545,6 @@ function build_deepep_kernels()
     )
 }
 
-function build_attentions_kernels()
-{
-    (
-        cd "$PROJECT_ROOT/csrc/attentions/build"
-        echo "Building attentions kernels"
-        chmod +x build.sh
-        ./build.sh
-    )
-}
-
 function make_deepep_package()
 {
     (
@@ -585,18 +567,6 @@ function make_sgl_kernel_npu_package()
         python3 setup.py clean --all
         python3 setup.py bdist_wheel
         mv -v dist/sgl_kernel_npu*.whl "$OUTPUT_DIR/"
-        rm -rf dist
-    )
-}
-
-function make_attentions_package()
-{
-    (
-        cd "$PROJECT_ROOT/python/attentions"
-        rm -rf dist
-        python3 setup.py clean --all
-        python3 setup.py bdist_wheel
-        mv -v dist/attentions*.whl "$OUTPUT_DIR/"
         rm -rf dist
     )
 }
@@ -636,9 +606,6 @@ function main()
     if [[ "$BUILD_DEEPEP_MODULE" == "ON" ]]; then
         build_deepep_kernels
     fi
-    if [[ "$BUILD_ATTENTIONS_MODULE" == "ON" ]]; then
-        build_attentions_kernels
-    fi
 
     ensure_wheel_package
 
@@ -648,9 +615,6 @@ function main()
     fi
     if [[ "$BUILD_KERNELS_MODULE" == "ON" ]]; then
         make_sgl_kernel_npu_package
-    fi
-    if [[ "$BUILD_ATTENTIONS_MODULE" == "ON" ]]; then
-        make_attentions_package
     fi
     if [[ "$BUILD_MEMORY_SAVER_MODULE" == "ON" ]]; then
         build_memory_saver_package

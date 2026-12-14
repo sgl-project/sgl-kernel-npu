@@ -5,7 +5,6 @@ from .gemma_rmsnorm import gemma_rmsnorm
 from .grouped_gemma_rmsnorm import grouped_gemma_rmsnorm
 from .l1_norm import l1_norm
 from .l2norm_fwd import l2norm_fwd
-from .layer_norm import layer_norm, layernorm
 from .layer_norm_fwd import layer_norm_fwd
 from .rms_norm import rms_norm
 from .rmsnorm_bias import rmsnorm_bias
@@ -33,9 +32,7 @@ __all__ = [
     "grouped_gemma_rmsnorm",
     "l1_norm",
     "l2norm_fwd",
-    "layer_norm",
     "layer_norm_fwd",
-    "layernorm",
     "rmsnorm_bias",
     "split_qkv_rmsnorm_mrope",
     "split_qkv_rmsnorm_rope",
