@@ -30,8 +30,8 @@ def _binding():
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _cann_impl(*args, **kwargs):
-    if detect_cann_version() not in ("9.2.0", "9.3.0"):
-        raise RuntimeError("compressor_v2 requires CANN 9.2.0 or 9.3.0")
+    if not detect_cann_version().startswith(("9.2.", "9.3.")):
+        raise RuntimeError("compressor_v2 requires CANN 9.2.x or 9.3.x")
     return _binding()(*args, **kwargs)
 
 
@@ -61,7 +61,7 @@ def compressor_v2(
 ):
     """Compress completed token groups and update state_cache in place.
 
-    The default auto implementation uses bundled CANN 9.2.0 and 9.3.0
+    The default auto implementation uses bundled CANN 9.2.x and 9.3.x
     operators on arch22 and arch35.
 
     Args:

@@ -38,9 +38,9 @@ def _call_system_pool_key_indexer(*args, **kwargs):
     supported_generations={Generation.ARCH22},
 )
 def _arch22_cann_impl(*args, **kwargs):
-    if detect_cann_version() in ("9.2.0", "9.3.0"):
+    if detect_cann_version().startswith(("9.2.", "9.3.")):
         return _call_bundled_pool_key_indexer(*args, **kwargs)
-    raise RuntimeError("pool_key_indexer requires CANN 9.2.0 or 9.3.0")
+    raise RuntimeError("pool_key_indexer requires CANN 9.2.x or 9.3.x")
 
 
 @register_impl(
@@ -52,8 +52,8 @@ def _arch22_cann_impl(*args, **kwargs):
     supported_generations={Generation.ARCH35},
 )
 def _arch35_cann_impl(*args, **kwargs):
-    if detect_cann_version() not in ("9.2.0", "9.3.0"):
-        raise RuntimeError("pool_key_indexer requires CANN 9.2.0 or 9.3.0")
+    if not detect_cann_version().startswith(("9.2.", "9.3.")):
+        raise RuntimeError("pool_key_indexer requires CANN 9.2.x or 9.3.x")
     return _call_system_pool_key_indexer(*args, **kwargs)
 
 
@@ -92,7 +92,7 @@ def pool_key_indexer(
 ):
     """Select pooled top-k token indices and append the incomplete tail.
 
-    With CANN 9.2.0 and 9.3.0, ``auto`` and ``cann_ops_transformer`` use
+    With CANN 9.2.x and 9.3.x, ``auto`` and ``cann_ops_transformer`` use
     the bundled binding on arch22 and the system CANN binding on arch35.
     ``torch_native`` is an independent reference for BSND/BSND and TND/{TND, PA_BBND}.
     ``pool_tail_k`` requires an int64 Tensor on CPU or NPU; ``actual_seq_*``

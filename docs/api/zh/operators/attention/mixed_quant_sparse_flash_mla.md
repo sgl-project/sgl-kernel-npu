@@ -5,6 +5,7 @@
 | 实现 | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 不支持 | 支持 |
+| `cann_ops_transformers_cann930` | 不支持 | 支持 |
 | `ops_transformers_cann910` | 不支持 | 支持 |
 | `ascendc` | 不支持 | 支持 |
 | `torch_native` | 不支持 | 支持 |
@@ -35,7 +36,7 @@ def mixed_quant_sparse_flash_mla(q, *, quant_mode=1, rope_head_dim=64, cmp_ratio
 | rope_head_dim | int | 64 | 64 RoPE features in the migrated mixed-quant layout |
 | cmp_ratio | int | 1 | Compression ratio for compressed-KV visibility |
 | softmax_scale | float | 1.0 | Multiplier on QK logits before softmax |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x 对应 `cann_ops_transformers_cann930`。 |
 
 ### 关键字参数
 

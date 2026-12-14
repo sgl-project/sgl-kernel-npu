@@ -5,6 +5,7 @@
 | 实现 | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
+| `cann_ops_transformers_cann930` | 支持 | 支持 |
 | `cann_recipes_infer_cann910` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
@@ -34,7 +35,7 @@ def inplace_partial_rotary_mul(x, cos, sin, *, rotary_mode='interleave', partial
 | sin | Tensor | 必填 | Broadcast-compatible sine factors, matching cos |
 | rotary_mode | str / int | 'interleave' | RoPE public API: interleave or half; compressor uses native integer mode |
 | partial_slice | sequence[int] / None | None | [begin,end), None selects the full last dimension; even rotary width |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x 对应 `cann_ops_transformers_cann930`。 |
 
 ## 返回值
 

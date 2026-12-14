@@ -14,6 +14,7 @@ DSV4 packed-cache interface. `quant_mode` determines which interface is used.
 | `auto` | Unsupported | Supported |
 | `ascendc` | Unsupported | Supported |
 | `cann_ops_transformers_cann920` | Unsupported | Supported |
+| `cann_ops_transformers_cann930` | Unsupported | Supported |
 | `torch_native` | Supported | Supported |
 
 `torch_native` is an independent correctness reference. Production execution
@@ -98,7 +99,7 @@ Use input tensors on the same NPU for production execution.
 | `layout` | int / None | `None` | Required in integer mode: `1` for packed slot rows, `2` for separate block value/scale regions. Layout `2` is MXFP8 only. Leave unset in packed mode. |
 | `round_scale` | bool, keyword only | `True` | Packed-mode scale rounding. CANN 9.1 requires `True`. Keep the default in integer mode. |
 | `x_scale` | float, keyword only | `1.0` | Keep `1.0` for the supported FP8/MXFP8 contracts. CANN 9.1 packed mode and the integer interface enforce this value; the released FP8 writer reserves this attribute. |
-| `impl` | str, keyword only | `"auto"` | `"auto"`, `"ascendc"`, `"cann_ops_transformers_cann920"`, or `"torch_native"`. |
+| `impl` | str, keyword only | `"auto"` | `"auto"`, `"ascendc"`, `"cann_ops_transformers_cann920"`, `"cann_ops_transformers_cann930"`, or `"torch_native"`. |
 
 In integer layout `1`, the cache accepts slot rows, including
 `[slots, 1, width]`. Layout `2` accepts

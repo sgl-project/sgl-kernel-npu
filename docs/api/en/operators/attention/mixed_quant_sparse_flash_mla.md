@@ -5,6 +5,7 @@
 | Implementation | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | unsupported | supported |
+| `cann_ops_transformers_cann930` | unsupported | supported |
 | `ops_transformers_cann910` | unsupported | supported |
 | `ascendc` | unsupported | supported |
 | `torch_native` | unsupported | supported |
@@ -35,7 +36,7 @@ Dequantize each 64-value NoPE group as `K = payload × scale`, concatenate the u
 | rope_head_dim | int | 64 | 64 RoPE features in the migrated mixed-quant layout |
 | cmp_ratio | int | 1 | Compression ratio for compressed-KV visibility |
 | softmax_scale | float | 1.0 | Multiplier on QK logits before softmax |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x uses `cann_ops_transformers_cann930`. |
 
 ### Keyword arguments
 

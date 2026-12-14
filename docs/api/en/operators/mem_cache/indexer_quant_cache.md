@@ -5,6 +5,7 @@
 | Implementation | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | supported | supported |
+| `cann_ops_transformers_cann930` | unsupported | supported |
 | `cann_recipes_infer_cann910` | supported | supported |
 | `torch_native` | supported | supported |
 
@@ -33,7 +34,7 @@ The reference supports finite normal-FP8 rows up to 128 values; A3 availability 
 | scale_cache | Tensor | required | Mutable FP32 indexer block scales, one per cache row |
 | x | Tensor | required | Input activation; shape described below; production device NPU |
 | slot_mapping | Tensor | required | int32 [T] destination slot; -1 skips a write |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x uses `cann_ops_transformers_cann930`. |
 
 ### Keyword arguments
 

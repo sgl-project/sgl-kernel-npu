@@ -35,7 +35,7 @@ def pool_key_indexer(
     ...
 ```
 
-`auto` selects `cann_ops_transformer` and loads the bundled binding on first execution.
+`auto` selects `cann_ops_transformer`, which loads the binding for the current architecture on first execution.
 
 ## Description
 
@@ -79,7 +79,7 @@ query boundaries.
 
 ## cann_ops_transformer backend
 
-Requires CANN 9.2.0. On A3, the sgl-kernel-npu wheel bundles the ops-transformer binding and vendor. On A5, the operator loads the system `cann_ops_transformer` package. The binding forwards the arguments and returns the complete CANN result tuple.
+Requires CANN 9.2.x or 9.3.x. On arch22, the sgl-kernel-npu wheel bundles the ops-transformer binding and vendor. On arch35, the operator loads the system `cann_ops_transformer` package. The binding forwards the arguments and returns the complete CANN result tuple.
 
 `auto` and `cann_ops_transformer` are aliases.
 

@@ -72,6 +72,7 @@ kv_compress_epilog(cache, x, slots, quant_group_size=64, quant_mode=2,
 | 实现 | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 不支持 | 支持 |
+| `cann_ops_transformers_cann930` | 不支持 | 支持 |
 | `ascendc` | 不支持 | 支持 |
 | `torch_native` | 不支持 | 支持 |
 
@@ -103,7 +104,7 @@ def kv_compress_epilog(kv_compress_cache, x, slot_mapping, *, quant_group_size=6
 | quant_mode | int / str | None | Indexer 1=FP8, 2=INT8; packed KV None selects SDK format |
 | round_scale | bool | True | Scale rounding; CANN 9.1 normal FP8 ignores it |
 | x_scale | float | 1.0 | Additional vendor quantization scale; migrated packed KV requires 1.0 |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | `auto`、`ascendc`、`cann_ops_transformers_cann920`、`cann_ops_transformers_cann930` 或 `torch_native`。 |
 
 ### 返回值
 

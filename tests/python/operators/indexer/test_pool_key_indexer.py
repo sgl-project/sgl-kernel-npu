@@ -272,8 +272,8 @@ def require_cann_9_2_or_9_3_arch35():
 
     if get_hardware().generation != Generation.ARCH35:
         pytest.skip("FP8 pool_key_indexer requires Ascend A5 (arch35)")
-    if detect_cann_version() not in ("9.2.0", "9.3.0"):
-        pytest.skip("FP8 pool_key_indexer requires CANN 9.2.0 or 9.3.0")
+    if not detect_cann_version().startswith(("9.2.", "9.3.")):
+        pytest.skip("FP8 pool_key_indexer requires CANN 9.2.x or 9.3.x")
 
 
 @pytest.mark.usefixtures("require_cann_9_2_or_9_3_arch35")

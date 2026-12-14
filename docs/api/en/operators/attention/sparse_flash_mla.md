@@ -27,6 +27,7 @@ SWA/CSA/HCA and BSND inputs; native metadata byte layouts are SDK-specific.
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | Supported | Unsupported |
+| `cann_ops_transformers_cann930` | Supported | Unsupported |
 | CANN 9.1 `ops_transformers_cann910`, `ascendc` | Supported | Unsupported |
 | `torch_native` | Supported | Supported |
 
@@ -146,7 +147,7 @@ page count.
 | `layout_kv` | `str` | `"BSND"` | `BSND`, `TND`, or `PA_BBND`. |
 | `topk_value_mode` | `int` | `1` | Index convention; only 1 on Atlas A2/A3. |
 | `return_softmax_lse` | `bool` | `False` | Return FP32 log-sum-exp. |
-| `impl` | `str`, keyword only | `"auto"` | `auto`, `cann_ops_transformers_cann920`, or `torch_native`. |
+| `impl` | `str`, keyword only | `"auto"` | `auto`, `cann_ops_transformers_cann920`, `cann_ops_transformers_cann930`, or `torch_native`. |
 
 Returns `(attention_out, softmax_lse)` and does not modify its inputs.
 

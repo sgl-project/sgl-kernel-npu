@@ -23,9 +23,9 @@ def require_cann_9_2_or_9_3():
     from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 
     version = detect_cann_version()
-    if version not in ("9.2.0", "9.3.0"):
+    if not version.startswith(("9.2.", "9.3.")):
         pytest.skip(
-            f"Lightning Indexer V2 requires CANN 9.2.0 or 9.3.0 (found {version})"
+            f"Lightning Indexer V2 requires CANN 9.2.x or 9.3.x (found {version})"
         )
 
 

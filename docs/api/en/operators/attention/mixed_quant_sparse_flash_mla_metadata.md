@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `auto` | Unsupported | Supported |
 | `cann_ops_transformers_cann920` | Unsupported | Supported |
+| `cann_ops_transformers_cann930` | Unsupported | Supported |
 | `ops_transformers_cann910` | Unsupported | Supported |
 | `torch_native` | Unsupported | Supported |
 
@@ -30,7 +31,7 @@ Prepare scheduling for mixed-quant attention. Explicit sparse visibility is tran
 
 | Name | Type | Default | Contract |
 | --- | --- | --- | --- |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x uses `cann_ops_transformers_cann930`. |
 
 ### Keyword arguments
 

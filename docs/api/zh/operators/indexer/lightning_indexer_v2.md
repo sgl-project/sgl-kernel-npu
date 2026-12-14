@@ -1,6 +1,6 @@
 # lightning_indexer_v2
 
-面向 CANN **9.2.0** 的 A3 接口，构建参数为 `--arch-version 2201`。
+面向 arch22 上的 CANN **9.2.x 或 9.3.x**，构建参数为 `--arch-version 2201`。
 
 上游原始文档：[lightning_indexer_v2](https://gitcode.com/cann/ops-transformer/blob/e7da18105f08b06e01ef0fff78f439098d483746/attention/lightning_indexer_v2/README.md)。
 
@@ -13,7 +13,7 @@
 
 ## 函数原型
 
-默认 `auto` 在 CANN 9.2.0、arch22 上选择 `cann_ops_transformers_cann920`，不自动回退。
+默认 `auto` 在 arch22 的 CANN 9.2.x 或 9.3.x 上选择 `cann_ops_transformers_cann920`，不自动回退。
 
 ```python
 from sgl_kernel_npu.operators.indexer import lightning_indexer_v2
@@ -99,7 +99,7 @@ PA block size 为 16..1024 内的 16 倍数。可选索引 tensor 使用 int32�
 
 ## cann_ops_transformers_cann920 后端
 
-要求 CANN 9.2.0，wheel 中包含匹配的 vendor、绑定、LICENSE 和 manifest。首次调用可能 JIT 编译 C++ 适配代码，需要编译器及匹配的 Torch / torch_npu。通过 `ops_transformer` profile 构建；metadata 的 AICPU 资源随依赖包分发。
+要求 CANN 9.2.x 或 9.3.x，wheel 中包含匹配的 vendor、绑定、LICENSE 和 manifest。首次调用可能 JIT 编译 C++ 适配代码，需要编译器及匹配的 Torch / torch_npu。通过 `ops_transformer` profile 构建；metadata 的 AICPU 资源随依赖包分发。
 
 ## torch_native 后端
 

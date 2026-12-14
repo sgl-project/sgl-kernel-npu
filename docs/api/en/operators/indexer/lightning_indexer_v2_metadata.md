@@ -1,6 +1,6 @@
 # lightning_indexer_v2_metadata
 
-Target: CANN **9.2.0**, A3 (arch22, build argument `2201`). This integration does not enable an A5 backend.
+Target: CANN **9.2.x or 9.3.x** on arch22 (build argument `2201`).
 
 Upstream documentation: [lightning_indexer_v2_metadata](https://gitcode.com/cann/ops-transformer/blob/e7da18105f08b06e01ef0fff78f439098d483746/attention/lightning_indexer_v2_metadata/README.md).
 
@@ -12,7 +12,7 @@ Upstream documentation: [lightning_indexer_v2_metadata](https://gitcode.com/cann
 
 ## Signature
 
-`auto` and `cann_ops_transformers_cann920` select the same bundled backend, require CANN 9.2.0, and do not fall back.
+`auto` and `cann_ops_transformers_cann920` select the same bundled backend, require CANN 9.2.x or 9.3.x, and do not fall back.
 
 ```python
 from sgl_kernel_npu.operators.indexer import lightning_indexer_v2_metadata

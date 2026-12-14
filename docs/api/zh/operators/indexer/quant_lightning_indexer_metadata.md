@@ -5,6 +5,7 @@
 | 实现 | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
+| `cann_ops_transformers_cann930` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 | `ops_transformers_cann910` | 支持 | 支持 |
 
@@ -34,7 +35,7 @@ def quant_lightning_indexer_metadata(num_heads_q, num_heads_k, head_dim, topk, q
 | head_dim | int | 必填 | Head width D |
 | topk | int | 必填 | Requested number of logical compressed keys |
 | quant_mode | int / str | 必填 | Indexer 1=FP8, 2=INT8; packed KV None selects SDK format |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x 对应 `cann_ops_transformers_cann930`。 |
 
 ### 关键字参数
 

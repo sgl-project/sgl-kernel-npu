@@ -24,6 +24,7 @@ A5 使用单独的 mixed-quant sparse API。
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 不支持 |
+| `cann_ops_transformers_cann930` | 支持 | 不支持 |
 | CANN 9.1 `ops_transformers_cann910`、`ascendc` | 支持 | 不支持 |
 | `torch_native` | 支持 | 支持 |
 
@@ -129,7 +130,7 @@ $\alpha$ 为 `softmax_scale`。无 sink 时 $\delta=0$；存在第 $n$ 个 head 
 | `layout_kv` | `str` | `"BSND"` | `BSND`、`TND` 或 `PA_BBND`。 |
 | `topk_value_mode` | `int` | `1` | 索引取值约定；Atlas A2/A3 仅支持 1。 |
 | `return_softmax_lse` | `bool` | `False` | 是否返回 FP32 log-sum-exp。 |
-| `impl` | `str`，仅关键字传入 | `"auto"` | `auto`、`cann_ops_transformers_cann920` 或 `torch_native`。 |
+| `impl` | `str`，仅关键字传入 | `"auto"` | `auto`、`cann_ops_transformers_cann920`、`cann_ops_transformers_cann930` 或 `torch_native`。 |
 
 返回 `(attention_out, softmax_lse)`，不修改输入。
 

@@ -5,6 +5,7 @@
 | Implementation | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | supported | supported |
+| `cann_ops_transformers_cann930` | supported | supported |
 | `cann_recipes_infer_cann910` | supported | supported |
 | `torch_native` | supported | supported |
 
@@ -34,7 +35,7 @@ On each rotary pair `(a,b)`, compute `(a cos − b sin, b cos + a sin)`. The rot
 | sin | Tensor | required | Broadcast-compatible sine factors, matching cos |
 | rotary_mode | str / int | 'interleave' | RoPE public API: interleave or half; compressor uses native integer mode |
 | partial_slice | sequence[int] / None | None | [begin,end), None selects the full last dimension; even rotary width |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x uses `cann_ops_transformers_cann930`. |
 
 ## Return value
 

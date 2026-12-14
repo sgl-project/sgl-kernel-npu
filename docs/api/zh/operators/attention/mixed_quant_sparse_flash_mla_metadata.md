@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `auto` | 不支持 | 支持 |
 | `cann_ops_transformers_cann920` | 不支持 | 支持 |
+| `cann_ops_transformers_cann930` | 不支持 | 支持 |
 | `ops_transformers_cann910` | 不支持 | 支持 |
 | `torch_native` | 不支持 | 支持 |
 
@@ -30,7 +31,7 @@ def mixed_quant_sparse_flash_mla_metadata(*, impl='auto', **kwargs):
 
 | 参数 | 类型 | 默认值 | 约束 |
 | --- | --- | --- | --- |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x 对应 `cann_ops_transformers_cann930`。 |
 
 ### 关键字参数
 

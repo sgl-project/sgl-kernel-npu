@@ -25,6 +25,7 @@ A5 使用单独的 mixed-quant sparse API。
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 不支持 |
+| `cann_ops_transformers_cann930` | 支持 | 不支持 |
 | `auto`（按 SDK 和输入选择） | 支持 | 不支持 |
 | `ops_transformers_cann910`（CANN 9.1 窗口输入） | 支持 | 不支持 |
 | `torch_native`（参考描述符） | 支持 | 支持 |
@@ -101,7 +102,7 @@ def sparse_flash_mla_metadata(
 | `layout_q` | `str` | `None` | `BSND` 或 `TND`。 |
 | `layout_kv` | `str` | `None` | `BSND`、`TND` 或 `PA_BBND`。 |
 | `has_ori_kv`、`has_cmp_kv` | `bool` | `None` | 与主算子实际传入 `ori_kv`、`cmp_kv` 的状态一致。 |
-| `impl` | `str`，仅关键字传入 | `"auto"` | `auto`、`ops_transformers_cann910`、`cann_ops_transformers_cann920`或 `torch_native`；CANN 9.1 显式稀疏输入须使用 `auto`。 |
+| `impl` | `str`，仅关键字传入 | `"auto"` | `auto`、`ops_transformers_cann910`、`cann_ops_transformers_cann920`、`cann_ops_transformers_cann930` 或 `torch_native`；CANN 9.1 显式稀疏输入须使用 `auto`。 |
 
 返回 `metadata`：Tensor，`int32`，shape 为 `[get_sparse_flash_mla_metadata_size()]`，与输入同设备。
 

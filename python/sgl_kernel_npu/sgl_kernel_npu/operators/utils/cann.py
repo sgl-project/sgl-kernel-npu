@@ -16,7 +16,7 @@ def detect_cann_version():
         if path.is_file():
             match = re.search(
                 r"(?im)^[ \t]*(?:version|version_dir)[ \t]*=[ \t]*"
-                r"(\d+\.\d+\.\d+)(?:[-.][a-z][a-z0-9]*(?:[.-][a-z0-9]+)*)?[ \t]*$",
+                r"(\d+\.\d+\.\d+)(?:[-.][a-z][a-z0-9]*(?:[.-][a-z0-9]+)*)?[ \t]*\r?$",
                 path.read_text(),
             )
             if match:

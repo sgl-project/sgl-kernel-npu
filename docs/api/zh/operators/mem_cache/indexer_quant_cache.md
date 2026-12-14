@@ -5,6 +5,7 @@
 | 实现 | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
+| `cann_ops_transformers_cann930` | 不支持 | 支持 |
 | `cann_recipes_infer_cann910` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
@@ -33,7 +34,7 @@ def indexer_quant_cache(cache, scale_cache, x, slot_mapping, *, impl='auto', **k
 | scale_cache | Tensor | 必填 | Mutable FP32 indexer block scales, one per cache row |
 | x | Tensor | 必填 | Input activation; shape described below; production device NPU |
 | slot_mapping | Tensor | 必填 | int32 [T] destination slot; -1 skips a write |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x 对应 `cann_ops_transformers_cann930`。 |
 
 ### 关键字参数
 
