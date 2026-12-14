@@ -20,7 +20,7 @@ def short_conv(conv_input, weight, dilation, *, single_token=False, impl="auto")
 
 ## Description
 
-Depthwise dilation-3 PLE convolution. Input [B,10240,9+W], W=1..4; matching BF16/FP16 weight [10240,1,4]. Returns contiguous [B,W,10240], or [B,10240] for single_token=True. auto selects Triton.
+PLE applies a depthwise convolution with dilation 3. Each channel has 9 history positions followed by W new tokens (`1 <= W <= 8`). For example, verifying 6 tokens maps `[B,10240,15]` to `[B,6,10240]`. The caller updates the state and applies SiLU.
 
 All tensors are on the same NPU. Inputs are not modified; zero rows return empty output.
 
@@ -30,7 +30,7 @@ All tensors are on the same NPU. Inputs are not modified; zero rows return empty
 
 | Parameter | Type | Shape / dtype | Default | Constraints |
 | --- | --- | --- | --- | --- |
-| `conv_input` | Tensor | [B,10240,9+W], BF16/FP16 | required | Contiguous NPU tensor; W=1..4. |
+| `conv_input` | Tensor | [B,10240,9+W], BF16/FP16 | required | Contiguous NPU tensor; W=1..8. |
 | `weight` | Tensor | [10240,1,4], conv_input.dtype | required | Contiguous on the same NPU. |
 | `dilation` | int | — | required | Exactly 3. |
 | `single_token` | bool | — | False | Only W=1; remove the token dimension. |

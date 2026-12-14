@@ -1,8 +1,8 @@
-"""PLE convolution: [B,10240,9+W] -> [B,W,10240], W=1..4, dilation=3.
+"""PLE convolution: [B,10240,9+W] -> [B,W,10240], W=1..8, dilation=3.
 
 Reference: native NPU F.conv1d outside capture. BF16 atol=rtol=.02;
 FP16 atol=rtol=.003. State writes and SiLU belong to framework tests.
-Qwen3.8-Flash-Next uses BF16, decode W1 and four-token MTP verification.
+Qwen3.8-Flash-Next uses BF16, decode W1 and variable-width MTP verification.
 B1/B8 follow the serving setup; inputs are synthetic, not captured tensors.
 SGLang qwen4_exp.py uses local batches under attention DP; TP/EP do not
 split the 10240 channels. Prefill uses a different convolution path.
@@ -26,7 +26,7 @@ STANDARD = {
     "torch.bfloat16": AccuracyStandard(atol=0.02, rtol=0.02),
     "torch.float16": AccuracyStandard(atol=0.003, rtol=0.003),
 }
-perf_shape = [(1, 1, True), (8, 1, True), (8, 4, False)]
+perf_shape = [(1, 1, True), (8, 1, True), (8, 4, False), (1, 6, False)]
 
 
 def generate_data(batch, width, dtype):
@@ -66,6 +66,13 @@ def generate_data(batch, width, dtype):
         pytest.param(3, 2, False, torch.bfloat16, id="edge-width2-bf16"),
         pytest.param(3, 3, False, torch.bfloat16, id="edge-width3-bf16"),
         pytest.param(65, 4, False, torch.bfloat16, id="edge-batch-tail-b65"),
+        pytest.param(1, 5, False, torch.bfloat16, id="edge-first-wide-window"),
+        pytest.param(
+            1, 6, False, torch.bfloat16, id="qwen3-8-flash-next-verify-b1-w6-bf16"
+        ),
+        pytest.param(3, 7, False, torch.float16, id="edge-aligned-history-w7"),
+        pytest.param(1, 8, False, torch.bfloat16, id="edge-max-width-b1"),
+        pytest.param(8, 8, False, torch.bfloat16, id="edge-max-width-b8"),
         pytest.param(1, 1, True, torch.float16, id="edge-width1-fp16"),
         pytest.param(3, 2, False, torch.float16, id="edge-width2-fp16"),
         pytest.param(3, 3, False, torch.float16, id="edge-width3-fp16"),
@@ -104,6 +111,10 @@ def test_short_conv_accuracy(batch, width, single, dtype):
         pytest.param(
             1, 4, False, torch.bfloat16, id="qwen3-8-flash-next-verify-b1-w4-bf16"
         ),
+        pytest.param(
+            1, 6, False, torch.bfloat16, id="qwen3-8-flash-next-verify-b1-w6-bf16"
+        ),
+        pytest.param(8, 8, False, torch.bfloat16, id="edge-max-width-graph"),
     ],
 )
 def test_short_conv_graph_updates(batch, width, single, dtype):
@@ -119,7 +130,7 @@ def test_short_conv_graph_updates(batch, width, single, dtype):
 
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(
-    "bad", ["dtype", "channels", "dilation", "width", "layout", "single"]
+    "bad", ["dtype", "channels", "dilation", "width", "too_wide", "layout", "single"]
 )
 def test_short_conv_rejects_metadata(bad):
     x, weight, dilation = generate_data(1, 4, torch.bfloat16)
@@ -132,6 +143,8 @@ def test_short_conv_rejects_metadata(bad):
         dilation = 1
     elif bad == "width":
         x = x[:, :, :9].contiguous()
+    elif bad == "too_wide":
+        x, weight, dilation = generate_data(1, 9, torch.bfloat16)
     elif bad == "layout":
         x = torch.stack((x, x), -1)[..., 0]
     elif bad == "single":
