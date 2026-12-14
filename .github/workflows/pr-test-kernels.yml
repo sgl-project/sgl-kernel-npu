@@ -272,8 +272,6 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
-      skip_tests: |
-        9.2.0|950|tests/python/operators/mem_cache/test_kpool_assemble_softmax_rotate_write_cache.py
 
   test-multimodal-ops:
     needs: [get-changed-files, build-kernel-wheel]
