@@ -125,7 +125,11 @@ def test_lightning_indexer_metadata(nq):
         cmp_ratio=1,
         impl=executor.impl,
     )
-    assert metadata.dtype == torch.int32 and metadata.shape == (2048,)
+    props = torch.npu.get_device_properties(metadata.device)
+    expected_size = (
+        (8 * (props.cube_core_num + props.vector_core_num) + 1023) // 1024
+    ) * 1024
+    assert metadata.dtype == torch.int32 and metadata.shape == (expected_size,)
     check_operator(lightning_indexer_v2, args, dict(mask_mode=3, metadata=metadata))
 
 

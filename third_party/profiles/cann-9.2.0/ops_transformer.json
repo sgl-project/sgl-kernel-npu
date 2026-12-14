@@ -6,7 +6,7 @@
     "arch35": ["flash_mla", "flash_mla_metadata", "mhc_pre_sinkhorn", "mhc_post", "generic_block_sparse_attention", "generic_block_sparse_attention_metadata", "lightning_indexer_v2", "lightning_indexer_v2_metadata"]
   },
   "repository": "https://gitcode.com/cann/ops-transformer.git",
-  "commit": "d2f3da154d26a02e220dbd224f74dd1e5368b925",
+  "commit": "525196cfc19a1592d307bb8e8822f67085aafac5",
   "commands": [
     ["bash", "build.sh", "--pkg", "--soc={soc}", "--vendor_name={vendor_name}", "--ops={ops}", "-j{jobs}"],
     ["bash", "build.sh", "--torch_extension", "--ops={ops}", "--vendor_name={vendor_name}"]

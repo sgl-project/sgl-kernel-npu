@@ -44,7 +44,7 @@ def lightning_indexer_v2_metadata(
 
 The metadata operator uses each sample's sequence lengths and the query and key head counts to determine which parts of Q and K each core will process. Pass the result as `metadata` to [lightning_indexer_v2](lightning_indexer_v2.md).
 
-Layers with the same sequence lengths and scheduling parameters can reuse the result. For the main CANN operator, `metadata` is required on arch35 and optional on arch22.
+Layers with the same sequence lengths and scheduling parameters can reuse the result. For the main CANN operator, `metadata` is required on arch35 and optional on arch22. On arch22, passing it enables the fast path for eligible inputs when candidate block selection is disabled.
 
 ## Parameters and return value
 
@@ -78,7 +78,9 @@ Layers with the same sequence lengths and scheduling parameters can reuse the re
 
 | Return value | Type / shape | Description |
 | --- | --- | --- |
-| metadata | int32 `[2048]` | Contiguous tensor on the same NPU as the inputs. Pass it unchanged to the main operator |
+| metadata | 1D int32 tensor | Contiguous tensor on the same NPU as the inputs. Pass it unchanged to the main operator |
+
+The element count is `8 * (cube_core_num + vector_core_num)` for the device, rounded up to a multiple of 1024.
 
 ## cann_ops_transformers_cann920 backend
 

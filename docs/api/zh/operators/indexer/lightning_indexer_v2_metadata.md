@@ -44,7 +44,7 @@ def lightning_indexer_v2_metadata(
 
 根据每个样本的序列长度、Q 和 K 的头数等信息，提前算好每个核负责哪部分 Q 和 K。把结果传给主算子 [lightning_indexer_v2](lightning_indexer_v2.md) 的 `metadata` 参数。
 
-序列长度和其他分核参数相同的层可以复用同一份结果。CANN 主算子在 arch35 上必须传入 `metadata`，在 arch22 上可以省略。
+序列长度和其他分核参数相同的层可以复用同一份结果。CANN 主算子在 arch35 上必须传入 `metadata`，在 arch22 上可以省略。arch22 未开启候选块模式且输入满足条件时，传入 `metadata` 可启用快速路径。
 
 ## 参数与返回值
 
@@ -78,7 +78,9 @@ def lightning_indexer_v2_metadata(
 
 | 返回值 | 类型 / shape | 说明 |
 | --- | --- | --- |
-| metadata | int32 `[2048]` | 与输入位于同一 NPU 上的连续张量。请原样传给主算子 |
+| metadata | 一维 int32 张量 | 与输入位于同一 NPU 上的连续张量。请原样传给主算子 |
+
+元素个数由设备核数决定，将 `8 * (cube_core_num + vector_core_num)` 向上取整到 1024 的倍数。
 
 ## cann_ops_transformers_cann920 后端
 

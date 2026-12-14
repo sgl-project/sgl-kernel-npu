@@ -92,7 +92,8 @@ def lightning_indexer_v2(
         block_table (Tensor | None): Int32 [B,max_pages], required for PA_BBND.
         output_idx_offset (Tensor | None): Reserved, must be None.
         metadata (Tensor | None): 1D int32 schedule from lightning_indexer_v2_metadata.
-            CANN requires it on arch35 and accepts None on arch22.
+            Required on arch35 and optional on arch22. On arch22 it enables
+            the fast path for eligible non-candidate calls.
         max_seqlen_q (int): Reserved, must remain -1.
         layout_q (str): BSND or TND; defaults to BSND.
         layout_k (str): BSND, TND or PA_BBND; defaults to BSND.

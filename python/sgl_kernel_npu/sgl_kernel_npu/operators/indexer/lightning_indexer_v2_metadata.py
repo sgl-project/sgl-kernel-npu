@@ -47,6 +47,8 @@ def lightning_indexer_v2_metadata(
     """Build a 1D int32 schedule for lightning_indexer_v2.
 
     The default auto implementation uses bundled CANN 9.2.0 operators.
+    The main operator requires this schedule on arch35. On arch22 it is
+    optional and enables the fast path for eligible non-candidate calls.
 
     Args:
         num_heads_q (int): Number of query heads, in 1..64.

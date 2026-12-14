@@ -72,7 +72,7 @@ score[j] = sum_h w[h] * relu(dot(q[h], k[j, 0]))
 | cmp_residual_k | int32 `[B]` | None | 每个样本压缩前的 K 长度除以 `cmp_ratio` 的余数 |
 | block_table | int32 `[B,max_pages]` | None | 每个样本的 K 页表，PA_BBND 必传且不能为空。`max_pages` 至少为本批最长 K 序列所需的页数 |
 | output_idx_offset | int32 `[B,Q,1]` 或 `[Tq,1]` | None | 输出下标的偏移量，当前接口只接受 None |
-| metadata | int32 `[2048]` | None | 请原样传入 [lightning_indexer_v2_metadata](lightning_indexer_v2_metadata.md) 的返回值 |
+| metadata | 一维 int32 张量 | None | 请原样传入 [lightning_indexer_v2_metadata](lightning_indexer_v2_metadata.md) 的返回值 |
 | max_seqlen_q | int | -1 | Q 的最大序列长度，当前主算子只接受 -1 |
 | layout_q / layout_k | str | BSND / BSND | 分别指定 q 和 k 的布局，取值见上方 q、k 两行 |
 | mask_mode | int | 0 | 0 不加掩码，3 使用右下对齐的因果掩码 |
@@ -117,7 +117,7 @@ score[j] = sum_h w[h] * relu(dot(q[h], k[j, 0]))
 
 | 参数 | arch22 | arch35 |
 | --- | --- | --- |
-| metadata | 可省略 | 必传 |
+| metadata | 可省略。未开启候选块模式且输入满足条件时，传入可启用快速路径 | 必传 |
 | BSND 下的 cu_seqlens_q | 可省略，也可按样本传有效长度。例如长度为 3 和 5 时传 `[0, 3, 5]` | 必须省略 |
 | candidate_topk_blocks | 可开启候选块模式 | 只接受 None 或 -1 |
 

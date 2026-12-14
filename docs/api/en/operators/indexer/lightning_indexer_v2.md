@@ -72,7 +72,7 @@ All tensors must be on the same device. `B` is the batch size. CANN requires `0 
 | cmp_residual_k | int32 `[B]` | None | Remainder when dividing each sample's uncompressed key length by `cmp_ratio` |
 | block_table | int32 `[B,max_pages]` | None | Key page table for each sample. PA_BBND requires a nonempty table. `max_pages` must cover all pages of the longest key sequence in the batch |
 | output_idx_offset | int32 `[B,Q,1]` or `[Tq,1]` | None | Offset added to output indices. This wrapper currently accepts only None |
-| metadata | int32 `[2048]` | None | Pass the output of [lightning_indexer_v2_metadata](lightning_indexer_v2_metadata.md) unchanged |
+| metadata | 1D int32 tensor | None | Pass the output of [lightning_indexer_v2_metadata](lightning_indexer_v2_metadata.md) unchanged |
 | max_seqlen_q | int | -1 | Maximum query length. The main operator currently accepts only -1 |
 | layout_q / layout_k | str | BSND / BSND | Layouts of q and k, respectively. See the q and k rows above for valid layouts |
 | mask_mode | int | 0 | 0 applies no mask. 3 applies a causal mask aligned to the bottom right |
@@ -117,7 +117,7 @@ With `candidate_topk_blocks=None`, the operator returns only the first two items
 
 | Parameter | arch22 | arch35 |
 | --- | --- | --- |
-| metadata | Optional | Required |
+| metadata | Optional. Passing it enables the fast path for eligible inputs when candidate block selection is disabled | Required |
 | cu_seqlens_q in BSND | Optional. Supply individual valid lengths after an initial zero. For example, for lengths 3 and 5, pass `[0, 3, 5]` | Must be omitted |
 | candidate_topk_blocks | Candidate block mode is available | Only None or -1 |
 
