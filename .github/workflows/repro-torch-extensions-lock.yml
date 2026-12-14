@@ -7,6 +7,7 @@ name: Repro TorchExtensions Lock (CANN 9.2.0, triton 3.6.0.post3)
 # A second variant exports TORCH_EXTENSIONS_DIR=/tmp/torch_extensions to validate the mitigation.
 # A second job re-runs attention/gdn/test_chunk_delta_h.py 5 rounds on A3/A5 to check whether the
 # Daily A3/CANN 9.2 chunk-tail precision failure is a flake or reproducible.
+# 2026-12-14 retry: the first A3 attempt failed in dependency install (pytorch index network error), not in tests.
 
 on:
   pull_request:
