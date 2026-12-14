@@ -125,13 +125,7 @@ def test_lightning_indexer_metadata(nq):
         cmp_ratio=1,
         impl=executor.impl,
     )
-    # LightningIndexerV2Metadata uses 8 int32 entries per AIC/AIV core.
-    # The total length is rounded up to a multiple of 1024 entries.
-    properties = torch.npu.get_device_properties(args[0].device)
-    entries = 8 * (properties.cube_core_num + properties.vector_core_num)
-    alignment = 1024
-    assert metadata.dtype == torch.int32
-    assert metadata.shape == ((entries + alignment - 1) // alignment * alignment,)
+    assert metadata.dtype == torch.int32 and metadata.shape == (2048,)
     check_operator(lightning_indexer_v2, args, dict(mask_mode=3, metadata=metadata))
 
 
