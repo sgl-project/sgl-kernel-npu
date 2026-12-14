@@ -91,41 +91,53 @@ def test_move_cache(shape, kda, transposed):
 
 
 @pytest.mark.parametrize(
-    "shape,dtype,skip",
+    "shape,dtype,first_step",
     [
+        pytest.param((30, 2, 4, 16, 128, 128, 1), torch.bfloat16, 2, id="one-request"),
+        pytest.param((18, 5, 4, 4, 64, 64, 4), torch.bfloat16, 2, id="small-batch"),
         pytest.param(
-            (30, 2, 4, 16, 128, 128, 1), torch.bfloat16, False, id="one-request"
+            (18, 66, 4, 4, 64, 64, 64),
+            torch.bfloat16,
+            None,
+            marks=pytest.mark.extra_checks,
+            id="batch64-bf16",
         ),
-        pytest.param((18, 5, 4, 4, 64, 64, 4), torch.bfloat16, False, id="small-batch"),
+        pytest.param(
+            (18, 66, 4, 4, 64, 64, 64),
+            torch.float32,
+            None,
+            marks=pytest.mark.extra_checks,
+            id="batch64-fp32",
+        ),
         pytest.param(
             (37, 4, 3, 3, 64, 64, 3),
             torch.float32,
-            True,
+            -1,
             marks=pytest.mark.extra_checks,
             id="uneven-layers-mixed-steps",
         ),
         pytest.param(
             (2, 2, 2, 4, 64, 64, 1),
             torch.bfloat16,
-            True,
+            -1,
             marks=pytest.mark.extra_checks,
             id="skip-only-request",
         ),
         pytest.param(
             (3, 1, 2, 4, 64, 64, 0),
             torch.bfloat16,
-            False,
+            None,
             marks=pytest.mark.extra_checks,
             id="empty-batch",
         ),
     ],
 )
-def test_layer_parallel_writeback(shape, dtype, skip):
+def test_layer_parallel_writeback(shape, dtype, first_step):
     from sgl_kernel_npu.operators.mamba import move_intermediate_cache
 
     dst, src, dst_idx, src_idx, last = generate_move_data(shape, False, dtype)
-    if last.numel():
-        last[0] = -1 if skip else 2
+    if first_step is not None:
+        last[0] = first_step
     executor = check_accuracy(
         move_intermediate_cache,
         kwargs={
@@ -139,7 +151,7 @@ def test_layer_parallel_writeback(shape, dtype, skip):
         standard={str(dtype): AccuracyStandard(0, 0)},
     )
     assert executor() is dst
-    check_performance(executor, enable_perf=not skip and shape[-1] > 0)
+    check_performance(executor, enable_perf=first_step != -1 and shape[-1] > 0)
 
 
 def generate_rollback_data(shape, transposed):
