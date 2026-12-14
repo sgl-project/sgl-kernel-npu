@@ -180,7 +180,11 @@ def test_sparse_flash_attention_layouts(
     )
 
 
-def test_sparse_flash_attention_coalesced_kv_rows():
+@pytest.mark.parametrize(
+    "q_len,capacity,page_size,heads",
+    [(1, 64, 16, 4), (5, 2051, 128, 8), (6, 257, 64, 8)],
+)
+def test_sparse_flash_attention_coalesced_kv_rows(q_len, capacity, page_size, heads):
     import torch_npu
     from sgl_kernel_npu.operators.attention import sparse_flash_attention
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
@@ -190,26 +194,31 @@ def test_sparse_flash_attention_coalesced_kv_rows():
 
     generator = torch.Generator(device="cpu").manual_seed(20261211)
     dtype = torch.bfloat16
-    query = _randn(generator, (2, 5, 8, NOPE_DIM), dtype, 0.1)
-    key = _randn(generator, (17, 128, 1, NOPE_DIM), dtype, 0.5)
-    indices = torch.full((2, 5, 1, 2051), -1, dtype=torch.int32)
-    indices[0] = torch.arange(2051, dtype=torch.int32)
+    query = _randn(generator, (2, q_len, heads, NOPE_DIM), dtype, 0.1)
+    blocks = (capacity + 125 + page_size - 1) // page_size
+    key = _randn(generator, (blocks, page_size, 1, NOPE_DIM), dtype, 0.5)
+    indices = torch.full((2, q_len, 1, capacity), -1, dtype=torch.int32)
+    indices[0] = torch.arange(capacity, dtype=torch.int32)
     # Start near a page boundary and leave an odd tail. A descending pair
     # exercises the original pair-copy path between contiguous runs.
-    indices[1, :, :, :2047] = torch.arange(125, 2172, dtype=torch.int32)
+    indices[1, :, :, : capacity - 4] = torch.arange(
+        125, 125 + capacity - 4, dtype=torch.int32
+    )
     indices[1, :, :, 20:22] = indices[1, :, :, 20:22].flip(-1)
-    table = torch.stack((torch.arange(17), torch.arange(16, -1, -1)))
+    table = torch.stack((torch.arange(blocks), torch.arange(blocks - 1, -1, -1)))
     inputs = dict(
         query=query,
         key=key,
         value=key,
-        query_rope=query.new_zeros((2, 5, 8, ROPE_DIM)),
-        key_rope=key.new_zeros((17, 128, 1, ROPE_DIM)),
+        query_rope=query.new_zeros((2, q_len, heads, ROPE_DIM)),
+        key_rope=key.new_zeros((blocks, page_size, 1, ROPE_DIM)),
         sparse_indices=indices.npu(),
         scale_value=1.0 / math.sqrt(NOPE_DIM),
         block_table=table.to(torch.int32).npu(),
-        actual_seq_lengths_query=torch.tensor([5, 5], dtype=torch.int32).npu(),
-        actual_seq_lengths_kv=torch.tensor([2176, 2176], dtype=torch.int32).npu(),
+        actual_seq_lengths_query=torch.tensor([q_len, q_len], dtype=torch.int32).npu(),
+        actual_seq_lengths_kv=torch.tensor(
+            [blocks * page_size] * 2, dtype=torch.int32
+        ).npu(),
         layout_query="BSND",
         layout_kv="PA_BSND",
         sparse_mode=3,
@@ -218,6 +227,17 @@ def test_sparse_flash_attention_coalesced_kv_rows():
     expected = torch_npu.npu_sparse_flash_attention(**inputs)[0]
     actual = sparse_flash_attention(**inputs, impl="ascendc")[0]
     assert torch.equal(actual.cpu().view(torch.uint8), expected.cpu().view(torch.uint8))
+
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        captured = sparse_flash_attention(**inputs, impl="ascendc")[0]
+    # Reuse the graph-bound index buffer with a different request order.
+    inputs["sparse_indices"].copy_(inputs["sparse_indices"].flip(0))
+    expected = torch_npu.npu_sparse_flash_attention(**inputs)[0]
+    graph.replay()
+    assert torch.equal(
+        captured.cpu().view(torch.uint8), expected.cpu().view(torch.uint8)
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])

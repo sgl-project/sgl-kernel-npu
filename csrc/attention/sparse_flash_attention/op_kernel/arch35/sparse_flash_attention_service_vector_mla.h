@@ -46,7 +46,6 @@ public:
     /* =================编译期常量的基本块信息================= */
     static constexpr uint32_t s1BaseSize = 64;
     static constexpr uint32_t s2BaseSize = 128;
-    static constexpr uint32_t coalescedKvPageSize = 128;
     static constexpr uint32_t vec1Srcstride = (s1BaseSize >> 1) + 1;
     static constexpr uint32_t dVTemplateType = 512;
     static constexpr uint32_t dTemplateAlign64 = Align64Func(dVTemplateType);
@@ -310,7 +309,7 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline uint32_t SFAVectorService<TEMPLATE_AR
         return 0;
     }
     // A run must stay on one physical page and preserve the order of every native pair.
-    const uint32_t rowsOnPage = coalescedKvPageSize - static_cast<uint32_t>(first) % coalescedKvPageSize;
+    const uint32_t rowsOnPage = blockSize - static_cast<uint32_t>(first) % blockSize;
     const uint32_t limit = Min(available, rowsOnPage);
     uint32_t rows = 0;
     for (; rows + 4 <= limit; rows += 4) {
@@ -529,11 +528,10 @@ SFAVectorService<TEMPLATE_ARGS>::ProcessSparseKv(Buffer<BufferType::L1, SyncType
     }
     constexpr bool canCoalesce = isPa && !IS_SPLIT_G && !kPackedKv &&
                                  LAYOUT_T == SFA_LAYOUT::BSND && std::is_same_v<KV_T, bfloat16_t>;
-    const bool coalesce = canCoalesce && constInfo.sparseMode == 3 && constInfo.gSize == 8 &&
-                          constInfo.s1Size == 5 && constInfo.sparseBlockSize == 1 &&
-                          constInfo.sparseBlockCount == 2051 && constInfo.dSizeNope == 512 &&
-                          constInfo.dSizeRope == 64 && blockSize == coalescedKvPageSize && runInfo.s2StartIdx == 0 &&
-                          runInfo.s2RealSize == 128;
+    // Wider head groups need separate baseline-vs-candidate validation.
+    const bool coalesce = canCoalesce && constInfo.gSize <= 8 && constInfo.sparseMode == 3 && constInfo.sparseBlockSize == 1 &&
+                          constInfo.dSizeNope == 512 && constInfo.dSizeRope == 64 && blockSize > 0 &&
+                          runInfo.s2StartIdx == 0;
     const int64_t tileStart = runInfo.s2LoopCount * constInfo.s2BaseSize;
     const int64_t indexBase =
         (runInfo.boIdx * constInfo.s1Size + runInfo.s1oIdx) * constInfo.sparseBlockCount + tileStart;
