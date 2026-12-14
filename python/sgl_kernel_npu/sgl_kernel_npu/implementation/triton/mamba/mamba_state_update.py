@@ -39,7 +39,6 @@ def move_cache_dynamic_last_kernel_h_block(
     H_BLOCK_SIZE: tl.constexpr,
     BLOCK_V: tl.constexpr,  # Block size for dim_v
     BLOCK_K: tl.constexpr,  # Block size for dim_k
-    LAYER_SPLITS: tl.constexpr = 1,
 ):
     valid_id = tl.program_id(0)
 
@@ -53,9 +52,8 @@ def move_cache_dynamic_last_kernel_h_block(
     v_offsets = tl.arange(0, BLOCK_V)
     k_offsets = tl.arange(0, BLOCK_K)
 
-    # Programs for the same request own disjoint layers.
-    first_layer = tl.program_id(1) if LAYER_SPLITS > 1 else 0
-    for l in range(first_layer, num_layers, LAYER_SPLITS):
+    # Read the layer stride from the grid to avoid specializing on the batch size.
+    for l in range(tl.program_id(1), num_layers, tl.num_programs(1)):
         src_base_addr = (
             src_cache_ptr
             + tl.cast(l, tl.int64) * layer_stride
@@ -150,7 +148,6 @@ def move_intermediate_cache(
         dim_v=V,
         dim_k=K,
         num_layers=L,
-        LAYER_SPLITS=layer_splits,
         H_BLOCK_SIZE=h_block_size,  # Process 2 h elements per block
         BLOCK_V=triton.next_power_of_2(V),  # Block size for dim_v
         BLOCK_K=triton.next_power_of_2(K),  # Block size for dim_k
