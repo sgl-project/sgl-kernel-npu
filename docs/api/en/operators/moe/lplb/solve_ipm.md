@@ -69,7 +69,7 @@ All tensors must be on the same NPU device and contiguous.
 
 ## triton_cann920 backend
 
-- Same algorithm and contract as `triton`, but the forward and backward elimination sweeps are fully unrolled with `tl.static_range` and the launcher is cached, which is cheap to compile on CANN 9.2.x.
+- Same algorithm and contract as `triton`, but the forward and backward elimination sweeps stay rolled with `tl.range` and the launcher is cached. Unrolling the 48-step sweeps with `tl.static_range` makes Triton-Ascend compilation of the 48x82 production shape take tens of minutes instead of a few seconds.
 - `auto` selects this backend on CANN 9.2.x; an explicit request on another release is rejected before launch.
 - The same resident and broadcast tile budget checks run before launch.
 
