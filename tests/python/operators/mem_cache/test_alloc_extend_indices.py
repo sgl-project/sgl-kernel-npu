@@ -89,6 +89,98 @@ def test_alloc_extend_indices(page_size, batch, dtype):
     check_performance(executor, enable_perf=(page_size, batch) in perf_shape)
 
 
+@pytest.mark.parametrize("page_size", [16, 128], ids=["page-16", "page-128"])
+@pytest.mark.parametrize(
+    "batch",
+    [
+        pytest.param(255, id="rows-255"),
+        pytest.param(256, id="rows-256"),
+        pytest.param(257, id="rows-257"),
+    ],
+)
+def test_alloc_extend_indices_block_bs_boundaries(page_size, batch):
+    """Verify BLOCK_BS=256 prefix-sum loop across 255/256/257 mixed requests."""
+    from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
+
+    _, impl_ref = get_test_impls()
+    prefix, extend, last = [], [], []
+    for i in range(batch):
+        mode = i % 7
+        if mode == 0:
+            # Zero growth from empty prefix.
+            p, e = 0, 0
+        elif mode == 1:
+            # Zero growth from partial existing page.
+            p, e = page_size // 2 + 1, 0
+        elif mode == 2:
+            # Existing-page tail only (no new page allocation).
+            p, e = page_size // 2, min(3, page_size - page_size // 2)
+        elif mode == 3:
+            # Existing-page tail filling exactly to page boundary (no new page).
+            p, e = page_size - 2, 2
+        elif mode == 4:
+            # Existing-page tail + new full page + new partial page (2 new pages).
+            p, e = page_size - 1, 1 + page_size + 3
+        elif mode == 5:
+            # Empty prefix allocating one partial new page.
+            p, e = 0, 5
+        else:
+            # Exact page boundary allocating two full new pages.
+            p, e = page_size, 2 * page_size
+        prefix.append(p)
+        extend.append(e)
+        last.append((1000 + 3 * i) * page_size + (p - 1) % page_size if p > 0 else -1)
+
+    new_pages_per_req = [
+        (p + e + page_size - 1) // page_size - (p + page_size - 1) // page_size
+        for p, e in zip(prefix, extend)
+    ]
+    total_new_pages = sum(new_pages_per_req)
+    # Use unique, non-sequential free-page IDs disjoint from existing last_loc pages.
+    free_page_ids = [50000 + 5 * k for k in range(total_new_pages)]
+
+    pre = torch.tensor(prefix, dtype=torch.int64)
+    seq = torch.tensor([p + e for p, e in zip(prefix, extend)], dtype=torch.int64)
+    last_t = torch.tensor(last, dtype=torch.int64)
+    free_t = torch.tensor(free_page_ids, dtype=torch.int64)
+    out = torch.full((sum(extend),), -1, dtype=torch.int64)
+
+    check_accuracy(
+        alloc_extend_indices,
+        args=(pre, seq, last_t, free_t, page_size),
+        kwargs={"out_indices": out, "max_num_extend_tokens": max(extend)},
+        impl="triton",
+        impl_ref=impl_ref,
+        mutable_kwargs=("out_indices",),
+    )
+
+    if get_skip_acc_check():
+        return
+
+    # Explicitly verify each request's token slice and free-page offset.
+    out_list = out.cpu().tolist()
+    tok_cursor = 0
+    page_cursor = 0
+    for i, (p, e, loc, n_new) in enumerate(
+        zip(prefix, extend, last, new_pages_per_req)
+    ):
+        old_tail = min(e, (-p) % page_size)
+        rem = e - old_tail
+        expected = [loc + 1 + j for j in range(old_tail)]
+        expected.extend(
+            free_page_ids[page_cursor + j // page_size] * page_size + j % page_size
+            for j in range(rem)
+        )
+        assert out_list[tok_cursor : tok_cursor + e] == expected, (
+            f"Mismatch at row {i} (batch={batch}, page_size={page_size}, "
+            f"tok_cursor={tok_cursor}, page_cursor={page_cursor})"
+        )
+        tok_cursor += e
+        page_cursor += n_new
+    assert tok_cursor == len(out_list)
+    assert page_cursor == total_new_pages
+
+
 @pytest.mark.parametrize(
     "page_size,batch",
     [pytest.param(96, 4, id="page-96"), pytest.param(128, 17, id="serving-page-128")],
