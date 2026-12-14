@@ -1,6 +1,6 @@
 # generic_block_sparse_attention
 
-上游接口见 CANN PyTorch 文档，分别对应 [9.2.0 随包编译的版本](https://gitcode.com/cann/ops-transformer/blob/0a67a402de04fd451a6537883bdb214e4fb49bfb/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) 和 [9.3.0 系统版本](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md)。
+上游接口见 CANN PyTorch 文档，分别对应 [9.2.0 随包编译的版本](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) 和 [9.3.0 系统版本](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md)。
 
 ## 芯片支持
 
@@ -82,7 +82,7 @@ lse = logsumexp(scores, dim=-1)
 | q_dequant_scale, k_dequant_scale, v_dequant_scale | Tensor | None | Q、K、V 的反量化乘数，见量化表 |
 | p_quant_scale | fp32 `[1]` | None | 概率量化乘数。模式 7 必传，模式 6 默认 16，其余省略 |
 | cu_seqlens_q, cu_seqlens_kv | int64 `[B+1]` | None | 对应的 TND 布局必传。从 0 开始的存储长度前缀和，末项为总行数。分页 KV 不传 `cu_seqlens_kv` |
-| seqused_q, seqused_kv | int32 `[B]` | None | 每个请求的有效长度。BSND、BNSD 必传，TND 可选。分页 KV 必传 `seqused_kv` |
+| seqused_q, seqused_kv | int32 `[B]` | None | 每个请求的有效长度。BSND、BNSD 必传，TND 可选，但在 CANN 9.2.0 上使用 TND 和 INT8（`quant_mode=7`）时，`seqused_q` 必须为 `None`。分页 KV 必传 `seqused_kv` |
 | block_table | int32 `[B,max_pages]` | None | 分页 KV 必传，每行将逻辑页号映射到物理页号。其他布局省略 |
 | layout_q | str | TND | Q 布局，可选 TND、BSND、BNSD |
 | layout_kv | str | PA_BBND | 与 Q 相同，或分页布局 PA_BBND、PA_BNBD |
@@ -122,14 +122,14 @@ Q 和非分页 KV 必须连续。分页 KV 只有第 0 维可以不连续。每�
 
 ### 量化说明
 
-量化输入必须指定输出类型。以下列出各模式的主要差异，完整布局、尺度和舍入约束见 [CANN 量化说明](https://gitcode.com/cann/ops-transformer/blob/0a67a402de04fd451a6537883bdb214e4fb49bfb/attention/generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md)。
+量化输入必须指定输出类型。以下列出各模式的主要差异，完整布局、尺度和舍入约束见 [CANN 量化说明](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md)。
 
 | quant_mode | 架构 | 输入及尺度 |
 | --- | --- | --- |
 | 4 | arch35 | Q/K/V 为打包的 FP4，每字节两个值，末维 `D/2`。D 为 192 或 256。Q/K 使用 E8M0 尺度，形状为 `shape[:-1] + [D/64,2]`。V 按通道缩放 |
 | 5 | arch35 | FP8 E4M3，D 为 128，省略所有尺度。低精度模式仅支持 TND / PA_BBND，不输出 LSE |
 | 6 | arch35 | FP8 E4M3，Q/K 使用 E8M0 尺度，形状为 `shape[:-1] + [ceil(D/64),2]`。V 按通道缩放 |
-| 7 | arch22 | INT8，必须传入四个有限正 FP32 尺度张量。Q 为 `q.shape[:-1]`，K 在分页、TND、其他稠密布局分别为 `[P,Hkv,128]`、`[Hkv,Tkv]`、`[B,Hkv,Sk]`。V 为 `[Hkv,D]`，P 为 `[1]` |
+| 7 | arch22 | INT8，必须传入四个有限正 FP32 尺度张量。CANN 9.2.0 要求它们都连续。Q 为 `q.shape[:-1]`，K 在分页、TND、其他稠密布局分别为 `[P,Hkv,128]`、`[Hkv,Tkv]`、`[B,Hkv,Sk]`。V 为 `[Hkv,D]`，P 为 `[1]` |
 | 8 | arch35 | FP8 Q，打包的 FP4 K/V。D 为 128，块形状 `[1,128]`。仅传 K/V 的 BF16 尺度，将 K/V 的末维替换为 8 |
 
 模式 4、6、7、8 使用 `softmax_precision=0`。模式 4 和 6 的分页 V 尺度为 E8M0，PA_BBND 用 `[P,2,Hkv,D,2]`，PA_BNBD 用 `[P,Hkv,2,D,2]`。

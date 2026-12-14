@@ -2,7 +2,7 @@
 
 The CANN **9.2.0** backend is registered for arch22 and arch35.
 
-See [lightning_indexer_metadata in the CANN PyTorch API documentation](https://gitcode.com/cann/ops-transformer/blob/0a67a402de04fd451a6537883bdb214e4fb49bfb/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer_metadata).
+See [lightning_indexer_metadata in the CANN PyTorch API documentation](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer_metadata).
 
 ## Hardware support
 
@@ -78,7 +78,7 @@ Layers with the same sequence lengths and scheduling parameters can reuse the re
 
 | Return value | Type / shape | Description |
 | --- | --- | --- |
-| metadata | Contiguous 1D int32 tensor | Returned on the same NPU. CANN documents the shape as `[2048]`. The actual length may vary by device. Pass the tensor unchanged to the main operator without padding or truncating it |
+| metadata | int32 `[2048]` | Contiguous tensor on the same NPU as the inputs. Pass it unchanged to the main operator |
 
 ## cann_ops_transformers_cann920 backend
 

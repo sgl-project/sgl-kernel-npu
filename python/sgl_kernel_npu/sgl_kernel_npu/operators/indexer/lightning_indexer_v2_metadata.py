@@ -44,7 +44,7 @@ def lightning_indexer_v2_metadata(
     *,
     impl="auto"
 ):
-    """Build a 1D int32 schedule sized for the device's core counts.
+    """Build a 1D int32 schedule for lightning_indexer_v2.
 
     The default auto implementation uses bundled CANN 9.2.0 operators.
 

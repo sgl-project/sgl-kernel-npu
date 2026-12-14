@@ -2,7 +2,7 @@
 
 The CANN **9.2.0** backend is registered for arch22 and arch35.
 
-See [lightning_indexer in the CANN PyTorch API documentation](https://gitcode.com/cann/ops-transformer/blob/0a67a402de04fd451a6537883bdb214e4fb49bfb/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer).
+See [lightning_indexer in the CANN PyTorch API documentation](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer).
 
 ## Hardware support
 
@@ -72,7 +72,7 @@ All tensors must be on the same device. `B` is the batch size. CANN requires `0 
 | cmp_residual_k | int32 `[B]` | None | Remainder when dividing each sample's uncompressed key length by `cmp_ratio` |
 | block_table | int32 `[B,max_pages]` | None | Key page table for each sample. PA_BBND requires a nonempty table. `max_pages` must cover all pages of the longest key sequence in the batch |
 | output_idx_offset | int32 `[B,Q,1]` or `[Tq,1]` | None | Offset added to output indices. This wrapper currently accepts only None |
-| metadata | 1D int32 tensor | None | CANN documents the shape as `[2048]`. Pass the output of [lightning_indexer_v2_metadata](lightning_indexer_v2_metadata.md) unchanged |
+| metadata | int32 `[2048]` | None | Pass the output of [lightning_indexer_v2_metadata](lightning_indexer_v2_metadata.md) unchanged |
 | max_seqlen_q | int | -1 | Maximum query length. The main operator currently accepts only -1 |
 | layout_q / layout_k | str | BSND / BSND | Layouts of q and k, respectively. See the q and k rows above for valid layouts |
 | mask_mode | int | 0 | 0 applies no mask. 3 applies a causal mask aligned to the bottom right |

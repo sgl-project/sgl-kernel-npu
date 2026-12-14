@@ -2,7 +2,7 @@
 
 CANN **9.2.0** 后端已在 arch22 和 arch35 上注册。
 
-上游接口见 [CANN PyTorch 文档中的 lightning_indexer](https://gitcode.com/cann/ops-transformer/blob/0a67a402de04fd451a6537883bdb214e4fb49bfb/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer)。
+上游接口见 [CANN PyTorch 文档中的 lightning_indexer](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer)。
 
 ## 芯片支持
 
@@ -72,7 +72,7 @@ score[j] = sum_h w[h] * relu(dot(q[h], k[j, 0]))
 | cmp_residual_k | int32 `[B]` | None | 每个样本压缩前的 K 长度除以 `cmp_ratio` 的余数 |
 | block_table | int32 `[B,max_pages]` | None | 每个样本的 K 页表，PA_BBND 必传且不能为空。`max_pages` 至少为本批最长 K 序列所需的页数 |
 | output_idx_offset | int32 `[B,Q,1]` 或 `[Tq,1]` | None | 输出下标的偏移量，当前接口只接受 None |
-| metadata | 一维 int32 张量 | None | CANN 文档标注的形状为 `[2048]`。请原样传入 [lightning_indexer_v2_metadata](lightning_indexer_v2_metadata.md) 的返回值 |
+| metadata | int32 `[2048]` | None | 请原样传入 [lightning_indexer_v2_metadata](lightning_indexer_v2_metadata.md) 的返回值 |
 | max_seqlen_q | int | -1 | Q 的最大序列长度，当前主算子只接受 -1 |
 | layout_q / layout_k | str | BSND / BSND | 分别指定 q 和 k 的布局，取值见上方 q、k 两行 |
 | mask_mode | int | 0 | 0 不加掩码，3 使用右下对齐的因果掩码 |

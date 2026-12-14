@@ -2,7 +2,7 @@
 
 CANN **9.2.0** 后端已在 arch22 和 arch35 上注册。
 
-上游接口见 [CANN PyTorch 文档中的 lightning_indexer_metadata](https://gitcode.com/cann/ops-transformer/blob/0a67a402de04fd451a6537883bdb214e4fb49bfb/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer_metadata)。
+上游接口见 [CANN PyTorch 文档中的 lightning_indexer_metadata](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer_metadata)。
 
 ## 芯片支持
 
@@ -78,7 +78,7 @@ def lightning_indexer_v2_metadata(
 
 | 返回值 | 类型 / shape | 说明 |
 | --- | --- | --- |
-| metadata | 一维连续 int32 张量 | 位于同一 NPU 上。CANN 文档标注的形状为 `[2048]`。实际长度可能因设备而异，请将返回值原样传给主算子，无需自行补齐或截断 |
+| metadata | int32 `[2048]` | 与输入位于同一 NPU 上的连续张量。请原样传给主算子 |
 
 ## cann_ops_transformers_cann920 后端
 

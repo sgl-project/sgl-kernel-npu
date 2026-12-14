@@ -1,6 +1,6 @@
 # generic_block_sparse_attention
 
-See the CANN PyTorch API documentation for the [version bundled with the wheel on CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/0a67a402de04fd451a6537883bdb214e4fb49bfb/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) and the [system version on CANN 9.3.0](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md).
+See the CANN PyTorch API documentation for the [version bundled with the wheel on CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) and the [system version on CANN 9.3.0](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md).
 
 ## Hardware support
 
@@ -82,7 +82,7 @@ All tensors must be on the same device. B is the batch size. The query head coun
 | q_dequant_scale, k_dequant_scale, v_dequant_scale | Tensor | None | Dequantization multipliers for Q, K and V. See the quantization table |
 | p_quant_scale | fp32 `[1]` | None | Probability multiplier. Required for mode 7, defaults to 16 for mode 6. Omit otherwise |
 | cu_seqlens_q, cu_seqlens_kv | int64 `[B+1]` | None | Required for the corresponding TND layout. Cumulative storage lengths start at 0 and end at the total row count. Omit `cu_seqlens_kv` for paged KV |
-| seqused_q, seqused_kv | int32 `[B]` | None | Valid lengths per request. Required for BSND and BNSD, optional for TND. Paged KV requires `seqused_kv` |
+| seqused_q, seqused_kv | int32 `[B]` | None | Valid lengths per request. Required for BSND and BNSD, optional for TND. On CANN 9.2.0, TND queries with INT8 (`quant_mode=7`) require `seqused_q=None`. Paged KV requires `seqused_kv` |
 | block_table | int32 `[B,max_pages]` | None | Required for paged KV. Each row maps logical pages to physical pages. Omit for dense KV |
 | layout_q | str | TND | Query layout, one of TND, BSND and BNSD |
 | layout_kv | str | PA_BBND | Same as Q, or PA_BBND or PA_BNBD for paged KV |
@@ -122,14 +122,14 @@ Q and dense KV must be contiguous. Only axis 0 of paged KV may be noncontiguous.
 
 ### Quantization modes
 
-Specify an output dtype for quantized inputs. The table summarizes the modes. See the [CANN quantization specification](https://gitcode.com/cann/ops-transformer/blob/0a67a402de04fd451a6537883bdb214e4fb49bfb/attention/generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md) for all layout, scale and rounding constraints.
+Specify an output dtype for quantized inputs. The table summarizes the modes. See the [CANN quantization specification](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md) for all layout, scale and rounding constraints.
 
 | quant_mode | Architecture | Inputs and scales |
 | --- | --- | --- |
 | 4 | arch35 | Packed FP4 Q/K/V with two values per byte and last dimension `D/2`. D is 192 or 256. Q/K use E8M0 scales of shape `shape[:-1] + [D/64,2]`. V uses per-channel scales |
 | 5 | arch35 | FP8 E4M3, D = 128. Omit all scales. Low precision supports only TND / PA_BBND without LSE |
 | 6 | arch35 | FP8 E4M3. Q/K use E8M0 scales of shape `shape[:-1] + [ceil(D/64),2]`. V uses per-channel scales |
-| 7 | arch22 | INT8. Provide all four scale tensors with finite positive FP32 values. Q uses `q.shape[:-1]`. K uses `[P,Hkv,128]` for paged KV, `[Hkv,Tkv]` for TND and `[B,Hkv,Sk]` for other dense layouts. V uses `[Hkv,D]` and P uses `[1]` |
+| 7 | arch22 | INT8. Provide all four scale tensors with finite positive FP32 values. CANN 9.2.0 requires all four tensors to be contiguous. Q uses `q.shape[:-1]`. K uses `[P,Hkv,128]` for paged KV, `[Hkv,Tkv]` for TND and `[B,Hkv,Sk]` for other dense layouts. V uses `[Hkv,D]` and P uses `[1]` |
 | 8 | arch35 | FP8 Q and packed FP4 K/V. D = 128 and block shape `[1,128]`. Only K/V use BF16 scales. Replace the last dimension of each K/V shape with 8 |
 
 Use `softmax_precision=0` for modes 4, 6, 7 and 8. For modes 4 and 6, paged V uses E8M0 scales of shape `[P,2,Hkv,D,2]` for PA_BBND or `[P,Hkv,2,D,2]` for PA_BNBD.

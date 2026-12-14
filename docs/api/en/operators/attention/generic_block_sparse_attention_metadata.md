@@ -1,6 +1,6 @@
 # generic_block_sparse_attention_metadata
 
-See the CANN PyTorch API documentation for the [version bundled with the wheel on CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/0a67a402de04fd451a6537883bdb214e4fb49bfb/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) and the [system version on CANN 9.3.0](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md).
+See the CANN PyTorch API documentation for the [version bundled with the wheel on CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) and the [system version on CANN 9.3.0](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md).
 
 ## Hardware support
 
@@ -64,7 +64,7 @@ All tensors must be on the same device. B is the batch size. The query head coun
 | head_dim | int | Required | Logical head dimension D, from 1 to 256 for unquantized inputs |
 | block_shape | list[int] `[X,Y]` | Required | X tokens per query block and Y tokens per KV block |
 | cu_seqlens_q, cu_seqlens_kv | int64 `[B+1]` | None | Required for the corresponding TND layout. Cumulative storage lengths start at 0 and end at the total row count. Omit `cu_seqlens_kv` for paged KV |
-| seqused_q, seqused_kv | int32 `[B]` | None | Valid lengths per request. Required for BSND and BNSD, optional for TND. Paged KV requires `seqused_kv` |
+| seqused_q, seqused_kv | int32 `[B]` | None | Valid lengths per request. Required for BSND and BNSD, optional for TND. On CANN 9.2.0, TND queries with INT8 (`quant_mode=7`) require `seqused_q=None`. Paged KV requires `seqused_kv` |
 | max_seqlen_q | int | -1 | Pass the stored Q length Sq for BSND or BNSD. Optional upper bound for TND |
 | max_seqlen_kv | int | -1 | KV length bound, either -1 or nonnegative. Supply valid lengths separately |
 | layout_q | str | TND | Query layout, one of TND, BSND and BNSD |
