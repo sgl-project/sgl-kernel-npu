@@ -14,7 +14,8 @@ _chunk_state_torch_native_fn = None
 def _chunk_state_triton(
     B, x, dt, dA_cumsum, seq_idx=None, states=None, states_in_fp32=True
 ):
-    assert states is None or states.stride(-1) == 1
+    if states is not None and states.stride(-1) != 1:
+        raise ValueError("Triton requires states to have unit last stride")
     global _chunk_state_triton_fn
     if _chunk_state_triton_fn is None:
         from ...implementation.triton.mamba.ssd_chunk_state import _chunk_state_fwd
@@ -87,8 +88,18 @@ def ssd_chunk_state_fwd(
         states_in_fp32 (bool): dtype of the allocated states. Default: True.
         impl (str): "auto", "triton" or "torch_native". Default: "auto".
     """
-    assert B.shape[:2] == x.shape[:2] and dA_cumsum.shape == dt.shape
-    assert x.shape[2] % B.shape[2] == 0
+    if x.ndim != 4 or B.ndim != 4 or B.shape[:2] != x.shape[:2]:
+        raise ValueError("B and x must be 4-D with matching batch and length")
+    batch, seqlen, heads, _ = x.shape
+    if not B.shape[2] or heads % B.shape[2]:
+        raise ValueError("B groups must divide heads")
+    if dt.ndim != 4 or dt.shape[:2] != (batch, heads) or dA_cumsum.shape != dt.shape:
+        raise ValueError("dt and dA_cumsum must match batch, heads and chunk layout")
+    nchunks, chunk_size = dt.shape[2:]
+    if chunk_size <= 0 or nchunks != (seqlen + chunk_size - 1) // chunk_size:
+        raise ValueError("dt must cover the input sequence with physical chunks")
+    if seq_idx is not None and seq_idx.shape != (batch, seqlen):
+        raise ValueError("seq_idx must match batch and length")
     if states is not None:
         expected = (x.shape[0], dt.shape[2], x.shape[2], x.shape[3], B.shape[3])
         if (

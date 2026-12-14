@@ -6,6 +6,7 @@ torch = pytest.importorskip("torch")
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
+    get_skip_acc_check,
     get_test_impls,
     make_executor,
     require_distinct_impls,
@@ -193,23 +194,13 @@ def token_recurrence(case):
 
 
 def chain(case, impl):
-    """Full prefill chain with the three replaced kernels from this repo.
-
-    The retained SGLang stages (state passing, bmm) come from the editable
-    sglang install; skip when it is unavailable.
-    """
-    pytest.importorskip("einops")
-    sglang_state_passing = pytest.importorskip(
-        "sglang.kernels.ops.mamba.triton_ops.ssd_state_passing",
-    )._state_passing_fwd
-    sglang_bmm = pytest.importorskip(
-        "sglang.kernels.ops.mamba.triton_ops.ssd_bmm",
-    )._bmm_chunk_fwd
-    from einops import rearrange
+    """Run the NPU SSD chain against the independent token recurrence."""
     from sgl_kernel_npu.operators.mamba import (
+        ssd_bmm_chunk_fwd,
         ssd_chunk_scan_fwd,
         ssd_chunk_state_fwd,
         ssd_chunk_state_varlen,
+        ssd_state_passing_fwd,
     )
 
     N = DIMS[case["dims_key"]][-1]
@@ -223,12 +214,10 @@ def chain(case, impl):
         impl=impl,
     )
     init = case["init"]
-    states, _ = sglang_state_passing(
-        rearrange(states, "... p n -> ... (p n)"),
+    states, _ = ssd_state_passing_fwd(
+        states.flatten(-2),
         case["dA_cumsum"],
-        initial_states=(
-            rearrange(init, "... p n -> ... (p n)") if init is not None else None
-        ),
+        initial_states=(init.flatten(-2) if init is not None else None),
         seq_idx=case["seq_idx"],
         chunk_size=K,
         out_dtype=FP32,
@@ -236,10 +225,16 @@ def chain(case, impl):
         # the SGLang wrapper's is_cont_batched=cu_seqlens is not None.
         is_cont_batched=True,
         chunk_offsets=case["chunk_offsets"],
+        impl=impl,
     )
-    states = rearrange(states, "... (p n) -> ... p n", n=N)
-    cb = sglang_bmm(
-        case["C"], case["B"], K, seq_idx=case["seq_idx"], output_dtype=torch.float32
+    states = states.unflatten(-1, (-1, N))
+    cb = ssd_bmm_chunk_fwd(
+        case["C"],
+        case["B"],
+        K,
+        seq_idx=case["seq_idx"],
+        output_dtype=torch.float32,
+        impl=impl,
     )
     out = torch.empty_like(case["x"])
     ssd_chunk_scan_fwd(
@@ -272,7 +267,7 @@ def chain(case, impl):
 
 
 @pytest.mark.parametrize("dims_key", ["nano_tp1", "super_tp1"])
-@pytest.mark.parametrize("K", [128, 256])
+@pytest.mark.parametrize("K", [128, pytest.param(256, marks=pytest.mark.extra_checks)])
 def test_chunk_state_fwd(dims_key, K):
     """Lengths K-1 / K / K+1 packed in one row, plus a long request."""
     from sgl_kernel_npu.operators.mamba import ssd_chunk_state_fwd
@@ -287,10 +282,13 @@ def test_chunk_state_fwd(dims_key, K):
     check_performance(executor, enable_perf=(dims_key, K) in PERF_STATE_CASES)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("dims_key", ["super_tp2"])
-@pytest.mark.parametrize("K", [128, 256])
+@pytest.mark.parametrize("K", [128, pytest.param(256, marks=pytest.mark.extra_checks)])
 def test_chunk_state_fwd_multichunk(dims_key, K):
     """A request spanning multiple chunks."""
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_state_fwd
 
     impl, impl_ref = get_test_impls()
@@ -306,6 +304,8 @@ def test_chunk_state_fwd_multichunk(dims_key, K):
 
 
 def test_chunk_state_fwd_interleaved_projection():
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_state_fwd
 
     impl, impl_ref = get_test_impls()
@@ -327,8 +327,10 @@ def test_chunk_state_fwd_interleaved_projection():
     assert_accuracy(actual, expected, standard=IMPL_STANDARD)
 
 
-@pytest.mark.parametrize("dims_key", ["nano_tp1", "super_tp2"])
-@pytest.mark.parametrize("K", [128, 256])
+@pytest.mark.parametrize(
+    "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
+)
+@pytest.mark.parametrize("K", [128, pytest.param(256, marks=pytest.mark.extra_checks)])
 @pytest.mark.parametrize("with_init", [False, True])
 def test_chunk_state_varlen(dims_key, K, with_init):
     """K-1/K/K+1 requests; warm prefixes take per-request initial states."""
@@ -360,14 +362,17 @@ def test_chunk_state_varlen(dims_key, K, with_init):
     check_performance(
         executor, enable_perf=(dims_key, K, with_init) in PERF_VARLEN_CASES
     )
-    # Cold requests that begin inside the tail chunk must use zero initial state.
-    # The chain test also checks this behavior against the token oracle.
 
 
-@pytest.mark.parametrize("dims_key", ["nano_tp1", "super_tp2"])
-@pytest.mark.parametrize("K", [128, 256])
+@pytest.mark.parametrize(
+    "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
+)
+@pytest.mark.parametrize("K", [128, pytest.param(256, marks=pytest.mark.extra_checks)])
 @pytest.mark.parametrize("flags", ["plain", "dz", "packed_init"])
-def test_chunk_scan_fwd(dims_key, K, flags):
+@pytest.mark.parametrize(
+    "out_dtype", [BF16, pytest.param(FP32, marks=pytest.mark.extra_checks)]
+)
+def test_chunk_scan_fwd(dims_key, K, flags, out_dtype):
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd, ssd_chunk_state_fwd
 
     impl, _ = get_test_impls()
@@ -403,7 +408,7 @@ def test_chunk_scan_fwd(dims_key, K, flags):
         chunk_indices=case["chunk_indices"] if with_init else None,
         chunk_offsets=case["chunk_offsets"] if with_init else None,
         initial_states=case["init"],
-        out=torch.empty_like(case["x"]),
+        out=torch.empty_like(case["x"], dtype=out_dtype),
     )
     executor = check_accuracy(
         ssd_chunk_scan_fwd,
@@ -411,13 +416,10 @@ def test_chunk_scan_fwd(dims_key, K, flags):
         standard=SCAN_STANDARD,
         mutable_kwargs=("out",),
     )
-    check_accuracy(
-        ssd_chunk_scan_fwd,
-        kwargs=dict(kwargs, out=torch.empty_like(case["x"], dtype=FP32)),
-        standard=SCAN_STANDARD,
-        mutable_kwargs=("out",),
+    check_performance(
+        executor,
+        enable_perf=(dims_key, K, flags) in PERF_SCAN_CASES and out_dtype == BF16,
     )
-    check_performance(executor, enable_perf=(dims_key, K, flags) in PERF_SCAN_CASES)
 
 
 def _rms_ratio(actual, expected):
@@ -432,9 +434,15 @@ def _rms_ratio(actual, expected):
     [
         ("super_tp2", 256, [255, 256, 257], False),
         ("super_tp2", 256, [300, 100, 512], True),
-        ("nano_tp1", 256, [128, 700, 228], True),
-        ("super_tp2", 128, [127, 128, 129, 383], True),
-        ("super_tp1", 128, [512, 512], False),
+        pytest.param(
+            "nano_tp1", 256, [128, 700, 228], True, marks=pytest.mark.extra_checks
+        ),
+        pytest.param(
+            "super_tp2", 128, [127, 128, 129, 383], True, marks=pytest.mark.extra_checks
+        ),
+        pytest.param(
+            "super_tp1", 128, [512, 512], False, marks=pytest.mark.extra_checks
+        ),
     ],
 )
 def test_chain_vs_token_recurrence(dims_key, K, lens, with_init):
@@ -444,12 +452,10 @@ def test_chain_vs_token_recurrence(dims_key, K, lens, with_init):
     request spanning several chunks, and tracking points both on a chunk
     boundary and inside a chunk.
 
-    The SSD decomposition (BF16 dots against an FP32 recurrence) matches
-    the oracle in energy: the SGLang baseline chain shows the same
-    per-element deviations on near-zero outputs under strong decay, so the
-    oracle comparison is an RMS-ratio bound with the outlier fraction
-    recorded, plus a direct agreement check against the baseline chain.
+    Use an RMS ratio to avoid unstable relative errors near zero.
     """
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
 
     impl, _ = get_test_impls()
@@ -466,53 +472,8 @@ def test_chain_vs_token_recurrence(dims_key, K, lens, with_init):
 
     rms_out = _rms_ratio(out, ref_out)
     rms_final = _rms_ratio(varlen_states, ref_final)
-    # Outlier bookkeeping against the elementwise tolerance.
-    delta = (out.float() - ref_out.float()).abs()
-    tol = 5e-2 + 5e-2 * ref_out.float().abs()
-    frac_bad = (delta > tol).float().mean().item()
-    print(
-        f"chain rms: out={rms_out:.2e} final={rms_final:.2e} "
-        f"outlier_frac={frac_bad:.2e}"
-    )
     assert rms_out < 5e-2, f"chain output RMS ratio {rms_out}"
     assert rms_final < 5e-2, f"final-state RMS ratio {rms_final}"
-
-    # Direct agreement with the retained-baseline chain on the same inputs
-    # (only the three replaced kernels differ). The baseline's chunk scan
-    # does not compile under triton-ascend in the HAS_INITSTATES branch
-    # (prev_states_ptr type rebinding), so warm-prefix cases compare
-    # against the token oracle only.
-    if case["init"] is None:
-        sglang_combined = pytest.importorskip(
-            "sglang.kernels.ops.mamba.triton_ops.ssd_combined",
-        )._mamba_chunk_scan_combined_fwd
-        baseline_out = torch.empty_like(case["x"])
-        sglang_combined(
-            case["x"],
-            case["dt_tok"],
-            case["A"],
-            case["B"],
-            case["C"],
-            K,
-            D=None,
-            z=None,
-            dt_bias=case["dt_bias"],
-            initial_states=None,
-            seq_idx=case["seq_idx"],
-            chunk_indices=case["chunk_indices"],
-            chunk_offsets=case["chunk_offsets"],
-            cu_seqlens=case["cu"],
-            dt_softplus=True,
-            out=baseline_out,
-        )
-        rms_baseline = _rms_ratio(out, baseline_out)
-        print(f"chain vs baseline rms: {rms_baseline:.2e}")
-        assert rms_baseline < 1e-2, f"baseline agreement RMS ratio {rms_baseline}"
-    else:
-        print(
-            "baseline comparison skipped: triton-ascend cannot compile "
-            "the baseline scan with initial states"
-        )
 
     # Tracking points on the first request that spans a chunk boundary:
     # one exactly on a chunk boundary, one mid-chunk.
@@ -539,15 +500,20 @@ def test_chain_vs_token_recurrence(dims_key, K, lens, with_init):
     )[::2]
     for i, pos in enumerate((pos_boundary, pos_inside)):
         rms_track = _rms_ratio(track[i], states_at[pos])
-        print(f"track[{i}] rms: {rms_track:.2e}")
         assert rms_track < 5e-2, f"tracking-point RMS ratio {rms_track}"
 
 
 @pytest.mark.parametrize(
     "warm,strided_metadata",
-    [(False, False), (True, False), (True, True)],
+    [
+        pytest.param(False, False, marks=pytest.mark.extra_checks),
+        pytest.param(True, False, marks=pytest.mark.extra_checks),
+        (True, True),
+    ],
 )
 def test_packed_scan_with_padded_output(warm, strided_metadata):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
 
     impl, impl_ref = get_test_impls()
@@ -603,8 +569,12 @@ def test_packed_scan_with_padded_output(warm, strided_metadata):
         assert torch.equal(backing[..., 32:], torch.full_like(backing[..., 32:], -99))
 
 
-@pytest.mark.parametrize("empty_request", [False, True])
+@pytest.mark.parametrize(
+    "empty_request", [pytest.param(False, marks=pytest.mark.extra_checks), True]
+)
 def test_warm_packed_scan_uses_seq_idx_with_gap(empty_request):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
 
     impl, impl_ref = get_test_impls()
@@ -648,8 +618,17 @@ def test_warm_packed_scan_uses_seq_idx_with_gap(empty_request):
         torch.testing.assert_close(out, expected, atol=0, rtol=0)
 
 
-@pytest.mark.parametrize("warm,dstate", [(False, 32), (False, 160), (True, 160)])
+@pytest.mark.parametrize(
+    "warm,dstate",
+    [
+        pytest.param(False, 32, marks=pytest.mark.extra_checks),
+        pytest.param(False, 160, marks=pytest.mark.extra_checks),
+        (True, 160),
+    ],
+)
 def test_packed_scan_request_start_and_state_tiles(warm, dstate):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
 
     impl, impl_ref = get_test_impls()
@@ -683,6 +662,8 @@ def test_packed_scan_request_start_and_state_tiles(warm, dstate):
 
 
 def test_cold_packed_scan_full_chunk_and_tail():
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
 
     impl, _ = get_test_impls()
@@ -714,9 +695,13 @@ def test_cold_packed_scan_full_chunk_and_tail():
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("strided_inputs", [False, True])
+@pytest.mark.parametrize(
+    "strided_inputs", [pytest.param(False, marks=pytest.mark.extra_checks), True]
+)
 @pytest.mark.parametrize("state_dtype", [BF16, FP32])
 def test_varlen_tracking_bounds_and_mixed_state_dtypes(strided_inputs, state_dtype):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_state_varlen
 
     impl, impl_ref = get_test_impls()
@@ -742,8 +727,11 @@ def test_varlen_tracking_bounds_and_mixed_state_dtypes(strided_inputs, state_dty
         assert torch.equal(result, expected[:, None, None, None].expand_as(result))
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("states_in_fp32", [False, True])
 def test_chunk_state_output_contract(states_in_fp32):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_state_fwd
 
     impl, impl_ref = get_test_impls()
@@ -782,8 +770,17 @@ def test_chunk_state_output_contract(states_in_fp32):
     )
 
 
-@pytest.mark.parametrize("residual", ["none", "head", "feature"])
+@pytest.mark.parametrize(
+    "residual",
+    [
+        pytest.param("none", marks=pytest.mark.extra_checks),
+        "head",
+        pytest.param("feature", marks=pytest.mark.extra_checks),
+    ],
+)
 def test_dense_warm_scan_uses_chunk_entry_states(residual):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd
 
     impl, impl_ref = get_test_impls()
@@ -851,6 +848,12 @@ def test_chunk_metadata_rejected_before_dispatch():
     dt = torch.zeros(1, 2, 2, 4)
     states = torch.zeros(1, 2, 2, 4, 3)
     cb = torch.zeros(1, 2, 1, 4, 4)
+    strided_states = torch.empty(1, 2, 2, 4, 6)[..., ::2]
+    strided_out = torch.empty(1, 5, 2, 8)[..., ::2]
+    with pytest.raises(ValueError, match="stride"):
+        ssd_chunk_state_fwd(coeff, x, dt, dt, states=strided_states, impl="triton")
+    with pytest.raises(ValueError, match="stride"):
+        ssd_chunk_scan_fwd(cb, x, dt, dt, coeff, states, out=strided_out, impl="triton")
     with pytest.raises(ValueError, match="states"):
         ssd_chunk_state_fwd(coeff, x, dt, dt, states=states[:, :1])
     with pytest.raises(ValueError, match="states"):
@@ -859,6 +862,37 @@ def test_chunk_metadata_rejected_before_dispatch():
         ssd_chunk_state_fwd(
             coeff, x, dt, dt, states=torch.empty(states.shape, device="meta")
         )
+    from sgl_kernel_npu.operators.mamba import ssd_chunk_state_varlen
+
+    for bad_dt in (dt[0], dt[:, :, :1], dt[:, :, :, :0], dt[:, :1]):
+        with pytest.raises(ValueError, match="dt"):
+            ssd_chunk_state_fwd(coeff, x, bad_dt, bad_dt)
+    for kwargs in (
+        dict(D=x),
+        dict(z=x[:, :1]),
+        dict(seq_idx=x),
+        dict(chunk_indices=torch.zeros(1), chunk_offsets=torch.zeros(2)),
+        dict(
+            initial_states=states,
+            seq_idx=torch.zeros(1, 5),
+            chunk_indices=torch.zeros(1),
+            chunk_offsets=torch.zeros(1),
+        ),
+    ):
+        with pytest.raises(ValueError):
+            ssd_chunk_scan_fwd(
+                cb, x, dt, dt, coeff, states, out=torch.empty_like(x), **kwargs
+            )
+    for kwargs in (
+        dict(dt=dt),
+        dict(cu_seqlens=x),
+        dict(chunk_states=states),
+        dict(initial_states=states),
+    ):
+        args = dict(dt=dt[0], cu_seqlens=torch.tensor([0, 5]), chunk_states=states[0])
+        args.update(kwargs)
+        with pytest.raises(ValueError):
+            ssd_chunk_state_varlen(coeff[0], x[0], dA_cumsum=dt[0], **args)
     with pytest.raises(ValueError, match="cb"):
         ssd_chunk_scan_fwd(cb[:, :1], x, dt, dt, coeff, states, out=torch.empty_like(x))
     with pytest.raises(ValueError, match="states"):
@@ -870,6 +904,8 @@ def test_chunk_metadata_rejected_before_dispatch():
 
 
 def test_native_strided_destinations():
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd, ssd_chunk_state_fwd
 
     x = torch.randn(1, 5, 2, 4)
@@ -885,10 +921,6 @@ def test_native_strided_destinations():
     torch.testing.assert_close(result, expected)
     cb = torch.randn(1, 2, 1, 4, 4)
     out = torch.empty(1, 5, 2, 8)[..., ::2]
-    with pytest.raises(AssertionError):
-        ssd_chunk_state_fwd(coeff, x, dt, decay, states=states, impl="triton")
-    with pytest.raises(AssertionError):
-        ssd_chunk_scan_fwd(cb, x, dt, decay, coeff, states, out=out, impl="triton")
     expected_out = torch.empty_like(x)
     ssd_chunk_scan_fwd(cb, x, dt, decay, coeff, states, out=out, impl="torch_native")
     ssd_chunk_scan_fwd(

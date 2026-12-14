@@ -23,7 +23,6 @@ def _chunk_state_varlen_kernel(
     hdim,
     dstate,
     chunk_size,
-    seqlen,
     nheads_ngroups_ratio,
     stride_x_seqlen,
     stride_x_head,
@@ -205,9 +204,6 @@ def chunk_state_varlen(
     batch = cu_seqlens.shape[0] - 1
     cu_seqlens = cu_seqlens.contiguous()
 
-    if initial_states is not None:
-        assert initial_states.shape == (batch, nheads, headdim, dstate)
-
     states = torch.empty(
         batch,
         nheads,
@@ -245,7 +241,6 @@ def chunk_state_varlen(
             headdim,
             dstate,
             chunk_size,
-            total_seqlen,
             nheads // ngroups,
             x.stride(0),
             x.stride(1),

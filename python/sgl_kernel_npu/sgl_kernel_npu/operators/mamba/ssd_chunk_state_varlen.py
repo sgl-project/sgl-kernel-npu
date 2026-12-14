@@ -75,8 +75,33 @@ def ssd_chunk_state_varlen(
         initial_states (Tensor, optional): [R, nheads, headdim, dstate].
         impl (str): "auto", "triton" or "torch_native". Default: "auto".
     """
-    assert B.shape[0] == x.shape[0] and dA_cumsum.shape == dt.shape
-    assert x.shape[1] % B.shape[1] == 0
+    if x.ndim != 3 or B.ndim != 3 or B.shape[0] != x.shape[0]:
+        raise ValueError("B and x must be 3-D with matching length")
+    length, heads, headdim = x.shape
+    if not B.shape[1] or heads % B.shape[1]:
+        raise ValueError("B groups must divide heads")
+    if (
+        dt.ndim != 3
+        or dt.shape[0] != heads
+        or dt.shape[-1] <= 0
+        or dA_cumsum.shape != dt.shape
+    ):
+        raise ValueError(
+            "dt and dA_cumsum must be [heads, chunks, positive chunk_size]"
+        )
+    _, nchunks, chunk_size = dt.shape
+    if nchunks != (length + chunk_size - 1) // chunk_size:
+        raise ValueError("dt must cover the input sequence with physical chunks")
+    state_shape = (heads, headdim, B.shape[2])
+    if chunk_states.shape != (nchunks, *state_shape):
+        raise ValueError("chunk_states must provide one state per chunk")
+    if cu_seqlens.ndim != 1 or not cu_seqlens.numel():
+        raise ValueError("cu_seqlens must be a nonempty vector")
+    if initial_states is not None and initial_states.shape != (
+        cu_seqlens.numel() - 1,
+        *state_shape,
+    ):
+        raise ValueError("initial_states must provide one state per request")
     return get_impl_by_name("mamba.ssd_chunk_state_varlen", impl)(
         _ensure_last_dim_contiguous(B),
         _ensure_last_dim_contiguous(x),

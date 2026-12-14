@@ -24,7 +24,8 @@ def _chunk_scan_triton(
     initial_states=None,
     out=None,
 ):
-    assert out is None or out.stride(-1) == 1
+    if out is not None and out.stride(-1) != 1:
+        raise ValueError("Triton requires out to have unit last stride")
     if initial_states is not None:
         chunk_indices = chunk_indices.contiguous()
         chunk_offsets = chunk_offsets.contiguous()
@@ -138,14 +139,35 @@ def ssd_chunk_scan_fwd(
         out (Tensor): Preallocated output with the same shape as x.
         impl (str): "auto", "triton" or "torch_native". Default: "auto".
     """
-    assert out is not None and out.shape == x.shape
-    assert (chunk_indices is None) == (chunk_offsets is None)
+    if x.ndim != 4 or C.ndim != 4 or C.shape[:2] != x.shape[:2]:
+        raise ValueError("C and x must be 4-D with matching batch and length")
+    batch, seqlen, heads, headdim = x.shape
+    if not C.shape[2] or heads % C.shape[2]:
+        raise ValueError("C groups must divide heads")
+    if out is None or out.shape != x.shape:
+        raise ValueError("out must be preallocated with the shape of x")
+    if z is not None and z.shape != x.shape:
+        raise ValueError("z must match x")
+    if D is not None and D.shape not in ((heads,), (heads, headdim)):
+        raise ValueError("D must be [heads] or [heads, headdim]")
+    if seq_idx is not None and seq_idx.shape != (batch, seqlen):
+        raise ValueError("seq_idx must match batch and length")
+    if (chunk_indices is None) != (chunk_offsets is None) or (
+        chunk_indices is not None
+        and (chunk_indices.ndim != 1 or chunk_indices.shape != chunk_offsets.shape)
+    ):
+        raise ValueError("chunk_indices and chunk_offsets must be equal-length vectors")
     if seq_idx is None and chunk_indices is None:
         initial_states = None
-    assert initial_states is None or (seq_idx is not None and chunk_offsets is not None)
-    assert C.shape[:2] == x.shape[:2] and dA_cumsum.shape == dt.shape
-    assert x.shape[2] % C.shape[2] == 0
-    batch, seqlen, heads, headdim = x.shape
+    if initial_states is not None:
+        if batch != 1 or seq_idx is None or chunk_offsets is None:
+            raise ValueError(
+                "packed initial_states require batch=1, seq_idx and chunk metadata"
+            )
+        if initial_states.shape[1:] != (heads, headdim, C.shape[3]):
+            raise ValueError("initial_states must match heads, headdim and dstate")
+    if dA_cumsum.shape != dt.shape:
+        raise ValueError("dA_cumsum must match dt")
     if dt.ndim != 4 or dt.shape[:2] != (batch, heads):
         raise ValueError("dt must match input batch and heads")
     nchunks, chunk_size = dt.shape[2:]
