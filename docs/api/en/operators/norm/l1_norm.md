@@ -44,7 +44,7 @@ The public entry point adds neither input validation nor contiguous copies. Trit
 ## triton backend
 
 - Uses `l1_norm_kernel` to sum and normalize each row, writing FP32 output.
-- The arch22 routing tests include 10 and 13 weights per token.
+- Unit tests cover selecting 10 or 13 experts per token to verify that weights are normalized correctly when the number of selected experts is not a power of two. Both cases passed on arch22 and arch35.
 
 ## torch_native backend
 
