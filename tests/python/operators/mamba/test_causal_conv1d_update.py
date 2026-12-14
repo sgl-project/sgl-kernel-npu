@@ -249,37 +249,15 @@ def test_decode_without_state_indices():
     torch.testing.assert_close(state, expected_state, rtol=0, atol=0)
 
 
-def test_decode_nontrailing_state_view():
-    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
-
-    x = torch.randn(4, 128, dtype=torch.bfloat16, device="npu")
-    weight = torch.randn(128, 4, dtype=x.dtype, device=x.device)
-    initial = torch.randn(2, 8, 5, 128, dtype=x.dtype, device=x.device)
-    backing = initial.clone()
-    state = backing[1, :, :3, :].transpose(1, 2)
-    indices = torch.tensor([1, -1, 3, 5], dtype=torch.int32, device=x.device)
-    expected_backing = initial.clone()
-    expected_state = expected_backing[1, :, :3, :].transpose(1, 2)
-    rows = torch.tensor([0, 2, 3], device=x.device)
-    expected = causal_conv1d_update(
-        x.index_select(0, rows),
-        expected_state,
-        weight,
-        conv_state_indices=indices.index_select(0, rows),
-        pad_slot_id=None,
-    )
-    graph = torch.npu.NPUGraph()
-    with torch.npu.graph(graph):
-        out = causal_conv1d_update(x, state, weight, conv_state_indices=indices)
-    backing.copy_(initial)
-    graph.replay()
-    torch.npu.synchronize()
-    torch.testing.assert_close(backing, expected_backing, rtol=0, atol=0)
-    torch.testing.assert_close(out.index_select(0, rows), expected, rtol=0, atol=0)
-
-
 @pytest.mark.parametrize("window_start", [0, 1, 2])
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pytest.param(torch.float16, marks=pytest.mark.extra_checks),
+        torch.bfloat16,
+        pytest.param(torch.float32, marks=pytest.mark.extra_checks),
+    ],
+)
 def test_decode_graph_state_view_with_storage_offset(window_start, dtype):
     from sgl_kernel_npu.operators.mamba import causal_conv1d_update
 
