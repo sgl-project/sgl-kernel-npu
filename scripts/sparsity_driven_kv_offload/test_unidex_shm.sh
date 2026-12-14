@@ -5,27 +5,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 NPU_DEVICE_ID="${1:-${NPU_DEVICE_ID:-0}}"
 
-export PYTHONPATH="${REPO_ROOT}/python/sgl_kernel_npu${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
 cd "${REPO_ROOT}"
 
 echo "[1/2] Running UniDex Copy unit tests on NPU ${NPU_DEVICE_ID}"
 
-python3 - "${NPU_DEVICE_ID}" \
-  "${REPO_ROOT}/tests/python/sgl_kernel_npu/test_unidex_copy.py" <<'PY'
-import runpy
-import sys
-
-import torch
-import torch_npu  # noqa: F401
-
-device_id = int(sys.argv[1])
-test_file = sys.argv[2]
-
-torch.npu.set_device(device_id)
-sys.argv = [test_file, "-v"]
-runpy.run_path(test_file, run_name="__main__")
-PY
+ASCEND_RT_VISIBLE_DEVICES="${NPU_DEVICE_ID}" \
+  python3 -m pytest "${REPO_ROOT}/tests/python/operators/mem_cache/test_unidex_copy.py" -v
 
 echo "[2/2] Running H2D/D2H benchmark smoke test"
 

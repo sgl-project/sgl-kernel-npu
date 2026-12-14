@@ -8,8 +8,7 @@ sgl_register_operator(
     INFER_SOURCES op_host/fused_scatter_copy_sparse_flash_attention_split_def.cpp
     TILING_SOURCES op_host/fused_scatter_copy_sparse_flash_attention_split_tiling.cpp ../sparse_flash_attention/op_host/sparse_flash_attention_tiling.cpp
     KERNEL_SOURCES op_kernel/sgl_fused_copy_sfa.cpp
-    KERNEL_INCLUDE_DIRECTORIES . op_kernel op_kernel/sparse_flash_attention_impl
-        ../../sparse_flash_attention/op_kernel ../../sparse_flash_attention/op_kernel/common ../../utils/kernel
+    KERNEL_INCLUDE_DIRECTORIES . op_kernel op_kernel/sparse_flash_attention_impl ../../utils/kernel
 )
 
 function(sgl_add_copy_sfa_frontend)

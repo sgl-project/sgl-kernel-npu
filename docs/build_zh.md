@@ -4,8 +4,6 @@
 
 从[仓库根目录的 `setup.py`](../setup.py) 构建 `sgl-kernel-npu`。通过 Python 或 Torch 调用算子时选择 wheel。需要安装原生产物时选择 `.run`，例如 C++ 应用可以用它部署直接通过 ACLNN 调用的 CANN 算子。构建结束后，终端的 `ARTIFACT:` 一行会打印最终文件的路径。
 
-**旧 kernel 打包方式已弃用。** `bash build.sh -a kernels` 构建旧版 `sgl-kernel-npu` wheel。不带参数运行 `bash build.sh` 默认选择 `all`。该目标在 arch 2201 上会同时构建旧 wheel 和独立包，arch 3510 不支持该目标。在同一 Python 环境安装旧 wheel 会替换已安装的现行 `sgl-kernel-npu` 包。开发新算子请使用仓库根目录的 `setup.py`。旧构建在启用 `BUILD_CATLASS_MODULE=ON` 时仍会编入 `catlass_matmul_basic`。
-
 ## 构建 wheel
 
 在 Linux 上进入仓库根目录，加载本机安装的 CANN 开发工具包。以下命令使用一种常见的安装路径，请按实际位置调整。构建需要 CMake 3.20 或更高版本，以及支持 C++17 的编译器。构建 wheel 时，当前 Python 环境还需要配套的 PyTorch、`torch_npu`、Python 开发头文件、`setuptools` 和 `wheel`。项目使用的镜像与依赖安装步骤见[发布工作流](../.github/workflows/build_and_release.yml)。
@@ -48,8 +46,6 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 | `layernorm` | [`norm.layer_norm`](api/zh/operators/norm/layer_norm.md) | `layer_norm` |
 
 前三个 ID 选择 AI Core 算子，后两个选择调用 CANN 内置 ACLNN 算子的 Host 适配。
-
-仍需导入 `attentions` 并调用 `torch.ops.attentions.*` 的应用使用独立插件 wheel。[发布工作流](../.github/workflows/build_and_release.yml)仍通过 `bash build.sh -a attentions` 构建该插件。
 
 ### 检查安装并运行测试
 

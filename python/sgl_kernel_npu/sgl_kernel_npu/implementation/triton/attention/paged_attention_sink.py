@@ -22,7 +22,7 @@ import torch
 import triton
 import triton.language as tl
 
-from ....utils.triton_utils import get_device_properties
+from ..utils.triton_utils import get_device_properties
 
 # Query rows handled by one prefill task, and the causal mask table width used
 # by the block kernels. A masked block starts at most one KV tile before the
