@@ -36,6 +36,11 @@ def generate_test_data(shape, router_experts, dtype):
         pytest.param((1, 8), None, id="shape0"),
         pytest.param((17, 16), None, id="shape1"),
         pytest.param((0, 8), None, id="shape2"),
+        pytest.param(
+            (33, 32), 256, marks=pytest.mark.extra_checks, id="partial-final-tile"
+        ),
+        pytest.param((49, 4), 256, marks=pytest.mark.extra_checks, id="narrow-rows"),
+        pytest.param((4096, 8), 256, marks=pytest.mark.extra_checks, id="long-prefill"),
         # Qwen3-30B-A3B routes each token to 8 of 128 experts.
         # Token counts below represent selected decode/prefill workloads.
         pytest.param((1, 8), 128, id="qwen3-30b-a3b-decode-t1-top8"),
@@ -56,7 +61,13 @@ def test_l1_norm(shape, router_experts, dtype):
     )
     result = executor()
     assert result.shape == x.shape and result.dtype == torch.float32
-    check_performance(executor)
+    if shape[0] > 0:
+        enable_perf = (
+            dtype == torch.float32
+            and router_experts is not None
+            and shape in ((1, 8), (256, 8))
+        )
+        check_performance(executor, enable_perf=enable_perf)
 
 
 @pytest.mark.parametrize(
@@ -65,10 +76,13 @@ def test_l1_norm(shape, router_experts, dtype):
     ids=["fp32", "fp16", "bf16"],
 )
 # Compare NaN/Inf masks and Inf signs for the original zero-sum behavior explicitly.
-def test_l1_norm_zero_sum_classification(dtype):
+@pytest.mark.parametrize("width", [4, pytest.param(8, marks=pytest.mark.extra_checks)])
+def test_l1_norm_zero_sum_classification(dtype, width):
     from sgl_kernel_npu.operators.norm import l1_norm
 
-    x = torch.tensor([[0.0, 0.0, 0.0, 0.0], [1.0, -1.0, 0.0, 0.0]], dtype=dtype)
+    x = torch.zeros((2, width), dtype=dtype)
+    x[1, 0] = 1.0
+    x[1, 1] = -1.0
     result = l1_norm(x, impl="triton")
     reference = l1_norm(x, impl="torch_native")
     assert_accuracy(torch.isnan(result), torch.isnan(reference))

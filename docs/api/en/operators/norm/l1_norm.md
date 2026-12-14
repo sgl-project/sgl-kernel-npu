@@ -43,7 +43,7 @@ The public entry point adds neither input validation nor contiguous copies. Trit
 
 ## triton backend
 
-- Uses `l1_norm_kernel` to sum and normalize each row, writing FP32 output.
+- For widths 8, 16 and 32, each program normalizes up to 32 rows in FP32. Other widths use the existing row loop.
 - Uses `tl.arange(0, H)`, requiring a power-of-two width.
 
 ## torch_native backend
