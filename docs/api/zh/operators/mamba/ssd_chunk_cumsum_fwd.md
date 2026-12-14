@@ -14,9 +14,16 @@
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
 
+
 def ssd_chunk_cumsum_fwd(
-    dt, A, chunk_size, dt_bias=None, dt_softplus=False,
-    dt_limit=(0.0, float("inf")), *, impl="auto",
+    dt,
+    A,
+    chunk_size,
+    dt_bias=None,
+    dt_softplus=False,
+    dt_limit=(0.0, float("inf")),
+    *,
+    impl="auto",
 ): ...
 ```
 
@@ -34,7 +41,7 @@ def ssd_chunk_cumsum_fwd(
 | --- | --- | --- | --- |
 | `dt` | 浮点 Tensor | 必填 | `[B, L, H]` 逐 token 步长 |
 | `A` | 浮点 Tensor | 必填 | `[H]` 状态衰减系数 |
-| `chunk_size` | int | 必填 | chunk 长度 `K`，范围为 [1, 512]。支持 96 等非二次幂长度。 |
+| `chunk_size` | int | 必填 | chunk 长度 `K`，必须为正数。Triton（含 `auto`）要求 `K <= 512`。支持 96 等非二次幂长度。 |
 | `dt_bias` | 浮点 Tensor | `None` | `[H]`，在 softplus 前加到步长上 |
 | `dt_softplus` | bool | `False` | 启用阈值为 20 的 FP32 softplus |
 | `dt_limit` | 浮点数二元组 | `(0.0, +inf)` | 裁剪上下限 |

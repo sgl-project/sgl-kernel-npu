@@ -40,7 +40,10 @@ def ssd_bmm_chunk_fwd(
     Mismatched request IDs are masked. With causal=True, tiles strictly above
     the diagonal may be skipped. The default implementation is Triton.
     """
-    assert chunk_size > 0 and a.ndim in (3, 4) and a.shape == b.shape
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    if a.ndim not in (3, 4) or a.shape != b.shape:
+        raise ValueError("a and b must have matching 3-D or 4-D shapes")
 
     if seq_idx is not None:
         if seq_idx.shape != a.shape[:2]:

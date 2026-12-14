@@ -9,6 +9,8 @@ _chunk_cumsum_torch_native_fn = None
 @register_impl("mamba.ssd_chunk_cumsum_fwd", "auto")
 @register_impl("mamba.ssd_chunk_cumsum_fwd", "triton")
 def _chunk_cumsum_triton(dt, A, chunk_size, dt_bias, dt_softplus, dt_limit):
+    if chunk_size > 512:
+        raise ValueError("Triton requires chunk_size <= 512")
     global _chunk_cumsum_triton_fn
     if _chunk_cumsum_triton_fn is None:
         from ...implementation.triton.mamba.ssd_chunk_cumsum import _chunk_cumsum_fwd
@@ -43,13 +45,15 @@ def ssd_chunk_cumsum_fwd(
     """Return (cumulative A * dt, transformed dt) as FP32 [B, H, C, K].
 
     dt is [B, L, H]. A and optional dt_bias are [H]. Apply bias, optional
-    softplus and dt_limit in order. chunk_size must be between 1 and 512.
-    The default implementation is Triton.
+    softplus and dt_limit in order. chunk_size must be positive.
+    The default Triton implementation supports up to 512 tokens per chunk.
     """
-    if not 0 < chunk_size <= 512:
-        raise ValueError("chunk_size must be between 1 and 512")
-    assert dt.ndim == 3 and A.shape == (dt.shape[-1],)
-    assert dt_bias is None or dt_bias.shape == A.shape
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    if dt.ndim != 3 or A.shape != (dt.shape[-1],):
+        raise ValueError("expected dt [batch, length, heads] and A [heads]")
+    if dt_bias is not None and dt_bias.shape != A.shape:
+        raise ValueError("dt_bias must match A")
 
     return get_impl_by_name("mamba.ssd_chunk_cumsum_fwd", impl)(
         dt, A, chunk_size, dt_bias, dt_softplus, dt_limit

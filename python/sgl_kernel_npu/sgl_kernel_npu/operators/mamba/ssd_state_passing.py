@@ -82,15 +82,34 @@ def ssd_state_passing_fwd(
     is_cont_batched=False, the initial state is carried across the whole row.
     The default implementation is Triton.
     """
+    if states.ndim != 4 or dA_cumsum.ndim != 4:
+        raise ValueError("states and dA_cumsum must be 4-D")
     batch, nchunks, nheads, dim = states.shape
     if chunk_size is None:
         chunk_size = dA_cumsum.shape[-1]
     if nchunks > 0 and chunk_size <= 0:
         raise ValueError("chunk_size must be positive for a nonempty scan")
-    assert dA_cumsum.shape == (batch, nheads, nchunks, chunk_size)
-    assert not (initial_states is not None and is_cont_batched) or (
-        batch == 1 and seq_idx is not None
-    )
+    if dA_cumsum.shape != (batch, nheads, nchunks, chunk_size):
+        raise ValueError("dA_cumsum must match batch, heads, chunks and chunk_size")
+    if seq_idx is not None:
+        if (
+            seq_idx.ndim != 2
+            or seq_idx.shape[0] != batch
+            or seq_idx.device != states.device
+        ):
+            raise ValueError("seq_idx must be [batch, length] on the states device")
+        if nchunks and seq_idx.shape[1] <= (nchunks - 1) * chunk_size:
+            raise ValueError("seq_idx must cover the start of the last chunk")
+    if initial_states is not None:
+        if initial_states.shape[1:] != (nheads, dim):
+            raise ValueError("initial_states must match heads and state width")
+        if is_cont_batched:
+            if batch != 1 or seq_idx is None or not initial_states.shape[0]:
+                raise ValueError(
+                    "packed warm scans require batch=1, seq_idx and nonempty initial_states"
+                )
+        elif initial_states.shape[0] != batch:
+            raise ValueError("initial_states must have one row per batch")
 
     return get_impl_by_name("mamba.ssd_state_passing_fwd", impl)(
         states,

@@ -105,7 +105,10 @@ def _bmm_chunk_fwd_kernel(
             mask=offs_n < chunk_size_limit,
             other=-2,
         )
-        acc = tl.where(seq_idx_m[:, None] == seq_idx_n[None, :], acc, 0.0)
+        valid = (offs_m[:, None] < chunk_size_limit) & (
+            offs_n[None, :] < chunk_size_limit
+        )
+        acc = tl.where(valid & (seq_idx_m[:, None] == seq_idx_n[None, :]), acc, 0.0)
     out = acc.to(out_ptr.dtype.element_ty)
 
     out_ptr += (

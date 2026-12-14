@@ -3,7 +3,11 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tests.python.utils.accuracy import check_accuracy
-from tests.python.utils.common import get_test_impls, require_test_impl
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    get_test_impls,
+    require_test_impl,
+)
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -27,8 +31,18 @@ def generate_cumsum_data(shape, mode):
     return dt, A, bias
 
 
-@pytest.mark.parametrize("shape", [PERF_CUMSUM, (2, 107, 7, 96), (1, 1, 1, 1)])
-@pytest.mark.parametrize("mode", ["defaults", "softplus", "clipped"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        PERF_CUMSUM,
+        (2, 107, 7, 96),
+        pytest.param((1, 1, 1, 1), marks=pytest.mark.extra_checks),
+    ],
+)
+@pytest.mark.parametrize(
+    "mode",
+    [pytest.param("defaults", marks=pytest.mark.extra_checks), "softplus", "clipped"],
+)
 def test_ssd_chunk_cumsum(shape, mode):
     from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
 
@@ -44,8 +58,14 @@ def test_ssd_chunk_cumsum(shape, mode):
     check_performance(executor, enable_perf=shape == PERF_CUMSUM and mode == "softplus")
 
 
-@pytest.mark.parametrize("late_step", [1e10, float("inf")], ids=["large", "infinite"])
+@pytest.mark.parametrize(
+    "late_step",
+    [1e10, pytest.param(float("inf"), marks=pytest.mark.extra_checks)],
+    ids=["large", "infinite"],
+)
 def test_ssd_cumsum_late_step_preserves_prefix(late_step):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
 
     steps = torch.ones((1, 128, 3), dtype=torch.float32)
@@ -58,19 +78,52 @@ def test_ssd_cumsum_late_step_preserves_prefix(late_step):
     torch.testing.assert_close(decay.cpu(), expected, atol=0, rtol=1e-6)
 
 
-@pytest.mark.parametrize("chunk_size", [0, 513, 65536])
-@pytest.mark.parametrize("impl", ["auto", "torch_native"])
-def test_ssd_chunk_cumsum_rejects_unsupported_chunk_size(chunk_size, impl):
+def test_ssd_chunk_cumsum_chunk_size_limits():
     from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
 
-    dt = torch.ones((1, 1, 1), dtype=torch.float32, device="npu")
-    A = -torch.ones(1, dtype=torch.float32, device="npu")
-    with pytest.raises(ValueError, match="chunk_size must be between 1 and 512"):
-        ssd_chunk_cumsum_fwd(dt, A, chunk_size, impl=impl)
+    dt = torch.ones(1, 1, 1)
+    A = -torch.ones(1)
+    for impl in ("auto", "torch_native"):
+        with pytest.raises(ValueError, match="positive"):
+            ssd_chunk_cumsum_fwd(dt, A, 0, impl=impl)
+    for size in (513, 65536):
+        with pytest.raises(ValueError, match="512"):
+            ssd_chunk_cumsum_fwd(dt, A, size)
+    decay, _ = ssd_chunk_cumsum_fwd(dt, A, 513, impl="torch_native")
+    assert decay.shape == (1, 1, 1, 513)
 
 
-@pytest.mark.parametrize("dt_dtype", [torch.float32, torch.bfloat16])
+def test_state_passing_rejects_invalid_metadata():
+    from sgl_kernel_npu.operators.mamba import ssd_state_passing_fwd
+
+    states = torch.zeros(1, 2, 1, 4)
+    decay = torch.zeros(1, 1, 2, 4)
+    for labels in (
+        torch.empty(8),
+        torch.empty(2, 8),
+        torch.empty(1, 0),
+        torch.empty(1, 4),
+        torch.empty(1, 8, device="meta"),
+    ):
+        with pytest.raises(ValueError, match="seq_idx"):
+            ssd_state_passing_fwd(states, decay, seq_idx=labels)
+    with pytest.raises(ValueError, match="initial_states"):
+        ssd_state_passing_fwd(
+            states[:, :0],
+            decay[:, :, :0],
+            initial_states=torch.empty(0, 1, 4),
+            seq_idx=torch.empty(1, 0),
+            is_cont_batched=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "dt_dtype",
+    [pytest.param(torch.float32, marks=pytest.mark.extra_checks), torch.bfloat16],
+)
 def test_ssd_chunk_cumsum_max_chunk_size(dt_dtype):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
 
     dt = torch.ones((1, 513, 8), dtype=dt_dtype, device="npu")
@@ -98,8 +151,23 @@ def generate_bmm_data(shape, mask, strided):
     return a, b, seq_idx
 
 
-@pytest.mark.parametrize("shape", [PERF_BMM, (2, 143, 0, 36, 96), (1, 67, 2, 32, 64)])
-@pytest.mark.parametrize("mode", ["default", "masked", "causal", "masked_causal"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        PERF_BMM,
+        (2, 143, 0, 36, 96),
+        pytest.param((1, 67, 2, 32, 64), marks=pytest.mark.extra_checks),
+    ],
+)
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param("default", marks=pytest.mark.extra_checks),
+        "masked",
+        pytest.param("causal", marks=pytest.mark.extra_checks),
+        "masked_causal",
+    ],
+)
 def test_ssd_bmm(shape, mode):
     from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
 
@@ -123,13 +191,15 @@ def test_ssd_bmm(shape, mode):
 @pytest.mark.parametrize(
     "a_dtype,b_dtype",
     [
-        (torch.float32, torch.float32),
-        (torch.float16, torch.float16),
-        (torch.float32, torch.bfloat16),
+        pytest.param(torch.float32, torch.float32, marks=pytest.mark.extra_checks),
+        pytest.param(torch.float16, torch.float16, marks=pytest.mark.extra_checks),
+        pytest.param(torch.float32, torch.bfloat16, marks=pytest.mark.extra_checks),
         (torch.float16, torch.bfloat16),
     ],
 )
 def test_ssd_bmm_dot_dtype(a_dtype, b_dtype):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
 
     if (a_dtype, b_dtype) == (torch.float16, torch.bfloat16):
@@ -184,10 +254,12 @@ def generate_state_data(shape, mode):
 @pytest.mark.parametrize(
     "shape,mode",
     [
-        (PERF_PASSING, "zero"),
+        pytest.param(PERF_PASSING, "zero", marks=pytest.mark.extra_checks),
         (PERF_PASSING, "dense_warm"),
         ((2, 141, 2, 37, 128), "zero"),
-        ((2, 141, 2, 37, 128), "dense_warm"),
+        pytest.param(
+            (2, 141, 2, 37, 128), "dense_warm", marks=pytest.mark.extra_checks
+        ),
         ((1, 269, 3, 37, 128), "packed_cold"),
         ((1, 269, 3, 37, 128), "packed_warm"),
     ],
@@ -207,14 +279,16 @@ def test_ssd_state_passing(shape, mode):
 @pytest.mark.parametrize(
     "lengths, offsets",
     [
-        ([1, 0, 7], [0, 1, 0]),
-        ([1, 0, 7], [0, 1, 1, 0]),
-        ([0, 7], [0, 0]),
-        ([4, 0, 3, 0], [0, 0]),
+        pytest.param([1, 0, 7], [0, 1, 0], marks=pytest.mark.extra_checks),
+        pytest.param([1, 0, 7], [0, 1, 1, 0], marks=pytest.mark.extra_checks),
+        pytest.param([0, 7], [0, 0], marks=pytest.mark.extra_checks),
+        pytest.param([4, 0, 3, 0], [0, 0], marks=pytest.mark.extra_checks),
         ([1, 0, 0, 7], [0, 1, 0]),
     ],
 )
 def test_ssd_packed_state_passing_empty_requests(lengths, offsets):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_state_passing_fwd
 
     impl, _ = get_test_impls()
@@ -258,6 +332,8 @@ def test_ssd_packed_state_passing_empty_requests(lengths, offsets):
 
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
 def test_state_passing_int64_request_ids(warm):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_state_passing_fwd
 
     states = torch.tensor([[[[2.0]], [[3.0]]]])
@@ -282,6 +358,8 @@ def test_state_passing_int64_request_ids(warm):
 
 
 def test_cumsum_strided_inputs():
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
 
     dt = torch.randn(2, 127, 10)[:, :, ::2]
@@ -290,9 +368,18 @@ def test_cumsum_strided_inputs():
     check_accuracy(ssd_chunk_cumsum_fwd, (dt, A, 96, bias, True), standard=FP32)
 
 
-@pytest.mark.parametrize("mode", ["cold", "dense_warm", "packed_warm"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param("cold", marks=pytest.mark.extra_checks),
+        pytest.param("dense_warm", marks=pytest.mark.extra_checks),
+        "packed_warm",
+    ],
+)
 @pytest.mark.parametrize("impl", ["auto", "torch_native"])
 def test_state_passing_zero_chunks(mode, impl):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_state_passing_fwd
 
     states = torch.empty(1, 0, 2, 4, device="npu")
@@ -316,6 +403,7 @@ def test_state_passing_zero_chunks(mode, impl):
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "labels",
     [
@@ -344,8 +432,11 @@ def test_state_passing_rejects_empty_decay_width(chunk_size):
         ssd_state_passing_fwd(states, decay, chunk_size=chunk_size)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("dtype", [torch.uint8, torch.int8, torch.int16])
 def test_bmm_narrow_integer_labels(dtype):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
 
     a = torch.randn(1, 4, 32, device="npu", dtype=torch.float16)
@@ -355,11 +446,14 @@ def test_bmm_narrow_integer_labels(dtype):
     torch.testing.assert_close(actual, expected, atol=0.1, rtol=0.01)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "dtype,high", [(torch.uint16, 2**15), (torch.uint32, 2**31), (torch.uint64, 2**63)]
 )
 @pytest.mark.parametrize("impl", ["auto", "torch_native"])
 def test_bmm_wide_unsigned_labels(dtype, high, impl):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
 
     values = [0, high + 1, high + 1, high * 2 - 1, 0]
@@ -376,6 +470,7 @@ def test_bmm_wide_unsigned_labels(dtype, high, impl):
     assert torch.count_nonzero(actual[0, 0, :, 5:]) == 0
 
 
+@pytest.mark.extra_checks
 def test_bmm_rejects_quantized_labels():
     from sgl_kernel_npu.operators.mamba import ssd_bmm_chunk_fwd
 

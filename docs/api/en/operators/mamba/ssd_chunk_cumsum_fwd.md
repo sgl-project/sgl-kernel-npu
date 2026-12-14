@@ -14,9 +14,16 @@ Transform the token step sizes and compute the cumulative state decay used by Ma
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
 
+
 def ssd_chunk_cumsum_fwd(
-    dt, A, chunk_size, dt_bias=None, dt_softplus=False,
-    dt_limit=(0.0, float("inf")), *, impl="auto",
+    dt,
+    A,
+    chunk_size,
+    dt_bias=None,
+    dt_softplus=False,
+    dt_limit=(0.0, float("inf")),
+    *,
+    impl="auto",
 ): ...
 ```
 
@@ -34,7 +41,7 @@ Tensors reside on the same NPU. Ordinary strided views are supported.
 | --- | --- | --- | --- |
 | `dt` | floating Tensor | required | `[B, L, H]` token step sizes |
 | `A` | floating Tensor | required | `[H]` state decay coefficients |
-| `chunk_size` | int | required | Chunk length `K` in [1, 512]. Non-power-of-two lengths such as 96 are supported. |
+| `chunk_size` | int | required | Positive chunk length `K`. Triton (including `auto`) requires `K <= 512`. Non-power-of-two lengths such as 96 are supported. |
 | `dt_bias` | floating Tensor | `None` | `[H]` bias applied before softplus |
 | `dt_softplus` | bool | `False` | Enable FP32 softplus with threshold 20 |
 | `dt_limit` | pair of floats | `(0.0, +inf)` | Lower and upper clamp bounds |
