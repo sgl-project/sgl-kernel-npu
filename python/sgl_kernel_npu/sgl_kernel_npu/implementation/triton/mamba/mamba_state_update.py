@@ -14,8 +14,6 @@ follow gpu kernel: https://github.com/sgl-project/sglang/blob/main/python/sglang
 
 from __future__ import annotations
 
-from functools import lru_cache
-
 import torch
 import triton
 import triton.language as tl
@@ -41,6 +39,7 @@ def move_cache_dynamic_last_kernel_h_block(
     H_BLOCK_SIZE: tl.constexpr,
     BLOCK_V: tl.constexpr,  # Block size for dim_v
     BLOCK_K: tl.constexpr,  # Block size for dim_k
+    LAYER_SPLITS: tl.constexpr = 1,
 ):
     valid_id = tl.program_id(0)
 
@@ -54,8 +53,9 @@ def move_cache_dynamic_last_kernel_h_block(
     v_offsets = tl.arange(0, BLOCK_V)
     k_offsets = tl.arange(0, BLOCK_K)
 
-    # Process each layer
-    for l in range(num_layers):
+    # Programs for the same request own disjoint layers.
+    first_layer = tl.program_id(1) if LAYER_SPLITS > 1 else 0
+    for l in range(first_layer, num_layers, LAYER_SPLITS):
         src_base_addr = (
             src_cache_ptr
             + tl.cast(l, tl.int64) * layer_stride
@@ -86,44 +86,6 @@ def move_cache_dynamic_last_kernel_h_block(
 
             src_block = tl.load(src_addr + linear_offset, mask=mask, other=0)
             tl.store(dst_base_addr + linear_offset, src_block, mask=mask)
-
-
-@lru_cache(maxsize=None)
-def _is_ascend_910b3(device):
-    return torch.npu.get_device_name(device) == "Ascend910B3"
-
-
-@triton.jit
-def _move_single_cache_by_layer(
-    dst,
-    src,
-    dst_indices,
-    src_indices,
-    last_steps,
-    SRC_LAYER_STRIDE: tl.constexpr,
-    SRC_SLOT_STRIDE: tl.constexpr,
-    SRC_STEP_STRIDE: tl.constexpr,
-    DST_LAYER_STRIDE: tl.constexpr,
-    DST_SLOT_STRIDE: tl.constexpr,
-    BLOCK: tl.constexpr,
-    TILES: tl.constexpr,
-):
-    step = tl.load(last_steps).to(tl.int64)
-    if step >= 0:
-        layer = tl.program_id(0).to(tl.int64)
-        src_slot = tl.load(src_indices).to(tl.int64)
-        dst_slot = tl.load(dst_indices).to(tl.int64)
-        src_base = (
-            src
-            + layer * SRC_LAYER_STRIDE
-            + src_slot * SRC_SLOT_STRIDE
-            + step * SRC_STEP_STRIDE
-        )
-        dst_base = dst + layer * DST_LAYER_STRIDE + dst_slot * DST_SLOT_STRIDE
-        offsets = tl.arange(0, BLOCK)
-        for tile in range(TILES):
-            tile_offsets = tile * BLOCK + offsets
-            tl.store(dst_base + tile_offsets, tl.load(src_base + tile_offsets))
 
 
 def move_intermediate_cache(
@@ -163,38 +125,15 @@ def move_intermediate_cache(
         last_steps_tensor
     ), "Source indices lengths must match"
 
-    # A single request can use one vector program per layer on Ascend 910B3.
-    if (
-        len(dst_indices_tensor) == 1
-        and h_block_size == 2
-        and L > 1
-        and (H, V, K) == (16, 128, 128)
-        and ssm_states.shape[0] == L
-        and ssm_states.shape[2:] == (H, V, K)
-        and ssm_states.dtype == intermediate_state_cache.dtype == torch.bfloat16
-        and ssm_states.is_contiguous()
-        and intermediate_state_cache.is_contiguous()
-        and _is_ascend_910b3(ssm_states.device)
-    ):
-        block = 2 * V * K
-        _move_single_cache_by_layer[(L,)](
-            ssm_states,
-            intermediate_state_cache,
-            dst_indices_tensor,
-            src_indices_tensor,
-            last_steps_tensor,
-            layer_stride,
-            size_stride,
-            draft_stride,
-            dst_layer_stride,
-            dst_size_stride,
-            BLOCK=block,
-            TILES=H * V * K // block,
-        )
+    num_requests = len(dst_indices_tensor)
+    if num_requests == 0 or L == 0:
         return ssm_states
 
-    # Grid: one thread per valid index
-    grid = (len(dst_indices_tensor),)
+    # Split the layer loop only when spare vector cores can cover another
+    # program for every request. Large batches keep one program per request.
+    _, vector_cores = get_device_properties()
+    layer_splits = min(L, max(1, vector_cores // num_requests))
+    grid = (num_requests, layer_splits)
 
     move_cache_dynamic_last_kernel_h_block[grid](
         dst_cache_ptr=ssm_states,
@@ -211,6 +150,7 @@ def move_intermediate_cache(
         dim_v=V,
         dim_k=K,
         num_layers=L,
+        LAYER_SPLITS=layer_splits,
         H_BLOCK_SIZE=h_block_size,  # Process 2 h elements per block
         BLOCK_V=triton.next_power_of_2(V),  # Block size for dim_v
         BLOCK_K=triton.next_power_of_2(K),  # Block size for dim_k

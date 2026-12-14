@@ -91,33 +91,55 @@ def test_move_cache(shape, kda, transposed):
 
 
 @pytest.mark.parametrize(
-    "step",
+    "shape,dtype,skip",
     [
-        pytest.param(2, id="single-request-writeback"),
-        pytest.param(-1, marks=pytest.mark.extra_checks, id="skip-negative-step"),
+        pytest.param(
+            (30, 2, 4, 16, 128, 128, 1), torch.bfloat16, False, id="one-request"
+        ),
+        pytest.param((18, 5, 4, 4, 64, 64, 4), torch.bfloat16, False, id="small-batch"),
+        pytest.param(
+            (37, 4, 3, 3, 64, 64, 3),
+            torch.float32,
+            True,
+            marks=pytest.mark.extra_checks,
+            id="uneven-layers-mixed-steps",
+        ),
+        pytest.param(
+            (2, 2, 2, 4, 64, 64, 1),
+            torch.bfloat16,
+            True,
+            marks=pytest.mark.extra_checks,
+            id="skip-only-request",
+        ),
+        pytest.param(
+            (3, 1, 2, 4, 64, 64, 0),
+            torch.bfloat16,
+            False,
+            marks=pytest.mark.extra_checks,
+            id="empty-batch",
+        ),
     ],
 )
-def test_single_request_wide_heads(step):
+def test_layer_parallel_writeback(shape, dtype, skip):
     from sgl_kernel_npu.operators.mamba import move_intermediate_cache
 
-    # Keep the profiled layer and head dimensions with a smaller slot pool.
-    dst, src, dst_idx, src_idx, last = generate_move_data(
-        (30, 2, 4, 16, 128, 128, 1), False
-    )
+    dst, src, dst_idx, src_idx, last = generate_move_data(shape, False, dtype)
+    if last.numel():
+        last[0] = -1 if skip else 2
     executor = check_accuracy(
         move_intermediate_cache,
         kwargs={
             "ssm_states": dst,
             "intermediate_state_cache": src,
-            "dst_indices_tensor": dst_idx.fill_(1).long(),
+            "dst_indices_tensor": dst_idx.long(),
             "src_indices_tensor": src_idx.long(),
-            "last_steps_tensor": last.fill_(step).long(),
+            "last_steps_tensor": last.long(),
         },
         mutable_kwargs=("ssm_states",),
-        standard=exact,
+        standard={str(dtype): AccuracyStandard(0, 0)},
     )
     assert executor() is dst
-    check_performance(executor, enable_perf=step >= 0)
+    check_performance(executor, enable_perf=not skip and shape[-1] > 0)
 
 
 def generate_rollback_data(shape, transposed):
