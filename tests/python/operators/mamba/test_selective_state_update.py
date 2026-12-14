@@ -1,3 +1,5 @@
+from itertools import product
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -164,14 +166,30 @@ def assert_pool_untouched(actual_state, ref_state, touched_rows):
         ), "protected slots must not be written"
 
 
-@pytest.mark.parametrize("bsz", [1, 2, 3, 4, 8])
-@pytest.mark.parametrize(
-    "dims_key",
-    ["nano_tp1", "nano_tp2", "super_tp1", "super_tp2", "super_tp8"],
-)
-@pytest.mark.parametrize("state_dtype", [FP32, BF16])
-@pytest.mark.parametrize("with_z", [False, True])
+def _decode_cases():
+    core = {
+        (1, "nano_tp1", FP32, False),
+        (2, "nano_tp2", BF16, True),
+        (3, "super_tp1", FP32, True),
+        (4, "super_tp2", BF16, False),
+        (8, "super_tp8", FP32, False),
+        (8, "super_tp2", FP32, True),
+    }
+    for case in product(
+        (1, 2, 3, 4, 8),
+        ("nano_tp1", "nano_tp2", "super_tp1", "super_tp2", "super_tp8"),
+        (FP32, BF16),
+        (False, True),
+    ):
+        yield pytest.param(
+            *case, marks=() if case in core else pytest.mark.extra_checks
+        )
+
+
+@pytest.mark.parametrize("bsz,dims_key,state_dtype,with_z", list(_decode_cases()))
 def test_decode(bsz, dims_key, state_dtype, with_z):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     impl, impl_ref = get_test_impls()
@@ -193,10 +211,16 @@ def test_decode(bsz, dims_key, state_dtype, with_z):
     )
 
 
-@pytest.mark.parametrize("dims_key", ["nano_tp1", "super_tp2"])
-@pytest.mark.parametrize("state_dtype", [FP32, BF16])
+@pytest.mark.parametrize(
+    "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
+)
+@pytest.mark.parametrize(
+    "state_dtype", [FP32, pytest.param(BF16, marks=pytest.mark.extra_checks)]
+)
 def test_decode_dense_dt(dims_key, state_dtype):
     """Non-zero-stride dt/A takes the full (dim, dstate) dA path."""
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     impl, impl_ref = get_test_impls()
@@ -214,10 +238,16 @@ def test_decode_dense_dt(dims_key, state_dtype):
     )
 
 
-@pytest.mark.parametrize("dims_key", ["nano_tp1", "super_tp2"])
-@pytest.mark.parametrize("state_dtype", [FP32, BF16])
+@pytest.mark.parametrize(
+    "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
+)
+@pytest.mark.parametrize(
+    "state_dtype", [FP32, pytest.param(BF16, marks=pytest.mark.extra_checks)]
+)
 def test_graph_padding(dims_key, state_dtype):
     """pad_slot_id rows never touch the pool; valid rows stay correct."""
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     impl, impl_ref = get_test_impls()
@@ -243,12 +273,18 @@ def test_graph_padding(dims_key, state_dtype):
     assert_accuracy(case["out"], reference["out"])
 
 
-@pytest.mark.parametrize("T", [2, 4])
-@pytest.mark.parametrize("dims_key", ["nano_tp1", "super_tp2"])
-@pytest.mark.parametrize("state_dtype", [FP32, BF16])
+@pytest.mark.parametrize("T", [pytest.param(2, marks=pytest.mark.extra_checks), 4])
+@pytest.mark.parametrize(
+    "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
+)
+@pytest.mark.parametrize(
+    "state_dtype", [FP32, pytest.param(BF16, marks=pytest.mark.extra_checks)]
+)
 def test_mtp_verify(T, dims_key, state_dtype):
     """disable_state_update keeps the pool intact; per-step snapshots land in
     the intermediate pool under decoupled rows."""
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     impl, impl_ref = get_test_impls()
@@ -278,12 +314,14 @@ def test_mtp_verify(T, dims_key, state_dtype):
     assert_accuracy(pool, ref_pool, standard=state_standard(state_dtype))
 
 
-@pytest.mark.parametrize("T", [2, 4])
+@pytest.mark.parametrize("T", [pytest.param(2, marks=pytest.mark.extra_checks), 4])
 @pytest.mark.parametrize("dims_key", ["super_tp2"])
 def test_mtp_commit_and_next_decode(T, dims_key):
     """verify -> move_intermediate_cache -> next decode, against the same
     implementation pair running the identical sequence. Covers no-valid-step
     (-1), partial and full commit."""
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import (
         move_intermediate_cache,
         selective_state_update,
@@ -337,15 +375,21 @@ def test_mtp_commit_and_next_decode(T, dims_key):
         )
 
 
-@pytest.mark.parametrize("T", [2, 4])
-@pytest.mark.parametrize("dims_key", ["nano_tp1", "super_tp2"])
-@pytest.mark.parametrize("state_dtype", [FP32, BF16])
+@pytest.mark.parametrize("T", [pytest.param(2, marks=pytest.mark.extra_checks), 4])
+@pytest.mark.parametrize(
+    "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
+)
+@pytest.mark.parametrize(
+    "state_dtype", [FP32, pytest.param(BF16, marks=pytest.mark.extra_checks)]
+)
 def test_verify_matches_sequential_single_steps(T, dims_key, state_dtype):
     """T-step verify equals T single-step decodes run back to back.
 
     FP32 state must agree tightly. BF16 state accumulates one extra rounding
     per step in the single-step path (the state round-trips through BF16
     between steps); the per-step gap is recorded and bounded instead."""
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     impl, impl_ref = get_test_impls()
@@ -427,16 +471,18 @@ def test_verify_matches_sequential_single_steps(T, dims_key, state_dtype):
                 delta.square().mean().sqrt()
                 / (target["seq_out"].float().square().mean().sqrt() + 1e-8)
             ).item()
-            print(f"BF16 single-vs-verify rounding RMS ratio: {ratio:.3e}")
             assert (
                 ratio < 5e-2
             ), f"BF16 single vs multi-step rounding gap too large: {ratio}"
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("dims_key", ["super_tp2"])
 def test_rerun_with_different_slot_layout(dims_key):
     """Same inputs, different slot map: the updated physical slots must
     follow the indices."""
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     impl, impl_ref = get_test_impls()
@@ -528,6 +574,8 @@ def test_npu_graph(dims_key, T):
     slots no row addresses stay bit-identical, and the verify path must
     leave the persistent state elementwise invariant.
     """
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     torch_npu = pytest.importorskip("torch_npu")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
@@ -616,6 +664,8 @@ def test_npu_graph(dims_key, T):
 
 @pytest.mark.parametrize("slot_mode", ["strided", "implicit"])
 def test_slot_addressing(slot_mode):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     impl, impl_ref = get_test_impls()
@@ -656,9 +706,12 @@ def test_slot_addressing(slot_mode):
             assert pool[:, 0, 0, 0, 0].tolist() == expected_cache
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("batch,steps", [(0, 1), (2, 0)])
 @pytest.mark.parametrize("impl", ["auto", "torch_native"])
 def test_empty_batch_or_steps_leaves_state_unchanged(batch, steps, impl):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     state = torch.randn(3, 2, 4, 8, device="npu")
@@ -688,6 +741,19 @@ def test_rejects_invalid_metadata_before_dispatch():
         args.update(kwargs)
         return selective_state_update(**args)
 
+    for name, value in (
+        ("out", None),
+        ("D", x),
+        ("dt_bias", x),
+        ("z", x[:1]),
+        ("state_batch_indices", slots[:1]),
+        ("intermediate_state_indices", slots[:, None]),
+    ):
+        with pytest.raises(ValueError, match=name):
+            call(**{name: value})
+    for axis in (1, 2, 3):
+        with pytest.raises(ValueError, match="positive"):
+            call(state=state.narrow(axis, 0, 0))
     with pytest.raises(ValueError, match="dimensions"):
         call(state=state[:, :1])
     with pytest.raises(ValueError, match="pool"):
@@ -729,6 +795,8 @@ def test_rejects_invalid_metadata_before_dispatch():
 
 
 def test_zero_steps_without_state_slots():
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     state = torch.empty(0, 2, 4, 8)
@@ -743,6 +811,8 @@ def test_zero_steps_without_state_slots():
 
 
 def test_snapshot_capacity_exceeds_steps():
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     case = make_case("super_tp8", 2, 2, FP32, separate_cache_rows=True)

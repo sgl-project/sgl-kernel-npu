@@ -198,7 +198,8 @@ def selective_state_update(
             "torch_native". Default: "auto".
     """
     update = get_impl_by_name("mamba.selective_state_update", impl)
-    assert out is not None, "out must be preallocated"
+    if out is None:
+        raise ValueError("out must be preallocated")
     if retrieve_parent_token is not None:
         raise NotImplementedError("retrieve_parent_token is not supported")
     state, x, dt, A, B, C, D, z, dt_bias, out = _normalize(
@@ -208,6 +209,20 @@ def selective_state_update(
         raise ValueError("invalid normalized tensor dimensions")
     slots, heads, dim, dstate = state.shape
     batch, steps, xheads, xdim = x.shape
+    if min(heads, dim, dstate) <= 0:
+        raise ValueError("heads, dim and dstate must be positive")
+    if D is not None and D.shape != (heads, dim):
+        raise ValueError("D must be [heads, dim]")
+    if dt_bias is not None and dt_bias.shape != (heads, dim):
+        raise ValueError("dt_bias must be [heads, dim]")
+    if z is not None and z.shape != x.shape:
+        raise ValueError("z must match x")
+    if state_batch_indices is not None and state_batch_indices.shape != (batch,):
+        raise ValueError("state_batch_indices must be [batch]")
+    if intermediate_state_indices is not None and intermediate_state_indices.shape != (
+        batch,
+    ):
+        raise ValueError("intermediate_state_indices must be [batch]")
     if (heads, dim) != (xheads, xdim) or A.shape != (heads, dim, dstate):
         raise ValueError("state, x and A dimensions must match")
     if dt.shape != x.shape or out.shape != x.shape:

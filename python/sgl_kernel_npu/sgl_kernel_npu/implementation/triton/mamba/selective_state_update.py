@@ -6,8 +6,7 @@
 # * The CUDA-only stochastic rounding (inline PTX cvt.rs), PDL/GDC launch
 #   hooks and the EAGLE tree-attention parent-state reload are not part of
 #   this port. The linear-draft MTP path used by Nemotron needs none of
-#   them; tree drafts fall back to the SGLang Triton backend at the
-#   adapter level.
+#   them. Tree drafts are unsupported.
 
 import torch
 import triton
