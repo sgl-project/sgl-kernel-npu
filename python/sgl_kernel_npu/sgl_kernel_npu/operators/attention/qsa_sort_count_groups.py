@@ -33,8 +33,13 @@ def _torch_native_impl(indices):
 
 @register_operator(OP)
 def qsa_sort_count_groups(indices, *, impl="auto"):
-    """Sort each [rows,512] row and return [1,rows,512] block IDs and [1,rows] valid counts.
+    """Sort block IDs in ascending order and count valid IDs per query.
 
-    The default implementation is Triton.
+    indices (Tensor): Contiguous int32 [T,512] block IDs. Negative IDs mark
+        padding. For GBSA, supply distinct valid IDs below 16777215.
+    impl (str): "auto" (default) selects "triton". "torch_native" runs the reference.
+
+    Returns int32 [1,T,512] IDs padded with 16777215 and int32 [1,T] counts.
+    Duplicate IDs count separately.
     """
     return get_impl_by_name(OP, impl)(indices)

@@ -33,8 +33,14 @@ def _torch_native_impl(keys, positions, groups):
 
 @register_operator(OP)
 def qsa_compress_group_slots(keys, positions, groups, *, impl="auto"):
-    """Average four BF16 key rows per group and return the first slot’s three position IDs.
+    """Average four cached keys per group and keep the first slot's position.
 
-    The default implementation is Triton.
+    keys (Tensor): BF16 [S,128] or [S,1,128] keys for S slots and one head.
+    positions (Tensor): int64 [S,3] position coordinates per slot.
+    groups (Tensor): int32/int64 [G,4] slot IDs in [0,S), in token order.
+        The four slots need not be adjacent.
+    impl (str): "auto" (default) selects "triton". "torch_native" runs the reference.
+
+    Returns BF16 [G,1,128] mean keys and int64 [G,3] positions.
     """
     return get_impl_by_name(OP, impl)(keys, positions, groups)

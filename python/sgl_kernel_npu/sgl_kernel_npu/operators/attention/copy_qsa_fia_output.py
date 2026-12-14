@@ -33,8 +33,13 @@ def _torch_native_impl(result, selected, output):
 
 @register_operator(OP)
 def copy_qsa_fia_output(result, selected, output, *, impl="auto"):
-    """Copy [rows,heads,dim] into output in place, zeroing rows where selected is false.
+    """Copy FIA results into output in place and zero rows with no selected tokens.
 
-    The default implementation is Triton.
+    result (Tensor): Contiguous BF16/FP16 [T,H,D] by query, head and feature.
+    selected (Tensor): Contiguous bool [T] flags from build_qsa_fia_mask.
+        True copies the row, False writes zeros.
+    output (Tensor): Writable [T,H,D] with the same dtype as result. Elements
+        must not overlap, and output must not partially overlap result.
+    impl (str): "auto" (default) selects "triton". "torch_native" runs the reference.
     """
     return get_impl_by_name(OP, impl)(result, selected, output)

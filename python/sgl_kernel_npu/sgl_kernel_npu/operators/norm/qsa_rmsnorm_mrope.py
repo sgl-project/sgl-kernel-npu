@@ -71,9 +71,21 @@ def qsa_rmsnorm_mrope(
     *,
     impl="auto",
 ):
-    """Normalize BF16 [T,H,D] with (1 + weight) and rotate the leading rope_dim features.
+    """Apply RMSNorm and rotate the first R features of each head.
 
-    The default implementation is Triton.
+    tensor (Tensor): BF16 [T,H,D] input with unit last stride. Triton supports
+        head widths D <= 128.
+    weight (Tensor): Contiguous BF16 [D] offset for the scale (1 + weight).
+    cos_sin (Tensor): BF16/FP32 cosines followed by sines, with unit last stride.
+        Pass [T,R] text rows, [3,T,R] gathered axis rows or a [P,R] lookup table.
+    eps (float): Added to the mean square before taking its inverse square root.
+    mrope_section (list[int]): Three interleaved axis widths. Ignored for text.
+    rope_dim (int): Rotary width R, a power of two from 2 through D.
+    positions (Tensor or None): int32/int64 [3,T] indices in [-P,P) for table
+        lookup. None (default) uses the supplied rows directly.
+    impl (str): "auto" (default) selects "triton". "torch_native" runs the reference.
+
+    Returns the normalized and rotated BF16 [T,H,D] tensor.
     """
     return get_impl_by_name(OP, impl)(
         tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions

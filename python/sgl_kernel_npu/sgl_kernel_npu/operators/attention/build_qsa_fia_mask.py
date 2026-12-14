@@ -94,9 +94,21 @@ def _torch_native_impl(compact_indices, visible_lens, kv_length, mask_width, wor
 def build_qsa_fia_mask(
     compact_indices, visible_lens, kv_length, mask_width, workspace, *, impl="auto"
 ):
-    """Build a bool [rows,mask_width] exclusion mask and [rows] selection flags in caller-owned workspace.
+    """Build a token mask for FIA from selected blocks and the visible partial tail.
 
-    The default implementation is Triton.
+    compact_indices (Tensor): int32 [T,K] logical block IDs per query. Ignore
+        negative or invisible IDs. Triton supports K <= 512.
+    visible_lens (Tensor): Contiguous int32/int64 [T] visible token counts,
+        clamped to [0, kv_length].
+    kv_length (int): Number of KV tokens before padding, greater than zero.
+    mask_width (int): Padded mask width, at least kv_length.
+    workspace (QSAFIAMaskWorkspace): Scratch on the input device for T rows,
+        T * round_up(mask_width, 32) bytes and round_up(K + 1, 8) update columns.
+    impl (str): "auto" (default) selects "triton". "torch_native" runs the reference.
+
+    Returns a bool [T,mask_width] mask (True excludes a token) and bool [T]
+    flags. A row with no selected tokens leaves token 0 unmasked and sets its
+    flag to False. Use both outputs before reusing the workspace.
     """
     return get_impl_by_name(OP, impl)(
         compact_indices, visible_lens, kv_length, mask_width, workspace
