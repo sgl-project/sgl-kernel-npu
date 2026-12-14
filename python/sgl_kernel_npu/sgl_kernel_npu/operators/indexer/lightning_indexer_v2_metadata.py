@@ -53,7 +53,7 @@ def lightning_indexer_v2_metadata(
     *,
     impl="auto"
 ):
-    """Build opaque int32[2048] scheduling data; A3 kernels ignore this data.
+    """Build opaque 1D int32 scheduling data; A3 kernels ignore this data.
 
     The default auto implementation uses bundled CANN 9.2.0 on A3.
 

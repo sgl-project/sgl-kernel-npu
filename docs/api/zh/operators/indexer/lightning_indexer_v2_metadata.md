@@ -64,7 +64,7 @@ A3 kernel 不消费该调度信息，主算子可使用 `metadata=None`；绑定
 | cmp_ratio | int | None | 上游默认 1，取 1..128 内的 2 的幂 |
 | impl | str，仅关键字 | auto | auto / cann_ops_transformers_cann920 |
 
-返回同一 NPU 上的 `int32[2048]` tensor。长度、布局、head 数、压缩率和 mask 应与主调用匹配。该接口不修改输入。
+返回同一 NPU 上的一维 `int32` tensor（长度按设备 AI Core 核数以 1024 对齐：`((8 * (cube_core_num + vector_core_num) + 1023) // 1024) * 1024`）。长度、布局、head 数、压缩率和 mask 应与主调用匹配。该接口不修改输入。
 
 ## cann_ops_transformers_cann920 后端
 

@@ -42,7 +42,7 @@ def lightning_indexer_v2_metadata(
 
 ## Description
 
-Returns opaque `int32[2048]` scheduling data. The upstream Python name is `lightning_indexer_metadata`, its ACLNN symbol is `aclnnLightningIndexerV2Metadata`, and the build name is `lightning_indexer_v2_metadata` (AICPU). A3 kernels ignore this metadata, so it may be omitted. The dependency is bundled to provide the symbols referenced by the binding.
+Returns opaque 1D `int32` scheduling data sized from device AI Core counts (`((8 * (cube_core_num + vector_core_num) + 1023) // 1024) * 1024`). The upstream Python name is `lightning_indexer_metadata`, its ACLNN symbol is `aclnnLightningIndexerV2Metadata`, and the build name is `lightning_indexer_v2_metadata` (AICPU). A3 kernels ignore this metadata, so it may be omitted. The dependency is bundled to provide the symbols referenced by the binding.
 
 ## Parameters and return value
 
@@ -62,7 +62,7 @@ Returns opaque `int32[2048]` scheduling data. The upstream Python name is `light
 | cmp_ratio | int | None | Upstream default 1; powers of two in 1..128 |
 | impl | str, keyword-only | auto | auto / cann_ops_transformers_cann920 |
 
-Returns an `int32[2048]` tensor on the current NPU, without modifying inputs.
+Returns a 1D `int32` tensor on the current NPU (length aligned to 1024 by device AI Core counts), without modifying inputs.
 Lengths, layouts, head counts, compression and mask must match the main call.
 There is no torch_native metadata backend because the output is opaque
 scheduling data; correctness is checked in combination with the main operator.

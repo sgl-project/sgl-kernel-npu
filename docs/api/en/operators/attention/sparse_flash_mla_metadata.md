@@ -1,7 +1,7 @@
 # sparse_flash_mla_metadata
 
 The CANN 9.2 native contract below is also exposed through the cross-SDK public API.
-The preserved mainline CANN 9.2 binding returns 2048 int32 entries; CANN 9.1 retains 1024 entries. Query `get_sparse_flash_mla_metadata_size()` before allocating graph buffers.
+The CANN 9.2 binding sizes metadata dynamically from available AI Core counts aligned to 1024 int32 entries (`((9 * cubes + 8 * vectors + 1023) // 1024) * 1024`); CANN 9.1 retains 1024 entries. Query `get_sparse_flash_mla_metadata_size()` before allocating graph buffers.
 
 Upstream documentation: [Sparse Flash MLA Torch API](https://gitcode.com/cann/ops-transformer/blob/e7da18105f08b06e01ef0fff78f439098d483746/attention/sparse_flash_mla/docs/torchapi_sparse_flash_mla.md).
 
@@ -86,7 +86,7 @@ otherwise behaviour is undefined. In particular this operator defaults `cmp_rati
 the main operator defaults them to `1`, `0`, `0`, `-1` and `-1`, so pass these five
 arguments explicitly instead of relying on defaults.
 
-Returns an opaque `int32[2048]` tensor whose contents are implementation defined and
+Returns an opaque 1D `int32` tensor (length given by `get_sparse_flash_mla_metadata_size()`) whose contents are implementation defined and
 must not be interpreted by callers.
 
 ## Parameters and return value
@@ -114,7 +114,7 @@ must not be interpreted by callers.
 | `has_ori_kv`, `has_cmp_kv` | `bool` | `None` | Must match whether the main operator receives `ori_kv` and `cmp_kv`. |
 | `impl` | `str`, keyword only | `"auto"` | `auto`, `ops_transformers_cann910`, `cann_ops_transformers_cann920`, or `torch_native`. CANN 9.1 explicit sparse inputs require `auto`. |
 
-Returns `metadata`: Tensor, `int32`, shape `[2048]`, on the input device.
+Returns `metadata`: Tensor, `int32`, 1D shape `[get_sparse_flash_mla_metadata_size()]`, on the input device.
 
 ## Example
 
@@ -145,5 +145,5 @@ metadata = sparse_flash_mla_metadata(
     has_ori_kv=True,
     has_cmp_kv=False,
 )
-print(metadata.shape, metadata.dtype)  # [2048], int32
+print(metadata.shape, metadata.dtype)  # [get_sparse_flash_mla_metadata_size()], int32
 ```

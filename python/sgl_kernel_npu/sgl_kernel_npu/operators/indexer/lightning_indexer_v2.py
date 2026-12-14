@@ -92,7 +92,7 @@ def lightning_indexer_v2(
         cmp_residual_k (Tensor | None): Int32 [B] compression remainders.
         block_table (Tensor | None): Int32 [B,max_pages], required for PA_BBND.
         output_idx_offset (Tensor | None): Reserved; must be None on A3.
-        metadata (Tensor | None): Int32 [2048] scheduling data, ignored on A3.
+        metadata (Tensor | None): 1D int32 scheduling data, ignored on A3.
         max_seqlen_q (int): Reserved; must remain -1 on A3.
         layout_q (str): BSND or TND; defaults to BSND.
         layout_k (str): BSND, TND or PA_BBND; defaults to BSND.
