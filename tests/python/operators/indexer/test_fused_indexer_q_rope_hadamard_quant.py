@@ -150,8 +150,31 @@ def test_fused_indexer_q_extra_modes(
 def test_fused_indexer_q_rejects_invalid_inputs():
     from sgl_kernel_npu.operators.indexer import fused_indexer_q_rope_hadamard_quant
 
-    q, positions, cos_sin, _ = generate_test_data(2, 16)
+    q, positions, cos_sin, hadamard = generate_test_data(2, 16)
     with pytest.raises(ValueError, match="Expected q of shape"):
         fused_indexer_q_rope_hadamard_quant(q[..., :64], positions, cos_sin)
     with pytest.raises(ValueError, match="both be provided or both be None"):
         fused_indexer_q_rope_hadamard_quant(q, positions, None)
+    with pytest.raises(ValueError, match="hadamard_is_prepared=True"):
+        fused_indexer_q_rope_hadamard_quant(
+            q,
+            positions,
+            cos_sin,
+            hadamard,
+            is_neox_style=True,
+            hadamard_is_prepared=True,
+        )
+    with pytest.raises(ValueError, match="hadamard_is_prepared=True"):
+        fused_indexer_q_rope_hadamard_quant(
+            q,
+            None,
+            None,
+            hadamard,
+            is_neox_style=False,
+            hadamard_is_prepared=True,
+        )
+
+    out, scale = fused_indexer_q_rope_hadamard_quant(q, do_quant=False, impl="triton")
+    assert scale is None
+    assert out.data_ptr() != q.data_ptr()
+    assert torch.equal(out, q)

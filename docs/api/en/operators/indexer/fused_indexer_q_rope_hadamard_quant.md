@@ -47,7 +47,7 @@ s_{b,h} = \begin{cases}
 Q_{b,h,j} = \operatorname{clamp}\!\left(\operatorname{round\_half\_away\_from\_zero}\!\left(\frac{Y_{b,h,j}}{s_{b,h}}\right), -127, 127\right)
 $$
 
-When `do_quant=False`, returns `(Y_bf16, None)`.
+When `do_quant=False`, returns `(Y_bf16, None)`. Inputs are not modified.
 
 ## Parameters and return value
 
@@ -71,7 +71,7 @@ When `do_quant=False`, returns `(Y_bf16, None)`.
 
 ## triton backend
 
-- Uses a `16x128` token-grouped tile kernel (`_q_full_tok16_kernel`) when `n_heads % 16 == 0` on NeoX / Skip-RoPE / unquantized paths so each program broadcasts one token's cosine/sine across 16 heads.
+- Uses a `16x128` token-grouped tile kernel (`_q_full_tok16_kernel`) when `n_heads % 16 == 0` on NeoX / Skip-RoPE / non-Hadamard paths so each program broadcasts one token's cosine/sine across 16 heads.
 - Selects the masked 16-row kernel (`_q_full_generic_kernel`) when `n_heads` is not divisible by 16 or on interleaved-RoPE Hadamard quantization (avoiding an unmasked stride-2 load + `tl.dot` lowering limitation in Triton-Ascend 3.2). Non-unit innermost strides are made contiguous before launch.
 
 ## torch_native backend

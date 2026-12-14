@@ -40,7 +40,16 @@ def fused_indexer_k_norm_rope_hadamard_quant(
 
 1. **128 维 FP32 归一化**：支持 RMSNorm（`is_rms_norm=True`）或带可选 `norm_bias` 的 LayerNorm（`is_rms_norm=False`），归一化结果舍入至 BF16。
 2. **可选 64 维部分旋转位置编码（Partial RoPE）**：对前 64 维在 FP32 下执行旋转编码（支持 NeoX 对半切分与交错奇偶维布局），后 64 维透传，旋转输出舍入至 BF16。
-3. **可选 128 阶 BF16 Hadamard 变换与逐行对称 INT8 动态量化**（半整数远离零舍入，截断至 `[-127, 127]`）。
+3. **可选 128 阶 BF16 Hadamard 变换与逐行对称 INT8 动态量化**：当 `do_quant=True` 且提供 `hadamard` 时先执行 `k_rot @ H`，随后按如下规则执行逐行对称 INT8 量化（半整数远离零舍入，截断至 `[-127, 127]`）：
+
+$$
+s_b = \begin{cases}
+\dfrac{\max_j |Y_{b,j}|}{127}, & \max_j |Y_{b,j}| > 0 \\
+1, & \text{otherwise}
+\end{cases},
+\qquad
+Q_{b,j} = \operatorname{clamp}\!\left(\operatorname{round\_half\_away\_from\_zero}\!\left(\frac{Y_{b,j}}{s_b}\right), -127, 127\right)
+$$
 
 当 `do_quant=False` 时返回 `(k_bf16, None)`。输入张量保持只读。
 
@@ -66,7 +75,7 @@ def fused_indexer_k_norm_rope_hadamard_quant(
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |
 | --- | --- | --- | --- | --- |
 | `k_out` | `torch.Tensor` | `[bs, 1, 128]` | `torch.int8`（`do_quant=True`）或 `torch.bfloat16` | 新分配的连续 Key 张量，与 `k_proj` 位于同一设备。 |
-| `k_scale` | `torch.Tensor` 或 `None` | `[bs]` 或 — | `scale_dtype` | 每个 Token 的量化缩放因子；`do_quant=False` 时为 `None`。 |
+| `k_scale` | `torch.Tensor` 或 `None` | `[bs]` 或 — | `scale_dtype` | 每个 Token 的对称量化缩放因子（$\max_j |Y_{b,j}| / 127$，全零行回退为 `1`）；`do_quant=False` 时为 `None`。 |
 
 ## triton 后端
 

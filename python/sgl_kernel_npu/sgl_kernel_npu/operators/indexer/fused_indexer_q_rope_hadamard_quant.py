@@ -167,12 +167,16 @@ def fused_indexer_q_rope_hadamard_quant(
             raise ValueError(
                 f"Expected scale_dtype in (torch.float16, torch.float32), got {scale_dtype}"
             )
-        if hadamard is not None and (
-            hadamard.ndim != 2 or hadamard.shape != (_HEAD_DIM, _HEAD_DIM)
-        ):
-            raise ValueError(
-                f"Expected hadamard of shape (128, 128), got {tuple(hadamard.shape)}"
-            )
+        if hadamard is not None:
+            if hadamard.ndim != 2 or hadamard.shape != (_HEAD_DIM, _HEAD_DIM):
+                raise ValueError(
+                    f"Expected hadamard of shape (128, 128), got {tuple(hadamard.shape)}"
+                )
+            if hadamard_is_prepared and (is_neox_style or positions is None):
+                raise ValueError(
+                    "hadamard_is_prepared=True requires interleaved RoPE "
+                    "(is_neox_style=False with positions and cos_sin_cache provided)"
+                )
 
     return impl_fn(
         q,

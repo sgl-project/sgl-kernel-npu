@@ -163,10 +163,34 @@ def test_fused_indexer_k_rejects_invalid_inputs():
         fused_indexer_k_norm_rope_hadamard_quant,
     )
 
-    k_proj, norm_w, norm_b, positions, cos_sin, _ = generate_test_data(4)
+    k_proj, norm_w, norm_b, positions, cos_sin, hadamard = generate_test_data(4)
     with pytest.raises(ValueError, match="Expected k_proj of shape"):
         fused_indexer_k_norm_rope_hadamard_quant(k_proj[:, :64], norm_w)
     with pytest.raises(ValueError, match="Expected finite positive eps"):
         fused_indexer_k_norm_rope_hadamard_quant(
             k_proj, norm_w, norm_b, 0.0, positions, cos_sin
+        )
+    with pytest.raises(ValueError, match="hadamard_is_prepared=True"):
+        fused_indexer_k_norm_rope_hadamard_quant(
+            k_proj,
+            norm_w,
+            norm_b,
+            1e-6,
+            positions,
+            cos_sin,
+            hadamard,
+            is_neox_style=True,
+            hadamard_is_prepared=True,
+        )
+    with pytest.raises(ValueError, match="hadamard_is_prepared=True"):
+        fused_indexer_k_norm_rope_hadamard_quant(
+            k_proj,
+            norm_w,
+            norm_b,
+            1e-6,
+            None,
+            None,
+            hadamard,
+            is_neox_style=False,
+            hadamard_is_prepared=True,
         )

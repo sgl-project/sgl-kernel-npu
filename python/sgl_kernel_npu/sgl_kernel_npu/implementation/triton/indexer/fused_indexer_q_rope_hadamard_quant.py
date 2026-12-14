@@ -259,7 +259,7 @@ def fused_indexer_q_rope_hadamard_quant(
 
     apply_rope = positions is not None and cos_sin_cache is not None
     if not apply_rope and not do_quant:
-        return q.contiguous() if q.is_contiguous() else q.clone(memory_format=torch.contiguous_format), None
+        return q.clone(memory_format=torch.contiguous_format), None
 
     if q.stride(-1) != 1:
         q = q.contiguous()
