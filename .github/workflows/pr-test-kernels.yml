@@ -257,11 +257,6 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
-      skip_tests: |
-        9.2.0|a3|tests/python/operators/lora/test_sgemmc_expand.py
-        9.2.0|950|tests/python/operators/lora/test_sgemmc_expand.py
-        9.2.0|a3|tests/python/operators/lora/test_sgemmc_shrink.py
-        9.2.0|950|tests/python/operators/lora/test_sgemmc_shrink.py
 
   test-mem-cache-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -309,8 +304,6 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
-      skip_tests: |
-        9.2.0|a3|tests/python/operators/norm/test_split_qkv_rmsnorm_rope_pos_cache_half_npu.py   # triton dtype_guard rejects uint32 cast
 
   test-quant-ops:
     needs: [get-changed-files, build-kernel-wheel]
