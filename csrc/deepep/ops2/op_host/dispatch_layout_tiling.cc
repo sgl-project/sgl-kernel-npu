@@ -131,6 +131,22 @@ static ge::graphStatus GetAttrAndSetTilingData(gert::TilingContext *context, con
         (*numTopkPtr <= 0) || (*numTopkPtr > K_MAX),
         OP_LOGE(nodeName, "numTopkPtr is invalid, only support (0, %u], but got numTopk=%ld.", K_MAX, *numTopkPtr),
         return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((*numTokensPtr < 0) || (*numTokensPtr > static_cast<int64_t>(UINT32_MAX)),
+                    OP_LOGE(nodeName, "numTokens is invalid, must be in [0, %ld], but got numTokens=%ld.",
+                            static_cast<int64_t>(UINT32_MAX), *numTokensPtr),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((*localRankSizePtr <= 0) || (*localRankSizePtr > static_cast<int64_t>(UINT32_MAX)),
+                    OP_LOGE(nodeName, "localRankSizePtr is invalid, must be in (0, %ld], but got localRankSize=%ld.",
+                            static_cast<int64_t>(UINT32_MAX), *localRankSizePtr),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((*perRoundTokensPtr <= 0) || (*perRoundTokensPtr > static_cast<int64_t>(UINT32_MAX)),
+                    OP_LOGE(nodeName, "perRoundTokens is invalid, must be in (0, %ld], but got perRoundTokens=%ld.",
+                            static_cast<int64_t>(UINT32_MAX), *perRoundTokensPtr),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((*rankIdPtr < 0) || (*rankIdPtr >= *numRanksPtr),
+                    OP_LOGE(nodeName, "rankId is invalid, must be in [0, %ld), but got rankId=%ld, numRanks=%ld.",
+                            *numRanksPtr, *rankIdPtr, *numRanksPtr),
+                    return ge::GRAPH_FAILED);
 
     tilingData.dispatchLayoutInfo.numTokens = static_cast<uint32_t>(*numTokensPtr);
     tilingData.dispatchLayoutInfo.numRanks = static_cast<uint32_t>(*numRanksPtr);
@@ -211,6 +227,7 @@ static bool CheckTensorShape(gert::TilingContext *context, const char *nodeName)
 {
     const gert::StorageShape *topkIdxStorageShape = context->GetInputShape(INPUT_TOPK_IDX_INDEX);
 
+    OP_TILING_CHECK(topkIdxStorageShape == nullptr, OP_LOGE(nodeName, "topkIdx shape is nullptr."), return false);
     OP_TILING_CHECK((topkIdxStorageShape->GetStorageShape().GetDimNum() != TWO_DIMS),
                     OP_LOGE(nodeName, "topkIdx must be 2-dimension, but get %lu dim.",
                             topkIdxStorageShape->GetStorageShape().GetDimNum()),

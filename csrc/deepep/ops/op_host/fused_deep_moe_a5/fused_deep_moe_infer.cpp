@@ -58,6 +58,14 @@ static ge::graphStatus InferShape(gert::InferShapeContext *context)
 
     OPS_ERR_IF(moeExpertNumPtr == nullptr, OPS_LOG_E(nodeName, "moeExpertNumPtr is nullptr."), return ge::GRAPH_FAILED);
     OPS_ERR_IF(epRankSizePtr == nullptr, OPS_LOG_E(nodeName, "epRankSizePtr is nullptr."), return ge::GRAPH_FAILED);
+    OPS_ERR_IF(*epRankSizePtr <= 0 || *epRankSizePtr > static_cast<int64_t>(UINT32_MAX),
+               OPS_LOG_E(nodeName, "epRankSize is invalid, must be in (0, %ld], but got epRankSize=%ld.",
+                         static_cast<int64_t>(UINT32_MAX), *epRankSizePtr),
+               return ge::GRAPH_FAILED);
+    OPS_ERR_IF(*moeExpertNumPtr < 0 || *moeExpertNumPtr > static_cast<int64_t>(UINT32_MAX),
+               OPS_LOG_E(nodeName, "moeExpertNum is invalid, must be in [0, %ld], but got moeExpertNum=%ld.",
+                         static_cast<int64_t>(UINT32_MAX), *moeExpertNumPtr),
+               return ge::GRAPH_FAILED);
     uint32_t epRankSize = static_cast<uint32_t>(*epRankSizePtr);
     uint32_t moeExpertNum = static_cast<uint32_t>(*moeExpertNumPtr);
 
