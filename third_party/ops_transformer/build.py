@@ -11,6 +11,7 @@ from build_tools.cann import run
 from build_tools.third_party import extract_python, read_json, resolve_soc_version
 
 from third_party.opapi import isolate_staged_opapis
+from third_party.ops_transformer.dense_flash_attn import isolate_dense_flash_attn
 
 
 def configure(config, jobs):
@@ -55,7 +56,8 @@ def stage_python(wheel, item, package):
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
     # Upstream's builder still contains absolute imports of the unsuffixed package.
-    # Rewrite Python module paths; Torch operator namespaces must remain intact.
+    # Rewrite Python module paths. Most operators retain the upstream Torch
+    # namespace; the pinned dense pair is isolated separately below.
     pattern = (
         r"(?m)^(\s*(?:from|import)\s+)(?:"
         + re.escape(upstream_package)
@@ -74,6 +76,7 @@ def stage_python(wheel, item, package):
             'sys.modules["{}.ops"]'.format(qualified),
         )
         path.write_text(source)
+    isolate_dense_flash_attn(destination, item, qualified)
     # Do not discover globally installed entry points or import unrelated operators.
     (destination / "__init__.py").write_text("from .ops import *  # noqa: F403\n")
     (destination / "ops/__init__.py").write_text(
