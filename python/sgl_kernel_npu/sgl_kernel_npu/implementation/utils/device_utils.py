@@ -58,7 +58,13 @@ def device_index_of(tensor: torch.Tensor) -> int:
 
 @lru_cache(maxsize=1)
 def is_arch35() -> bool:
-    """Return True when the active Ascend NPU belongs to arch35 (e.g. Ascend 950)."""
+    """Return True when the process's NPU hardware belongs to arch35 (e.g. Ascend 950).
+
+    Assumes all visible NPU cards in the process share one architecture (matching
+    ``operators.utils.generation.get_hardware``). Queries visible device 0 via ACL
+    attribute 601, falling back to ``torch_npu._C._npu_get_soc_version()``, and
+    caches one result for the process. Failures are not cached.
+    """
     try:
         import acl
 

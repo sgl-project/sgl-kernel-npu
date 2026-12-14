@@ -35,12 +35,16 @@ def _tilelang_disabled_by_env() -> bool:
     return os.environ.get("SGL_NPU_DISABLE_TILELANG", "0") == "1"
 
 
+def _is_executable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
 def _find_bisheng() -> Path | None:
     """Locate bisheng following TileLang's BISHENG_HOME -> PATH search order."""
     bisheng_home = os.environ.get("BISHENG_HOME", "")
     if bisheng_home:
         candidate = Path(bisheng_home) / "bin" / "bisheng"
-        if candidate.is_file():
+        if _is_executable_file(candidate):
             return candidate
     path = shutil.which("bisheng")
     return Path(path) if path is not None else None
@@ -55,7 +59,7 @@ def _has_ld_lld(bisheng_path: Path) -> bool:
             root_path = Path(root)
             candidates.extend((root_path / "bin" / "ld.lld", root_path / "ld.lld"))
     candidates.append(bisheng_path.with_name("ld.lld"))
-    if any(candidate.is_file() for candidate in candidates):
+    if any(_is_executable_file(candidate) for candidate in candidates):
         return True
     return shutil.which("ld.lld") is not None
 
