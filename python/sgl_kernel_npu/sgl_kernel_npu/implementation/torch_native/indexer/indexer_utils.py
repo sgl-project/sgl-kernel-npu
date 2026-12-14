@@ -216,3 +216,86 @@ def _indexer_reference(
 def indexer_reference(*args, **kwargs):
     with torch.device("cpu"):
         return _indexer_reference(*args, **kwargs)
+
+
+HEAD_DIM = 128
+ROPE_DIM = 64
+HALF_ROPE_DIM = 32
+
+
+def apply_partial_rope_bf16(
+    x: torch.Tensor,
+    positions,
+    cos_sin_cache,
+    *,
+    is_neox_style: bool,
+) -> torch.Tensor:
+    """Apply 64-dim partial RoPE in FP32 and round back to BF16; keep trailing 64 nope dims."""
+    if positions is None or cos_sin_cache is None:
+        return x.clone(memory_format=torch.contiguous_format)
+
+    cs = cos_sin_cache.index_select(0, positions.to(torch.long))
+    cos = cs[:, :HALF_ROPE_DIM].to(torch.float32)
+    sin = cs[:, HALF_ROPE_DIM:ROPE_DIM].to(torch.float32)
+    if x.ndim == 3:
+        cos = cos.unsqueeze(1)
+        sin = sin.unsqueeze(1)
+
+    x_pe = x[..., :ROPE_DIM].to(torch.float32)
+    x_nope = x[..., ROPE_DIM:]
+    if is_neox_style:
+        x1 = x_pe[..., :HALF_ROPE_DIM]
+        x2 = x_pe[..., HALF_ROPE_DIM:ROPE_DIM]
+        pe_out = torch.cat(
+            (x1 * cos - x2 * sin, x2 * cos + x1 * sin), dim=-1
+        ).to(torch.bfloat16)
+    else:
+        x1 = x_pe[..., 0::2]
+        x2 = x_pe[..., 1::2]
+        pe_out = (
+            torch.stack((x1 * cos - x2 * sin, x2 * cos + x1 * sin), dim=-1)
+            .flatten(-2)
+            .to(torch.bfloat16)
+        )
+    return torch.cat((pe_out, x_nope), dim=-1).contiguous()
+
+
+def hadamard_quant_int8_bf16(
+    x_bf16: torch.Tensor,
+    hadamard,
+    *,
+    apply_rope: bool,
+    is_neox_style: bool,
+    hadamard_is_prepared: bool,
+    scale_dtype: torch.dtype,
+):
+    """Optional BF16 128-pt Hadamard matmul followed by per-row symmetric INT8 quant."""
+    if hadamard is not None:
+        h_bf16 = hadamard.to(torch.bfloat16)
+        if hadamard_is_prepared and apply_rope and not is_neox_style:
+            x_seg = torch.cat(
+                (
+                    x_bf16[..., 0:ROPE_DIM:2],
+                    x_bf16[..., 1:ROPE_DIM:2],
+                    x_bf16[..., ROPE_DIM:HEAD_DIM],
+                ),
+                dim=-1,
+            )
+            x_bf16 = x_seg @ h_bf16
+        else:
+            x_bf16 = x_bf16 @ h_bf16
+
+    xf = x_bf16.to(torch.float32)
+    absmax = xf.abs().amax(dim=-1)
+    scale = torch.where(absmax > 0.0, absmax / 127.0, torch.ones_like(absmax))
+    inv = torch.where(
+        absmax > 0.0, 127.0 / absmax, torch.zeros_like(absmax)
+    ).unsqueeze(-1)
+    scaled = xf * inv
+    rounded = torch.where(
+        scaled >= 0.0,
+        torch.floor(scaled + 0.5),
+        -torch.floor(-scaled + 0.5),
+    )
+    quant = rounded.clamp(-127.0, 127.0).to(torch.int8).contiguous()
+    return quant, scale.to(scale_dtype).contiguous()
