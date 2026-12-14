@@ -34,6 +34,7 @@ jobs:
       CANN_VERSION: ${{ inputs.cann_version }}
       NPU_HARDWARE: ${{ inputs.npu_hardware }}
       KERNEL_TEST_SKIP: ${{ inputs.skip_tests }}
+      TORCH_EXTENSIONS_DIR: /tmp/torch_extensions
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     steps:
       - name: Clean git config

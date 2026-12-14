@@ -167,7 +167,6 @@ jobs:
       timeout_minutes: 240
       skip_tests: |
         9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
-        9.2.0|a3|tests/python/operators/attention/test_mlaprolog_v4.py   # torch_extensions lock flake
 
   test-batch-invariant-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -228,8 +227,6 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
-      skip_tests: |
-        9.2.0|a3|tests/python/operators/hyper_conn/test_mhc_post_dpskv4.py   # torch_extensions lock flake
 
   test-indexer-ops:
     needs: [get-changed-files, build-kernel-wheel]
