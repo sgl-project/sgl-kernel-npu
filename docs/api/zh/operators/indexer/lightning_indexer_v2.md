@@ -72,7 +72,7 @@ score[j] = sum_h w[h] * relu(dot(q[h], k[j, 0]))
 | seqused_k | int32 `[B]` | None | 有效 K 长度；PA_BBND 必传 |
 | cmp_residual_k | int32 `[B]` | None | 压缩率不为 1 且 mask=3 时必传，值小于压缩率 |
 | block_table | int32 `[B,max_pages]` | None | PA_BBND 必传 |
-| metadata | int32 `[2048]` | None | A3 kernel 不消费，可省略 |
+| metadata | 一维 int32 tensor | None | 可选；满足条件时 A3 fast path 会消费该调度信息 |
 | seqused_q、output_idx_offset | tensor | None | A3 不支持，接口提前拒绝非 None |
 | max_seqlen_q | int | -1 | A3 仅接受 -1 |
 | layout_q / layout_k | str | BSND / BSND | 与输入物理布局匹配 |
