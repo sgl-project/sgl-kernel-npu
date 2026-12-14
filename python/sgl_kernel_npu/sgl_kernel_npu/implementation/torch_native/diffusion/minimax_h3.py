@@ -95,6 +95,10 @@ def cv_qk_interleaved_mxfp8(
     num_heads: int = 56,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     del shuf_tabs
+    if t_real < 0:
+        raise ValueError(f"t_real must be non-negative, got {t_real}")
+    if t_real == 0:
+        return q_fp8, q_sc, k_fp8, k_sc
     part = num_heads * 128
     num_chunks = num_heads // chunk_h
     cos48 = cos_half[:t_real, :48].float().unsqueeze(1)
@@ -129,6 +133,10 @@ def v_chunked_mxfp8(
     chunk_h: int,
     num_heads: int = 56,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    if t_real < 0:
+        raise ValueError(f"t_real must be non-negative, got {t_real}")
+    if t_real == 0:
+        return v_fp8, v_sc
     num_chunks = num_heads // chunk_h
     t_blk64 = (t_real + 63) // 64
     t_pad = t_blk64 * 64
@@ -173,6 +181,10 @@ def fa_chunk_to_mxfp8(
     total_h: int = 56,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     del total_h
+    if t_real < 0:
+        raise ValueError(f"t_real must be non-negative, got {t_real}")
+    if t_real == 0:
+        return q_out, sc_out
     d_chunk = chunk_h * 128
     ng_chunk = d_chunk // 32
     q_u8, sc_u8 = _ceil_mxfp8_quant_rowwise(chunk_out[:t_real].float())
@@ -289,7 +301,31 @@ def audio_upsample1d_k12_s2(
     bt: int = 512,
 ) -> torch.Tensor:
     del sh_a, sh_b
+    if xp.ndim != 2 or y_out.ndim != 2:
+        raise ValueError(
+            f"xp and y_out must be 2D tensors, got xp.ndim={xp.ndim}, y_out.ndim={y_out.ndim}"
+        )
+    if xp.shape[0] != y_out.shape[0]:
+        raise ValueError(
+            f"xp and y_out row counts must match, got {xp.shape[0]} vs {y_out.shape[0]}"
+        )
+    if bt <= 0 or bt % 64 != 0:
+        raise ValueError(f"bt must be a positive multiple of 64, got {bt}")
+    if l_blk < 0:
+        raise ValueError(f"l_blk must be non-negative, got {l_blk}")
     length = l_blk * bt
+    if l_blk > 0 and xp.shape[1] < length + 6:
+        raise ValueError(
+            f"xp.shape[1] must be at least l_blk * bt + 6 ({length + 6}), "
+            f"got {xp.shape[1]}"
+        )
+    if y_out.shape[1] < 2 * length:
+        raise ValueError(
+            f"y_out.shape[1] must be at least 2 * l_blk * bt ({2 * length}), "
+            f"got {y_out.shape[1]}"
+        )
+    if xp.shape[0] == 0 or l_blk == 0:
+        return y_out
     we = w_eo[0:6].float()
     wo = w_eo[8:14].float()
     ye = sum(xp[:, q : q + length] * we[q] for q in range(6))

@@ -34,6 +34,50 @@ def _get_vae_tl():
     return _vae_tl_mod
 
 
+def _try_get_dit_tl():
+    """Lazily verify that the DiT TileLang backend can import and initialize."""
+    if not tilelang_available():
+        return None
+    try:
+        mod = _get_dit_tl()
+    except Exception:
+        return None
+    if not mod.is_tilelang_ascend_available():
+        return None
+    return mod
+
+
+def _try_get_vae_tl():
+    """Lazily verify that the VAE TileLang backend can import and initialize."""
+    if not tilelang_available():
+        return None
+    try:
+        mod = _get_vae_tl()
+    except Exception:
+        return None
+    if not mod.is_tilelang_ascend_available():
+        return None
+    return mod
+
+
+def _require_dit_tl():
+    mod = _get_dit_tl()
+    if not mod.is_tilelang_ascend_available():
+        raise RuntimeError(
+            "TileLang-Ascend DiT backend is unavailable (tilelang failed to import)."
+        )
+    return mod
+
+
+def _require_vae_tl():
+    mod = _get_vae_tl()
+    if not mod.is_tilelang_ascend_available():
+        raise RuntimeError(
+            "TileLang-Ascend VAE backend is unavailable (tilelang failed to import)."
+        )
+    return mod
+
+
 def _get_native():
     global _native_mod
     if _native_mod is None:
@@ -97,9 +141,47 @@ def build_vae_rope_shuf(device: torch.device) -> torch.Tensor:
 def build_vae_cos_sin_64(
     cos: torch.Tensor, sin: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Convert ``(cos, sin)`` [B, S, 1, 48] into [S, 64] FP32 tables."""
-    c24 = cos[0, :, 0, :24].to(torch.float16).float()
-    s24 = sin[0, :, 0, :24].to(torch.float16).float()
+    """Convert shared VideoVAE RoPE ``(cos, sin)`` into ``[S, 64]`` FP32 tables.
+
+    Accepts ``[1, S, 1, 48]``, ``[S, 1, 48]``, ``[S, 48]``, or a batched
+    ``[B, S, 1, 48]`` tensor whose batch entries share an identical table
+    (either broadcast with ``stride(0) == 0`` or value-identical across batch).
+    Raises ``ValueError`` if batched samples carry distinct RoPE tables.
+    """
+    if cos.shape != sin.shape:
+        raise ValueError(
+            f"cos and sin must have the same shape, got {tuple(cos.shape)} vs {tuple(sin.shape)}"
+        )
+    if cos.ndim == 4:
+        if cos.shape[2] != 1 or cos.shape[3] < 24:
+            raise ValueError(
+                f"Expected cos/sin shape [B, S, 1, >=24], got {tuple(cos.shape)}"
+            )
+        if cos.shape[0] > 1:
+            if (
+                cos.stride(0) != 0
+                and not torch.equal(cos[1:], cos[:1].expand_as(cos[1:]))
+            ) or (
+                sin.stride(0) != 0
+                and not torch.equal(sin[1:], sin[:1].expand_as(sin[1:]))
+            ):
+                raise ValueError(
+                    "build_vae_cos_sin_64 requires a shared RoPE table across the batch "
+                    "(shape [1, S, 1, 48] or identical per-batch entries)."
+                )
+        c24 = cos[0, :, 0, :24].to(torch.float16).float()
+        s24 = sin[0, :, 0, :24].to(torch.float16).float()
+    elif cos.ndim == 3 and cos.shape[1] == 1 and cos.shape[2] >= 24:
+        c24 = cos[:, 0, :24].to(torch.float16).float()
+        s24 = sin[:, 0, :24].to(torch.float16).float()
+    elif cos.ndim == 2 and cos.shape[1] >= 24:
+        c24 = cos[:, :24].to(torch.float16).float()
+        s24 = sin[:, :24].to(torch.float16).float()
+    else:
+        raise ValueError(
+            f"Unsupported VideoVAE RoPE shape {tuple(cos.shape)}; expected "
+            "[1, S, 1, 48], shared [B, S, 1, 48], [S, 1, 48], or [S, 48]."
+        )
     seq_len = c24.shape[0]
     ones16 = torch.ones((seq_len, 16), device=c24.device, dtype=torch.float32)
     zeros16 = torch.zeros((seq_len, 16), device=c24.device, dtype=torch.float32)
@@ -141,7 +223,10 @@ def precompile_minimax_h3_dit_kernels(
     """Eagerly compile all arch35 TileLang MiniMax-H3 DiT kernels."""
     if not is_minimax_h3_tilelang_available():
         return
-    _get_dit_tl().precompile_dit_kernels(
+    tl_mod = _try_get_dit_tl()
+    if tl_mod is None:
+        return
+    tl_mod.precompile_dit_kernels(
         hidden_size=hidden_size,
         num_heads=num_heads,
         ffn_hidden=ffn_hidden,
@@ -155,7 +240,10 @@ def precompile_minimax_h3_video_vae_kernels(
     """Eagerly compile all arch35 TileLang MiniMax-H3 VideoVAE kernels."""
     if not is_minimax_h3_tilelang_available():
         return
-    _get_vae_tl().precompile_video_vae_kernels(
+    tl_mod = _try_get_vae_tl()
+    if tl_mod is None:
+        return
+    tl_mod.precompile_video_vae_kernels(
         hidden_size=hidden_size, heads=heads, head_dim=head_dim
     )
 
@@ -164,32 +252,49 @@ def precompile_minimax_h3_audio_vae_kernels(bt: int = 512) -> None:
     """Eagerly compile all arch35 TileLang MiniMax-H3 AudioVAE kernels."""
     if not is_minimax_h3_tilelang_available():
         return
-    _get_vae_tl().precompile_audio_vae_kernels(bt=bt)
+    tl_mod = _try_get_vae_tl()
+    if tl_mod is None:
+        return
+    tl_mod.precompile_audio_vae_kernels(bt=bt)
 
 
 # ===========================================================================
 # Registered DiT operators (arch35 TileLang + torch_native reference)
 # ===========================================================================
-def _register_dit_op(op_suffix: str, fn_name: str):
+def _register_dit_op(
+    op_suffix: str,
+    fn_name: str,
+    *,
+    arch35_only: bool = False,
+    min_t_real_from_args=None,
+):
     op_name = f"diffusion.minimax_h3.{op_suffix}"
+    native_gens = {Generation.ARCH35} if arch35_only else None
 
     @register_impl(op_name, "tilelang", supported_generations={Generation.ARCH35})
     def _tl_impl(*args, **kwargs):
-        return getattr(_get_dit_tl(), fn_name)(*args, **kwargs)
+        return getattr(_require_dit_tl(), fn_name)(*args, **kwargs)
 
-    @register_impl(op_name, "torch_native")
+    @register_impl(op_name, "torch_native", supported_generations=native_gens)
     def _native_impl(*args, **kwargs):
         return getattr(_get_native(), fn_name)(*args, **kwargs)
 
     @register_impl(op_name, "auto", supported_generations={Generation.ARCH35})
     def _auto_arch35(*args, **kwargs):
-        if tilelang_available():
-            return getattr(_get_dit_tl(), fn_name)(*args, **kwargs)
+        if min_t_real_from_args is not None:
+            t_real, min_t = min_t_real_from_args(args, kwargs)
+            if 0 < t_real < min_t:
+                return getattr(_get_native(), fn_name)(*args, **kwargs)
+        tl_mod = _try_get_dit_tl()
+        if tl_mod is not None:
+            return getattr(tl_mod, fn_name)(*args, **kwargs)
         return getattr(_get_native(), fn_name)(*args, **kwargs)
 
-    @register_impl(op_name, "auto", supported_generations={Generation.ARCH22})
-    def _auto_arch22(*args, **kwargs):
-        return getattr(_get_native(), fn_name)(*args, **kwargs)
+    if not arch35_only:
+
+        @register_impl(op_name, "auto", supported_generations={Generation.ARCH22})
+        def _auto_arch22(*args, **kwargs):
+            return getattr(_get_native(), fn_name)(*args, **kwargs)
 
     return op_name
 
@@ -199,7 +304,7 @@ def _register_vae_op(op_suffix: str, fn_name: str):
 
     @register_impl(op_name, "tilelang", supported_generations={Generation.ARCH35})
     def _tl_impl(*args, **kwargs):
-        return getattr(_get_vae_tl(), fn_name)(*args, **kwargs)
+        return getattr(_require_vae_tl(), fn_name)(*args, **kwargs)
 
     @register_impl(op_name, "torch_native")
     def _native_impl(*args, **kwargs):
@@ -207,8 +312,9 @@ def _register_vae_op(op_suffix: str, fn_name: str):
 
     @register_impl(op_name, "auto", supported_generations={Generation.ARCH35})
     def _auto_arch35(*args, **kwargs):
-        if tilelang_available():
-            return getattr(_get_vae_tl(), fn_name)(*args, **kwargs)
+        tl_mod = _try_get_vae_tl()
+        if tl_mod is not None:
+            return getattr(tl_mod, fn_name)(*args, **kwargs)
         return getattr(_get_native(), fn_name)(*args, **kwargs)
 
     @register_impl(op_name, "auto", supported_generations={Generation.ARCH22})
@@ -218,17 +324,41 @@ def _register_vae_op(op_suffix: str, fn_name: str):
     return op_name
 
 
+def _cv_qk_min_tokens(args, kwargs) -> tuple[int, int]:
+    t_real = int(kwargs["t_real"] if "t_real" in kwargs else args[11])
+    chunk_h = int(kwargs["chunk_h"])
+    return t_real, 32 if chunk_h == 8 else 16
+
+
+def _fa_post_min_tokens(args, kwargs) -> tuple[int, int]:
+    t_real = int(kwargs["t_real"] if "t_real" in kwargs else args[5])
+    chunk_h = int(kwargs["chunk_h"])
+    return t_real, 32 if chunk_h == 8 else 16
+
+
 _OP_RMSNORM_ADALN = _register_dit_op(
-    "rmsnorm_indexed_adaln_mxfp8", "rmsnorm_indexed_adaln_mxfp8"
+    "rmsnorm_indexed_adaln_mxfp8", "rmsnorm_indexed_adaln_mxfp8", arch35_only=True
 )
 _OP_GATE_RMSNORM_ADALN = _register_dit_op(
-    "indexed_gate_rmsnorm_adaln_mxfp8", "indexed_gate_rmsnorm_adaln_mxfp8"
+    "indexed_gate_rmsnorm_adaln_mxfp8",
+    "indexed_gate_rmsnorm_adaln_mxfp8",
+    arch35_only=True,
 )
 _OP_GATE_ADD = _register_dit_op("indexed_gate_add", "indexed_gate_add")
-_OP_CV_QK = _register_dit_op("cv_qk_interleaved_mxfp8", "cv_qk_interleaved_mxfp8")
-_OP_V_CHUNKED = _register_dit_op("v_chunked_mxfp8", "v_chunked_mxfp8")
-_OP_SWIGLU = _register_dit_op("swiglu_mxfp8", "swiglu_mxfp8")
-_OP_FA_POST = _register_dit_op("fa_chunk_to_mxfp8", "fa_chunk_to_mxfp8")
+_OP_CV_QK = _register_dit_op(
+    "cv_qk_interleaved_mxfp8",
+    "cv_qk_interleaved_mxfp8",
+    arch35_only=True,
+    min_t_real_from_args=_cv_qk_min_tokens,
+)
+_OP_V_CHUNKED = _register_dit_op("v_chunked_mxfp8", "v_chunked_mxfp8", arch35_only=True)
+_OP_SWIGLU = _register_dit_op("swiglu_mxfp8", "swiglu_mxfp8", arch35_only=True)
+_OP_FA_POST = _register_dit_op(
+    "fa_chunk_to_mxfp8",
+    "fa_chunk_to_mxfp8",
+    arch35_only=True,
+    min_t_real_from_args=_fa_post_min_tokens,
+)
 _OP_ADALN_UNPACK = _register_dit_op("adaln_unpack", "adaln_unpack")
 _OP_FINAL_NORM = _register_dit_op("final_norm_adaln_f32", "final_norm_adaln_f32")
 

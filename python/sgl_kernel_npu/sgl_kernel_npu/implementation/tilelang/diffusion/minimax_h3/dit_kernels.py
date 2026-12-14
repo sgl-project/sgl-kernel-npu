@@ -1784,6 +1784,27 @@ def precompile_dit_kernels(
         )
 
 
+def _min_attn_tile_tokens(chunk_h: int) -> int:
+    return 32 if chunk_h == 8 else 16
+
+
+def _pad_rows_2d(x: torch.Tensor, br: int) -> torch.Tensor:
+    tail = x.shape[0]
+    buf = torch.zeros((br, x.shape[1]), device=x.device, dtype=x.dtype)
+    buf[:tail].copy_(x)
+    return buf
+
+
+def _pad_indices_1d(indices: torch.Tensor, br: int) -> torch.Tensor:
+    tail = indices.shape[0]
+    buf = torch.empty((br,), device=indices.device, dtype=indices.dtype)
+    buf[:tail].copy_(indices)
+    if tail < br:
+        # Repeat a valid index so padded rows stay inside [0, K_tbl).
+        buf[tail:].copy_(indices[:1].expand(br - tail))
+    return buf
+
+
 def rmsnorm_indexed_adaln_mxfp8(
     x: torch.Tensor,
     shift: torch.Tensor,
@@ -1794,11 +1815,38 @@ def rmsnorm_indexed_adaln_mxfp8(
     eps: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     m_val, hidden_size = x.shape
+    if m_val == 0:
+        return q_out, sc_out
+    br = 4
     kernel = _get_compiled(
-        ("k1_v2", hidden_size, 4),
-        lambda: make_rmsnorm_indexed_adaln_mxfp8_v2(hidden_size, BR=4),
+        ("k1_v2", hidden_size, br),
+        lambda: make_rmsnorm_indexed_adaln_mxfp8_v2(hidden_size, BR=br),
     )
-    kernel(x, shift, w_scale, indices, q_out, sc_out, m_val, float(eps))
+    m_full = (m_val // br) * br
+    if m_full == m_val:
+        kernel(x, shift, w_scale, indices, q_out, sc_out, m_val, float(eps))
+        return q_out, sc_out
+    tail = m_val - m_full
+    x_tail = _pad_rows_2d(x[m_full:], br)
+    idx_tail = _pad_indices_1d(indices[m_full:], br)
+    if m_full > 0:
+        kernel(
+            x[:m_full],
+            shift,
+            w_scale,
+            indices[:m_full],
+            q_out[:m_full],
+            sc_out[:m_full],
+            m_full,
+            float(eps),
+        )
+    q_tail = torch.empty((br, hidden_size), device=q_out.device, dtype=q_out.dtype)
+    sc_tail = torch.empty(
+        (br, sc_out.shape[1]), device=sc_out.device, dtype=sc_out.dtype
+    )
+    kernel(x_tail, shift, w_scale, idx_tail, q_tail, sc_tail, br, float(eps))
+    q_out[m_full:].copy_(q_tail[:tail])
+    sc_out[m_full:].copy_(sc_tail[:tail])
     return q_out, sc_out
 
 
@@ -1815,23 +1863,70 @@ def indexed_gate_rmsnorm_adaln_mxfp8(
     eps: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     m_val, hidden_size = res_in.shape
+    if m_val == 0:
+        return res_out, q_out, sc_out
+    br = 4
     kernel = _get_compiled(
-        ("k2_v2", hidden_size, 4),
-        lambda: make_indexed_gate_rmsnorm_adaln_mxfp8_v2(hidden_size, BR=4),
+        ("k2_v2", hidden_size, br),
+        lambda: make_indexed_gate_rmsnorm_adaln_mxfp8_v2(hidden_size, BR=br),
+    )
+    m_full = (m_val // br) * br
+    if m_full == m_val:
+        kernel(
+            res_in,
+            update,
+            gate,
+            shift,
+            w_scale,
+            indices,
+            res_out,
+            q_out,
+            sc_out,
+            m_val,
+            float(eps),
+        )
+        return res_out, q_out, sc_out
+    tail = m_val - m_full
+    res_tail_in = _pad_rows_2d(res_in[m_full:], br)
+    upd_tail = _pad_rows_2d(update[m_full:], br)
+    idx_tail = _pad_indices_1d(indices[m_full:], br)
+    if m_full > 0:
+        kernel(
+            res_in[:m_full],
+            update[:m_full],
+            gate,
+            shift,
+            w_scale,
+            indices[:m_full],
+            res_out[:m_full],
+            q_out[:m_full],
+            sc_out[:m_full],
+            m_full,
+            float(eps),
+        )
+    res_tail_out = torch.empty(
+        (br, hidden_size), device=res_out.device, dtype=res_out.dtype
+    )
+    q_tail = torch.empty((br, hidden_size), device=q_out.device, dtype=q_out.dtype)
+    sc_tail = torch.empty(
+        (br, sc_out.shape[1]), device=sc_out.device, dtype=sc_out.dtype
     )
     kernel(
-        res_in,
-        update,
+        res_tail_in,
+        upd_tail,
         gate,
         shift,
         w_scale,
-        indices,
-        res_out,
-        q_out,
-        sc_out,
-        m_val,
+        idx_tail,
+        res_tail_out,
+        q_tail,
+        sc_tail,
+        br,
         float(eps),
     )
+    res_out[m_full:].copy_(res_tail_out[:tail])
+    q_out[m_full:].copy_(q_tail[:tail])
+    sc_out[m_full:].copy_(sc_tail[:tail])
     return res_out, q_out, sc_out
 
 
@@ -1843,11 +1938,35 @@ def indexed_gate_add(
     res_out: torch.Tensor,
 ) -> torch.Tensor:
     m_val, hidden_size = res_in.shape
+    if m_val == 0:
+        return res_out
+    br = 4
     kernel = _get_compiled(
-        ("k3_v2", hidden_size, 4),
-        lambda: make_indexed_gate_add_v2(hidden_size, BR=4),
+        ("k3_v2", hidden_size, br),
+        lambda: make_indexed_gate_add_v2(hidden_size, BR=br),
     )
-    kernel(res_in, update, gate, indices, res_out, m_val)
+    m_full = (m_val // br) * br
+    if m_full == m_val:
+        kernel(res_in, update, gate, indices, res_out, m_val)
+        return res_out
+    tail = m_val - m_full
+    res_tail_in = _pad_rows_2d(res_in[m_full:], br)
+    upd_tail = _pad_rows_2d(update[m_full:], br)
+    idx_tail = _pad_indices_1d(indices[m_full:], br)
+    if m_full > 0:
+        kernel(
+            res_in[:m_full],
+            update[:m_full],
+            gate,
+            indices[:m_full],
+            res_out[:m_full],
+            m_full,
+        )
+    res_tail_out = torch.empty(
+        (br, hidden_size), device=res_out.device, dtype=res_out.dtype
+    )
+    kernel(res_tail_in, upd_tail, gate, idx_tail, res_tail_out, br)
+    res_out[m_full:].copy_(res_tail_out[:tail])
     return res_out
 
 
@@ -1869,7 +1988,17 @@ def cv_qk_interleaved_mxfp8(
     chunk_h: int,
     num_heads: int = 56,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    bt_aic = 32 if chunk_h == 8 else 16
+    if t_real < 0:
+        raise ValueError(f"t_real must be non-negative, got {t_real}")
+    if t_real == 0:
+        return q_fp8, q_sc, k_fp8, k_sc
+    bt_aic = _min_attn_tile_tokens(chunk_h)
+    if t_real < bt_aic:
+        raise ValueError(
+            f"TileLang cv_qk_interleaved_mxfp8 requires t_real >= {bt_aic} "
+            f"for chunk_h={chunk_h}, got t_real={t_real}; use impl='auto' or "
+            "impl='torch_native' for shorter sequences."
+        )
     num_chunks = num_heads // chunk_h
     aics_per_chunk = 28 // num_chunks
     eff_aics, base_t, rem_t = compute_safe_tile_schedule(t_real, bt_aic, aics_per_chunk)
@@ -1907,6 +2036,10 @@ def v_chunked_mxfp8(
     chunk_h: int,
     num_heads: int = 56,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    if t_real < 0:
+        raise ValueError(f"t_real must be non-negative, got {t_real}")
+    if t_real == 0:
+        return v_fp8, v_sc
     t_blk64 = (t_real + 63) // 64
     kernel = _get_compiled(
         ("k_v_v2", num_heads, chunk_h),
@@ -1922,12 +2055,29 @@ def swiglu_mxfp8(
     sc_out: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     m_val = x.shape[0]
+    if m_val == 0:
+        return q_out, sc_out
     h_half = x.shape[1] // 2
+    br = 8
     kernel = _get_compiled(
-        ("k_swiglu_v2", h_half, 8, 2048),
-        lambda: make_swiglu_mxfp8_v2(h_half, BR=8, BK=2048),
+        ("k_swiglu_v2", h_half, br, 2048),
+        lambda: make_swiglu_mxfp8_v2(h_half, BR=br, BK=2048),
     )
-    kernel(x, q_out, sc_out, m_val)
+    m_full = (m_val // br) * br
+    if m_full == m_val:
+        kernel(x, q_out, sc_out, m_val)
+        return q_out, sc_out
+    tail = m_val - m_full
+    x_tail = _pad_rows_2d(x[m_full:], br)
+    if m_full > 0:
+        kernel(x[:m_full], q_out[:m_full], sc_out[:m_full], m_full)
+    q_tail = torch.empty((br, h_half), device=q_out.device, dtype=q_out.dtype)
+    sc_tail = torch.empty(
+        (br, sc_out.shape[1]), device=sc_out.device, dtype=sc_out.dtype
+    )
+    kernel(x_tail, q_tail, sc_tail, br)
+    q_out[m_full:].copy_(q_tail[:tail])
+    sc_out[m_full:].copy_(sc_tail[:tail])
     return q_out, sc_out
 
 
@@ -1942,7 +2092,17 @@ def fa_chunk_to_mxfp8(
     chunk_h: int,
     total_h: int = 56,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    bt = 32 if chunk_h == 8 else 16
+    if t_real < 0:
+        raise ValueError(f"t_real must be non-negative, got {t_real}")
+    if t_real == 0:
+        return q_out, sc_out
+    bt = _min_attn_tile_tokens(chunk_h)
+    if t_real < bt:
+        raise ValueError(
+            f"TileLang fa_chunk_to_mxfp8 requires t_real >= {bt} "
+            f"for chunk_h={chunk_h}, got t_real={t_real}; use impl='auto' or "
+            "impl='torch_native' for shorter sequences."
+        )
     eff_cores, base_t, rem_t = compute_safe_tile_schedule(t_real, bt, 56)
     kernel = _get_compiled(
         ("k_fa_post_v2", chunk_h, total_h, bt),
@@ -1977,9 +2137,33 @@ def final_norm_adaln_f32(
     eps: float,
 ) -> torch.Tensor:
     m_val, hidden_size = x.shape
+    if m_val == 0:
+        return out_f32
+    br = 2
     kernel = _get_compiled(
-        ("k_final_norm_v2", hidden_size, 2),
-        lambda: make_final_norm_adaln_f32_v2(hidden_size, BR=2),
+        ("k_final_norm_v2", hidden_size, br),
+        lambda: make_final_norm_adaln_f32_v2(hidden_size, BR=br),
     )
-    kernel(x, shift, w_scale, indices, out_f32, m_val, float(eps))
+    m_full = (m_val // br) * br
+    if m_full == m_val:
+        kernel(x, shift, w_scale, indices, out_f32, m_val, float(eps))
+        return out_f32
+    tail = m_val - m_full
+    x_tail = _pad_rows_2d(x[m_full:], br)
+    idx_tail = _pad_indices_1d(indices[m_full:], br)
+    if m_full > 0:
+        kernel(
+            x[:m_full],
+            shift,
+            w_scale,
+            indices[:m_full],
+            out_f32[:m_full],
+            m_full,
+            float(eps),
+        )
+    out_tail = torch.empty(
+        (br, hidden_size), device=out_f32.device, dtype=out_f32.dtype
+    )
+    kernel(x_tail, shift, w_scale, idx_tail, out_tail, br, float(eps))
+    out_f32[m_full:].copy_(out_tail[:tail])
     return out_f32

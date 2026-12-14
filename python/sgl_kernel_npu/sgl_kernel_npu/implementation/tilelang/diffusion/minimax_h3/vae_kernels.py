@@ -21,6 +21,7 @@ Provides three fused kernel families targeting DaVinci v5 (``arch35``):
 # closure constants at decoration time.
 
 import torch
+import torch.nn.functional as F
 
 try:
     import tilelang
@@ -284,9 +285,47 @@ def build_vae_rope_shuf(device: torch.device) -> torch.Tensor:
 def build_vae_cos_sin_64(
     cos: torch.Tensor, sin: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Convert ``(cos, sin)`` of shape ``[B, S, 1, 48]`` into ``[S, 64]`` FP32 tables."""
-    c24 = cos[0, :, 0, :24].to(torch.float16).float()
-    s24 = sin[0, :, 0, :24].to(torch.float16).float()
+    """Convert shared VideoVAE RoPE ``(cos, sin)`` into ``[S, 64]`` FP32 tables.
+
+    Accepts ``[1, S, 1, 48]``, ``[S, 1, 48]``, ``[S, 48]``, or a batched
+    ``[B, S, 1, 48]`` tensor whose batch entries share an identical table
+    (either broadcast with ``stride(0) == 0`` or value-identical across batch).
+    Raises ``ValueError`` if batched samples carry distinct RoPE tables.
+    """
+    if cos.shape != sin.shape:
+        raise ValueError(
+            f"cos and sin must have the same shape, got {tuple(cos.shape)} vs {tuple(sin.shape)}"
+        )
+    if cos.ndim == 4:
+        if cos.shape[2] != 1 or cos.shape[3] < 24:
+            raise ValueError(
+                f"Expected cos/sin shape [B, S, 1, >=24], got {tuple(cos.shape)}"
+            )
+        if cos.shape[0] > 1:
+            if (
+                cos.stride(0) != 0
+                and not torch.equal(cos[1:], cos[:1].expand_as(cos[1:]))
+            ) or (
+                sin.stride(0) != 0
+                and not torch.equal(sin[1:], sin[:1].expand_as(sin[1:]))
+            ):
+                raise ValueError(
+                    "build_vae_cos_sin_64 requires a shared RoPE table across the batch "
+                    "(shape [1, S, 1, 48] or identical per-batch entries)."
+                )
+        c24 = cos[0, :, 0, :24].to(torch.float16).float()
+        s24 = sin[0, :, 0, :24].to(torch.float16).float()
+    elif cos.ndim == 3 and cos.shape[1] == 1 and cos.shape[2] >= 24:
+        c24 = cos[:, 0, :24].to(torch.float16).float()
+        s24 = sin[:, 0, :24].to(torch.float16).float()
+    elif cos.ndim == 2 and cos.shape[1] >= 24:
+        c24 = cos[:, :24].to(torch.float16).float()
+        s24 = sin[:, :24].to(torch.float16).float()
+    else:
+        raise ValueError(
+            f"Unsupported VideoVAE RoPE shape {tuple(cos.shape)}; expected "
+            "[1, S, 1, 48], shared [B, S, 1, 48], [S, 1, 48], or [S, 48]."
+        )
     seq_len = c24.shape[0]
     ones16 = torch.ones((seq_len, 16), device=c24.device, dtype=torch.float32)
     zeros16 = torch.zeros((seq_len, 16), device=c24.device, dtype=torch.float32)
@@ -697,7 +736,38 @@ def audio_upsample1d_k12_s2(
     *,
     bt: int = 512,
 ) -> torch.Tensor:
+    if xp.ndim != 2 or y_out.ndim != 2:
+        raise ValueError(
+            f"xp and y_out must be 2D tensors, got xp.ndim={xp.ndim}, y_out.ndim={y_out.ndim}"
+        )
+    if xp.shape[0] != y_out.shape[0]:
+        raise ValueError(
+            f"xp and y_out row counts must match, got {xp.shape[0]} vs {y_out.shape[0]}"
+        )
+    if bt <= 0 or bt % 64 != 0:
+        raise ValueError(f"bt must be a positive multiple of 64, got {bt}")
+    if l_blk < 0:
+        raise ValueError(f"l_blk must be non-negative, got {l_blk}")
+    min_in_width = l_blk * bt + 6
+    min_out_width = 2 * l_blk * bt
+    if l_blk > 0 and xp.shape[1] < min_in_width:
+        raise ValueError(
+            f"xp.shape[1] must be at least l_blk * bt + 6 ({min_in_width}), "
+            f"got {xp.shape[1]}"
+        )
+    if y_out.shape[1] < min_out_width:
+        raise ValueError(
+            f"y_out.shape[1] must be at least 2 * l_blk * bt ({min_out_width}), "
+            f"got {y_out.shape[1]}"
+        )
     n_val = xp.shape[0]
+    if n_val == 0 or l_blk == 0:
+        return y_out
+    # Each tile loads BT + 64 floats (using the first BT + 6 taps); zero-pad
+    # the final tile transparently when caller supplies only the minimal width.
+    tile_in_width = l_blk * bt + 64
+    if xp.shape[1] < tile_in_width:
+        xp = F.pad(xp, (0, tile_in_width - xp.shape[1])).contiguous()
     kernel = _get_compiled(("a_up1d", bt), lambda: make_upsample1d_k12_s2(BT=bt))
     kernel(xp, w_eo, sh_a, sh_b, y_out, n_val, l_blk)
     return y_out
