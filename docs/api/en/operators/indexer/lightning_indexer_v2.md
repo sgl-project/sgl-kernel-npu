@@ -2,7 +2,7 @@
 
 The CANN **9.2.0** backend is registered for arch22 and arch35.
 
-See [lightning_indexer in the CANN PyTorch API documentation](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer).
+See [lightning_indexer in the CANN PyTorch API documentation](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer).
 
 ## Hardware support
 

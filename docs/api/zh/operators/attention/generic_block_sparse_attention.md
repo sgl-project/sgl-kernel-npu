@@ -1,6 +1,6 @@
 # generic_block_sparse_attention
 
-上游接口见 CANN PyTorch 文档，分别对应 [9.2.0 随包编译的版本](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) 和 [9.3.0 系统版本](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md)。
+上游接口见 CANN PyTorch 文档，分别对应 [9.2.0 随包编译的版本](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) 和 [9.3.0 系统版本](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md)。
 
 ## 芯片支持
 
@@ -82,7 +82,7 @@ lse = logsumexp(scores, dim=-1)
 | q_dequant_scale, k_dequant_scale, v_dequant_scale | Tensor | None | Q、K、V 的反量化乘数，见量化表 |
 | p_quant_scale | fp32 `[1]` | None | 概率量化乘数。模式 7 必传，模式 6 默认 16，其余省略 |
 | cu_seqlens_q, cu_seqlens_kv | int64 `[B+1]` | None | 对应的 TND 布局必传。从 0 开始的存储长度前缀和，末项为总行数。分页 KV 不传 `cu_seqlens_kv` |
-| seqused_q, seqused_kv | int32 `[B]` | None | 每个请求的有效长度。BSND、BNSD 必传，TND 可选，但在 CANN 9.2.0 上使用 TND 和 INT8（`quant_mode=7`）时，`seqused_q` 必须为 `None`。分页 KV 必传 `seqused_kv` |
+| seqused_q, seqused_kv | int32 `[B]` | None | 每个请求的有效长度。BSND、BNSD 必传，TND 可选。分页 KV 必传 `seqused_kv` |
 | block_table | int32 `[B,max_pages]` | None | 分页 KV 必传，每行将逻辑页号映射到物理页号。其他布局省略 |
 | layout_q | str | TND | Q 布局，可选 TND、BSND、BNSD |
 | layout_kv | str | PA_BBND | 与 Q 相同，或分页布局 PA_BBND、PA_BNBD |
@@ -122,7 +122,7 @@ Q 和非分页 KV 必须连续。分页 KV 只有第 0 维可以不连续。每�
 
 ### 量化说明
 
-量化输入必须指定输出类型。以下列出各模式的主要差异，完整布局、尺度和舍入约束见 [CANN 量化说明](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md)。
+量化输入必须指定输出类型。以下列出各模式的主要差异，完整布局、尺度和舍入约束见 [CANN 量化说明](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md)。
 
 | quant_mode | 架构 | 输入及尺度 |
 | --- | --- | --- |

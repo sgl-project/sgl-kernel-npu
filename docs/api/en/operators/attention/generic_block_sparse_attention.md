@@ -1,6 +1,6 @@
 # generic_block_sparse_attention
 
-See the CANN PyTorch API documentation for the [version bundled with the wheel on CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) and the [system version on CANN 9.3.0](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md).
+See the CANN PyTorch API documentation for the [version bundled with the wheel on CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) and the [system version on CANN 9.3.0](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md).
 
 ## Hardware support
 
@@ -82,7 +82,7 @@ All tensors must be on the same device. B is the batch size. The query head coun
 | q_dequant_scale, k_dequant_scale, v_dequant_scale | Tensor | None | Dequantization multipliers for Q, K and V. See the quantization table |
 | p_quant_scale | fp32 `[1]` | None | Probability multiplier. Required for mode 7, defaults to 16 for mode 6. Omit otherwise |
 | cu_seqlens_q, cu_seqlens_kv | int64 `[B+1]` | None | Required for the corresponding TND layout. Cumulative storage lengths start at 0 and end at the total row count. Omit `cu_seqlens_kv` for paged KV |
-| seqused_q, seqused_kv | int32 `[B]` | None | Valid lengths per request. Required for BSND and BNSD, optional for TND. On CANN 9.2.0, TND queries with INT8 (`quant_mode=7`) require `seqused_q=None`. Paged KV requires `seqused_kv` |
+| seqused_q, seqused_kv | int32 `[B]` | None | Valid lengths per request. Required for BSND and BNSD, optional for TND. Paged KV requires `seqused_kv` |
 | block_table | int32 `[B,max_pages]` | None | Required for paged KV. Each row maps logical pages to physical pages. Omit for dense KV |
 | layout_q | str | TND | Query layout, one of TND, BSND and BNSD |
 | layout_kv | str | PA_BBND | Same as Q, or PA_BBND or PA_BNBD for paged KV |
@@ -122,7 +122,7 @@ Q and dense KV must be contiguous. Only axis 0 of paged KV may be noncontiguous.
 
 ### Quantization modes
 
-Specify an output dtype for quantized inputs. The table summarizes the modes. See the [CANN quantization specification](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md) for all layout, scale and rounding constraints.
+Specify an output dtype for quantized inputs. The table summarizes the modes. See the [CANN quantization specification](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md) for all layout, scale and rounding constraints.
 
 | quant_mode | Architecture | Inputs and scales |
 | --- | --- | --- |

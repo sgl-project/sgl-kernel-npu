@@ -1,6 +1,6 @@
 # generic_block_sparse_attention_metadata
 
-See the CANN PyTorch API documentation for the [version bundled with the wheel on CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) and the [system version on CANN 9.3.0](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md).
+See the CANN PyTorch API documentation for the [version bundled with the wheel on CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md) and the [system version on CANN 9.3.0](https://gitcode.com/cann/ops-transformer/blob/ed6e7e083ac86ef4a376cf99d106906e091cace5/attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md).
 
 ## Hardware support
 
@@ -64,8 +64,8 @@ All tensors must be on the same device. B is the batch size. The query head coun
 | head_dim | int | Required | Logical head dimension D, from 1 to 256 for unquantized inputs |
 | block_shape | list[int] `[X,Y]` | Required | X tokens per query block and Y tokens per KV block |
 | cu_seqlens_q, cu_seqlens_kv | int64 `[B+1]` | None | Required for the corresponding TND layout. Cumulative storage lengths start at 0 and end at the total row count. Omit `cu_seqlens_kv` for paged KV |
-| seqused_q, seqused_kv | int32 `[B]` | None | Valid lengths per request. Required for BSND and BNSD, optional for TND. On CANN 9.2.0, TND queries with INT8 (`quant_mode=7`) require `seqused_q=None`. Paged KV requires `seqused_kv` |
-| max_seqlen_q | int | -1 | Pass the stored Q length Sq for BSND or BNSD. Optional upper bound for TND |
+| seqused_q, seqused_kv | int32 `[B]` | None | Valid lengths per request. Required for BSND and BNSD, optional for TND. Paged KV requires `seqused_kv` |
+| max_seqlen_q | int | -1 | BSND and BNSD require the positive Q storage length Sq. Optional per-request upper bound for TND |
 | max_seqlen_kv | int | -1 | KV length bound, either -1 or nonnegative. Supply valid lengths separately |
 | layout_q | str | TND | Query layout, one of TND, BSND and BNSD |
 | layout_kv | str | PA_BBND | Same as Q, or PA_BBND or PA_BNBD for paged KV |
@@ -81,6 +81,8 @@ All tensors must be on the same device. B is the batch size. The query head coun
 ### Block IDs and lengths
 
 - The first `sparse_block_count` IDs in each row must be nonnegative, strictly increasing and within the visible range. Callers must supply valid IDs, counts, lengths and page entries.
+- For TND, the effective Q length of each request comes from `seqused_q` if provided. Otherwise, it is the difference between adjacent entries in `cu_seqlens_q`.
+- For TND, the [version bundled for CANN 9.2.0](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/generic_block_sparse_attention_metadata/docs/aclnnGenericBlockSparseAttentionMetadata.md) checks the upper bound only when `max_seqlen_q` is positive. Set it to -1 or 0 to skip the check. Regular mode checks the effective Q length per request. Union mode checks the number of groups of eight queries, so 9 valid queries count as 2 groups.
 - In causal mode, KV must be at least as long as Q. Query i, numbered from 0, sees `kv_len - q_len + i + 1` tokens.
 - For unquantized inputs, X is 1 outside Union mode. Y is a power of two from 1 to 128 on arch22 and any integer from 1 to 128 on arch35.
 - Union uses `[8,Y]` and `residual_block_mode=0`. Pass the exact mask to the main operator. On arch22, `8 * Hq / Hkv <= 128`.

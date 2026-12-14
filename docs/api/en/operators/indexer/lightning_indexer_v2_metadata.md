@@ -2,7 +2,7 @@
 
 The CANN **9.2.0** backend is registered for arch22 and arch35.
 
-See [lightning_indexer_metadata in the CANN PyTorch API documentation](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer_metadata).
+See [lightning_indexer_metadata in the CANN PyTorch API documentation](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer_metadata).
 
 ## Hardware support
 
@@ -80,7 +80,7 @@ Layers with the same sequence lengths and scheduling parameters can reuse the re
 | --- | --- | --- |
 | metadata | 1D int32 tensor | Contiguous tensor on the same NPU as the inputs. Pass it unchanged to the main operator |
 
-The element count is `8 * (cube_core_num + vector_core_num)` for the device, rounded up to a multiple of 1024.
+The upstream documentation lists 2048 elements. The bundled [CANN PyTorch implementation](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/torch_extension/lightning_indexer.py#L19-L26) computes the actual length from the device core counts by rounding `8 * (cube_core_num + vector_core_num)` up to a multiple of 1024. Do not pad or truncate the result.
 
 ## cann_ops_transformers_cann920 backend
 

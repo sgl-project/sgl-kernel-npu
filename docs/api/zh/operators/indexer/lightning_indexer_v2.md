@@ -2,7 +2,7 @@
 
 CANN **9.2.0** 后端已在 arch22 和 arch35 上注册。
 
-上游接口见 [CANN PyTorch 文档中的 lightning_indexer](https://gitcode.com/cann/ops-transformer/blob/d2f3da154d26a02e220dbd224f74dd1e5368b925/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer)。
+上游接口见 [CANN PyTorch 文档中的 lightning_indexer](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer)。
 
 ## 芯片支持
 
