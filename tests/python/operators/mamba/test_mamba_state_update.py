@@ -2,7 +2,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
     get_test_impls,
@@ -90,13 +90,34 @@ def test_move_cache(shape, kda, transposed):
     _check_inplace(op, generate_move_data(shape, transposed), shape in perf_shape)
 
 
-@pytest.mark.parametrize("step", [0, -1], ids=["copy", "skip"])
+@pytest.mark.parametrize(
+    "step",
+    [
+        pytest.param(2, id="single-request-writeback"),
+        pytest.param(-1, marks=pytest.mark.extra_checks, id="skip-negative-step"),
+    ],
+)
 def test_single_request_wide_heads(step):
     from sgl_kernel_npu.operators.mamba import move_intermediate_cache
 
-    args = generate_move_data((3, 2, 2, 16, 128, 128, 1), False)
-    args[-1].fill_(step)
-    _check_inplace(move_intermediate_cache, args, False, exact_output=True)
+    # Keep the profiled layer and head dimensions with a smaller slot pool.
+    dst, src, dst_idx, src_idx, last = generate_move_data(
+        (30, 2, 4, 16, 128, 128, 1), False
+    )
+    executor = check_accuracy(
+        move_intermediate_cache,
+        kwargs={
+            "ssm_states": dst,
+            "intermediate_state_cache": src,
+            "dst_indices_tensor": dst_idx.fill_(1).long(),
+            "src_indices_tensor": src_idx.long(),
+            "last_steps_tensor": last.fill_(step).long(),
+        },
+        mutable_kwargs=("ssm_states",),
+        standard=exact,
+    )
+    assert executor() is dst
+    check_performance(executor, enable_perf=step >= 0)
 
 
 def generate_rollback_data(shape, transposed):

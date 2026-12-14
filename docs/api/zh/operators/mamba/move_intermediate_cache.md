@@ -31,6 +31,8 @@ def move_intermediate_cache(
 
 跨所有层将指定投机快照复制到持久 SSM 缓存。last step 为负的请求不更新。每个头按连续 V*K 物理存储复制；逻辑 V/K 转置的目标应使用 move_intermediate_cache_kda。
 
+在 Ascend 910B3 上，当单请求使用连续存储的多层 BF16 缓存，且 `[H, V, K] = [16, 128, 128]`、`h_block_size=2` 时，Triton 为每层分配一个程序实例。
+
 ## 参数与返回值
 
 所有张量须位于同一 NPU 设备。
