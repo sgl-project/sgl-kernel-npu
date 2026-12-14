@@ -117,3 +117,19 @@ fused_quant_scatter_copy_sparse_flash_attention_v2(
 )
 assert result.shape == (1, 8, 512)
 ```
+
+## validate_fused_fp8_kv_layout
+
+`validate_fused_fp8_kv_layout(*, kv_lora_rank: int, qk_rope_head_dim: int, index_head_dim: int, page_size: int) -> None`
+
+Before allocating the FP8 KV pool on arch35, check the layout required by Copy-SFA and quantized LIM. Copy-SFA requires 512 NoPE and 64 RoPE features, LIM requires 128 index features, and both use 128 tokens per page. The function returns `None` on success and raises `ValueError` on any mismatch.
+
+```python
+from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+    validate_fused_fp8_kv_layout,
+)
+
+validate_fused_fp8_kv_layout(
+    kv_lora_rank=512, qk_rope_head_dim=64, index_head_dim=128, page_size=128
+)
+```
