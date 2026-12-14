@@ -59,7 +59,7 @@ For each query, compute `score[j] = sum_h w[h] * relu(dot(q[h], k[j,0]))` and se
 | cu_seqlens_q / cu_seqlens_k | int32 | `[B+1]`; TND cumulative boundaries; BSND q: `[0, length_0, ...]`; BSND k: None |
 | seqused_k / cmp_residual_k | int32 | `[B]`; compressed causal mode requires cmp_residual_k |
 | block_table | int32 | `[B,max_pages]`; required with seqused_k for PA_BBND |
-| metadata | int32 | 1D tensor or None; ignored by A3 |
+| metadata | int32 | Optional 1D tensor or None; consumed by A3 fast path when eligible |
 
 Inputs share one device; q/w are contiguous, and only axis 0 of PA_BBND k may be noncontiguous. PA block size is a multiple of 16 in 16..1024. Optional index tensors require int32. A3 does not support seqused_q, output_idx_offset or nondefault max_seqlen_q; the adapter rejects them. mask_mode is 0/3, cmp_ratio is a power of two in 1..128, and return_value is 0/1. Tensor contents must satisfy the pinned upstream contract; the performance path does not copy values to the host for validation.
 

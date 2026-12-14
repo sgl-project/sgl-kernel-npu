@@ -42,7 +42,7 @@ def lightning_indexer_v2_metadata(
 
 ## Description
 
-Returns opaque 1D `int32` scheduling data sized from device AI Core counts (`((8 * (cube_core_num + vector_core_num) + 1023) // 1024) * 1024`). The upstream Python name is `lightning_indexer_metadata`, its ACLNN symbol is `aclnnLightningIndexerV2Metadata`, and the build name is `lightning_indexer_v2_metadata` (AICPU). A3 kernels ignore this metadata, so it may be omitted. The dependency is bundled to provide the symbols referenced by the binding.
+Returns opaque 1D `int32` scheduling data sized from device AI Core counts (`((8 * (cube_core_num + vector_core_num) + 1023) // 1024) * 1024`). The upstream Python name is `lightning_indexer_metadata`, its ACLNN symbol is `aclnnLightningIndexerV2Metadata`, and the build name is `lightning_indexer_v2_metadata` (AICPU). On A3, `metadata` is optional (may be omitted); when provided for eligible non-candidate calls, the A3 kernel consumes it to dispatch the fast path.
 
 ## Parameters and return value
 
