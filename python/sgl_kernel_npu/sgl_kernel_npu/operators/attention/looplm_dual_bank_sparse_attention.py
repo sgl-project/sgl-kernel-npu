@@ -25,6 +25,8 @@ Implementation notes:
   by the cce impl at launch.
 """
 
+import math
+
 import torch
 
 from ..utils.generation import Generation
@@ -312,6 +314,10 @@ def looplm_dual_bank_sparse_attention(
     layer kept in the window sub-pool must pass its own table, otherwise the
     full-length table's page ids are applied to the smaller pool.
 
+    ``impl`` (keyword-only, default ``"auto"``) selects ``cce`` on arch35
+    (3510) and ``torch_native`` elsewhere; an unavailable implementation
+    raises instead of falling back.
+
     Trailing rows past ``actual_seq_qlen[-1]`` are DP/graph padding: every
     impl computes them with clamped reads and masks their outputs to
     out=0 / softmax_max=-inf / softmax_sum=0, so padded buffers are legal
@@ -343,7 +349,7 @@ def looplm_dual_bank_sparse_attention(
         actual_seq_lengths_kv,
         current_block_table=current_block_table,
     )
-    if not (isinstance(scale, (int, float)) and scale > 0 and scale == scale):
+    if not (isinstance(scale, (int, float)) and math.isfinite(scale) and scale > 0):
         raise ValueError("scale must be a positive finite number")
     # A [T, K] row is the same buffer as [T, 1, K]: only re-view when needed.
     topk = topk_indices if topk_indices.dim() == 3 else topk_indices.unsqueeze(1)

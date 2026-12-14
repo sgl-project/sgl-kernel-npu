@@ -32,6 +32,7 @@ def looplm_dual_bank_sparse_attention(
     impl="auto",
     current_block_table=None,
     return_stats=True,
+    enable_split_k=False,
 ):
     ...
 ```
@@ -102,10 +103,10 @@ query head 数，`D` 为 latent 维度（kv_lora_rank），`D_r` 为 rope 维度
 | --- | --- | --- | --- |
 | `query` | `[T, H, D]` | BF16 | q_nope，TND 打包。 |
 | `query_rope` | `[T, H, D_r]` | BF16 | q_pe。 |
-| `prefix_kv` | `[P1, Bs, 1, D]` | BF16 | bank 1 latent 分页池（PA_BSND）。 |
-| `prefix_kr` | `[P1, Bs, 1, D_r]` | BF16 | bank 1 rope 分页池。 |
-| `current_kv` | `[P2, Bs, 1, D]` | BF16 | bank 2 latent 分页池。 |
-| `current_kr` | `[P2, Bs, 1, D_r]` | BF16 | bank 2 rope 分页池。 |
+| `prefix_kv` | `[P1, Bs, 1, D]` 或 fp8 `[P1, Bs, 1, 656]` | BF16，或 uint8 / `float8_e4m3fn` | bank 1 latent 分页池（PA_BSND）；fp8 时使用下方描述的打包记录。 |
+| `prefix_kr` | `[P1, Bs, 1, D_r]` | BF16 | bank 1 rope 分页池；fp8 KV 时必须为空。 |
+| `current_kv` | `[P2, Bs, 1, D]` 或 fp8 `[P2, Bs, 1, 656]` | BF16，或 uint8 / `float8_e4m3fn` | bank 2 latent 分页池（PA_BSND）；fp8 时使用下方描述的打包记录。 |
+| `current_kr` | `[P2, Bs, 1, D_r]` | BF16 | bank 2 rope 分页池；fp8 KV 时必须为空。 |
 | `topk_indices` | `[T, 1, K]` | INT32 | bank 1 逻辑位置，`-1` 屏蔽。 |
 | `window_indices` | `[T, 1, W]` | INT32 | bank 2 逻辑位置（因果滑窗），`-1` 屏蔽。 |
 | `block_table` | `[B, max_pages]` | INT32 | bank 1（prefix，全量池）的请求到物理页映射。 |
@@ -116,6 +117,12 @@ query head 数，`D` 为 latent 维度（kv_lora_rank），`D_r` 为 rope 维度
 | `impl` | — | `"auto"` | 仅关键字参数：`auto`、`cce`、`torch_native`。 |
 | `return_stats` | — | `True` | 仅关键字参数。`False` 时只返回 `out`，跳过 softmax max/sum。 |
 | `enable_split_k` | — | `False` | 仅关键字参数。`True` 时对 decode 采用 split-K（把每个 token 的 bank-1 tile 流拆到多个 job，再用一个向量 merge kernel 合并），`False` 为原单趟形式；fp8 与 bf16 均支持，两种形式都编在各自 kernel 里。 |
+
+fp8 KV 时，`prefix_kv` 与 `current_kv` 是 arch35 的打包记录
+`[P, Bs, 1, 656]`：`[latent 512B e4m3 | rope 128B bf16 | 4 个 fp32
+per-128 scale]`。`*_kr` 必须为空，CCE 后端还要求两个池使用相同的 fp8
+dtype。记录的最后一维必须连续、`stride[0] == Bs * stride[1]`，行间距必须是
+4 字节的正整数倍，且基地址 4B 对齐。
 
 | 返回值 | 形状 | 类型 |
 | --- | --- | --- |
@@ -141,7 +148,7 @@ tile）的单一候选流做一次在线 softmax，无跨 bank 合并。输入�
 | 输入/设置 | CCE 要求 |
 | --- | --- |
 | `query` / `query_rope` | BF16 `[T, 64, 512]` / `[T, 64, 64]`，`T >= 1`（`T = 0` 返回空张量）。 |
-| KV 池 | BF16 PA_BSND `[P, Bs, 1, 512]` / `[P, Bs, 1, 64]`，两 bank 页大小一致。每个池都可以是打包行的跨步视图（如 SGLang MLA 的 576 宽行）：要求最后一维连续、`stride[0] == Bs * stride[1]`，且行间距 `stride[1]` 为 16 的正整数倍个元素。四个池的行间距互相独立。 |
+| KV 池 | BF16 PA_BSND `[P, Bs, 1, 512]` / `[P, Bs, 1, 64]`，两 bank 页大小一致；或 fp8 打包记录 `[P, Bs, 1, 656]`（uint8 / `float8_e4m3fn`），此时 `*_kr` 必须为空。每个池都可以是打包行的跨步视图（如 SGLang MLA 的 576 宽行）：要求最后一维连续、`stride[0] == Bs * stride[1]`，且行间距 `stride[1]` 在 bf16 时为 16 的正整数倍个元素、在 fp8 时为 4 字节的正整数倍且基地址 4B 对齐。四个池的行间距互相独立。 |
 | `topk_indices` | INT32 `[T, 1, 2048]`。 |
 | `window_indices` | INT32 `[T, 1, 128]`。 |
 | 索引/页表/长度 | INT32，连续，基地址 32B 对齐。 |
@@ -149,11 +156,22 @@ tile）的单一候选流做一次在线 softmax，无跨 bank 合并。输入�
 | KV 长度上限 | 页表须覆盖各请求 `actual_seq_lengths_kv`（页表值与长度一致性为调用方保证）。 |
 | 反向/原地 | 仅前向。 |
 
-超出上述范围请在调用前改用 `torch_native`。fp8 KV 本期不支持。
+超出上述范围请在调用前改用 `torch_native`。
 
-数值口径：softmax 采用固定参考点在线帧，参考系为该行第一个含有效候选的
-tile 的最大分数（前导全空 tile 不会把参考系退化为 0）；同一行内分数相对
-该参考系超出约 88 以上时 exp 溢出（bf16 输入、scale≈1/16 下不可达）。
+数值口径：bf16 KV 的 softmax 采用固定参考点在线帧，参考系为该行第一个含
+有效候选的 tile 的最大分数（前导全空 tile 不会把参考系退化为 0）；同一行内
+分数相对该参考系超出约 88 以上时 exp 溢出（bf16 输入、scale≈1/16 下不可达）。
+fp8 变体则先跑一遍额外的 gather+QK pass 求全局行 max，并以它作为 exp 参考
+（与 SDK `kv_quant_sparse_flash_attention` 的语义一致），因此所有 exp 参数
+都 ≤ 0，不受上述首个 tile 参考系的限制。
+
+## torch_native 后端
+
+`torch_native` 是独立的 PyTorch 参考实现：fp32 分数与 softmax，每个 bank
+各算一个 partial attention，再用 LSE 合并两者。它支持 arch22 和 arch35，
+会先反量化 fp8 打包记录，并与 CCE 一样对 padding 行做输出掩码（返回
+`out=0` / `softmax_max=-inf` / `softmax_sum=0`）。它是精度参考，不是
+graph 兼容的回退实现。
 
 ## 调用示例
 

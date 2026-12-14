@@ -32,6 +32,7 @@ def looplm_dual_bank_sparse_attention(
     impl="auto",
     current_block_table=None,
     return_stats=True,
+    enable_split_k=False,
 ):
     ...
 ```
@@ -115,10 +116,10 @@ page count and `Bs` the page size.
 | --- | --- | --- | --- |
 | `query` | `[T, H, D]` | BF16 | q_nope, packed TND rows. |
 | `query_rope` | `[T, H, D_r]` | BF16 | q_pe. |
-| `prefix_kv` | `[P1, Bs, 1, D]` | BF16 | Bank-1 latent paged pool (PA_BSND). |
-| `prefix_kr` | `[P1, Bs, 1, D_r]` | BF16 | Bank-1 rope paged pool. |
-| `current_kv` | `[P2, Bs, 1, D]` | BF16 | Bank-2 latent paged pool. |
-| `current_kr` | `[P2, Bs, 1, D_r]` | BF16 | Bank-2 rope paged pool. |
+| `prefix_kv` | `[P1, Bs, 1, D]` or fp8 `[P1, Bs, 1, 656]` | BF16, or uint8 / `float8_e4m3fn` | Bank-1 latent paged pool (PA_BSND); fp8 uses the packed record described below. |
+| `prefix_kr` | `[P1, Bs, 1, D_r]` | BF16 | Bank-1 rope paged pool; must be empty for fp8 KV. |
+| `current_kv` | `[P2, Bs, 1, D]` or fp8 `[P2, Bs, 1, 656]` | BF16, or uint8 / `float8_e4m3fn` | Bank-2 latent paged pool (PA_BSND); fp8 uses the packed record described below. |
+| `current_kr` | `[P2, Bs, 1, D_r]` | BF16 | Bank-2 rope paged pool; must be empty for fp8 KV. |
 | `topk_indices` | `[T, 1, K]` | INT32 | Bank-1 logical positions, `-1` masked. |
 | `window_indices` | `[T, 1, W]` | INT32 | Bank-2 logical positions (causal window), `-1` masked. |
 | `block_table` | `[B, max_pages]` | INT32 | Bank-1 (prefix, full pool) request-to-page mapping. |
@@ -129,6 +130,13 @@ page count and `Bs` the page size.
 | `impl` | — | `"auto"` | Keyword-only: `auto`, `cce`, `torch_native`. |
 | `return_stats` | — | `True` | Keyword-only. `False` returns `out` only and skips the softmax max/sum. |
 | `enable_split_k` | — | `False` | Keyword-only. `True` uses split-K for decode (each token's bank-1 tile stream is split across several jobs and merged by one vector kernel); `False` is the original single-pass form. Both fp8 and bf16 support it, and both forms are compiled into each variant. |
+
+With fp8 KV, `prefix_kv` and `current_kv` are the arch35 packed record
+`[P, Bs, 1, 656]`: `[latent 512B e4m3 | rope 128B bf16 | 4 x fp32
+per-128 scales]`. `*_kr` must be empty, and the CCE backend also requires
+both pools to use the same fp8 dtype. The record's last dimension must be
+contiguous, `stride[0] == Bs * stride[1]`, and the row pitch must be a
+positive multiple of 4 bytes with a 4B-aligned base address.
 
 | Return | Shape | Type |
 | --- | --- | --- |
@@ -156,7 +164,7 @@ cross-bank merge. Input contract:
 | Input/setting | CCE requirement |
 | --- | --- |
 | `query` / `query_rope` | BF16 `[T, 64, 512]` / `[T, 64, 64]`, `T >= 1` (`T = 0` returns empty tensors). |
-| KV pools | BF16 PA_BSND `[P, Bs, 1, 512]` / `[P, Bs, 1, 64]`, one shared page size. Each pool may be a strided view of a packed row (e.g. the 576-wide SGLang MLA row): the last dimension must be contiguous, `stride[0] == Bs * stride[1]`, and the row pitch `stride[1]` must be a positive multiple of 16 elements. The four pools are pitched independently. |
+| KV pools | BF16 PA_BSND `[P, Bs, 1, 512]` / `[P, Bs, 1, 64]`, one shared page size; or the fp8 packed record `[P, Bs, 1, 656]` (uint8 / `float8_e4m3fn`) with empty `*_kr`. Each pool may be a strided view of a packed row (e.g. the 576-wide SGLang MLA row): the last dimension must be contiguous, `stride[0] == Bs * stride[1]`, and the row pitch `stride[1]` must be a positive multiple of 16 elements for bf16 or 4 bytes for fp8, with a 4B-aligned base address for fp8. The four pools are pitched independently. |
 | `topk_indices` | INT32 `[T, 1, 2048]`. |
 | `window_indices` | INT32 `[T, 1, 128]`. |
 | Indices/page table/lengths | INT32, contiguous, 32B-aligned base addresses. |
@@ -164,14 +172,25 @@ cross-bank merge. Input contract:
 | KV length ceiling | The page table must cover each request's `actual_seq_lengths_kv` (page-table values and lengths are caller guarantees). |
 | Backward/in-place | Forward only. |
 
-For anything outside this contract, call `torch_native` instead. FP8 KV is
-not supported in this iteration.
+For anything outside this contract, call `torch_native` instead.
 
-Numerical note: the softmax uses a fixed-reference online frame whose
-reference is the row max of the first tile with any valid candidate (leading
-fully-masked tiles never degenerate the reference to 0); logits exceeding
-that reference by ~88 or more overflow exp() (unreachable for bf16 inputs
-at scale~1/16).
+Numerical note: for bf16 KV the softmax uses a fixed-reference online frame
+whose reference is the row max of the first tile with any valid candidate
+(leading fully-masked tiles never degenerate the reference to 0); logits
+exceeding that reference by ~88 or more overflow exp() (unreachable for bf16
+inputs at scale~1/16). The fp8 variant instead runs an extra gather+QK pass
+to compute the global row max and uses it as the exp reference (the SDK
+`kv_quant_sparse_flash_attention` semantics), so every exp argument is <= 0
+and the first-tile envelope does not apply.
+
+## torch_native backend
+
+`torch_native` is the independent PyTorch reference: fp32 scores and
+softmax, one partial attention per bank, and an LSE merge of the two. It
+supports arch22 and arch35, dequantizes the fp8 packed record before the
+attention, and applies the same padding-row masking as CCE (padding rows
+return `out=0` / `softmax_max=-inf` / `softmax_sum=0`). It is an accuracy
+reference, not a graph-compatible fallback.
 
 ## Example
 

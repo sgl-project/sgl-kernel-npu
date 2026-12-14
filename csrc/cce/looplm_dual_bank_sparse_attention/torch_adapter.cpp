@@ -189,8 +189,9 @@ int64_t check_pool_fp8(const at::Tensor &pool, c10::Device device, const char *n
     TORCH_CHECK(pool.size(1) >= 1, name, " page size (size(1)) must be >= 1: got sizes=", pool.sizes());
     TORCH_CHECK(pool.scalar_type() == at::kByte || pool.scalar_type() == at::kFloat8_e4m3fn, name,
                 " must be uint8 (E4M3 codes) or float8_e4m3fn: got ", pool.scalar_type());
-    TORCH_CHECK(pool.device() == device, name, " must be on the query NPU: got device=", pool.device(),
-                " expected=", device);
+    // Same base-format, forward-only and base-address checks the bf16 pools get
+    // through check_input; the fp8 row pitch stays below.
+    check_input(pool, device, pool.scalar_type(), name, /*require_contiguous=*/false);
     const auto stride = pool.strides();
     const int64_t page_size = pool.size(1);
     TORCH_CHECK(stride[3] == 1, name, " record must be contiguous (stride[3]==1): sizes=", pool.sizes(),
@@ -201,8 +202,6 @@ int64_t check_pool_fp8(const at::Tensor &pool, c10::Device device, const char *n
     // The 4 fp32 scales live at byte 640 of each row; a 4B-aligned row base is
     // all the scalar scale read needs.
     TORCH_CHECK(stride[1] % 4 == 0, name, " row pitch must be a multiple of 4 bytes: stride=", stride[1]);
-    const auto address = reinterpret_cast<uintptr_t>(pool.data_ptr());
-    TORCH_CHECK(address % 4 == 0, name, " has an unaligned base address: data_ptr % 4 = ", address % 4);
     return stride[1];
 }
 
