@@ -1,8 +1,10 @@
 """Unit tests for TileLang fused 3-in-1 GDN Decode + RMSNorm*gate(z) operator."""
 
 import pytest
-import torch
-import torch_npu  # noqa: F401
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("torch_npu")
+
 from sgl_kernel_npu.operators.attention.gdn import (
     can_run_fused_gdn_decode_rmsnorm,
     fused_gdn_decode_rmsnorm,
@@ -11,9 +13,9 @@ from sgl_kernel_npu.operators.utils.tilelang_utils import (
     tilelang_available_for_generation,
 )
 
-pytestmark = pytest.mark.skipif(
-    not torch.npu.is_available() or not tilelang_available_for_generation(),
-    reason="Requires Ascend NPU with generation-matching TileLang toolchain",
+requires_tilelang = pytest.mark.skipif(
+    not tilelang_available_for_generation(),
+    reason="Requires generation-matching TileLang toolchain",
 )
 
 
@@ -81,7 +83,21 @@ def _assert_close_outputs(
         assert max_abs_ssm <= atol_ssm, f"SSMState max_abs {max_abs_ssm} > {atol_ssm}"
 
 
-@pytest.mark.parametrize("bs", [0, 1, 2, 3, 4, 7, 8, 16, 32])
+@requires_tilelang
+@pytest.mark.parametrize(
+    "bs",
+    [
+        0,
+        1,
+        pytest.param(2, marks=pytest.mark.extra_checks),
+        pytest.param(3, marks=pytest.mark.extra_checks),
+        4,
+        pytest.param(7, marks=pytest.mark.extra_checks),
+        8,
+        pytest.param(16, marks=pytest.mark.extra_checks),
+        32,
+    ],
+)
 def test_accuracy_vs_torch_native(bs):
     nk, nv, d = 16, 48, 128
     qkvz, ba, conv_w, conv_s, ssm_s, cidx, a_log, dt_b, norm_w = _make_inputs(
@@ -122,7 +138,15 @@ def test_accuracy_vs_torch_native(bs):
 
 
 @pytest.mark.parametrize(
-    "nk,nv", [(16, 48), (8, 24), (4, 12), (2, 6), (16, 32), (8, 8)]
+    "nk,nv",
+    [
+        (16, 48),
+        pytest.param(8, 24, marks=pytest.mark.extra_checks),
+        pytest.param(4, 12, marks=pytest.mark.extra_checks),
+        pytest.param(2, 6, marks=pytest.mark.extra_checks),
+        (16, 32),
+        (8, 8),
+    ],
 )
 def test_tp_head_configurations(nk, nv):
     bs, d = 5, 128
@@ -163,12 +187,13 @@ def test_tp_head_configurations(nk, nv):
     _assert_close_outputs(y_tl, y_ref, cs_tl, cs_ref, ss_tl, ss_ref)
 
 
+@requires_tilelang
 @pytest.mark.parametrize(
     "dt_bias_dtype,norm_w_dtype",
     [
         (torch.bfloat16, torch.bfloat16),
-        (torch.float32, torch.bfloat16),
-        (torch.bfloat16, torch.float32),
+        pytest.param(torch.float32, torch.bfloat16, marks=pytest.mark.extra_checks),
+        pytest.param(torch.bfloat16, torch.float32, marks=pytest.mark.extra_checks),
         (torch.float32, torch.float32),
     ],
 )
@@ -210,6 +235,7 @@ def test_weight_dtypes(dt_bias_dtype, norm_w_dtype):
     _assert_close_outputs(y_tl, y_ref, cs_tl, cs_ref, ss_tl, ss_ref)
 
 
+@requires_tilelang
 def test_padding_slots_and_non_active_isolation():
     nk, nv, d, bs = 16, 48, 128, 6
     # Mix valid slots, -1 padding slots, and untouched sentinel slots.
@@ -265,6 +291,7 @@ def test_padding_slots_and_non_active_isolation():
             assert torch.equal(ss_tl[s], ss_orig[s])
 
 
+@requires_tilelang
 def test_multistep_recurrence_parity():
     nk, nv, d, bs = 16, 48, 128, 4
     cidx = torch.tensor([5, 1, 9, 2], dtype=torch.int32, device="npu")
@@ -313,7 +340,15 @@ def test_multistep_recurrence_parity():
         )
 
 
-@pytest.mark.parametrize("activation", ["silu", "swish", "sigmoid"])
+@requires_tilelang
+@pytest.mark.parametrize(
+    "activation",
+    [
+        "silu",
+        pytest.param("swish", marks=pytest.mark.extra_checks),
+        "sigmoid",
+    ],
+)
 def test_output_gate_activations(activation):
     nk, nv, d, bs = 16, 48, 128, 8
     cidx = torch.tensor([0, 3, -1, 6, 2, -1, 7, 1], dtype=torch.int32, device="npu")
@@ -355,6 +390,7 @@ def test_output_gate_activations(activation):
     _assert_close_outputs(y_tl, y_ref, cs_tl, cs_ref, ss_tl, ss_ref)
 
 
+@requires_tilelang
 def test_npugraph_capture_and_replay():
     nk, nv, d, bs = 16, 48, 128, 8
     cidx = torch.tensor([0, 3, -1, 6, 2, -1, 7, 1], dtype=torch.int32, device="npu")
@@ -467,6 +503,7 @@ def test_can_run_metadata_guard():
     )
 
 
+@requires_tilelang
 @pytest.mark.parametrize(
     "ssm_dtype,win_len,use_bias,apply_norm",
     [
@@ -540,3 +577,80 @@ def test_decode_extended_scenarios(ssm_dtype, win_len, use_bias, apply_norm):
         impl="tilelang",
     )
     _assert_close_outputs(y_tl, y_ref, cs_tl, cs_ref, ss_tl, ss_ref)
+
+
+def test_torch_native_reference_invariants(monkeypatch):
+    """Verify torch_native reference and auto fallback run cleanly without TileLang."""
+    nk, nv, d, bs = 4, 8, 128, 4
+    qkv_dim = (2 * nk + nv) * d
+    cidx = torch.tensor([1, -1, 4, -1], dtype=torch.int32, device="npu")
+    qkvz, ba, conv_w, conv_s, ssm_s, cidx, a_log, dt_b, norm_w = _make_inputs(
+        bs, nk, nv, d, num_slots=8, cache_indices=cidx, seed=1234
+    )
+    qkvz[1].fill_(float("nan"))
+    ba[3].fill_(float("inf"))
+
+    cs_orig, ss_orig = conv_s.clone(), ssm_s.clone()
+    cs_ref, ss_ref = conv_s.clone(), ssm_s.clone()
+    y_ref = fused_gdn_decode_rmsnorm(
+        qkvz,
+        ba,
+        conv_w,
+        cs_ref,
+        ss_ref,
+        cidx,
+        a_log,
+        dt_b,
+        norm_w,
+        nk,
+        nv,
+        impl="torch_native",
+    )
+    assert y_ref.shape == (bs, nv * d) and y_ref.dtype == torch.bfloat16
+    assert torch.isfinite(y_ref).all()
+    assert torch.all(y_ref[1] == 0) and torch.all(y_ref[3] == 0)
+    for slot in (0, 2, 3, 5, 6, 7):
+        assert torch.equal(cs_ref[slot], cs_orig[slot])
+        assert torch.equal(ss_ref[slot], ss_orig[slot])
+
+    # Kill switch SGL_NPU_DISABLE_FUSED_GDN_DECODE=1 must fall back to torch_native.
+    monkeypatch.setenv("SGL_NPU_DISABLE_FUSED_GDN_DECODE", "1")
+    cs_auto, ss_auto = conv_s.clone(), ssm_s.clone()
+    y_auto = fused_gdn_decode_rmsnorm(
+        qkvz,
+        ba,
+        conv_w,
+        cs_auto,
+        ss_auto,
+        cidx,
+        a_log,
+        dt_b,
+        norm_w,
+        nk,
+        nv,
+        impl="auto",
+    )
+    assert torch.equal(y_auto, y_ref)
+    assert torch.equal(cs_auto, cs_ref)
+    assert torch.equal(ss_auto, ss_ref)
+
+    # norm_weight=None accepts packed [Q | K | V] without Z and optional conv_bias.
+    conv_bias = torch.randn((qkv_dim,), dtype=torch.bfloat16, device="npu") * 0.1
+    cs_nb, ss_nb = conv_s.clone(), ssm_s.float().clone()
+    y_raw = fused_gdn_decode_rmsnorm(
+        qkvz[:, :qkv_dim].contiguous(),
+        ba,
+        conv_w,
+        cs_nb,
+        ss_nb,
+        cidx,
+        a_log,
+        dt_b,
+        None,
+        nk,
+        nv,
+        conv_bias=conv_bias,
+        impl="torch_native",
+    )
+    assert y_raw.shape == (bs, nv * d) and torch.isfinite(y_raw).all()
+    assert torch.all(y_raw[1] == 0) and torch.all(y_raw[3] == 0)

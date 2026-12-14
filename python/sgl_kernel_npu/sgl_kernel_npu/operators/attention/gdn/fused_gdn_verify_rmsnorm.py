@@ -433,7 +433,8 @@ def fused_gdn_verify_rmsnorm(
     Updates ``conv_states`` in place, writes compact verify records ``(rec_k, rec_v, rec_g)``
     into ``workspace`` (or fresh tensors when ``workspace is None``), and returns
     ``(out, rec_k, rec_v, rec_g)`` where ``out`` is contiguous BF16 ``[B * K_VER, NV * 128]``.
-    ``auto`` selects TileLang on ``Generation.ARCH35`` across ``k_ver in [1, 16]`` for BF16
+    ``auto`` selects TileLang on ``Generation.ARCH35`` (TileLang-Ascend) and
+    ``Generation.ARCH22`` (TileLang-NPUIR) across ``k_ver in [1, 16]`` for BF16
     SSM states (and ``k_ver in [1, 8]`` for FP32 SSM states), ``G in [1, 8]``, optional
     ``conv_bias``, and optional ``norm_weight=None``, falling back transparently to
     ``torch_native``.

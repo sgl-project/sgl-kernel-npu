@@ -26,7 +26,8 @@ def _auto_arch35_impl(
     track_steps,
 ):
     if (
-        os.environ.get("SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG", "0") != "1"
+        os.environ.get("SGL_NPU_DISABLE_FUSED_GDN_COMMIT_TILELANG", "0") != "1"
+        and os.environ.get("SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG", "0") != "1"
         and tilelang_available()
         and can_run_fused_gdn_commit(
             ssm_states_all,
@@ -218,7 +219,15 @@ def fused_gdn_commit(
     ``auto`` selects TileLang on ``Generation.ARCH35`` (56-AIV double-buffered streaming
     for ``1 <= k_ver <= 8`` and 28-AIC + 56-AIV triad Cube outer-product accumulation for
     ``9 <= k_ver <= 16``) and NPUIR TileLang on ``Generation.ARCH22``, falling back
-    transparently to ``torch_native`` when disabled or unavailable.
+    transparently to ``torch_native`` when disabled (via ``SGL_NPU_DISABLE_TILELANG=1``,
+    ``SGL_NPU_DISABLE_FUSED_GDN_COMMIT_TILELANG=1``, or
+    ``SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG=1``) or unavailable.
+
+    Out-of-range destination slots (``dst_slots[b] < 0`` or ``>= num_slots``) or steps
+    (``last_steps[b] < 0`` or ``>= k_ver``) skip request ``b`` (including any tracking
+    checkpoint) without touching other slots. Out-of-range tracking slots
+    (``track_slots[b] < 0`` or ``>= num_slots``) or steps skip only the tracking write
+    while still committing valid ``dst_slots[b]``.
     """
     return get_impl_by_name("attention.gdn.fused_gdn_commit", impl)(
         ssm_states_all,

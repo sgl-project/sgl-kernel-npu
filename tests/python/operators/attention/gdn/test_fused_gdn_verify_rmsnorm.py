@@ -1,8 +1,10 @@
 """Unit tests for TileLang fused 3-in-1 GDN Verify+RMSNorm and all-layer Commit operators."""
 
 import pytest
-import torch
-import torch_npu  # noqa: F401
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("torch_npu")
+
 from sgl_kernel_npu.operators.attention.gdn import (
     can_run_fused_gdn_verify_rmsnorm,
     create_gdn_verify_workspace,
@@ -14,9 +16,9 @@ from sgl_kernel_npu.operators.utils.tilelang_utils import (
     tilelang_available_for_generation,
 )
 
-pytestmark = pytest.mark.skipif(
-    not (torch.npu.is_available() and tilelang_available_for_generation()),
-    reason="Requires Ascend NPU with generation-matching TileLang toolchain",
+requires_tilelang = pytest.mark.skipif(
+    not tilelang_available_for_generation(),
+    reason="Requires generation-matching TileLang toolchain",
 )
 
 
@@ -73,7 +75,19 @@ def _assert_close(
     assert diff <= max_abs, f"max_abs {diff:.6f} > {max_abs}"
 
 
-@pytest.mark.parametrize("B", [0, 1, 2, 4, 8, 16, 32])
+@requires_tilelang
+@pytest.mark.parametrize(
+    "B",
+    [
+        0,
+        1,
+        pytest.param(2, marks=pytest.mark.extra_checks),
+        4,
+        pytest.param(8, marks=pytest.mark.extra_checks),
+        pytest.param(16, marks=pytest.mark.extra_checks),
+        32,
+    ],
+)
 def test_verify_rmsnorm_batch_sizes(B):
     nk, nv, d, k_ver = 16, 48, 128, 4
     qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
@@ -151,8 +165,24 @@ def test_verify_rmsnorm_batch_sizes(B):
     _assert_close(rg_tl, rg_ref, cos_min=0.99999, max_abs=1e-4)
 
 
-@pytest.mark.parametrize("k_ver", [2, 3, 4])
-@pytest.mark.parametrize("nk,nv", [(16, 48), (8, 24), (4, 16), (8, 8)])
+@requires_tilelang
+@pytest.mark.parametrize(
+    "k_ver",
+    [
+        pytest.param(2, marks=pytest.mark.extra_checks),
+        pytest.param(3, marks=pytest.mark.extra_checks),
+        4,
+    ],
+)
+@pytest.mark.parametrize(
+    "nk,nv",
+    [
+        (16, 48),
+        pytest.param(8, 24, marks=pytest.mark.extra_checks),
+        pytest.param(4, 16, marks=pytest.mark.extra_checks),
+        (8, 8),
+    ],
+)
 def test_verify_rmsnorm_shapes_and_kver(k_ver, nk, nv):
     B, d = 4, 128
     qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
@@ -255,7 +285,14 @@ def test_verify_rmsnorm_kver8_auto_fallback():
     _assert_close(rg_auto, rg_ref, cos_min=0.99999, max_abs=1e-4)
 
 
-@pytest.mark.parametrize("activation", ["silu", "swish", "sigmoid"])
+@pytest.mark.parametrize(
+    "activation",
+    [
+        "silu",
+        pytest.param("swish", marks=pytest.mark.extra_checks),
+        "sigmoid",
+    ],
+)
 @pytest.mark.parametrize("w_dtype", [torch.bfloat16, torch.float32])
 def test_verify_rmsnorm_activations_and_dtypes(activation, w_dtype):
     B, nk, nv, d, k_ver = 4, 8, 24, 128, 4
@@ -312,6 +349,7 @@ def test_verify_rmsnorm_activations_and_dtypes(activation, w_dtype):
     _assert_close(out_tl, out_ref, cos_min=0.9999, max_abs=0.04)
 
 
+@requires_tilelang
 def test_verify_rmsnorm_padding_nan_isolation_and_empty_qsl():
     B, nk, nv, d, k_ver = 6, 16, 48, 128, 4
     qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
@@ -371,7 +409,18 @@ def test_verify_rmsnorm_padding_nan_isolation_and_empty_qsl():
     _assert_close(out_tl, out_ref, cos_min=0.9999, max_abs=0.04)
 
 
-@pytest.mark.parametrize("k_ver", [1, 2, 4, 8, 12, 16])
+@requires_tilelang
+@pytest.mark.parametrize(
+    "k_ver",
+    [
+        pytest.param(1, marks=pytest.mark.extra_checks),
+        pytest.param(2, marks=pytest.mark.extra_checks),
+        4,
+        pytest.param(8, marks=pytest.mark.extra_checks),
+        12,
+        pytest.param(16, marks=pytest.mark.extra_checks),
+    ],
+)
 @pytest.mark.parametrize("has_track", [False, True])
 def test_commit_tilelang_vs_ref(k_ver, has_track):
     NL, B, nk, nv, d = 4, 6, 8, 24, 128
@@ -432,6 +481,7 @@ def test_commit_tilelang_vs_ref(k_ver, has_track):
     assert torch.equal(s_tl[:, 7], ssm0[:, 7])
 
 
+@requires_tilelang
 def test_end_to_end_verify_plus_commit_matches_sequential_decode():
     """Core mathematical invariant: Verify(k_ver=4) + Commit(last_step=m) == (m+1) steps of GDN Decode!"""
     B, nk, nv, d, k_ver = 4, 16, 48, 128, 4
@@ -516,6 +566,7 @@ def test_end_to_end_verify_plus_commit_matches_sequential_decode():
         _assert_close(ssm_ver[0, ts], ssm_hist[tm][b], cos_min=0.9999, max_abs=0.02)
 
 
+@requires_tilelang
 def test_verify_rmsnorm_npugraph_capture_and_replay():
     B, nk, nv, d, k_ver = 4, 16, 48, 128, 4
     qkvz, ba, cw, cs, ssm, a_log, dtb, nw, cidx, qsl = _make_verify_inputs(
@@ -624,6 +675,7 @@ def test_verify_rmsnorm_npugraph_capture_and_replay():
         assert torch.equal(g_rg[valid], e_rg[valid])
 
 
+@requires_tilelang
 def test_commit_auto_kill_switch(monkeypatch):
     NL, B, nk, nv, d, k_ver = 2, 2, 8, 24, 128, 4
     ssm0 = torch.randn((NL, 4, nv, d, d), dtype=torch.bfloat16, device="npu") * 0.2
@@ -636,14 +688,21 @@ def test_commit_auto_kill_switch(monkeypatch):
     dst = torch.tensor([0, 1], dtype=torch.int32, device="npu")
     lst = torch.tensor([3, 2], dtype=torch.int32, device="npu")
 
+    s_ref = ssm0.clone()
+    fused_gdn_commit(s_ref, rk, rv, rg, dst, lst, impl="torch_native")
+
     monkeypatch.setenv("SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG", "1")
     s_off = ssm0.clone()
     fused_gdn_commit(s_off, rk, rv, rg, dst, lst, impl="auto")
-    s_ref = ssm0.clone()
-    fused_gdn_commit(s_ref, rk, rv, rg, dst, lst, impl="torch_native")
     assert torch.equal(s_off, s_ref)
 
     monkeypatch.setenv("SGL_NPU_DISABLE_FUSED_GDN_VERIFY_TILELANG", "0")
+    monkeypatch.setenv("SGL_NPU_DISABLE_FUSED_GDN_COMMIT_TILELANG", "1")
+    s_commit_off = ssm0.clone()
+    fused_gdn_commit(s_commit_off, rk, rv, rg, dst, lst, impl="auto")
+    assert torch.equal(s_commit_off, s_ref)
+
+    monkeypatch.setenv("SGL_NPU_DISABLE_FUSED_GDN_COMMIT_TILELANG", "0")
     s_on = ssm0.clone()
     fused_gdn_commit(s_on, rk, rv, rg, dst, lst, impl="auto")
     s_tl = ssm0.clone()
@@ -651,6 +710,7 @@ def test_commit_auto_kill_switch(monkeypatch):
     assert torch.equal(s_on, s_tl)
 
 
+@requires_tilelang
 @pytest.mark.parametrize(
     "nk,nv,k_ver,ssm_dtype,use_bias,apply_norm",
     [
@@ -816,3 +876,97 @@ def test_fused_gdn_verify_fp32_k16_falls_back_cleanly():
     assert torch.equal(rk_auto, rk_ref)
     assert torch.equal(rv_auto, rv_ref)
     assert torch.equal(rg_auto, rg_ref)
+
+
+def test_torch_native_verify_and_commit_invariants():
+    """Verify torch_native Verify + workspace + Commit works without TileLang installed."""
+    B, nk, nv, d, k_ver = 3, 4, 8, 128, 4
+    qkvz, ba, cw, cs, ssm, a_log, dtb, nw, _, _ = _make_verify_inputs(
+        B, k_ver, nk, nv, d, num_slots=12, seed=4242
+    )
+    cidx = torch.tensor([0, -1, 2], dtype=torch.int32, device="npu")
+    qsl = torch.tensor([0, 4, 8, 12], dtype=torch.int32, device="npu")
+    qkvz[k_ver : 2 * k_ver] = float("nan")
+    ba[k_ver : 2 * k_ver] = float("inf")
+
+    ws = create_gdn_verify_workspace()
+    assert ws.ensure_allocated(
+        num_layers=1,
+        min_bs=B,
+        k_ver=k_ver,
+        nk=nk,
+        nv=nv,
+        head_dim=d,
+        device=qkvz.device,
+    )
+    cs_ver = cs.clone()
+    ssm_ver = ssm.unsqueeze(0).clone()
+    out_ver, _, _, _ = fused_gdn_verify_rmsnorm(
+        qkvz,
+        ba,
+        cw,
+        cs_ver,
+        a_log,
+        dtb,
+        ssm_ver[0],
+        cidx,
+        nw,
+        batch_size=B,
+        k_ver=k_ver,
+        num_k_heads=nk,
+        num_v_heads=nv,
+        head_dim=d,
+        query_start_loc=qsl,
+        workspace=ws,
+        linear_layer_idx=0,
+        impl="torch_native",
+    )
+    assert torch.isfinite(out_ver).all()
+    assert (out_ver[k_ver : 2 * k_ver] == 0).all()
+
+    last_steps = torch.tensor([1, 2, 3], dtype=torch.int32, device="npu")
+    track_slots = torch.tensor([6, 7, 12], dtype=torch.int32, device="npu")
+    track_steps = torch.tensor([0, 0, 1], dtype=torch.int32, device="npu")
+    fused_gdn_commit(
+        ssm_ver,
+        ws.rec_k_all,
+        ws.rec_v_all,
+        ws.rec_g_all,
+        cidx,
+        last_steps,
+        track_slots=track_slots,
+        track_steps=track_steps,
+        impl="torch_native",
+    )
+    # Slot 7 was paired with cidx[1] == -1, and slot 12 is OOB; slot 7 must stay untouched.
+    assert torch.equal(ssm_ver[0, 7], ssm[7])
+
+    # Sequential torch_native decode must match Verify + Commit on valid requests 0 and 2.
+    cs_dec = cs[:, -3:, :].clone()
+    ssm_dec = ssm.clone()
+    dec_outs = []
+    ssm_hist = []
+    for t in range(k_ver):
+        idx_t = torch.arange(B, device="npu") * k_ver + t
+        y_t = fused_gdn_decode_rmsnorm(
+            qkvz[idx_t].contiguous(),
+            ba[idx_t].contiguous(),
+            cw,
+            cs_dec,
+            ssm_dec,
+            cidx,
+            a_log,
+            dtb,
+            nw,
+            num_k_heads=nk,
+            num_v_heads=nv,
+            impl="torch_native",
+        )
+        dec_outs.append(y_t)
+        ssm_hist.append(ssm_dec.clone())
+
+    out_dec = torch.stack(dec_outs, dim=1).reshape(B * k_ver, nv * d)
+    _assert_close(out_ver, out_dec, cos_min=0.9999, max_abs=0.03)
+    _assert_close(ssm_ver[0, 0], ssm_hist[1][0], cos_min=0.9999, max_abs=0.02)
+    _assert_close(ssm_ver[0, 6], ssm_hist[0][0], cos_min=0.9999, max_abs=0.02)
+    _assert_close(ssm_ver[0, 2], ssm_hist[3][2], cos_min=0.9999, max_abs=0.02)

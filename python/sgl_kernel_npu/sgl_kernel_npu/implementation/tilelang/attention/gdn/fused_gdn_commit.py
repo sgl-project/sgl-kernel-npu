@@ -18,7 +18,7 @@ import torch
 from tilelang.ascend.language import simd as S
 
 from ....utils.device_utils import device_index_of, get_npu_core_counts
-from ._common import DTYPE_TO_TL, can_run_fused_gdn_commit
+from ._common import DTYPE_TO_TL, can_run_fused_gdn_commit, narrow_bounded_int32
 
 
 @lru_cache(maxsize=64)
@@ -324,6 +324,7 @@ def _compile_gdn_commit_kernel(
         TrackSlots: T.Tensor((T.dynamic("B"),), "int32"),
         TrackSteps: T.Tensor((T.dynamic("B"),), "int32"),
         NL_s: T.int32,
+        NS_s: T.int32,
         B_s: T.int32,
     ):
         with T.Kernel(num_aiv) as bx:
@@ -384,7 +385,12 @@ def _compile_gdn_commit_kernel(
 
                 dst_slot = DstSlots[i_b]
                 last_step = LastSteps[i_b]
-                if dst_slot >= 0 and last_step >= 0 and last_step < k_ver:
+                if (
+                    dst_slot >= 0
+                    and dst_slot < NS_s
+                    and last_step >= 0
+                    and last_step < k_ver
+                ):
                     T.copy(
                         SSM_in[i_l, dst_slot, i_hv, r_off : r_off + ROW_TILE, 0:d],
                         s_in,
@@ -400,8 +406,12 @@ def _compile_gdn_commit_kernel(
                         do_trk = T.if_then_else(
                             trk_slot >= 0,
                             T.if_then_else(
-                                trk_step >= 0,
-                                T.if_then_else(trk_step < k_ver, 1, 0),
+                                trk_slot < NS_s,
+                                T.if_then_else(
+                                    trk_step >= 0,
+                                    T.if_then_else(trk_step < k_ver, 1, 0),
+                                    0,
+                                ),
                                 0,
                             ),
                             0,
@@ -532,6 +542,7 @@ def _compile_gdn_commit_cube_kernel(
         TrackSlots: T.Tensor((T.dynamic("B"),), "int32"),
         TrackSteps: T.Tensor((T.dynamic("B"),), "int32"),
         NL_s: T.int32,
+        NS_s: T.int32,
         B_s: T.int32,
     ):
         with T.MixedKernel(num_aic, sids=2) as (bx, sid):
@@ -589,7 +600,12 @@ def _compile_gdn_commit_cube_kernel(
 
                 dst_slot = DstSlots[i_b]
                 last_step = LastSteps[i_b]
-                if dst_slot >= 0 and last_step >= 0 and last_step < k_ver:
+                if (
+                    dst_slot >= 0
+                    and dst_slot < NS_s
+                    and last_step >= 0
+                    and last_step < k_ver
+                ):
                     if sid == 0:
                         T.copy(
                             RecV[i_l, i_b, 0:k_ver, i_hv, 0:d],
@@ -613,8 +629,12 @@ def _compile_gdn_commit_cube_kernel(
                         do_trk = T.if_then_else(
                             trk_slot >= 0,
                             T.if_then_else(
-                                trk_step >= 0,
-                                T.if_then_else(trk_step < k_ver, 1, 0),
+                                trk_slot < NS_s,
+                                T.if_then_else(
+                                    trk_step >= 0,
+                                    T.if_then_else(trk_step < k_ver, 1, 0),
+                                    0,
+                                ),
                                 0,
                             ),
                             0,
@@ -878,26 +898,16 @@ def fused_gdn_commit(
     if bs == 0:
         return ssm_states_all
 
-    num_layers, _, nv, d, _ = ssm_states_all.shape
+    num_layers, num_slots, nv, d, _ = ssm_states_all.shape
     k_ver = int(rec_k_all.shape[2])
     nk = int(rec_k_all.shape[3])
     has_track = track_slots is not None and track_steps is not None
 
-    dst_i32 = dst_slots if dst_slots.dtype == torch.int32 else dst_slots.to(torch.int32)
-    last_i32 = (
-        last_steps if last_steps.dtype == torch.int32 else last_steps.to(torch.int32)
-    )
+    dst_i32 = narrow_bounded_int32(dst_slots, int(num_slots))
+    last_i32 = narrow_bounded_int32(last_steps, k_ver)
     if has_track:
-        trk_s_i32 = (
-            track_slots
-            if track_slots.dtype == torch.int32
-            else track_slots.to(torch.int32)
-        )
-        trk_t_i32 = (
-            track_steps
-            if track_steps.dtype == torch.int32
-            else track_steps.to(torch.int32)
-        )
+        trk_s_i32 = narrow_bounded_int32(track_slots, int(num_slots))
+        trk_t_i32 = narrow_bounded_int32(track_steps, k_ver)
     else:
         trk_s_i32 = dst_i32
         trk_t_i32 = last_i32
@@ -934,6 +944,7 @@ def fused_gdn_commit(
         trk_s_i32,
         trk_t_i32,
         int(num_layers),
+        int(num_slots),
         int(bs),
     )
     return ssm_states_all

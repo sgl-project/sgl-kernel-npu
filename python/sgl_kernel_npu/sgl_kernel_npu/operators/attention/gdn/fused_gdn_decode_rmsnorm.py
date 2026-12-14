@@ -330,7 +330,9 @@ def fused_gdn_decode_rmsnorm(
     (accepting either ``[B, QKV_DIM]`` or ``[B, QKVZ_DIM]``). Supports both BF16 and
     FP32 ``ssm_state``, optional ``conv_bias``, and ``conv_state`` with ``win_len >= 3``.
     ``auto`` selects TileLang on ``Generation.ARCH35`` / ``Generation.ARCH22`` and
-    falls back to ``torch_native``.
+    falls back to ``torch_native`` when disabled (via ``SGL_NPU_DISABLE_TILELANG=1``,
+    ``SGL_NPU_DISABLE_FUSED_GDN_DECODE=1``, or
+    ``SGL_NPU_DISABLE_FUSED_GDN_DECODE_TILELANG=1``) or unavailable.
     """
     return get_impl_by_name("attention.gdn.fused_gdn_decode_rmsnorm", impl)(
         projected_states_qkvz,

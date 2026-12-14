@@ -5,7 +5,7 @@ from typing import Optional
 
 import torch
 
-from ._common import can_run_fused_gdn_commit
+from ._common import can_run_fused_gdn_commit, narrow_bounded_int32
 from ._npuir_common import (
     DTYPE_TO_TL,
     CachedNpuirKernel,
@@ -83,12 +83,18 @@ def _build_gdn_commit_arch22_jit(
                         dst_slot = dst_slots[b]
                         last_step = last_steps[b]
 
-                        if (dst_slot >= 0) and (last_step >= 0) and (last_step < k_ver):
+                        if (
+                            (dst_slot >= 0)
+                            and (dst_slot < num_slots)
+                            and (last_step >= 0)
+                            and (last_step < k_ver)
+                        ):
                             trk_slot = track_slots[b]
                             trk_step = track_steps[b]
                             do_trk = (
                                 has_track
                                 and (trk_slot >= 0)
+                                and (trk_slot < num_slots)
                                 and (trk_step >= 0)
                                 and (trk_step < k_ver)
                             )
@@ -284,27 +290,16 @@ def fused_gdn_commit_arch22(
     if bs == 0:
         return ssm_states_all
 
-    num_layers, num_slots, nv, _, _ = ssm_states_all.shape
-    rec_bs = int(rec_k_all.shape[1])
+    _, num_slots, nv, _, _ = ssm_states_all.shape
     k_ver = int(rec_k_all.shape[2])
     nk = int(rec_k_all.shape[3])
     has_track = track_slots is not None and track_steps is not None
 
-    dst_i32 = dst_slots if dst_slots.dtype == torch.int32 else dst_slots.to(torch.int32)
-    last_i32 = (
-        last_steps if last_steps.dtype == torch.int32 else last_steps.to(torch.int32)
-    )
+    dst_i32 = narrow_bounded_int32(dst_slots, int(num_slots))
+    last_i32 = narrow_bounded_int32(last_steps, k_ver)
     if has_track:
-        trk_s_i32 = (
-            track_slots
-            if track_slots.dtype == torch.int32
-            else track_slots.to(torch.int32)
-        )
-        trk_t_i32 = (
-            track_steps
-            if track_steps.dtype == torch.int32
-            else track_steps.to(torch.int32)
-        )
+        trk_s_i32 = narrow_bounded_int32(track_slots, int(num_slots))
+        trk_t_i32 = narrow_bounded_int32(track_steps, k_ver)
     else:
         trk_s_i32 = dst_i32
         trk_t_i32 = last_i32

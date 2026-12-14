@@ -16,7 +16,7 @@ def fused_gdn_commit(
     track_steps: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Independent FP32 PyTorch reference for all-layer in-place SSM commit."""
-    num_layers, _, nv, _, _ = ssm_states_all.shape
+    num_layers, num_slots, nv, _, _ = ssm_states_all.shape
     nk = rec_k_all.shape[3]
     k_ver = rec_k_all.shape[2]
     gqa = nv // nk
@@ -43,7 +43,7 @@ def fused_gdn_commit(
         for i_b in range(bs):
             dst = dst_list[i_b]
             last = last_list[i_b]
-            if dst < 0 or last < 0 or last >= k_ver:
+            if dst < 0 or dst >= num_slots or last < 0 or last >= k_ver:
                 continue
             h0_f = ssm_states_all[i_l, dst].float().clone()
             k_f = rec_k_all[i_l, i_b].float().repeat_interleave(gqa, dim=1)
@@ -53,7 +53,7 @@ def fused_gdn_commit(
             if has_track:
                 tslot = trk_slot_list[i_b]
                 tstep = trk_step_list[i_b]
-                if tslot >= 0 and 0 <= tstep < k_ver:
+                if 0 <= tslot < num_slots and 0 <= tstep < k_ver:
                     h_trk = _compute_committed(h0_f, k_f, v_f, g_f, tstep)
                     ssm_states_all[i_l, tslot].copy_(h_trk.to(ssm_states_all.dtype))
 

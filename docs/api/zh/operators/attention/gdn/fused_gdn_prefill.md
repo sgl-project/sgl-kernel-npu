@@ -6,12 +6,10 @@
 | --- | --- | --- |
 | `tilelang` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
-| `triton` | 未实现 | 未实现 |
-| `ascendc` | 未实现 | 未实现 |
 
 ## 函数原型
 
-默认选项为 `auto`，在 `Generation.ARCH35`（TileLang-Ascend）与 `Generation.ARCH22`（TileLang-NPUIR）上当对应后端可用时优先选择纯 TileLang 两阶段融合后端（可通过 `SGL_NPU_DISABLE_TILELANG=1` 或 `SGL_NPU_DISABLE_FUSED_GDN_PREFILL_TILELANG=1` 关闭），否则透明回退到 `torch_native`。
+默认选项为 `auto`，在 `Generation.ARCH35`（`TileLang-Ascend`）与 `Generation.ARCH22`（`tilelang-mlir-ascend` / NPUIR）上当对应后端可用时优先选择 `tilelang`（可通过 `SGL_NPU_DISABLE_TILELANG=1` 或 `SGL_NPU_DISABLE_FUSED_GDN_PREFILL_TILELANG=1` 关闭），否则透明回退到 `torch_native`。
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import (
@@ -49,11 +47,10 @@ def fused_gdn_prefill(
 
 ## 功能说明
 
-在 Ascend 950（`arch35`）上完成 Gated Delta Net（GDN）分块预填充，全程零拷贝直接从 `mixed_qkv` 读取 `V`。
+在 Ascend 950（`arch35`）与 Ascend 910B/A2/A3（`arch22`）上完成 Gated Delta Net（GDN）预填充，全程零拷贝直接从 `mixed_qkv` 读取 `V`，支持变长打包序列（`cu_seqlens`）、BF16/FP32 `ssm_states`、可选核内 Radix Cache 检查点写入（`ckpt_chunk_idx`/`ckpt_dst_slots`），以及可选核内融合门控 RMSNorm（`norm_weight`，支持 `silu`/`swish`/`sigmoid` 并直接从 `z_source` 的 `z_offset` 列偏移读取门控 `Z`）。
 
-默认 **`tilelang` 后端** 通过纯 TileLang 两阶段流水线（零 Triton 依赖、零中间 `W`/`U`/`ATTN`/`GCUM` HBM 缓冲区）完成计算：
-1. **Stage 0（56-AIV L2Norm + Gating + `vscatter` 转置）**：在 float32 下计算 `Q`/`K` 行级 L2 归一化（`eps = 1e-6`）与 GDN 门控，核内完成 2D UB 转置并直接写入尾部 `BT=64` 零填充的 `g_T [NV, T_pad]` 与 `beta_T [NV, T_pad]`。
-2. **Fused Stage 1+2（28-AIC / 56-AIV 代数 WY 融合）**：跨块在片上常驻递推状态 $H \in \mathbb{R}^{128 \times 128}$，配合双缓冲 `T.Stage(0/1)` 预取、8 行分块右看式 32×32 下三角求解、两轮同步右向左 WY 更新 $V_{\text{new}} = (I - P)(D_{32} V_{\text{diff}})$、直接 `S.vsstb` 紧凑 NZ 打包、可选核内 Radix Cache 检查点写入（`ckpt_chunk_idx`/`ckpt_dst_slots`），以及可选核内融合门控 RMSNorm（`norm_weight`，支持 `silu`/`swish`/`sigmoid` 并直接从 `z_source` 的 `z_offset` 列偏移读取门控 `Z`）。
+- **`arch35`** 上，`tilelang` 后端通过两阶段分块流水线消除全部中间 `W`/`U`/`ATTN`/`GCUM` HBM 缓冲区（Stage 0 56-AIV L2Norm + Gating + `vscatter` 转置，随后 Fused Stage 1+2 28-AIC / 56-AIV 代数 WY 融合并跨块片上常驻 $H \in \mathbb{R}^{128 \times 128}$）。
+- **`arch22`** 上，`tilelang` 后端通过单次持久化 NPUIR AIV 核（`TILE_V=32` 分块）融合 Q/K L2Norm、GDN 门控、递推状态更新、可选 Radix Cache 检查点与可选门控 RMSNorm。
 
 ## 参数与返回值
 
@@ -79,7 +76,7 @@ def fused_gdn_prefill(
 | `activation` | `str` | — | — | `"silu"` | 传入 `norm_weight` 时的门控激活函数：`"silu"`、`"swish"` 或 `"sigmoid"`。 |
 | `z_source` | `torch.Tensor` 或 `None` | `[>= T, >= z_offset + NV*128]` | `torch.bfloat16` | `None` | 可选包含门控 `Z` 的源张量（默认读取 `mixed_qkv` 偏移 `(2*NK+NV)*128` 处）。 |
 | `z_offset` | `int` | — | — | `0` | `Z` 在 `z_source` 中的列偏移。 |
-| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"tilelang"`（仅 `ARCH35`）、`"torch_native"`。 |
+| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"tilelang"`（`ARCH22` 与 `ARCH35`）或 `"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |
 | --- | --- | --- | --- | --- |
@@ -87,7 +84,8 @@ def fused_gdn_prefill(
 
 ## tilelang 后端
 
-- 仅注册于 `Generation.ARCH35`（Ascend 950），纯 TileLang 两阶段融合流水线（零 Triton 依赖、零中间 `W`/`U`/`ATTN`/`GCUM` HBM 开销），支持任意 `nk`（含非 2 的幂，只要 `nv % nk == 0`）、BF16/FP32 `ssm_states`、Radix Cache 检查点写入及可选融合门控 RMSNorm（`silu`/`swish`/`sigmoid`）。
+- **`Generation.ARCH35`（Ascend 950 / `dav-3510`）**：依赖 `TileLang-Ascend`（`tile-ai/tilelang-ascend`，含 `tilelang/ascend/language/simd.py`）、`bisheng`、`ld.lld` 与 CANN 9.2+（`c_api/asc_simd.h`）。采用纯 TileLang 两阶段分块融合流水线（零 Triton 依赖、零中间 `W`/`U`/`ATTN`/`GCUM` HBM 开销），具备双缓冲 `T.Stage(0/1)` 预取、8 行分块 32×32 下三角求解与直接 `S.vsstb` 紧凑 NZ 打包，支持任意 `nk`（含非 2 的幂，只要 `nv % nk == 0`）、BF16/FP32 `ssm_states`、Radix Cache 检查点写入及可选融合门控 RMSNorm（`silu`/`swish`/`sigmoid`）。
+- **`Generation.ARCH22`（Ascend 910B / A2 / A3 / `dav-c220`）**：依赖 `tilelang-mlir-ascend`（`target="npuir"`，含 `tilelang/language/customize_npuir.py`）与 `bishengir-compile`。在独立子进程中编译以避免与 CANN TBE `libtvm.so` 的 TVM PackedFunc 符号冲突，运行时加载缓存的独立 C++ 扩展执行单次持久化 AIV 核（`TILE_V=32` 分块），支持任意 `nk`（`nv % nk == 0`）、BF16/FP32 `ssm_states`、Radix Cache 检查点写入与可选融合门控 RMSNorm。
 
 ## torch_native 后端
 

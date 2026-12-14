@@ -6,12 +6,10 @@
 | --- | --- | --- |
 | `tilelang` | Supported | Supported |
 | `torch_native` | Supported | Supported |
-| `triton` | Not implemented | Not implemented |
-| `ascendc` | Not implemented | Not implemented |
 
 ## Signature
 
-The default option is `auto`, which selects the pure-TileLang 2-kernel backend on `Generation.ARCH35` (TileLang-Ascend) and `Generation.ARCH22` (TileLang-NPUIR) when available (unless disabled via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_PREFILL_TILELANG=1`), falling back transparently to `torch_native`.
+The default option is `auto`, which selects `tilelang` on `Generation.ARCH35` (`TileLang-Ascend`) and `Generation.ARCH22` (`tilelang-mlir-ascend` / NPUIR) when available (unless disabled via `SGL_NPU_DISABLE_TILELANG=1` or `SGL_NPU_DISABLE_FUSED_GDN_PREFILL_TILELANG=1`), falling back transparently to `torch_native`.
 
 ```python
 from sgl_kernel_npu.operators.attention.gdn import (
@@ -49,11 +47,10 @@ def fused_gdn_prefill(
 
 ## Description
 
-Executes the full Gated Delta Net (GDN) chunked prefill pipeline on Ascend 950 (`arch35`) without copying `V` out of `mixed_qkv`.
+Executes the full Gated Delta Net (GDN) prefill pipeline on Ascend 950 (`arch35`) and Ascend 910B/A2/A3 (`arch22`) without copying `V` out of `mixed_qkv`, supporting variable-length packed sequences (`cu_seqlens`), BF16/FP32 `ssm_states`, optional Radix Cache checkpointing (`ckpt_chunk_idx`/`ckpt_dst_slots`), and optional in-kernel fused Gated RMSNorm (`norm_weight`, `silu`/`swish`/`sigmoid` reading `z` from `z_source` at `z_offset`).
 
-The default **`tilelang` backend** eliminates all intermediate `W`/`U`/`ATTN`/`GCUM` HBM buffers via a 2-kernel pipeline (zero Triton dependency):
-1. **Stage 0 (56-AIV L2Norm + Gating + `vscatter` Transpose)**: Computes row-wise L2 normalization on `Q` and `K` (`eps = 1e-6`) and GDN gating in float32, writing `g_T [NV, T_pad]` and `beta_T [NV, T_pad]` with trailing `BT=64` zero-padding directly in-kernel.
-2. **Fused Stage 1+2 (28-AIC / 56-AIV Algebraic WY Fusion)**: Keeps the recurrent state $H \in \mathbb{R}^{128 \times 128}$ on-chip across chunks with double-buffered `T.Stage(0/1)` prefetch, 8-row panel-blocked right-looking 32×32 triangular solve, 2-sync-round right-to-left WY update $V_{\text{new}} = (I - P)(D_{32} V_{\text{diff}})$, direct `S.vsstb` compact-NZ packing, optional Radix Cache checkpoint write (`ckpt_chunk_idx`/`ckpt_dst_slots`), and optional in-kernel fused Gated RMSNorm (`norm_weight`, `silu`/`swish`/`sigmoid` reading `z` from `z_source` at `z_offset`).
+- On **`arch35`**, the `tilelang` backend eliminates intermediate `W`/`U`/`ATTN`/`GCUM` HBM buffers via a 2-kernel chunked pipeline (Stage 0 56-AIV L2Norm + Gating + `vscatter` transpose, followed by Fused Stage 1+2 28-AIC / 56-AIV Algebraic WY Fusion keeping $H \in \mathbb{R}^{128 \times 128}$ on-chip across chunks).
+- On **`arch22`**, the `tilelang` backend runs a single-launch persistent NPUIR AIV kernel (`TILE_V=32` row tiling) fusing Q/K L2Norm, GDN gating, recurrent state update, optional Radix Cache checkpointing, and optional Gated RMSNorm.
 
 ## Parameters and return value
 
@@ -79,7 +76,7 @@ The default **`tilelang` backend** eliminates all intermediate `W`/`U`/`ATTN`/`G
 | `activation` | `str` | — | — | `"silu"` | Gate activation when `norm_weight` is provided: `"silu"`, `"swish"`, or `"sigmoid"`. |
 | `z_source` | `torch.Tensor` or `None` | `[>= T, >= z_offset + NV*128]` | `torch.bfloat16` | `None` | Optional source tensor holding packed gate `Z` (defaults to `mixed_qkv` at offset `(2*NK+NV)*128`). |
 | `z_offset` | `int` | — | — | `0` | Column offset of `Z` inside `z_source`. |
-| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"tilelang"` (`ARCH35`), or `"torch_native"`. |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only; `"auto"`, `"tilelang"` (`ARCH22` and `ARCH35`), or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
@@ -87,7 +84,8 @@ The default **`tilelang` backend** eliminates all intermediate `W`/`U`/`ATTN`/`G
 
 ## tilelang backend
 
-- Registered for `Generation.ARCH35` (Ascend 950). Pure-TileLang 2-kernel pipeline (zero Triton dependency, zero intermediate `W`/`U`/`ATTN`/`GCUM` HBM) supporting arbitrary `nk` (`nv % nk == 0`, including non-power-of-two `nk`), BF16/FP32 `ssm_states`, Radix Cache checkpointing, and optional fused Gated RMSNorm (`silu`/`swish`/`sigmoid`).
+- **`Generation.ARCH35` (Ascend 950 / `dav-3510`)**: Requires `TileLang-Ascend` (`tile-ai/tilelang-ascend` with `tilelang/ascend/language/simd.py`), `bisheng`, `ld.lld`, and CANN 9.2+ (`c_api/asc_simd.h`). Pure-TileLang 2-kernel chunked pipeline (zero Triton dependency, zero intermediate `W`/`U`/`ATTN`/`GCUM` HBM) with double-buffered `T.Stage(0/1)` prefetch, 8-row panel-blocked 32×32 triangular solve, direct `S.vsstb` compact-NZ packing, arbitrary `nk` (`nv % nk == 0`, including non-power-of-two `nk`), BF16/FP32 `ssm_states`, Radix Cache checkpointing, and optional fused Gated RMSNorm (`silu`/`swish`/`sigmoid`).
+- **`Generation.ARCH22` (Ascend 910B / A2 / A3 / `dav-c220`)**: Requires `tilelang-mlir-ascend` (`target="npuir"`, providing `tilelang/language/customize_npuir.py`) and `bishengir-compile`. Compiles in an isolated subprocess to avoid TVM PackedFunc registry collisions with CANN TBE `libtvm.so`, then launches a cached standalone C++ extension running a single-launch persistent AIV kernel (`TILE_V=32` row tiling) supporting arbitrary `nk` (`nv % nk == 0`), BF16/FP32 `ssm_states`, Radix Cache checkpointing, and optional fused Gated RMSNorm.
 
 ## torch_native backend
 

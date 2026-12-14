@@ -29,6 +29,21 @@ def normalize_activation(activation: str) -> str:
     raise ValueError(f"Unsupported GDN output gate activation: {activation!r}")
 
 
+def narrow_bounded_int32(tensor: torch.Tensor, upper: int) -> torch.Tensor:
+    """Narrow an integer index tensor to contiguous int32 without wrap-around aliasing.
+
+    For non-int32 inputs (e.g. ``torch.int64``), values outside ``[0, upper)``
+    are mapped to ``-1`` on-device (zero host-device synchronization,
+    ACLGraph-safe) before casting to ``torch.int32``, preventing out-of-range
+    values such as ``2**32 + slot`` or ``-2**32`` from wrapping modulo ``2**32``
+    into valid slots or steps.
+    """
+    if tensor.dtype == torch.int32:
+        return tensor.contiguous()
+    invalid = (tensor < 0) | (tensor >= upper)
+    return tensor.masked_fill(invalid, -1).to(torch.int32).contiguous()
+
+
 class FusedGDNVerifyWorkspace:
     """Lightweight ACLGraph-safe static workspace holding compact verify commit records."""
 
