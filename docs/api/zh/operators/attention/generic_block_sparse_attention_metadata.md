@@ -6,7 +6,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `cann_ops_transformer` | 支持 | 未验证 |
+| `cann_ops_transformer` | 支持 | 支持 |
 
 ## 函数原型
 

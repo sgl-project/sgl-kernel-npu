@@ -6,7 +6,7 @@ See the CANN PyTorch API documentation for the [version bundled with the wheel o
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `cann_ops_transformer` | Supported | Unverified |
+| `cann_ops_transformer` | Supported | Supported |
 | `torch_native` | Supported | Unverified |
 
 ## Signature

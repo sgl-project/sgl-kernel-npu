@@ -8,7 +8,7 @@ CANN **9.2.0** 后端已在 arch22 和 arch35 上注册。
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `cann_ops_transformers_cann920` / `auto` | 支持 | 未验证 |
+| `cann_ops_transformers_cann920` / `auto` | 支持 | 支持 |
 
 ## 函数原型
 

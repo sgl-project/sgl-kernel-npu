@@ -8,7 +8,7 @@ See [lightning_indexer_metadata in the CANN PyTorch API documentation](https://g
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `cann_ops_transformers_cann920` / `auto` | Supported | Unverified |
+| `cann_ops_transformers_cann920` / `auto` | Supported | Supported |
 
 ## Signature
 
