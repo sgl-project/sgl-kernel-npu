@@ -52,6 +52,23 @@ def _apply_mrope(
     return rot
 
 
+def _validate_k_buffer(buf: torch.Tensor, name: str, head_dim: int) -> None:
+    if buf.ndim != 2 or buf.shape[1] != head_dim:
+        raise ValueError(
+            f"{name} must have shape [slots, {head_dim}], got {tuple(buf.shape)}"
+        )
+
+
+def _validate_rope_position_buffer(
+    rope_position_buffer: torch.Tensor, num_slots: int
+) -> None:
+    if rope_position_buffer.ndim != 2 or rope_position_buffer.shape != (num_slots, 3):
+        raise ValueError(
+            f"rope_position_buffer must have shape [{num_slots}, 3], "
+            f"got {tuple(rope_position_buffer.shape)}"
+        )
+
+
 def qsa_index_q_norm_rope_store(
     qk: torch.Tensor,
     positions: torch.Tensor,
@@ -70,6 +87,8 @@ def qsa_index_q_norm_rope_store(
 ) -> torch.Tensor:
     num_tokens = qk.shape[0]
     head_dim = weight.shape[0]
+    _validate_k_buffer(key_state_buffer, "key_state_buffer", head_dim)
+    _validate_rope_position_buffer(rope_position_buffer, key_state_buffer.shape[0])
     if q_heads_padded is None:
         q_heads_padded = num_q_heads
     if out_dtype is None:
@@ -120,6 +139,10 @@ def qsa_index_k_compress_store(
     eps: float,
     is_neox_style: bool,
 ) -> None:
+    head_dim = weight.shape[0]
+    _validate_k_buffer(key_state_buffer, "key_state_buffer", head_dim)
+    _validate_k_buffer(compressed_k_buffer, "compressed_k_buffer", head_dim)
+    _validate_rope_position_buffer(rope_position_buffer, key_state_buffer.shape[0])
     if group_locs.shape[0] == 0:
         return
     key_groups = key_state_buffer[group_locs.long()]

@@ -465,6 +465,32 @@ def _qsa_index_k_store_kernel(
         )
 
 
+def _validate_k_buffer(buf: torch.Tensor, name: str, head_dim: int) -> None:
+    if buf.ndim != 2 or buf.shape[1] != head_dim or buf.stride(1) != 1:
+        raise ValueError(
+            f"{name} must be 2D row-contiguous [slots, {head_dim}], "
+            f"got shape {tuple(buf.shape)} and stride {buf.stride()}"
+        )
+
+
+def _validate_rope_position_buffer(
+    rope_position_buffer: torch.Tensor,
+    num_slots: int,
+    *,
+    require_contiguous: bool = True,
+) -> None:
+    if (
+        rope_position_buffer.ndim != 2
+        or rope_position_buffer.shape != (num_slots, 3)
+        or (require_contiguous and not rope_position_buffer.is_contiguous())
+    ):
+        kind = "contiguous " if require_contiguous else ""
+        raise ValueError(
+            f"rope_position_buffer must be {kind}[{num_slots}, 3], "
+            f"got shape {tuple(rope_position_buffer.shape)}"
+        )
+
+
 def qsa_index_q_norm_rope_store(
     qk: torch.Tensor,
     positions: torch.Tensor,
@@ -503,8 +529,12 @@ def qsa_index_q_norm_rope_store(
         out_empty = torch.empty(
             (num_tokens, 0, head_dim), dtype=out_dtype, device=qk.device
         )
-        if num_tokens == 0:
-            return out_empty
+        if qk.dtype not in (torch.bfloat16, torch.float16):
+            raise ValueError(f"Unsupported qk dtype {qk.dtype}")
+        _validate_k_buffer(key_state_buffer, "key_state_buffer", head_dim)
+        _validate_rope_position_buffer(
+            rope_position_buffer, key_state_buffer.shape[0], require_contiguous=True
+        )
         if positions.ndim == 1:
             positions = positions.unsqueeze(0)
         num_axes = positions.shape[0]
@@ -512,22 +542,8 @@ def qsa_index_q_norm_rope_store(
             raise ValueError(
                 f"positions must have 1 or 3 axes, got shape {tuple(positions.shape)}"
             )
-        if qk.dtype not in (torch.bfloat16, torch.float16):
-            raise ValueError(f"Unsupported qk dtype {qk.dtype}")
-        if (
-            key_state_buffer.ndim != 2
-            or key_state_buffer.shape[1] < head_dim
-            or key_state_buffer.stride(1) != 1
-        ):
-            raise ValueError(
-                "key_state_buffer must be 2D row-contiguous [slots, head_dim]"
-            )
-        if (
-            rope_position_buffer.ndim != 2
-            or rope_position_buffer.shape[1] != 3
-            or not rope_position_buffer.is_contiguous()
-        ):
-            raise ValueError("rope_position_buffer must be contiguous [slots, 3]")
+        if num_tokens == 0:
+            return out_empty
         if not qk.is_contiguous():
             qk = qk.contiguous()
         if not positions.is_contiguous():
@@ -595,14 +611,10 @@ def qsa_index_q_norm_rope_store(
         weight = weight.contiguous()
     if not cache_loc.is_contiguous():
         cache_loc = cache_loc.contiguous()
-    if key_state_buffer.ndim != 2 or key_state_buffer.stride(1) != 1:
-        raise ValueError("key_state_buffer must be 2D row-contiguous [slots, head_dim]")
-    if (
-        rope_position_buffer.ndim != 2
-        or rope_position_buffer.shape[1] != 3
-        or not rope_position_buffer.is_contiguous()
-    ):
-        raise ValueError("rope_position_buffer must be contiguous [slots, 3]")
+    _validate_k_buffer(key_state_buffer, "key_state_buffer", head_dim)
+    _validate_rope_position_buffer(
+        rope_position_buffer, key_state_buffer.shape[0], require_contiguous=True
+    )
 
     q_out = torch.empty(
         (num_tokens, q_heads_padded, head_dim), dtype=out_dtype, device=qk.device
@@ -704,8 +716,6 @@ def qsa_index_k_compress_store(
         raise ValueError(
             f"write_locs must have shape [{num_groups}], got {tuple(write_locs.shape)}"
         )
-    if num_groups == 0:
-        return
     if weight.ndim != 1:
         raise ValueError(
             f"weight must be 1D [head_dim], got shape {tuple(weight.shape)}"
@@ -730,12 +740,13 @@ def qsa_index_k_compress_store(
             "NPU qsa_index_k_compress_store requires matching dtypes, "
             f"got {compressed_k_buffer.dtype} vs {key_state_buffer.dtype}"
         )
-    if key_state_buffer.ndim != 2 or key_state_buffer.stride(1) != 1:
-        raise ValueError("key_state_buffer must be 2D row-contiguous [slots, head_dim]")
-    if compressed_k_buffer.ndim != 2 or compressed_k_buffer.stride(1) != 1:
-        raise ValueError(
-            "compressed_k_buffer must be 2D row-contiguous [slots, head_dim]"
-        )
+    _validate_k_buffer(key_state_buffer, "key_state_buffer", head_dim)
+    _validate_k_buffer(compressed_k_buffer, "compressed_k_buffer", head_dim)
+    _validate_rope_position_buffer(
+        rope_position_buffer, key_state_buffer.shape[0], require_contiguous=False
+    )
+    if num_groups == 0:
+        return
     if not group_locs.is_contiguous():
         group_locs = group_locs.contiguous()
     if not write_locs.is_contiguous():
