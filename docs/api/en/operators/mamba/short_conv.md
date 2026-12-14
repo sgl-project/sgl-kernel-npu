@@ -7,6 +7,9 @@
 | `triton` / `auto` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
+For `triton` and `auto`, CANN 9.1 supports `W=1..4`. Use CANN 9.2 or later for `W=5..8`.
+For example, on arch35 the CANN 9.1.0 compiler exceeds the vector stack limit for BF16 inputs with `B=1, W=6`.
+
 ## Signature
 
 `auto` → `triton`.

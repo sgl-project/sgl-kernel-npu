@@ -11,6 +11,7 @@ split the 10240 channels. Prefill uses a different convolution path.
 import pytest
 import torch
 from sgl_kernel_npu.operators.mamba import short_conv
+from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
@@ -27,6 +28,13 @@ STANDARD = {
     "torch.float16": AccuracyStandard(atol=0.003, rtol=0.003),
 }
 perf_shape = [(1, 1, True), (8, 1, True), (8, 4, False), (1, 6, False)]
+
+
+def _skip_wide_window_on_cann_9_1(width):
+    # W=5..8 share the wide-window kernel configuration. On arch35,
+    # compiling W=6 with CANN 9.1.0 exceeds the vector stack limit.
+    if 5 <= width <= 8 and detect_cann_version().startswith("9.1."):
+        pytest.skip("Triton short_conv requires CANN 9.2+ for W=5..8")
 
 
 def generate_data(batch, width, dtype):
@@ -80,6 +88,7 @@ def generate_data(batch, width, dtype):
     ],
 )
 def test_short_conv_accuracy(batch, width, single, dtype):
+    _skip_wide_window_on_cann_9_1(width)
     # For W=4, 13 input positions produce four output tokens.
     args = generate_data(batch, width, dtype)
     saved = [x.clone() for x in args[:2]]
@@ -118,6 +127,7 @@ def test_short_conv_accuracy(batch, width, single, dtype):
     ],
 )
 def test_short_conv_graph_updates(batch, width, single, dtype):
+    _skip_wide_window_on_cann_9_1(width)
     args = generate_data(batch, width, dtype)
     _check_graph_updates(
         short_conv,
