@@ -3,6 +3,9 @@ import torch
 from sgl_kernel_npu.operators.attention import (
     fused_quant_scatter_copy_sparse_flash_attention_v2,
 )
+from sgl_kernel_npu.operators.attention.fused_quant_scatter_copy_sparse_flash_attention_v2 import (
+    validate_fused_fp8_kv_layout,
+)
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
@@ -15,6 +18,32 @@ from tests.python.utils.performance import check_performance
 
 MUTABLE_OUTPUTS = ("hbm_kv_bytes", "attention_out", "resident_end")
 PERF_CASES = [(1, 0, "eager"), (4, 126, "eager")]
+
+
+@pytest.mark.extra_checks
+def test_fused_fp8_kv_layout():
+    validate_fused_fp8_kv_layout(
+        kv_lora_rank=512, qk_rope_head_dim=64, index_head_dim=128, page_size=128
+    )
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("kv_lora_rank", 256, id="wrong_nope_width"),
+        pytest.param("qk_rope_head_dim", 0, id="missing_rope"),
+        pytest.param("index_head_dim", 64, id="wrong_index_width"),
+        pytest.param("page_size", 64, id="short_page"),
+    ],
+)
+def test_reject_invalid_fused_fp8_kv_layout(field, value):
+    layout = dict(
+        kv_lora_rank=512, qk_rope_head_dim=64, index_head_dim=128, page_size=128
+    )
+    layout[field] = value
+    with pytest.raises(ValueError, match=f"{field}={value}"):
+        validate_fused_fp8_kv_layout(**layout)
 
 
 def generate_test_data(width, prefix, mode):

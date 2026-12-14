@@ -1,9 +1,7 @@
 """Triton implementation of the prefill score + index-head attention operator.
 
-Standalone copy of ``flash_prefill_bnsd_score_attn`` from
-``indexer/flash_block_score_prefill.py``: the kernel is byte-identical, the
-wrapper only gains a ``score_type`` assertion, and the two helpers it needs are
-copied here instead of importing the legacy module.
+Derived from ``indexer/flash_block_score_prefill.py``. Small dot tiles
+are padded for A3 compatibility while logical block sizes stay unchanged.
 """
 
 from typing import Optional
@@ -118,6 +116,9 @@ def _prefill_bnsd_score_attn_kernel(
         ).to(tl.int64)
         key_pos = logical_block * block_size + off_n
         pos_mask = key_pos < seq_len
+        if BLOCK_SIZE_N > block_size:
+            # Padded columns must not read into another physical page.
+            pos_mask = (off_n < block_size) & pos_mask
 
         k_offsets = (
             physical_block * stride_k_block
@@ -340,7 +341,7 @@ def flash_prefill_bnsd_score_attn(
             BLOCK_SIZE_Q,
             triton.next_power_of_2(gqa_group_size),
             triton.next_power_of_2(head_dim),
-            triton.next_power_of_2(page_size),
+            max(32, triton.next_power_of_2(page_size)),
             score_type,
             num_warps=_SCORE_ATTN_NW,
             num_stages=_SCORE_ATTN_NS,

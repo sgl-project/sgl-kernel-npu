@@ -33,8 +33,14 @@ public:
         this->weightGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(weight));
         this->biasGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(bias));
         this->convStatesGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(convStates));
-        this->queryStartLocGm.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(queryStartLoc));
-        this->cacheIndicesGm.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(cacheIndices));
+        this->useInt32Indices = tilingData->useInt32Indices != 0;
+        if (this->useInt32Indices) {
+            this->queryStartLocInt32Gm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(queryStartLoc));
+            this->cacheIndicesInt32Gm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(cacheIndices));
+        } else {
+            this->queryStartLocGm.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(queryStartLoc));
+            this->cacheIndicesGm.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(cacheIndices));
+        }
         this->numAcceptedTokensGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(numAcceptedTokens));
         this->yGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(y));
         this->InitSharedBuffersAndEvents();
