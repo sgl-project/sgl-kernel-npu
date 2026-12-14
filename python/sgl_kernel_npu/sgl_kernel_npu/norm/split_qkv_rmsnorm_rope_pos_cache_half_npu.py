@@ -15,9 +15,9 @@ from sgl_kernel_npu.utils.triton_utils import get_device_properties
 @triton.jit
 def fp32_to_bf16_rne(x):
     """Deterministic FP32 -> BF16 (round-to-nearest-even). Keep ONLY for RMSNorm cast."""
-    u = tl.cast(x, tl.uint32, bitcast=True)
+    u = tl.cast(x, tl.int32, bitcast=True)
     lsb = (u >> 16) & 1
-    u = (u + (0x7FFF + lsb)) & 0xFFFF0000
+    u = (u + (0x7FFF + lsb)) & -65536
     return tl.cast(u, tl.float32, bitcast=True).to(tl.bfloat16)
 
 
