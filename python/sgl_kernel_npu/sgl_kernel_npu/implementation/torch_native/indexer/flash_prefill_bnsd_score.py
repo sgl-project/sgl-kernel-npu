@@ -157,7 +157,9 @@ def flash_prefill_bnsd_score(
         queries = q_end - q_start
         q_rows = q[q_start:q_end].to(torch.float32)
         q_rows = q_rows.reshape(queries, num_idx_heads, head_dim)
-        q_pos = torch.arange(q_start, q_end, device=device, dtype=torch.long)
+        q_pos = torch.arange(
+            seq_len - queries, seq_len, device=device, dtype=torch.long
+        )
         for b in range(num_blocks):
             keys = k_cache_bnsd[block_table[row, b].to(torch.long)]
             keys = keys.to(torch.float32)  # [page_size, num_kv_heads, head_dim]

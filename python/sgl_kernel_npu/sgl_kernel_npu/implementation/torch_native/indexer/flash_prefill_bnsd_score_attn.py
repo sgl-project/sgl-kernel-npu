@@ -88,10 +88,8 @@ def flash_prefill_bnsd_score_attn(
 ):
     """Score every (query, KV block) pair and run causal index-head attention.
 
-    Mirrors the kernel's mask rule: the causal comparison uses the packed global
-    query-row index against the request-local KV position, so only a request
-    whose ``cu_seqlens[r] == 0`` is truly causal. That is the legacy behavior and
-    is intentionally reproduced.
+    The queries for each request cover the final q_len positions of its KV
+    sequence, regardless of the preceding requests in the packed batch.
     """
     total_q, num_idx_heads, head_dim = q.shape
     num_kv_heads = k_cache_bnsd.shape[2]
@@ -160,8 +158,7 @@ def flash_prefill_bnsd_score_attn(
         num_blocks = (seq_len + page_size - 1) // page_size
         q_rows = q[q_start:q_end].to(torch.float32)
         q_rows = q_rows.reshape(q_len, num_idx_heads, head_dim)
-        # Global packed row index: this reproduces the kernel's causal mask.
-        q_pos = torch.arange(q_start, q_end, device=device, dtype=torch.long)
+        q_pos = torch.arange(seq_len - q_len, seq_len, device=device, dtype=torch.long)
 
         for kv_head in range(num_kv_heads):
             heads = slice(kv_head * gqa_group_size, (kv_head + 1) * gqa_group_size)

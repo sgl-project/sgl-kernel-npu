@@ -116,6 +116,9 @@ def _prefill_bnsd_score_kernel(
     pid_h_base = pid_kh * gqa_group_size
     q_token_raw = q_start + q_block_local * BLOCK_SIZE_Q + qi  # [BSQ*H]
     head_flat = pid_h_base + hh  # actual idx-head index per row
+    # Q is packed across requests. Align each request's last query with its
+    # last KV token, including the prefix already in the cache.
+    query_pos = seq_len - (q_end - q_token_raw)
     # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
     row_valid = (q_token_raw < q_end) & (hh < gqa_group_size)
     if BLOCK_SIZE_Q * BLOCK_SIZE_H < 16:
@@ -166,7 +169,7 @@ def _prefill_bnsd_score_kernel(
             qk = tl.dot(q, k) * sm_scale_log2e  # [BSQ*H, N], 2D dot
 
             # Causal: query token >= key position.
-            causal = q_token_raw[:, None] >= key_pos[None, :]
+            causal = query_pos[:, None] >= key_pos[None, :]
             qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
             sub_max = tl.max(qk, axis=1)  # [BSQ*H]
@@ -221,7 +224,7 @@ def _prefill_bnsd_score_kernel(
 
             qk = tl.dot(q, k) * sm_scale_log2e  # [BSQ*H, BLOCKS_PER_STEP*block_size]
 
-            causal = q_token_raw[:, None] >= key_pos[None, :]
+            causal = query_pos[:, None] >= key_pos[None, :]
             qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
             # Reduce + store one score per logical block.

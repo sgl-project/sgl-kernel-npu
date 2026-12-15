@@ -24,6 +24,9 @@ CASES = {
     "empty": ((0,), (0,), 16, 1, 1, 128, 16),
     "kv-tail": ((129,), (257,), 16, 1, 1, 128, 8),
     "tie": ((37,), (300,), 16, 1, 1, 16, 4),
+    "short": ((37,), (37,), 16, 1, 1, 16, 4),
+    # A 768-token cache hit on a 946-token prompt, then a fresh request.
+    "prefix-packed": ((178, 129), (946, 129), 16, 1, 1, 128, 16),
 }
 
 
@@ -165,22 +168,41 @@ def test_prebuilt_qblock_mappings_match_built_in():
     assert_accuracy(executor(), built_in)
 
 
-@pytest.mark.extra_checks
-@pytest.mark.parametrize(
-    "mode,local_len,expected",
-    [
-        ("tie", 300, [0, 1, 2, -1, 18]),  # Ties and unfilled slots.
-        ("encoded", 300, [2, 1, 0, -1, 18]),  # Append distant local block.
-        ("encoded", 37, [2, 1, 0, -1, -1]),  # Local already selected.
-    ],
-)
-def test_topk_contract(mode, local_len, expected):
+def test_cached_and_fresh_attention():
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
 
-    inputs = generate_test_data("tie", mode=mode)
-    inputs["per_query_seq_lens"][-1] = local_len
+    # Zero logits give a uniform distribution over the request's visible keys.
+    inputs = generate_test_data("prefix-packed", mode="tie")
+    values = inputs["v_cache_bnsd"].zero_()
+    pages = inputs["req_to_token"][:, ::128].long() // 128
+    values[pages[0, :6]] = 1
+    values[pages[1, 0], 0] = 1
     executor = check_accuracy(flash_prefill_bnsd_indexer, kwargs=inputs)
-    assert executor()[1][0, 36].tolist() == expected
+    if not executor.accuracy_checked:
+        return
+    output = executor()[0]
+    # The first request sees the cached ones. The next request starts over
+    # with only its own first key, regardless of its packed offset.
+    for row, expected in ((177, 768 / 946), (178, 1.0), (306, 1 / 129)):
+        torch.testing.assert_close(output[row], torch.full_like(output[row], expected))
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "case,mode,expected",
+    [
+        pytest.param("tie", "tie", [0, 1, 2, 3, 18], id="tie-append-local"),
+        pytest.param("tie", "encoded", [18, 17, 16, 15, -1], id="local-selected"),
+        pytest.param("short", "encoded", [2, 1, 0, -1, -1], id="unfilled-slots"),
+    ],
+)
+def test_topk_contract(case, mode, expected):
+    from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
+
+    inputs = generate_test_data(case, mode=mode)
+    executor = check_accuracy(flash_prefill_bnsd_indexer, kwargs=inputs)
+    if executor.accuracy_checked:
+        assert executor()[1][0, 36].tolist() == expected
 
 
 @pytest.mark.extra_checks

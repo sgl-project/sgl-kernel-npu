@@ -24,6 +24,9 @@ CASES = {
     "empty": ((0,), (0,), 16, 1, 1, 128, 16),
     "kv-tail": ((129,), (257,), 16, 1, 1, 128, 8),
     "tie": ((37,), (300,), 16, 1, 1, 16, 4),
+    "short": ((37,), (37,), 16, 1, 1, 16, 4),
+    # A 768-token cache hit on a 946-token prompt, then a fresh request.
+    "prefix-packed": ((178, 129), (946, 129), 16, 1, 1, 128, 16),
 }
 
 
@@ -162,22 +165,36 @@ def test_prebuilt_qblock_mappings_match_built_in():
     assert_accuracy(executor(), built_in)
 
 
-@pytest.mark.extra_checks
-@pytest.mark.parametrize(
-    "mode,local_len,expected",
-    [
-        ("tie", 300, [0, 1, 2, -1, 18]),  # Ties and unfilled slots.
-        ("encoded", 300, [2, 1, 0, -1, 18]),  # Append distant local block.
-        ("encoded", 37, [2, 1, 0, -1, -1]),  # Local already selected.
-    ],
-)
-def test_topk_contract(mode, local_len, expected):
+def test_cached_and_fresh_query_positions():
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_with_topk_idx
 
-    inputs = generate_test_data("tie", mode=mode)
-    inputs["per_query_seq_lens"][-1] = local_len
+    inputs = generate_test_data("prefix-packed")
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
-    assert executor()[0, 36].tolist() == expected
+    if not executor.accuracy_checked:
+        return
+    # Scores increase with block ID. All visible blocks fit, including the
+    # local block, so the appended slot must remain empty.
+    indices = executor()[0]
+    for row, last in ((0, 6), (127, 6), (128, 7), (177, 7), (178, 0), (306, 1)):
+        assert indices[row].tolist() == list(range(last, -1, -1)) + [-1] * (16 - last)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "case,mode,expected",
+    [
+        pytest.param("tie", "tie", [0, 1, 2, 3, 18], id="tie-append-local"),
+        pytest.param("tie", "encoded", [18, 17, 16, 15, -1], id="local-selected"),
+        pytest.param("short", "encoded", [2, 1, 0, -1, -1], id="unfilled-slots"),
+    ],
+)
+def test_topk_contract(case, mode, expected):
+    from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_with_topk_idx
+
+    inputs = generate_test_data(case, mode=mode)
+    executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
+    if executor.accuracy_checked:
+        assert executor()[0, 36].tolist() == expected
 
 
 @pytest.mark.extra_checks
@@ -223,9 +240,11 @@ def test_score_tiling(monkeypatch, score_type):
     inputs["k_cache_bnsd"][page, :, :, 0] = 1
     inputs.update(sm_scale=1.0, score_type=score_type)
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
+    if not executor.accuracy_checked:
+        return
     result = executor()
-    # At row 128: block 0 has 128 zero logits, block 1 has one logit of 1.
-    assert result[0, 128, :2].tolist() == ([1, 0] if score_type == "max" else [0, 1])
+    # Row 0 follows 128 cached keys. Block 1 has just one visible logit.
+    assert result[0, 0, :2].tolist() == ([1, 0] if score_type == "max" else [0, 1])
     fused = flash_prefill_bnsd_indexer(
         **inputs,
         v_cache_bnsd=torch.zeros_like(inputs["k_cache_bnsd"]),

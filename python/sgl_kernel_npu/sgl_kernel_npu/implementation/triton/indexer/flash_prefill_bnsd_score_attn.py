@@ -87,8 +87,11 @@ def _prefill_bnsd_score_attn_kernel(
     qi = off_qh // BLOCK_SIZE_H
     hh = off_qh % BLOCK_SIZE_H
     pid_h_base = pid_kh * gqa_group_size
-    # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
     q_token_raw = q_start + q_block_local * BLOCK_SIZE_Q + qi
+    # Q is packed across requests. Align each request's last query with its
+    # last KV token, including the prefix already in the cache.
+    query_pos = seq_len - (q_end - q_token_raw)
+    # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
     row_valid = (q_token_raw < q_end) & (hh < gqa_group_size)
     q_token_flat = tl.maximum(q_start, tl.minimum(q_token_raw, q_end - 1))
     head_flat = pid_h_base + hh
@@ -132,7 +135,7 @@ def _prefill_bnsd_score_attn_kernel(
             other=0.0,
         )
         qk = tl.dot(q, k) * sm_scale_log2e  # [M, N]
-        causal = q_token_raw[:, None] >= key_pos[None, :]
+        causal = query_pos[:, None] >= key_pos[None, :]
         qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
         # per-block score
