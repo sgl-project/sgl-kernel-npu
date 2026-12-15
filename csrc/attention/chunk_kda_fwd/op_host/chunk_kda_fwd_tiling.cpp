@@ -120,7 +120,7 @@ static void ComputeChunkKdaFwdTilingData(int64_t batch, int64_t seqlen, int64_t 
     td.prepareAqkFp32Offset = AllocateWorkspace(cursor, matrixBytes);
     td.prepareAkkFp32Offset = AllocateWorkspace(cursor, matrixBytes);
     td.prepareScratchOffset = AlignWorkspace(cursor);
-    const uint64_t solveDepth = safeGate ? KDA_SOLVE_PIPELINE_DEPTH : 1;
+    const uint64_t solveDepth = KDA_SOLVE_PIPELINE_DEPTH;
     const uint64_t solveBytes =
         static_cast<uint64_t>(blockDim) * solveDepth * KDA_SOLVE_SCRATCH_SLOTS * chunkSize * chunkSize * sizeof(float);
     const uint64_t scoreBytes = static_cast<uint64_t>(blockDim) * KDA_SCORE_QUEUE_SLOTS * KDA_SCORE_SCRATCH_PLANES *

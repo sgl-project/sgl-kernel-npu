@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "chunk_kda_fwd_varlen.h"
 #include "kernel_operator.h"
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
 #ifndef FLA_NPU_REGBASE_HPP_INCLUDED
@@ -150,13 +151,15 @@ class KdaGateCumsumKernel
 {
 public:
     template <typename TilingData>
-    __aicore__ inline void Init(GM_ADDR g, GM_ADDR aLog, GM_ADDR dtBias, GM_ADDR cuSeqlens, GM_ADDR gk,
-                                const TilingData &tiling, TPipe *pipe)
+    __aicore__ inline void Init(GM_ADDR g, GM_ADDR aLog, GM_ADDR dtBias, GM_ADDR cuSeqlens, GM_ADDR chunkIndices,
+                                GM_ADDR gk, const TilingData &tiling, TPipe *pipe)
     {
         g_.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(g));
         aLog_.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(aLog));
         dtBias_.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(dtBias));
         cuSeqlens_.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(cuSeqlens));
+        cuSeqlensAddr_ = reinterpret_cast<__gm__ int64_t *>(cuSeqlens);
+        chunkIndicesAddr_ = reinterpret_cast<__gm__ int64_t *>(chunkIndices);
         gk_.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(gk));
         pipe_ = pipe;
         batch_ = static_cast<uint64_t>(tiling.batch);
@@ -166,6 +169,7 @@ public:
         rank_ = static_cast<uint64_t>(tiling.rank);
         chunkSize_ = static_cast<uint64_t>(tiling.chunkSize);
         seqNum_ = static_cast<uint64_t>(tiling.seqNum);
+        totalChunks_ = static_cast<uint64_t>(tiling.totalChunks);
         hasCuSeqlens_ = tiling.hasCuSeqlens != 0;
         hasALog_ = tiling.hasALog != 0;
         hasDtBias_ = tiling.hasDtBias != 0;
@@ -188,10 +192,11 @@ public:
 
     __aicore__ inline void Process()
     {
-        uint64_t taskCount = hasCuSeqlens_ ? seqNum_ * hv_ : batch_ * hv_ * maxChunks_;
+        uint64_t taskCount = hasCuSeqlens_ ? totalChunks_ * hv_ : batch_ * hv_ * maxChunks_;
         uint64_t coreIdx = static_cast<uint64_t>(GetBlockIdx());
+        uint64_t lastPreparedHv = ~0ULL;
         for (uint64_t task = coreIdx; task < taskCount; task += usedCoreNum_) {
-            ProcessTask(task);
+            ProcessTask(task, lastPreparedHv);
         }
         ReleaseEvents();
     }
@@ -417,11 +422,14 @@ private:
         }
     }
 
-    __aicore__ inline void ProcessTask(uint64_t task)
+    __aicore__ inline void ProcessTask(uint64_t task, uint64_t &lastPreparedHv)
     {
-        uint64_t hv = hasCuSeqlens_ ? task % hv_ : (task / maxChunks_) % hv_;
-        PrepareGate(hv);
         if (!hasCuSeqlens_) {
+            uint64_t hv = (task / maxChunks_) % hv_;
+            if (hv != lastPreparedHv) {
+                PrepareGate(hv);
+                lastPreparedHv = hv;
+            }
             uint64_t chunk = task % maxChunks_;
             uint64_t b = task / (maxChunks_ * hv_);
             uint64_t start = chunk * chunkSize_;
@@ -432,16 +440,21 @@ private:
             ProcessChunk(b, hv, start, end);
             return;
         }
-        uint64_t seq = task / hv_;
-        uint64_t seqStart = static_cast<uint64_t>(ReadInt64(cuSeqlens_, seq));
-        uint64_t seqEnd = static_cast<uint64_t>(ReadInt64(cuSeqlens_, seq + 1));
-        for (uint64_t start = seqStart; start < seqEnd; start += chunkSize_) {
-            uint64_t end = start + chunkSize_;
-            if (end > seqEnd) {
-                end = seqEnd;
-            }
-            ProcessChunk(0, hv, start, end);
+        uint64_t hv = task / totalChunks_;
+        uint64_t flatChunk = task % totalChunks_;
+        uint64_t seq = 0;
+        uint64_t start = 0;
+        uint64_t end = 0;
+        if (!KdaVarlen::ResolveChunkRange(cuSeqlensAddr_, chunkIndicesAddr_, seqNum_, t_, chunkSize_, flatChunk, seq,
+                                          start, end)) {
+            return;
         }
+        (void)seq;
+        if (hv != lastPreparedHv) {
+            PrepareGate(hv);
+            lastPreparedHv = hv;
+        }
+        ProcessChunk(0, hv, start, end);
     }
 
     __aicore__ inline void ProcessChunk(uint64_t b, uint64_t hv, uint64_t start, uint64_t end)
@@ -450,6 +463,12 @@ private:
         if constexpr (USE_GATE_IN_KERNEL && SAFE_GATE && IsSameType<T, float>::value) {
             if (k_ == GATE_BULK_COLS && chunkSize_ == GATE_BULK_ROWS && end - start == GATE_BULK_ROWS) {
                 ProcessChunkBulkFp32SafeVec(b, hv, start);
+                return;
+            }
+        }
+        if constexpr (!USE_GATE_IN_KERNEL) {
+            if (k_ == GATE_BULK_COLS && chunkSize_ == GATE_BULK_ROWS) {
+                ProcessChunkBulkVec(b, hv, start, end);
                 return;
             }
         }
@@ -614,6 +633,48 @@ private:
         SetFlag<HardEvent::MTE3_V>(outputMte3ToVEvent_[0]);
         WaitFlag<HardEvent::MTE3_V>(outputMte3ToVEvent_[0]);
     }
+
+    __aicore__ inline void ProcessChunkBulkVec(uint64_t b, uint64_t hv, uint64_t start, uint64_t end)
+    {
+        uint64_t rows = end - start;
+        if (rows == 0) {
+            return;
+        }
+        uint32_t elems = static_cast<uint32_t>(rows * GATE_BULK_COLS);
+        LocalTensor<float> input = chunkBuf_.Get<float>();
+        LocalTensor<float> output = chunkBuf_.Get<float>()[GATE_BULK_ELEMENTS];
+        if constexpr (IsSameType<T, float>::value) {
+            CopyGateRowsIn(input, b, start, hv, rows);
+            SetFlag<HardEvent::MTE2_V>(inputMte2ToVEvent_[0]);
+            WaitFlag<HardEvent::MTE2_V>(inputMte2ToVEvent_[0]);
+            Muls(output, input, RCP_LN2, elems);
+            PipeBarrier<PIPE_V>();
+        } else {
+            LocalTensor<T> inputTyped = chunkBuf_.Get<T>();
+            CopyGateRowsIn(inputTyped, b, start, hv, rows);
+            SetFlag<HardEvent::MTE2_V>(inputMte2ToVEvent_[0]);
+            WaitFlag<HardEvent::MTE2_V>(inputMte2ToVEvent_[0]);
+            Cast(output, inputTyped, RoundMode::CAST_NONE, elems);
+            PipeBarrier<PIPE_V>();
+            Muls(output, output, RCP_LN2, elems);
+            PipeBarrier<PIPE_V>();
+        }
+        if (rows > 1) {
+            if (rows < GATE_BULK_ROWS) {
+                Duplicate(output[elems], 0.0f, GATE_BULK_ELEMENTS - elems);
+                PipeBarrier<PIPE_V>();
+            }
+            ScanGateChunk64x128(input, output);
+        }
+
+        SetFlag<HardEvent::V_MTE3>(outputVToMte3Event_[0]);
+        WaitFlag<HardEvent::V_MTE3>(outputVToMte3Event_[0]);
+        CopyFloatVectorOut(gk_, OutputOffset(b, start, hv, 0), output, elems);
+        SetFlag<HardEvent::MTE3_MTE2>(bulkMte3ToMte2Event_);
+        WaitFlag<HardEvent::MTE3_MTE2>(bulkMte3ToMte2Event_);
+        SetFlag<HardEvent::MTE3_V>(outputMte3ToVEvent_[0]);
+        WaitFlag<HardEvent::MTE3_V>(outputMte3ToVEvent_[0]);
+    }
 #endif
 
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
@@ -703,7 +764,10 @@ private:
     uint64_t rank_ = 0;
     uint64_t chunkSize_ = 0;
     uint64_t seqNum_ = 0;
+    uint64_t totalChunks_ = 0;
     uint64_t maxChunks_ = 0;
+    __gm__ int64_t *cuSeqlensAddr_ = nullptr;
+    __gm__ int64_t *chunkIndicesAddr_ = nullptr;
     bool hasCuSeqlens_ = false;
     bool hasALog_ = false;
     bool hasDtBias_ = false;
@@ -714,26 +778,27 @@ private:
 };
 
 template <typename T, bool USE_GATE_IN_KERNEL, bool SAFE_GATE, typename TilingData>
-__aicore__ inline void RunKdaGateCumsum(GM_ADDR g, GM_ADDR aLog, GM_ADDR dtBias, GM_ADDR cuSeqlens, GM_ADDR gk,
-                                        const TilingData &tilingData, TPipe *pipe)
+__aicore__ inline void RunKdaGateCumsum(GM_ADDR g, GM_ADDR aLog, GM_ADDR dtBias, GM_ADDR cuSeqlens,
+                                        GM_ADDR chunkIndices, GM_ADDR gk, const TilingData &tilingData, TPipe *pipe)
 {
     KdaGateCumsumKernel<T, USE_GATE_IN_KERNEL, SAFE_GATE> op;
-    op.Init(g, aLog, dtBias, cuSeqlens, gk, tilingData, pipe);
+    op.Init(g, aLog, dtBias, cuSeqlens, chunkIndices, gk, tilingData, pipe);
     op.Process();
 }
 
 template <typename T, typename TilingData>
-__aicore__ inline void DispatchKdaGateCumsum(GM_ADDR g, GM_ADDR aLog, GM_ADDR dtBias, GM_ADDR cuSeqlens, GM_ADDR gk,
-                                             const TilingData &tilingData, TPipe *pipe)
+__aicore__ inline void DispatchKdaGateCumsum(GM_ADDR g, GM_ADDR aLog, GM_ADDR dtBias, GM_ADDR cuSeqlens,
+                                             GM_ADDR chunkIndices, GM_ADDR gk, const TilingData &tilingData,
+                                             TPipe *pipe)
 {
     if (tilingData.useGateInKernel != 0) {
         if (tilingData.safeGate != 0) {
-            RunKdaGateCumsum<T, true, true>(g, aLog, dtBias, cuSeqlens, gk, tilingData, pipe);
+            RunKdaGateCumsum<T, true, true>(g, aLog, dtBias, cuSeqlens, chunkIndices, gk, tilingData, pipe);
         } else {
-            RunKdaGateCumsum<T, true, false>(g, aLog, dtBias, cuSeqlens, gk, tilingData, pipe);
+            RunKdaGateCumsum<T, true, false>(g, aLog, dtBias, cuSeqlens, chunkIndices, gk, tilingData, pipe);
         }
     } else {
-        RunKdaGateCumsum<T, false, false>(g, aLog, dtBias, cuSeqlens, gk, tilingData, pipe);
+        RunKdaGateCumsum<T, false, false>(g, aLog, dtBias, cuSeqlens, chunkIndices, gk, tilingData, pipe);
     }
 }
 }  // namespace KdaGateCumsum

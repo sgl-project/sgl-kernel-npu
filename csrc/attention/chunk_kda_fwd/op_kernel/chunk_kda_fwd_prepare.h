@@ -224,7 +224,7 @@ public:
         inputSequenceMajor_ = tiling.inputSequenceMajor;
         usedCoreNum_ = tiling.prepareUsedCoreNum;
         betaIsFp32_ = tiling.betaDataType == 0;
-        constexpr uint64_t solvePipelineDepth = SAFE_GATE ? KDA_SOLVE_PIPELINE_DEPTH : 1;
+        constexpr uint64_t solvePipelineDepth = KDA_SOLVE_PIPELINE_DEPTH;
         const uint64_t solveBytes =
             usedCoreNum_ * solvePipelineDepth * KDA_SOLVE_SCRATCH_SLOTS * BT_ * BT_ * sizeof(float);
         const uint64_t alignedSolveBytes =
@@ -341,7 +341,7 @@ private:
         (void)b;
         (void)hv;
         (void)chunkIdx;
-        constexpr uint64_t solvePipelineDepth = SAFE_GATE ? KDA_SOLVE_PIPELINE_DEPTH : 1;
+        constexpr uint64_t solvePipelineDepth = KDA_SOLVE_PIPELINE_DEPTH;
         uint64_t matrixElements = BT_ * BT_;
         return ((solveCoreIdx_ * solvePipelineDepth + activeSolveSlot_) * KDA_SOLVE_SCRATCH_SLOTS + slot) *
                matrixElements;
@@ -1052,13 +1052,14 @@ private:
 
     __aicore__ inline void ComputeRawAqkAkkCube(uint64_t b, uint64_t hv, uint64_t start, uint64_t curT)
     {
-        ComputeRawAqkAkkCubeBlock(b, hv, start, curT, 0, curT);
+        Catlass::Arch::Resource<KdaArchTag> resource;
+        ComputeRawAqkAkkCubeBlock(resource, b, hv, start, curT, 0, curT);
     }
 
-    __aicore__ inline void ComputeRawAqkAkkCubeBlock(uint64_t b, uint64_t hv, uint64_t start, uint64_t curT,
-                                                     uint64_t rowBegin, uint64_t rowCount,
-                                                     bool readScoreScratch = false, uint64_t scoreSlot = 0,
-                                                     uint64_t colCount = 0)
+    __aicore__ inline void ComputeRawAqkAkkCubeBlock(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b,
+                                                     uint64_t hv, uint64_t start, uint64_t curT, uint64_t rowBegin,
+                                                     uint64_t rowCount, bool readScoreScratch = false,
+                                                     uint64_t scoreSlot = 0, uint64_t colCount = 0)
     {
         using ElementA = SCORE_T;
         using ElementB = SCORE_T;
@@ -1071,7 +1072,6 @@ private:
         using BlockMmad = Catlass::Gemm::Block::BlockMmadTla<KdaScoreDispatchPolicy, KdaL1TileShape, KdaL0TileShape,
                                                              ElementA, ElementB, ElementC, void, TileCopy>;
 
-        Catlass::Arch::Resource<KdaArchTag> resource;
         BlockMmad blockMmad(resource);
         auto layoutA = tla::MakeLayout<ElementA, LayoutTagA>(BT_, K_);
         auto layoutB = tla::MakeLayout<ElementB, LayoutTagB>(K_, BT_);
@@ -1434,8 +1434,6 @@ private:
         LocalTensor<float> xMat = arena[2 * elemCount];
         LocalTensor<float> betaLocal = arena[3 * elemCount];
         LocalTensor<float> betaBrcb = arena[3 * elemCount + BT_];
-        LocalTensor<float> maskLocal = arena[3 * elemCount + BT_ + 512];
-        LocalTensor<float> oneHotLocal = arena[3 * elemCount + BT_ + 512 + BT_];
 
         uint64_t token = start + rowBegin;
 
@@ -1467,20 +1465,8 @@ private:
 
         Muls(xMat, akkMat, -1.0f, static_cast<uint32_t>(elemCount));
         PipeBarrier<PIPE_V>();
-        if constexpr (SAFE_GATE) {
-            uint64_t scratchBase = 3 * elemCount + BT_ + 512 + 2 * BT_;
-            SolveDiagonalBlocksInRows(akkMat, xMat, arena, scratchBase, curT, rowBegin, rowCount);
-        } else {
-            for (uint64_t localRow = 0; localRow < rowCount; ++localRow) {
-                uint64_t row = rowBegin + localRow;
-                BuildPrefixMask(maskLocal, row + 1, BT_);
-                BuildPrefixMask(oneHotLocal, row, BT_);
-                Sub(maskLocal, maskLocal, oneHotLocal, static_cast<uint32_t>(BT_));
-                PipeBarrier<PIPE_V>();
-                Add(xMat[localRow * BT_], xMat[localRow * BT_], maskLocal, static_cast<uint32_t>(BT_));
-                PipeBarrier<PIPE_V>();
-            }
-        }
+        uint64_t scratchBase = 3 * elemCount + BT_ + 512 + 2 * BT_;
+        SolveDiagonalBlocksInRows(akkMat, xMat, arena, scratchBase, curT, rowBegin, rowCount);
 
         uint64_t xBase = SolveScratchOffset(b, hv, chunkIdx, KDA_SOLVE_SCRATCH_X) + rowBegin * BT_;
         uint64_t lBase = SolveScratchOffset(b, hv, chunkIdx, KDA_SOLVE_SCRATCH_Y0) + rowBegin * BT_;
@@ -1502,26 +1488,22 @@ private:
         WaitFlag<HardEvent::MTE3_V>(mte3ToVEvent_);
     }
 
-    __aicore__ inline void CubeGemmSolveSub(GlobalTensor<float> &tensorA, uint64_t baseA, uint64_t rowA, uint64_t colA,
-                                            GlobalTensor<float> &tensorB, uint64_t baseB, uint64_t rowB, uint64_t colB,
-                                            GlobalTensor<float> &tensorC, uint64_t baseC, uint64_t rowC, uint64_t colC,
-                                            uint32_t m, uint32_t n, uint32_t k)
+    using SolveTileCopy =
+        Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, float, Catlass::layout::RowMajor, float,
+                                               Catlass::layout::RowMajor, float, Catlass::layout::RowMajor>;
+    using SolveBlockMmad =
+        Catlass::Gemm::Block::BlockMmadTla<KdaSolveDispatchPolicy, KdaSolveL1TileShape, KdaSolveL0TileShape, float,
+                                           float, float, void, SolveTileCopy>;
+
+    __aicore__ inline void CubeGemmSolveSubWithBlock(SolveBlockMmad &blockMmad, GlobalTensor<float> &tensorA,
+                                                     uint64_t baseA, uint64_t rowA, uint64_t colA,
+                                                     GlobalTensor<float> &tensorB, uint64_t baseB, uint64_t rowB,
+                                                     uint64_t colB, GlobalTensor<float> &tensorC, uint64_t baseC,
+                                                     uint64_t rowC, uint64_t colC, uint32_t m, uint32_t n, uint32_t k)
     {
-        using ElementA = float;
-        using ElementB = float;
-        using ElementC = float;
-        using LayoutTagA = Catlass::layout::RowMajor;
-        using LayoutTagB = Catlass::layout::RowMajor;
-        using LayoutTagC = Catlass::layout::RowMajor;
-        using TileCopy = Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, ElementA, LayoutTagA, ElementB, LayoutTagB,
-                                                                ElementC, LayoutTagC>;
-        using BlockMmad =
-            Catlass::Gemm::Block::BlockMmadTla<KdaSolveDispatchPolicy, KdaSolveL1TileShape, KdaSolveL0TileShape,
-                                               ElementA, ElementB, ElementC, void, TileCopy>;
-        Catlass::Arch::Resource<KdaArchTag> resource;
-        auto layoutA = tla::MakeLayout<ElementA, LayoutTagA>(BT_, BT_);
-        auto layoutB = tla::MakeLayout<ElementB, LayoutTagB>(BT_, BT_);
-        auto layoutC = tla::MakeLayout<ElementC, LayoutTagC>(BT_, BT_);
+        auto layoutA = tla::MakeLayout<float, Catlass::layout::RowMajor>(BT_, BT_);
+        auto layoutB = tla::MakeLayout<float, Catlass::layout::RowMajor>(BT_, BT_);
+        auto layoutC = tla::MakeLayout<float, Catlass::layout::RowMajor>(BT_, BT_);
         auto tensorLayoutA = tla::MakeTensor(tensorA[baseA], layoutA, Catlass::Arch::PositionGM{});
         auto tensorLayoutB = tla::MakeTensor(tensorB[baseB], layoutB, Catlass::Arch::PositionGM{});
         auto tensorLayoutC = tla::MakeTensor(tensorC[baseC], layoutC, Catlass::Arch::PositionGM{});
@@ -1529,9 +1511,19 @@ private:
         auto blockA = GetTile(tensorLayoutA, tla::MakeCoord(rowA, colA), tla::MakeShape(shape.m(), shape.k()));
         auto blockB = GetTile(tensorLayoutB, tla::MakeCoord(rowB, colB), tla::MakeShape(shape.k(), shape.n()));
         auto blockC = GetTile(tensorLayoutC, tla::MakeCoord(rowC, colC), tla::MakeShape(shape.m(), shape.n()));
-        BlockMmad blockMmad(resource);
         blockMmad(blockA, blockB, blockC, shape);
         PipeBarrier<PIPE_ALL>();
+    }
+
+    __aicore__ inline void CubeGemmSolveSub(GlobalTensor<float> &tensorA, uint64_t baseA, uint64_t rowA, uint64_t colA,
+                                            GlobalTensor<float> &tensorB, uint64_t baseB, uint64_t rowB, uint64_t colB,
+                                            GlobalTensor<float> &tensorC, uint64_t baseC, uint64_t rowC, uint64_t colC,
+                                            uint32_t m, uint32_t n, uint32_t k)
+    {
+        Catlass::Arch::Resource<KdaArchTag> resource;
+        SolveBlockMmad blockMmad(resource);
+        CubeGemmSolveSubWithBlock(blockMmad, tensorA, baseA, rowA, colA, tensorB, baseB, rowB, colB, tensorC, baseC,
+                                  rowC, colC, m, n, k);
     }
 
     __aicore__ inline void AddSolveTmpToX(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start, bool storeAkk)
@@ -1713,19 +1705,21 @@ private:
         }
     }
 
-    __aicore__ inline void ComputeAkkMergeCubeWorkspace(uint64_t b, uint64_t hv, uint64_t chunkIdx)
+    __aicore__ inline void ComputeAkkMergeCubeWorkspace(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b,
+                                                        uint64_t hv, uint64_t chunkIdx)
     {
         uint64_t xBase = SolveScratchOffset(b, hv, chunkIdx, KDA_SOLVE_SCRATCH_X);
         uint64_t tmpBase = SolveScratchOffset(b, hv, chunkIdx, KDA_SOLVE_SCRATCH_TMP);
 
+        SolveBlockMmad blockMmad(resource);
         for (uint32_t mergeSize = 2 * KDA_SOLVE_DIAG_BT; mergeSize <= BT_; mergeSize *= 2) {
             uint32_t half = mergeSize / 2;
             for (uint32_t block = 0; block < BT_; block += mergeSize) {
                 uint32_t lower = block + half;
-                CubeGemmSolveSub(solveWorkspace_, xBase, lower, lower, solveWorkspace_, xBase, lower, block,
-                                 solveWorkspace_, tmpBase, 0, 0, half, half, half);
-                CubeGemmSolveSub(solveWorkspace_, tmpBase, 0, 0, solveWorkspace_, xBase, block, block, solveWorkspace_,
-                                 xBase, lower, block, half, half, half);
+                CubeGemmSolveSubWithBlock(blockMmad, solveWorkspace_, xBase, lower, lower, solveWorkspace_, xBase,
+                                          lower, block, solveWorkspace_, tmpBase, 0, 0, half, half, half);
+                CubeGemmSolveSubWithBlock(blockMmad, solveWorkspace_, tmpBase, 0, 0, solveWorkspace_, xBase, block,
+                                          block, solveWorkspace_, xBase, lower, block, half, half, half);
             }
         }
     }
@@ -2016,13 +2010,8 @@ private:
             (void)subBlockIdx;
             (void)subBlockNum;
             JoinAivMte3();
-            if constexpr (SAFE_GATE) {
-                Catlass::Arch::CrossCoreSetFlag<0x2, PIPE_MTE3>(syncReadyFlag_);
-                Catlass::Arch::CrossCoreWaitFlag(syncDoneFlag_);
-            } else {
-                Catlass::Arch::CrossCoreSetFlagWithReverse<0x2, PIPE_MTE3>(mchSyncReadyFlag_);
-                Catlass::Arch::CrossCoreWaitFlagWithReverse<0x2, PIPE_MTE2>(mchSyncDoneFlag_);
-            }
+            Catlass::Arch::CrossCoreSetFlag<0x2, PIPE_MTE3>(syncReadyFlag_);
+            Catlass::Arch::CrossCoreWaitFlag(syncDoneFlag_);
         }
     }
 
@@ -2081,11 +2070,9 @@ private:
             JoinAivMte3();
             Catlass::Arch::CrossCoreSetFlagWithReverse<0x2, PIPE_MTE3>(scoreReadyFlag_);
             if (block > 0) {
-                if constexpr (SAFE_GATE) {
-                    if (waitPendingSafeSolve) {
-                        WaitAicSolveDone();
-                        waitPendingSafeSolve = false;
-                    }
+                if (waitPendingSafeSolve) {
+                    WaitAicSolveDone();
+                    waitPendingSafeSolve = false;
                 }
                 Catlass::Arch::CrossCoreWaitFlagWithReverse<0x2, PIPE_MTE2>(scoreDoneFlag_);
             }
@@ -2099,46 +2086,27 @@ private:
         if (pipelineBlockCount > 0) {
             Catlass::Arch::CrossCoreWaitFlagWithReverse<0x2, PIPE_MTE2>(scoreDoneFlag_);
         }
-        if constexpr (SAFE_GATE) {
-            if (waitPendingSafeSolve) {
-                WaitAicSolveDone();
-                waitPendingSafeSolve = false;
-            }
+        if (waitPendingSafeSolve) {
+            WaitAicSolveDone();
+            waitPendingSafeSolve = false;
         }
         if (useAkkCubeSolve) {
-            bool fullChunk = curT == BT_;
-            if constexpr (SAFE_GATE) {
-                if (pairHeads) {
-                    for (uint64_t rowPart = 0; rowPart < KDA_SCORE_LANES; ++rowPart) {
-                        uint64_t pairRowBegin = 0;
-                        uint64_t pairRowEnd = 0;
-                        GetSolveRowRange(BT_, rowPart, KDA_SCORE_LANES, pairRowBegin, pairRowEnd);
-                        PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, pairRowBegin, pairRowEnd, false,
-                                                    false);
-                    }
-                } else {
-                    PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd, false, false);
+            if (pairHeads) {
+                for (uint64_t rowPart = 0; rowPart < KDA_SCORE_LANES; ++rowPart) {
+                    uint64_t pairRowBegin = 0;
+                    uint64_t pairRowEnd = 0;
+                    GetSolveRowRange(BT_, rowPart, KDA_SCORE_LANES, pairRowBegin, pairRowEnd);
+                    PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, pairRowBegin, pairRowEnd, false, false);
                 }
-                if (deferSafeSolve) {
-                    SignalAicSolveReady();
-                    return;
-                }
-                RunAicAfterBothAivReady(subBlockIdx, subBlockNum);
-                StoreSolveXRowsToAkk(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd);
             } else {
-                PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd, fullChunk,
-                                            !fullChunk);
-                uint32_t solveIters = KDA_SOLVE_DIAG_MCH_ITERS;
-                RunAicAfterBothAivReady(subBlockIdx, subBlockNum);
-                for (uint32_t iter = 0; iter < solveIters; ++iter) {
-                    AddSolveTmpToXDiagRows(b, hv, chunkIdx, start, solveRowBegin, solveRowEnd,
-                                           fullChunk && iter + 1 == solveIters);
-                    RunAicAfterBothAivReady(subBlockIdx, subBlockNum);
-                }
-                if (!fullChunk) {
-                    StoreSolveXRowsToAkk(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd);
-                }
+                PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd, false, false);
             }
+            if (deferSafeSolve) {
+                SignalAicSolveReady();
+                return;
+            }
+            RunAicAfterBothAivReady(subBlockIdx, subBlockNum);
+            StoreSolveXRowsToAkk(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd);
         }
         // Host validation guarantees every accepted shape has enough workspace for this cube path.
         PrepareWuCubeInputs(b, hv, start, curT, subBlockIdx, subBlockNum);
@@ -2163,15 +2131,16 @@ private:
         FinishDeferredSafeChunk(b, hv, chunkIdx, start, end, 0, 1);
     }
 
-    __aicore__ inline void ProcessChunkPreAic(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t end)
+    __aicore__ inline void ProcessChunkPreAic(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b, uint64_t hv,
+                                              uint64_t chunkIdx, uint64_t start, uint64_t end)
     {
         if constexpr (IsSameType<AKK_T, float>::value) {
-            ProcessChunkPreAicFp32(b, hv, chunkIdx, start, end);
+            ProcessChunkPreAicFp32(resource, b, hv, chunkIdx, start, end);
         }
     }
 
-    __aicore__ inline void ProcessChunkPreAicFp32(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start,
-                                                  uint64_t end)
+    __aicore__ inline void ProcessChunkPreAicFp32(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b,
+                                                  uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t end)
     {
         uint64_t curT = end - start;
         if (curT == 0 || K_ < 16) {
@@ -2186,33 +2155,25 @@ private:
             if (block < scoreBlockCount) {
                 uint64_t rowBegin = block * scoreBlockSize;
                 uint64_t rowCount = ScoreRowBlockCount(curT, rowBegin);
-                ComputeRawAqkAkkCubeBlock(b, hv, start, curT, rowBegin, rowCount, true, block % KDA_SCORE_QUEUE_DEPTH,
-                                          rowBegin + rowCount);
+                ComputeRawAqkAkkCubeBlock(resource, b, hv, start, curT, rowBegin, rowCount, true,
+                                          block % KDA_SCORE_QUEUE_DEPTH, rowBegin + rowCount);
             }
             Catlass::Arch::CrossCoreSetFlagWithReverse<0x2, PIPE_FIX>(scoreDoneFlag_);
         }
         bool usePostWuCube = UsePostWuCube(curT);
         bool useAkkCubeSolve = UseAkkCubeSolve(curT);
         if (useAkkCubeSolve) {
-            if constexpr (SAFE_GATE) {
-                Catlass::Arch::CrossCoreWaitFlag(syncReadyFlag_);
-                ComputeAkkMergeCubeWorkspace(b, hv, chunkIdx);
-                Catlass::Arch::CrossCoreSetFlag<0x2, PIPE_FIX>(syncDoneFlag_);
-            } else {
-                Catlass::Arch::CrossCoreWaitFlagWithReverse<0x2, PIPE_FIX>(mchSyncReadyFlag_);
-                if (curT == BT_) {
-                    ComputeAkkInverseMchFull(b, hv, chunkIdx, start);
-                } else {
-                    ComputeAkkInverseMchTail(b, hv, chunkIdx, start, curT);
-                }
-            }
+            Catlass::Arch::CrossCoreWaitFlag(syncReadyFlag_);
+            ComputeAkkMergeCubeWorkspace(resource, b, hv, chunkIdx);
+            Catlass::Arch::CrossCoreSetFlag<0x2, PIPE_FIX>(syncDoneFlag_);
         }
         (void)usePostWuCube;
         (void)chunkIdx;
     }
 
-    __aicore__ inline void ProcessChunkPreAicHeadPairFp32(uint64_t b, uint64_t hvBase, uint64_t chunkIdx,
-                                                          uint64_t start, uint64_t end, uint64_t localTaskIdx)
+    __aicore__ inline void ProcessChunkPreAicHeadPairFp32(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b,
+                                                          uint64_t hvBase, uint64_t chunkIdx, uint64_t start,
+                                                          uint64_t end, uint64_t localTaskIdx)
     {
         uint64_t curT = end - start;
         if (curT == 0 || K_ < 16) {
@@ -2230,7 +2191,7 @@ private:
                 for (uint64_t lane = 0; lane < KDA_SCORE_LANES; ++lane) {
                     uint64_t hv = hvBase + lane;
                     uint64_t scoreSlot = ScoreScratchSlot(block % KDA_SCORE_QUEUE_DEPTH, lane, true);
-                    ComputeRawAqkAkkCubeBlock(b, hv, start, curT, rowBegin, rowCount, true, scoreSlot,
+                    ComputeRawAqkAkkCubeBlock(resource, b, hv, start, curT, rowBegin, rowCount, true, scoreSlot,
                                               rowBegin + rowCount);
                 }
             }
@@ -2242,7 +2203,7 @@ private:
             for (uint64_t lane = 0; lane < KDA_SCORE_LANES; ++lane) {
                 activeSolveSlot_ =
                     (localTaskIdx % (KDA_SOLVE_PIPELINE_DEPTH / KDA_SCORE_LANES)) * KDA_SCORE_LANES + lane;
-                ComputeAkkMergeCubeWorkspace(b, hvBase + lane, chunkIdx);
+                ComputeAkkMergeCubeWorkspace(resource, b, hvBase + lane, chunkIdx);
             }
             Catlass::Arch::CrossCoreSetFlag<0x2, PIPE_FIX>(syncDoneFlag_);
         }
@@ -2331,6 +2292,7 @@ private:
 
     __aicore__ inline void ProcessPreAicHeadPair()
     {
+        Catlass::Arch::Resource<KdaArchTag> resource;
         const uint64_t chunkCount = isVarLen_ ? NT_ : B_ * NT_;
         const uint64_t headWindows = HV_ / KDA_SCORE_LANES;
         const uint64_t taskNum = chunkCount * headWindows;
@@ -2348,7 +2310,7 @@ private:
             if (ResolveFlatChunkForHv(flatChunk, hvBase, seq, b, h, chunkIdx, start, end)) {
                 (void)seq;
                 (void)h;
-                ProcessChunkPreAicHeadPairFp32(b, hvBase, chunkIdx, start, end, localTaskIdx);
+                ProcessChunkPreAicHeadPairFp32(resource, b, hvBase, chunkIdx, start, end, localTaskIdx);
             }
         }
     }
@@ -2367,7 +2329,7 @@ private:
         uint64_t coreIdx =
             isAivOnly_ ? static_cast<uint64_t>(GetBlockIdx()) : static_cast<uint64_t>(GetBlockIdx()) / subBlockNum;
         uint64_t taskNum = static_cast<uint64_t>((isVarLen_ ? NT_ : B_ * NT_) * HV_);
-        if constexpr (SAFE_GATE && !IsSameType<T, float>::value) {
+        if constexpr (!IsSameType<T, float>::value) {
             bool pendingValid = false;
             uint64_t pendingB = 0;
             uint64_t pendingHv = 0;
@@ -2444,6 +2406,7 @@ private:
         if constexpr (IsSameType<T, float>::value) {
             return;
         }
+        Catlass::Arch::Resource<KdaArchTag> resource;
         uint64_t taskNum = static_cast<uint64_t>((isVarLen_ ? NT_ : B_ * NT_) * HV_);
         uint64_t coreNum = usedCoreNum_ == 0 ? 1 : usedCoreNum_;
         uint64_t localTaskIdx = 0;
@@ -2456,12 +2419,10 @@ private:
             uint64_t start = 0;
             uint64_t end = 0;
             if (ResolveFlatChunk(task, seq, b, h, hv, chunkIdx, start, end)) {
-                if constexpr (SAFE_GATE) {
-                    activeSolveSlot_ = localTaskIdx % KDA_SOLVE_PIPELINE_DEPTH;
-                }
+                activeSolveSlot_ = localTaskIdx % KDA_SOLVE_PIPELINE_DEPTH;
                 (void)seq;
                 (void)h;
-                ProcessChunkPreAic(b, hv, chunkIdx, start, end);
+                ProcessChunkPreAic(resource, b, hv, chunkIdx, start, end);
             }
         }
     }
