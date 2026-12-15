@@ -122,6 +122,7 @@ def markov_sample_step_torch(
             logits_out=logits_out,
             has_sampled_rows=has_sampled_rows,
             exp_noise=exp_noise,
+            vocab_limit=vocab_limit,
         )
     padded = base_logits.shape[1]
     device = base_logits.device
@@ -149,10 +150,13 @@ def markov_sample_step_torch(
         safe_temperatures = torch.where(sampled, temperatures, 1.0)[:, None]
         noised = value / safe_temperatures - torch.log(exp_noise)
         keys = torch.where(sampled[:, None], noised, value)
+    effective_width = width
+    if vocab_limit is not None:
+        effective_width = min(width, max(0, vocab_limit - vocab_start))
     cols = torch.arange(padded, device=device)
-    keys = torch.where(cols[None, :] < width, keys, -torch.inf)
+    keys = torch.where(cols[None, :] < effective_width, keys, -torch.inf)
 
-    if width == 0:
+    if effective_width == 0:
         local_values = torch.full((rows,), -torch.inf, device=device)
         local_indices = torch.full(
             (rows,), 2147483647, dtype=torch.int32, device=device

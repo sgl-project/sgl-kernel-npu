@@ -40,6 +40,7 @@ def test_markov_greedy(rows, vocab, hidden, dtype):
     "rows,vocab,dtype",
     [
         pytest.param(1, 513, torch.float32, id="add-argmax-b1-fp32"),
+        pytest.param(20, 4096, torch.bfloat16, id="add-argmax-b20-small-vocab-bf16"),
         pytest.param(16, 248320, torch.bfloat16, id="add-argmax-b16-split-bf16"),
         pytest.param(32, 248320, torch.bfloat16, id="add-argmax-b32-split-bf16"),
     ],
@@ -53,6 +54,34 @@ def test_markov_greedy_add_argmax(rows, vocab, dtype):
     }
     executor = check_accuracy(markov_greedy_add_argmax_triton, kwargs=kwargs)
     check_performance(executor, enable_perf=(rows, vocab) in add_argmax_perf_shape)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_markov_greedy_add_argmax_mid_batch_small_vocab(dtype):
+    from sgl_kernel_npu.operators.sample import markov_greedy_add_argmax_triton
+
+    device = torch.get_default_device()
+    rows, vocab = 20, 4096
+    base = torch.randn(rows, vocab, dtype=dtype, device=device)
+    bias = torch.randn(rows, vocab, dtype=dtype, device=device)
+    # Ties across sub-tile boundary, all -inf row, and multiple NaNs.
+    base[0].zero_()
+    bias[0].zero_()
+    base[0, 1024] = 8.0
+    base[0, 3072] = 8.0
+    base[1].fill_(float("-inf"))
+    bias[1].zero_()
+    base[2, 2500] = float("nan")
+    base[2, 3500] = float("nan")
+
+    actual = markov_greedy_add_argmax_triton(base_logits=base, bias=bias, impl="triton")
+    expected = markov_greedy_add_argmax_triton(
+        base_logits=base, bias=bias, impl="torch_native"
+    )
+    assert torch.equal(actual, expected)
+    assert actual[0].item() == 1024
+    assert actual[1].item() == 0
+    assert actual[2].item() == 2500
 
 
 @pytest.mark.extra_checks
@@ -93,9 +122,10 @@ def test_markov_greedy_reuses_compilation_across_batch_sizes():
     assert _cache_size(_markov_greedy_add_argmax_kernel) == small_add
     assert _cache_size(_markov_greedy_combine_kernel) == small_comb
 
-    # Large-batch row-scan path (bs >= 32)
-    _run(32)
+    # Row-scan path (bs >= 16 for vocab < 16384)
+    _run(16)
     large_row = _cache_size(_markov_greedy_row_kernel)
-    for rows in (33, 40, 48):
+    assert large_row > 0
+    for rows in (20, 32, 33, 40, 48):
         _run(rows)
     assert _cache_size(_markov_greedy_row_kernel) == large_row

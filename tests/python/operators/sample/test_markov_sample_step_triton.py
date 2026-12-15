@@ -120,6 +120,164 @@ def test_markov_sample_softcap_and_vocab_limit(
         torch.testing.assert_close(logits_triton, logits_ref, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("vocab_start", [1024, 1536], ids=["at-limit", "past-limit"])
+def test_markov_sample_fully_excluded_vocab_limit_shard(vocab_start):
+    from sgl_kernel_npu.operators.sample import markov_sample_step_triton
+
+    device = torch.get_default_device()
+    rows, shard_width, vocab_limit = 4, 1024, 1024
+    dtype = torch.float32
+    sentinel = 2147483647
+    temps = torch.tensor([0.0, 1.0, 0.0, 0.7], dtype=torch.float32, device=device)
+    offset = torch.zeros(1, dtype=torch.int64, device=device)
+
+    rank1_base = torch.full((rows, shard_width), 1e4, dtype=dtype, device=device)
+    rank1_bias = torch.randn(rows, shard_width, dtype=dtype, device=device)
+    rank0_base = torch.randn(rows, shard_width, dtype=dtype, device=device)
+    # All -inf row on rank 0 ensures excluded rank 1 cannot win an -inf tie.
+    rank0_base[2] = float("-inf")
+    rank0_bias = torch.randn(rows, shard_width, dtype=dtype, device=device)
+    empty_bias = rank0_bias[:, :0]
+
+    results = {}
+    for impl in ("triton", "torch_native"):
+        logits_out = torch.empty((rows, shard_width), dtype=dtype, device=device)
+        standalone = markov_sample_step_triton(
+            base_logits=rank1_base,
+            bias=rank1_bias,
+            temperatures=temps,
+            key=11,
+            offset=offset,
+            step=3,
+            step_dtype=dtype,
+            vocab_start=vocab_start,
+            logits_out=logits_out,
+            vocab_limit=vocab_limit,
+            impl=impl,
+        )
+        assert (standalone == sentinel).all()
+        assert torch.isneginf(logits_out).all()
+
+        captured = {}
+
+        def _capture_rank1(partial, _captured=captured):
+            _captured["rank1"] = partial
+            return partial
+
+        rank1_only = markov_sample_step_triton(
+            base_logits=rank1_base,
+            bias=rank1_bias,
+            temperatures=temps,
+            key=11,
+            offset=offset,
+            step=3,
+            step_dtype=dtype,
+            vocab_start=vocab_start,
+            gather=_capture_rank1,
+            vocab_limit=vocab_limit,
+            impl=impl,
+        )
+        assert (rank1_only == sentinel).all()
+
+        rank0_only = markov_sample_step_triton(
+            base_logits=rank0_base,
+            bias=rank0_bias,
+            temperatures=temps,
+            key=11,
+            offset=offset,
+            step=3,
+            step_dtype=dtype,
+            vocab_start=0,
+            vocab_limit=vocab_limit,
+            impl=impl,
+        )
+        gathered = markov_sample_step_triton(
+            base_logits=rank0_base,
+            bias=rank0_bias,
+            temperatures=temps,
+            key=11,
+            offset=offset,
+            step=3,
+            step_dtype=dtype,
+            vocab_start=0,
+            gather=lambda p0, _captured=captured: torch.cat(
+                [p0, _captured["rank1"]], dim=0
+            ),
+            vocab_limit=vocab_limit,
+            impl=impl,
+        )
+        assert torch.equal(gathered, rank0_only)
+        assert (gathered < vocab_limit).all()
+
+        both_empty = markov_sample_step_triton(
+            base_logits=rank0_base,
+            bias=empty_bias,
+            temperatures=temps,
+            key=11,
+            offset=offset,
+            step=3,
+            step_dtype=dtype,
+            vocab_start=0,
+            gather=lambda p0, _captured=captured: torch.cat(
+                [p0, _captured["rank1"]], dim=0
+            ),
+            vocab_limit=vocab_limit,
+            impl=impl,
+        )
+        assert (both_empty == sentinel).all()
+        results[impl] = gathered
+
+    assert torch.equal(results["triton"], results["torch_native"])
+
+
+def test_markov_sample_softcap_near_zero_ordering():
+    from sgl_kernel_npu.operators.sample import markov_sample_step_triton
+
+    device = torch.get_default_device()
+    base = torch.tensor(
+        [[0.0, 1e-7], [-1e-7, 0.0], [-2e-7, -1e-7]],
+        dtype=torch.float32,
+        device=device,
+    )
+    bias = torch.zeros_like(base)
+    temps = torch.zeros(base.shape[0], dtype=torch.float32, device=device)
+    offset = torch.zeros(1, dtype=torch.int64, device=device)
+    logits_triton = torch.empty_like(base)
+    logits_ref = torch.empty_like(base)
+
+    actual = markov_sample_step_triton(
+        base_logits=base,
+        bias=bias,
+        temperatures=temps,
+        key=1,
+        offset=offset,
+        step=0,
+        step_dtype=torch.float32,
+        logits_out=logits_triton,
+        has_sampled_rows=False,
+        softcap=30.0,
+        impl="triton",
+    )
+    expected = markov_sample_step_triton(
+        base_logits=base,
+        bias=bias,
+        temperatures=temps,
+        key=1,
+        offset=offset,
+        step=0,
+        step_dtype=torch.float32,
+        logits_out=logits_ref,
+        has_sampled_rows=False,
+        softcap=30.0,
+        impl="torch_native",
+    )
+
+    assert torch.equal(actual, expected)
+    assert torch.equal(actual, torch.ones(3, dtype=torch.int64, device=device))
+    assert (logits_triton[:, 1] > logits_triton[:, 0]).all()
+    torch.testing.assert_close(logits_triton, logits_ref, atol=1e-12, rtol=1e-6)
+
+
 @pytest.mark.extra_checks
 def test_markov_sample_sharded_vocab_limit_and_softcap():
     from sgl_kernel_npu.operators.sample import markov_sample_step_triton

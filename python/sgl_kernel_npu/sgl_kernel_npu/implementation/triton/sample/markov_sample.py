@@ -50,11 +50,16 @@ _PHILOX_ROUNDS = 10
 
 @triton.jit
 def _tanh(x):
-    # Numerically stable exp-based tanh; libdevice.tanh fails in Triton-Ascend 3.2.
+    # Numerically stable exp-based tanh with a Taylor branch for small |x|
+    # so 1 - exp(-2|x|) cancellation never collapses near-zero logits;
+    # libdevice.tanh fails in Triton-Ascend 3.2.
     ax = tl.abs(x)
     e = tl.exp(-2.0 * ax)
     t = (1.0 - e) / (1.0 + e)
-    return tl.where(x >= 0.0, t, -t)
+    large = tl.where(x >= 0.0, t, -t)
+    x2 = x * x
+    small = x * (1.0 - x2 * (1.0 / 3.0 - x2 * (2.0 / 15.0)))
+    return tl.where(ax < 0.08, small, large)
 
 
 @triton.jit
@@ -151,7 +156,9 @@ def _markov_sample_partial_kernel(
                 _tanh(value / softcap) * softcap, STEP_DTYPE, BITEXACT_CAST
             )
         if LIMIT:
-            value = tl.where(i + VOCAB_START < vocab_limit, value, -float("inf"))
+            in_limit = i + VOCAB_START < vocab_limit
+            value = tl.where(in_limit, value, -float("inf"))
+            valid = valid & in_limit
         if STORE:
             tl.store(L + row * LS + i, value.to(L.dtype.element_ty), in_shard)
         if SELECT:
@@ -476,7 +483,9 @@ def markov_sample_step_triton(
             vocab_limit=vocab_limit,
         )
         full = gather_logits(local)[:, : logits_out.shape[1]]
-        gathered = launch(full, None, width=full.shape[1], store=logits_out)
+        gathered = launch(
+            full, None, width=full.shape[1], store=logits_out, vocab_limit=vocab_limit
+        )
     else:
         partial = launch(
             base_logits,

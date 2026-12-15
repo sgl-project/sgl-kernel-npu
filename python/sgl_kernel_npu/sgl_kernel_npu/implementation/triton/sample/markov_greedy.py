@@ -258,7 +258,7 @@ def markov_greedy_add_argmax_triton(
             vals, idxs, out, parts, bs, triton.next_power_of_2(parts)
         )
         return out
-    if bs >= 32:
+    if bs >= 16:
         # On arch35 (248 KB UB), 4096 FP32 or 8192 16-bit values fit comfortably;
         # cap on arch22 (192 KB UB) to avoid UB overflow.
         tile = min(row_tile, triton.next_power_of_2(vocab))
@@ -278,8 +278,6 @@ def markov_greedy_add_argmax_triton(
             multibuffer=False,
         )
         return out
-    if 16 <= bs < 32:
-        return (base_logits + bias).argmax(-1)
 
     block_v = _BLOCK_V if is_arch35 else min(_BLOCK_V, arch22_tile)
     parts = triton.cdiv(vocab, block_v)
