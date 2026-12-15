@@ -176,6 +176,21 @@ def test_local_block_append_contract():
     assert run_case(seq_lens=(512,), topk=2, mode="desc")[0, 0].tolist() == [0, 1, 3]
 
 
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("seq_lens", [(256,), (128, 129)])
+def test_fused_short_row_padding(seq_lens):
+    result = run_case(
+        q_heads=len(seq_lens),
+        seq_lens=seq_lens,
+        topk=4,
+        packed=len(seq_lens) > 1,
+    )
+    for row, length in zip(result[:, 0].tolist(), seq_lens):
+        count = (length + BLOCK - 1) // BLOCK
+        assert sorted(row[:count]) == list(range(count))
+        assert row[count:] == [-1] * (5 - count)
+
+
 def _base(**overrides):
     return build_inputs(seq_lens=(256,), topk=4, **overrides)
 
