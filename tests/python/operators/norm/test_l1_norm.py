@@ -39,7 +39,13 @@ def generate_test_data(shape, router_experts, dtype):
         pytest.param(
             (33, 32), 256, marks=pytest.mark.extra_checks, id="partial-final-tile"
         ),
+        pytest.param((1, 4), 256, marks=pytest.mark.extra_checks, id="decode-top4"),
         pytest.param((49, 4), 256, marks=pytest.mark.extra_checks, id="narrow-rows"),
+        pytest.param((257, 4), 256, marks=pytest.mark.extra_checks, id="tail-top4"),
+        pytest.param((257, 10), 256, marks=pytest.mark.extra_checks, id="tail-top10"),
+        pytest.param((49, 13), 256, marks=pytest.mark.extra_checks, id="tail-top13"),
+        pytest.param((17, 64), 256, marks=pytest.mark.extra_checks, id="tail-top64"),
+        pytest.param((17, 128), 256, marks=pytest.mark.extra_checks, id="wide-rows"),
         pytest.param((4096, 8), 256, marks=pytest.mark.extra_checks, id="long-prefill"),
         # Qwen3-Next's default router selects 10 of 512 experts per token.
         pytest.param((16, 10), 512, id="qwen3-next-t16-top10"),
