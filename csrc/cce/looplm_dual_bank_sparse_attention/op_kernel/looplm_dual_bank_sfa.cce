@@ -24,9 +24,11 @@
 // not defended, the same assumption the production SFA kernel ships with.
 //
 // Gather is paged: logical position i of request b resolves to the physical
-// pool row block_table[b, i/Bs]*Bs + i%Bs; out-of-range positions read the
-// reserved pool row 0 and are masked by the softmax bias. Request b(t) comes
-// from a scan of the cumulative query lengths (TND varlen, inclusive row
+// pool row block_table[b, i/Bs]*Bs + i%Bs; logical out-of-range positions read
+// the reserved pool row 0 and are masked by the softmax bias. Page ids are a
+// caller/framework guarantee: an out-of-pool id is clamped to row 0 only for
+// memory safety and is not masked. Request b(t) comes from a scan of the
+// cumulative query lengths (TND varlen, inclusive row
 // ends). Rows past the real token count (t >= q_ends[batch - 1], DP/graph
 // padding) are legal inputs: they run the pipeline with clamped reads and are
 // forced fully masked, yielding out=0 / max=-inf / sum=0. The statistics are
@@ -185,9 +187,10 @@ constexpr int kRepairCols = (CCE_D_ROPE > kHalfCand ? CCE_D_ROPE : kHalfCand) / 
 }
 
 // Logical position -> physical pool row: block_table[b, i/Bs]*Bs + i%Bs.
-// Out-of-range positions (masked, a page beyond the table, or a page id that
-// is negative / outside the pool) read the reserved pool row 0; the softmax
-// bias masks them, so the read is harmless.
+// Logical out-of-range positions are masked and read the reserved pool row 0.
+// Page ids are a caller/framework guarantee; a page beyond the table or a pid
+// outside the pool is clamped to row 0 only to keep the read memory-safe, and
+// the softmax bias does not mask it.
 //
 // The page id MUST be bounded by the pool's page count: the two banks have
 // independent page-id spaces (a full-length table next to a smaller SWA

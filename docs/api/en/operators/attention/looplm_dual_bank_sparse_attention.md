@@ -5,7 +5,10 @@
 | Implementation | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
 | `cce` | Unsupported | Supported |
-| `torch_native` | Supported | Supported |
+| `torch_native` | Unsupported | Supported |
+
+Validated on CANN 9.2 (arch35). Model accuracy is validated only on GLM-5.4;
+other models must be validated independently when integrating.
 
 ## Signature
 
@@ -53,9 +56,9 @@ table width) differs from the full-length pool, so it must be passed
 separately. It defaults to `block_table`, which is only correct when both
 banks share one page-id space (one pool).
 
-`auto` selects `cce` on arch35 (3510, Ascend 950) and `torch_native`
-elsewhere; pass `impl="cce"` for the fused CCE kernel or
-`impl="torch_native"` for the PyTorch reference. An unavailable
+`auto` selects `cce` on arch35 (3510, Ascend 950); other architectures are
+unsupported. Pass `impl="cce"` for the fused CCE kernel or
+`impl="torch_native"` for the PyTorch reference (arch35 only). An unavailable
 implementation raises instead of falling back.
 
 The CCE operator is registered as
@@ -86,11 +89,12 @@ lse       = max(scores) + log(sum(exp(scores - max(scores))))
 
 Index values are per-request logical token positions resolved through each
 bank's own table: `phys = table[b, i // Bs] * Bs + i % Bs`; entries that are
-`-1`, beyond the request's valid KV length, or whose page id falls outside
-the bank's pool are masked. Bank 1 resolves through `block_table` (the
-full-length pool), bank 2 through `current_block_table` (the current layer's
-pool, i.e. the window sub-pool under hybrid SWA). Both banks share the TND
-varlen metadata.
+`-1` or beyond the request's valid KV length are masked. Page ids are a
+caller/framework guarantee; an out-of-pool page id is clamped to the reserved
+row 0 only to keep the read in bounds and is not masked. Bank 1 resolves
+through `block_table` (the full-length pool), bank 2 through
+`current_block_table` (the current layer's pool, i.e. the window sub-pool
+under hybrid SWA). Both banks share the TND varlen metadata.
 
 Returns `(out, softmax_max, softmax_sum)`;
 `softmax_max + log(softmax_sum)` is the natural-log LSE. A fully masked row
@@ -169,7 +173,7 @@ cross-bank merge. Input contract:
 | `window_indices` | INT32 `[T, 1, 128]`. |
 | Indices/page table/lengths | INT32, contiguous, 32B-aligned base addresses. |
 | `scale` | Finite positive scalar (runtime value). |
-| KV length ceiling | The page table must cover each request's `actual_seq_lengths_kv` (page-table values and lengths are caller guarantees). |
+| KV length ceiling | The page table must cover each request's `actual_seq_lengths_kv`; page ids and lengths are caller/framework guarantees (the kernel only clamps malformed ids for memory safety). |
 | Backward/in-place | Forward only. |
 
 For anything outside this contract, call `torch_native` instead.
@@ -186,11 +190,11 @@ and the first-tile envelope does not apply.
 ## torch_native backend
 
 `torch_native` is the independent PyTorch reference: fp32 scores and
-softmax, one partial attention per bank, and an LSE merge of the two. It
-supports arch22 and arch35, dequantizes the fp8 packed record before the
-attention, and applies the same padding-row masking as CCE (padding rows
-return `out=0` / `softmax_max=-inf` / `softmax_sum=0`). It is an accuracy
-reference, not a graph-compatible fallback.
+softmax, one partial attention per bank, and an LSE merge of the two. It is
+available on arch35, dequantizes the fp8 packed record before the attention,
+and applies the same padding-row masking as CCE (padding rows return `out=0` /
+`softmax_max=-inf` / `softmax_sum=0`). It is an accuracy reference, not a
+graph-compatible fallback.
 
 ## Example
 

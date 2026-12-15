@@ -13,7 +13,6 @@
 #include <sstream>
 #include <string>
 #include <torch/library.h>
-#include <torch_npu/csrc/core/npu/NPUCachingAllocator.h>
 #include <torch_npu/csrc/core/npu/NPUFormat.h>
 #include <torch_npu/csrc/core/npu/NPUStream.h>
 #include <tuple>
@@ -241,15 +240,26 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
         kv_stride_cur = check_pool(current_kv, device, kLatent, "current_kv");
         kr_stride_pre = check_pool(prefix_kr, device, kRope, "prefix_kr");
         kr_stride_cur = check_pool(current_kr, device, kRope, "current_kr");
+        // The kernel resolves one physical row per candidate and reads both
+        // the latent and rope pools at that row, so the pair must describe the
+        // same page space.
+        TORCH_CHECK(prefix_kr.size(0) == prefix_kv.size(0) && prefix_kr.size(1) == prefix_kv.size(1),
+                    "prefix_kv/prefix_kr must share page count and page size: prefix_kv=", prefix_kv.sizes(),
+                    " prefix_kr=", prefix_kr.sizes());
+        TORCH_CHECK(current_kr.size(0) == current_kv.size(0) && current_kr.size(1) == current_kv.size(1),
+                    "current_kv/current_kr must share page count and page size: current_kv=", current_kv.sizes(),
+                    " current_kr=", current_kr.sizes());
     }
     const int64_t page_size = prefix_kv.size(1);
     TORCH_CHECK(page_size >= 1 && current_kv.size(1) == page_size,
                 "both banks must share one page size: prefix_kv=", prefix_kv.sizes(),
                 " current_kv=", current_kv.sizes());
     // Pool page counts: the kernel bounds every resolved page id by its bank's
-    // pool size, so a stale table entry can never become an out-of-pool GM
+    // pool size, so a malformed table entry cannot become an out-of-pool GM
     // address (observed as an AI Core MTE fault when the current bank's pool
-    // is smaller than the prefix table's page-id space).
+    // is smaller than the prefix table's page-id space). This clamp is only a
+    // memory-safety net; page ids are a caller/framework guarantee and are not
+    // masked here.
     const int64_t prefix_pages = prefix_kv.size(0);
     const int64_t current_pages = current_kv.size(0);
     TORCH_CHECK(prefix_pages >= 1 && current_pages >= 1,
@@ -291,11 +301,11 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
                 "): got sizes=", actual_seq_lengths_kv.sizes());
     check_input(actual_seq_lengths_kv, device, at::kInt, "actual_seq_lengths_kv");
     // Value-level invariants (cumulative non-decreasing actual_seq_qlen with
-    // last entry <= T, per-request kv_len <= max_pages*Bs) are caller
-    // guarantees. Page ids are NOT: the kernel bounds each resolved id by its
-    // bank's pool page count and falls back to the reserved row 0, because a
-    // stale table entry otherwise turns into an out-of-pool GM address (AI
-    // Core MTE fault).
+    // last entry <= T, per-request kv_len <= max_pages*Bs) and page ids are
+    // caller/framework guarantees. The kernel still bounds each resolved id by
+    // its bank's pool page count so a malformed entry cannot become an
+    // out-of-pool GM address (AI Core MTE fault), but that clamp is only a
+    // memory-safety net: it does not mask the candidate.
     const c10::DeviceGuard guard(device);
     int64_t groups = 0;
     TORCH_CHECK(aclrtGetDeviceInfo(device.index(), ACL_DEV_ATTR_CUBE_CORE_NUM, &groups) == ACL_SUCCESS && groups > 0,
@@ -350,13 +360,6 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> run_looplm_dual_bank_sparse_atten
     const auto npuStream = c10_npu::getCurrentNPUStream(device.index());
     const auto stream = npuStream.stream();
     TORCH_CHECK(stream != nullptr, "could not acquire the current NPU stream");
-    for (const auto *input :
-         {&query, &query_rope, &prefix_kv, &prefix_kr, &current_kv, &current_kr, &topk_indices, &window_indices,
-          &block_table, &current_block_table, &actual_seq_qlen, &actual_seq_lengths_kv}) {
-        // fp8 carries the rope inside the record, so the *_kr tensors are empty.
-        if (input->numel() == 0) continue;
-        c10_npu::NPUCachingAllocator::recordStream(input->storage().data_ptr(), npuStream);
-    }
     // The kernel launcher ends with aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL),
     // which only READS the per-thread Runtime error variable and never clears it,
     // so one stale error makes every later launch look broken: observed as

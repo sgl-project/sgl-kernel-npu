@@ -19,8 +19,8 @@ Implementation notes:
   fp8_e4m3 packed record (latent | rope | per-128 scales) selected purely from
   the pool dtype, so this callable does not change.
 - ``torch_native`` is the independent reference (union softmax via two
-  partial attentions + LSE merge).
-- ``auto`` resolves to ``cce`` on arch35 and to ``torch_native`` elsewhere.
+  partial attentions + LSE merge); it is available on arch35 only.
+- ``auto`` resolves to ``cce`` on arch35; other architectures are unsupported.
 - This public layer validates structure; the CCE-variant limits are checked
   by the cce impl at launch.
 """
@@ -226,8 +226,7 @@ def _cce_impl(
     return torch.ops.cce.looplm_dual_bank_sparse_attention(*args)
 
 
-@register_impl(_OP, "auto", supported_generations={Generation.ARCH22})
-@register_impl(_OP, "torch_native")
+@register_impl(_OP, "torch_native", supported_generations={Generation.ARCH35})
 def _torch_native_impl(
     query,
     query_rope,
@@ -315,7 +314,8 @@ def looplm_dual_bank_sparse_attention(
     full-length table's page ids are applied to the smaller pool.
 
     ``impl`` (keyword-only, default ``"auto"``) selects ``cce`` on arch35
-    (3510) and ``torch_native`` elsewhere; an unavailable implementation
+    (3510); ``torch_native`` is available there as the accuracy reference.
+    Other architectures are unsupported. An unavailable implementation
     raises instead of falling back.
 
     Trailing rows past ``actual_seq_qlen[-1]`` are DP/graph padding: every

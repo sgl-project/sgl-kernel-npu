@@ -5,7 +5,9 @@
 | 实现 | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
 | `cce` | 不支持 | 支持 |
-| `torch_native` | 支持 | 支持 |
+| `torch_native` | 不支持 | 支持 |
+
+arch35 实现已在 CANN 9.2 上验证。模型精度仅在 GLM-5.4 中验证；其他模型接入时需要自行验证。
 
 ## 函数签名
 
@@ -50,9 +52,9 @@ softmax max/sum 及其分配。
 位于 window 子池，页号空间与全量池不同、表宽也可能不同，必须单独传入；
 省略时回退为 `block_table`，仅当两个 bank 共用同一页号空间（同一个池）时正确。
 
-`auto` 在 arch35（3510，Ascend 950）上选择 `cce`，其余架构选择
-`torch_native`；指定 `impl="cce"` 使用融合 CCE 实现，`torch_native`
-使用 PyTorch 参考实现。原实现不可用时直接报错，不会回退到其他实现。
+`auto` 在 arch35（3510，Ascend 950）上选择 `cce`，其余架构不支持；指定
+`impl="cce"` 使用融合 CCE 实现，`torch_native` 使用 PyTorch 参考实现
+（仅 arch35）。原实现不可用时直接报错，不会回退到其他实现。
 
 CCE 注册名为 `torch.ops.cce.looplm_dual_bank_sparse_attention`（三个输出）和
 `torch.ops.cce.looplm_dual_bank_sparse_attention.out_only`（仅 `out`）。建议使用
@@ -77,10 +79,11 @@ lse       = max(scores) + log(sum(exp(scores - max(scores))))
 ```
 
 索引值为各请求内的逻辑 token 位置，经**各自 bank 的页表**解析为物理页：
-`phys = block_table[b, i // Bs] * Bs + i % Bs`；`-1`、超出该请求有效 KV 长度
-或物理页号落在池外的位置被屏蔽。bank 1 走 `block_table`（全量池），bank 2 走
-`current_block_table`（当前层所在的池，hybrid SWA 下即 window 子池）；两者
-共用同一套 TND 变长元数据。
+`phys = block_table[b, i // Bs] * Bs + i % Bs`；`-1` 或超出该请求有效 KV
+长度的位置被屏蔽。page id 由调用方/框架保证合法；越界 page id 只会被 clamp
+到保留的 0 号行以避免越界访问，不会被 mask。bank 1 走 `block_table`（全量池），
+bank 2 走 `current_block_table`（当前层所在的池，hybrid SWA 下即 window 子池）；
+两者共用同一套 TND 变长元数据。
 
 返回 `(out, softmax_max, softmax_sum)`；`softmax_max + log(softmax_sum)`
 即自然对数 LSE。全部被屏蔽的行返回 `out=0`、`softmax_max=-inf`、
@@ -153,7 +156,7 @@ tile）的单一候选流做一次在线 softmax，无跨 bank 合并。输入�
 | `window_indices` | INT32 `[T, 1, 128]`。 |
 | 索引/页表/长度 | INT32，连续，基地址 32B 对齐。 |
 | `scale` | 有限正数（运行时标量）。 |
-| KV 长度上限 | 页表须覆盖各请求 `actual_seq_lengths_kv`（页表值与长度一致性为调用方保证）。 |
+| KV 长度上限 | 页表须覆盖各请求 `actual_seq_lengths_kv`；page id 与长度由调用方/框架保证（kernel 只对非法 id 做内存安全 clamp）。 |
 | 反向/原地 | 仅前向。 |
 
 超出上述范围请在调用前改用 `torch_native`。
@@ -168,7 +171,7 @@ fp8 变体则先跑一遍额外的 gather+QK pass 求全局行 max，并以它�
 ## torch_native 后端
 
 `torch_native` 是独立的 PyTorch 参考实现：fp32 分数与 softmax，每个 bank
-各算一个 partial attention，再用 LSE 合并两者。它支持 arch22 和 arch35，
+各算一个 partial attention，再用 LSE 合并两者。它仅在 arch35 上提供，
 会先反量化 fp8 打包记录，并与 CCE 一样对 padding 行做输出掩码（返回
 `out=0` / `softmax_max=-inf` / `softmax_sum=0`）。它是精度参考，不是
 graph 兼容的回退实现。
