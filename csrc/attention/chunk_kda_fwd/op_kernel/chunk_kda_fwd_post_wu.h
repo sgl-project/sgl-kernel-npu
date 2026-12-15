@@ -515,7 +515,8 @@ private:
                K_ % 16 == 0 && V_ % 16 == 0;
     }
 
-    __aicore__ inline void ComputePostWuCube(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t curT)
+    __aicore__ inline void ComputePostWuCube(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b, uint64_t hv,
+                                             uint64_t chunkIdx, uint64_t start, uint64_t curT)
     {
         using ElementA = AKK_T;
         using ElementB = T;
@@ -556,8 +557,7 @@ private:
             auto blockA = GetTile(tensorA, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.k()));
             auto blockB = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(shape.k(), shape.n()));
             auto blockC = GetTile(tensorC, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.n()));
-            Catlass::Arch::Resource<KdaArchTag> wResource;
-            WBlockMmad wBlockMmad(wResource);
+            WBlockMmad wBlockMmad(resource);
             wBlockMmad(blockA, blockB, blockC, shape);
             PipeBarrier<PIPE_ALL>();
         }
@@ -575,12 +575,11 @@ private:
             auto blockA = GetTile(tensorA, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.k()));
             auto blockB = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(shape.k(), shape.n()));
             auto blockC = GetTile(tensorC, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.n()));
-            Catlass::Arch::Resource<KdaArchTag> uResource;
             if (V_ <= 128) {
-                UBlockMmad128 uBlockMmad(uResource);
+                UBlockMmad128 uBlockMmad(resource);
                 uBlockMmad(blockA, blockB, blockC, shape);
             } else {
-                UBlockMmad256 uBlockMmad(uResource);
+                UBlockMmad256 uBlockMmad(resource);
                 uBlockMmad(blockA, blockB, blockC, shape);
             }
             PipeBarrier<PIPE_ALL>();
@@ -789,15 +788,16 @@ private:
         CopyScratchWAndFinalizeKg(b, h, hv, chunkIdx, start, curT, subBlockIdx, subBlockNum, true);
     }
 
-    __aicore__ inline void ProcessChunkPostAic(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t end)
+    __aicore__ inline void ProcessChunkPostAic(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b, uint64_t hv,
+                                               uint64_t chunkIdx, uint64_t start, uint64_t end)
     {
         if constexpr (IsSameType<AKK_T, T>::value) {
-            ProcessChunkPostAicTyped(b, hv, chunkIdx, start, end);
+            ProcessChunkPostAicTyped(resource, b, hv, chunkIdx, start, end);
         }
     }
 
-    __aicore__ inline void ProcessChunkPostAicTyped(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start,
-                                                    uint64_t end)
+    __aicore__ inline void ProcessChunkPostAicTyped(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b,
+                                                    uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t end)
     {
         uint64_t curT = end - start;
         if (curT == 0 || !UsePostWuCube(curT)) {
@@ -806,7 +806,7 @@ private:
         if (curT < BT_) {
             return;
         }
-        ComputePostWuCube(b, hv, chunkIdx, start, curT);
+        ComputePostWuCube(resource, b, hv, chunkIdx, start, curT);
         Catlass::Arch::CrossCoreSetFlagWithReverse<0x2, PIPE_FIX>(syncDoneFlag_);
     }
 
@@ -843,6 +843,7 @@ private:
         if constexpr (IsSameType<T, float>::value) {
             return;
         }
+        Catlass::Arch::Resource<KdaArchTag> resource;
         uint64_t taskNum = static_cast<uint64_t>((isVarLen_ ? NT_ : B_ * NT_) * HV_);
         uint64_t coreNum = usedCoreNum_ == 0 ? 1 : usedCoreNum_;
         for (uint64_t task = GetBlockIdx(); task < taskNum; task += coreNum) {
@@ -856,7 +857,7 @@ private:
             if (ResolveFlatChunk(task, seq, b, h, hv, chunkIdx, start, end)) {
                 (void)seq;
                 (void)h;
-                ProcessChunkPostAic(b, hv, chunkIdx, start, end);
+                ProcessChunkPostAic(resource, b, hv, chunkIdx, start, end);
             }
         }
     }
