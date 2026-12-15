@@ -27,6 +27,7 @@ from .move_kv_cache_rows import move_kv_cache_rows
 from .move_mla_kv_cache import move_mla_kv_cache
 from .prefill_plan import prefill_plan
 from .prepare_sparse_kv_offload_rows import prepare_sparse_kv_offload_rows
+from .qsa_store_cache_rows import qsa_store_cache_rows
 from .reshape_and_cache import reshape_and_cache
 from .scatter_kpool_tail_updates import scatter_kpool_tail_updates
 from .scatter_nd_update import scatter_nd_update_
@@ -60,6 +61,7 @@ __all__ = [
     "move_mla_kv_cache",
     "prefill_plan",
     "prepare_sparse_kv_offload_rows",
+    "qsa_store_cache_rows",
     "reshape_and_cache",
     "scatter_kpool_tail_updates",
     "scatter_nd_update_",

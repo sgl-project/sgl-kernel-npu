@@ -18,6 +18,8 @@ def grouped_gemma_rmsnorm(x, weight, group_size, eps, *, impl="auto"):
     ...
 ```
 
+Call `can_use_grouped_gemma_rmsnorm(x, weight, group_size)` from the same module to check the device, layout, dtype and group shape before selecting the fused path.
+
 ## Description
 
 Grouped Gemma RMSNorm for contiguous BF16 x[R,10240], weight[10240], group_size=2560 and finite positive eps. Each group has independent statistics and weights. Returns BF16 shaped as x. The Triton implementation reuses the existing normalization kernel with FP32 (1+weight).
