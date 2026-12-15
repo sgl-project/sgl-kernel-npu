@@ -2,7 +2,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy, check_accuracy
+from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard, get_standard
 
@@ -70,12 +70,17 @@ def test_l1_norm(shape, router_experts, dtype):
         check_performance(executor, enable_perf=enable_perf)
 
 
+def _zero_sum_classification(output):
+    # Compare NaN and Inf positions and the sign of each infinity.
+    inf = torch.isinf(output)
+    return torch.isnan(output), inf, inf & torch.signbit(output)
+
+
 @pytest.mark.parametrize(
     "dtype",
     [torch.float32, torch.float16, torch.bfloat16],
     ids=["fp32", "fp16", "bf16"],
 )
-# Compare NaN/Inf masks and Inf signs for the original zero-sum behavior explicitly.
 @pytest.mark.parametrize("width", [4, pytest.param(8, marks=pytest.mark.extra_checks)])
 def test_l1_norm_zero_sum_classification(dtype, width):
     from sgl_kernel_npu.operators.norm import l1_norm
@@ -83,11 +88,7 @@ def test_l1_norm_zero_sum_classification(dtype, width):
     x = torch.zeros((2, width), dtype=dtype)
     x[1, 0] = 1.0
     x[1, 1] = -1.0
-    result = l1_norm(x, impl="triton")
-    reference = l1_norm(x, impl="torch_native")
-    assert_accuracy(torch.isnan(result), torch.isnan(reference))
-    assert_accuracy(torch.isinf(result), torch.isinf(reference))
-    assert_accuracy(
-        torch.isinf(result) & torch.signbit(result),
-        torch.isinf(reference) & torch.signbit(reference),
+    executor = check_accuracy(
+        l1_norm, args=(x,), result_transform=_zero_sum_classification
     )
+    check_performance(executor, enable_perf=False)
