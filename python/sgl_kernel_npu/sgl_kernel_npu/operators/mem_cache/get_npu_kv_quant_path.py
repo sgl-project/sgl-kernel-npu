@@ -1,4 +1,4 @@
-"""Shared mixed-quant KV reader/writer contract for DSV4 on A5."""
+"""Shared mixed-quant KV reader/writer contract for DSV4 on arch35."""
 
 import math
 from typing import NamedTuple

@@ -2,7 +2,7 @@
 
 ## 硬件支持
 
-| 实现 | ARCH22 / A3 | ARCH35 / A5 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
 | `cann_ops_transformers_cann920_v2` | 支持 | 支持 |
@@ -10,7 +10,7 @@
 | `cann_recipes_infer_cann920` | 不支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-DeepSeek V4.1 路径需要安装包含目标架构融合后端的 CANN 9.2 wheel。
+DeepSeek V4.1 路径需要安装包含目标架构融合后端的 CANN 9.2.x 或 9.3.x wheel。
 
 ## 接口
 
@@ -22,7 +22,7 @@ def mhc_pre_dpskv4(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm
     ...
 ```
 
-传入 `pre_mix` 或设置 `return_pre=True` 时，`auto` 在 A3 和 A5 上都选择 CANN MhcPreSinkhornV2。两项均未指定时，按初始化的 SDK 选择 DeepSeek V4 路径。
+传入 `pre_mix` 或设置 `return_pre=True` 时，`auto` 在 arch22 和 arch35 上都选择随包的实验版 MhcPreSinkhornV2。两项均未指定时，按初始化的 SDK 选择 DeepSeek V4 路径。
 
 ## 说明
 
@@ -30,7 +30,7 @@ def mhc_pre_dpskv4(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm
 
 对展平流进行 RMS 归一化投影，生成 sigmoid pre/post gate 和 Sinkhorn 归一化残差矩阵；`y = Σ_i pre_i × x_i`。y 保留输入 dtype，参考 post/comb 为 FP32。
 
-`pre_mix` 传入时直接作为 y 的加权系数。`return_pre=True` 时追加根据当前残差计算的 pre，包括传入 `pre_mix` 的情况。A3 和 A5 的融合后端及 `torch_native` 均支持这两个参数。
+`pre_mix` 传入时直接作为 y 的加权系数。`return_pre=True` 时追加根据当前残差计算的 pre，包括传入 `pre_mix` 的情况。arch22 和 arch35 的融合后端及 `torch_native` 均支持这两个参数。
 
 ## 参数
 
@@ -59,7 +59,7 @@ def mhc_pre_dpskv4(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm
 
 ## cann_ops_transformers_cann920
 
-使用 CANN 9.2 绑定，并拒绝不匹配的 SDK。auto 按缓存的 SDK 版本选择实现；A5 KV 格式也由同一版本确定。每个算子仅查找自身绑定。不支持 pre 输出。
+CANN 9.2.x 使用 `sgl_ops_transformer_dsv4`，9.3.x 使用 `sgl_ops_transformer`。两者均调用随包的 `mhc_pre_sinkhorn`，返回三个输出。
 
 ## cann_recipes_infer_cann910
 
@@ -67,11 +67,11 @@ Source: [cann-recipes-infer; aclnnHcPre](https://gitcode.com/cann/cann-recipes-i
 
 ## cann_recipes_infer_cann920
 
-A5 Recipes 后端需要 CANN 9.2.x。它调用 wheel 内的 `torch.ops.sgl_cann_recipes_infer.npu_hc_pre_v2`，支持 `pre_mix` 与 `return_pre`。
+arch35 Recipes 后端需要 CANN 9.2.x 或 9.3.x。它调用 wheel 内的 `torch.ops.sgl_cann_recipes_infer.npu_hc_pre_v2`，支持 `pre_mix` 与 `return_pre`。
 
 ## cann_ops_transformers_cann920_v2
 
-A3 和 A5 使用 wheel 内的 MhcPreSinkhornV2 和 HF32。wheel 注册 OPP 类型 `MhcPreSinkhornV2`，并通过 `aclnnSglMhcPreSinkhornV2` 提供 ACLNN 入口，使 DeepSeek V4 和 V4.1 的算子可以同时加载。此后端使用 4 条残差流和 20 次 Sinkhorn 迭代，隐藏维度需按 128 对齐。[CANN 算子约束](https://gitcode.com/cann/ops-transformer/blob/53f5c56996be158b52579d9cdd484b54a38dfb64/mhc/mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhornV2.md)
+arch22 和 arch35 使用 wheel 内的 MhcPreSinkhornV2 和 HF32。wheel 注册 OPP 类型 `MhcPreSinkhornV2`，并通过 `aclnnSglMhcPreSinkhornV2` 提供 ACLNN 入口，使 DeepSeek V4 和 V4.1 的算子可以同时加载。此后端使用 4 条残差流和 20 次 Sinkhorn 迭代，隐藏维度需按 128 对齐。[CANN 算子约束](https://gitcode.com/cann/ops-transformer/blob/53f5c56996be158b52579d9cdd484b54a38dfb64/mhc/mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhornV2.md)
 
 ## torch_native
 

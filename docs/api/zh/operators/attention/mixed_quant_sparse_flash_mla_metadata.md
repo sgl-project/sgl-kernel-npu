@@ -2,11 +2,10 @@
 
 ## 硬件支持
 
-| 实现 | ARCH22 / A3 | ARCH35 / A5 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `auto` | 不支持 | 支持 |
 | `cann_ops_transformers_cann920` | 不支持 | 支持 |
-| `cann_ops_transformers_cann930` | 不支持 | 支持 |
 | `ops_transformers_cann910` | 不支持 | 支持 |
 | `torch_native` | 不支持 | 支持 |
 
@@ -19,11 +18,11 @@ def mixed_quant_sparse_flash_mla_metadata(*, impl='auto', **kwargs):
     ...
 ```
 
-`auto` 根据初始化的 CANN SDK 选择生产路径：9.1 使用旧绑定，9.2 使用正式绑定；不在执行失败后重试其他后端。
+`auto` 在 CANN 9.1 上使用旧绑定，在 9.2.x 和 9.3.x 上使用随包的 `cann_ops_transformers_cann920`。执行失败时直接返回错误。
 
 ## 说明
 
-仅 A5；打包格式和 ABI 须与 mixed_quant_sparse_flash_mla 匹配。CANN 9.1 DSpark 路径由 metadata 的 `impl="auto"` 在内部选择 CPU 调度，搭配 `ascendc` 主算子。
+仅 arch35；打包格式和 ABI 须与 mixed_quant_sparse_flash_mla 匹配。CANN 9.1 DSpark 路径由 metadata 的 `impl="auto"` 在内部选择 CPU 调度，搭配 `ascendc` 主算子。
 
 生成混合量化注意力调度信息；显式稀疏可见性对应的 vendor 窗口约定由适配器转换。
 
@@ -31,7 +30,7 @@ def mixed_quant_sparse_flash_mla_metadata(*, impl='auto', **kwargs):
 
 | 参数 | 类型 | 默认值 | 约束 |
 | --- | --- | --- | --- |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x 对应 `cann_ops_transformers_cann930`。 |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. |
 
 ### 关键字参数
 
@@ -63,7 +62,7 @@ def mixed_quant_sparse_flash_mla_metadata(*, impl='auto', **kwargs):
 
 ## cann_ops_transformers_cann920
 
-使用 CANN 9.2 绑定，并拒绝不匹配的 SDK。auto 按缓存的 SDK 版本选择实现；A5 KV 格式也由同一版本确定。每个算子仅查找自身绑定。
+CANN 9.2.x 和 9.3.x 的随包 DSV4 绑定均返回 1024 个 int32 元素，供配套的混合量化稀疏 MLA 算子使用。
 
 ## ops_transformers_cann910
 
@@ -75,7 +74,7 @@ CANN 9.1 的窗口输入选择 `ops_transformers_cann910`；显式原始 KV 稀�
 内部调用本仓库的 CPU 调度器，再将元数据表拷到 NPU。须提供已有的 CPU int32
 `cu_seqlens_q_cpu` 和 `seqused_ori_kv_cpu` 镜像。该适配 API 不再单独注册
 `host` 实现名，此路径使用 `impl="auto"`。
-CANN 9.2 的 `auto` 选择 `cann_ops_transformers_cann920`。
+CANN 9.2.x 和 9.3.x 的 `auto` 选择 `cann_ops_transformers_cann920`。
 
 ## torch_native
 
@@ -94,7 +93,7 @@ kw = dict(cu_seqlens_q=i32([0, 1]), seqused_ori_kv=i32([1]),
           ori_block_table=i32([[0]]), layout_q="TND", layout_kv="PA_BBND",
           ori_mask_mode=4, cmp_mask_mode=3, cmp_ratio=1)
 from sgl_kernel_npu.operators.mem_cache import get_npu_kv_quant_path, kv_compress_epilog
-path = get_npu_kv_quant_path()  # A5 only.
+path = get_npu_kv_quant_path()  # arch35 only.
 cache = torch.empty(1, 128, 1, path.packed_dim(448, 64), device="npu", dtype=torch.uint8)
 kv_compress_epilog(cache, q[:, 0], i32([0]), impl="auto")
 kw.update(quant_mode=1, rope_head_dim=64)

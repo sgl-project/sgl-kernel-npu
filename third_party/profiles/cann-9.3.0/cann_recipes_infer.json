@@ -1,5 +1,5 @@
 {
-  "_comment": "CANN 9.3.0 recipes kernels for DSV4.1. kv_compress_epilog_v2 is the released full-width (non-packed) quantizing KV writer; the DSV4 packed 448+64 writer is supplied by system CANN. npu_hc_pre_v2 is the DSV4.1 fused hc_pre bridge over the hc_pre kernel.",
+  "_comment": "CANN 9.3.0 recipes kernels for DSV4.1. kv_compress_epilog_v2 is the released full-width (non-packed) quantizing KV writer; the DSV4 packed 448+64 writer is bundled via ops_transformer_dsv4.json. npu_hc_pre_v2 is the DSV4.1 fused hc_pre bridge over the hc_pre kernel.",
   "name": "sgl_cann_recipes_infer",
   "ops": {
     "arch22": {},

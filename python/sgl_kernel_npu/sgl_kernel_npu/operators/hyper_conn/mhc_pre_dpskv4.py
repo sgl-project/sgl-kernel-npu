@@ -4,7 +4,6 @@ from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
-_cann_930_fn = None
 _cann_920_fn = None
 _cann_920_v2_fn = None
 _cann_920_sinkhorn_v2_fn = None
@@ -19,12 +18,8 @@ def _auto_mhc_pre(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_
         return _cann_9_1_mhc_pre(
             x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
         )
-    if cann_version.startswith("9.2."):
+    if cann_version.startswith(("9.2.", "9.3.")):
         return _cann_mhc_pre(
-            x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
-        )
-    if cann_version.startswith("9.3."):
-        return _cann_9_3_mhc_pre_sinkhorn(
             x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
         )
     raise RuntimeError(
@@ -36,45 +31,20 @@ def _auto_mhc_pre(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_
 def _cann_mhc_pre(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps):
     global _cann_920_fn
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
-        from ..._third_party.sgl_ops_transformer_dsv4 import ops
+        if cann_version.startswith("9.3."):
+            from ..._third_party.sgl_ops_transformer import ops
+        else:
+            from ..._third_party.sgl_ops_transformer_dsv4 import ops
 
         _cann_920_fn = ops.mhc_pre_sinkhorn
 
-    return _call_mhc_pre_sinkhorn(
-        _cann_920_fn, x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
-    )
-
-
-@register_impl("hyper_conn.mhc_pre_dpskv4", "cann_ops_transformers_cann930")
-def _cann_9_3_mhc_pre_sinkhorn(
-    x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
-):
-    global _cann_930_fn
-    cann_version = detect_cann_version()
-    if not cann_version.startswith("9.3."):
-        raise RuntimeError(
-            f"This implementation requires CANN 9.3.x, got {cann_version}"
-        )
-    if _cann_930_fn is None:
-        from cann_ops_transformer.ops import mhc_pre_sinkhorn
-
-        _cann_930_fn = mhc_pre_sinkhorn
-
-    return _call_mhc_pre_sinkhorn(
-        _cann_930_fn, x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
-    )
-
-
-def _call_mhc_pre_sinkhorn(
-    op, x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
-):
     shape = x.shape
-    h_in, h_post, h_res = op(
+    h_in, h_post, h_res = _cann_920_fn(
         x.reshape(-1, 1, hc_mult, shape[-1]),
         fn,
         scale,
@@ -263,8 +233,7 @@ def mhc_pre_dpskv4(
     torch_native is an eager correctness reference, not a graph fallback.
 
     impl: auto (SDK-selected), cann_ops_transformers_cann920,
-    cann_ops_transformers_cann930, cann_ops_transformers_cann920_v2,
-    cann_recipes_infer_cann910,
+    cann_ops_transformers_cann920_v2, cann_recipes_infer_cann910,
     cann_recipes_infer_cann920 (ARCH35 Recipes backend), or torch_native.
     """
     if not isinstance(return_pre, bool):

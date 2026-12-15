@@ -2,10 +2,9 @@
 
 ## Hardware support
 
-| Implementation | ARCH22 / A3 | ARCH35 / A5 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | supported | supported |
-| `cann_ops_transformers_cann930` | supported | supported |
 | `torch_native` | supported | supported |
 | `ops_transformers_cann910` | supported | supported |
 
@@ -18,11 +17,11 @@ def quant_lightning_indexer(q, k, weights, q_scale, k_scale, topk, quant_mode, *
     ...
 ```
 
-`auto` selects the initialized SDK production path: original bindings on CANN 9.1, released bindings on CANN 9.2. Execution failures never trigger another backend.
+`auto` uses the original bindings on CANN 9.1 and the bundled `cann_ops_transformers_cann920` on CANN 9.2.x and 9.3.x. Execution failures propagate to the caller.
 
 ## Description
 
-Causal TND queries and PA_BBND keys; A3 tests use INT8 with FP16 scales/weights, A5 tests use FP8 with FP32 scales/weights.
+Causal TND queries and PA_BBND keys; arch22 tests use INT8 with FP16 scales/weights, arch35 tests use FP8 with FP32 scales/weights.
 
 `score[j] = Σ_h weights[h] × ReLU(dot(dequant(Q[h]), dequant(K[j])))`. Select logical compressed-key Top-K within the causal prefix. Ties can have different valid orders.
 
@@ -37,7 +36,7 @@ Causal TND queries and PA_BBND keys; A3 tests use INT8 with FP16 scales/weights,
 | k_scale | Tensor | required | [pages,page_size,1,1], key scales |
 | topk | int | required | Requested number of logical compressed keys |
 | quant_mode | int / str | required | Indexer 1=FP8, 2=INT8; packed KV None selects SDK format |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x uses `cann_ops_transformers_cann930`. |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. |
 
 ### Keyword arguments
 
@@ -61,7 +60,7 @@ Causal TND queries and PA_BBND keys; A3 tests use INT8 with FP16 scales/weights,
 
 ## cann_ops_transformers_cann920
 
-Calls only the released CANN 9.2 binding. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
+Uses the bundled DSV4 binding on CANN 9.2.x and 9.3.x. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
 
 ## ops_transformers_cann910
 

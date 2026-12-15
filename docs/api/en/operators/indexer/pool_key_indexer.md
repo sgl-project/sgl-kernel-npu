@@ -2,7 +2,7 @@
 
 ## Hardware support
 
-| Implementation | A3 (arch22) | A5 (arch35) |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformer` | Supported | Supported |
 | `torch_native` | Supported | Supported |
@@ -79,7 +79,7 @@ query boundaries.
 
 ## cann_ops_transformer backend
 
-Requires CANN 9.2.x or 9.3.x. On arch22, the sgl-kernel-npu wheel bundles the ops-transformer binding and vendor. On arch35, the operator loads the system `cann_ops_transformer` package. The binding forwards the arguments and returns the complete CANN result tuple.
+CANN 9.3.x uses the bundled ops-transformer binding on both arch22 and arch35. CANN 9.2.x uses the bundled binding on arch22 and the system `cann_ops_transformer` package on arch35. The binding forwards the arguments and returns the complete CANN result tuple.
 
 `auto` and `cann_ops_transformer` are aliases.
 
@@ -99,7 +99,7 @@ vector by its corresponding scale in FP32 before computing scores.
 
 ## Example
 
-This example uses INT8 with paged keys on A3 and the CANN 9.2.0 wheel.
+This example uses INT8 with paged keys on arch22 and the CANN 9.2.0 wheel.
 
 ```python
 import torch

@@ -1,13 +1,13 @@
 # sparse_flash_mla
 
-The CANN 9.2 native contract below is also exposed through the cross-SDK public API.
+The public API exposes the same bundled interface on CANN 9.2.x and 9.3.x.
 
 Upstream documentation: [Sparse Flash MLA Torch API](https://gitcode.com/cann/ops-transformer/blob/e7da18105f08b06e01ef0fff78f439098d483746/attention/sparse_flash_mla/docs/torchapi_sparse_flash_mla.md).
 
 
 ## CANN 9.1 compatibility
 
-`cann_ops_transformers_cann920` selects the bundled CANN 9.2 implementation.
+`cann_ops_transformers_cann920` selects the bundled implementation on CANN 9.2.x and 9.3.x.
 On CANN 9.1, window-only inputs select `ops_transformers_cann910`; explicit
 original-KV sparse inputs select `ascendc` compute and CPU metadata internally
 through metadata `impl="auto"`. No separate `host` implementation name is
@@ -15,7 +15,7 @@ registered by the metadata adapter. Those explicit inputs cannot also include
 compressed KV. CPU metadata requires the
 existing CPU int32 `cu_seqlens_q_cpu` and `seqused_ori_kv_cpu` mirrors.
 All production bindings are bundled in the wheel; no standalone operator wheel
-is required. A5 uses the separate mixed-quant sparse APIs.
+is required. arch35 uses the separate mixed-quant sparse APIs.
 
 The migrated `torch_native` metadata API returns a reference descriptor, not
 native tiling bytes. Paired migrated tests build that descriptor independently.
@@ -27,13 +27,12 @@ SWA/CSA/HCA and BSND inputs; native metadata byte layouts are SDK-specific.
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | Supported | Unsupported |
-| `cann_ops_transformers_cann930` | Supported | Unsupported |
 | CANN 9.1 `ops_transformers_cann910`, `ascendc` | Supported | Unsupported |
 | `torch_native` | Supported | Supported |
 
 ## Signature
 
-On arch22, `auto` selects the matching CANN 9.1 or 9.2 implementation. The expanded arguments below describe the CANN 9.2 binding; omitted arguments retain the selected binding's defaults.
+On arch22, `auto` selects the matching CANN 9.1, 9.2, or 9.3 implementation. The expanded arguments below describe the shared 9.2/9.3 binding. Omitted arguments retain the selected binding's defaults.
 
 ```python
 from sgl_kernel_npu.operators.attention import sparse_flash_mla
@@ -128,26 +127,26 @@ page count.
 | `q` | Tensor; `[T,N1,D]` (TND) or `[B,S,N1,D]`; BF16/FP16 | Required | Query; nonempty. CANN requires `D=512`. |
 | `ori_kv` | Tensor; `[T,N2,D]`, `[B,S,N2,D]`, or `[P,page_size,N2,D]` per `layout_kv`; same dtype as `q` | Required | Uncompressed shared K/V. |
 | `cmp_kv` | Same layouts as `ori_kv`; optional | `None` | Compressed shared K/V; omitted for SWA. |
-| `ori_sparse_indices` | Optional Tensor; int32 | `None` | Unsupported on Atlas A2/A3; must be omitted. |
+| `ori_sparse_indices` | Optional Tensor; int32 | `None` | Unsupported on arch22; must be omitted. |
 | `cmp_sparse_indices` | Optional Tensor; int32; `[T,N2,K]` (TND) or `[B,S,N2,K]` | `None` | Required for CSA; ids index compressed tokens and `-1` terminates. |
 | `ori_block_table`, `cmp_block_table` | Optional Tensor `[B,L]`; int32 | `None` | Required for `PA_BBND`. |
 | `cu_seqlens_q`, `cu_seqlens_ori_kv`, `cu_seqlens_cmp_kv` | Optional Tensor `[B+1]`; int32 | `None` | Packed TND boundaries starting at zero. |
 | `seqused_q`, `seqused_ori_kv`, `seqused_cmp_kv` | Optional Tensor `[B]`; int32 | `None` | Valid length per request; KV side is required for `PA_BBND`. |
 | `cmp_residual_kv` | Tensor `[B]`; int32 | `None` | Compression remainder, each value below `cmp_ratio`; required with `cmp_mask_mode=3` and `cmp_ratio!=1`, rejected otherwise. |
-| `ori_topk_length` | Optional Tensor; int32 | `None` | Valid length for `ori_sparse_indices`; unused on A2/A3. |
-| `cmp_topk_length` | Optional Tensor; int32; `[T,N2]` (TND) or `[B,S,N2]` | `None` | Valid length of `cmp_sparse_indices`; reserved on Atlas A2/A3 and must be omitted there. |
-| `sinks` | Tensor `[N1]`; float32 | `None` | Per-head softmax sink logits; the Atlas A2/A3 kernel requires it, so it cannot be omitted or empty. |
+| `ori_topk_length` | Optional Tensor; int32 | `None` | Valid length for `ori_sparse_indices`; unused on arch22. |
+| `cmp_topk_length` | Optional Tensor; int32; `[T,N2]` (TND) or `[B,S,N2]` | `None` | Valid length of `cmp_sparse_indices`; reserved on arch22 and must be omitted there. |
+| `sinks` | Tensor `[N1]`; float32 | `None` | Per-head softmax sink logits; the arch22 kernel requires it, so it cannot be omitted or empty. |
 | `metadata` | 1D Tensor (`get_sparse_flash_mla_metadata_size()`); int32 | Required | Scheduling data from [sparse_flash_mla_metadata](sparse_flash_mla_metadata.md). |
 | `softmax_scale` | `float` | `1.0` | QK score scale; never inferred from the head width. |
 | `cmp_ratio` | `int` | `1` | Compression ratio: 1 for SWA, 1/2/4 for CSA, 128 for HCA. |
 | `ori_mask_mode` | `int` | `0` | `0` unmasked, `3` causal, `4` sliding window. |
 | `cmp_mask_mode` | `int` | `0` | `0` unmasked, `3` causal; SWA uses 0 and CSA/HCA use 3. |
-| `ori_win_left`, `ori_win_right` | `int` | `-1` | Window bounds for mode 4; Atlas A3 requires 127 and 0. |
+| `ori_win_left`, `ori_win_right` | `int` | `-1` | Window bounds for mode 4; arch22 requires 127 and 0. |
 | `layout_q` | `str` | `"BSND"` | `BSND` or `TND`. |
 | `layout_kv` | `str` | `"BSND"` | `BSND`, `TND`, or `PA_BBND`. |
-| `topk_value_mode` | `int` | `1` | Index convention; only 1 on Atlas A2/A3. |
+| `topk_value_mode` | `int` | `1` | Index convention; only 1 on arch22. |
 | `return_softmax_lse` | `bool` | `False` | Return FP32 log-sum-exp. |
-| `impl` | `str`, keyword only | `"auto"` | `auto`, `cann_ops_transformers_cann920`, `cann_ops_transformers_cann930`, or `torch_native`. |
+| `impl` | `str`, keyword only | `"auto"` | `auto`, `cann_ops_transformers_cann920`, or `torch_native`. |
 
 Returns `(attention_out, softmax_lse)` and does not modify its inputs.
 
@@ -161,15 +160,15 @@ Returns `(attention_out, softmax_lse)` and does not modify its inputs.
 - `metadata` must come from [sparse_flash_mla_metadata](sparse_flash_mla_metadata.md)
   with exactly the same layout, length, compression, TopK, mask, window and KV
   presence arguments; mismatches have undefined behaviour.
-- On Atlas A2/A3, `num_heads_q` is limited to 1, 2, 4, 8, 16, 32, 64 or 128,
+- On arch22, `num_heads_q` is limited to 1, 2, 4, 8, 16, 32, 64 or 128,
   `num_heads_kv` must be 1, and `head_dim` must be 512.
-- On Atlas A2/A3, `ori_win_left` must be 127 and `ori_win_right` must be 0;
+- On arch22, `ori_win_left` must be 127 and `ori_win_right` must be 0;
   `cmp_ratio` must be 1 for SWA, 1/2/4 for CSA and 128 for HCA.
-- Atlas A2/A3 does not support `ori_sparse_indices` (`ori_topk` must be 0) and
+- arch22 does not support `ori_sparse_indices` (`ori_topk` must be 0) and
   accepts only `topk_value_mode=1`.
 - `sinks` must be a nonempty one-dimensional float32 tensor of length
-  `num_heads_q`; the Atlas A2/A3 kernel rejects `None`.
-- `cmp_topk_length` is reserved on Atlas A2/A3 and must be omitted even for CSA.
+  `num_heads_q`; the arch22 kernel rejects `None`.
+- `cmp_topk_length` is reserved on arch22 and must be omitted even for CSA.
 - `cmp_residual_kv[i] < cmp_ratio`; it is required when `cmp_kv` is present with
   `cmp_mask_mode=3` and `cmp_ratio!=1`, and rejected when `cmp_mask_mode=0` or
   `cmp_ratio=1`.
@@ -178,13 +177,13 @@ Returns `(attention_out, softmax_lse)` and does not modify its inputs.
 
 ## cann_ops_transformers_cann920 backend
 
-Requires CANN 9.2.0 and the ops-transformer dependency bundled in the wheel. The
+Requires CANN 9.2.x or 9.3.x and the ops-transformer dependency bundled in the wheel. The
 first call may compile adaptor code, so keep a working C++ toolchain.
 
 Do not install a separately built ops-transformer and its vendor in the same
 environment: both declare the same operator and override each other.
 
-CANN 9.2.0 ships a built-in operator with the same name. Import
+CANN 9.2.x and 9.3.x ship a built-in operator with the same name. Import
 `sgl_kernel_npu` before `torch_npu` (or set `ASCEND_CUSTOM_OPP_PATH` to the
 vendors inside the wheel before the process starts); otherwise the built-in
 implementation may be selected and reject the `metadata` size.

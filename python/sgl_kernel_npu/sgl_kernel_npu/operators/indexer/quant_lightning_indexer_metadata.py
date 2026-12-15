@@ -1,12 +1,9 @@
 """Public quant_lightning_indexer_metadata operator with registered implementations."""
 
-import torch
-
 from ..utils.cann import detect_cann_version
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 from .indexer_utils import _cann_9_1_indexer_kwargs
 
-_cann_930_fn = None
 _cann_920_fn = None
 _cann_910_fn = None
 _torch_native_fn = None
@@ -15,11 +12,8 @@ _torch_native_fn = None
 def get_quant_lightning_indexer_metadata_size():
     """Return this operator's int32 metadata length without launching a kernel."""
     cann_version = detect_cann_version()
-    if cann_version.startswith(("9.1.", "9.2.")):
+    if cann_version.startswith(("9.1.", "9.2.", "9.3.")):
         return 1024
-    if cann_version.startswith("9.3."):
-        # QLI_METADATA_SIZE in the system binding.
-        return 2048
     raise RuntimeError(
         f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
@@ -34,12 +28,8 @@ def _auto_quant_lightning_indexer_metadata(
         return _cann_9_1_quant_lightning_indexer_metadata(
             num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
         )
-    if cann_version.startswith("9.2."):
+    if cann_version.startswith(("9.2.", "9.3.")):
         return _cann_quant_lightning_indexer_metadata(
-            num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
-        )
-    if cann_version.startswith("9.3."):
-        return _cann_9_3_quant_lightning_indexer_metadata(
             num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
         )
     raise RuntimeError(
@@ -55,9 +45,9 @@ def _cann_quant_lightning_indexer_metadata(
 ):
     global _cann_920_fn
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
         from ..._third_party.sgl_ops_transformer_dsv4 import ops
@@ -65,26 +55,6 @@ def _cann_quant_lightning_indexer_metadata(
         _cann_920_fn = ops.quant_lightning_indexer_metadata
 
     return _cann_920_fn(num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs)
-
-
-@register_impl(
-    "indexer.quant_lightning_indexer_metadata", "cann_ops_transformers_cann930"
-)
-def _cann_9_3_quant_lightning_indexer_metadata(
-    num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
-):
-    global _cann_930_fn
-    cann_version = detect_cann_version()
-    if not cann_version.startswith("9.3."):
-        raise RuntimeError(
-            f"This implementation requires CANN 9.3.x, got {cann_version}"
-        )
-    if _cann_930_fn is None:
-        from cann_ops_transformer.ops import quant_lightning_indexer_metadata
-
-        _cann_930_fn = quant_lightning_indexer_metadata
-
-    return _cann_930_fn(num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs)
 
 
 @register_impl("indexer.quant_lightning_indexer_metadata", "ops_transformers_cann910")
@@ -141,7 +111,7 @@ def quant_lightning_indexer_metadata(
 ):
     """Build quantized C4 indexer metadata.
 
-    impl: auto (SDK-selected), ops_transformers_cann910, cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
+    impl: auto (SDK-selected), ops_transformers_cann910, cann_ops_transformers_cann920, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
     """
     return get_impl_by_name("indexer.quant_lightning_indexer_metadata", impl)(

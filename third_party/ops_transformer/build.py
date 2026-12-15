@@ -136,6 +136,26 @@ def _isolate_python_bindings(source, namespaces, name, vendor_name, *, op_builde
     return data.decode("utf-8")
 
 
+def _isolate_cpp_bindings(destination, alternatives, name):
+    cpp_namespace = re.compile(
+        r"(\bTORCH_LIBRARY(?:_IMPL|_FRAGMENT)?\s*\(\s*)(?:"
+        + alternatives
+        + r")(?=\s*,)"
+        r"""|//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
+    )
+    for path in destination.rglob("*"):
+        if (
+            path.suffix in {".cpp", ".h"}
+            and "csrc" in path.relative_to(destination).parts
+        ):
+            source = path.read_text()
+            rewritten = cpp_namespace.sub(
+                lambda m: m[1] + name if m[1] else m[0], source
+            )
+            if rewritten != source:
+                path.write_text(rewritten)
+
+
 def stage_python(wheel, item, package):
     name = item["name"]
     destination = package / "_third_party" / item["python_package"]
@@ -161,8 +181,10 @@ def stage_python(wheel, item, package):
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
     # Upstream's builder still contains absolute imports of the unsuffixed package.
-    # Isolate Torch registrations too so CANN 9.3's system package and bundled
-    # bindings can coexist without registering the same PrivateUse1 kernel.
+    # Starting with CANN 9.3, system and bundled ops overlap. Isolate Torch
+    # registrations and JIT caches only where PrivateUse1 collisions can occur.
+    version = tuple(map(int, item["cann_version"].split(".")))
+    isolate_bindings = version >= (9, 3, 0)
     namespaces = {upstream_package, "cann_ops_transformer"}
     alternatives = "|".join(map(re.escape, sorted(namespaces)))
     pattern = r"(?m)^(\s*(?:from|import)\s+)(?:" + alternatives + r")(?=[.\s])"
@@ -178,32 +200,17 @@ def stage_python(wheel, item, package):
             'sys.modules["cann_ops_transformer.ops"]',
             'sys.modules["{}.ops"]'.format(qualified),
         )
-        path.write_text(
-            _isolate_python_bindings(
+        if isolate_bindings:
+            source = _isolate_python_bindings(
                 source,
                 namespaces,
                 name,
                 item["vendor_name"],
                 op_builder="op_builder" in path.relative_to(destination).parts,
             )
-        )
-    cpp_namespace = re.compile(
-        r"(\bTORCH_LIBRARY(?:_IMPL|_FRAGMENT)?\s*\(\s*)(?:"
-        + alternatives
-        + r")(?=\s*,)"
-        r"""|//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
-    )
-    for path in destination.rglob("*"):
-        if (
-            path.suffix in {".cpp", ".h"}
-            and "csrc" in path.relative_to(destination).parts
-        ):
-            source = path.read_text()
-            rewritten = cpp_namespace.sub(
-                lambda m: m[1] + name if m[1] else m[0], source
-            )
-            if rewritten != source:
-                path.write_text(rewritten)
+        path.write_text(source)
+    if isolate_bindings:
+        _isolate_cpp_bindings(destination, alternatives, name)
     # Do not discover globally installed entry points or import unrelated operators.
     (destination / "__init__.py").write_text("from .ops import *  # noqa: F403\n")
     (destination / "ops/__init__.py").write_text(

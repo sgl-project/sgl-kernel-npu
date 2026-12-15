@@ -7,13 +7,12 @@ from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 # Metadata ABI: CANN 9.1's SAS_META_SIZE is fixed at 1024 int32 entries.
-# Starting from cann/ops-transformer 31d5b79ac, the CANN 9.2 binding sizes
+# Starting from cann/ops-transformer 31d5b79ac, the shared 9.2/9.3 binding sizes
 # metadata dynamically from available AI Core counts aligned to 1024 int32
 # entries: ((9 * cubes + 8 * vectors + 1023) // 1024) * 1024.
 # Graph setup queries this count to allocate buffers without running the producer.
 _CANN_910_SPARSE_FLASH_MLA_METADATA_INT32_COUNT = 1024
 _CANN_920_SPARSE_FLASH_MLA_METADATA_ALIGNMENT = 1024
-_cann_930_fn = None
 _cann_920_fn = None
 _cann_910_fn = None
 _torch_native_fn = None
@@ -44,12 +43,10 @@ def get_sparse_flash_mla_metadata_size(device=None):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
         return _CANN_910_SPARSE_FLASH_MLA_METADATA_INT32_COUNT
-    if cann_version.startswith("9.2."):
+    if cann_version.startswith(("9.2.", "9.3.")):
         cubes, vectors = _get_available_core_counts(device)
         align = _CANN_920_SPARSE_FLASH_MLA_METADATA_ALIGNMENT
         return ((9 * cubes + 8 * vectors + align - 1) // align) * align
-    if cann_version.startswith("9.3."):
-        return 2048
     raise RuntimeError(
         f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
@@ -66,10 +63,8 @@ def _auto_sparse_flash_mla_metadata(**kwargs):
         if _uses_native_sparse_inputs(kwargs):
             return _cann_9_1_sparse_flash_mla_metadata(**kwargs)
         return _ops_transformers_cann910(**kwargs)
-    if cann_version.startswith("9.2."):
+    if cann_version.startswith(("9.2.", "9.3.")):
         return _cann_sparse_flash_mla_metadata(**kwargs)
-    if cann_version.startswith("9.3."):
-        return _cann_9_3_sparse_flash_mla_metadata(**kwargs)
     raise RuntimeError(
         f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
@@ -83,45 +78,21 @@ def _auto_sparse_flash_mla_metadata(**kwargs):
 def _cann_sparse_flash_mla_metadata(**kwargs):
     global _cann_920_fn
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
         from ..._third_party.sgl_ops_transformer import ops
 
         _cann_920_fn = ops.sparse_flash_mla_metadata
 
-    return _call_sparse_flash_mla_metadata(_cann_920_fn, **kwargs)
-
-
-@register_impl(
-    "attention.sparse_flash_mla_metadata",
-    "cann_ops_transformers_cann930",
-    supported_generations={Generation.ARCH22},
-)
-def _cann_9_3_sparse_flash_mla_metadata(**kwargs):
-    global _cann_930_fn
-    cann_version = detect_cann_version()
-    if not cann_version.startswith("9.3."):
-        raise RuntimeError(
-            f"This implementation requires CANN 9.3.x, got {cann_version}"
-        )
-    if _cann_930_fn is None:
-        from cann_ops_transformer.ops import sparse_flash_mla_metadata
-
-        _cann_930_fn = sparse_flash_mla_metadata
-
-    return _call_sparse_flash_mla_metadata(_cann_930_fn, **kwargs)
-
-
-def _call_sparse_flash_mla_metadata(op, **kwargs):
     args = {
         key: value
         for key, value in kwargs.items()
         if key not in ("cu_seqlens_q_cpu", "seqused_ori_kv_cpu")
     }
-    return op(**args)
+    return _cann_920_fn(**args)
 
 
 def _uses_native_sparse_inputs(kwargs):
@@ -236,7 +207,7 @@ def sparse_flash_mla_metadata(
     """Build BF16 attention metadata.
 
     impl: auto (SDK-selected), ops_transformers_cann910,
-        cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
+        cann_ops_transformers_cann920, or torch_native.
     CANN 9.1 explicit sparse inputs use CPU scheduling internally through auto.
     torch_native is an eager correctness reference, not a graph fallback.
     """
