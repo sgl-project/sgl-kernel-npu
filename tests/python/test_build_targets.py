@@ -16,12 +16,29 @@ FAKE_NPU_SMI = {
 }
 
 
+def _bash_major_version() -> int:
+    if sys.platform == "win32":
+        return 0
+    try:
+        done = subprocess.run(
+            ["bash", "-c", "printf %s ${BASH_VERSINFO[0]:-0}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return 0
+    version = done.stdout.strip()
+    return int(version) if version.isdigit() else 0
+
+
 # On Windows `bash` resolves to WSL, which receives the repo path untranslated
 # and whose mktemp/stdout handling breaks under an inherited Windows environment.
-# These cases exercise build.sh itself, so they belong to the POSIX CI job.
+# build.sh also uses Bash 4+ parameter expansion (${var,,}), so skip older Bash
+# such as stock macOS Bash 3.2.
 needs_posix_shell = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="needs a POSIX shell sharing the repo path; Windows bash is WSL",
+    sys.platform == "win32" or _bash_major_version() < 4,
+    reason="needs a POSIX Bash 4+ shell sharing the repo path",
 )
 
 

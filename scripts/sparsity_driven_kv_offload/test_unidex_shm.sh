@@ -11,8 +11,9 @@ cd "${REPO_ROOT}"
 
 echo "[1/2] Running UniDex Copy unit tests on NPU ${NPU_DEVICE_ID}"
 
-ASCEND_RT_VISIBLE_DEVICES="${NPU_DEVICE_ID}" \
-  python3 -m pytest "${REPO_ROOT}/tests/python/operators/mem_cache/test_unidex_copy.py" -v
+python3 -m pytest \
+  --npu-device "${NPU_DEVICE_ID}" \
+  "${REPO_ROOT}/tests/python/operators/mem_cache/test_unidex_copy.py" -v
 
 echo "[2/2] Running H2D/D2H benchmark smoke test"
 
