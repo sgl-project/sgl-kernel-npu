@@ -509,7 +509,9 @@ private:
         return maxRows;
     }
 
-    __aicore__ inline void ComputeOutputCube(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t curT)
+    template <typename BlockMmadT>
+    __aicore__ inline void ComputeOutputCube(BlockMmadT &blockMmad, uint64_t b, uint64_t hv, uint64_t chunkIdx,
+                                             uint64_t start, uint64_t curT)
     {
         using ElementA = T;
         using ElementB = T;
@@ -517,13 +519,6 @@ private:
         using LayoutTagA = Catlass::layout::RowMajor;
         using LayoutTagB = Catlass::layout::RowMajor;
         using LayoutTagC = Catlass::layout::RowMajor;
-        using TileCopy = Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, ElementA, LayoutTagA, ElementB, LayoutTagB,
-                                                                ElementC, LayoutTagC>;
-        using BlockMmad = Catlass::Gemm::Block::BlockMmadTla<KdaDispatchPolicy, KdaL1TileShape, KdaL0TileShape,
-                                                             ElementA, ElementB, ElementC, void, TileCopy>;
-
-        Catlass::Arch::Resource<KdaArchTag> resource;
-        BlockMmad blockMmad(resource);
 
         auto layoutQ = tla::MakeLayout<ElementA, LayoutTagA>(BT_, K_);
         auto layoutH = tla::MakeLayout<ElementB, LayoutTagB>(K_, V_);
@@ -662,13 +657,15 @@ private:
         FinalizeOutputRows(b, hv, start, curT, subBlockIdx, subBlockNum);
     }
 
-    __aicore__ inline void ProcessChunkOutAic(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t end)
+    template <typename BlockMmadT>
+    __aicore__ inline void ProcessChunkOutAic(BlockMmadT &blockMmad, uint64_t b, uint64_t hv, uint64_t chunkIdx,
+                                              uint64_t start, uint64_t end)
     {
         uint64_t curT = end - start;
         if (curT == 0) {
             return;
         }
-        ComputeOutputCube(b, hv, chunkIdx, start, curT);
+        ComputeOutputCube(blockMmad, b, hv, chunkIdx, start, curT);
         Catlass::Arch::CrossCoreSetFlagWithReverse<0x2, PIPE_FIX>(syncDoneFlag_);
     }
 
@@ -704,23 +701,30 @@ private:
 
     __aicore__ inline void ProcessOutAic()
     {
-        if constexpr (IsSameType<T, float>::value) {
-            return;
-        }
-        uint64_t taskNum = static_cast<uint64_t>((isVarLen_ ? NT_ : B_ * NT_) * HV_);
-        uint64_t coreNum = usedCoreNum_ == 0 ? 1 : usedCoreNum_;
-        for (uint64_t task = GetBlockIdx(); task < taskNum; task += coreNum) {
-            uint64_t seq = 0;
-            uint64_t b = 0;
-            uint64_t h = 0;
-            uint64_t hv = 0;
-            uint64_t chunkIdx = 0;
-            uint64_t start = 0;
-            uint64_t end = 0;
-            if (ResolveFlatChunk(task, seq, b, h, hv, chunkIdx, start, end)) {
-                (void)seq;
-                (void)h;
-                ProcessChunkOutAic(b, hv, chunkIdx, start, end);
+        if constexpr (!IsSameType<T, float>::value) {
+            using OutputTileCopy =
+                Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, T, Catlass::layout::RowMajor, T,
+                                                       Catlass::layout::RowMajor, OUT_T, Catlass::layout::RowMajor>;
+            using OutputBlockMmad =
+                Catlass::Gemm::Block::BlockMmadTla<KdaDispatchPolicy, KdaL1TileShape, KdaL0TileShape, T, T, OUT_T, void,
+                                                   OutputTileCopy>;
+            Catlass::Arch::Resource<KdaArchTag> resource;
+            OutputBlockMmad blockMmad(resource);
+            uint64_t taskNum = static_cast<uint64_t>((isVarLen_ ? NT_ : B_ * NT_) * HV_);
+            uint64_t coreNum = usedCoreNum_ == 0 ? 1 : usedCoreNum_;
+            for (uint64_t task = GetBlockIdx(); task < taskNum; task += coreNum) {
+                uint64_t seq = 0;
+                uint64_t b = 0;
+                uint64_t h = 0;
+                uint64_t hv = 0;
+                uint64_t chunkIdx = 0;
+                uint64_t start = 0;
+                uint64_t end = 0;
+                if (ResolveFlatChunk(task, seq, b, h, hv, chunkIdx, start, end)) {
+                    (void)seq;
+                    (void)h;
+                    ProcessChunkOutAic(blockMmad, b, hv, chunkIdx, start, end);
+                }
             }
         }
     }
