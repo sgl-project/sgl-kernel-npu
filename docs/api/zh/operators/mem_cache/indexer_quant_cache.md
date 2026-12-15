@@ -2,7 +2,7 @@
 
 ## 硬件支持
 
-| 实现 | ARCH22 / A3 | ARCH35 / A5 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
 | `cann_ops_transformers_cann930` | 不支持 | 支持 |
@@ -18,11 +18,11 @@ def indexer_quant_cache(cache, scale_cache, x, slot_mapping, *, impl='auto', **k
     ...
 ```
 
-`auto` 根据初始化的 CANN SDK 选择生产路径：9.1 使用旧绑定，9.2 使用正式绑定；不在执行失败后重试其他后端。
+在 arch35 上，`auto` 根据 CANN 版本选择实现。9.1 使用 Recipes 绑定，9.2 使用随包提供的 DSV4 绑定，9.3.0 直接调用系统包的 `cann_ops_transformer.ops.indexer_quant_cache`。执行失败时不会重试其他后端。
 
 ## 说明
 
-参考支持有限值、每行不超过 128 元素的普通 FP8；A3 可用性取决于所安装的 kernel 二进制。
+参考支持有限值、每行不超过 128 元素的普通 FP8；arch22 可用性取决于所安装的 kernel 二进制。
 
 `scale = max(abs(x))/448`，`payload = cast_fp8(clamp(x/scale))`。CANN 9.1 使用未取整 FP32 scale 和除法；9.2 支持 round_scale（向上取 2 的幂）并使用 FP32 倒数乘法。全零行 scale=0；x_scale 仅用于 HiFloat8。
 
@@ -50,7 +50,7 @@ def indexer_quant_cache(cache, scale_cache, x, slot_mapping, *, impl='auto', **k
 
 ## cann_ops_transformers_cann920
 
-使用 CANN 9.2 绑定，并拒绝不匹配的 SDK。auto 按缓存的 SDK 版本选择实现；A5 KV 格式也由同一版本确定。每个算子仅查找自身绑定。
+使用随包提供的 DSV4 绑定，仅支持 CANN 9.2.x。
 
 ## cann_recipes_infer_cann910
 

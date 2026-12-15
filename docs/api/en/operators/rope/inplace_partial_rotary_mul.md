@@ -2,7 +2,7 @@
 
 ## Hardware support
 
-| Implementation | ARCH22 / A3 | ARCH35 / A5 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | supported | supported |
 | `cann_ops_transformers_cann930` | supported | supported |
@@ -18,7 +18,7 @@ def inplace_partial_rotary_mul(x, cos, sin, *, rotary_mode='interleave', partial
     ...
 ```
 
-`auto` selects the initialized SDK production path: original bindings on CANN 9.1, released bindings on CANN 9.2. Execution failures never trigger another backend.
+On arch22 and arch35, `auto` uses the Recipes binding on CANN 9.1 and the bundled DSV4 binding on CANN 9.2. On CANN 9.3.0, it calls `cann_ops_transformer.ops.inplace_partial_rotary_mul` from the system package. Execution failures never trigger another backend.
 
 ## Description
 
@@ -45,7 +45,7 @@ On each rotary pair `(a,b)`, compute `(a cos − b sin, b cos + a sin)`. The rot
 
 ## cann_ops_transformers_cann920
 
-Uses the CANN 9.2 binding and rejects a different initialized SDK. `auto` dispatches by the cached SDK version. A5 KV reader/writer formats are derived from the same version before allocation; each operator requires only its own binding.
+Uses the bundled DSV4 binding and requires CANN 9.2.x.
 
 ## cann_recipes_infer_cann910
 

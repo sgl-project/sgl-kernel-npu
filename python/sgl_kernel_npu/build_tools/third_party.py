@@ -22,6 +22,9 @@ _ADAPTERS = {"ops_transformer", "cann_recipes_infer"}
 # Third-party builds use a single SoC target for each architecture.
 _SOC_BY_ARCH = {"2201": "ascend910_93", "3510": "ascend950"}
 
+# SDK metadata and --cann-version select profiles by the exact X.Y.Z release.
+_CANN_VERSION_PATTERN = r"(\d+\.\d+\.\d+)(?:[-.][a-z][a-z0-9]*(?:[.-][a-z0-9]+)*)?"
+
 
 @lru_cache(maxsize=None)
 def get_adapter(name):
@@ -46,7 +49,7 @@ def detect_cann_version():
         if path.is_file():
             match = re.search(
                 r"(?im)^[ \t]*(?:version|version_dir)[ \t]*=[ \t]*"
-                r"(\d+\.\d+\.\d+)(?:[-.][a-z][a-z0-9]*(?:[.-][a-z0-9]+)*)?[ \t]*\r?$",
+                rf"{_CANN_VERSION_PATTERN}[ \t]*\r?$",
                 path.read_text(),
             )
             if match:
@@ -68,8 +71,10 @@ def resolve_soc_version(arch_version):
 def resolve_plan(
     version, arch, jobs=None, source_root=PROJECT_ROOT, *, third_party=None
 ):
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError("Expected an exact CANN version, e.g. 9.2.0")
+    match = re.fullmatch(_CANN_VERSION_PATTERN, version, re.IGNORECASE)
+    if not match:
+        raise ValueError("Expected a CANN version, e.g. 9.3.0 or 9.3.0-beta.2")
+    version = match[1]
     arch_name = {"2201": "arch22", "3510": "arch35"}[str(arch)]
     root = Path(source_root) / "third_party"
     profile = root / "profiles" / ("cann-" + version)
