@@ -12,16 +12,12 @@ BUILD_TARGET="all"
 REQUESTED_SOC_VERSION=""
 SOC_VERSION=""
 CMAKE_SOC_VERSION="Ascend910_9382"
-SGL_KERNEL_NPU_BUILD_TARGET="Ascend910"
 DEEPEP_VARIANT="deepep"
 DEEPEP_IS_A5_BUILD="OFF"
 DEEPEP_OP_SOC_VERSION=""
 
-BUILD_ATTENTIONS_MODULE="OFF"
 BUILD_DEEPEP_MODULE="OFF"
-BUILD_KERNELS_MODULE="OFF"
 BUILD_MEMORY_SAVER_MODULE="OFF"
-BUILD_CATLASS_MODULE="${BUILD_CATLASS_MODULE:-OFF}"
 
 DEBUG_MODE="OFF"
 ASC_CMAKE_DIR=""
@@ -37,68 +33,49 @@ function print_help()
 {
     cat <<'EOF'
 Usage:
-    ./build.sh [SOC_VERSION]                    Build all modules, including the deprecated kernel wheel.
+    ./build.sh [SOC_VERSION]                    Build deep_ep and torch_memory_saver.
     ./build.sh -a deepep [SOC_VERSION]          Build deep_ep; auto-detect A2, A3, A5, or A6.
     ./build.sh -a deepep2 [SOC_VERSION]         Build deep_ep for A2 (compatible alias).
-    ./build.sh -a kernels [SOC_VERSION]         Build the deprecated sgl-kernel-npu wheel.
     ./build.sh -a memory-saver                  Build torch_memory_saver.
-    ./build.sh -a attentions                    Build the plugin for torch.ops.attentions.* callers.
 
 Omitting SOC_VERSION auto-detects it with npu-smi; hosts without a device fall
-back to Ascend910_9382, the value every target used to default to.
+back to Ascend910_9382 for 'all'.
 
-Deprecated kernel packaging:
-    With no arguments, bash build.sh selects all. On arch 2201 this includes
-    the old sgl-kernel-npu wheel. Arch 3510 does not support all.
-    Installing that wheel replaces the current sgl-kernel-npu installation.
-    The old build includes catlass_matmul_basic when BUILD_CATLASS_MODULE=ON.
-    For new operators and the release wheel, use the repository-root setup.py
-    with the architecture of the target NPU, for example:
-        python3 setup.py --arch-version 2201
-    The default arch 2201 wheel includes the five operators from attentions.
-    See docs/build.md or docs/build_zh.md for build options and the public APIs.
+To build the sgl-kernel-npu operator wheel or standalone native installer, use
+the repository-root setup.py with the target architecture:
+    python3 setup.py --arch-version 2201
+    python3 setup.py --arch-version 3510
+See docs/build.md or docs/build_zh.md for build options and public APIs.
 
 TARGET:
-    all            (default) Build all modules, including the deprecated kernel wheel.
+    all            (default) Build deep_ep and torch_memory_saver.
     deepep         Build deep_ep and auto-select ops (A3/A5/A6) or ops2 (A2).
     deepep2        Build deep_ep with ops2 for A2 (compatible alias).
-    kernels        Build the legacy sgl-kernel-npu wheel (deprecated).
     memory-saver   Build torch_memory_saver only.
-    attentions     Build the separate wheel for the original torch.ops.attentions.* API.
 
 SOC_VERSION:
-    Ascend910B1         A2 chip. Valid for deepep/deepep2/kernels.
-    Ascend910_9382      A3 chip. Valid for all/deepep/kernels.
-    Ascend950           Ascend 950 family alias. Valid for deepep/kernels.
-    Ascend950PR_9599    Concrete Ascend 950 compiler target. Valid for kernels.
+    Ascend910B1         A2 chip. Valid for all/deepep/deepep2.
+    Ascend910_9382      A3 chip. Valid for all/deepep.
+    Ascend950           Ascend 950 family alias. Valid for all/deepep.
     Ascend960           Ascend 960 family alias. Valid for deepep.
-    (omitted)           all/deepep/kernels: auto-detect via npu-smi,
-                        fallback to Ascend910_9382.
+    (omitted)           all/deepep: auto-detect via npu-smi (all falls back to Ascend910_9382).
                         deepep2: defaults to Ascend910B1.
 
 SOC_VERSION aliases:
-    910B | Ascend910B1                       A2, native Gemma provider
-    910  | 910C | Ascend910_9382             A3, native Gemma provider
-    950  | Ascend950 | Ascend950{PR,DT}_*    Ascend 950, ACLNN Gemma provider
-
-For the deprecated kernels target, generic and detected Ascend 950 names compile with Ascend950PR_9599, the
-target of the 950 release package. Pass a concrete Ascend950PR_* or
-Ascend950DT_* target to override it; every Ascend 950 form selects the Ascend950 wheel
-provider. The full build does not support Ascend 950: build deepep and kernels
-separately.
+    910B | Ascend910B1                       A2
+    910  | 910C | Ascend910_9382             A3
+    950  | Ascend950 | Ascend950{PR,DT}_*    Ascend 950
 
 Options:
     -d             Enable debug logging.
     -h             Show this help.
 
 Examples:
-    ./build.sh                                  # all modules, including the deprecated kernel wheel
+    ./build.sh                                  # deep_ep and torch_memory_saver
     ./build.sh -a deepep                        # auto-detect chip
     ./build.sh -a deepep Ascend950              # explicit A5 DeepEP
     ./build.sh -a deepep Ascend960
     ./build.sh -a deepep2                       # A2 DeepEP
-    ./build.sh -a kernels                       # deprecated kernel wheel
-    ./build.sh -a kernels Ascend950PR_9599      # deprecated kernel wheel for arch 3510
     ./build.sh -a memory-saver                  # torch_memory_saver
 EOF
 }
@@ -140,9 +117,7 @@ function configure_build_target()
 {
     case "$BUILD_TARGET" in
         all )
-            BUILD_ATTENTIONS_MODULE="ON"
             BUILD_DEEPEP_MODULE="ON"
-            BUILD_KERNELS_MODULE="ON"
             BUILD_MEMORY_SAVER_MODULE="ON"
             DEEPEP_VARIANT="deepep"
             ;;
@@ -154,17 +129,11 @@ function configure_build_target()
             BUILD_DEEPEP_MODULE="ON"
             DEEPEP_VARIANT="deepep2"
             ;;
-        kernels )
-            BUILD_KERNELS_MODULE="ON"
-            ;;
         memory-saver )
             BUILD_MEMORY_SAVER_MODULE="ON"
             ;;
-        attentions )
-            BUILD_ATTENTIONS_MODULE="ON"
-            ;;
         * )
-            die "Invalid target '$BUILD_TARGET'. Allowed values: all|deepep|deepep2|kernels|memory-saver|attentions"
+            die "Invalid target '$BUILD_TARGET'. Allowed values: all|deepep|deepep2|memory-saver"
             ;;
     esac
 }
@@ -242,9 +211,7 @@ function detect_soc_version()
     echo "Cannot recognize the NPU from npu-smi output; falling back to SOC_VERSION=$SOC_VERSION"
 }
 
-# Fold friendly product names onto canonical SoC names. Kernel-only builds keep
-# an explicit concrete Ascend 950 compiler target; all/deepep still consume the generic
-# Ascend950 family name.
+# Fold friendly product names onto canonical SoC names.
 function normalize_soc_version()
 {
     if [[ "$BUILD_TARGET" == "deepep" ]]; then
@@ -272,28 +239,10 @@ function normalize_soc_version()
         910B )
             SOC_VERSION="Ascend910B1"
             ;;
-        950 | [Aa]scend950 )
+        950 | [Aa]scend950 | [Aa]scend950[Pp][Rr]_* | [Aa]scend950[Dd][Tt]_* )
             SOC_VERSION="Ascend950"
             ;;
-        [Aa]scend950[Pp][Rr]_* )
-            if [[ "$BUILD_TARGET" == "kernels" ]]; then
-                SOC_VERSION="Ascend950PR_${SOC_VERSION#*_}"
-            else
-                SOC_VERSION="Ascend950"
-            fi
-            ;;
-        [Aa]scend950[Dd][Tt]_* )
-            if [[ "$BUILD_TARGET" == "kernels" ]]; then
-                SOC_VERSION="Ascend950DT_${SOC_VERSION#*_}"
-            else
-                SOC_VERSION="Ascend950"
-            fi
-            ;;
         * )
-            # Anything else is a concrete AscendC compiler target (Ascend910B2,
-            # Ascend910_9391, ...). Pass it through to CMake untouched, as the
-            # 'kernels' target always has; per-target validation below decides
-            # whether it is actually usable.
             ;;
     esac
 }
@@ -301,10 +250,9 @@ function normalize_soc_version()
 function configure_soc_version()
 {
     case "$BUILD_TARGET" in
-        all | deepep | kernels )
+        all | deepep )
             # No SOC_VERSION given: ask the local NPU. detect_soc_version falls
-            # back to the A3 target when npu-smi is absent, so build containers
-            # without a device keep producing the same artifacts as before.
+            # back to the A3 target when npu-smi is absent for 'all'.
             if [[ -n "$REQUESTED_SOC_VERSION" ]]; then
                 SOC_VERSION="$REQUESTED_SOC_VERSION"
             elif [[ "$BUILD_TARGET" == "deepep" ]]; then
@@ -329,6 +277,7 @@ function configure_soc_version()
         normalize_soc_version
     fi
 
+    # 'all' and 'deepep' both build deep_ep.
     case "$BUILD_TARGET" in
         all | deepep )
             case "$SOC_VERSION" in
@@ -355,40 +304,10 @@ function configure_soc_version()
     esac
 
     case "$BUILD_TARGET" in
-        deepep | deepep2 )
+        all | deepep | deepep2 )
             CMAKE_SOC_VERSION="Ascend910_9382"
             ;;
-        all )
-            if [[ "$SOC_VERSION" == "Ascend950" ]]; then
-                # One CMake configure serves both modules, but deep_ep builds
-                # with the A3 SoC (see build_cmake_modules) while Ascend 950 kernels
-                # need a concrete Ascend 950 SoC, so no single configure fits Ascend 950.
-                die "The full build does not support Ascend 950." \
-                    "Run './build.sh -a deepep 950' and './build.sh -a kernels 950' separately."
-            fi
-            CMAKE_SOC_VERSION="$SOC_VERSION"
-            ;;
-        kernels )
-            CMAKE_SOC_VERSION="$SOC_VERSION"
-            if [[ "$SOC_VERSION" == "Ascend950" ]]; then
-                # AscendC needs a concrete SoC, and csrc/CMakeLists.txt derives
-                # arch35 and the Ascend 950-only ops from it. Match the 950 release
-                # package (build_and_release.yml); explicit Ascend950PR_* and
-                # Ascend950DT_* values pass through unchanged.
-                CMAKE_SOC_VERSION="Ascend950PR_9599"
-            fi
-            ;;
     esac
-
-    case "$SOC_VERSION" in
-        Ascend950 | Ascend950PR_* | Ascend950DT_* )
-            SGL_KERNEL_NPU_BUILD_TARGET="Ascend950"
-            ;;
-        * )
-            SGL_KERNEL_NPU_BUILD_TARGET="Ascend910"
-            ;;
-    esac
-    export SGL_KERNEL_NPU_BUILD_TARGET
 
     unset ASCEND_COMPUTE_UNIT
     if [[ "$BUILD_DEEPEP_MODULE" == "ON" ]]; then
@@ -408,12 +327,7 @@ function configure_soc_version()
         echo "DeepEP variant: $DEEPEP_VARIANT"
         echo "DeepEP SOC_VERSION: $SOC_VERSION"
         echo "DeepEP ASCEND_COMPUTE_UNIT: ${ASCEND_COMPUTE_UNIT:-<unset>}"
-    fi
-    if [[ "$BUILD_DEEPEP_MODULE" == "ON" || "$BUILD_KERNELS_MODULE" == "ON" ]]; then
         echo "CMake SOC_VERSION: $CMAKE_SOC_VERSION"
-    fi
-    if [[ "$BUILD_KERNELS_MODULE" == "ON" ]]; then
-        echo "Wheel SOC_VERSION: $SGL_KERNEL_NPU_BUILD_TARGET"
     fi
 }
 
@@ -536,9 +450,7 @@ function prepare_deepep_build()
     )
 }
 
-# The top-level CMake project builds two independently controlled components:
-# - BUILD_DEEPEP_MODULE=ON: the DeepEP host/pybind adapter (deep_ep_cpp)
-# - BUILD_KERNELS_MODULE=ON: the sgl_kernel_npu host library and AscendC kernels
+# The top-level CMake project builds the DeepEP host/pybind adapter (deep_ep_cpp).
 #
 # Ascend950 is a DeepEP build alias, but it is not accepted by AscendC's
 # host_config.cmake. Keep the top-level CMake SOC on the supported A3 value;
@@ -552,8 +464,6 @@ function build_cmake_modules()
         "-DSOC_VERSION=$CMAKE_SOC_VERSION"
         "-DDEEPEP_IS_A5_BUILD=$DEEPEP_IS_A5_BUILD"
         "-DBUILD_DEEPEP_MODULE=$BUILD_DEEPEP_MODULE"
-        "-DBUILD_KERNELS_MODULE=$BUILD_KERNELS_MODULE"
-        "-DBUILD_CATLASS_MODULE=${BUILD_CATLASS_MODULE:-OFF}"
     )
 
     if [[ -n "$ASC_CMAKE_DIR" ]]; then
@@ -606,16 +516,6 @@ function build_deepep_kernels()
     )
 }
 
-function build_attentions_kernels()
-{
-    (
-        cd "$PROJECT_ROOT/csrc/attentions/build"
-        echo "Building attentions kernels"
-        chmod +x build.sh
-        ./build.sh
-    )
-}
-
 function make_deepep_package()
 {
     (
@@ -625,31 +525,6 @@ function make_deepep_package()
         python3 setup.py clean --all
         python3 setup.py bdist_wheel
         mv -v dist/deep_ep*.whl "$OUTPUT_DIR/"
-        rm -rf dist
-    )
-}
-
-function make_sgl_kernel_npu_package()
-{
-    (
-        cd "$PROJECT_ROOT/python/sgl_kernel_npu"
-        rm -rf dist
-        cp -v "$PROJECT_ROOT/config.ini" sgl_kernel_npu/
-        python3 setup.py clean --all
-        python3 setup.py bdist_wheel
-        mv -v dist/sgl_kernel_npu*.whl "$OUTPUT_DIR/"
-        rm -rf dist
-    )
-}
-
-function make_attentions_package()
-{
-    (
-        cd "$PROJECT_ROOT/python/attentions"
-        rm -rf dist
-        python3 setup.py clean --all
-        python3 setup.py bdist_wheel
-        mv -v dist/attentions*.whl "$OUTPUT_DIR/"
         rm -rf dist
     )
 }
@@ -682,15 +557,8 @@ function main()
     # Build native components first. All module selection is controlled here.
     if [[ "$BUILD_DEEPEP_MODULE" == "ON" ]]; then
         prepare_deepep_build
-    fi
-    if [[ "$BUILD_DEEPEP_MODULE" == "ON" || "$BUILD_KERNELS_MODULE" == "ON" ]]; then
         build_cmake_modules
-    fi
-    if [[ "$BUILD_DEEPEP_MODULE" == "ON" ]]; then
         build_deepep_kernels
-    fi
-    if [[ "$BUILD_ATTENTIONS_MODULE" == "ON" ]]; then
-        build_attentions_kernels
     fi
 
     ensure_wheel_package
@@ -698,12 +566,6 @@ function main()
     # Package only the modules selected above.
     if [[ "$BUILD_DEEPEP_MODULE" == "ON" ]]; then
         make_deepep_package
-    fi
-    if [[ "$BUILD_KERNELS_MODULE" == "ON" ]]; then
-        make_sgl_kernel_npu_package
-    fi
-    if [[ "$BUILD_ATTENTIONS_MODULE" == "ON" ]]; then
-        make_attentions_package
     fi
     if [[ "$BUILD_MEMORY_SAVER_MODULE" == "ON" ]]; then
         build_memory_saver_package

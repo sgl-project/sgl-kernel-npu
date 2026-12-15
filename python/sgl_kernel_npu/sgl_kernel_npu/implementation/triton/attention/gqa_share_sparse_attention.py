@@ -8,12 +8,62 @@ from typing import Optional
 import torch
 import triton
 import triton.language as tl
-from sgl_kernel_npu.indexer.flash_block_score_decode import (
-    _native_sanitize_topk_kernel,
-    _normalize_topk_idx_for_gqa,
-)
 
 from ..utils.triton_utils import _floor_power_of_2, get_device_properties
+
+
+def _normalize_topk_idx_for_gqa(
+    topk_idx: torch.Tensor,
+    num_q_heads: int,
+    num_kv_heads: int,
+    gqa_group_size: int,
+) -> torch.Tensor:
+    """Ensure topk_idx has shape [num_kv_heads, batch_size, topk].
+    Per-query-head input takes the first q-head of each GQA group."""
+    if topk_idx.shape[0] == num_kv_heads:
+        return topk_idx.contiguous()
+
+    if topk_idx.shape[0] == num_q_heads:
+        batch_size = topk_idx.shape[1]
+        max_topk = topk_idx.shape[2]
+        return topk_idx.view(num_kv_heads, gqa_group_size, batch_size, max_topk)[
+            :, 0, :, :
+        ].contiguous()
+
+    raise AssertionError(
+        "topk_idx first dimension must be either num_kv_heads or num_q_heads, "
+        f"got {topk_idx.shape[0]}, num_kv_heads={num_kv_heads}, "
+        f"num_q_heads={num_q_heads}"
+    )
+
+
+@triton.jit
+def _native_sanitize_topk_kernel(
+    sel_ptr,  # [num_kv_heads, batch, SLOTS] int32 (in-place OUT)
+    select_num_idx_ptr,  # [num_kv_heads, batch] int32 (OUT)
+    seq_lens_ptr,  # [batch] int32
+    stride_sel_h,
+    stride_sel_b,
+    stride_sel_s,
+    stride_sn_h,
+    stride_sn_b,
+    block_size: tl.constexpr,
+    SLOTS: tl.constexpr,
+):
+    """Sanitize the native op's select_idx/select_num_idx in one launch.
+    sel >= cdiv(seq_len, block_size) -> -1; select_num_idx = count of valid."""
+    pid_h = tl.program_id(0)
+    pid_b = tl.program_id(1)
+    seq_len = tl.load(seq_lens_ptr + pid_b)
+    nblocks = tl.cdiv(seq_len, block_size)
+    off = tl.arange(0, SLOTS)
+    base = pid_h * stride_sel_h + pid_b * stride_sel_b
+    sel = tl.load(sel_ptr + base + off * stride_sel_s)  # [SLOTS]
+    sel = tl.where(sel >= nblocks, -1, sel)  # sanitize OOB
+    count = tl.sum((sel >= 0).to(tl.int32), axis=0)  # scalar
+    tl.store(sel_ptr + base + off * stride_sel_s, sel)
+    tl.store(select_num_idx_ptr + pid_h * stride_sn_h + pid_b * stride_sn_b, count)
+
 
 # --- Native Ascend block-sparse attention (npu_sparse_attention_score) ---
 # Routes decode/verify main attention through the native op; falls back to Triton split-K.
