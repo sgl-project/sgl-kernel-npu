@@ -44,7 +44,7 @@ def lightning_indexer_v2_metadata(
 
 生成供 indexer 使用的不透明调度信息。上游 Python 名为 `lightning_indexer_metadata`，构建项为 `lightning_indexer_v2_metadata`，ACLNN 为 `aclnnLightningIndexerV2Metadata`，通过 AICPU 执行。
 
-A3 kernel 不消费该调度信息，主算子可使用 `metadata=None`；绑定与依赖一起打包，便于提供上游绑定引用的完整符号。调度数据不适合独立数值比较，通过与主算子的组合验证。
+在 A3 上该调度信息为可选项（主算子可传 `metadata=None` 走默认路径）；在满足条件的非候选模式调用中传入时，A3 kernel 会消费该调度信息以启用 fast path。调度数据不适合独立数值比较，通过与主算子的组合验证。
 
 ## 参数与返回值
 
@@ -64,7 +64,7 @@ A3 kernel 不消费该调度信息，主算子可使用 `metadata=None`；绑定
 | cmp_ratio | int | None | 上游默认 1，取 1..128 内的 2 的幂 |
 | impl | str，仅关键字 | auto | auto / cann_ops_transformers_cann920 |
 
-返回同一 NPU 上的 `int32[2048]` tensor。长度、布局、head 数、压缩率和 mask 应与主调用匹配。该接口不修改输入。
+返回同一 NPU 上的一维 `int32` tensor（长度按设备 AI Core 核数以 1024 对齐：`((8 * (cube_core_num + vector_core_num) + 1023) // 1024) * 1024`）。长度、布局、head 数、压缩率和 mask 应与主调用匹配。该接口不修改输入。
 
 ## cann_ops_transformers_cann920 后端
 

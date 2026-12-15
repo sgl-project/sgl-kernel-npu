@@ -116,6 +116,17 @@ TensorListHolder nd_list(const std::vector<at::Tensor> &tensors, at::ScalarType 
     });
 }
 
+TensorListHolder scale_list(const std::vector<at::Tensor> &tensors)
+{
+    return TensorListHolder(tensors, ACL_UINT64, ACL_FORMAT_ND, [](const at::Tensor &tensor) {
+        TORCH_CHECK(tensor.defined() && tensor.device().type() == c10::DeviceType::PrivateUse1,
+                    "MegaMoE scale tensors must be defined NPU tensors");
+        TORCH_CHECK(tensor.scalar_type() == at::kLong || tensor.scalar_type() == at::kUInt64,
+                    "MegaMoE scale tensors must be int64 or uint64, got ", tensor.scalar_type());
+        return nd_desc(tensor, ACL_UINT64);
+    });
+}
+
 using InitHugeMemFn = int (*)(void *, bool);
 using HugeMemFn = void (*)(void *, bool);
 
@@ -259,8 +270,8 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
     resources->weights_d = nd_desc(topk_weights, to_acl_dtype(topk_weights.scalar_type()));
     resources->w1 = weight_list(weight1, packed_int4);
     resources->w2 = weight_list(weight2, packed_int4);
-    resources->s1 = nd_list(or_empty(weight_scales1), at::kLong, ACL_UINT64);
-    resources->s2 = nd_list(or_empty(weight_scales2), at::kLong, ACL_UINT64);
+    resources->s1 = scale_list(or_empty(weight_scales1));
+    resources->s2 = scale_list(or_empty(weight_scales2));
     resources->b1 = nd_list(or_empty(bias1), at::kFloat, ACL_FLOAT);
     resources->b2 = nd_list(or_empty(bias2), at::kFloat, ACL_FLOAT);
     resources->mask_d = optional_desc(x_active_mask, ACL_INT8);
@@ -272,8 +283,8 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
     const bool shared_packed_int4_2 = !shared_w2.empty() && shared_w2[0].scalar_type() == at::kInt;
     resources->sw1 = weight_list(shared_w1, shared_packed_int4_1, w1_dtype, w1_format);
     resources->sw2 = weight_list(shared_w2, shared_packed_int4_2, w2_dtype, w2_format);
-    resources->ss1 = nd_list(or_empty(shared_weight_scales1), at::kLong, ACL_UINT64);
-    resources->ss2 = nd_list(or_empty(shared_weight_scales2), at::kLong, ACL_UINT64);
+    resources->ss1 = scale_list(or_empty(shared_weight_scales1));
+    resources->ss2 = scale_list(or_empty(shared_weight_scales2));
     resources->sb1 = nd_list(or_empty(shared_bias1), at::kFloat, ACL_FLOAT);
     resources->sb2 = nd_list(or_empty(shared_bias2), at::kFloat, ACL_FLOAT);
     resources->rank_mask_d = optional_desc(mask_buffer, ACL_INT32);
