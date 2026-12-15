@@ -25,7 +25,7 @@ CASES = {
     "kv-tail": ((129,), (257,), 16, 1, 1, 128, 8),
     "tie": ((37,), (300,), 16, 1, 1, 16, 4),
     "short": ((37,), (37,), 16, 1, 1, 16, 4),
-    # A 768-token cache hit on a 946-token prompt, then a fresh request.
+    # MiniMax M3.1 Flash: 768 of 946 tokens cached. Append a synthetic fresh request.
     "prefix-packed": ((178, 129), (946, 129), 16, 1, 1, 128, 16),
 }
 
@@ -61,6 +61,12 @@ def generate_test_data(case, dtype=None, mode="encoded", topk=None):
         q.zero_()
     elif mode != "random":
         raise ValueError(f"unknown mode: {mode}")
+
+    if case == "prefix-packed":
+        # Mark the cached prefix and just the first key of the fresh request.
+        v.zero_()
+        v[: (seq_lens[0] - q_lens[0]) // page] = 1
+        v[blocks, 0] = 1
 
     req_to_token = torch.zeros(requests, blocks * page, dtype=torch.int32)
     # Nonidentity page mapping catches accidental use of logical page ids.
@@ -168,23 +174,23 @@ def test_prebuilt_qblock_mappings_match_built_in():
     assert_accuracy(executor(), built_in)
 
 
-def test_cached_and_fresh_attention():
+@pytest.mark.parametrize("score_type", ["max", "lse"])
+def test_cached_and_fresh_attention(score_type):
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
 
     # Zero logits give a uniform distribution over the request's visible keys.
     inputs = generate_test_data("prefix-packed", mode="tie")
-    values = inputs["v_cache_bnsd"].zero_()
-    pages = inputs["req_to_token"][:, ::128].long() // 128
-    values[pages[0, :6]] = 1
-    values[pages[1, 0], 0] = 1
+    inputs["score_type"] = score_type
     executor = check_accuracy(flash_prefill_bnsd_indexer, kwargs=inputs)
-    if not executor.accuracy_checked:
-        return
-    output = executor()[0]
-    # The first request sees the cached ones. The next request starts over
-    # with only its own first key, regardless of its packed offset.
-    for row, expected in ((177, 768 / 946), (178, 1.0), (306, 1 / 129)):
-        torch.testing.assert_close(output[row], torch.full_like(output[row], expected))
+    if executor.accuracy_checked:
+        output = executor()[0]
+        # The first request sees the cached ones. The next request starts over
+        # with only its own first key, regardless of its packed offset.
+        for row, expected in ((177, 768 / 946), (178, 1.0), (306, 1 / 129)):
+            torch.testing.assert_close(
+                output[row], torch.full_like(output[row], expected)
+            )
+    check_performance(executor, enable_perf=False)
 
 
 @pytest.mark.extra_checks

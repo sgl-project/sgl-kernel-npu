@@ -25,7 +25,7 @@ CASES = {
     "kv-tail": ((129,), (257,), 16, 1, 1, 128, 8),
     "tie": ((37,), (300,), 16, 1, 1, 16, 4),
     "short": ((37,), (37,), 16, 1, 1, 16, 4),
-    # A 768-token cache hit on a 946-token prompt, then a fresh request.
+    # MiniMax M3.1 Flash: 768 of 946 tokens cached. Append a synthetic fresh request.
     "prefix-packed": ((178, 129), (946, 129), 16, 1, 1, 128, 16),
 }
 
@@ -165,18 +165,22 @@ def test_prebuilt_qblock_mappings_match_built_in():
     assert_accuracy(executor(), built_in)
 
 
-def test_cached_and_fresh_query_positions():
+@pytest.mark.parametrize("score_type", ["max", "lse"])
+def test_cached_and_fresh_query_positions(score_type):
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_with_topk_idx
 
     inputs = generate_test_data("prefix-packed")
+    inputs["score_type"] = score_type
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
-    if not executor.accuracy_checked:
-        return
-    # Scores increase with block ID. All visible blocks fit, including the
-    # local block, so the appended slot must remain empty.
-    indices = executor()[0]
-    for row, last in ((0, 6), (127, 6), (128, 7), (177, 7), (178, 0), (306, 1)):
-        assert indices[row].tolist() == list(range(last, -1, -1)) + [-1] * (16 - last)
+    if executor.accuracy_checked:
+        # Scores increase with block ID. All visible blocks fit, including the
+        # local block, so the appended slot must remain empty.
+        indices = executor()[0]
+        for row, last in ((0, 6), (127, 6), (128, 7), (177, 7), (178, 0), (306, 1)):
+            assert indices[row].tolist() == list(range(last, -1, -1)) + [-1] * (
+                16 - last
+            )
+    check_performance(executor, enable_perf=False)
 
 
 @pytest.mark.extra_checks
