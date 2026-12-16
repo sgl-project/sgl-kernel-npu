@@ -10,15 +10,15 @@ This guide documents the profiling analysis, architectural bottlenecks, kernel a
 
 | Component | Configuration |
 | --- | --- |
-| Hardware | Ascend Atlas A3 (`Ascend910_9382`, 24 AIC + 48 AIV cores per die, 1.745 GHz, 192 MB L2 cache, 62.7 GB HBM per die) |
-| Software | CANN 9.2.1, PyTorch 2.10.0, `torch_npu 2.10.0.post7`, `transformers 5.14.1` |
-| Build | Current framework: `python3 setup.py --make-clean --arch-version 2201 --ops softfp8_w8a16_matmul,softfp8_w8a16_grouped_matmul --artifact wheel --without-third-party -j 8` (see Section 7). The historical 24-core `Ascend910_9382` before/after measurements in Sections 2, 4, 5, and 6 were collected on the pre-migration `csrc/catlass` layout (`BUILD_CATLASS_MODULE=ON ./build.sh -a kernels Ascend910_9382`) using the same underlying kernels. |
-| Accuracy Criteria | Single-op: `torch.allclose(..., atol=1e-2, rtol=1e-2)` vs FP32 golden reference (`bad = 0`); E2E: PPL, next-token logit cosine similarity, and top-1 agreement |
-| Single-Op Timing | Median of 50 iterations (warm) and 20 iterations with a 256 MB L2 cache flush (`--l2-cold`) to reflect real multi-layer HBM weight streaming |
+| Hardware | Ascend Atlas A3 (`Ascend910_9382`, 24 AIC + 48 AIV cores per die, 192 MB L2 cache, 65.5 GB HBM per die, 2 dies for TP=2) |
+| Software | CANN 9.2.0 (`V100R001C12SPC001B237`), PyTorch 2.10.0, `torch_npu 2.10.0.post7`, `transformers 5.27.1` |
+| Build | `python3 setup.py --make-clean --arch-version 2201 --ops softfp8_w8a16_matmul,softfp8_w8a16_grouped_matmul --artifact wheel --without-third-party -j 16` (see Section 7). Sections 5 and 6 report measurements collected directly through the current public ACLNN APIs (`sgl_kernel_npu.operators.matmul`). The historical before/after `msprof` pipe-utilization breakdown in Sections 2 and 4 was captured on the pre-migration `csrc/catlass` layout (`Ascend910_9382`, CANN 9.2.1) for the same underlying kernels. |
+| Accuracy Criteria | Single-op: `torch.allclose(..., atol=1e-2, rtol=1e-2)` vs FP32 golden reference (`acc_ok: true` only when checked; skipped checks emit `acc_ok: null` with `acc_skip_reason`); E2E: PPL, next-token logit cosine similarity, top-1 agreement, and greedy token match |
+| Single-Op Timing | Median of 50 iterations (warm) and 20 iterations with a 256 MB L2 cache flush (`--l2-cold`) to reflect real multi-layer HBM weight streaming; GMM also reports warm `NPUGraph` replay (10 calls/replay) to isolate eager `groupList.to(at::kCPU)` validation sync overhead |
 
 ## 2. Baseline Profiling & Bottleneck Analysis
 
-Profiling the baseline kernels with `msprof --aic-metrics=PipeUtilization` across four representative regimes revealed a single dominant root cause: **AIV vector saturation (87–92% utilization)** combined with **repeated redundant weight dequantization** and **wave quantization waste**.
+Profiling the pre-migration baseline kernels with `msprof --aic-metrics=PipeUtilization` across four representative regimes revealed a single dominant root cause: **AIV vector saturation (87–92% utilization)** combined with **repeated redundant weight dequantization** and **wave quantization waste**.
 
 | Regime | Shape | Baseline Duration | `aic_mac_ratio` | `aiv_vec_ratio` | `aic_mte2_ratio` | `aiv_mte2_ratio` | `aiv_mte3_ratio` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -63,19 +63,21 @@ In `csrc/matmul/softfp8_w8a16_matmul/op_kernel/mm_wfp8a16.hpp` and `csrc/matmul/
 - **Small-M Split-K (`M <= 32`) & Wide-N Decode Strip Prefetch:** Splits `K` along 128-row scale boundaries (`SelectFP8SplitK`) across all 24 AIC + 48 AIV cores to eliminate wave quantization waste. Each slice accumulates independently in FP32 (`CACHE_MODE_DISABLE`), synchronizes via `AscendC::SyncAll<false>()`, and performs cooperative 48-AIV FP32 → BF16 reduction. For wide-N small-M projections (`nTiles >= aicCoreNum * 4 && K <= 8192`, e.g., `decode_m32_28672_7168` and fused `gate_up_proj`), dispatches 2-stage `128x128x256` 16K `StripReuse` (`<= 96 MB` in L2, contiguous FP32 `Muls`, zero per-K-tile syncs).
 - **Large-K Prefill (`M > 256 && 8192 < K <= 32768`, e.g., `down_proj` `K = 18944`):** Uses `FP8W8A16MatmulStripReuseSplitK` with `128x256x256` tiles, `STRIP_STAGES = 1`, and `splitK = ceil(K / 6400)`. This cuts activation `A` HBM re-reads in half (`28 -> 14` N-tiles), keeps the B-strip at `<= 79 MB` inside L2, prevents FP32 partial writes from evicting L2 via `CACHE_MODE_DISABLE`, and uses 64 KB (`kChunkMax = 16384`) cooperative AIV reduction chunks.
 
-### 3.4 Grouped Matmul LPT Scheduling & Expert Strip Reuse (`GroupedMatmulSliceMFP8W8A16StripReuse`)
+### 3.4 Grouped Matmul Scheduling & Expert Strip Reuse (`GroupedMatmulSliceMFP8W8A16StripReuse`)
 In `csrc/matmul/softfp8_w8a16_grouped_matmul/op_kernel/gmm_wfp8a16.hpp`:
-- **Preloaded `groupList` (up to 512 experts) + zero-M expert skipping:** Reads `groupList` once into registers, skips empty experts completely, and uses `int64_t` byte/element offsets throughout to prevent `uint32_t` overflow.
-- **Longest-Processing-Time (LPT) descending-M insertion sort:** Sorts active experts by descending token count `actualM` so heavy experts launch first across all cores and small experts backfill the tail, eliminating straggler stalls on skewed MoE routing.
+- **Preloaded `groupList` (up to 512 experts) + zero-M expert skipping:** Reads `groupList` once into registers, skips empty experts completely across all paths, and uses `int64_t` byte/element offsets throughout to prevent `uint32_t` overflow.
+- **Per-path expert scheduling:** The cached B-strip reuse path (`G <= 512`) sorts active experts by descending token count `actualM` (LPT insertion sort) so heavy experts launch first across all cores; the standard cached ping-pong path (`G <= 512`) schedules two buckets (`M > 128` before `0 < M <= 128`); the `G > 512` fallback walks experts in group-index order.
 - **Adaptive B-strip reuse & tile-width dispatch:**
   - `K <= 4096, G <= 16 && M <= G * 16`: 2-stage `128x128x256` 16K `StripReuse` (higher core parallelism for small-G decode).
   - `K <= 4096` (other, e.g., `Qwen3 G = 128` or prefill): 2-stage `128x256x256` 16K `StripReuse` (wider 256B HBM bursts and half the strip count).
   - `4096 < K <= 8192, M <= G * 64` (decode / moderate MoE): 2-stage `128x128x256` 16K `StripReuse` (`<= 96 MB` in L2, eliminates all per-K-tile syncs and stride-32 `Muls` bank conflicts, boosting `gmm_dec_g32` from `1593 us` to `1313.5 us`).
   - `4096 < K <= 8192, M > G * 64` (heavy prefill experts): 1-stage `128x256x256` 16K `StripReuse` (`<= 96 MB`, halves activation `A` re-reads).
   - `K > 8192`: `128x256x256` 8K standard K-tile ping-pong.
-- **Right-sized host tiling & workspace (`op_host/softfp8_w8a16_grouped_matmul.cpp` & `torch_adapter.cpp`):** Eliminates the legacy per-call `aclGetDeviceCapability` and `std::map` dtype lookup, fast-paths `"bf16"`/`"bfloat16"`, and computes exact L2-friendly workspace sizes in CANN tiling matching the dispatched kernel.
+- **Right-sized host tiling, base-format support & eager `groupList` validation (`op_host/softfp8_w8a16_grouped_matmul.cpp` & `torch_adapter.cpp`):** Computes exact L2-friendly workspace sizes in CANN tiling, accepts contiguous base (non-fractal) NPU storage formats (including `ACL_FORMAT_NCHW` from reshaped 4D attention activations), and validates non-decreasing `groupList` prefix sums ending at `M` in eager mode (`groupList.to(at::kCPU)` — skipped during `NPUGraph` capture/replay).
 
-## 4. Before / After Profiling Results (`msprof`)
+## 4. Historical Before / After Profiling Results (`msprof`)
+
+Collected on the pre-migration `csrc/catlass` layout (`Ascend910_9382`, CANN 9.2.1) to verify the kernel-level pipe utilization improvements:
 
 | Regime | Metric | Baseline | Optimized | Improvement |
 | --- | --- | ---: | ---: | ---: |
@@ -91,81 +93,91 @@ In `csrc/matmul/softfp8_w8a16_grouped_matmul/op_kernel/gmm_wfp8a16.hpp`:
 | | `aic_mac_ratio` | `0.206` | **`0.382`** | **+1.85x** |
 | | `aiv_vec_ratio` | `0.920` | **`0.715`** | **-20.5 pt** |
 
-## 5. Single-Operator Benchmark Results
+## 5. Single-Operator Benchmark Results (Current Public ACLNN APIs)
 
-The before/after tables below record the historical 24-core `Ascend910_9382` measurements collected on the pre-migration `csrc/catlass` layout using the same optimized kernels (`atol=1e-2, rtol=1e-2` vs FP32 golden, `bad = 0`). After migrating both operators to the standalone CANN/ACLNN framework (`csrc/matmul/softfp8_w8a16_matmul/` and `csrc/matmul/softfp8_w8a16_grouped_matmul/`), the public-interface test suites (`tests/python/operators/matmul/test_softfp8_w8a16_matmul.py` and `tests/python/operators/matmul/test_softfp8_w8a16_grouped_matmul.py`, `43/43` cases including `extra_checks` and invalid-input checks) and `benchmark/softfp8/bench_softfp8_ops.py` reproduce the migrated operators via `sgl_kernel_npu.operators.matmul` (see Section 7).
+All measurements below were collected directly through `sgl_kernel_npu.operators.matmul.softfp8_w8a16_matmul` and `sgl_kernel_npu.operators.matmul.softfp8_w8a16_grouped_matmul` on `Ascend910_9382` (CANN 9.2.0, PyTorch 2.10.0, `torch_npu 2.10.0.post7`) using `benchmark/softfp8/bench_softfp8_ops.py`.
+
+**Correctness verification:** The public-interface pytest suites (`tests/python/operators/matmul/test_softfp8_w8a16_matmul.py` and `tests/python/operators/matmul/test_softfp8_w8a16_grouped_matmul.py`) define **50 test items** in total (`18` selected by default because `pytest.ini` sets `addopts = -m "not extra_checks"`, `32` additional `extra_checks` covering edge shapes, invalid inputs including interior-decreasing `group_list`, `G = 513` fallback, and 4D-reshaped `NCHW` base-format activations). Both default (`18 passed, 32 deselected`) and full-suite (`pytest -m ""`, **`50 passed in 20.11s`**) runs pass with `atol=1e-2, rtol=1e-2` vs `torch_native`. In `bench_softfp8_ops.py`, every checked shape passes (`acc_ok: true`); large shapes above the CPU golden memory limit report `acc_ok: null` with `acc_skip_reason: "size_limit"` (and `--skip-acc` reports `acc_ok: null`, `acc_skip_reason: "skip_acc_flag"`).
+
+**Target (`>= 90%` of BF16) accounting:**
+- **L2-cold single-op cases meeting `>= 90%` of BF16 under the current public ACLNN APIs:** HBM-streaming MM decode for `M = 1..32` (`110.3%–118.6%`, 5/5 shapes), MM prefill `prefill_m2048_18944_3584` (`90.6%`), and GMM prefill/skewed shapes `gmm_pre_g8_m256_4096` (`98.7%`), `gmm_pre_g16_m256_4096_2048` (`102.6%`), and `gmm_skew_g16_m2048_4096` (`91.8%`).
+- **Remaining gaps & eager adapter cost:** Small-weight L2-warm microbenchmarks (`BF16` resident in 192 MB L2 at ~2 TB/s) and compute/AIV-bound MM prefill shapes (`77.6%–85.4%` L2-cold) remain below 90%. For eager `softfp8_w8a16_grouped_matmul`, the Torch adapter performs a synchronous `groupList.to(at::kCPU)` D2H check on every eager call to reject invalid prefix sums, adding **`+67 to +258 us` (`~130–160 us` typical)** per isolated eager call compared to zero-sync `NPUGraph` replay (see Section 5.2).
 
 ### 5.1 `softfp8_w8a16_matmul` vs `torch.matmul` (BF16)
 
-> **Note on L2-warm vs L2-cold timing:** In isolated single-op microbenchmarks without an L2 flush, BF16 weights smaller than 192 MB stay resident in L2 (`~2 TB/s`), artificially favoring BF16 on small-M decode. With `--l2-cold` (256 MB flush between iterations, matching multi-layer LLM weight streaming from HBM), Soft-FP8 decode reaches **96.7%–128.6% of BF16** on standard LLM layers and prefill reaches **90.2%–101.9% of BF16**. Both modes are reported below.
+> **Note on L2-warm vs L2-cold timing:** Without an L2 flush, BF16 weights smaller than 192 MB remain L2-resident, heavily favoring BF16 on small-M decode. With `--l2-cold` (256 MB flush between iterations, matching multi-layer LLM weight streaming from HBM), `softfp8_w8a16_matmul` reaches **110.3%–118.6% of BF16** across decode `M = 1..32` (`50.5%` on the small 16 MB `decode_m64_4096_4096` shape where per-call ACLNN launch overhead dominates; `72.7 us` under `NPUGraph`) and **77.6%–90.6% of BF16** across all six prefill shapes (`prefill_m256_6144` through `prefill_m4096_4096_4096`, including `prefill_m2048_3584_18944` at `77.6%` and `prefill_m4096_4096_4096` at `77.9%`).
 
-| Case | `(M, N, K)` | Baseline FP8 (warm) | Final FP8 (warm) | Warm Speedup | Warm `% BF16` | L2-Cold BF16 | L2-Cold FP8 | L2-Cold `% BF16` |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `decode_m1_7168` | `(1, 7168, 7168)` | `210.3 us` | `137.5 us` | **1.53x** | `46.4%` | `221.3 us` | **`172.1 us`** | **128.6%** |
-| `decode_m4_7168` | `(4, 7168, 7168)` | `206.5 us` | `123.6 us` | **1.67x** | `51.9%` | `216.6 us` | **`171.8 us`** | **126.1%** |
-| `decode_m8_14336_4096` | `(8, 14336, 4096)` | `191.1 us` | `152.5 us` | **1.25x** | `41.1%` | `246.8 us` | **`193.5 us`** | **127.5%** |
-| `decode_m16_14336_4096` | `(16, 14336, 4096)` | `183.6 us` | `155.0 us` | **1.18x** | `38.5%` | `234.7 us` | **`198.8 us`** | **118.1%** |
-| `decode_m32_28672_7168` | `(32, 28672, 7168)` | `473.1 us` | `404.2 us` | **1.17x** | `88.8%` | `580.3 us` | **`537.1 us`** | **108.0%** |
-| `decode_m64_4096_4096` | `(64, 4096, 4096)` | `98.2 us` | `72.9 us` | **1.35x** | `54.7%` | `76.6 us` | **`79.2 us`** | **96.7%** |
-| `prefill_m256_6144` | `(256, 6144, 6144)` | `258.5 us` | `126.0 us` | **2.05x** | `54.6%` | `192.1 us` | **`213.1 us`** | **90.2%** |
-| `prefill_m1024_7168_7168` | `(1024, 7168, 7168)` | `902.9 us` | `468.0 us` | **1.93x** | `76.0%` | `509.7 us` | **`562.3 us`** | **90.6%** |
-| `prefill_m2048_18944_3584` | `(2048, 18944, 3584)` | `2148.1 us` | `981.7 us` | **2.19x** | `89.9%` | `1057.5 us` | **`1037.8 us`** | **101.9%** |
-| `prefill_m2048_3584_18944` | `(2048, 3584, 18944)` | — | `1361.6 us` | — | `75.5%` | `1162.9 us` | `1417.6 us` | `82.0%` |
-| `prefill_m4096_6144_2112` | `(4096, 6144, 2112)` | `1008.5 us` | `429.8 us` | **2.35x** | `88.9%` | `455.8 us` | **`499.8 us`** | **91.2%** |
-| `prefill_m4096_4096_4096` | `(4096, 4096, 4096)` | `1174.3 us` | `539.8 us` | **2.18x** | `79.6%` | `536.0 us` | `631.7 us` | `84.8%` |
+| Case | `(M, N, K)` | Warm BF16 | Warm FP8 | Warm `% BF16` | L2-Cold BF16 | L2-Cold FP8 | L2-Cold `% BF16` | Acc |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `decode_m1_7168` | `(1, 7168, 7168)` | `55.6 us` | `176.8 us` | `31.4%` | `221.5 us` | **`189.3 us`** | **117.0%** | PASS |
+| `decode_m4_7168` | `(4, 7168, 7168)` | `55.7 us` | `174.1 us` | `32.0%` | `222.5 us` | **`195.3 us`** | **114.0%** | PASS |
+| `decode_m8_14336_4096` | `(8, 14336, 4096)` | `54.3 us` | `200.0 us` | `27.2%` | `254.4 us` | **`214.4 us`** | **118.6%** | PASS |
+| `decode_m16_14336_4096` | `(16, 14336, 4096)` | `54.4 us` | `194.5 us` | `28.0%` | `232.4 us` | **`210.7 us`** | **110.3%** | PASS |
+| `decode_m32_28672_7168` | `(32, 28672, 7168)` | `357.7 us` | `426.5 us` | `83.9%` | `571.8 us` | **`497.4 us`** | **115.0%** | skip (`size_limit`) |
+| `decode_m64_4096_4096` | `(64, 4096, 4096)` | `50.7 us` | `102.2 us` | `49.6%` | `68.2 us` | `135.1 us` | `50.5%` | PASS |
+| `prefill_m256_6144` | `(256, 6144, 6144)` | `69.1 us` | `153.0 us` | `45.2%` | `187.7 us` | `219.8 us` | `85.4%` | PASS |
+| `prefill_m1024_7168_7168` | `(1024, 7168, 7168)` | `338.9 us` | `495.4 us` | `68.4%` | `515.5 us` | `622.9 us` | `82.8%` | PASS |
+| `prefill_m2048_18944_3584` | `(2048, 18944, 3584)` | `895.2 us` | `1032.0 us` | `86.7%` | `1044.6 us` | **`1153.6 us`** | **90.6%** | skip (`size_limit`) |
+| `prefill_m2048_3584_18944` | `(2048, 3584, 18944)` | `950.0 us` | `1209.2 us` | `78.6%` | `1144.3 us` | `1473.9 us` | `77.6%` | PASS |
+| `prefill_m4096_6144_2112` | `(4096, 6144, 2112)` | `385.7 us` | `481.4 us` | `80.1%` | `454.8 us` | `564.6 us` | `80.5%` | PASS |
+| `prefill_m4096_4096_4096` | `(4096, 4096, 4096)` | `443.0 us` | `598.7 us` | `74.0%` | `535.0 us` | `686.5 us` | `77.9%` | PASS |
 
 ### 5.2 `softfp8_w8a16_grouped_matmul` vs `torch_npu.npu_grouped_matmul` (BF16)
 
-| Case | `(G, M, N, K)` | Baseline FP8 (warm) | Final FP8 (warm) | Warm Speedup | Warm `% BF16` | L2-Cold BF16 | L2-Cold FP8 | L2-Cold `% BF16` |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `gmm_dec_g16_m8_4096` | `(16, 128, 4096, 4096)` | `595.2 us` | `445.9 us` | **1.33x** | `82.3%` | `424.4 us` | `574.1 us` | `73.9%` |
-| `gmm_dec_g32_m8_4096_7168` | `(32, 256, 4096, 7168)` | `1921.3 us` | **`1341.7 us`** | **1.43x** | **93.7%** | `1383.1 us` | `1599.6 us` | `86.5%` |
-| `gmm_dec_qwen3_g128_m4_1536_2048` | `(128, 512, 1536, 2048)` | `934.4 us` | **`650.0 us`** | **1.44x** | **90.8%** | `659.2 us` | `803.8 us` | `82.0%` |
-| `gmm_pre_g8_m256_4096` | `(8, 2048, 4096, 4096)` | `601.1 us` | **`349.1 us`** | **1.72x** | **104.9%** | `528.5 us` | **`503.0 us`** | **105.1%** |
-| `gmm_pre_g16_m256_4096_2048` | `(16, 4096, 4096, 2048)` | `649.1 us` | **`324.0 us`** | **2.00x** | **115.0%** | `522.2 us` | **`479.2 us`** | **109.0%** |
-| `gmm_pre_g32_m128_4096_7168` | `(32, 4096, 4096, 7168)` | `1927.4 us` | `1584.8 us` | **1.22x** | `82.6%` | `1636.9 us` | **`1750.0 us`** | **93.5%** |
-| `gmm_pre_qwen3_g128_m64_1536_2048` | `(128, 8192, 1536, 2048)` | `929.5 us` | `721.1 us` | **1.29x** | `84.8%` | `756.7 us` | **`821.9 us`** | **92.1%** |
-| `gmm_skew_g16_m2048_4096` | `(16, 2048, 4096, 4096)` | `946.5 us` | `596.0 us` | **1.59x** | `80.5%` | `673.8 us` | **`728.1 us`** | **92.6%** |
-| `gmm_skew_g32_m4096_4096_7168` | `(32, 4120, 4096, 7168)` | `3124.2 us` | `2099.5 us` | **1.49x** | `83.6%` | `1864.0 us` | `2236.4 us` | `83.4%` |
-| `gmm_skew_g33_m512_4096_7168` | `(33, 512, 4096, 7168)` | `2056.2 us` | **`1420.8 us`** | **1.45x** | **90.1%** | `1415.3 us` | `1702.6 us` | `83.1%` |
-| `gmm_skew0_g32_m2048_4096` | `(32, 2048, 4096, 4096)` | `1151.9 us` | `404.0 us` | **2.85x** | `74.1%` | `490.3 us` | `588.4 us` | `83.3%` |
-| `gmm_skew0_qwen3_g128_m2048` | `(128, 2048, 1536, 2048)` | `729.9 us` | `424.4 us` | **1.72x** | `82.9%` | `444.7 us` | `584.5 us` | `76.1%` |
+Both **eager** (`bench_softfp8_ops.py`, which includes the synchronous `groupList.to(at::kCPU)` validation check inside `csrc/matmul/softfp8_w8a16_grouped_matmul/torch_adapter.cpp`) and **warm `NPUGraph` replay** (10 captured calls/replay, where stream capture bypasses `groupList.to(at::kCPU)`) are reported below to isolate the eager D2H validation cost:
 
-## 6. End-to-End (E2E) Model Benchmark & Accuracy
+| Case | `(G, M, N, K)` | Warm Eager BF16 / FP8 (`% BF16`) | L2-Cold Eager BF16 | L2-Cold Eager FP8 | L2-Cold `% BF16` | Warm `NPUGraph` BF16 / FP8 (`% BF16`) | Eager Sync Delta | Acc |
+| --- | --- | --- | ---: | ---: | ---: | --- | ---: | :---: |
+| `gmm_dec_g16_m8_4096` | `(16, 128, 4096, 4096)` | `339.6 / 585.1 us` (`58.0%`) | `430.6 us` | `633.5 us` | `68.0%` | `329.1 / 445.0 us` (`74.0%`) | `+130.6 us` | PASS |
+| `gmm_dec_g32_m8_4096_7168` | `(32, 256, 4096, 7168)` | `1243.0 / 1568.7 us` (`79.2%`) | `1383.5 us` | `1636.9 us` | `84.5%` | `1227.5 / 1418.3 us` (`86.5%`) | `+129.3 us` | skip (`size_limit`) |
+| `gmm_dec_qwen3_g128_m4_1536_2048` | `(128, 512, 1536, 2048)` | `587.1 / 783.4 us` (`74.9%`) | `672.8 us` | `817.9 us` | `82.3%` | `567.9 / 644.4 us` (`88.1%`) | `+160.5 us` | PASS |
+| `gmm_pre_g8_m256_4096` | `(8, 2048, 4096, 4096)` | `355.4 / 446.1 us` (`79.7%`) | `533.8 us` | **`541.0 us`** | **98.7%** | `332.8 / 387.9 us` (`85.8%`) | `+67.2 us` | PASS |
+| `gmm_pre_g16_m256_4096_2048` | `(16, 4096, 4096, 2048)` | `364.4 / 448.9 us` (`81.2%`) | `528.1 us` | **`514.6 us`** | **102.6%** | `342.6 / 315.7 us` (**108.5%**) | `+258.4 us` | PASS |
+| `gmm_pre_g32_m128_4096_7168` | `(32, 4096, 4096, 7168)` | `1298.2 / 1692.0 us` (`76.7%`) | `1615.8 us` | `1818.5 us` | `88.9%` | `1283.0 / 1605.7 us` (`79.9%`) | `+144.9 us` | skip (`size_limit`) |
+| `gmm_pre_qwen3_g128_m64_1536_2048` | `(128, 8192, 1536, 2048)` | `600.9 / 798.6 us` (`75.2%`) | `745.2 us` | `855.7 us` | `87.1%` | `609.9 / 700.6 us` (`87.1%`) | `+152.6 us` | PASS |
+| `gmm_skew_g16_m2048_4096` | `(16, 2048, 4096, 4096)` | `477.8 / 640.0 us` (`74.7%`) | `672.2 us` | **`732.2 us`** | **91.8%** | `473.2 / 561.4 us` (`84.3%`) | `+144.2 us` | PASS |
+| `gmm_skew_g32_m4096_4096_7168` | `(32, 4120, 4096, 7168)` | `1765.6 / 2099.1 us` (`84.1%`) | `1923.8 us` | `2340.4 us` | `82.2%` | `1733.2 / 2104.0 us` (`82.4%`) | `+165.9 us` | skip (`size_limit`) |
+| `gmm_skew_g33_m512_4096_7168` | `(33, 512, 4096, 7168)` | `1268.8 / 1575.6 us` (`80.5%`) | `1423.3 us` | `1690.9 us` | `84.2%` | `1264.4 / 1490.1 us` (`84.9%`) | `+118.3 us` | skip (`size_limit`) |
+| `gmm_skew0_g32_m2048_4096` | `(32, 2048, 4096, 4096)` | `291.0 / 465.8 us` (`62.5%`) | `477.0 us` | `565.1 us` | `84.4%` | `265.1 / 399.5 us` (`66.4%`) | `+93.3 us` | skip (`size_limit`) |
+| `gmm_skew0_qwen3_g128_m2048` | `(128, 2048, 1536, 2048)` | `345.6 / 513.0 us` (`67.4%`) | `437.3 us` | `580.0 us` | `75.4%` | `355.7 / 397.6 us` (`89.5%`) | `+161.6 us` | PASS |
 
-Both models were benchmarked at identical parallel configurations on `Ascend910_9382` using `benchmark/softfp8/bench_softfp8_e2e.py` (which supports streaming multi-die `TP` sharding via HCCL and `StaticCache` + `torch.npu.NPUGraph` decode capture/replay identically for BF16 and Soft-FP8).
+## 6. End-to-End (E2E) Model Benchmark & Accuracy (Current Public ACLNN APIs)
 
-### 6.1 `Qwen3-30B-A3B` MoE (Full 48/48 layers, 128 experts, top-8, `TP = 2`)
+Both models were re-benchmarked directly through `sgl_kernel_npu.operators.matmul` on `Ascend910_9382` using `benchmark/softfp8/bench_softfp8_e2e.py`. Decode mode (`npu_graph_autoregressive` vs `eager`) is recorded per variant and batch size, and `% of BF16` ratios are computed only when BF16 and Soft-FP8 execute in the same decode mode.
 
-Exercises both `softfp8_w8a16_grouped_matmul` (all 128 MoE experts across all 48 layers, vs `torch_npu.npu_grouped_matmul`) and `softfp8_w8a16_matmul` (fused QKV and row-parallel O projections with HCCL `all_reduce`). NPU HBM usage dropped from **29.03 GB/rank to 15.11 GB/rank (-48.0%)**. Every prefill and decode regime reached **93.1%–102.7% of BF16**.
+### 6.1 `Qwen3-30B-A3B` MoE (Full 48/48 layers, 128 experts, top-8, `TP = 2`, eager)
 
-| Regime | BF16 Throughput | Soft-FP8 Throughput | `% of BF16` |
-| --- | ---: | ---: | ---: |
-| Prefill `(B=1, S=512)` | `3,901.5 tok/s` | **`3,842.0 tok/s`** | **98.5%** |
-| Prefill `(B=1, S=1024)` | `6,636.4 tok/s` | **`6,181.3 tok/s`** | **93.1%** |
-| Prefill `(B=1, S=2048)` | `8,981.4 tok/s` | **`8,510.1 tok/s`** | **94.8%** |
-| Decode `(B=1)` | `9.5 tok/s` | **`9.3 tok/s`** | **97.9%** |
-| Decode `(B=8)` | `75.1 tok/s` | **`75.1 tok/s`** | **100.0%** |
-| Decode `(B=16)` | `147.8 tok/s` | **`145.0 tok/s`** | **98.1%** |
-| Decode `(B=32)` | `291.4 tok/s` | **`299.3 tok/s`** | **102.7%** |
+Exercises both `softfp8_w8a16_grouped_matmul` (all 128 MoE experts across all 48 layers, vs `torch_npu.npu_grouped_matmul`) and `softfp8_w8a16_matmul` (fused QKV and row-parallel O projections with HCCL `all_reduce`). NPU HBM usage dropped from **29.03 GB/rank to 15.11 GB/rank (-48.0%)**.
 
-- **Accuracy:** Passage perplexity **BF16 `24.0932` vs Soft-FP8 `24.1380`** (`+0.19%`), passage logit cosine similarity **`0.9976`** (`93.6%` top-1 agreement), prompt next-token logit cosine **`0.9996`**, prompt top-1 match **`3/3`**, greedy generation match **`96/96` (100.0% exact token-for-token match)**.
+> **Impact of eager `groupList.to(at::kCPU)` validation:** In eager mode, all 48 layers invoke `softfp8_w8a16_grouped_matmul` twice per forward step (**96 synchronous D2H `groupList` validation checks per step**), adding `~21.5–38.0 ms` per step (`~220–395 us` per GMM call including stream drain). As a result, eager public-API throughput is **80.7%–91.3% of BF16** on prefill (`S = 2048` reaches **91.3%**) and **80.0%–83.7% of BF16** on decode (compared to `93.1%–102.7%` prior to adding eager `groupList.to(at::kCPU)` validation). When deployed inside graph-captured inference (`NPUGraph`), the D2H validation check is skipped during capture/replay.
 
-### 6.2 `Qwen2.5-7B` Dense (Full 28/28 layers, fused QKV + gate/up, `TP = 1`, `NPUGraph` decode)
+| Regime | Decode Mode (BF16 / FP8) | BF16 Throughput | Soft-FP8 Throughput | `% of BF16` |
+| --- | --- | ---: | ---: | ---: |
+| Prefill `(B=1, S=512)` | — | `3,670.6 tok/s` | `3,019.1 tok/s` | `82.3%` |
+| Prefill `(B=1, S=1024)` | — | `6,454.3 tok/s` | `5,208.3 tok/s` | `80.7%` |
+| Prefill `(B=1, S=2048)` | — | `8,983.4 tok/s` | **`8,203.5 tok/s`** | **91.3%** |
+| Decode `(B=1)` | `eager` / `eager` | `9.2 tok/s` | `7.7 tok/s` | `83.7%` |
+| Decode `(B=8)` | `eager` / `eager` | `73.7 tok/s` | `60.3 tok/s` | `81.8%` |
+| Decode `(B=16)` | `eager` / `eager` | `145.5 tok/s` | `116.4 tok/s` | `80.0%` |
+| Decode `(B=32)` | `eager` / `eager` | `289.5 tok/s` | `236.3 tok/s` | `81.6%` |
 
-Fuses `q/k/v` and `gate/up` and uses `StaticCache + torch.npu.NPUGraph` decode capture identically for both BF16 and Soft-FP8 (eliminating Python dispatch overhead). Memory dropped from **14.24 GB to 8.13 GB (-42.9%)**.
+- **Accuracy:** Passage perplexity **BF16 `24.0888` vs Soft-FP8 `23.9871`**, passage logit cosine similarity **`0.9977`** (`94.5%` top-1 agreement), prompt next-token logit cosine **`0.9996`**, prompt top-1 match **`3/3`**, greedy generation match **`96/96` (100.0% exact token-for-token match)**.
 
-| Regime | BF16 Throughput | Soft-FP8 Throughput | `% of BF16` |
-| --- | ---: | ---: | ---: |
-| Prefill `(B=1, S=512)` | `9,753.1 tok/s` | **`8,936.8 tok/s`** | **91.6%** |
-| Prefill `(B=1, S=1024)` | `13,113.2 tok/s` | `11,300.4 tok/s` | `86.2%` |
-| Prefill `(B=1, S=2048)` | `14,135.9 tok/s` | **`12,957.6 tok/s`** | **91.7%** |
-| Decode `(B=1, NPUGraph)` | `52.9 tok/s` | `42.1 tok/s` | `79.6%` |
-| Decode `(B=8, NPUGraph)` | `322.6 tok/s` | `270.6 tok/s` | `83.9%` |
-| Decode `(B=16, NPUGraph)` | `588.3 tok/s` | `511.8 tok/s` | `87.0%` |
-| Decode `(B=32, NPUGraph)` | `1,047.2 tok/s` | **`936.6 tok/s`** | **89.4%** |
+### 6.2 `Qwen2.5-7B` Dense (Full 28/28 layers, fused QKV + gate/up, `TP = 1`, `NPUGraph` autoregressive decode)
 
-- **Accuracy:** Passage perplexity **BF16 `23.2577` vs Soft-FP8 `23.1890`**, passage logit cosine similarity **`0.9992`** (`96.3%` top-1 agreement), prompt logit cosine **`0.9985`**, prompt top-1 match **`3/3`**.
+Fuses `q/k/v` and `gate/up` and uses `StaticCache + torch.npu.NPUGraph` autoregressive decode (updating `next_tok` and advancing `cur_pos` between every replay step) identically for both BF16 and Soft-FP8. Memory dropped from **14.24 GB to 8.13 GB (-42.9%)**.
+
+| Regime | Decode Mode (BF16 / FP8) | BF16 Throughput | Soft-FP8 Throughput | `% of BF16` |
+| --- | --- | ---: | ---: | ---: |
+| Prefill `(B=1, S=512)` | — | `9,843.2 tok/s` | **`9,646.7 tok/s`** | **98.0%** |
+| Prefill `(B=1, S=1024)` | — | `13,186.0 tok/s` | `11,148.5 tok/s` | `84.5%` |
+| Prefill `(B=1, S=2048)` | — | `14,135.7 tok/s` | **`12,738.4 tok/s`** | **90.1%** |
+| Decode `(B=1)` | `npu_graph_autoregressive` / `npu_graph_autoregressive` | `54.5 tok/s` | `45.1 tok/s` | `82.8%` |
+| Decode `(B=8)` | `npu_graph_autoregressive` / `npu_graph_autoregressive` | `351.0 tok/s` | `293.3 tok/s` | `83.6%` |
+| Decode `(B=16)` | `npu_graph_autoregressive` / `npu_graph_autoregressive` | `658.9 tok/s` | `565.1 tok/s` | `85.8%` |
+| Decode `(B=32)` | `npu_graph_autoregressive` / `npu_graph_autoregressive` | `1,255.2 tok/s` | `1,093.5 tok/s` | `87.1%` |
+
+- **Accuracy:** Passage perplexity **BF16 `23.2577` vs Soft-FP8 `23.1516`**, passage logit cosine similarity **`0.9992`** (`98.2%` top-1 agreement), prompt logit cosine **`0.9983`**, prompt top-1 match **`3/3`**, greedy generation match **`54/96` (`56.2%`)**.
 
 ## 7. Reproduction Commands
 
@@ -173,18 +185,25 @@ Fuses `q/k/v` and `gate/up` and uses `StaticCache + torch.npu.NPUGraph` decode c
 # 1. Build & install the wheel with softfp8_w8a16_matmul and softfp8_w8a16_grouped_matmul
 python3 setup.py --make-clean --arch-version 2201 \
   --ops softfp8_w8a16_matmul,softfp8_w8a16_grouped_matmul \
-  --artifact wheel --without-third-party -j 8
+  --artifact wheel --without-third-party -j 16
 python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
-# 2. Run public-interface accuracy tests
+# 2. Run public-interface tests:
+#    - Default selection (18 passed, 32 deselected via pytest.ini addopts = -m "not extra_checks")
 python3 -m pytest \
+  tests/python/operators/matmul/test_softfp8_w8a16_matmul.py \
+  tests/python/operators/matmul/test_softfp8_w8a16_grouped_matmul.py \
+  --impl=ascendc --impl-ref=torch_native --enable-perf=false -v -rs
+
+#    - Full suite including extra_checks (50 passed)
+python3 -m pytest -m "" \
   tests/python/operators/matmul/test_softfp8_w8a16_matmul.py \
   tests/python/operators/matmul/test_softfp8_w8a16_grouped_matmul.py \
   --impl=ascendc --impl-ref=torch_native --enable-perf=false -v -rs
 
 # 3. Run reproducible single-operator benchmarks (warm & L2-cold)
 python3 benchmark/softfp8/bench_softfp8_ops.py --out-json results_warm.json
-python3 benchmark/softfp8/bench_softfp8_ops.py --l2-cold --skip-acc --out-json results_cold.json
+python3 benchmark/softfp8/bench_softfp8_ops.py --l2-cold --out-json results_cold.json
 
 # 4. Run reproducible E2E benchmarks (Full 48L MoE on TP=2 & Full 28L Dense with NPUGraph)
 torchrun --nproc_per_node=2 benchmark/softfp8/bench_softfp8_e2e.py \

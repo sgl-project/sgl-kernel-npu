@@ -48,11 +48,11 @@ where $p_{-1} = 0$ and $p_g = \text{group\_list}[g]$. Empty groups ($p_g = p_{g-
 | --- | --- | --- | --- | --- |
 | Result | Tensor | `[M, N]` | BF16 | Newly allocated contiguous output tensor. |
 
-All input tensors must share the same device and be contiguous. `G`, `M`, `K`, and `N` must fit `uint32_t`, with `G >= 1`, `K >= 1`, and `N >= 1`. Expert prefix sums in `group_list` must stay within `[0, M]` in non-decreasing order with `group_list[G - 1] == M` (all zeros when `M == 0`). When `M == 0`, an empty `[0, N]` BF16 tensor is returned. `ascendc` requires an arch22 (2201) NPU and ND storage format.
+All input tensors must share the same device and be contiguous. `G`, `M`, `K`, and `N` must fit `uint32_t`, with `G >= 1`, `K >= 1`, and `N >= 1`. Expert prefix sums in `group_list` must stay within `[0, M]` in non-decreasing order with `group_list[G - 1] == M` (all zeros when `M == 0`). When `M == 0`, an empty `[0, N]` BF16 tensor is returned. `ascendc` requires an arch22 (2201) NPU and a base (non-fractal) storage format (such as `ND` or `NCHW`).
 
 ## ascendc backend
 
-The Torch adapter launches the bundled CANN/ACLNN operator on the current NPU stream. Host tiling selects the B-strip reuse or standard ping-pong schedule and workspace size from `(G, M, N, K)` and the device AIC core count. Active groups are scheduled in descending-M order (LPT) while skipping empty experts.
+The Torch adapter launches the bundled CANN/ACLNN operator on the current NPU stream. Host tiling selects the B-strip reuse or standard ping-pong schedule and workspace size from `(G, M, N, K)` and the device AIC core count. Empty experts are skipped in all paths; the cached B-strip reuse path (`G <= 512`) sorts active groups in descending-M order (LPT), the standard cached ping-pong path (`G <= 512`) schedules two buckets (heavy `M > 128` before light `0 < M <= 128`), and the `G > 512` fallback walks experts in group-index order.
 
 ## torch_native backend
 

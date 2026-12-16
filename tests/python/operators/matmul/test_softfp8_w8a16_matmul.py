@@ -144,3 +144,20 @@ def test_softfp8_w8a16_matmul_rejects_invalid_input(invalid):
 
     with pytest.raises((TypeError, ValueError, RuntimeError)):
         softfp8_w8a16_matmul(mat1, mat2, scale, out_dtype=out_dtype, impl=impl)
+
+
+@pytest.mark.extra_checks
+def test_softfp8_w8a16_matmul_accepts_base_format_from_4d_reshape():
+    from sgl_kernel_npu.operators.matmul import softfp8_w8a16_matmul
+
+    _, mat2, scale = generate_data((16, 256, 256))
+    # 4D NPU activations (e.g. attention outputs) carry ACL_FORMAT_NCHW after
+    # transpose().contiguous().reshape(); contiguous base formats must be accepted.
+    mat1_4d = torch.randn((1, 4, 16, 64), dtype=torch.bfloat16, device=mat2.device)
+    mat1 = mat1_4d.transpose(1, 2).contiguous().reshape(16, 256)
+    check_accuracy(
+        softfp8_w8a16_matmul,
+        args=(mat1, mat2, scale),
+        kwargs={"out_dtype": "bf16"},
+        standard=_ACCURACY_STANDARD,
+    )

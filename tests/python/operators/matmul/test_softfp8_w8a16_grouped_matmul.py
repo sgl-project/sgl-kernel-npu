@@ -185,7 +185,7 @@ def test_softfp8_w8a16_grouped_matmul_rejects_invalid_input(invalid):
 
     impl, _ = get_test_impls()
     require_test_impl(softfp8_w8a16_grouped_matmul, impl)
-    mat1, mat2, scale, group_list = generate_data((2, 3), 256, 256)
+    mat1, mat2, scale, group_list = generate_data((2, 2, 1), 256, 256)
     out_dtype = "bf16"
 
     if invalid == "rank":
@@ -205,16 +205,17 @@ def test_softfp8_w8a16_grouped_matmul_rejects_invalid_input(invalid):
     elif invalid == "group-list-length":
         group_list = group_list[:1].contiguous()
     elif invalid == "group-list-negative":
-        group_list = torch.tensor([-1, 5], dtype=torch.int64, device="npu")
+        group_list = torch.tensor([-1, 2, 5], dtype=torch.int64, device="npu")
     elif invalid == "group-list-decreasing":
-        group_list = torch.tensor([3, 2], dtype=torch.int64, device="npu")
+        # Interior decrease with valid final prefix sum equal to M=5.
+        group_list = torch.tensor([3, 2, 5], dtype=torch.int64, device="npu")
     elif invalid == "group-list-final-below-m":
-        group_list = torch.tensor([2, 4], dtype=torch.int64, device="npu")
+        group_list = torch.tensor([2, 3, 4], dtype=torch.int64, device="npu")
     elif invalid == "group-list-final-above-m":
-        group_list = torch.tensor([2, 6], dtype=torch.int64, device="npu")
+        group_list = torch.tensor([2, 4, 6], dtype=torch.int64, device="npu")
     elif invalid == "group-list-empty-m-nonzero":
         mat1 = mat1[:0].contiguous()
-        group_list = torch.tensor([0, 1], dtype=torch.int64, device="npu")
+        group_list = torch.tensor([0, 0, 1], dtype=torch.int64, device="npu")
     elif invalid == "noncontiguous-weight":
         mat2 = mat2.transpose(1, 2)
     elif invalid == "out-dtype":

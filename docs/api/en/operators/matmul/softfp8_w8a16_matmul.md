@@ -45,7 +45,7 @@ Weights are stored as raw FP8 E4M3FN bit patterns in `uint8` and scaled per `128
 | --- | --- | --- | --- | --- |
 | Result | Tensor | `[M, N]` | BF16 | Newly allocated contiguous output tensor. |
 
-All input tensors must share the same device and be contiguous. `M`, `K`, and `N` must fit `uint32_t`, with `K >= 1` and `N >= 1`. When `M == 0`, an empty `[0, N]` BF16 tensor is returned. `ascendc` requires an arch22 (2201) NPU and ND storage format.
+All input tensors must share the same device and be contiguous. `M`, `K`, and `N` must fit `uint32_t`, with `K >= 1` and `N >= 1`. When `M == 0`, an empty `[0, N]` BF16 tensor is returned. `ascendc` requires an arch22 (2201) NPU and a base (non-fractal) storage format (such as `ND` or `NCHW`).
 
 ## ascendc backend
 

@@ -601,7 +601,11 @@ def load_qwen3_moe_streaming(
     with torch.device("meta"):
         model = AutoModelForCausalLM.from_config(cfg, dtype=torch.bfloat16)
 
-    model.model.rotary_emb = type(model.model.rotary_emb)(config=cfg, device="npu")
+    rotary_cls = type(model.model.rotary_emb)
+    try:
+        model.model.rotary_emb = rotary_cls(config=cfg, device="npu")
+    except TypeError:
+        model.model.rotary_emb = rotary_cls(config=cfg).to("npu")
     model.model.embed_tokens.weight = nn.Parameter(
         load_tensor("model.embed_tokens.weight").to("npu"), requires_grad=False
     )
@@ -783,6 +787,7 @@ def bench_decode(
     torch.manual_seed(2000 + batch)
     prompt_ids = torch.randint(10, vocab_size - 10, (batch, prompt_len), device="npu")
 
+    fallback_reason = None
     if use_npu_graph:
         try:
             from transformers import StaticCache
@@ -820,6 +825,8 @@ def bench_decode(
             torch.npu.synchronize()
             g.replay()
             torch.npu.synchronize()
+            next_tok.copy_(static_out.logits[:, -1:, :].argmax(dim=-1))
+            cur_pos.add_(1)
 
             step_ms = []
             for _ in range(decode_steps):
@@ -829,13 +836,16 @@ def bench_decode(
                 g.replay()
                 e.record()
                 torch.npu.synchronize()
+                next_tok.copy_(static_out.logits[:, -1:, :].argmax(dim=-1))
+                cur_pos.add_(1)
                 step_ms.append(s.elapsed_time(e))
             del g, static_out, pkv
             step_ms.sort()
             med_ms = step_ms[len(step_ms) // 2]
             tok_s = batch / (med_ms * 1e-3)
-            return med_ms, tok_s
+            return med_ms, tok_s, "npu_graph_autoregressive", None
         except Exception as exc:
+            fallback_reason = str(exc)
             if not dist.is_initialized() or dist.get_rank() == 0:
                 print(f"  [NPUGraph fallback to eager for B={batch}: {exc}]")
 
@@ -863,7 +873,7 @@ def bench_decode(
     step_ms.sort()
     med_ms = step_ms[len(step_ms) // 2]
     tok_s = batch / (med_ms * 1e-3)
-    return med_ms, tok_s
+    return med_ms, tok_s, "eager", fallback_reason
 
 
 @torch.no_grad()
@@ -1001,16 +1011,18 @@ def main():
         for bs in decode_batches:
             if tp_size > 1:
                 dist.barrier()
-            ms, tps = bench_decode(
+            ms, tps, actual_mode, fallback_reason = bench_decode(
                 model, vocab_size, batch=bs, use_npu_graph=args.use_npu_graph
             )
             bench_data[mode]["decode"][bs] = {
                 "ms": round(ms, 3),
                 "tok_s": round(tps, 1),
+                "mode": actual_mode,
+                "fallback_reason": fallback_reason,
             }
             if is_main:
                 print(
-                    f"  Decode  B={bs:2d}      : {ms:7.2f} ms/step ({tps:8.1f} tok/s)"
+                    f"  Decode  B={bs:2d} [{actual_mode}]: {ms:7.2f} ms/step ({tps:8.1f} tok/s)"
                 )
 
     del model
@@ -1058,12 +1070,27 @@ def main():
             print(
                 f"{f'Prefill (B=1, S={sl})':28s} {b['tok_s']:10.1f} t/s {f['tok_s']:10.1f} t/s {pct:11.1f}%"
             )
+        decode_comparisons = {}
         for bs in decode_batches:
             b = bench_data["bf16"]["decode"][bs]
             f = bench_data["fp8"]["decode"][bs]
-            pct = 100.0 * f["tok_s"] / b["tok_s"]
+            same_mode = b["mode"] == f["mode"]
+            if same_mode:
+                pct = round(100.0 * f["tok_s"] / b["tok_s"], 2)
+                pct_str = f"{pct:11.1f}%"
+                label = f"Decode (B={bs}, {b['mode']})"
+            else:
+                pct = None
+                pct_str = f"N/A (mixed)"
+                label = f"Decode (B={bs}, {b['mode']} vs {f['mode']})"
+            decode_comparisons[bs] = {
+                "bf16_mode": b["mode"],
+                "fp8_mode": f["mode"],
+                "same_mode": same_mode,
+                "pct_of_bf16": pct,
+            }
             print(
-                f"{f'Decode  (B={bs})':28s} {b['tok_s']:10.1f} t/s {f['tok_s']:10.1f} t/s {pct:11.1f}%"
+                f"{label:28s} {b['tok_s']:10.1f} t/s {f['tok_s']:10.1f} t/s {pct_str:>12s}"
             )
         print("-" * 86)
         print(
@@ -1079,9 +1106,10 @@ def main():
             "num_layers": used_layers,
             "tp_size": tp_size,
             "fuse_projections": args.fuse_projections,
-            "use_npu_graph": args.use_npu_graph,
+            "requested_use_npu_graph": args.use_npu_graph,
             "device": torch.npu.get_device_name(0),
             "bench": bench_data,
+            "decode_comparisons": decode_comparisons,
             "accuracy": {
                 "ppl_bf16": round(eval_data["bf16"]["ppl"], 5),
                 "ppl_fp8": round(eval_data["fp8"]["ppl"], 5),

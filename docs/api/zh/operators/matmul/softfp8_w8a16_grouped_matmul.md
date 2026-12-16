@@ -48,11 +48,11 @@ $$
 | --- | --- | --- | --- | --- |
 | 结果 | Tensor | `[M, N]` | BF16 | 新分配的连续输出张量。 |
 
-所有输入张量必须位于同一设备且内存连续。`G`、`M`、`K`、`N` 需满足 `uint32_t` 范围且 `G >= 1`、`K >= 1`、`N >= 1`。`group_list` 中的专家前缀和必须单调非递减、位于 `[0, M]` 范围内且末项满足 `group_list[G - 1] == M`（当 `M == 0` 时全为 `0`）。当 `M == 0` 时返回空张量 `[0, N]`（BF16）。`ascendc` 后端要求运行在 arch22（2201）NPU 上且输入为 ND 存储格式。
+所有输入张量必须位于同一设备且内存连续。`G`、`M`、`K`、`N` 需满足 `uint32_t` 范围且 `G >= 1`、`K >= 1`、`N >= 1`。`group_list` 中的专家前缀和必须单调非递减、位于 `[0, M]` 范围内且末项满足 `group_list[G - 1] == M`（当 `M == 0` 时全为 `0`）。当 `M == 0` 时返回空张量 `[0, N]`（BF16）。`ascendc` 后端要求运行在 arch22（2201）NPU 上且输入为基础（非分形）存储格式（如 `ND`、`NCHW`）。
 
 ## ascendc 后端
 
-Torch adapter 在当前 NPU stream 上启动包内的 CANN/ACLNN 算子。Host tiling 根据 `(G, M, N, K)` 与设备 AIC 核数选择 B-strip 复用或标准 ping-pong 调度方案及工作区大小，内核跳过空专家并按 token 数降序（LPT）调度活跃专家。
+Torch adapter 在当前 NPU stream 上启动包内的 CANN/ACLNN 算子。Host tiling 根据 `(G, M, N, K)` 与设备 AIC 核数选择 B-strip 复用或标准 ping-pong 调度方案及工作区大小。各路径均跳过空专家；其中缓存型 B-strip 复用路径（`G <= 512`）按 token 数降序（LPT）调度活跃专家，标准缓存型 ping-pong 路径（`G <= 512`）按重/轻两桶（`M > 128` 优先于 `0 < M <= 128`）调度，而 `G > 512` 回退路径按组索引顺序遍历。
 
 ## torch_native 后端
 

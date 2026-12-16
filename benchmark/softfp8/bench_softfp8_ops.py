@@ -225,8 +225,13 @@ def main():
         )
 
         acc_str = "skip"
-        acc_ok = True
-        if not args.skip_acc and m * n <= 32_000_000 and k * n <= 80_000_000:
+        acc_ok = None
+        acc_skip_reason = None
+        if args.skip_acc:
+            acc_skip_reason = "skip_acc_flag"
+        elif m * n > 32_000_000 or k * n > 80_000_000:
+            acc_skip_reason = "size_limit"
+        else:
             out = softfp8_w8a16_matmul(a, w_u8, sc, "bf16")
             acc_ok, max_diff = check_accuracy_mm(a, w_fp8, sc, out)
             acc_str = "PASS" if acc_ok else f"FAIL({max_diff:.2g})"
@@ -253,6 +258,7 @@ def main():
                 "fp8_tflops": round(fp8_tf, 2),
                 "fp8_bw_gbs": round(fp8_bw, 2),
                 "acc_ok": acc_ok,
+                "acc_skip_reason": acc_skip_reason,
             }
         )
         del a, w_bf16, w_fp8, w_u8, sc
@@ -293,8 +299,13 @@ def main():
         )
 
         acc_str = "skip"
-        acc_ok = True
-        if not args.skip_acc and g * k * n <= 450_000_000:
+        acc_ok = None
+        acc_skip_reason = None
+        if args.skip_acc:
+            acc_skip_reason = "skip_acc_flag"
+        elif g * k * n > 450_000_000:
+            acc_skip_reason = "size_limit"
+        else:
             out = softfp8_w8a16_grouped_matmul(a, w_u8, sc, gl, "bf16")
             acc_ok, max_diff = check_accuracy_gmm(a, w_fp8, sc, gs, out)
             acc_str = "PASS" if acc_ok else f"FAIL({max_diff:.2g})"
@@ -323,6 +334,7 @@ def main():
                 "fp8_tflops": round(fp8_tf, 2),
                 "fp8_bw_gbs": round(fp8_bw, 2),
                 "acc_ok": acc_ok,
+                "acc_skip_reason": acc_skip_reason,
             }
         )
         del a, gl, w_bf16, w_fp8, w_u8, sc

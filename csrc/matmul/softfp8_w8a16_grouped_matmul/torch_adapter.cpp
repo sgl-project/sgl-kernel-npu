@@ -21,6 +21,13 @@
 
 namespace {
 
+bool is_base_format(const at::Tensor &tensor)
+{
+    const auto format = static_cast<aclFormat>(at_npu::native::get_npu_format(tensor));
+    return format == ACL_FORMAT_ND || format == ACL_FORMAT_NCL || format == ACL_FORMAT_NCHW ||
+           format == ACL_FORMAT_NHWC || format == ACL_FORMAT_NCDHW || format == ACL_FORMAT_NDHWC;
+}
+
 at::Tensor softfp8_w8a16_grouped_matmul(const at::Tensor &mat1, const at::Tensor &mat2, const at::Tensor &scale,
                                         const at::Tensor &groupList, const std::string &outDType)
 {
@@ -43,11 +50,8 @@ at::Tensor softfp8_w8a16_grouped_matmul(const at::Tensor &mat1, const at::Tensor
     TORCH_CHECK(groupList.dim() == 1, "groupList must be 1D [G], got ", groupList.dim(), "D");
     TORCH_CHECK(mat1.is_contiguous() && mat2.is_contiguous() && scale.is_contiguous() && groupList.is_contiguous(),
                 "mat1, mat2, scale and groupList must be contiguous");
-    TORCH_CHECK(at_npu::native::get_npu_format(mat1) == ACL_FORMAT_ND &&
-                    at_npu::native::get_npu_format(mat2) == ACL_FORMAT_ND &&
-                    at_npu::native::get_npu_format(scale) == ACL_FORMAT_ND &&
-                    at_npu::native::get_npu_format(groupList) == ACL_FORMAT_ND,
-                "mat1, mat2, scale and groupList must use ND storage format");
+    TORCH_CHECK(is_base_format(mat1) && is_base_format(mat2) && is_base_format(scale) && is_base_format(groupList),
+                "mat1, mat2, scale and groupList must use a base (non-fractal) storage format");
 
     const int64_t m = mat1.size(0);
     const int64_t k = mat1.size(1);
