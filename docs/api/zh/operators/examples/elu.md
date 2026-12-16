@@ -10,7 +10,7 @@
 Ascend C Kernel 仅声明 arch22，因此 arch35 上 `ascendc` 不可用。`auto` 是 `ascendc`
 的别名，不算独立实现；Ascend C 实现不可用时不会自动回退。
 请安装与设备架构匹配、且通过 `--ops elu` 选择了本算子的 wheel，构建方式见
-[构建安装说明](../../../../../python/sgl_kernel_npu/README.md)。
+[构建安装说明](../../../../build_zh.md)。
 
 ## 函数原型
 

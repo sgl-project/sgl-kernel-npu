@@ -20,11 +20,11 @@ def hc_mix(x, down, up, hc, hs, *, impl="auto"):
 
 ## Description
 
-HC sigmoid-gated mixing. Contiguous BF16 x[R,10240], down[320,10240], up[10240,320], hc=4, hs=2560. Returns BF16[R,2560], using FP32 projections and SiLU(x@down.T/4). auto selects the Triton/native hybrid.
+HC sigmoid-gated mixing. Contiguous BF16 x[R,10240], down[320,10240], up[10240,320], hc=4, hs=2560. Returns BF16[R,2560]. auto selects the Triton/native hybrid.
 
 All tensors are on the same NPU. Inputs are not modified; zero rows return empty output.
 
-Let `h = SiLU(x @ down.T / 4)` and `g = sigmoid(h @ up.T)`. Reshape x and g to `[R,4,2560]`; output `sum(g*x, dim=1)/4`. Intermediates are FP32; only the output rounds to BF16.
+Let `h = SiLU(x @ down.T / 4)` and `g = sigmoid(h @ up.T)`. Reshape x and g to `[R,4,2560]`; output `sum(g*x, dim=1)/4`.
 
 ## Parameters and return value
 
@@ -41,6 +41,8 @@ Let `h = SiLU(x @ down.T / 4)` and `g = sigmoid(h @ up.T)`. Reshape x and g to `
 | `output` | Tensor | [R,2560] | BF16 | Input device; contiguous, newly allocated. |
 
 ## triton
+
+The down projection multiplies BF16 `x` and `down.T` and returns FP32. The up projection multiplies the FP32 SiLU result by `up.T` cast to FP32. The mixed output is stored in BF16.
 
 Default implementation. Checks input metadata before launch. Supports graph capture and replay after in-place input updates.
 

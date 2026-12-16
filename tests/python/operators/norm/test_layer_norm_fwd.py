@@ -5,6 +5,8 @@ torch = pytest.importorskip("torch")
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.performance import check_performance
 
+sigmoid_perf_rows = [768]
+
 
 def generate_test_data(dtype, rows, gate, bias, contiguous=False):
     torch.npu.manual_seed(42)
@@ -153,3 +155,77 @@ def test_layer_norm_preallocated_output(dtype):
         rtol=0,
     )
     torch.testing.assert_close(x, x_before, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "rows,size,rms,dtype",
+    [
+        pytest.param(1, 32, False, torch.float32, id="grouped-layernorm"),
+        pytest.param(8192, None, True, torch.bfloat16, id="gated-rmsnorm-prefill"),
+    ],
+)
+def test_layer_norm_without_statistics(rows, size, rms, dtype):
+    from sgl_kernel_npu.operators.norm import layer_norm_fwd
+
+    x, weight, bias, z = generate_test_data(dtype, rows, True, not rms, True)
+    out = torch.empty_like(x)
+    executor = check_accuracy(
+        layer_norm_fwd,
+        args=(x, weight, bias, 1e-6),
+        kwargs={
+            "z": z,
+            "group_size": size,
+            "is_rms_norm": rms,
+            "out": out,
+            "return_stats": False,
+        },
+        mutable_kwargs=("out",),
+    )
+    actual, mean, rstd = executor()
+    assert actual is out
+    assert mean is None and rstd is None
+    check_performance(executor)
+
+
+@pytest.mark.parametrize(
+    "rows,norm_first,return_stats",
+    [
+        # Attention TP8 leaves six value heads per rank, each normalized over 128 features.
+        pytest.param(768, True, True, id="qwen3-8-flash-next-gdn-verify-b32-w4-h6"),
+        pytest.param(49152, True, True, id="qwen3-8-flash-next-gdn-prefill-t8192-h6"),
+        pytest.param(17, False, False, id="edge-sigmoid-before-norm-output-only"),
+    ],
+)
+def test_sigmoid_gated_rmsnorm(rows, norm_first, return_stats):
+    from sgl_kernel_npu.operators.norm import layer_norm_fwd
+
+    # The framework checks this flag before passing a sigmoid gate.
+    assert layer_norm_fwd.supports_sigmoid_gate
+    x, weight, _, z = generate_test_data(torch.bfloat16, rows, True, False, True)
+    executor = check_accuracy(
+        layer_norm_fwd,
+        args=(x, weight, None, 1e-6),
+        kwargs=dict(
+            z=z,
+            activation="sigmoid",
+            norm_before_gate=norm_first,
+            is_rms_norm=True,
+            return_stats=return_stats,
+        ),
+    )
+    if executor.accuracy_checked:
+        # Check the BF16 rounding boundary against the unfused gate formula.
+        gate = z.float().sigmoid()
+        values = x if norm_first else (x.float() * gate).to(x.dtype)
+        inv_rms = (values.float().square().mean(-1) + 1e-6).rsqrt()
+        expected = (values.float() * inv_rms[:, None] * weight.float()).to(x.dtype)
+        if norm_first:
+            expected = (expected.float() * gate).to(x.dtype)
+        out, mean, rstd = executor()
+        torch.testing.assert_close(out, expected, atol=0.008, rtol=0.008)
+        assert mean is None
+        if return_stats:
+            torch.testing.assert_close(rstd, inv_rms)
+        else:
+            assert rstd is None
+    check_performance(executor, enable_perf=rows in sigmoid_perf_rows)

@@ -13,6 +13,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from tests.python.operators.lora.sgemmc_test_utils import skip_cann_9_2_bf16_model_scale
 from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
@@ -244,6 +245,7 @@ def run_case(case, dtype, *, enable_perf=False):
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("case", MAIN_CASES)
 def test_sgemmc_expand(case, dtype):
+    skip_cann_9_2_bf16_model_scale(case, dtype, "sgemmc_expand")
     run_case(
         case,
         dtype,

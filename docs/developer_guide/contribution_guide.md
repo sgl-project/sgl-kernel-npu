@@ -12,7 +12,9 @@ cd sgl-kernel-npu
 git switch -c feature/new-operator
 ```
 
-Follow the [build and installation guide](https://github.com/sgl-project/sgl-kernel-npu/blob/main/python/sgl_kernel_npu/README.md) to prepare matching CANN, PyTorch, torch_npu, and backend dependencies. Build and install the package with your changes before testing, and confirm that tests load the code from that build. Use the target branch's `python/sgl_kernel_npu/README.md` for its specific build options.
+Prepare matching CANN, PyTorch, torch_npu, and backend dependencies using the [build and installation guide](../build.md). Build and install a wheel that includes your changes before running the tests.
+
+For native code built from this repository's `csrc/` directory, see the [ELU implementation walkthrough](ascendc_operator_tutorial.md) and the [CMake declaration reference](csrc_operator_cmake.md).
 
 ## 1. Define the Use Case and API
 
