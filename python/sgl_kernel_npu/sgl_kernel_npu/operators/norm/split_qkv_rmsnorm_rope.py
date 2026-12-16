@@ -36,10 +36,10 @@ def _split_qkv_rmsnorm_rope_triton_op(
     global _triton_fn
     if _triton_fn is None:
         from ...implementation.triton.norm.split_qkv_rmsnorm_rope import (
-            split_qkv_rmsnorm_rope,
+            _launch_split_qkv_rmsnorm_rope,
         )
 
-        _triton_fn = split_qkv_rmsnorm_rope
+        _triton_fn = _launch_split_qkv_rmsnorm_rope
     return _triton_fn(
         input,
         sin,
@@ -240,10 +240,10 @@ def _split_qkvgate_gemma_rmsnorm_rope_triton_op(
     global _gate_triton_fn
     if _gate_triton_fn is None:
         from ...implementation.triton.norm.split_qkv_rmsnorm_rope import (
-            split_qkvgate_gemma_rmsnorm_rope,
+            _launch_split_qkvgate_gemma_rmsnorm_rope,
         )
 
-        _gate_triton_fn = split_qkvgate_gemma_rmsnorm_rope
+        _gate_triton_fn = _launch_split_qkvgate_gemma_rmsnorm_rope
     return _gate_triton_fn(
         input,
         sin,
