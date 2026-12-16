@@ -22,11 +22,13 @@ def configure(config, jobs):
     config["python_bindings"] = config.get("python_bindings", True)
     if not isinstance(config["python_bindings"], bool):
         raise ValueError("python_bindings must be a boolean")
-    # DSL-only operators ship in the Python wheel, without vendor binaries.
-    arch = {"2201": "arch22", "3510": "arch35"}[config["arch_version"]]
-    dsl_ops = config.pop("dsl_ops", {}).get(arch, [])
-    config["python_ops"] = config["ops"] + dsl_ops
-    if "flash_kda" in dsl_ops:
+    # Keep native ops (including mHC) at the tested revision. FlashKDA only
+    # needs Python bindings on Arch35 and has no vendor binary to inspect.
+    config["python_ops"] = list(config["ops"])
+    if config["arch_version"] == "3510" and config.get("flash_kda_commit"):
+        if not re.fullmatch(r"[0-9a-f]{40}", config["flash_kda_commit"]):
+            raise ValueError("FlashKDA requires a full upstream commit SHA")
+        config["python_ops"].append("flash_kda")
         # Include the temporary schedule-reuse backport in the build cache key.
         patch = Path(__file__).with_name("flash_kda.patch")
         config["flash_kda_patch_sha256"] = hashlib.sha256(patch.read_bytes()).hexdigest()
@@ -182,12 +184,26 @@ def _isolate_mhc_pre_sinkhorn(source):
 
 
 def build(item, source, directory):
-    if "flash_kda_patch_sha256" in item:
-        patch = Path(__file__).resolve().with_name("flash_kda.patch")
-        run(["git", "apply", str(patch)], directory / "flash-kda.log", cwd=source)
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
     for index, command in enumerate(item["commands"]):
+        if "--torch_extension" in command and "flash_kda" in item.get("python_ops", ()):
+            # Only the isolated upstream build checkout is changed.
+            run(
+                [
+                    "git",
+                    "restore",
+                    "--source",
+                    item["flash_kda_commit"],
+                    "--worktree",
+                    "--",
+                    "attention/flash_kda",
+                ],
+                directory / "flash-kda-source.log",
+                cwd=source,
+            )
+            patch = Path(__file__).resolve().with_name("flash_kda.patch")
+            run(["git", "apply", patch], directory / "flash-kda.log", cwd=source)
         run(command, directory / ("build-{}.log".format(index)), cwd=source)
     # The pinned 9.1 build.sh has no --torch_extension option.
     if item["python_bindings"] and not any(

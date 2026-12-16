@@ -1,3 +1,6 @@
+Backport validated eager schedule reuse from zwqgkd/ops-transformer e292bccf.
+Remove this patch once the pinned CANN revision supports it.
+
 diff --git a/attention/flash_kda/op_dsl/arch35/flash_kda.py b/attention/flash_kda/op_dsl/arch35/flash_kda.py
 index 6cf2e695..92dfdfe0 100644
 --- a/attention/flash_kda/op_dsl/arch35/flash_kda.py

@@ -6,8 +6,8 @@
     "arch35": ["flash_mla", "flash_mla_metadata", "mhc_pre_sinkhorn", "mhc_post", "generic_block_sparse_attention", "generic_block_sparse_attention_metadata", "lightning_indexer_v2", "lightning_indexer_v2_metadata"]
   },
   "repository": "https://gitcode.com/cann/ops-transformer.git",
-  "commit": "4aaae74698d2fbc18d630807e2176df7ae95dd1f",
-  "dsl_ops": {"arch35": ["flash_kda"]},
+  "commit": "525196cfc19a1592d307bb8e8822f67085aafac5",
+  "flash_kda_commit": "4aaae74698d2fbc18d630807e2176df7ae95dd1f",
   "commands": [
     ["bash", "build.sh", "--pkg", "--soc={soc}", "--vendor_name={vendor_name}", "--ops={ops}", "-j{jobs}"],
     ["bash", "build.sh", "--torch_extension", "--ops={python_ops}", "--vendor_name={vendor_name}"]
@@ -17,7 +17,7 @@
   "additional_builds": [
     {
       "name": "sgl_ops_transformer_experimental",
-      "dsl_ops": {},
+      "flash_kda_commit": null,
       "commit": "53f5c56996be158b52579d9cdd484b54a38dfb64",
       "ops": {
         "arch22": ["compressor_v2", "mhc_pre_sinkhorn_v2"],
