@@ -124,8 +124,9 @@ Triton 要求其使用的 `per_query_seq_lens` 和预计算映射中的四个一
 
 使用 Triton 计算块分数，选块另行执行。
 融合选块分支使用 Triton，回退分支使用 `torch.topk`。
-`MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP` 控制每步处理的连续 KV 块数，
-默认 `1`，可选 `1/2/4`，其他整数值触发断言；它不改变算子语义。
+`MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP` 控制每步最多处理的连续 KV 块数，
+默认 `1`，可选 `1`、`2` 或 `4`，其他整数值触发断言。多页读取所需空间超出本地缓冲区预算时，
+Triton 会减少每步处理的块数。可见的 key 和块排序规则保持不变。
 
 公开入口会读取设备标量并产生同步，不能直接用于图捕获；提供 `qblock_mappings` 也不能消除全部同步。
 

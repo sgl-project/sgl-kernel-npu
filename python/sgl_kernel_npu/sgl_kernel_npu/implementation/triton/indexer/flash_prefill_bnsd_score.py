@@ -384,6 +384,13 @@ def flash_prefill_bnsd_score(
         "MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP must be one of 1/2/4, "
         f"got {blocks_per_step!r}"
     )
+    # Multi-page gathers need per-element K offsets. A 128 x 128 gather
+    # overflows UB on arch35, so cap it at the next smaller power-of-two
+    # tile. The single-page path uses a scalar page ID and needs no cap.
+    if blocks_per_step > 1:
+        page_elements = triton.next_power_of_2(head_dim) * page_size
+        while blocks_per_step > 1 and blocks_per_step * page_elements > 128 * 64:
+            blocks_per_step //= 2
 
     score = torch.full(
         (num_idx_heads, total_q, max_seqblock_k),

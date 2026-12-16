@@ -131,9 +131,10 @@ nonempty-query block selection.
 
 Triton computes block scores; block selection runs separately.
 The fused selection branch uses Triton; the fallback branch uses `torch.topk`.
-`MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP` sets the number of consecutive KV blocks processed
-per step. It defaults to `1`, accepts `1/2/4`, and asserts on other integer values; it does
-not change the operation semantics.
+`MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP` sets the maximum number of consecutive KV blocks
+per step. It defaults to `1` and accepts `1`, `2`, or `4`. Other integer values trigger an
+assertion. Triton reduces the number of blocks when a multi-page gather would exceed the
+local buffer budget. This does not change which keys are visible or how blocks are ranked.
 
 The public entry reads device scalars and synchronizes, so it cannot be used directly during
 graph capture. Supplying `qblock_mappings` does not remove all synchronization.

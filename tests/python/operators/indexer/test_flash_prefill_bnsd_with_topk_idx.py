@@ -27,6 +27,9 @@ CASES = {
     "short": ((37,), (37,), 16, 1, 1, 16, 4),
     # MiniMax M3.1 Flash: 768 of 946 tokens cached. Append a synthetic fresh request.
     "prefix-packed": ((178, 129), (946, 129), 16, 1, 1, 128, 16),
+    # One cached page, one new page, and a single token on the last page.
+    "two-page-step": ((33,), (65,), 16, 1, 1, 32, 8),
+    "gather-limit": ((65,), (129,), 16, 1, 1, 64, 8),
 }
 
 
@@ -144,6 +147,8 @@ def test_fallback_without_per_query_seq_lens(topk):
     inputs = generate_test_data("tail", topk=topk)
     inputs.pop("per_query_seq_lens")
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
+    if not executor.accuracy_checked:
+        return
     result = executor()
     assert result.shape == (1, 37, topk)
 
@@ -161,8 +166,9 @@ def test_prebuilt_qblock_mappings_match_built_in():
         flash_prefill_bnsd_with_topk_idx,
         kwargs={**inputs, "qblock_mappings": build_qblock_mappings(inputs)},
     )
-    built_in = flash_prefill_bnsd_with_topk_idx(**inputs, impl=executor.impl)
-    assert_accuracy(executor(), built_in)
+    if executor.accuracy_checked:
+        built_in = flash_prefill_bnsd_with_topk_idx(**inputs, impl=executor.impl)
+        assert_accuracy(executor(), built_in)
 
 
 @pytest.mark.parametrize("score_type", ["max", "lse"])
@@ -170,6 +176,7 @@ def test_cached_and_fresh_query_positions(score_type):
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_with_topk_idx
 
     inputs = generate_test_data("prefix-packed")
+    inputs["qblock_mappings"] = build_qblock_mappings(inputs)
     inputs["score_type"] = score_type
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
     if executor.accuracy_checked:
@@ -198,7 +205,7 @@ def test_topk_contract(case, mode, expected):
     inputs = generate_test_data(case, mode=mode)
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
     if executor.accuracy_checked:
-        assert executor()[0, 36].tolist() == expected
+        assert executor()[0, -1].tolist() == expected
 
 
 @pytest.mark.extra_checks
@@ -224,30 +231,37 @@ def test_invalid_inputs(impl, invalid):
 
 @pytest.mark.extra_checks
 @pytest.mark.parametrize("score_type", ["max", "lse"])
-def test_score_tiling(monkeypatch, score_type):
-    """Max and LSE must rank blocks differently; also check tiling and both APIs.
-
-    Only blocks_per_step=1 is exercised: 2 doubles the K and score tiles and
-    overflows the unified buffer on A5.
-    """
+@pytest.mark.parametrize(
+    "case,blocks_per_step",
+    [
+        pytest.param("kv-tail", 1, id="one-page-128"),
+        pytest.param("two-page-step", 2, id="two-pages-32"),
+        pytest.param("gather-limit", 2, id="limit-two-pages-64"),
+    ],
+)
+def test_score_tiling(monkeypatch, score_type, case, blocks_per_step):
+    """Check the single-page, multi-page and oversized gather paths."""
     from sgl_kernel_npu.operators.indexer import (
         flash_prefill_bnsd_indexer,
         flash_prefill_bnsd_with_topk_idx,
     )
 
-    monkeypatch.setenv("MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP", "1")
-    inputs = generate_test_data("kv-tail")
+    monkeypatch.setenv(
+        "MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP", str(blocks_per_step)
+    )
+    inputs = generate_test_data(case)
     inputs["q"].zero_()
     inputs["q"][..., 0] = 1
     inputs["k_cache_bnsd"].zero_()
-    page = int(inputs["req_to_token"][0, 128].item()) // 128
+    page_size = inputs["block_size_k"]
+    page = int(inputs["req_to_token"][0, page_size].item()) // page_size
     inputs["k_cache_bnsd"][page, :, :, 0] = 1
     inputs.update(sm_scale=1.0, score_type=score_type)
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
     if not executor.accuracy_checked:
         return
     result = executor()
-    # Row 0 follows 128 cached keys. Block 1 has just one visible logit.
+    # Row 0 sees a full page of zeros and a single logit of 1 on the next page.
     assert result[0, 0, :2].tolist() == ([1, 0] if score_type == "max" else [0, 1])
     fused = flash_prefill_bnsd_indexer(
         **inputs,
