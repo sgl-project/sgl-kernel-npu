@@ -43,6 +43,8 @@ struct TempLoopInfo {
     int32_t nextTokensPerBatch = 0;
 
     uint64_t actS1Size = 1ULL;  // TND场景下当前Batch循环处理的S1轴的大小
+    uint64_t actQPrefixSum = 0ULL;
+    uint64_t actKVPrefixSum = 0ULL;
     uint32_t tndCoreStartKVSplitPos;
     bool tndIsS2SplitCore;
 
@@ -80,6 +82,7 @@ private:
     static constexpr bool PAGE_ATTENTION = SFAT::pageAttention;
     static constexpr int TEMPLATE_MODE = SFAT::templateMode;
     static constexpr bool FLASH_DECODE = SFAT::flashDecode;
+    static constexpr bool HAS_ROPE = SFAT::hasRope;
     static constexpr SFA_LAYOUT LAYOUT_T = SFAT::layout;
     static constexpr SFA_LAYOUT KV_LAYOUT_T = SFAT::kvLayout;
 
@@ -103,7 +106,8 @@ private:
     static constexpr uint64_t kvHeadNum = 1ULL;
     static constexpr uint64_t headDim = 512ULL;
     static constexpr uint64_t headDimAlign = 512ULL;
-    static constexpr uint64_t headDimRope = 64ULL;
+    static constexpr uint64_t headDimRope = HAS_ROPE ? 64ULL : 0ULL;
+    static constexpr uint64_t kKvMergeHeadStride = HAS_ROPE ? 576ULL : 512ULL;
     static constexpr uint32_t msdIterNum = 2U;
 
     static constexpr uint32_t dbWorkspaceRatio = PRELOAD_NUM;
@@ -333,6 +337,17 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::GetActualSeqLen(uint32_t b
 {
     tempLoopInfo.curActualSeqLenOri = GetActualSeqLenKV(bIdx);
     tempLoopInfo.actS1Size = GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx);
+    if constexpr (LAYOUT_T == SFA_LAYOUT::TND) {
+        tempLoopInfo.actQPrefixSum = (bIdx == 0) ? 0ULL : static_cast<uint64_t>(actualSeqLengthsQGm.GetValue(bIdx - 1));
+    } else {
+        tempLoopInfo.actQPrefixSum = static_cast<uint64_t>(bIdx) * constInfo.qSeqSize;
+    }
+    if constexpr (KV_LAYOUT_T == SFA_LAYOUT::TND) {
+        tempLoopInfo.actKVPrefixSum =
+            (bIdx == 0) ? 0ULL : static_cast<uint64_t>(actualSeqLengthsKVGm.GetValue(bIdx - 1));
+    } else {
+        tempLoopInfo.actKVPrefixSum = static_cast<uint64_t>(bIdx) * constInfo.kvSeqSize;
+    }
 }
 
 template <typename SFAT>
@@ -488,8 +503,9 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::Init(
 
     if constexpr (TEMPLATE_MODE == V_TEMPLATE) {
         // s2  d+rope bufNum
-        kvMergeGm_.SetGlobalBuffer((__gm__ KV_T *)(workspace + offset + aiCoreIdx * 512 * 576 * 4 * sizeof(KV_T)));
-        offset += GetBlockNum() * 512 * 576 * 4 * sizeof(KV_T);
+        kvMergeGm_.SetGlobalBuffer(
+            (__gm__ KV_T *)(workspace + offset + aiCoreIdx * 512 * kKvMergeHeadStride * 4 * sizeof(KV_T)));
+        offset += GetBlockNum() * 512 * kKvMergeHeadStride * 4 * sizeof(KV_T);
 
         kvValidSizeGm_.SetGlobalBuffer(
             (__gm__ int32_t *)(workspace + offset + (aiCoreIdx * 2) * 128 * 4 * sizeof(int32_t)));
@@ -662,20 +678,10 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::CalcParams(uint32_t loop, 
     }
     info.isLastS2Loop = s2LoopIdx == tempLoopInfo.s2LoopTimes - 1;
     info.bn2IdxInCurCore = tempLoopInfo.bn2IdxInCurCore - 1;
-    uint64_t actualSeqQPrefixSum;
-    if constexpr (LAYOUT_T == SFA_LAYOUT::TND) {
-        actualSeqQPrefixSum = (info.bIdx <= 0) ? 0 : actualSeqLengthsQGm.GetValue(info.bIdx - 1);
-    } else {
-        actualSeqQPrefixSum = (info.bIdx <= 0) ? 0 : info.bIdx * constInfo.qSeqSize;
-    }
+    uint64_t actualSeqQPrefixSum = tempLoopInfo.actQPrefixSum;
     info.tndBIdxOffsetForQ = actualSeqQPrefixSum * constInfo.qHeadNum * headDim;
 
-    uint64_t actualSeqKVPrefixSum;
-    if constexpr (KV_LAYOUT_T == SFA_LAYOUT::TND) {
-        actualSeqKVPrefixSum = (info.bIdx <= 0) ? 0 : actualSeqLengthsKVGm.GetValue(info.bIdx - 1);
-    } else {
-        actualSeqKVPrefixSum = (info.bIdx <= 0) ? 0 : info.bIdx * constInfo.kvSeqSize;
-    }
+    uint64_t actualSeqKVPrefixSum = tempLoopInfo.actKVPrefixSum;
     info.tndBIdxOffsetForKV = actualSeqKVPrefixSum * constInfo.kvHeadNum * headDim;
 
     if (info.isFirstSInnerLoop) {
@@ -686,27 +692,27 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::CalcParams(uint32_t loop, 
         uint64_t tndBIdxRopeOffsetForK = actualSeqKVPrefixSum * constInfo.kvHeadNum * headDimRope;
         tensorBCoreOffset = info.tndBIdxOffsetForKV + info.n2Idx * headDim;
         tensorBRopeCoreOffset = tndBIdxRopeOffsetForK + info.n2Idx * headDimRope;
+        uint64_t s1TokenIdx = info.gS1Idx / constInfo.gSize;
         if (constInfo.sparseMode == 3) {
-            threshold = static_cast<int64_t>(tempLoopInfo.nextTokensPerBatch) + info.gS1Idx / constInfo.gSize + 1;
+            threshold = static_cast<int64_t>(tempLoopInfo.nextTokensPerBatch) + s1TokenIdx + 1;
         } else {
             threshold = tempLoopInfo.curActualSeqLenOri;
         }
         if constexpr (LAYOUT_T == SFA_LAYOUT::BSND) {  // B,S1,N2 K
             topKBaseOffset = info.bIdx * constInfo.qSeqSize * constInfo.kvHeadNum * constInfo.sparseBlockCount +
-                             info.gS1Idx / constInfo.gSize * constInfo.kvHeadNum * constInfo.sparseBlockCount +
+                             s1TokenIdx * constInfo.kvHeadNum * constInfo.sparseBlockCount +
                              info.n2Idx * constInfo.sparseBlockCount;
         } else if (LAYOUT_T == SFA_LAYOUT::TND) {  // T N2 K
-            topKBaseOffset = info.tndBIdxOffsetForQ / constInfo.gSize / constInfo.headDim * constInfo.kvHeadNum *
-                                 constInfo.sparseBlockCount +
-                             info.n2Idx * constInfo.sparseBlockCount +
-                             info.gS1Idx / constInfo.gSize * constInfo.kvHeadNum * constInfo.sparseBlockCount;
+            topKBaseOffset = (actualSeqQPrefixSum + s1TokenIdx) * constInfo.kvHeadNum * constInfo.sparseBlockCount +
+                             info.n2Idx * constInfo.sparseBlockCount;
         } else {  // B N2 S1 K
             topKBaseOffset = info.bIdx * constInfo.kvHeadNum * constInfo.qSeqSize * constInfo.sparseBlockCount +
                              info.n2Idx * constInfo.qSeqSize * constInfo.sparseBlockCount +
-                             info.gS1Idx / constInfo.gSize * constInfo.sparseBlockCount;
+                             s1TokenIdx * constInfo.sparseBlockCount;
         }
     }
     info.topKBaseOffset = topKBaseOffset;
+    info.topkQueryIdx = actualSeqQPrefixSum;
     info.threshold = threshold;
     info.tensorAOffset = tensorACoreOffset;
     info.tensorARopeOffset = tensorARopeCoreOffset;
