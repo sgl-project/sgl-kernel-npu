@@ -178,3 +178,61 @@ def test_fused_indexer_q_rejects_invalid_inputs():
     assert scale is None
     assert out.data_ptr() != q.data_ptr()
     assert torch.equal(out, q)
+
+
+@pytest.mark.parametrize(
+    "n_heads,is_neox_style,use_hadamard",
+    [
+        pytest.param(16, True, True, id="tok16-neox-hadamard"),
+        pytest.param(16, True, False, id="tok16-neox-no-hadamard"),
+        pytest.param(16, False, True, id="generic-interleave-hadamard"),
+        pytest.param(8, False, False, id="generic-non16-no-hadamard"),
+    ],
+)
+def test_fused_indexer_q_small_magnitude_fp16_scale(
+    n_heads, is_neox_style, use_hadamard
+):
+    """Small non-zero BF16 inputs must not underflow FP16 quantization scales to zero."""
+    from sgl_kernel_npu.operators.indexer import fused_indexer_q_rope_hadamard_quant
+
+    q, positions, cos_sin, hadamard = generate_test_data(4, n_heads)
+    # Row 0: sub-threshold non-zero (~3e-4) where raw scale < FP16 tiny, yet quantized INT8 stays non-zero.
+    # Row 1: tiny non-zero BF16 (~5e-7) whose raw FP32 scale (~1e-8 < 2^-25) underflows IEEE FP16 to 0.0 without clamping.
+    # Row 2: exact all-zero head (must fall back to scale == 1.0, quant == 0).
+    # Row 3+: normal magnitude heads.
+    q = q.clone()
+    q[0] = (q[0].float() * 3e-4).to(torch.bfloat16)
+    q[1] = (q[1].float() * 5e-7).to(torch.bfloat16)
+    q[2, 0].zero_()
+
+    h_arg = hadamard if use_hadamard else None
+    check_accuracy(
+        fused_indexer_q_rope_hadamard_quant,
+        args=(q, positions, cos_sin, h_arg),
+        kwargs={
+            "is_neox_style": is_neox_style,
+            "do_quant": True,
+            "scale_dtype": torch.float16,
+        },
+        standard=QUANT_STANDARD,
+    )
+
+    q_int8, q_scale = fused_indexer_q_rope_hadamard_quant(
+        q,
+        positions,
+        cos_sin,
+        h_arg,
+        is_neox_style=is_neox_style,
+        do_quant=True,
+        scale_dtype=torch.float16,
+        impl="triton",
+    )
+    fp16_tiny = torch.finfo(torch.float16).tiny
+    assert q_scale.dtype == torch.float16
+    assert torch.isfinite(q_scale).all()
+    assert (q_scale >= fp16_tiny).all()
+    assert (q_int8[0] != 0).any()
+    dequant_row0 = q_int8[0].float() * q_scale[0].float().unsqueeze(-1)
+    assert (dequant_row0 != 0).any()
+    assert torch.all(q_int8[2, 0] == 0)
+    assert q_scale[2, 0].item() == 1.0

@@ -287,9 +287,17 @@ def hadamard_quant_int8_bf16(
 
     xf = x_bf16.to(torch.float32)
     absmax = xf.abs().amax(dim=-1)
-    scale = torch.where(absmax > 0.0, absmax / 127.0, torch.ones_like(absmax))
+    finfo = torch.finfo(scale_dtype)
+    nonzero = absmax > 0.0
+    safe_absmax = torch.where(nonzero, absmax, torch.ones_like(absmax))
+    raw_scale = absmax / 127.0
+    clamped_scale = raw_scale.clamp(min=finfo.tiny, max=finfo.max)
+    in_range = (raw_scale >= finfo.tiny) & (raw_scale <= finfo.max)
+    scale = torch.where(nonzero, clamped_scale, torch.ones_like(absmax))
     inv = torch.where(
-        absmax > 0.0, 127.0 / absmax, torch.zeros_like(absmax)
+        nonzero,
+        torch.where(in_range, 127.0 / safe_absmax, 1.0 / clamped_scale),
+        torch.zeros_like(absmax),
     ).unsqueeze(-1)
     scaled = xf * inv
     rounded = torch.where(

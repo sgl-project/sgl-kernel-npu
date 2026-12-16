@@ -40,11 +40,11 @@ Fuses the DSA Lightning Indexer K-path preprocessing steps into a single operato
 
 1. **Normalization in FP32** across the 128 channels: either RMSNorm (`is_rms_norm=True`) or LayerNorm (`is_rms_norm=False`, with optional `norm_bias`), rounded to BF16.
 2. **Optional 64-dim partial RoPE** on the leading 64 channels in FP32 (NeoX split-half or interleaved even/odd layout), leaving the trailing 64 channels unchanged and rounding back to BF16.
-3. **Optional 128-point Hadamard transform** in BF16 (`k_rot @ H`) when `do_quant=True` and `hadamard` is provided, followed by **per-row symmetric INT8 dynamic quantization**:
+3. **Optional 128-point Hadamard transform** in BF16 (`k_rot @ H`) when `do_quant=True` and `hadamard` is provided, followed by **per-row symmetric INT8 dynamic quantization** (with non-zero scales clamped to $[s_{\min}, s_{\max}] = [\operatorname{finfo}(\text{scale\_dtype}).\text{tiny},\, \operatorname{finfo}(\text{scale\_dtype}).\text{max}]$ before quantizing):
 
 $$
 s_b = \begin{cases}
-\dfrac{\max_j |Y_{b,j}|}{127}, & \max_j |Y_{b,j}| > 0 \\
+\operatorname{clamp}\!\left(\dfrac{\max_j |Y_{b,j}|}{127},\, s_{\min},\, s_{\max}\right), & \max_j |Y_{b,j}| > 0 \\
 1, & \text{otherwise}
 \end{cases},
 \qquad
@@ -75,7 +75,7 @@ When `do_quant=False`, returns `(k_bf16, None)`. Inputs are not modified.
 | Return value | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
 | `k_out` | `torch.Tensor` | `[bs, 1, 128]` | `torch.int8` (`do_quant=True`) or `torch.bfloat16` | Newly allocated contiguous key tensor on the same device as `k_proj`. |
-| `k_scale` | `torch.Tensor` or `None` | `[bs]` or — | `scale_dtype` | Per-token symmetric quantization scales (`max_j |Y_{b,j}| / 127`, or `1` for all-zero rows), or `None` when `do_quant=False`. |
+| `k_scale` | `torch.Tensor` or `None` | `[bs]` or — | `scale_dtype` | Per-token symmetric quantization scales (`clamp(max_j |Y_{b,j}| / 127, s_min, s_max)`, or `1` for all-zero rows), or `None` when `do_quant=False`. |
 
 ## triton backend
 

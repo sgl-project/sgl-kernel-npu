@@ -194,3 +194,62 @@ def test_fused_indexer_k_rejects_invalid_inputs():
             is_neox_style=False,
             hadamard_is_prepared=True,
         )
+
+
+@pytest.mark.parametrize(
+    "use_hadamard,is_neox_style",
+    [
+        pytest.param(True, True, id="neox-hadamard"),
+        pytest.param(False, False, id="interleave-no-hadamard"),
+    ],
+)
+def test_fused_indexer_k_small_magnitude_fp16_scale(use_hadamard, is_neox_style):
+    """Small post-norm BF16 activations must not underflow FP16 scales to zero."""
+    from sgl_kernel_npu.operators.indexer import (
+        fused_indexer_k_norm_rope_hadamard_quant,
+    )
+
+    k_proj, norm_w, _, positions, cos_sin, hadamard = generate_test_data(19)
+    # With eps=1e-6 (rstd ~ 1e3 when ||k|| << sqrt(eps)), scaling k_proj by 3e-7 and 5e-10
+    # yields post-RMSNorm BF16 activations around ~3e-4 and ~5e-7 respectively.
+    k_proj = k_proj.clone()
+    k_proj[0] = (k_proj[0].float() * 3e-7).to(torch.bfloat16)
+    k_proj[1] = (k_proj[1].float() * 5e-10).to(torch.bfloat16)
+    k_proj[2].zero_()
+
+    h_arg = hadamard if use_hadamard else None
+    check_accuracy(
+        fused_indexer_k_norm_rope_hadamard_quant,
+        args=(k_proj, norm_w, None, 1e-6, positions, cos_sin, h_arg),
+        kwargs={
+            "is_rms_norm": True,
+            "is_neox_style": is_neox_style,
+            "do_quant": True,
+            "scale_dtype": torch.float16,
+        },
+        standard=QUANT_STANDARD,
+    )
+
+    k_int8, k_scale = fused_indexer_k_norm_rope_hadamard_quant(
+        k_proj,
+        norm_w,
+        None,
+        1e-6,
+        positions,
+        cos_sin,
+        h_arg,
+        is_rms_norm=True,
+        is_neox_style=is_neox_style,
+        do_quant=True,
+        scale_dtype=torch.float16,
+        impl="triton",
+    )
+    fp16_tiny = torch.finfo(torch.float16).tiny
+    assert k_scale.dtype == torch.float16
+    assert torch.isfinite(k_scale).all()
+    assert (k_scale >= fp16_tiny).all()
+    assert (k_int8[0] != 0).any()
+    dequant_row0 = k_int8[0, 0].float() * k_scale[0].float()
+    assert (dequant_row0 != 0).any()
+    assert torch.all(k_int8[2] == 0)
+    assert k_scale[2].item() == 1.0

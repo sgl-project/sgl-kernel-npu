@@ -36,11 +36,11 @@ def fused_indexer_q_rope_hadamard_quant(
 
 1. **64 维部分旋转位置编码（Partial RoPE）**：对每个 128 维 head 的前 64 维在 FP32 下执行旋转编码（支持 NeoX 前后对半切分与交错奇偶维两种布局），后 64 维保持透传，旋转结果舍入回 BF16。
 2. **可选 128 阶 Hadamard 变换**：当 `do_quant=True` 且传入 `hadamard` 时，在 BF16 下执行 `q_rot @ H`。
-3. **可选逐行对称 INT8 动态量化**：
+3. **可选逐行对称 INT8 动态量化**（非零行在量化前先将缩放因子夹断至 `scale_dtype` 的有限规范数范围 $[s_{\min}, s_{\max}] = [\operatorname{finfo}(\text{scale\_dtype}).\text{tiny},\, \operatorname{finfo}(\text{scale\_dtype}).\text{max}]$，防止小幅值非零 BF16 激活在 FP16 下下溢为 `0`）：
 
 $$
 s_{b,h} = \begin{cases}
-\dfrac{\max_j |Y_{b,h,j}|}{127}, & \max_j |Y_{b,h,j}| > 0 \\
+\operatorname{clamp}\!\left(\dfrac{\max_j |Y_{b,h,j}|}{127},\, s_{\min},\, s_{\max}\right), & \max_j |Y_{b,h,j}| > 0 \\
 1, & \text{其他}
 \end{cases},
 \qquad

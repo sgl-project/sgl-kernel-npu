@@ -11,6 +11,7 @@ import triton.language as tl
 from .indexer_utils import (
     BLOCK_M,
     HEAD_DIM,
+    compute_row_scale_and_inv,
     hadamard_3dot_bf16,
     normalize_hadamard_arg,
     quantize_int8_tile,
@@ -138,8 +139,7 @@ def _k_full_kernel(
         if APPLY_HADAMARD:
             v = hadamard_3dot_bf16(a_bf16, b_bf16, nope_bf16, h_ptr)
             absmax = tl.max(tl.abs(v), axis=1)
-            scale = tl.where(absmax > 0.0, absmax / 127.0, 1.0)
-            inv = tl.where(absmax > 0.0, 127.0 / absmax, 0.0)
+            scale, inv = compute_row_scale_and_inv(absmax, SCALE_IS_FP16)
             val = quantize_int8_tile(v, inv[:, None])
             tl.store(obase + offs_128[None, :], val, mask=mask[:, None])
         else:
@@ -152,8 +152,8 @@ def _k_full_kernel(
                 tl.maximum(tl.max(tl.abs(af), axis=1), tl.max(tl.abs(bf), axis=1)),
                 tl.max(tl.abs(nf), axis=1),
             )
-            scale = tl.where(absmax > 0.0, absmax / 127.0, 1.0)
-            inv_col = tl.where(absmax > 0.0, 127.0 / absmax, 0.0)[:, None]
+            scale, inv = compute_row_scale_and_inv(absmax, SCALE_IS_FP16)
+            inv_col = inv[:, None]
             tl.store(
                 obase + idx0[None, :],
                 quantize_int8_tile(af, inv_col),

@@ -36,11 +36,11 @@ Fuses the DSA Lightning Indexer Q-path preprocessing steps into a single operato
 
 1. **64-dim partial RoPE** on the leading 64 channels of each 128-dim head in FP32 (either NeoX split-half or interleaved even/odd pairs), leaving the trailing 64 channels unchanged and rounding rotary outputs to BF16.
 2. **Optional 128-point Hadamard transform** in BF16 (`q_rot @ H`) when `do_quant=True` and `hadamard` is provided.
-3. **Optional per-row symmetric INT8 dynamic quantization**:
+3. **Optional per-row symmetric INT8 dynamic quantization** (with non-zero scales clamped to the normal finite range $[s_{\min}, s_{\max}] = [\operatorname{finfo}(\text{scale\_dtype}).\text{tiny},\, \operatorname{finfo}(\text{scale\_dtype}).\text{max}]$ before quantizing so small non-zero BF16 rows cannot underflow FP16 scales to `0`):
 
 $$
 s_{b,h} = \begin{cases}
-\dfrac{\max_j |Y_{b,h,j}|}{127}, & \max_j |Y_{b,h,j}| > 0 \\
+\operatorname{clamp}\!\left(\dfrac{\max_j |Y_{b,h,j}|}{127},\, s_{\min},\, s_{\max}\right), & \max_j |Y_{b,h,j}| > 0 \\
 1, & \text{otherwise}
 \end{cases},
 \qquad
