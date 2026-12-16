@@ -43,7 +43,7 @@ The public entry point adds neither input validation nor contiguous copies. Trit
 
 ## triton backend
 
-- Each program reads up to 16 contiguous rows and reshapes the values at the original row width. Wider rows reduce the number of rows per program.
+- Each program loads up to 8 rows at their original width, normalizes each row, and writes the results contiguously. Wider rows reduce the number of rows per program.
 - Row sums and division use FP32. The final tile masks out missing rows. Empty inputs return without launching a kernel.
 - Tests include routing widths of 10 and 13 to cover non-power-of-two expert counts.
 

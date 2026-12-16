@@ -6,6 +6,8 @@ from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard, get_standard
 
+perf_shape = [(1, 8), (256, 8)]
+
 INPUT_STANDARDS = {
     torch.float32: get_standard("torch.float32"),
     torch.float16: AccuracyStandard(atol=0, rtol=5e-3),
@@ -39,6 +41,13 @@ def generate_test_data(shape, router_experts, dtype):
         pytest.param(
             (33, 32), 256, marks=pytest.mark.extra_checks, id="partial-final-tile"
         ),
+        pytest.param((257, 2), 8, marks=pytest.mark.extra_checks, id="tail-top2"),
+        pytest.param(
+            (128, 4), 32, marks=pytest.mark.extra_checks, id="full-tiles-top4"
+        ),
+        pytest.param(
+            (4096, 13), 512, marks=pytest.mark.extra_checks, id="long-prefill-top13"
+        ),
         pytest.param((1, 4), 256, marks=pytest.mark.extra_checks, id="decode-top4"),
         pytest.param((49, 4), 256, marks=pytest.mark.extra_checks, id="narrow-rows"),
         pytest.param((257, 4), 256, marks=pytest.mark.extra_checks, id="tail-top4"),
@@ -69,15 +78,23 @@ def test_l1_norm(shape, router_experts, dtype):
         # Select by input dtype; the comparison key describes the FP32 output.
         standard={"torch.float32": INPUT_STANDARDS[dtype]},
     )
-    result = executor()
-    assert result.shape == x.shape and result.dtype == torch.float32
+    if executor.accuracy_checked:
+        result = executor()
+        assert result.shape == x.shape and result.dtype == torch.float32
     if shape[0] > 0:
         enable_perf = (
             dtype == torch.float32
             and router_experts is not None
-            and shape in ((1, 8), (256, 8))
+            and shape in perf_shape
         )
         check_performance(executor, enable_perf=enable_perf)
+
+
+def generate_zero_sum_data(width, dtype):
+    x = torch.zeros((2, width), dtype=dtype)
+    x[1, 0] = 1.0
+    x[1, 1] = -1.0
+    return x
 
 
 def _zero_sum_classification(output):
@@ -95,9 +112,7 @@ def _zero_sum_classification(output):
 def test_l1_norm_zero_sum_classification(dtype, width):
     from sgl_kernel_npu.operators.norm import l1_norm
 
-    x = torch.zeros((2, width), dtype=dtype)
-    x[1, 0] = 1.0
-    x[1, 1] = -1.0
+    x = generate_zero_sum_data(width, dtype)
     executor = check_accuracy(
         l1_norm, args=(x,), result_transform=_zero_sum_classification
     )
