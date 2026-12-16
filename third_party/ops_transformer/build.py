@@ -22,7 +22,16 @@ def configure(config, jobs):
     config["python_bindings"] = config.get("python_bindings", True)
     if not isinstance(config["python_bindings"], bool):
         raise ValueError("python_bindings must be a boolean")
+    # DSL-only operators ship in the Python wheel, without vendor binaries.
+    arch = {"2201": "arch22", "3510": "arch35"}[config["arch_version"]]
+    dsl_ops = config.pop("dsl_ops", {}).get(arch, [])
+    config["python_ops"] = config["ops"] + dsl_ops
+    if "flash_kda" in dsl_ops:
+        # Include the temporary schedule-reuse backport in the build cache key.
+        patch = Path(__file__).with_name("flash_kda.patch")
+        config["flash_kda_patch_sha256"] = hashlib.sha256(patch.read_bytes()).hexdigest()
     values = dict(config, jobs=jobs or 8)
+    values["python_ops"] = ",".join(config["python_ops"])
     values["ops"] = ",".join(config["ops"])
     config["commands"] = [
         [arg.format(**values) for arg in command] for command in config["commands"]
@@ -42,15 +51,18 @@ def stage_python(wheel, item, package):
         upstream_package = "cann_ops_transformer"
     extract_python(wheel, upstream_package, destination)
     ops_root = destination / "ops"
+    python_ops = item.get("python_ops", item["ops"])
     modules = sorted(
         ".".join(path.parent.relative_to(ops_root).parts)
         for path in ops_root.glob("*/*/__init__.py")
-        if path.parent.name in item["ops"]
+        if path.parent.name in python_ops
     )
     if not modules:
         modules = sorted(
-            path.stem for path in ops_root.glob("*.py") if path.stem in item["ops"]
+            path.stem for path in ops_root.glob("*.py") if path.stem in python_ops
         )
+    if "flash_kda" in python_ops and "attention.flash_kda" not in modules:
+        raise RuntimeError("Missing FlashKDA Python bindings in ops-transformer wheel")
     if not modules:
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
@@ -170,6 +182,9 @@ def _isolate_mhc_pre_sinkhorn(source):
 
 
 def build(item, source, directory):
+    if "flash_kda_patch_sha256" in item:
+        patch = Path(__file__).resolve().with_name("flash_kda.patch")
+        run(["git", "apply", str(patch)], directory / "flash-kda.log", cwd=source)
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
     for index, command in enumerate(item["commands"]):
