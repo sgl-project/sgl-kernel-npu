@@ -1,9 +1,19 @@
 """FlashKDA prefill and scheduling for Ascend 950."""
 
+from functools import lru_cache
+from importlib import import_module
+
 import torch
 
 from ...utils.generation import Generation
 from ...utils.registry import get_impl_by_name, register_impl, register_operator
+
+
+@lru_cache(maxsize=1)
+def _load_forward():
+    return import_module(
+        "sgl_kernel_npu.implementation.cannbot-dsl.attention.flash_kda"
+    ).flash_kda_inference
 
 
 @register_impl(
@@ -17,10 +27,8 @@ from ...utils.registry import get_impl_by_name, register_impl, register_operator
     supported_generations={Generation.ARCH35},
 )
 def _forward(q, *args, **kwargs):
-    from ...._third_party.sgl_ops_transformer.ops import flash_kda
-
     with torch.npu.device(q.device), torch.inference_mode():
-        return flash_kda(q, *args, **kwargs)
+        return _load_forward()(q, *args, **kwargs)
 
 
 @register_impl(

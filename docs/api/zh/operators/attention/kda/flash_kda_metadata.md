@@ -4,7 +4,7 @@
 
 在推理模式之外创建偏移张量。同一次前向中，参数匹配的各层可复用原始张量。替换、修改或传入无版本计数的偏移或元数据时，eager 路径会重新回读并校验调度。无效调度可能触发 ValueError。
 
-已在 Ascend 950、CANN 9.2.0 和 `cannbot-dsl==0.8.5` 上验证。0.8.0 缺少 `from_tensor` 和 `cube_fill_l1_zero`。
+目标环境为 Ascend 950、CANN 9.2.0 和 `cannbot-dsl==0.8.5`。0.8.0 缺少 `from_tensor` 和 `cube_fill_l1_zero`。
 
 ```python
 from sgl_kernel_npu.operators.attention.kda import flash_kda_metadata

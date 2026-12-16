@@ -29,9 +29,6 @@ def configure(config, jobs):
         if not re.fullmatch(r"[0-9a-f]{40}", config["flash_kda_commit"]):
             raise ValueError("FlashKDA requires a full upstream commit SHA")
         config["python_ops"].append("flash_kda")
-        # Include the temporary schedule-reuse backport in the build cache key.
-        patch = Path(__file__).with_name("flash_kda.patch")
-        config["flash_kda_patch_sha256"] = hashlib.sha256(patch.read_bytes()).hexdigest()
     values = dict(config, jobs=jobs or 8)
     values["python_ops"] = ",".join(config["python_ops"])
     values["ops"] = ",".join(config["ops"])
@@ -202,8 +199,6 @@ def build(item, source, directory):
                 directory / "flash-kda-source.log",
                 cwd=source,
             )
-            patch = Path(__file__).resolve().with_name("flash_kda.patch")
-            run(["git", "apply", patch], directory / "flash-kda.log", cwd=source)
         run(command, directory / ("build-{}.log".format(index)), cwd=source)
     # The pinned 9.1 build.sh has no --torch_extension option.
     if item["python_bindings"] and not any(

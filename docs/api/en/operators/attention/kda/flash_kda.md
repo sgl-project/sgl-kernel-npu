@@ -2,11 +2,13 @@
 
 Inference only on ARCH35 with CANNBot DSL. Both `auto` and `cannbot_dsl` select the bundled ops-transformer implementation. No external ops-transformer package is needed.
 
+In eager TND inference with fused gating, the local host adapter checks the original schedule and launches the upstream staged or persistent kernel directly. Graph capture, other layouts, preprocessed gates and schedule misses use the upstream forward entry point.
+
 For packed TND, pass contiguous BF16 Q/K [T, Hq, 128] and V [T, Hv, 128], where Hv is a multiple of Hq and at most 96. The fused path takes raw G [T, Hv, 128] and beta [T, Hv] in BF16 or FP32, FP32 A_log [Hv] and optional FP32 dt_bias. Supply the original [schedule](flash_kda_metadata.md) and device offsets. Leave cu_seqlens_cpu unset.
 
 Returns BF16 output, optional FP32 final state [B, Hv, 128, 128], and optional BF16 chunk entry states. Disabled state outputs are None. For sequence i and zero-based chunk j, the TND state index is `cu_seqlens[i] // 64 + i + j`. Ignore unused slots.
 
-Tested on Ascend 950 with CANN 9.2.0 and `cannbot-dsl==0.8.5`. Version 0.8.0 lacks `from_tensor` and `cube_fill_l1_zero`.
+Target environment is Ascend 950 with CANN 9.2.0 and `cannbot-dsl==0.8.5`. Version 0.8.0 lacks `from_tensor` and `cube_fill_l1_zero`.
 
 ```python
 from sgl_kernel_npu.operators.attention.kda import flash_kda

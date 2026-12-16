@@ -15,36 +15,40 @@ _DSL = (
 
 
 @pytest.mark.parametrize("chunks", [False, True])
-@pytest.mark.parametrize("impl", ["auto", "cannbot_dsl"])
-def test_flash_kda_schedule(impl, chunks):
+@pytest.mark.parametrize("impl,tokens", [("auto", 96), ("cannbot_dsl", 4096)])
+def test_flash_kda_schedule(impl, tokens, chunks):
     from sgl_kernel_npu.operators.attention.kda import flash_kda, flash_kda_metadata
 
     require_test_impl(flash_kda, impl)
     require_test_impl(flash_kda_metadata, impl)
+    from sgl_kernel_npu._third_party.sgl_ops_transformer import ops
+
     backend = import_module(f"{_DSL}.flash_kda")
     with torch.inference_mode(False):
-        cu = torch.tensor([0, 65, 96], dtype=torch.int32, device="npu")
+        cu = torch.tensor([0, 65, tokens], dtype=torch.int32, device="npu")
     with torch.inference_mode():
         metadata = flash_kda_metadata(
-            cu, batch_size=2, nheads_qk=2, nheads_v=2, seqlens=96, impl=impl
+            cu, batch_size=2, nheads_qk=2, nheads_v=2, seqlens=tokens, impl=impl
         )
         assert not metadata.is_inference()
-        q, k, v, g = torch.randn(4, 96, 2, 128, device="npu", dtype=torch.bfloat16)
-        beta = torch.randn(96, 2, device="npu", dtype=torch.float32)
+        q, k, v, g = torch.randn(
+            4, tokens, 2, 128, device="npu", dtype=torch.bfloat16
+        )
+        beta = torch.randn(tokens, 2, device="npu", dtype=torch.float32)
         options = dict(
             cu_seqlens=cu,
             initial_state=torch.randn(2, 2, 128, 128, device="npu", dtype=torch.float32),
             A_log=torch.zeros(2, device="npu", dtype=torch.float32),
             output_final_state=True,
             return_intermediate_states=chunks,
-            impl=impl,
+            dt_bias=torch.zeros(256, device="npu", dtype=torch.float32),
         )
 
         def run(schedule):
-            return flash_kda(q, k, v, g, beta, schedule, **options)
+            return flash_kda(q, k, v, g, beta, schedule, impl=impl, **options)
 
         with patch.object(backend, "read_lengths", wraps=backend.read_lengths) as read:
-            expected = run(metadata.clone())
+            expected = ops.flash_kda(q, k, v, g, beta, metadata, **options)
             assert read.call_count == 1
             for _ in range(2):
                 out, final, states = run(metadata)
@@ -52,13 +56,16 @@ def test_flash_kda_schedule(impl, chunks):
                 torch.testing.assert_close(final, expected[1])
                 if chunks:
                     # Only compare valid entries, never uninitialized capacity.
-                    torch.testing.assert_close(states[:3], expected[2][:3])
+                    valid = 2 + (tokens - 65 + 63) // 64
+                    torch.testing.assert_close(states[:valid], expected[2][:valid])
                 else:
                     assert states is None
             assert read.call_count == 1
+            run(metadata.clone())
+            assert read.call_count == 2
             cu.add_(0)
             run(metadata)
-            assert read.call_count == 2
+            assert read.call_count == 3
 
 
 def test_flash_kda_metadata_tensor_identity():
@@ -66,6 +73,7 @@ def test_flash_kda_metadata_tensor_identity():
 
     require_test_impl(flash_kda_metadata, "auto")
     backend = import_module(f"{_DSL}.flash_kda")
+    host = import_module("sgl_kernel_npu.implementation.cannbot-dsl.attention.flash_kda")
     with torch.inference_mode(False):
         cu = torch.tensor([0, 64], dtype=torch.int32, device="npu")
         metadata = flash_kda_metadata(
@@ -75,7 +83,7 @@ def test_flash_kda_metadata_tensor_identity():
         cores = backend._device_block_num(cu)
 
         def lookup(m, offsets):
-            return backend._reuse_forward_schedule(
+            return host._reuse_forward_schedule(
                 m, spec, offsets, None, cu.device, cores
             )
 

@@ -4,7 +4,7 @@ Build an INT32 schedule for [flash_kda](flash_kda.md) before graph capture. Both
 
 Create offsets outside inference mode. Reuse the original tensors across matching layers in a forward. Eager calls fall back to reading and validating the schedule if offsets or metadata are replaced, unversioned or modified. Invalid schedules can raise ValueError.
 
-Tested on Ascend 950 with CANN 9.2.0 and `cannbot-dsl==0.8.5`. Version 0.8.0 lacks `from_tensor` and `cube_fill_l1_zero`.
+Target environment is Ascend 950 with CANN 9.2.0 and `cannbot-dsl==0.8.5`. Version 0.8.0 lacks `from_tensor` and `cube_fill_l1_zero`.
 
 ```python
 from sgl_kernel_npu.operators.attention.kda import flash_kda_metadata
