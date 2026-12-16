@@ -69,3 +69,7 @@ if [[ "${ACTUAL_TORCH}" != "${EXPECTED_TORCH}" ]]; then
     echo "torch version changed while installing TileLang: ${EXPECTED_TORCH} -> ${ACTUAL_TORCH}" >&2
     exit 1
 fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+echo "Running TileLang add-kernel smoke test"
+python3 "${SCRIPT_DIR}/smoke_test_tilelang_add.py"
