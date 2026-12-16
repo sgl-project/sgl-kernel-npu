@@ -2,6 +2,7 @@ name: PR Test - Kernel Operators (Ascend NPU)
 # Build one wheel per environment and share it across operator test groups.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - "csrc/**"
