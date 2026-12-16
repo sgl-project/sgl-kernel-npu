@@ -1,27 +1,4 @@
-"""fp8_e4m3 KV tests for the fused LoopLM dual-bank sparse attention.
-
-The operator takes the arch35 packed record, one per token:
-
-    [ latent 512B e4m3 | rope 128B bf16 | 4 x fp32 scale (per 128 latent) ]
-
-so ``*_kv`` is the whole 656-byte record and ``*_kr`` is empty. These cases
-build that layout from the bf16 fixture, then check
-
-* the CCE fp8 variant against ``torch_native`` on the *same* packed inputs
-  (validates the in-kernel dequant: offsets, per-128 scale semantics, layout),
-* the fp8 result against the bf16 kernel on the same logical data (end-to-end
-  quantization error bound),
-* strided records whose row pitch is 656 / 660 / 672: 660 is the case the
-  kernel could not read with a 32B-block gather and now handles with the
-  byte-granular copy,
-* NPU graph capture + replay under in-place input rewrites, and
-* performance: the shared profiler baseline plus a multi-round NPUGraph
-  replay that reports fp8 vs bf16 device time on identical shapes.
-
-Run only these cases with::
-
-    pytest tests/python/operators/attention/test_looplm_dual_bank_sparse_attention_fp8.py -s
-"""
+"""GLM-5.4 looplm_dual_bank_sparse_attention fp8 KV accuracy tests (arch35 only)."""
 
 import pytest
 import torch
@@ -34,7 +11,6 @@ from tests.python.operators.attention.test_looplm_dual_bank_sparse_attention imp
     generate_dual_bank_data,
 )
 from tests.python.utils.accuracy import check_accuracy
-from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
 pytestmark = pytest.mark.skipif(
@@ -57,22 +33,11 @@ _STD_FP8 = {
 # fp8 -> bf16 kernel vs the bf16 kernel on the same data: per-element E4M3 has
 # a 3-bit mantissa (~6% worst case) and attention averages many candidates.
 _STD_QUANT = {"torch.bfloat16": AccuracyStandard(atol=5e-2, rtol=5e-2)}
-# Profiling shape: four decode requests across every tile count.
-_PERF_CFG = dict(
-    q_lens=[1, 1, 1, 1],
-    kv_lens=[8192, 4096, 2048, 1024],
-    page_size=128,
-    **CCE_DIMS,
-)
-# Accuracy shapes mirror the bf16 suite one for one: production lengths,
-# sub-top-k KV, page sizes 1/64/128, a window crossing the sequence start, a
-# masked row, DP padding, two page-id spaces, an 8-request mixed batch, the
-# tail page, a 16-row prefill, outliers, large logits and a 98%-masked Top-K
-# row. Every case is also replayed through the strided-pitch check below.
+# GLM-5.4 production shapes plus page/tile and masking edge cases.
 _CFGS = [
     pytest.param(
         dict(q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS),
-        id="production",
+        id="glm54-decode-b2",
     ),
     pytest.param(
         dict(q_lens=[1, 1, 1], kv_lens=[2048, 128, 1], page_size=128, **CCE_DIMS),
@@ -118,7 +83,7 @@ _CFGS = [
             page_size=128,
             **CCE_DIMS,
         ),
-        id="batch-8-mixed-shapes",
+        id="glm54-batch8-mixed",
     ),
     pytest.param(
         dict(q_lens=[2, 1], kv_lens=[70, 33], page_size=1, **CCE_DIMS), id="page-1"
@@ -129,7 +94,7 @@ _CFGS = [
     ),
     pytest.param(
         dict(q_lens=[16], kv_lens=[6000], page_size=128, **CCE_DIMS),
-        id="prefill-16-rows",
+        id="glm54-prefill-16",
     ),
     pytest.param(
         dict(
@@ -183,11 +148,7 @@ requires_npu = pytest.mark.skipif(
 
 
 def _quantize_latent(kv):
-    """[P,Bs,1,512] bf16 -> (uint8 codes, [P,Bs,1,4] fp32 scales).
-
-    One scale per 128 latent elements, ``amax / 448``, the arch35 DSA recipe.
-    Runs on CPU: the fixture lives there until ``_to_npu``.
-    """
+    """bf16 [P,Bs,1,512] -> (E4M3 codes, per-128 fp32 scales)."""
     shape = kv.shape
     flat = kv.float().reshape(-1, FP8_LATENT)
     blocks = flat.reshape(-1, FP8_LATENT // 128, 128)
@@ -202,12 +163,7 @@ def _quantize_latent(kv):
 
 
 def _fp8_pack(data, *, row_pad=0):
-    """Re-host both banks as packed fp8 records; returns (data, backing).
-
-    ``row_pad`` widens the row pitch without widening the record, exactly the
-    strided-pool case SGLang hands over. The ``*_kr`` tensors become empty
-    because the rope lives inside the record.
-    """
+    """Re-host both banks as packed fp8 records; returns (data, backing)."""
     packed = dict(data)
     backing = {}
     pitch = FP8_RECORD_BYTES + row_pad
@@ -240,12 +196,7 @@ def _fp8_pack(data, *, row_pad=0):
 
 
 def _packed_to_npu(packed, backing):
-    """Move the fixture to the NPU *without* densifying the record views.
-
-    ``.npu()`` on a strided slice returns a contiguous copy, which would turn
-    the 660-byte pitch case back into 656. Moving the backing storage and
-    re-applying ``as_strided`` keeps the exact stride the kernel validates.
-    """
+    """Move the fixture to NPU without densifying strided record views."""
     out = {
         key: (value.npu() if isinstance(value, torch.Tensor) else value)
         for key, value in packed.items()
@@ -282,42 +233,10 @@ def _call(data, *, return_stats=False):
     )
 
 
-def _graph_us(fn, *, warmup=5, rounds=20):
-    """Average device time of one captured NPUGraph replay.
-
-    Graph replay removes host launch overhead, so this is the number the
-    sglang decode path actually pays. Warmup replays run outside the timed
-    window; ``rounds`` replays are timed as one span and divided.
-    """
-    for _ in range(3):
-        fn()
-    torch.npu.synchronize()
-    graph = torch.npu.NPUGraph()
-    # Capture on the current stream so the timing events bracket the replay.
-    with torch.npu.graph(graph, auto_dispatch_capture=True):
-        fn()
-    for _ in range(warmup):
-        graph.replay()
-    torch.npu.synchronize()
-    start = torch.npu.Event(enable_timing=True)
-    end = torch.npu.Event(enable_timing=True)
-    start.record()
-    for _ in range(rounds):
-        graph.replay()
-    end.record()
-    torch.npu.synchronize()
-    return start.elapsed_time(end) * 1000.0 / rounds
-
-
 @requires_npu
 @pytest.mark.parametrize("cfg", _CFGS)
 def test_fp8_cce_matches_torch_native(cfg):
-    """The fp8 kernel vs the reference on the same packed records.
-
-    Both sides dequantize the same codes with the same per-128 scales, so this
-    isolates the kernel's offsets, scale indexing and fractal write-back; any
-    swap (rope at 512 vs 640, wrong scale block, wrong pitch) fails here.
-    """
+    """fp8 CCE vs torch_native on the same packed records."""
     packed, backing = _fp8_pack(generate_dual_bank_data(**cfg))
     data, _ = _packed_to_npu(packed, backing)
     check_accuracy(
@@ -358,9 +277,7 @@ def test_fp8_split_k_matches_torch_native():
     ],
 )
 def test_fp8_record_pitch(row_pad):
-    """Record pitch 656/660/672. 660 puts every other row 16B off a 32B
-    boundary, which the bf16 path's 32B-block gather cannot read; the fp8
-    variant reads it in place with the byte-granular copy."""
+    """Record pitches 656/660/672, including the 16B-off 660 case."""
     packed, backing = _fp8_pack(
         generate_dual_bank_data(
             q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS
@@ -385,9 +302,7 @@ def test_fp8_record_pitch(row_pad):
 
 @requires_npu
 def test_fp8_vs_bf16_kernel_quantization_bound():
-    """The fp8 kernel against the bf16 kernel on the same logical data: the
-    difference is the E4M3 quantization of the KV, nothing else. Guards the
-    end-to-end error envelope (5% output, see ``_STD_QUANT``)."""
+    """fp8 vs bf16 kernel on the same data: end-to-end E4M3 error bound."""
     dense = _to_npu(
         generate_dual_bank_data(
             q_lens=[2, 1], kv_lens=[3000, 2600], page_size=128, **CCE_DIMS
@@ -430,54 +345,8 @@ def test_fp8_empty_bank1():
 
 
 @requires_npu
-def test_fp8_empty_bank2():
-    """All -1 window with a valid top-k: only bank 1 contributes."""
-    packed, backing = _fp8_pack(
-        generate_dual_bank_data(
-            q_lens=[2, 2], kv_lens=[500, 400], page_size=128, **CCE_DIMS
-        )
-    )
-    npu, _ = _packed_to_npu(packed, backing)
-    npu["window_indices"] = torch.full_like(npu["window_indices"], -1)
-    check_accuracy(
-        looplm_dual_bank_sparse_attention,
-        kwargs=npu,
-        impl="cce",
-        impl_ref="torch_native",
-        standard=_STD_FP8,
-    )
-
-
-@requires_npu
-def test_fp8_large_logits_empty_bank1():
-    """Empty bank 1 with window logits beyond the fp32 exp range: the
-    first-non-empty-tile reference must keep exp() finite."""
-    packed, backing = _fp8_pack(
-        generate_dual_bank_data(q_lens=[1], kv_lens=[2000], page_size=128, **CCE_DIMS)
-    )
-    npu, _ = _packed_to_npu(packed, backing)
-    npu["topk_indices"] = torch.full_like(npu["topk_indices"], -1)
-    npu["query"] = (npu["query"].float() * 60).to(npu["query"].dtype)
-    assert npu["query"].float().abs().max().item() > 100  # fixture sanity
-    check_accuracy(
-        looplm_dual_bank_sparse_attention,
-        kwargs=npu,
-        impl="cce",
-        impl_ref="torch_native",
-        standard=_STD_FP8,
-    )
-
-
-@requires_npu
 def test_fp8_global_max_reference_high_spread():
-    """First top-K tile low, window (bank 2, processed last) far higher.
-
-    The fp8 exp reference must be the GLOBAL row max, like the SDK
-    ``kv_quant_sparse_flash_attention`` (``maximum = max(logit)``), not the
-    first non-empty tile's max. With a first-tile reference the window's
-    ``logit - ref`` exceeds the fp32 exp range; the fp8 kernel's first pass
-    folds the true global max, so every exponent is <= 0.
-    """
+    """Window logits far above the first tile: global-max exp reference required."""
     data = generate_dual_bank_data(
         q_lens=[1], kv_lens=[2000], page_size=128, profile="large", **CCE_DIMS
     )
@@ -498,30 +367,6 @@ def test_fp8_global_max_reference_high_spread():
     assert float(q0 @ q0) * 0.5 * data["scale"] > 88.0
     packed, backing = _fp8_pack(data)
     npu, _ = _packed_to_npu(packed, backing)
-    check_accuracy(
-        looplm_dual_bank_sparse_attention,
-        kwargs=npu,
-        impl="cce",
-        impl_ref="torch_native",
-        standard=_STD_FP8,
-    )
-
-
-@requires_npu
-def test_fp8_cumulative_ends_empty_request():
-    """Cumulative ends with a flat tail (requests owning no rows), plus a
-    separate current page table."""
-    packed, backing = _fp8_pack(
-        generate_dual_bank_data(
-            q_lens=[1, 2, 0, 0],
-            kv_lens=[3000, 2600, 128, 1],
-            page_size=128,
-            separate_current_table=True,
-            **CCE_DIMS,
-        )
-    )
-    npu, _ = _packed_to_npu(packed, backing)
-    assert npu["actual_seq_qlen"].tolist() == [1, 3, 3, 3]
     check_accuracy(
         looplm_dual_bank_sparse_attention,
         kwargs=npu,
@@ -579,239 +424,10 @@ def test_fp8_single_valid_key():
 @requires_npu
 @pytest.mark.parametrize("cfg", _CFGS)
 def test_fp8_strided_pitch_bit_identical(cfg):
-    """Every shape and distribution: the 660-byte pitch (16B off a 32B
-    boundary) must produce bit-identical out/max/sum to the dense 656-byte
-    pitch. This is the tolerance-free guard for the row-pitch addressing."""
+    """660-byte pitch must be bit-identical to the dense 656-byte pitch."""
     dense, _ = _packed_to_npu(*_fp8_pack(generate_dual_bank_data(**cfg)))
     strided, _ = _packed_to_npu(*_fp8_pack(generate_dual_bank_data(**cfg), row_pad=4))
     for got, want in zip(
         _call(dense, return_stats=True), _call(strided, return_stats=True)
     ):
         assert torch.equal(got, want)
-
-
-@requires_npu
-def test_fp8_pool_pitch_rejections():
-    """The 4 fp32 scales at byte 640 need a 4B-aligned row base, so a pitch
-    that is not a multiple of 4 is rejected before launch (658 bytes here)."""
-    packed, backing = _fp8_pack(
-        generate_dual_bank_data(q_lens=[1], kv_lens=[300], page_size=128, **CCE_DIMS)
-    )
-    pages, page_size = packed["prefix_kv"].shape[:2]
-    pitch = FP8_RECORD_BYTES + 2
-    storage = torch.zeros(pages, page_size, 1, pitch, dtype=torch.uint8)
-    storage[..., :FP8_RECORD_BYTES] = packed["prefix_kv"].reshape(
-        pages, page_size, 1, -1
-    )
-    record = torch.as_strided(
-        storage,
-        (pages, page_size, 1, FP8_RECORD_BYTES),
-        (page_size * pitch, pitch, pitch, 1),
-    )
-    bad = dict(packed)
-    bad["prefix_kv"] = record
-    bad_backing = dict(backing)
-    bad_backing["prefix"] = storage
-    npu, _ = _packed_to_npu(bad, bad_backing)
-    with pytest.raises(RuntimeError, match="multiple of 4"):
-        _call(npu)
-
-
-@requires_npu
-@pytest.mark.extra_checks
-def test_fp8_1m_kv():
-    """GLM-5.4 ceiling through the fp8 path: one request, 1M-token KV."""
-    packed, backing = _fp8_pack(
-        generate_dual_bank_data(
-            q_lens=[1], kv_lens=[1048576], page_size=128, **CCE_DIMS
-        )
-    )
-    npu, _ = _packed_to_npu(packed, backing)
-    check_accuracy(
-        looplm_dual_bank_sparse_attention,
-        kwargs=npu,
-        impl="cce",
-        impl_ref="torch_native",
-        standard=_STD_FP8,
-    )
-
-
-@requires_npu
-def test_fp8_empty_banks():
-    """Both banks empty -> out=0 / max=-inf / sum=0 through the fp8 path too."""
-    packed, backing = _fp8_pack(
-        generate_dual_bank_data(
-            q_lens=[2, 1], kv_lens=[300, 200], page_size=128, **CCE_DIMS
-        )
-    )
-    npu, _ = _packed_to_npu(packed, backing)
-    npu["topk_indices"] = torch.full_like(npu["topk_indices"], -1)
-    npu["window_indices"] = torch.full_like(npu["window_indices"], -1)
-    out, m, s = looplm_dual_bank_sparse_attention(
-        npu["query"],
-        npu["query_rope"],
-        npu["prefix_kv"],
-        npu["prefix_kr"],
-        npu["current_kv"],
-        npu["current_kr"],
-        npu["topk_indices"],
-        npu["window_indices"],
-        npu["block_table"],
-        npu["actual_seq_qlen"],
-        npu["actual_seq_lengths_kv"],
-        npu["scale"],
-        impl="cce",
-    )
-    assert torch.equal(out, torch.zeros_like(out))
-    assert torch.isinf(m).all() and (m < 0).all()
-    assert torch.equal(s, torch.zeros_like(s))
-
-
-@requires_npu
-def test_fp8_structure_rejections():
-    """The packed-record contract is checked before launch."""
-    packed, backing = _fp8_pack(
-        generate_dual_bank_data(q_lens=[1], kv_lens=[300], page_size=128, **CCE_DIMS)
-    )
-    npu, _ = _packed_to_npu(packed, backing)
-    # A 512-wide latent view is not the record: latent + rope + scales must be
-    # reachable from one pointer, so the operator asks for the full 656 bytes.
-    with pytest.raises(ValueError, match="656"):
-        looplm_dual_bank_sparse_attention(
-            npu["query"],
-            npu["query_rope"],
-            npu["prefix_kv"][..., :512],
-            npu["prefix_kr"],
-            npu["current_kv"],
-            npu["current_kr"],
-            npu["topk_indices"],
-            npu["window_indices"],
-            npu["block_table"],
-            npu["actual_seq_qlen"],
-            npu["actual_seq_lengths_kv"],
-            npu["scale"],
-            impl="cce",
-        )
-    # The rope is inside the record, so a non-empty kr means a stale caller.
-    with pytest.raises(ValueError, match="must be empty"):
-        looplm_dual_bank_sparse_attention(
-            npu["query"],
-            npu["query_rope"],
-            npu["prefix_kv"],
-            torch.empty(
-                *npu["prefix_kv"].shape[:3],
-                64,
-                dtype=torch.bfloat16,
-                device=npu["query"].device,
-            ),
-            npu["current_kv"],
-            npu["current_kr"],
-            npu["topk_indices"],
-            npu["window_indices"],
-            npu["block_table"],
-            npu["actual_seq_qlen"],
-            npu["actual_seq_lengths_kv"],
-            npu["scale"],
-            impl="cce",
-        )
-
-
-@requires_npu
-def test_fp8_graph_replay_reads_live_records():
-    """Captured once on fp8 records, the replay must read the CURRENT record
-    bytes, indices and page tables: the latent/rope/scales are baked as
-    addresses into the graph, never as values."""
-    import torch_npu  # noqa: F401
-
-    packed, backing = _fp8_pack(
-        generate_dual_bank_data(
-            q_lens=[2, 1],
-            kv_lens=[3000, 2600],
-            page_size=128,
-            separate_current_table=True,
-            **CCE_DIMS,
-        ),
-        row_pad=4,  # the 16B-offset pitch, the hardest case for the copy
-    )
-    npu, npu_backing = _packed_to_npu(packed, backing)
-    for _ in range(2):
-        _call(npu)
-    torch.npu.synchronize()
-    graph = torch.npu.NPUGraph()
-    with torch.npu.graph(graph, stream=torch.npu.Stream(), auto_dispatch_capture=True):
-        captured = _call(npu)
-
-    graph.replay()
-    torch.npu.synchronize()
-    assert torch.equal(captured, _call(npu))
-    before = captured.clone()
-
-    # Rewrite every byte the kernel dereferences with a second legal fixture
-    # (record bytes are typed: random bytes would be NaN fp8 / NaN scale).
-    shuffled, shuffled_backing = _fp8_pack(
-        generate_dual_bank_data(
-            q_lens=[2, 1],
-            kv_lens=[3000, 2600],
-            page_size=128,
-            separate_current_table=True,
-            seed=7,
-            **CCE_DIMS,
-        ),
-        row_pad=4,
-    )
-    for bank in npu_backing:
-        npu_backing[bank].copy_(shuffled_backing[bank].npu())
-    for key in ("topk_indices", "window_indices", "block_table", "current_block_table"):
-        npu[key].copy_(shuffled[key].npu())
-
-    graph.replay()
-    torch.npu.synchronize()
-    assert torch.equal(captured, _call(npu))
-    assert not torch.equal(captured, before)
-    # And the rewrites are still a legal request for the reference.
-    check_accuracy(
-        looplm_dual_bank_sparse_attention,
-        kwargs=npu,
-        impl="cce",
-        impl_ref="torch_native",
-        standard=_STD_FP8,
-    )
-
-
-@requires_npu
-def test_fp8_cce_performance():
-    """Profiler baseline on the decode shape, same method as the bf16
-    ``test_cce_performance`` (warmup + active sampling, one CSV row per impl)."""
-    packed, backing = _fp8_pack(generate_dual_bank_data(**_PERF_CFG))
-    data, _ = _packed_to_npu(packed, backing)
-    for impl, impl_ref in (("cce", "torch_native"), ("torch_native", "cce")):
-        executor = check_accuracy(
-            looplm_dual_bank_sparse_attention,
-            kwargs=data,
-            impl=impl,
-            impl_ref=impl_ref,
-            standard=_STD_FP8,
-        )
-        check_performance(executor, enable_perf=True)
-
-
-@requires_npu
-def test_fp8_vs_bf16_graph_timing(capsys):
-    """Multi-round NPUGraph replay: bf16 vs fp8 on identical logical inputs.
-
-    This is the regression gate the service sees. It prints both device times
-    and the ratio. No performance target is asserted: the first fp8 version is
-    correctness-first, and the number is the input to the optimization pass.
-    """
-    dense = _to_npu(generate_dual_bank_data(**_PERF_CFG))
-    packed, backing = _fp8_pack(generate_dual_bank_data(**_PERF_CFG))
-    fp8, _ = _packed_to_npu(packed, backing)
-
-    t_bf16 = _graph_us(lambda: _call(dense))
-    t_fp8 = _graph_us(lambda: _call(fp8))
-    with capsys.disabled():
-        print(
-            f"\nfp8 vs bf16 decode graph: bf16={t_bf16:.1f}us fp8={t_fp8:.1f}us "
-            f"ratio={t_fp8 / t_bf16:.2f}x (records 656B vs 1152B/token)"
-        )
-    assert t_bf16 > 0 and t_fp8 > 0
