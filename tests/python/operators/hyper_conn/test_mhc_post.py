@@ -49,3 +49,30 @@ def test_mhc_post(tokens, hidden, dtype):
         executor,
         enable_perf=(tokens, hidden) in perf_shape and dtype == torch.bfloat16,
     )
+
+
+@pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
+def test_mhc_post_detaches_inference_inputs(monkeypatch, mode):
+    import importlib
+
+    module = importlib.import_module("sgl_kernel_npu.operators.hyper_conn.mhc_post")
+    seen = {}
+    result = object()
+
+    def get_impl(op_name, impl):
+        def capture(*args):
+            seen["args"] = args
+            return result
+
+        return capture
+
+    monkeypatch.setattr(module, "get_impl_by_name", get_impl)
+    x = torch.zeros(2, 4, 8)
+    inputs = [
+        torch.nn.Parameter(torch.zeros(shape)) for shape in ((2, 4, 4), (2, 8), (2, 4))
+    ]
+    with getattr(torch, mode)():
+        out = module.mhc_post(x, *inputs)
+    assert out is result
+    assert seen["args"][0] is x
+    assert all(not t.requires_grad for t in seen["args"][1:4])
