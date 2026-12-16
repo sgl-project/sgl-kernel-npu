@@ -318,3 +318,33 @@ def test_decode_negative_index_without_padding(indices, expected_indices, pad_sl
     )
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     torch.testing.assert_close(state, expected_state, rtol=0, atol=0)
+
+
+def test_decode_rejects_float_indices():
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    x = torch.ones(1, 128, dtype=torch.float16, device="npu")
+    state = x.new_zeros(2, 128, 3)
+    indices = torch.tensor([1.9], device=x.device)
+    with pytest.raises(TypeError, match="conv_state_indices"):
+        causal_conv1d_update(
+            x, state, x.new_ones(128, 4), conv_state_indices=indices, impl="auto"
+        )
+    torch.testing.assert_close(state, torch.zeros_like(state))
+
+
+def test_decode_all_padding_empty_pool():
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    x = torch.ones(2, 128, dtype=torch.float16, device="npu")
+    state = x.new_empty(0, 128, 3)
+    indices = torch.full((2,), 7, dtype=torch.int32, device=x.device)
+    out = causal_conv1d_update(
+        x,
+        state,
+        x.new_ones(128, 4),
+        conv_state_indices=indices,
+        pad_slot_id=7,
+        impl="auto",
+    )
+    torch.testing.assert_close(out, torch.zeros_like(x))
