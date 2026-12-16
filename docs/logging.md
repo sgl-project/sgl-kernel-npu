@@ -48,9 +48,16 @@ Recommended usage by level:
 | `WARN` | recoverable anomalies (clamped shapes, degraded modes) |
 | `ERROR` | enriched context next to `TORCH_CHECK` failures (the existing error text stays unchanged) |
 
-`EXEC_KERNEL_CMD` in `csrc/utils/torch_helper.h` already logs every kernel
-launch at `DEBUG` and every launch failure at `ERROR` with the original
-exception re-raised, which covers all kernels launched through that helper.
+`EXEC_KERNEL_CMD` in `csrc/utils/torch_helper.h` logs every kernel launched
+through that helper at `DEBUG` and every launch failure at `ERROR` with the
+original exception re-raised unchanged. Two registered paths bypass the
+helper and carry their own points: the SiTU adapter
+(`csrc/activation/situ_mxfp8_quant/torch_adapter.cpp`, which calls `RunOpApi`
+directly) and the CCE causal_conv1d adapter (`csrc/cce/causal_conv1d/
+torch_adapter.cpp`, which calls its CCE launcher directly) each log an
+operator-entry `DEBUG` line and an `ERROR` line beside the failing check.
+Operators that pass straight through to `torch_npu` (such as `fast_gelu`)
+do not enter repository C++ code and are outside this instrumentation.
 
 ## Environment variables
 
@@ -65,11 +72,16 @@ exception re-raised, which covers all kernels launched through that helper.
 Rotation renames `name` to `name.1`, `name.1` to `name.2`, and so on, keeping
 the active file plus at most `SGL_KERNEL_NPU_LOG_MAX_FILES` rotated segments
 (a full set occupies `MAX_FILES + 1` files on disk); the oldest segment is
-deleted. When several processes write the same file, every write and every
-rotation runs under an exclusive advisory lock on `<path>.lock`, so records
-are not lost to competing rotations and no process keeps appending into a
-renamed segment. Per-record line atomicity on local filesystems comes from
-the single `O_APPEND` write. The lock file itself is not a log segment.
+deleted. The rotation decision reads the file's real size (`fstat`) while
+holding the lock, so records that other ranks appended between our writes
+count toward the threshold, and a failed rotation keeps the truthful size
+instead of resetting it. When several processes write the same file, every
+write and every rotation runs under an exclusive advisory lock on
+`<path>.lock`; if the lock file cannot be opened or locked, the record goes
+to the console only and the shared file is skipped rather than written
+without mutual exclusion. Per-record line atomicity on local filesystems
+comes from the single `O_APPEND` write. The lock file itself is not a log
+segment.
 
 ## Recommended levels per scenario
 
@@ -94,6 +106,9 @@ work and is not a benchmarking configuration.
 `tests/cpp/test_sgl_log.cpp` covers level filtering, console toggling, file
 output, rotation, multi-threaded and multi-process writers, concurrent
 multi-process rotation through several generations, clamping of oversized
-numeric settings, and lazy argument evaluation — all without requiring an
-NPU; run `tests/cpp/run_tests.sh`. Each case runs in its own process
-invocation because the configuration is parsed lazily once per process.
+numeric settings, lazy argument evaluation, and an exact-limit interleaving
+case where a foreign append between records must still trigger rotation —
+all without requiring an NPU; run `tests/cpp/run_tests.sh`. Each run
+executes in a private temporary directory with inherited log settings
+cleared, and each case runs in its own process invocation because the
+configuration is parsed lazily once per process.

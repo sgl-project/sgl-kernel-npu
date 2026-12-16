@@ -45,7 +45,11 @@
 //     atomic-enough for line-oriented logs across processes on local
 //     filesystems. Rotation is serialized across processes with an advisory
 //     lock; a process whose handle was rotated away detects the inode change
-//     on its next write and reopens the active file.
+//     on its next write and reopens the active file. The rotation decision
+//     reads the file's real size (fstat) while holding the lock, so records
+//     appended by other ranks count toward the threshold. If the lock file
+//     cannot be opened or locked, the record goes to the console only and
+//     the shared sink is skipped rather than written unprotected.
 //   - No C++ exceptions are used anywhere; only POSIX/stdio C calls. The emit
 //     path is noexcept and silently degrades to "no output" if the file cannot
 //     be opened. After an unrecoverable file IO error the file sink latches
@@ -173,14 +177,17 @@ inline const char* level_name(int lv) {
 // lock would hang this process and every other rank writing the same file.
 struct ProcessLock {
   int fd;
+  bool valid;  // true only when the lock file was opened AND locked
   explicit ProcessLock(const std::string& lock_path)
-      : fd(open(lock_path.c_str(), O_RDWR | O_CREAT, 0600)) {
+      : fd(open(lock_path.c_str(), O_RDWR | O_CREAT, 0600)), valid(false) {
     // O_RDWR: flock(LOCK_EX) is an exclusive lock valid on any open fd, and
-    // open with O_CREAT bootstraps the lock file (no separate fallback). The
-    // flock return value is intentionally ignored: on failure we degrade to
-    // per-process mutex behavior rather than dropping the record.
-    if (fd >= 0) flock(fd, LOCK_EX);
+    // open with O_CREAT bootstraps the lock file (no separate fallback). A
+    // failed open or flock leaves valid == false: without mutual exclusion
+    // another rank may be renaming the shared file, so the caller must skip
+    // the shared sink instead of writing into it unprotected.
+    if (fd >= 0 && flock(fd, LOCK_EX) == 0) valid = true;
   }
+  bool holds_lock() const { return valid; }
   ~ProcessLock() {
     if (fd >= 0) {
       flock(fd, LOCK_UN);
@@ -222,20 +229,23 @@ struct FileSink {
     return fst.st_dev == pst.st_dev && fst.st_ino == pst.st_ino;
   }
 
-  // Rotates name -> name.1 -> ... -> name.N (oldest dropped). Caller must
-  // hold the cross-process lock (see write()): writes and rotation are fully
+  // Rotates name -> name.1 -> ... -> name.N (oldest dropped). Returns true
+  // only when the active file itself was renamed away. Caller must hold the
+  // cross-process lock (see write()): writes and rotation are fully
   // serialized so no rank can keep appending into a segment about to be
   // renamed or overwritten.
-  static void rotate_files(const std::string& path, int max_files) {
+  static bool rotate_files(const std::string& path, int max_files) {
     if (max_files < 1) max_files = 1;
     std::string old = path + "." + std::to_string(max_files);
     std::remove(old.c_str());
     for (int i = max_files - 1; i >= 1; --i) {
       std::string src = path + "." + std::to_string(i);
       std::string dst = path + "." + std::to_string(i + 1);
-      std::rename(src.c_str(), dst.c_str());
+      // A missing segment is fine (fewer than the cap so far); any other
+      // failure means the shift did not happen as planned.
+      if (std::rename(src.c_str(), dst.c_str()) != 0 && errno != ENOENT) return false;
     }
-    std::rename(path.c_str(), (path + ".1").c_str());
+    return std::rename(path.c_str(), (path + ".1").c_str()) == 0;
   }
 
   void write(const char* msg, size_t len, const std::string& path, long max_bytes, int max_files) {
@@ -248,6 +258,13 @@ struct FileSink {
     // segment. The held region is a handful of syscalls, which bounds any
     // wait; the RAII ProcessLock releases it on every exit path.
     ProcessLock lock(path + ".lock");
+    if (!lock.holds_lock()) {
+      // No mutual exclusion: another rank could be renaming the shared file
+      // right now, and appending into it blind risks stranding records in a
+      // renamed segment. Skip the shared sink for this record — the console
+      // copy has already been emitted by the caller.
+      return;
+    }
     if (!fp) {
       fp = std::fopen(path.c_str(), "a");
       if (!fp) {
@@ -271,6 +288,14 @@ struct FileSink {
       }
       written = file_size(fp);
     }
+    // Refresh the cached size from the file itself before deciding to
+    // rotate: another rank may have appended between our records without
+    // rotating (its bytes land on the same inode), so a cached counter
+    // could let one record slip past the threshold.
+    struct stat pst;
+    if (fstat(fileno(fp), &pst) == 0 && pst.st_size >= 0) {
+      written = static_cast<long>(pst.st_size);
+    }
     if (written + static_cast<long>(len) > max_bytes) {
       // Flush before renaming: fclose may leave buffered data behind, and
       // renaming first would strand it in the renamed segment.
@@ -281,18 +306,29 @@ struct FileSink {
         failed.store(true, std::memory_order_relaxed);
         return;
       }
-      if (std::fclose(fp) != 0) {
-        // Buffered data was flushed above, so renaming is still safe even
-        // though the close reported an error.
-        fp = nullptr;
-      }
-      rotate_files(path, max_files);
+      // Buffered data was flushed above, so renaming is still safe even if
+      // the close reports an error. Clear `fp` unconditionally: the rotate
+      // path builds std::string arguments that may throw, and a dangling
+      // closed handle must never survive to the next call.
+      std::fclose(fp);
+      fp = nullptr;
+      const bool rotated = rotate_files(path, max_files);
       fp = std::fopen(path.c_str(), "a");
       if (!fp) {
         failed.store(true, std::memory_order_relaxed);
         return;
       }
-      written = 0;
+      if (rotated) {
+        written = 0;
+      } else {
+        // Rotation was refused (e.g. the rename failed): keep appending to
+        // the still-present active file with a truthful size so the next
+        // record retries the decision instead of trusting a phantom reset.
+        struct stat rst;
+        written = (fstat(fileno(fp), &rst) == 0 && rst.st_size >= 0)
+                      ? static_cast<long>(rst.st_size)
+                      : file_size(fp);
+      }
     }
     size_t n = std::fwrite(msg, 1, len, fp);
     if (n == len && std::fflush(fp) == 0) {

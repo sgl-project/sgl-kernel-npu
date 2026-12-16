@@ -1,20 +1,30 @@
 #!/bin/bash
 # Driver for test_sgl_log scenarios. Each logging config needs a fresh process
-# because the config is parsed lazily once per process.
+# because the config is parsed lazily once per process. The whole run executes
+# in a private temporary directory (no *.log / err*.txt churn in the source
+# tree) and inherited SGL_KERNEL_NPU_LOG_* settings are cleared first so the
+# caller's environment cannot skew a case.
 set -u
 # Resolve the script directory BEFORE changing the working directory, so a
 # relative invocation (bash tests/cpp/run_tests.sh) still resolves $0.
 DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$DIR"
+
+# Case isolation: drop any log configuration inherited from the caller; each
+# case below sets exactly what it needs.
+unset SGL_KERNEL_NPU_LOG_LEVEL SGL_KERNEL_NPU_LOG_FILE SGL_KERNEL_NPU_LOG_TO_CONSOLE
+unset SGL_KERNEL_NPU_LOG_MAX_SIZE_MB SGL_KERNEL_NPU_LOG_MAX_FILES
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/sgl_log_tests.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+cd "$TMP"
+
+if [ -d "$DIR/../../csrc/utils" ]; then INC="$DIR/../../csrc/utils"; else INC="$DIR/../sgl-kernel-npu/csrc/utils"; fi
+g++ -std=c++17 -I"$INC" -o "$TMP/test_sgl_log" "$DIR/test_sgl_log.cpp" || { echo "COMPILE FAIL"; exit 2; }
+echo "COMPILE_OK"
+
 PASS=0; FAIL=0
 ok(){ echo "PASS: $1"; PASS=$((PASS+1)); }
 bad(){ echo "FAIL: $1"; FAIL=$((FAIL+1)); }
-
-if [ -d "$DIR/../../csrc/utils" ]; then INC="$DIR/../../csrc/utils"; else INC="$DIR/../sgl-kernel-npu/csrc/utils"; fi
-g++ -std=c++17 -I"$INC" -o test_sgl_log test_sgl_log.cpp || { echo "COMPILE FAIL"; exit 2; }
-echo "COMPILE_OK"
-
-rm -f *.log *.log.[0-9]* *.log.lock err*.txt
 
 # Helper: count log segment files (the sidecar .lock file is not a segment).
 segs_of(){ ls "$1"* 2>/dev/null | grep -v '\.lock$' | wc -l; }
@@ -85,6 +95,12 @@ oversz=$(ls -l m.log* 2>/dev/null | grep -v '\.lock$' | awk '$5>1100000{c++}END{
 # 10. oversized numeric settings are clamped, not overflowed
 SGL_KERNEL_NPU_LOG_LEVEL=DEBUG SGL_KERNEL_NPU_LOG_FILE=o.log SGL_KERNEL_NPU_LOG_MAX_SIZE_MB=99999999999999 SGL_KERNEL_NPU_LOG_MAX_FILES=99999999999 SGL_KERNEL_NPU_LOG_TO_CONSOLE=0 ./test_sgl_log file_output >/dev/null 2>&1 || bad "clamp exit code"
 c=$(grep -c "to-file" o.log 2>/dev/null); [ "$c" = "2" ] && ok "oversized MAX_SIZE_MB / MAX_FILES are clamped and logging works" || bad "clamp ($c/2)"
+
+# 11. exact-limit interleave: a foreign append between our records must
+#     trigger rotation at the real size, not slip past on a stale counter
+SGL_KERNEL_NPU_LOG_LEVEL=ERROR SGL_KERNEL_NPU_LOG_FILE=i.log SGL_KERNEL_NPU_LOG_MAX_SIZE_MB=1 SGL_KERNEL_NPU_LOG_TO_CONSOLE=0 ./test_sgl_log interleaved >inter1.txt 2>&1 || bad "interleaved exit code"
+segs=$(segs_of i.log)
+[ "$segs" -ge 2 ] && grep -q "^ok:" inter1.txt && ! grep -q "^FAIL:" inter1.txt && ok "foreign append rotates at the real size limit" || bad "interleaved (segs=$segs; $(grep -c '^FAIL:' inter1.txt) failed checks)"
 
 echo "SUMMARY pass=$PASS fail=$FAIL"
 [ "$FAIL" = "0" ]

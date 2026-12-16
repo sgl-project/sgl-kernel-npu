@@ -6,6 +6,8 @@ import triton
 import triton.language as tl
 import triton.language.extra.cann.extension as al
 import triton.language.extra.cann.libdevice as libdevice
+
+logger = logging.getLogger(__name__)
 from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 
@@ -214,7 +216,7 @@ def situ_and_mul_quant(
         # slow-path selection: quantization was requested but the
         # fused quant kernel only supports d/2 <= 6144; large d
         # (e.g. 33792) takes the unquantized fallback path.
-        logging.getLogger(__name__).info(
+        logger.info(
             "situ_and_mul_quant: d/2=%d exceeds the fused quant limit "
             "(6144); taking the unquantized fallback path",
             half_cols,

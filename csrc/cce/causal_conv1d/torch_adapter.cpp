@@ -6,12 +6,17 @@
 #include <limits>
 #include <initializer_list>
 #include "op_kernel/causal_conv1d.h"
+#include "../../utils/sgl_log.h"
 namespace {
 at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at::Tensor &state,
                          const c10::optional<at::Tensor> &bias, const c10::optional<at::Tensor> &query,
                          const c10::optional<at::Tensor> &slots, const c10::optional<at::Tensor> &initial,
                          int64_t activation, int64_t pad, int64_t mode)
 {
+    SGL_LOG_DEBUG("cce causal_conv1d entry: dims=%zd dim=%zd activation=%ld pad=%ld mode=%ld",
+                  (ssize_t)(x.defined() ? x.dim() : -1),
+                  (ssize_t)(x.defined() && x.dim() > 0 ? x.size(-1) : -1),
+                  (long)activation, (long)pad, (long)mode);
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
     TORCH_CHECK(x.dim() == 2 || x.dim() == 3, "x must be [T,D] or [B,L,D]");
     int64_t dim = x.size(-1), total = x.numel() / std::max<int64_t>(dim, 1);
@@ -52,6 +57,9 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
         cce_launch_causal_conv1d(half(x), half(weight), (uint16_t *)state.data_ptr(), (uint16_t *)y.data_ptr(), half(b),
                                  meta(q), meta(indices), meta(flags), batch, x.dim() == 3 ? x.size(1) : 0, total, dim,
                                  state.size(1), state.size(0), activation != 0, pad, mode == 1, stream.stream());
+    if (status != ACL_SUCCESS) {
+        SGL_LOG_ERROR("CCE causal_conv1d launch failed: %ld", (long)status);
+    }
     TORCH_CHECK(status == ACL_SUCCESS, "CCE launch failed: ", status);
     return y;
 }

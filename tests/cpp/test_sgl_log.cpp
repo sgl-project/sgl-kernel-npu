@@ -16,7 +16,10 @@
 //   processes_rot   - same, with a payload large enough to force rotations
 //   runtime_set_level - set_level(INFO) takes effect at runtime
 //   lazy_args       - disabled sites do not evaluate their arguments
+//   interleaved     - a foreign append between records must not slip past
+//                     the rotation threshold on a stale cached size
 
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -127,6 +130,40 @@ int main(int argc, char** argv) {
     check(evaluations == 0, "disabled site does not evaluate arguments");
     SGL_LOG_ERROR("y=", arg());
     check(evaluations == 1, "enabled site evaluates arguments");
+    return failures == 0 ? 0 : 1;
+  } else if (kase == "interleaved") {
+    // Exact-limit interleave: a foreign writer appends to the same file
+    // between our records without rotating (simulated by a raw append on a
+    // separate handle). The rotation decision must use the file's real size;
+    // a stale cached counter would let the next record slip past the
+    // threshold (no rotation, active file over the limit).
+    const char* path = std::getenv("SGL_KERNEL_NPU_LOG_FILE");
+    if (!path || !*path) {
+      std::printf("FAIL: interleaved requires SGL_KERNEL_NPU_LOG_FILE\n");
+      return 1;
+    }
+    // ~7900 records at ~126 bytes each ≈ 0.97 MB, under the 1 MiB threshold.
+    for (int i = 0; i < 7900; ++i)
+      SGL_LOG_ERROR("fill %012d aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", i);
+    struct stat fill_st;
+    stat(path, &fill_st);
+    FILE* other = std::fopen(path, "a");  // foreign append: same inode, no rotation
+    if (other) {
+      for (int i = 0; i < 800; ++i)
+        std::fputs("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", other);
+      std::fclose(other);
+    }
+    // ~90 KB foreign bytes (800 x 113 B) put the real size just over the
+    // threshold while
+    // the sink's cached counter is still under it; this record must rotate.
+    SGL_LOG_ERROR("final record after a foreign append");
+    struct stat active;
+    bool have_seg1 = stat((std::string(path) + ".1").c_str(), &active) == 0;
+    check(have_seg1, "rotation triggered after foreign append");
+    bool have_active = stat(path, &active) == 0;
+    check(!have_active || active.st_size <= 1048576L + 4096L,
+          "active file stays within the threshold");
+    std::printf("interleaved: fill_size=%ld\n", static_cast<long>(fill_st.st_size));
     return failures == 0 ? 0 : 1;
   } else {
     std::printf("unknown case\n");
