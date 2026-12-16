@@ -16,7 +16,7 @@ from tests.python.utils.performance import check_performance
 
 
 def _unavailable():
-    """Skip outside the released CANN 9.2 channel instead of failing there."""
+    """Skip this module unless the SDK is CANN 9.2.x or 9.3.x."""
     try:
         return not detect_cann_version().startswith(("9.2.", "9.3."))
     except RuntimeError:
