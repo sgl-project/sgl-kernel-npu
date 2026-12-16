@@ -318,12 +318,11 @@ def fused_indexer_q_rope_hadamard_quant(
             SCALE_IS_FP16=scale_is_fp16,
         )
     else:
-        if q.stride(0) != n_heads * q.stride(1):
-            q = q.contiguous()
-        q_stride_m = q.stride(1)
+        q_2d = q.reshape(total_rows, HEAD_DIM)
+        q_stride_m = q_2d.stride(0)
         grid = (triton.cdiv(total_rows, BLOCK_M),)
         _q_full_generic_kernel[grid](
-            q,
+            q_2d,
             pos,
             cs,
             h,

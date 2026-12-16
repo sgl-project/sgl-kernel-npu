@@ -236,3 +236,38 @@ def test_fused_indexer_q_small_magnitude_fp16_scale(
     assert (dequant_row0 != 0).any()
     assert torch.all(q_int8[2, 0] == 0)
     assert q_scale[2, 0].item() == 1.0
+
+
+@pytest.mark.parametrize(
+    "is_neox_style,do_quant",
+    [
+        pytest.param(True, True, id="neox-quant"),
+        pytest.param(False, True, id="interleave-quant"),
+        pytest.param(False, False, id="interleave-bf16"),
+    ],
+)
+def test_fused_indexer_q_singleton_head_transposed_stride(is_neox_style, do_quant):
+    """Singleton head dim with stride (128, 1, 1) must step rows by 128, not stride(1)==1."""
+    from sgl_kernel_npu.operators.indexer import fused_indexer_q_rope_hadamard_quant
+
+    bs = 5
+    q_base, positions, cos_sin, hadamard = generate_test_data(bs, 1)
+    # Distinct per-token offsets + transpose layout: shape (bs, 1, 128), strides (128, 1, 1),
+    # which PyTorch marks is_contiguous() == True because dim 1 has size 1.
+    token_offsets = (torch.arange(bs, dtype=torch.float32) * 2.0).to(torch.bfloat16)
+    x = (q_base[:, 0, :] + token_offsets[:, None]).contiguous()
+    q = x.unsqueeze(-1).transpose(1, 2)
+    assert q.shape == (bs, 1, 128)
+    assert q.is_contiguous()
+    assert q.stride() == (128, 1, 1)
+
+    check_accuracy(
+        fused_indexer_q_rope_hadamard_quant,
+        args=(q, positions, cos_sin, hadamard if do_quant else None),
+        kwargs={
+            "is_neox_style": is_neox_style,
+            "do_quant": do_quant,
+            "scale_dtype": torch.float16,
+        },
+        standard=QUANT_STANDARD,
+    )
