@@ -171,6 +171,7 @@ def test_prebuilt_qblock_mappings_match_built_in():
         assert_accuracy(executor(), built_in)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("score_type", ["max", "lse"])
 def test_cached_and_fresh_query_positions(score_type):
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_with_topk_idx
@@ -206,6 +207,17 @@ def test_topk_contract(case, mode, expected):
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
     if executor.accuracy_checked:
         assert executor()[0, -1].tolist() == expected
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("impl", ["triton", "torch_native"])
+def test_query_longer_than_kv(impl):
+    from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_with_topk_idx
+
+    inputs = generate_test_data("packed")
+    inputs["seq_lens"][2] = 128
+    with pytest.raises(ValueError, match=r"request 2.*q_len=129.*seq_len=128"):
+        flash_prefill_bnsd_with_topk_idx(**inputs, impl=impl)
 
 
 @pytest.mark.extra_checks

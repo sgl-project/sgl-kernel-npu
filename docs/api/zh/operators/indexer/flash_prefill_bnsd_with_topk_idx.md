@@ -93,7 +93,7 @@ x_{t,p} = (q_t \cdot k_p)\,\text{sm\_scale}\,\log_2 e
 | `q` | `torch.Tensor` | `[total_q, num_idx_heads, head_dim]` | `float16`、`bfloat16` | 必填 | 索引 query。Triton 后端要求位于 NPU。`num_idx_heads` 必须能被 KV 头数整除（被断言）。 |
 | `k_cache_bnsd` | `torch.Tensor` | `[num_pages, page_size, num_kv_heads, head_dim]` | 与 `q` 相同 | 必填 | 分页索引 K cache。`page_size == block_size_k`；物理页号必须有效（调用方约定）。 |
 | `cu_seqlens` | `torch.Tensor` | `[bs + 1]` | `int32` 或 `int64` | 必填 | 各 request 打包 query 行的前缀和；从 0 开始、单调不减，末项等于 `total_q`（调用方约定）。 |
-| `seq_lens` | `torch.Tensor` | `[bs]` | `int32` 或 `int64` | 必填 | 每个 request 的 KV 总长度，决定块数与分数宽度。`bs > 0` 由调用方保证；每个请求须满足 `L_r >= Q_r`。 |
+| `seq_lens` | `torch.Tensor` | `[bs]` | `int32` 或 `int64` | 必填 | 每个 request 的 KV 总长度，决定块数与分数宽度。`bs > 0` 由调用方保证。若 `Q_r > L_r`，两个后端均抛出 `ValueError`，给出从 0 开始的请求下标及两个长度。 |
 | `req_to_token` | `torch.Tensor` | `[num_reqs, max_context]` | `int32` 或 `int64` | 必填 | request token 位置到 token slot 的映射；仅在 `qblock_mappings` 为 `None` 时使用。逻辑块 `b` 的物理页号为 `req_to_token[req_pool_indices[r], b * block_size_k] // block_size_k`；列宽需覆盖读取的块起始列。 |
 | `req_pool_indices` | `torch.Tensor` | `[bs]` | `int32` 或 `int64` | 必填 | `req_to_token` 中的行号；仅在 `qblock_mappings` 为 `None` 时使用。 |
 | `block_size_q` | `int` | — | — | 必填 | 正数 query 分组大小；允许非 2 的幂。 |

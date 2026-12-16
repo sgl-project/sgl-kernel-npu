@@ -5,6 +5,7 @@ from typing import Optional
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.implementation.utils.indexer_utils import checked_prefill_max_blocks
 from sgl_kernel_npu.indexer.flash_block_score_decode import (
     _choose_num_score_chunks,
     _next_power_of_2,
@@ -457,7 +458,7 @@ def flash_prefill_bnsd_score(
     assert num_idx_heads % num_kv_heads == 0
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
+    max_seqblock_k = checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
     max_blocks = max_seqblock_k
     device = q.device
 
@@ -590,7 +591,7 @@ def flash_prefill_bnsd_score_attn(
     assert num_idx_heads % num_kv_heads == 0
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
+    max_seqblock_k = checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
     max_blocks = max_seqblock_k
     device = q.device
 
@@ -891,7 +892,6 @@ def flash_prefill_bnsd_with_topk_idx(
     per_query_seq_lens: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Prefill indexer: score (varlen, batched over query-blocks) + topk."""
-    max_seqblock_k = (int(seq_lens.max().item()) + block_size_k - 1) // block_size_k
     score = flash_prefill_bnsd_score(
         q,
         k_cache_bnsd,
@@ -909,7 +909,7 @@ def flash_prefill_bnsd_with_topk_idx(
         return flash_prefill_bnsd_topk_from_score(
             score, per_query_seq_lens, topk, block_size_k
         )
-    actual_topk = min(topk, max_seqblock_k)
+    actual_topk = min(topk, score.shape[-1])
     idx = torch.topk(score, k=actual_topk, dim=-1).indices.to(torch.int32)
     if actual_topk < topk:
         pad = torch.full(

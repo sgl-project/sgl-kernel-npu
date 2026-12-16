@@ -184,6 +184,7 @@ def test_prebuilt_qblock_mappings_match_built_in():
         assert_accuracy(executor(), built_in)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("score_type", ["max", "lse"])
 def test_cached_and_fresh_attention(score_type):
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
@@ -204,6 +205,7 @@ def test_cached_and_fresh_attention(score_type):
     check_performance(executor, enable_perf=False)
 
 
+@pytest.mark.extra_checks
 def test_lse_attention_with_one_cached_key():
     """Changing the block ranking rule must preserve the attention output."""
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
@@ -236,6 +238,18 @@ def test_topk_contract(case, mode, expected):
     executor = check_accuracy(flash_prefill_bnsd_indexer, kwargs=inputs)
     if executor.accuracy_checked:
         assert executor()[1][0, -1].tolist() == expected
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("impl", ["triton", "torch_native"])
+def test_query_longer_than_kv(impl):
+    from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
+
+    inputs = generate_test_data("packed")
+    inputs["qblock_mappings"] = build_qblock_mappings(inputs)
+    inputs["seq_lens"][2] = 128
+    with pytest.raises(ValueError, match=r"request 2.*q_len=129.*seq_len=128"):
+        flash_prefill_bnsd_indexer(**inputs, impl=impl)
 
 
 @pytest.mark.extra_checks

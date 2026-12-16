@@ -9,6 +9,8 @@ the same way without importing the legacy module.
 
 import torch
 
+from ...utils.indexer_utils import checked_prefill_max_blocks
+
 
 # Copied from indexer/flash_block_score_prefill.py; keep byte-identical.
 def _build_qblock_mappings(
@@ -96,7 +98,7 @@ def flash_prefill_bnsd_score_attn(
     assert score_type in ("max", "lse"), f"unsupported score_type: {score_type!r}"
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
+    max_seqblock_k = checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
     max_blocks = max_seqblock_k
     device = q.device
 

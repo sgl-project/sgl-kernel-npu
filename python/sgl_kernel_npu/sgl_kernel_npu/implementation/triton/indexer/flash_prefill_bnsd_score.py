@@ -10,6 +10,8 @@ import torch
 import triton
 import triton.language as tl
 
+from ...utils.indexer_utils import checked_prefill_max_blocks
+
 # Tunable launch configs for the score kernel (deterministic, cuda-graph safe).
 _SCORE_NW = 4
 _SCORE_NS = 2
@@ -328,7 +330,7 @@ def flash_prefill_bnsd_score(
     assert score_type in ("max", "lse"), f"unsupported score_type: {score_type!r}"
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
+    max_seqblock_k = checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
     max_blocks = max_seqblock_k
     device = q.device
 
