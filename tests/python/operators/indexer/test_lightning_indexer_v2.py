@@ -1,4 +1,6 @@
-"""Basic DeepSeek-V4.1-Flash source/consumer and metadata coverage."""
+"""DeepSeek candidate selection and Qwen paged indexer coverage."""
+
+from itertools import accumulate
 
 import pytest
 import torch
@@ -7,10 +9,12 @@ from sgl_kernel_npu.operators.indexer import (
     lightning_indexer_v2_metadata,
     sparse_lightning_indexer,
 )
+from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
+    get_test_impls,
     make_executor,
     require_distinct_impls,
     require_test_impl,
@@ -80,6 +84,8 @@ def check_operator(operator, args, kwargs, *, enable_perf=False):
     ],
 )
 def test_lightning_indexer(operator, nq):
+    if get_hardware().generation == Generation.ARCH35:
+        pytest.skip("Candidate block selection requires arch22")
     args = generate_test_data(nq)
     kwargs = dict(mask_mode=3, return_value=1)
     executor = make_executor(operator)
@@ -127,3 +133,88 @@ def test_lightning_indexer_metadata(nq):
     ) * 1024
     assert metadata.dtype == torch.int32 and metadata.shape == (expected_size,)
     check_operator(lightning_indexer_v2, args, dict(mask_mode=3, metadata=metadata))
+
+
+qwen_perf_shapes = [(128, 4, 128)]  # 32 requests verifying 4 tokens each.
+
+
+def generate_qwen_data(q_lens, kv_lens):
+    """Pack queries and interleave the requests' physical key pages."""
+    batch = len(q_lens)
+    cu_q = list(accumulate(q_lens, initial=0))
+    q = torch.ones(cu_q[-1], 4, 128, dtype=torch.bfloat16)
+    w = torch.full(q.shape[:-1], 128**-0.5, dtype=torch.float32)
+    # A 128-token page holds 32 keys after 4:1 compression.
+    ratio, page_size, topk = 4, 32, 512
+    pages_per_req = (max(kv_lens) // ratio + page_size - 1) // page_size
+    k = torch.zeros(batch, pages_per_req * page_size, 1, 128, dtype=q.dtype)
+
+    # With Q = 1, blocks 0..511 win until the highest-scoring block becomes
+    # visible. It replaces block i in request i, so swapped pages change the result.
+    k[:, :topk] = 2
+    expected = torch.arange(topk, dtype=torch.int32).repeat(cu_q[-1], 1, 1)
+    for i, length in enumerate(kv_lens):
+        blocks, tail = divmod(length, ratio)
+        k[i, i] = 1
+        k[i, blocks - 1] = 3
+        # The token completing the block and all tail tokens can see it.
+        # For 4097..4100 tokens, only the fourth query can see block 1024.
+        first_visible = max(cu_q[i], cu_q[i + 1] - tail - 1)
+        expected[first_visible : cu_q[i + 1], 0, i] = blocks - 1
+
+    k = k.view(batch, pages_per_req, page_size, 1, 128)
+    k = k.transpose(0, 1).reshape(-1, page_size, 1, 128)
+    pages = torch.arange(k.size(0), dtype=torch.int32).view(-1, batch).T.contiguous()
+    lengths = torch.tensor(kv_lens, dtype=torch.int32)
+    options = dict(
+        cu_seqlens_q=torch.tensor(cu_q, dtype=torch.int32),
+        seqused_k=lengths // ratio,
+        cmp_residual_k=lengths % ratio,
+        layout_q="TND",
+        layout_k="PA_BBND",
+        mask_mode=3,
+        cmp_ratio=ratio,
+    )
+    return (q, k, w, topk), options, pages, expected
+
+
+@pytest.mark.parametrize(
+    "q_lens,kv_lens",
+    [
+        # Prefill skips the first 2051 tokens per request (at most 512 full blocks).
+        pytest.param(
+            (2045, 6141), (4096, 8192), id="qwen3-8-flash-next-prefill-b2-t8186"
+        ),
+        pytest.param(
+            (1,) * 32, tuple(range(4096, 4128)), id="qwen3-8-flash-next-decode-b32"
+        ),
+        pytest.param(
+            (4,) * 32,
+            (4097, 4098, 4099, 4100) * 8,
+            id="qwen3-8-flash-next-verify-b32-w4-cross-block",
+        ),
+    ],
+)
+def test_qwen_paged_indexer(q_lens, kv_lens):
+    impl, _ = get_test_impls()
+    require_test_impl(lightning_indexer_v2, impl)
+    args, options, pages, expected = generate_qwen_data(q_lens, kv_lens)
+    q, k, _, topk = args
+    if get_hardware().generation == Generation.ARCH35:
+        require_test_impl(lightning_indexer_v2_metadata, impl)
+        options["metadata"] = lightning_indexer_v2_metadata(
+            q.size(1),
+            k.size(2),
+            q.size(2),
+            topk,
+            batch_size=len(q_lens),
+            impl=impl,
+            **options,
+        )
+    options["block_table"] = pages
+    executor = make_executor(lightning_indexer_v2, args=args, kwargs=options)
+    if not get_skip_acc_check():
+        indices, _ = executor()
+        assert_accuracy(indices.sort(dim=-1).values, expected.sort(dim=-1).values)
+        executor.accuracy_checked = True
+    check_performance(executor, enable_perf=q.shape in qwen_perf_shapes)

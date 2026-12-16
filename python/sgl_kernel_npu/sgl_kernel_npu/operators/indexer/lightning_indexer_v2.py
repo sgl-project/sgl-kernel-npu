@@ -1,9 +1,9 @@
-"""Bundled ops-transformer interface for arch22."""
+"""Bundled LightningIndexerV2 interface."""
 
 import torch
 
 from ..utils.cann import detect_cann_version
-from ..utils.generation import Generation
+from ..utils.generation import Generation, get_hardware
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 from .indexer_utils import (
     validate_lightning_indexer_candidates,
@@ -23,17 +23,16 @@ def _binding():
     return _cann_fn
 
 
-@register_impl(
-    "indexer.lightning_indexer_v2", "auto", supported_generations={Generation.ARCH22}
-)
-@register_impl(
-    "indexer.lightning_indexer_v2",
-    "cann_ops_transformers_cann920",
-    supported_generations={Generation.ARCH22},
-)
+@register_impl("indexer.lightning_indexer_v2", "auto")
+@register_impl("indexer.lightning_indexer_v2", "cann_ops_transformers_cann920")
 def _cann_impl(*args, **kwargs):
     if not detect_cann_version().startswith(("9.2.", "9.3.")):
         raise RuntimeError("lightning_indexer_v2 requires CANN 9.2.x or 9.3.x")
+    if get_hardware().generation == Generation.ARCH35:
+        if kwargs.get("candidate_topk_blocks") not in (None, -1):
+            raise ValueError("Candidate block selection requires arch22")
+        if kwargs.get("metadata") is None:
+            raise ValueError("arch35 requires lightning_indexer_v2_metadata output")
     return _binding()(*args, **kwargs)
 
 
@@ -76,7 +75,7 @@ def lightning_indexer_v2(
 ):
     """Select weighted ReLU query/key TopK and optional candidate blocks.
 
-    The default auto implementation uses bundled CANN 9.2.x and 9.3.x operators on arch22.
+    On CANN 9.2.x and 9.3.x, auto uses the bundled ops-transformer binding.
 
     Args:
         q (Tensor): Contiguous fp16/bf16 [B,Q,H,128] or TND [Tq,H,128].
@@ -87,22 +86,23 @@ def lightning_indexer_v2(
         cu_seqlens_q (Tensor | None): Int32 [B+1]; TND prefix boundaries or
             BSND [0, valid_Q_length_0, ...]. Required for TND.
         cu_seqlens_k (Tensor | None): Int32 [B+1] TND key prefix boundaries.
-        seqused_q (Tensor | None): Reserved; must be None on A3.
+        seqused_q (Tensor | None): Reserved, must be None.
         seqused_k (Tensor | None): Int32 [B] valid key lengths.
         cmp_residual_k (Tensor | None): Int32 [B] compression remainders.
         block_table (Tensor | None): Int32 [B,max_pages], required for PA_BBND.
-        output_idx_offset (Tensor | None): Reserved; must be None on A3.
-        metadata (Tensor | None): Optional 1D int32 scheduling data; when
-            provided for eligible non-candidate shapes, A3 uses it to enable
-            the fast path.
-        max_seqlen_q (int): Reserved; must remain -1 on A3.
+        output_idx_offset (Tensor | None): Reserved, must be None.
+        metadata (Tensor | None): 1D int32 schedule from lightning_indexer_v2_metadata.
+            Required on arch35 and optional on arch22. On arch22 it enables
+            the fast path for eligible non-candidate calls.
+        max_seqlen_q (int): Reserved, must remain -1.
         layout_q (str): BSND or TND; defaults to BSND.
         layout_k (str): BSND, TND or PA_BBND; defaults to BSND.
         mask_mode (int): 0 for no mask, 3 for right-aligned causal masking.
         cmp_ratio (int): Key compression ratio, a power of two in 1..128.
         return_value (int): 1 returns FP32 scores; 0 returns an empty tensor.
         candidate_topk_blocks (int | None): None returns two outputs; -1
-            returns four with empty candidates; positive values select blocks.
+            returns four with empty candidates. Positive values enable candidate
+            selection, which CANN supports only on arch22.
         candidate_block_size (int | None): Positions per block; None uses 8.
         impl (str): auto, cann_ops_transformers_cann920, or torch_native.
 

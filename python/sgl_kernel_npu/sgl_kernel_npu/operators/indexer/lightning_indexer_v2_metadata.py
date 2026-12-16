@@ -1,7 +1,6 @@
-"""Bundled ops-transformer interface for arch22."""
+"""Bundled LightningIndexerV2Metadata interface."""
 
 from ..utils.cann import detect_cann_version
-from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _cann_fn = None
@@ -16,16 +15,8 @@ def _binding():
     return _cann_fn
 
 
-@register_impl(
-    "indexer.lightning_indexer_v2_metadata",
-    "auto",
-    supported_generations={Generation.ARCH22},
-)
-@register_impl(
-    "indexer.lightning_indexer_v2_metadata",
-    "cann_ops_transformers_cann920",
-    supported_generations={Generation.ARCH22},
-)
+@register_impl("indexer.lightning_indexer_v2_metadata", "auto")
+@register_impl("indexer.lightning_indexer_v2_metadata", "cann_ops_transformers_cann920")
 def _cann_impl(*args, **kwargs):
     if not detect_cann_version().startswith(("9.2.", "9.3.")):
         raise RuntimeError("lightning_indexer_v2_metadata requires CANN 9.2.x or 9.3.x")
@@ -53,9 +44,11 @@ def lightning_indexer_v2_metadata(
     *,
     impl="auto"
 ):
-    """Build opaque 1D int32 scheduling data (optional on A3; enables the A3 fast path when eligible).
+    """Build a 1D int32 schedule for lightning_indexer_v2.
 
-    The default auto implementation uses bundled CANN 9.2.x and 9.3.x on arch22.
+    On CANN 9.2.x and 9.3.x, auto uses the bundled ops-transformer binding.
+    The main operator requires this schedule on arch35. On arch22 it is
+    optional and enables the fast path for eligible non-candidate calls.
 
     Args:
         num_heads_q (int): Number of query heads, in 1..64.
