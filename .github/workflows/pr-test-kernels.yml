@@ -19,6 +19,8 @@ on:
       - "cmake/**"
       - "scripts/prepare_kernel_tests.sh"
       - "scripts/run_kernel_tests.sh"
+      - "scripts/install_tilelang.sh"
+      - "scripts/smoke_test_tilelang_add.py"
       - "third_party/pto-isa/**"
       - "third_party/catlass/**"
       - ".gitmodules"

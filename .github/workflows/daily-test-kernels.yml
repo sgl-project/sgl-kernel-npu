@@ -9,6 +9,8 @@ on:
       - ".github/workflows/daily-test-kernels.yml"
       - "scripts/prepare_kernel_tests.sh"
       - "scripts/run_kernel_tests.sh"
+      - "scripts/install_tilelang.sh"
+      - "scripts/smoke_test_tilelang_add.py"
   workflow_dispatch:
 
 concurrency:
@@ -61,6 +63,10 @@ jobs:
 
       - name: Set up Triton-Ascend and kernel test dependencies
         run: bash scripts/prepare_kernel_tests.sh
+
+      - name: Install TileLang (Ascend 950 / arch35)
+        if: ${{ matrix.npu_hardware == '950' }}
+        run: bash scripts/install_tilelang.sh 0.1.16
 
       - name: Install MemFabric kernels
         if: ${{ matrix.npu_hardware == 'a3' }}
