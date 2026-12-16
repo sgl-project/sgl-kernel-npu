@@ -83,7 +83,7 @@ def _check_inputs(x, weight, group_size, eps, out=None):
         raise ValueError("eps must be a real number")
     if not math.isfinite(eps) or not (1.17549435e-38 <= eps <= 3.4028235e38):
         raise ValueError("eps must be positive and finite")
-    if x.requires_grad or weight.requires_grad:
+    if torch.is_grad_enabled() and (x.requires_grad or weight.requires_grad):
         raise ValueError("grouped_gemma_rmsnorm is inference only")
     if out is not None:
         if not isinstance(out, torch.Tensor):
@@ -159,7 +159,10 @@ def _triton_impl(x, weight, group_size, eps, out=None):
     supported_generations={Generation.ARCH22},
 )
 def _ascendc_impl(x, weight, group_size, eps, out=None):
-    return torch.ops.npu.hyper_conn_grouped_norm(x, weight, group_size, eps, out)
+    op = torch.ops.npu.hyper_conn_grouped_norm
+    if out is None:
+        return op(x, weight, group_size, eps)
+    return op.out(x, weight, group_size, eps, out=out)
 
 
 @register_impl(

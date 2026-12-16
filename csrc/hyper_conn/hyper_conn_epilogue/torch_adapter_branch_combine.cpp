@@ -16,6 +16,7 @@
 #include "op_host/hyper_conn_tiling.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
+#include <torch_npu/csrc/core/npu/NPUFormat.h>
 
 #include <cstdint>
 #include <limits>
@@ -31,6 +32,7 @@ void check_bf16_npu(const at::Tensor &tensor, const char *name)
 {
     TORCH_CHECK(tensor.scalar_type() == at::kBFloat16, name, " must be bfloat16, got ", tensor.scalar_type());
     TORCH_CHECK(tensor.device().type() == c10::DeviceType::PrivateUse1, name, " must be on an NPU device");
+    TORCH_CHECK(at_npu::native::get_npu_format(tensor) == ACL_FORMAT_ND, name, " must have ND physical format");
 }
 
 std::shared_ptr<aclTensor> flat_bf16_descriptor(const at::Tensor &tensor, int64_t span)
@@ -147,11 +149,6 @@ at::Tensor hyper_conn_branch_combine(const at::Tensor &block, const at::Tensor &
 
     auto stream = c10_npu::getCurrentNPUStream();
     std::vector<at::Tensor> tensors{block, residual, gate_logits, result, workspace};
-    for (auto &tensor : tensors) {
-        if (tensor.numel() > 0) {
-            tensor.record_stream(stream);
-        }
-    }
     std::vector<std::shared_ptr<aclTensor>> descriptors{blockDesc, residualDesc, logitsDesc, outDesc};
     auto aclStream = stream.stream(false);
     auto launch = [tensors, descriptors, workspace, workspaceSize, executor, aclStream]() -> int {
@@ -167,11 +164,19 @@ at::Tensor hyper_conn_branch_combine(const at::Tensor &block, const at::Tensor &
 
 TORCH_LIBRARY_FRAGMENT(npu, m)
 {
+    m.def("hyper_conn_branch_combine(Tensor block, Tensor residual, Tensor gate_logits, int branches) -> Tensor");
     m.def(
-        "hyper_conn_branch_combine(Tensor block, Tensor residual, Tensor gate_logits, "
-        "int branches, Tensor? out=None) -> Tensor");
+        "hyper_conn_branch_combine.out(Tensor block, Tensor residual, Tensor gate_logits, int branches, *, Tensor(a!) "
+        "out) -> Tensor(a!)");
 }
 TORCH_LIBRARY_IMPL(npu, PrivateUse1, m)
 {
-    m.impl("hyper_conn_branch_combine", &hyper_conn_branch_combine);
+    m.impl("hyper_conn_branch_combine",
+           [](const at::Tensor &block, const at::Tensor &residual, const at::Tensor &gate_logits, int64_t branches) {
+               return hyper_conn_branch_combine(block, residual, gate_logits, branches, c10::nullopt);
+           });
+    m.impl("hyper_conn_branch_combine.out", [](const at::Tensor &block, const at::Tensor &residual,
+                                               const at::Tensor &gate_logits, int64_t branches, const at::Tensor &out) {
+        return hyper_conn_branch_combine(block, residual, gate_logits, branches, out);
+    });
 }

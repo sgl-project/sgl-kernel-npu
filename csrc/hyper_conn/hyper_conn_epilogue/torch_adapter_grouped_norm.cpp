@@ -16,6 +16,7 @@
 #include "op_host/hyper_conn_tiling.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
+#include <torch_npu/csrc/core/npu/NPUFormat.h>
 
 #include <cmath>
 #include <cstdint>
@@ -31,6 +32,7 @@ void check_bf16_npu(const at::Tensor &tensor, const char *name)
 {
     TORCH_CHECK(tensor.scalar_type() == at::kBFloat16, name, " must be bfloat16, got ", tensor.scalar_type());
     TORCH_CHECK(tensor.device().type() == c10::DeviceType::PrivateUse1, name, " must be on an NPU device");
+    TORCH_CHECK(at_npu::native::get_npu_format(tensor) == ACL_FORMAT_ND, name, " must have ND physical format");
 }
 
 bool tensors_overlap(const at::Tensor &a, const at::Tensor &b)
@@ -134,11 +136,6 @@ at::Tensor hyper_conn_grouped_norm(const at::Tensor &x, const at::Tensor &weight
 
     auto stream = c10_npu::getCurrentNPUStream();
     std::vector<at::Tensor> tensors{x, weight, result, workspace};
-    for (auto &tensor : tensors) {
-        if (tensor.numel() > 0) {
-            tensor.record_stream(stream);
-        }
-    }
     std::vector<std::shared_ptr<aclTensor>> descriptors{srcDesc, weightDesc, dstDesc};
     auto aclStream = stream.stream(false);
     auto launch = [tensors, descriptors, workspace, workspaceSize, executor, aclStream]() -> int {
@@ -154,9 +151,18 @@ at::Tensor hyper_conn_grouped_norm(const at::Tensor &x, const at::Tensor &weight
 
 TORCH_LIBRARY_FRAGMENT(npu, m)
 {
-    m.def("hyper_conn_grouped_norm(Tensor x, Tensor weight, int? group_size, float eps, Tensor? out=None) -> Tensor");
+    m.def("hyper_conn_grouped_norm(Tensor x, Tensor weight, int? group_size, float eps) -> Tensor");
+    m.def(
+        "hyper_conn_grouped_norm.out(Tensor x, Tensor weight, int? group_size, float eps, *, Tensor(a!) out) -> "
+        "Tensor(a!)");
 }
 TORCH_LIBRARY_IMPL(npu, PrivateUse1, m)
 {
-    m.impl("hyper_conn_grouped_norm", &hyper_conn_grouped_norm);
+    m.impl("hyper_conn_grouped_norm",
+           [](const at::Tensor &x, const at::Tensor &weight, c10::optional<int64_t> group_size, double eps) {
+               return hyper_conn_grouped_norm(x, weight, group_size, eps, c10::nullopt);
+           });
+    m.impl("hyper_conn_grouped_norm.out",
+           [](const at::Tensor &x, const at::Tensor &weight, c10::optional<int64_t> group_size, double eps,
+              const at::Tensor &out) { return hyper_conn_grouped_norm(x, weight, group_size, eps, out); });
 }

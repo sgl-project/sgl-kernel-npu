@@ -49,8 +49,10 @@ RMS-normalize fixed-width groups along the last dimension of `x` and scale by
 
 ```text
 inv    = rsqrt(mean(x_g^2) + eps)
-out[g] = bf16((x_g * inv) * (1 + weight[(g * group_size) % weight.numel()]))
+out[g, d] = bf16((x_g[d] * inv) * (1 + weight[(g * group_size + d) % weight.numel()]))
 ```
+
+`g` indexes groups and `d` indexes columns within a group (`0 <= d < group_size`).
 
 `triton` (`auto`) targets the Qwen3.8-Flash-Next shape `x[R, 10240]`,
 `weight[10240]`, `group_size=2560`. `ascendc` supports general group widths

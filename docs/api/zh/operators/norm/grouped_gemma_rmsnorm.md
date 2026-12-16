@@ -45,8 +45,10 @@ def grouped_gemma_rmsnorm(
 
 ```text
 inv    = rsqrt(mean(x_g^2) + eps)
-out[g] = bf16((x_g * inv) * (1 + weight[(g * group_size) % weight.numel()]))
+out[g, d] = bf16((x_g[d] * inv) * (1 + weight[(g * group_size + d) % weight.numel()]))
 ```
+
+其中 `g` 为组索引，`d` 为组内列索引（`0 <= d < group_size`）。
 
 `triton`（`auto`）面向 Qwen3.8-Flash-Next 形状 `x[R, 10240]`、`weight[10240]`、`group_size=2560`。
 `ascendc` 支持通用组宽（8 的倍数，最大 4096）、共享或分 branch 循环权重、2-D/3-D 连续输入以及零拷贝预分配 `out`。

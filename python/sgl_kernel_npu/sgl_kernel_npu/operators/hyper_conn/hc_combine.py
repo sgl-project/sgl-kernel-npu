@@ -84,7 +84,7 @@ def _check_inputs(block, residual, normed, weight, hc, hs, out=None):
         raise ValueError("block must have shape [rows, hs]")
     if weight.shape != (hc, total_width):
         raise ValueError("weight must have shape [hc, hc * hs]")
-    if any(t.requires_grad for t in tensors):
+    if torch.is_grad_enabled() and any(t.requires_grad for t in tensors):
         raise ValueError("hc_combine is inference only")
     if out is not None:
         if not isinstance(out, torch.Tensor):
@@ -137,9 +137,10 @@ def _ascendc_impl(block, residual, normed, weight, hc, hs, out=None):
     if residual.shape[0] == 0:
         return out if out is not None else torch.empty_like(residual)
     gate_logits = F.linear(normed, weight)
-    return torch.ops.npu.hyper_conn_branch_combine(
-        block, residual, gate_logits, hc, out
-    )
+    op = torch.ops.npu.hyper_conn_branch_combine
+    if out is None:
+        return op(block, residual, gate_logits, hc)
+    return op.out(block, residual, gate_logits, hc, out=out)
 
 
 @register_impl(

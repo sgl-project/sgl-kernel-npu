@@ -58,7 +58,7 @@ def _check_inputs(x, down, up, hc, hs):
         raise ValueError("low_rank (down.shape[0]) must be a multiple of 16 up to 4096")
     if up.shape != (total_width, low_rank):
         raise ValueError("up must have shape [hc * hs, low_rank]")
-    if any(t.requires_grad for t in (x, down, up)):
+    if torch.is_grad_enabled() and any(t.requires_grad for t in (x, down, up)):
         raise ValueError("hc_mix is inference only")
 
 

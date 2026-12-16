@@ -16,6 +16,7 @@
 #include "op_host/hyper_conn_tiling.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
+#include <torch_npu/csrc/core/npu/NPUFormat.h>
 
 #include <cmath>
 #include <cstdint>
@@ -38,6 +39,7 @@ at::Tensor hyper_conn_scaled_silu(const at::Tensor &x, double scale)
 {
     TORCH_CHECK(x.scalar_type() == at::kBFloat16, "x must be bfloat16, got ", x.scalar_type());
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "x must be on an NPU device");
+    TORCH_CHECK(at_npu::native::get_npu_format(x) == ACL_FORMAT_ND, "x must have ND physical format");
     const c10::DeviceGuard deviceGuard(x.device());
     TORCH_CHECK(x.dim() == 2, "x must be 2-D, got ", x.dim(), "-D");
     TORCH_CHECK(x.stride(1) == 1, "x must have a unit column stride");
@@ -79,11 +81,6 @@ at::Tensor hyper_conn_scaled_silu(const at::Tensor &x, double scale)
 
     auto stream = c10_npu::getCurrentNPUStream();
     std::vector<at::Tensor> tensors{x, out, workspace};
-    for (auto &tensor : tensors) {
-        if (tensor.numel() > 0) {
-            tensor.record_stream(stream);
-        }
-    }
     std::vector<std::shared_ptr<aclTensor>> descriptors{srcDesc, dstDesc};
     auto aclStream = stream.stream(false);
     auto launch = [tensors, descriptors, workspace, workspaceSize, executor, aclStream]() -> int {

@@ -16,6 +16,7 @@
 #include "op_host/hyper_conn_tiling.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
+#include <torch_npu/csrc/core/npu/NPUFormat.h>
 
 #include <cstdint>
 #include <limits>
@@ -30,6 +31,7 @@ void check_bf16_npu(const at::Tensor &tensor, const char *name)
 {
     TORCH_CHECK(tensor.scalar_type() == at::kBFloat16, name, " must be bfloat16, got ", tensor.scalar_type());
     TORCH_CHECK(tensor.device().type() == c10::DeviceType::PrivateUse1, name, " must be on an NPU device");
+    TORCH_CHECK(at_npu::native::get_npu_format(tensor) == ACL_FORMAT_ND, name, " must have ND physical format");
 }
 
 at::Tensor hyper_conn_branch_mix(const at::Tensor &normed, const at::Tensor &gate_logits, int64_t branches)
@@ -75,11 +77,6 @@ at::Tensor hyper_conn_branch_mix(const at::Tensor &normed, const at::Tensor &gat
 
     auto stream = c10_npu::getCurrentNPUStream();
     std::vector<at::Tensor> tensors{normed, gate_logits, out, workspace};
-    for (auto &tensor : tensors) {
-        if (tensor.numel() > 0) {
-            tensor.record_stream(stream);
-        }
-    }
     std::vector<std::shared_ptr<aclTensor>> descriptors{normedDesc, logitsDesc, outDesc};
     auto aclStream = stream.stream(false);
     auto launch = [tensors, descriptors, workspace, workspaceSize, executor, aclStream]() -> int {
