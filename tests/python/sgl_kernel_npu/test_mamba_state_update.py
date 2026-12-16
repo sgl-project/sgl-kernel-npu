@@ -279,6 +279,9 @@ def test_move_intermediate_cache_mask_and_physical_layout():
         for test in [
             (2, 10, 4, 4, 128, 128, 8, torch.bfloat16),
             (4, 20, 3, 8, 64, 64, 15, torch.bfloat16),
+            # H * V * K = 1536: not a multiple of BLOCK_SIZE (1024), so the
+            # second tile relies on the tail mask.
+            (1, 6, 2, 3, 32, 16, 4, torch.bfloat16),
         ]
     ],
 )
@@ -302,7 +305,6 @@ def test_move_intermediate_cache_kda(
     assert not dst_cache.is_contiguous()
 
     expected_storage = dst_storage.clone()
-    expected = expected_storage.transpose(-1, -2)
 
     population = range(S)
     valid_indices = random.sample(population, num_valid)
@@ -311,8 +313,12 @@ def test_move_intermediate_cache_kda(
     src_indices_tensor = torch.arange(num_valid, device=device, dtype=torch.int32)
     last_steps_tensor = torch.tensor(last_step_pos, device=device, dtype=torch.int32)
 
+    # The KDA mover honors the destination's real strides, so the (H, V, K)
+    # source block lands transposed in the (H, K, V) physical storage.
     for i in range(num_valid):
-        expected[:, valid_indices[i]] = src_cache[:, i, last_step_pos[i]]
+        expected_storage[:, valid_indices[i]] = src_cache[
+            :, i, last_step_pos[i]
+        ].transpose(-1, -2)
 
     move_intermediate_cache_kda(
         dst_cache,
@@ -322,32 +328,5 @@ def test_move_intermediate_cache_kda(
         last_steps_tensor,
     )
 
-    assert_close("kda_move", expected_storage, dst_storage, 1e-3)
-
-
-@torch.no_grad
-def test_move_intermediate_cache_routes_to_kda_for_noncontiguous():
-    """move_intermediate_cache must auto-route to KDA for transposed dst."""
-    L, S, D, H, V, K = 2, 4, 3, 2, 32, 16
-    src_cache = torch.randn(L, S, D, H, V, K, device=device, dtype=torch.bfloat16)
-
-    dst_storage = torch.full(
-        (L, S + 2, H, K, V), -7, device=device, dtype=torch.bfloat16
-    )
-    dst_cache = dst_storage.transpose(-1, -2)
-    assert not dst_cache.is_contiguous()
-    expected_storage = dst_storage.clone()
-
-    dst_indices = torch.tensor([0, 3, 5], device=device, dtype=torch.int32)
-    src_indices = torch.tensor([1, 2, 3], device=device, dtype=torch.int32)
-    last_steps = torch.tensor([2, -1, 0], device=device, dtype=torch.int32)
-    expected_storage[:, dst_indices[[0, 2]].long()] = src_cache[
-        :, src_indices[[0, 2]].long(), last_steps[[0, 2]].long()
-    ].reshape(L, 2, H, K, V)
-
-    move_intermediate_cache(
-        dst_cache, src_cache, dst_indices, src_indices, last_steps
-    )
-
+    # Pure copy, so the result must match bit-for-bit.
     assert torch.equal(dst_storage, expected_storage)
-    assert torch.all(dst_storage[:, dst_indices[1].long()] == -7)

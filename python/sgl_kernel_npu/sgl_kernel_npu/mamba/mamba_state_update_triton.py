@@ -70,16 +70,6 @@ def move_cache_dynamic_last_kernel_h_block(
             tl.store(dst_base_addr + offsets, data, mask=mask)
 
 
-def _dst_entry_is_contiguous(t: torch.Tensor, entry_start_dim: int) -> bool:
-    """Check whether trailing dims from entry_start_dim are contiguous."""
-    expected = 1
-    for i in range(t.ndim - 1, entry_start_dim - 1, -1):
-        if t.shape[i] != 1 and t.stride(i) != expected:
-            return False
-        expected *= t.shape[i]
-    return True
-
-
 def move_intermediate_cache(
     ssm_states,
     intermediate_state_cache,
@@ -99,17 +89,10 @@ def move_intermediate_cache(
         last_steps_tensor: Last steps tensor
         h_block_size: Unused, kept for API compatibility
     """
-    # Route to KDA variant when destination entry dims are non-contiguous
-    # (e.g. transposed (-1, -2) layouts) — flat 1D copy is invalid there.
-    if not _dst_entry_is_contiguous(ssm_states, 2):
-        return move_intermediate_cache_kda(
-            ssm_states,
-            intermediate_state_cache,
-            dst_indices_tensor,
-            src_indices_tensor,
-            last_steps_tensor,
-        )
-
+    # NOTE: the copy is deliberately flat/physical and ignores the destination's
+    # H/V/K strides. A transposed (-1, -2) ssm_states view is only an ABI/layout
+    # shim; the consumer reads the state through its raw data_ptr, so honoring
+    # the logical strides would apply a second physical transpose (see #748).
     L, S, D, H, V, K = intermediate_state_cache.shape
 
     strides = intermediate_state_cache.stride()
