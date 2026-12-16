@@ -207,6 +207,19 @@ def _assert_selection(actual, reference, inputs):
             )
             for block in (2, 4, 8, 16)
         ],
+        pytest.param(
+            dict(
+                q_lens=[5, 8],
+                k_lens=[32769, 33025],
+                heads=32,
+                page_size=128,
+                sparse_count=2048,
+                init_num=16,
+                local_num=1024,
+                return_value=False,
+            ),
+            id="longcat-mixed-query-tails",
+        ),
         # With 64 heads, 2/4/9 queries cross the 128-element L0 and
         # 256/512-element M tiles. Non-aligned keys exercise page/L0 tails.
         *[

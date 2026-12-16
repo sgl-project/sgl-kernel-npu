@@ -389,6 +389,25 @@ template <typename LIT>
 __aicore__ inline void LIMatmul<LIT>::Fixp(uint64_t s1gGmOffset, uint64_t s2GmOffset, uint64_t s1gL0RealSize,
                                            uint64_t s2L0RealSize, const LICommon::RunInfo &runInfo)
 {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    if (runInfo.directScoreTile) {
+        const uint32_t byteOffset = s2GmOffset * sizeof(float);
+        LocalTensor<float> score(TPosition::VECCALC, byteOffset, ConstInfo::DIRECT_SCORE_ELEMENTS);
+        static constexpr AscendC::FixpipeConfig config{AscendC::CO2Layout::ROW_MAJOR, true};
+        AscendC::FixpipeParamsC310<AscendC::CO2Layout::ROW_MAJOR> params;
+        params.mSize = s1gL0RealSize;
+        params.nSize = s2L0RealSize;
+        params.srcStride = CeilAlign(s1gL0RealSize, BLOCK_CUBE);
+        params.dstStride = constInfo_.s2BaseSize;
+        params.dualDstCtl = 1;
+        params.unitFlag = 0b11;
+        params.params.ndNum = 1;
+        params.params.srcNdStride = 0;
+        params.params.dstNdStride = 0;
+        AscendC::Fixpipe<float, float, config>(score, cL0_[(l0BufIdx_ % L0_BUF_NUM) * L0C_BUFFER_OFFSET], params);
+        return;
+    }
+#endif
     AscendC::DataCopyCO12DstParams intriParams;
     intriParams.mSize = CeilAlign(s1gL0RealSize, BLOCK_CUBE);
     intriParams.nSize = s2L0RealSize;

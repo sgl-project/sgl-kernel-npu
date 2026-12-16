@@ -711,31 +711,42 @@ ge::graphStatus LightningIndexerTiling::DoTiling(LITilingInfo *tilingInfo)
     context_->SetBlockDim(blockDim);
 
     // -------------set workspacesize-----------------
-    constexpr uint32_t MM1_RES_ELEM_SIZE = 4;          // 4: fp32
-    constexpr uint32_t DOUBLE_BUFFER = 2;              // 双Buffer
-    constexpr uint32_t M_BASE_SIZE = 512;              // m轴基本块大小
-    constexpr uint32_t S2_BASE_SIZE = 512;             // S2轴基本块大小
+    constexpr uint32_t MM1_RES_ELEM_SIZE = 4;  // 4: fp32
+    constexpr uint32_t DOUBLE_BUFFER = 2;      // 双Buffer
+    const auto queryTokens = tilingInfo->opParamInfo.query.shape->GetStorageShape().GetDim(0);
+    uint64_t ubSize = 0;
+    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
+    // Give each vector core one query row to store scores directly in UB.
+    const bool largeTile = tilingInfo->socVersion == platform_ascendc::SocVersion::ASCEND950 && ubSize >= 253952 &&
+                           tilingInfo->inputQLayout == DataLayout::TND && tilingInfo->pageAttentionFlag &&
+                           tilingInfo->s2Size >= 32768 && tilingInfo->gSize == 32 && tilingInfo->blockLen == 1 &&
+                           tilingInfo->sparseCount == TOPK_2K && queryTokens > 4 * tilingInfo->bSize &&
+                           queryTokens <= 16 * tilingInfo->bSize;
+    const uint32_t s1BaseSize = largeTile ? 2 : 8;
+    const uint32_t s2BaseSize = largeTile ? 1024 : 512;
+    const uint32_t mBaseSize = largeTile ? s1BaseSize * tilingInfo->gSize : 512;
     constexpr uint32_t V1_RES_ELEM_SIZE = 4;           // 4: int32
     constexpr uint32_t V1_RES_ELEM_TYPE = 2;           // 保留Index和Value 2种数据
     constexpr uint32_t V1_DECODE_PARAM_ELEM_SIZE = 8;  // 8: int64
     constexpr uint32_t V1_DECODE_PARAM_NUM = 16;       // Decode参数个数
     constexpr uint32_t V1_DECODE_DATA_NUM = 2;         // Decode每个核需要存储头和尾部两块数据
-    constexpr uint32_t S1_BASE_SIZE = 8;               // S1轴基本块的大小
     constexpr uint32_t TOPK_MAX_SIZE = 2048;           // TopK选取个数
     uint32_t workspaceSize = ascendcPlatform.GetLibApiWorkSpaceSize();
     // 主流程需Workspace大小
-    uint32_t mm1ResSize = M_BASE_SIZE * S2_BASE_SIZE;
+    uint32_t mm1ResSize = mBaseSize * s2BaseSize;
     workspaceSize += mm1ResSize * MM1_RES_ELEM_SIZE * DOUBLE_BUFFER * aicNum;
     // Decode流程(LD)需要Workspace大小
     // 临时存储Decode中间结果大小: 2(头/尾)*8(s1Base)*2(idx/value)*2048(K)*sizeof(int32)*24=6M
-    workspaceSize += V1_DECODE_DATA_NUM * S1_BASE_SIZE * V1_RES_ELEM_TYPE * TOPK_MAX_SIZE * V1_RES_ELEM_SIZE * aicNum;
+    workspaceSize += V1_DECODE_DATA_NUM * s1BaseSize * V1_RES_ELEM_TYPE * TOPK_MAX_SIZE * V1_RES_ELEM_SIZE * aicNum;
     // 临时存储Decode中间参数信息大小: 2(头/尾)*8(s1Base)*16(paramNum)*sizeof(int64_t)*24=48k
-    workspaceSize += V1_DECODE_DATA_NUM * S1_BASE_SIZE * V1_DECODE_PARAM_NUM * V1_DECODE_PARAM_ELEM_SIZE * aicNum;
+    workspaceSize += V1_DECODE_DATA_NUM * s1BaseSize * V1_DECODE_PARAM_NUM * V1_DECODE_PARAM_ELEM_SIZE * aicNum;
     size_t *workSpaces = context_->GetWorkspaceSizes(1);
     workSpaces[0] = workspaceSize;
     // -------------set tilingdata-----------------
     tilingData_.set_bSize(tilingInfo->bSize);
     tilingData_.set_s2Size(tilingInfo->s2Size);
+    tilingData_.set_s2BaseSize(s2BaseSize);
+    tilingData_.set_s1BaseSize(s1BaseSize);
     tilingData_.set_s1Size(tilingInfo->s1Size);
     tilingData_.set_sparseCount(tilingInfo->sparseCount);
     tilingData_.set_blockLen(tilingInfo->blockLen);

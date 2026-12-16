@@ -81,8 +81,6 @@ public:
     static constexpr uint32_t SYNC_C1_V1_FLAG = 4;
     static constexpr uint32_t SYNC_V1_C1_FLAG = 5;
 
-    static constexpr uint32_t M_BASE_SIZE = 512;
-    static constexpr uint32_t S2_BASE_SIZE = 512;
     static constexpr uint32_t HEAD_DIM = 128;
     static constexpr uint32_t K_HEAD_NUM = 1;
     static constexpr uint32_t GM_ALIGN_BYTES = 512;
@@ -178,7 +176,7 @@ __aicore__ inline void LIPreload<LIT>::InitTilingData(const LITilingData *__rest
 
     constInfo.kHeadNum = K_HEAD_NUM;
     constInfo.headDim = HEAD_DIM;
-    constInfo.s2BaseSize = S2_BASE_SIZE;
+    constInfo.s2BaseSize = tilingData->s2BaseSize;
     constInfo.sparseCountFlag = (constInfo.sparseCount <= BASE_TOPK) ? false : true;
     if (constInfo.sparseCountFlag) {
         if (constInfo.sparseCount <= 4096) {
@@ -187,9 +185,13 @@ __aicore__ inline void LIPreload<LIT>::InitTilingData(const LITilingData *__rest
             constInfo.s1BaseSize = 2;
         }
     } else {
-        constInfo.s1BaseSize = 8;
+        constInfo.s1BaseSize = tilingData->s1BaseSize;
     }
     constInfo.mBaseSize = constInfo.s1BaseSize * constInfo.gSize;
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    constInfo.directScore = constInfo.s1BaseSize == 2 && constInfo.s2BaseSize == 1024 && constInfo.gSize == 32 &&
+                            constInfo.sparseCount == BASE_TOPK;
+#endif
 }
 
 template <typename LIT>
@@ -669,7 +671,9 @@ __aicore__ inline void LIPreload<LIT>::ProcessMain()
     if ASCEND_IS_AIV {
         vectorService.AllocEventID();
         CrossCoreSetFlag<LICommon::ConstInfo::FIA_SYNC_MODE2, PIPE_MTE2>(constInfo.syncV1C1);
-        CrossCoreSetFlag<LICommon::ConstInfo::FIA_SYNC_MODE2, PIPE_MTE2>(constInfo.syncV1C1);
+        if (!constInfo.directScore) {
+            CrossCoreSetFlag<LICommon::ConstInfo::FIA_SYNC_MODE2, PIPE_MTE2>(constInfo.syncV1C1);
+        }
     } else {
         matmulService.AllocEventID();
     }
@@ -701,7 +705,9 @@ __aicore__ inline void LIPreload<LIT>::ProcessMain()
     } else {
         matmulService.FreeEventID();
         CrossCoreWaitFlag(constInfo.syncV1C1);
-        CrossCoreWaitFlag(constInfo.syncV1C1);
+        if (!constInfo.directScore) {
+            CrossCoreWaitFlag(constInfo.syncV1C1);
+        }
     }
 }
 
@@ -709,6 +715,8 @@ template <typename LIT>
 __aicore__ inline void LIPreload<LIT>::ProcessBaseBlock(uint32_t loop, uint64_t s2LoopIdx, LICommon::RunInfo &runInfo)
 {
     CalcRunInfo(loop, s2LoopIdx, runInfo);
+    runInfo.directScoreTile =
+        constInfo.directScore && runInfo.actMBaseSize == 64 && runInfo.actualSingleProcessSInnerSize == 1024;
     if ASCEND_IS_AIC {
         CrossCoreWaitFlag(constInfo.syncV1C1);
         matmulService.ComputeMm1(runInfo);
@@ -716,7 +724,9 @@ __aicore__ inline void LIPreload<LIT>::ProcessBaseBlock(uint32_t loop, uint64_t 
     } else {
         CrossCoreWaitFlag(constInfo.syncC1V1);
         vectorService.ProcessVec(runInfo);
-        CrossCoreSetFlag<LICommon::ConstInfo::FIA_SYNC_MODE2, PIPE_MTE2>(constInfo.syncV1C1);
+        if (!constInfo.directScore) {
+            CrossCoreSetFlag<LICommon::ConstInfo::FIA_SYNC_MODE2, PIPE_MTE2>(constInfo.syncV1C1);
+        }
     }
 }
 
