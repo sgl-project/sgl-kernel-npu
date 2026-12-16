@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_compute_n_gram_ids.h"
 
@@ -39,6 +41,12 @@ at::Tensor compute_n_gram_ids(const at::Tensor &oe_weights, const at::Tensor &oe
                               const at::Tensor &row_indices, const at::Tensor &column_starts, int64_t batch_size,
                               int64_t oe_n, int64_t oe_k, int64_t max_context_len)
 {
+    SGL_LOG_DEBUG("op[compute_n_gram_ids] entry: oe_weights=%s oe_mods=%s exclusive_oe_embeder_size_sums=%s tokens=%s exclusive_req_len_sums=%s",
+                  sglang::npu_kernel::DescribeTensor(oe_weights).c_str(),
+                  sglang::npu_kernel::DescribeTensor(oe_mods).c_str(),
+                  sglang::npu_kernel::DescribeTensor(exclusive_oe_embeder_size_sums).c_str(),
+                  sglang::npu_kernel::DescribeTensor(tokens).c_str(),
+                  sglang::npu_kernel::DescribeTensor(exclusive_req_len_sums).c_str());
     CheckComputeNGramIdsInputs(oe_weights, oe_mods, exclusive_oe_embeder_size_sums, tokens, exclusive_req_len_sums,
                                oe_token_table, row_indices, column_starts);
     TORCH_CHECK(batch_size > 0, "batch_size must be positive");

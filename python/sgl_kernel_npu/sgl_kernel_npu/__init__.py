@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import pathlib
@@ -39,13 +40,61 @@ import torch
 import torch_npu
 
 
+_SGL_KERNEL_NPU_SO = os.path.join(
+    str(pathlib.Path(__file__).resolve().parent), "lib", "libsgl_kernel_npu.so"
+)
+_LOG_LEVEL_NAMES = {0: "ERROR", 1: "WARN", 2: "INFO", 3: "DEBUG"}
+
+
 def _load_sgl_kernel_npu():
-    npu_path = pathlib.Path(__file__).parents[0]
-    so_path = os.path.join(npu_path, "lib", "libsgl_kernel_npu.so")
-    torch.ops.load_library(so_path)
+    torch.ops.load_library(_SGL_KERNEL_NPU_SO)
 
 
 _load_sgl_kernel_npu()
+
+
+@lru_cache(maxsize=1)
+def _get_log_library():
+    library = ctypes.CDLL(_SGL_KERNEL_NPU_SO)
+    library.sgl_log_set_level.argtypes = [ctypes.c_char_p]
+    library.sgl_log_set_level.restype = ctypes.c_int
+    library.sgl_log_get_level.argtypes = []
+    library.sgl_log_get_level.restype = ctypes.c_int
+    library.sgl_log_reload_env.argtypes = []
+    library.sgl_log_reload_env.restype = None
+    library.sgl_log_flush.argtypes = []
+    library.sgl_log_flush.restype = None
+    return library
+
+
+def set_log_level(level):
+    """Change the native log level at runtime.
+
+    ``level`` is one of ``"ERROR"``, ``"WARN"`` (or ``"WARNING"``),
+    ``"INFO"``, ``"DEBUG"`` (case-insensitive) or the numeric level
+    ``0..3``. Raises ``ValueError`` for an unknown level.
+    """
+    if isinstance(level, int) and not isinstance(level, bool):
+        level = str(level)
+    if not isinstance(level, str):
+        raise TypeError("log level must be a string or int")
+    if not _get_log_library().sgl_log_set_level(level.encode("utf-8")):
+        raise ValueError(f"invalid log level: {level!r}")
+
+
+def get_log_level():
+    """Return the current native log level name."""
+    return _LOG_LEVEL_NAMES.get(_get_log_library().sgl_log_get_level(), "UNKNOWN")
+
+
+def reload_log_env():
+    """Re-read the SGL_KERNEL_NPU_LOG_* environment variables at runtime."""
+    _get_log_library().sgl_log_reload_env()
+
+
+def flush_logs():
+    """fsync the active native log file to disk (no-op when no file is open)."""
+    _get_log_library().sgl_log_flush()
 
 # Register the bundled CANN 9.1 bridge before the first NPU use. Loading it
 # lazily on the first operator call after device initialization can yield

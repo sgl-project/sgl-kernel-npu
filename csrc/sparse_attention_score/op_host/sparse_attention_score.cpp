@@ -47,6 +47,7 @@ HOST_API at::Tensor sparse_attention_score(
     const c10::optional<at::Tensor> &actual_seq_lengths_kv, int64_t num_key_value_heads, double scale_value,
     int64_t block_size, int64_t top_k, int64_t inner_precise)
 {
+    SGL_LOG_DEBUG("op[sparse_attention_score] entry: query=%s: key=%s: value=%s: select_idx=%s: block_table=%s", DescribeTensor(query).c_str(), DescribeTensor(key).c_str(), DescribeTensor(value).c_str(), DescribeTensor(select_idx).c_str(), DescribeTensor(block_table).c_str());
     // ---- outputs ----
     // attentionOut = query shape; fp8 input -> fp16 output, else same dtype as query.
     at::ScalarType outDtype = (query.scalar_type() == at::kFloat8_e4m3fn) ? at::kHalf : query.scalar_type();

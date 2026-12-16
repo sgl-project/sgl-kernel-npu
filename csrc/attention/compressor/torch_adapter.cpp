@@ -9,6 +9,8 @@
  * the software repository for the full text of the License.
  */
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_compressor.h"
 #include <c10/core/DeviceGuard.h>
@@ -25,6 +27,12 @@ at::Tensor compressor(const at::Tensor &x, const at::Tensor &wkv, const at::Tens
                       int64_t coff, double norm_eps, int64_t rotary_mode, int64_t cache_mode,
                       int64_t state_cache_stride_dim0)
 {
+    SGL_LOG_DEBUG("op[compressor] entry: x=%s wkv=%s wgate=%s state_cache=%s ape=%s",
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(wkv).c_str(),
+                  sglang::npu_kernel::DescribeTensor(wgate).c_str(),
+                  sglang::npu_kernel::DescribeTensor(state_cache).c_str(),
+                  sglang::npu_kernel::DescribeTensor(ape).c_str());
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "compressor: x must be on an NPU");
     const c10::DeviceGuard guard(x.device());
     TORCH_CHECK(x.dim() == 2 || x.dim() == 3, "compressor: x must be TH or BSH");

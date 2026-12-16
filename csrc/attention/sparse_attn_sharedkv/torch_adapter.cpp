@@ -1,6 +1,8 @@
 // BSD 3-Clause License
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 // Framework bridge for the migrated sparse attention with shared KV operator.
 // Validation mirrors the legacy Host wrapper; all computation stays in the
 // copied arch32 kernel.
@@ -66,6 +68,12 @@ std::tuple<at::Tensor, at::Tensor> sgl_sparse_attn_sharedkv(
     int64_t cmp_mask_mode, int64_t ori_win_left, int64_t ori_win_right, c10::string_view layout_q,
     c10::string_view layout_kv, bool return_softmax_lse)
 {
+    SGL_LOG_DEBUG("op[sparse_attn_sharedkv] entry: q=%s ori_kv=%s cmp_kv=%s ori_sparse_indices=%s cmp_sparse_indices=%s",
+                  sglang::npu_kernel::DescribeTensor(q).c_str(),
+                  sglang::npu_kernel::DescribeTensor(ori_kv).c_str(),
+                  sglang::npu_kernel::DescribeTensor(cmp_kv).c_str(),
+                  sglang::npu_kernel::DescribeTensor(ori_sparse_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(cmp_sparse_indices).c_str());
     TORCH_CHECK(q.scalar_type() == at::kHalf || q.scalar_type() == at::kBFloat16,
                 "sparse_attn_sharedkv: q must be float16 or bfloat16");
     TORCH_CHECK(q.device().type() == c10::DeviceType::PrivateUse1, "sparse_attn_sharedkv: q must be an NPU tensor");

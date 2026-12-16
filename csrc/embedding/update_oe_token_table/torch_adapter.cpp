@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_update_oe_token_table.h"
 
@@ -51,6 +53,12 @@ at::Tensor update_oe_token_table(const at::Tensor &tokens, const at::Tensor &req
                                  const at::Tensor &column_starts, const at::Tensor &ignore_tokens, int64_t batch_size,
                                  int64_t max_context_len, const at::Tensor &oe_token_table)
 {
+    SGL_LOG_DEBUG("op[update_oe_token_table] entry: tokens=%s req_lens=%s row_indices=%s column_starts=%s ignore_tokens=%s",
+                  sglang::npu_kernel::DescribeTensor(tokens).c_str(),
+                  sglang::npu_kernel::DescribeTensor(req_lens).c_str(),
+                  sglang::npu_kernel::DescribeTensor(row_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(column_starts).c_str(),
+                  sglang::npu_kernel::DescribeTensor(ignore_tokens).c_str());
     CheckUpdateOeTokenTableInputs(tokens, req_lens, row_indices, column_starts, ignore_tokens, oe_token_table,
                                   batch_size, max_context_len);
     const c10::DeviceGuard device_guard(oe_token_table.device());

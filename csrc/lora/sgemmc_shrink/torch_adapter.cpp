@@ -5,6 +5,8 @@
 // order mirrors the legacy Host contract; the device computation stays in the
 // separately copied Kernel.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_sgemmc_shrink.h"
 #include "../common/torch/lora_common_torch.h"
@@ -19,6 +21,12 @@ namespace {
 void sgemmc_shrink(at::Tensor x, at::Tensor weight, at::Tensor lora_indices, at::Tensor seq_len, at::Tensor lora_ranks,
                    at::Tensor lora_scales, at::Tensor y, int64_t slice_count)
 {
+    SGL_LOG_DEBUG("op[sgemmc_shrink] entry: x=%s weight=%s lora_indices=%s seq_len=%s lora_ranks=%s",
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(weight).c_str(),
+                  sglang::npu_kernel::DescribeTensor(lora_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(seq_len).c_str(),
+                  sglang::npu_kernel::DescribeTensor(lora_ranks).c_str());
     TORCH_CHECK(y.device().type() == c10::DeviceType::PrivateUse1, "y must be on an NPU");
     TORCH_CHECK(x.device() == y.device(), "x and y must be on the same NPU");
     TORCH_CHECK(weight.device() == y.device(), "weight and y must be on the same NPU");

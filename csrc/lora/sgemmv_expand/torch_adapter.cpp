@@ -1,6 +1,8 @@
 // BSD 3-Clause License
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_sgemmv_expand.h"
 #include "../common/torch/lora_common_torch.h"
@@ -15,6 +17,12 @@ namespace {
 at::Tensor sgemmv_expand(at::Tensor x, at::Tensor weight, at::Tensor lora_indices, at::Tensor seq_len,
                          at::Tensor lora_ranks, at::Tensor slice_offsets, at::Tensor y)
 {
+    SGL_LOG_DEBUG("op[sgemmv_expand] entry: x=%s weight=%s lora_indices=%s seq_len=%s lora_ranks=%s",
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(weight).c_str(),
+                  sglang::npu_kernel::DescribeTensor(lora_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(seq_len).c_str(),
+                  sglang::npu_kernel::DescribeTensor(lora_ranks).c_str());
     // Every argument is consumed by the device Kernel through GlobalTensor.
     TORCH_CHECK(y.device().type() == c10::DeviceType::PrivateUse1, "y must be on an NPU");
     TORCH_CHECK(x.device() == y.device(), "x and y must be on the same NPU");

@@ -9,6 +9,7 @@
 #include <system_error>
 #include <torch_npu/csrc/core/npu/NPUStream.h>
 #include <torch_npu/csrc/framework/OpCommand.h>
+#include "sgl_log.h"
 
 namespace sgl_cann {
 

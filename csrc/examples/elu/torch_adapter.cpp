@@ -8,6 +8,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_elu.h"
 
@@ -20,6 +22,8 @@
 namespace {
 at::Tensor elu(const at::Tensor &x, double alpha)
 {
+    SGL_LOG_DEBUG("op[elu] entry: x=%s",
+                  sglang::npu_kernel::DescribeTensor(x).c_str());
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "x must be on an NPU");
     TORCH_CHECK(x.scalar_type() == at::kHalf || x.scalar_type() == at::kFloat, "x must be float16 or float32, got ",
                 x.scalar_type());

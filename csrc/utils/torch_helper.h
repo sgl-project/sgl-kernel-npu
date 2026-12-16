@@ -23,9 +23,15 @@
 #include <ATen/ATen.h>
 #include <torch/library.h>
 
+#include <c10/util/StringUtil.h>
+#include <exception>
+#include <string>
+
 #include "torch_npu/csrc/core/npu/NPUStream.h"
 #include "torch_npu/csrc/framework/OpCommand.h"
 #include "common_tiling.h"
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 
 namespace sglang {
 namespace npu_kernel {
@@ -108,6 +114,9 @@ public:
         return std::make_tuple(ConvertType(args)...);
     }
 };
+
+// DescribeTensor lives in sgl_tensor_desc.h (included above) so that Torch
+// adapters without CANN/tiling dependencies can share it.
 }  // namespace npu_kernel
 }  // namespace sglang
 
@@ -116,21 +125,38 @@ public:
  *
  * @param kernel_name      [in] name of kernel
  * @param blockdim         [in] dim size of block
+ *
+ * DEBUG records the launch (kernel name and block dim) when the level is
+ * enabled; an exception raised while queuing the launch is logged at ERROR
+ * with the kernel name and rethrown unchanged.
  */
-#define EXEC_KERNEL_CMD(kernel_name, blockdim, ...)                                            \
-    do {                                                                                       \
-        auto acl_stream = c10_npu::getCurrentNPUStream().stream(false);                        \
-        auto converted_params = sglang::npu_kernel::TorchNpuHelper::ConvertTypes(__VA_ARGS__); \
-        auto acl_call = [acl_stream, blockdim, converted_params]() -> int {                    \
-            std::apply(                                                                        \
-                [&](auto &&...params) {                                                        \
-                    ACLRT_LAUNCH_KERNEL(kernel_name)                                           \
-                    (blockdim, acl_stream, params...);                                         \
-                },                                                                             \
-                converted_params);                                                             \
-            return 0;                                                                          \
-        };                                                                                     \
-        at_npu::native::OpCommand::RunOpApi(#kernel_name, acl_call);                           \
+#define EXEC_KERNEL_CMD(kernel_name, blockdim, ...)                                                        \
+    do {                                                                                                   \
+        const long long sgl_log_blockdim = static_cast<long long>(blockdim);                               \
+        (void)sgl_log_blockdim;                                                                            \
+        SGL_LOG_DEBUG("op[%s] kernel launch: blockdim=%lld", #kernel_name, sgl_log_blockdim);              \
+        try {                                                                                              \
+            auto acl_stream = c10_npu::getCurrentNPUStream().stream(false);                                \
+            auto converted_params = sglang::npu_kernel::TorchNpuHelper::ConvertTypes(__VA_ARGS__);         \
+            auto acl_call = [acl_stream, blockdim, converted_params]() -> int {                            \
+                std::apply(                                                                                \
+                    [&](auto &&...params) {                                                                \
+                        ACLRT_LAUNCH_KERNEL(kernel_name)(blockdim, acl_stream, params...);                 \
+                    },                                                                                     \
+                    converted_params);                                                                     \
+                return 0;                                                                                  \
+            };                                                                                             \
+            at_npu::native::OpCommand::RunOpApi(#kernel_name, acl_call);                                   \
+        } catch (const std::exception &sgl_log_exception) {                                                \
+            (void)sgl_log_exception;                                                                       \
+            SGL_LOG_ERROR("op[%s] kernel launch failed: blockdim=%lld error=%s", #kernel_name,             \
+                          sgl_log_blockdim, sgl_log_exception.what());                                     \
+            throw;                                                                                         \
+        } catch (...) {                                                                                    \
+            SGL_LOG_ERROR("op[%s] kernel launch failed: blockdim=%lld error=unknown exception", #kernel_name, \
+                          sgl_log_blockdim);                                                               \
+            throw;                                                                                         \
+        }                                                                                                  \
     } while (false)
 
 #endif  // SGL_KERNEL_NPU_TORCH_NPU_HELPER_H

@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_mlp_lightning_indexer.h"
 
@@ -47,6 +49,12 @@ std::tuple<at::Tensor, at::Tensor> mlp_lightning_indexer(
     int64_t sparse_count, int64_t kv_block_len, int64_t q_block_len, int64_t init_num, int64_t local_num,
     int64_t sparse_mode, int64_t pre_tokens, int64_t next_tokens, bool return_value)
 {
+    SGL_LOG_DEBUG("op[mlp_lightning_indexer] entry: query=%s key=%s weights=%s cur_seq_lengths_query=%s cur_seq_lengths_key=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(key).c_str(),
+                  sglang::npu_kernel::DescribeTensor(weights).c_str(),
+                  sglang::npu_kernel::DescribeTensor(cur_seq_lengths_query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(cur_seq_lengths_key).c_str());
     const c10::DeviceGuard deviceGuard(query.device());
     // These checks are present in the official op-plugin adapter.
     TORCH_CHECK(query.is_contiguous(), "query should be contiguous.");

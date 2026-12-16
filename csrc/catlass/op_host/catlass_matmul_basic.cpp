@@ -64,6 +64,7 @@ at::Tensor get_tiling(int32_t &m, int32_t &n, int32_t k, int64_t weight_format_m
 HOST_API void catlass_matmul_basic(const at::Tensor &input_a, const at::Tensor &input_b, at::Tensor &output_c,
                                    c10::optional<c10::string_view> format_mode)
 {
+    SGL_LOG_DEBUG("op[catlass_matmul_basic] entry: input_a=%s: input_b=%s: output_c=%s", DescribeTensor(input_a).c_str(), DescribeTensor(input_b).c_str(), DescribeTensor(output_c).c_str());
     // ops valid check
     at::ScalarType aType = input_a.scalar_type();
     at::ScalarType bType = input_b.scalar_type();

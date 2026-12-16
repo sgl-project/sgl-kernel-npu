@@ -86,6 +86,7 @@ HOST_API at::Tensor compressor(const at::Tensor &x, const at::Tensor &wkv, const
                                int64_t coff, double norm_eps, int64_t rotary_mode, int64_t cache_mode,
                                int64_t state_cache_stride_dim0)
 {
+    SGL_LOG_DEBUG("op[compressor] entry: x=%s: wkv=%s: wgate=%s: state_cache=%s: ape=%s: norm_weight=%s", DescribeTensor(x).c_str(), DescribeTensor(wkv).c_str(), DescribeTensor(wgate).c_str(), DescribeTensor(state_cache).c_str(), DescribeTensor(ape).c_str(), DescribeTensor(norm_weight).c_str());
     using namespace optiling;
     TORCH_CHECK(x.device().type() == DEVICE_TYPE, "compressor: x must be an NPU tensor");
     Compressor compressorOp("compressor");
@@ -150,6 +151,8 @@ HOST_API at::Tensor compressor(const at::Tensor &x, const at::Tensor &wkv, const
     size_t workspaceSize = context->GetWorkspaceSize();
     // Make sure CalcWorkSpace wrote a value (fall back to context user size)
     if (workspaceSize == 0) {
+        SGL_LOG_INFO("op[compressor] CalcWorkSpace returned 0, falling back to sizeof(CompressorTilingData)=%zu",
+                     sizeof(CompressorTilingData));
         workspaceSize = sizeof(CompressorTilingData);
     }
 
@@ -159,6 +162,7 @@ HOST_API at::Tensor compressor(const at::Tensor &x, const at::Tensor &wkv, const
     // EMPTY_X: nothing to compute, return empty cmp_kv without touching the tiling cache
     uint8_t templateId = static_cast<uint8_t>((tilingKey >> 11) & 0x3);
     if (templateId == 1) {
+        SGL_LOG_INFO("op[compressor] EMPTY_X fast path (templateId=1), skip tiling cache and launch");
         return cmp_kv;
     }
 

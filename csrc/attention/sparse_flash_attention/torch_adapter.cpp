@@ -1,6 +1,8 @@
 // BSD 3-Clause License
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 // Framework bridge for the migrated sparse flash attention operator. Validation
 // and output shapes mirror the legacy Host wrapper; all computation stays in the
 // copied Device kernel.
@@ -259,6 +261,12 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_sparse_flash_attention(
     c10::string_view layout_query, c10::string_view layout_kv, int64_t sparse_mode, int64_t pre_tokens,
     int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse)
 {
+    SGL_LOG_DEBUG("op[sgl_sparse_flash_attention] entry: query=%s key=%s value=%s sparse_indices=%s block_table=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(key).c_str(),
+                  sglang::npu_kernel::DescribeTensor(value).c_str(),
+                  sglang::npu_kernel::DescribeTensor(sparse_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(block_table).c_str());
     return sparse_flash_attention_impl(query, key, value, sparse_indices, scale_value, block_table,
                                        actual_seq_lengths_query, actual_seq_lengths_kv, query_rope, key_rope,
                                        sparse_block_size, layout_query, layout_kv, sparse_mode, pre_tokens, next_tokens,
@@ -270,6 +278,12 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
     const at::Tensor &sparse_indices, const at::Tensor &block_table, const at::Tensor &actual_seq_lengths_query,
     const at::Tensor &actual_seq_lengths_kv, double scale_value, bool return_softmax_lse)
 {
+    SGL_LOG_DEBUG("op[kv_quant_sparse_flash_attention] entry: query=%s query_rope=%s packed_kv=%s sparse_indices=%s block_table=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(query_rope).c_str(),
+                  sglang::npu_kernel::DescribeTensor(packed_kv).c_str(),
+                  sglang::npu_kernel::DescribeTensor(sparse_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(block_table).c_str());
     TORCH_CHECK(query.scalar_type() == at::kBFloat16 && query.dim() == 3 && query.size(2) == kSfaPackedKvLatentDim,
                 "packed sparse attention requires BF16 query [tokens, heads, ", kSfaPackedKvLatentDim, "]");
     TORCH_CHECK(query_rope.dim() == 3 && query_rope.size(0) == query.size(0) && query_rope.size(1) == query.size(1) &&

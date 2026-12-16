@@ -47,6 +47,7 @@ extern void bgmv_expand_impl(at::ScalarType type, void *stream, void *x, void *w
 HOST_API at::Tensor bgmv_expand(at::Tensor &x, at::Tensor &weight, at::Tensor &indices, at::Tensor &y,
                                 int64_t slice_offset, int64_t slice_size)
 {
+    SGL_LOG_DEBUG("op[bgmv_expand] entry: x=%s: weight=%s: indices=%s: y=%s", DescribeTensor(x).c_str(), DescribeTensor(weight).c_str(), DescribeTensor(indices).c_str(), DescribeTensor(y).c_str());
     at::ScalarType scalar_type = y.scalar_type();
     TORCH_CHECK(scalar_type == at::kHalf || scalar_type == at::kBFloat16, "only support half and bf16");
     TORCH_CHECK(x.dim() == 2, "x should be [batch_size, hidden_in]");

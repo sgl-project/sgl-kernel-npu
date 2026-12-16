@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include <algorithm>
 #include <limits>
 #include "op_kernel/arch35/lim_payload_layout.h"
@@ -20,6 +22,12 @@ void fused_quant_lightning_indexer_manage_full_visible(
     const at::Tensor &topk_miss_counts, const at::Tensor &miss_sources, const at::Tensor &miss_slots,
     const at::Tensor &miss_counts)
 {
+    SGL_LOG_DEBUG("op[fused_quant_lightning_indexer_manage_full_visible] entry: query=%s weights=%s key=%s query_scale=%s key_scale=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(weights).c_str(),
+                  sglang::npu_kernel::DescribeTensor(key).c_str(),
+                  sglang::npu_kernel::DescribeTensor(query_scale).c_str(),
+                  sglang::npu_kernel::DescribeTensor(key_scale).c_str());
     using namespace lim_request_limits;
     constexpr int64_t head_dim = 128;
     constexpr auto max_u32 = std::numeric_limits<uint32_t>::max();

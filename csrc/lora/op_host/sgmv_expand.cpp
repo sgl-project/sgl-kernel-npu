@@ -47,6 +47,7 @@ extern void sgmv_expand_impl(at::ScalarType type, void *stream, void *x, void *w
 HOST_API at::Tensor sgmv_expand(at::Tensor &x, at::Tensor &weight, at::Tensor &lora_indices, at::Tensor &seq_len,
                                 at::Tensor &y, int64_t slice_offset, int64_t slice_size)
 {
+    SGL_LOG_DEBUG("op[sgmv_expand] entry: x=%s: weight=%s: lora_indices=%s: seq_len=%s: y=%s", DescribeTensor(x).c_str(), DescribeTensor(weight).c_str(), DescribeTensor(lora_indices).c_str(), DescribeTensor(seq_len).c_str(), DescribeTensor(y).c_str());
     at::ScalarType scalar_type = y.scalar_type();
     TORCH_CHECK(scalar_type == at::kHalf || scalar_type == at::kBFloat16, "only support half and bf16");
     TORCH_CHECK(x.dim() == 2, "x should be [batch_size, hidden_in]");

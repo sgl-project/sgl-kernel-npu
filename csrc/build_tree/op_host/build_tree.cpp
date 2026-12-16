@@ -52,7 +52,13 @@ HOST_API void build_tree_efficient(const at::Tensor &parent_list, const at::Tens
                                    const at::Tensor &retrive_next_token, const at::Tensor &retrive_next_sibling,
                                    int64_t topk, int64_t depth, int64_t draft_token_num, int64_t tree_mask_mode)
 {
+    SGL_LOG_DEBUG("op[build_tree_efficient] entry: parent_list=%s selected_index=%s tree_mask=%s topk=%ld depth=%ld "
+                  "draft_token_num=%ld tree_mask_mode=%ld",
+                  DescribeTensor(parent_list).c_str(), DescribeTensor(selected_index).c_str(),
+                  DescribeTensor(tree_mask).c_str(), topk, depth, draft_token_num, tree_mask_mode);
     if (QLEN_ONLY_BITPACKING == tree_mask_mode) {
+        SGL_LOG_ERROR("op[build_tree_efficient] tree_mask_mode=%ld (QLEN_ONLY_BITPACKING) is not implemented yet",
+                      tree_mask_mode);
         throw std::runtime_error("Not implemented");
     }
 
@@ -60,6 +66,12 @@ HOST_API void build_tree_efficient(const at::Tensor &parent_list, const at::Tens
         verified_seq_len.options().dtype() != at::kLong || tree_mask.options().dtype() != at::kBool ||
         positions.options().dtype() != at::kLong || retrive_index.options().dtype() != at::kLong ||
         retrive_next_token.options().dtype() != at::kLong || retrive_next_sibling.options().dtype() != at::kLong) {
+        SGL_LOG_ERROR("op[build_tree_efficient] invalid input dtypes: parent_list=%s selected_index=%s "
+                      "verified_seq_len=%s tree_mask=%s positions=%s (expected int64,int64,int64,bool,int64,...)",
+                      c10::toString(parent_list.scalar_type()).c_str(),
+                      c10::toString(selected_index.scalar_type()).c_str(),
+                      c10::toString(verified_seq_len.scalar_type()).c_str(),
+                      c10::toString(tree_mask.scalar_type()).c_str(), c10::toString(positions.scalar_type()).c_str());
         throw std::invalid_argument(
             "Invalid input datetype. "
             "Support combo: int64, int64, int64, bool, int64, int64, int64, int64");

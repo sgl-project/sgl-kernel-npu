@@ -322,6 +322,7 @@ HOST_API void transfer_state_per_layer_direct_pf_lf(const at::Tensor &src, const
                                                     const at::Tensor &src_indices, const at::Tensor &dst_indices,
                                                     int64_t layer_id, int64_t flags)
 {
+    SGL_LOG_DEBUG("op[transfer_state_per_layer_direct_pf_lf] entry: src=%s: dst=%s: src_indices=%s: dst_indices=%s", DescribeTensor(src).c_str(), DescribeTensor(dst).c_str(), DescribeTensor(src_indices).c_str(), DescribeTensor(dst_indices).c_str());
     submit_state_per_layer_h2d(src, dst, src_indices, dst_indices, layer_id, flags);
 }
 
@@ -329,6 +330,7 @@ HOST_API void transfer_state_all_layer_direct_lf_pf(at::TensorList device_states
                                                     const at::Tensor &device_indices, const at::Tensor &host_indices,
                                                     int64_t flags)
 {
+    SGL_LOG_DEBUG("op[transfer_state_all_layer_direct_lf_pf] entry: device_indices=%s: host_indices=%s", DescribeTensor(device_indices).c_str(), DescribeTensor(host_indices).c_str());
     submit_state_all_layer_d2h(device_states, host_states, device_indices, host_indices, flags);
 }
 

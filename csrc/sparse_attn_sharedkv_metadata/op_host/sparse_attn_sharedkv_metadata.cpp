@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cctype>
 #include <climits>
+#include "sgl_log.h"
 #include <string>
 #include <vector>
 
@@ -876,6 +877,11 @@ at::Tensor sparse_attn_sharedkv_metadata_host(int64_t num_heads_q, int64_t num_h
                                               int64_t cmp_mask_mode, int64_t ori_win_left, int64_t ori_win_right,
                                               bool has_ori_kv, bool has_cmp_kv)
 {
+    SGL_LOG_DEBUG("op[sparse_attn_sharedkv_metadata_host] entry: num_heads_q=%ld num_heads_kv=%ld head_dim=%ld layout_q=%s layout_kv=%s batch_size=%ld cmp_topk=%ld ori_mask_mode=%ld cmp_mask_mode=%ld has_ori_kv=%d has_cmp_kv=%d",
+                  static_cast<long>(num_heads_q), static_cast<long>(num_heads_kv), static_cast<long>(head_dim),
+                  layout_q.c_str(), layout_kv.c_str(), static_cast<long>(batch_size), static_cast<long>(cmp_topk),
+                  static_cast<long>(ori_mask_mode), static_cast<long>(cmp_mask_mode), has_ori_kv ? 1 : 0,
+                  has_cmp_kv ? 1 : 0);
     // Pinned staging so the final H2D can be enqueued asynchronously (see below).
     auto opts = at::TensorOptions().dtype(at::kInt).device(at::kCPU).pinned_memory(true);
     at::Tensor metaDataHost = at::zeros({static_cast<int64_t>(optiling::SAS_META_SIZE)}, opts);

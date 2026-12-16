@@ -1,6 +1,8 @@
 // BSD 3-Clause License
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 // Torch schema and ACLNN argument conversion for RainFusionAttention. The
 // descriptor semantics match the legacy attentions plugin, including its
 // storage-based tensor spans and rank-derived formats.
@@ -89,6 +91,13 @@ std::tuple<at::Tensor, at::Tensor> rain_fusion_attention(
     const c10::optional<at::Tensor> &block_table, std::string q_input_layout, std::string kv_input_layout,
     int64_t head_num, int64_t mask_type, double scale, int64_t inner_precise, int64_t block_size)
 {
+    SGL_LOG_DEBUG("op[rainfusionattention] entry: query=%s key=%s value=%s select_idx=%s select_num_idx=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(key).c_str(),
+                  sglang::npu_kernel::DescribeTensor(value).c_str(),
+                  sglang::npu_kernel::DescribeTensor(select_idx).c_str(),
+                  sglang::npu_kernel::DescribeTensor(select_num_idx).c_str());
+
     TORCH_CHECK(q_input_layout == "TND" || q_input_layout == "BNSD",
                 "q_input_layout only supports 'TND' and 'BNSD' now.");
     TORCH_CHECK(kv_input_layout == "TND" || kv_input_layout == "BNSD",

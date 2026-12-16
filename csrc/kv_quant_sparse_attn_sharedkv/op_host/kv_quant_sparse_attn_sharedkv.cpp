@@ -59,6 +59,15 @@ std::tuple<at::Tensor, at::Tensor> kv_quant_sparse_attn_sharedkv(
     int64_t ori_win_right, c10::string_view layout_q, c10::string_view layout_kv, bool return_softmax_lse)
 {
     constexpr const char *opName = "kv_quant_sparse_attn_sharedkv";
+    SGL_LOG_DEBUG("op[kv_quant_sparse_attn_sharedkv] entry: q=%s ori_kv=%s cmp_kv=%s layout_q=%.*s layout_kv=%.*s "
+                  "kv_quant_mode=%ld tile_size=%ld rope_head_dim=%ld softmax_scale=%g cmp_ratio=%ld",
+                  DescribeTensor(q).c_str(),
+                  ori_kv.has_value() && ori_kv->defined() ? DescribeTensor(*ori_kv).c_str() : "none",
+                  cmp_kv.has_value() && cmp_kv->defined() ? DescribeTensor(*cmp_kv).c_str() : "none",
+                  static_cast<int>(layout_q.size()), layout_q.data(),
+                  static_cast<int>(layout_kv.size()), layout_kv.data(), static_cast<long>(kv_quant_mode),
+                  static_cast<long>(tile_size), static_cast<long>(rope_head_dim), softmax_scale,
+                  static_cast<long>(cmp_ratio));
     TORCH_CHECK(q.device().type() == DEVICE_TYPE, opName, ": q must be an NPU tensor");
     TORCH_CHECK(q.scalar_type() == at::kBFloat16, opName, ": q must be bfloat16");
     TORCH_CHECK(q.is_contiguous(), opName, ": q must be contiguous");

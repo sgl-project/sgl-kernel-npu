@@ -33,6 +33,7 @@ using ReleaseHugeMemFn = void (*)(void *, bool);
 
 void launch_layer_norm(const LayerNormArgs &args)
 {
+    SGL_LOG_DEBUG("op[layernorm] launch: impl_mode=%ld eps=%g", static_cast<long>(args.impl_mode), args.eps);
     static auto queryWorkspace = reinterpret_cast<decltype(&aclnnLayerNormWithImplModeGetWorkspaceSize)>(
         sgl_cann::op_api_symbol_with_fallback("aclnnLayerNormWithImplModeGetWorkspaceSize"));
     static auto execute =
