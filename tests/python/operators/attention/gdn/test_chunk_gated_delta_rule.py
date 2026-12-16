@@ -216,11 +216,21 @@ def test_chunk_gated_delta_rule_ascendc_forwards_keyword_args(monkeypatch):
     }
 
 
-def test_chunk_gated_delta_rule_torch_op_rejects_positional_optional_args():
-    """Verify torch.ops.npu.chunk_gated_delta_rule keeps optional args keyword-only."""
+def test_chunk_gated_delta_rule_torch_op_keyword_only_schema():
+    import sgl_kernel_npu  # noqa: F401  Register the op when running this test alone.
+
     if not hasattr(torch.ops.npu, "chunk_gated_delta_rule"):
         pytest.skip("torch.ops.npu.chunk_gated_delta_rule is not registered")
 
-    dummy = torch.empty((1, 1, 1), dtype=torch.bfloat16)
-    with pytest.raises((TypeError, RuntimeError)):
-        torch.ops.npu.chunk_gated_delta_rule(dummy, dummy, dummy, None)
+    schema = torch.ops.npu.chunk_gated_delta_rule.default._schema
+    assert [(arg.name, arg.kwarg_only) for arg in schema.arguments] == [
+        ("query", False),
+        ("key", False),
+        ("value", False),
+        ("beta", True),
+        ("initial_state", True),
+        ("actual_seq_lengths", True),
+        ("scale", True),
+        ("g", True),
+        ("chunk_state", True),
+    ]
