@@ -7,7 +7,7 @@
 | `auto` / `ascendc` | Supported implementation | Unsupported |
 | `torch_native` | Independent reference | Unsupported |
 
-See the [build and installation guide](../../../../../python/sgl_kernel_npu/README.md).
+See the [build and installation guide](../../../../build.md).
 This table describes implementation scope, not a new hardware validation result.
 
 ## Signature
@@ -80,7 +80,7 @@ Uses the official standalone CANN host, tiling, and kernel through this
 repository's Torch adapter, calling `aclnnSglComputeNGramIdsGetWorkspaceSize` and
 `aclnnSglComputeNGramIds`. CANN manages tiling and kernel dispatch; the handwritten
 tiling cache from the old direct-launch path is no longer used. The public API
-adds no input normalization or new input checks. Use the root REFACTOR build;
+adds no input normalization or new input checks. When building from the repository root,
 `--ops all` includes this operator on arch22.
 
 ## torch_native backend

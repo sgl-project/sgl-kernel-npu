@@ -7,6 +7,9 @@
 | `triton` / `auto` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
+使用 `triton` 或 `auto` 时，CANN 9.1 支持 `W=1..4`。`W=5..8` 请使用 CANN 9.2 或更高版本。
+例如，在 arch35 上，CANN 9.1.0 编译 `B=1, W=6` 的 BF16 用例时会超出向量栈上限。
+
 ## 签名
 
 `auto` → `triton`.
@@ -20,7 +23,7 @@ def short_conv(conv_input, weight, dilation, *, single_token=False, impl="auto")
 
 ## 说明
 
-PLE 深度卷积：输入为 [B,10240,9+W]，W=1..4，权重为 [10240,1,4]，两者使用相同 BF16/FP16 类型。dilation 必须为 3。输出连续 [B,W,10240]；single_token=True 只允许 W=1，输出 [B,10240]。状态更新和 SiLU 由框架负责。
+PLE 对每个通道独立做卷积，dilation 为 3。每个通道的输入包含 9 个历史位置和 W 个新 token（`1 <= W <= 8`）。例如，一次验证 6 个 token 时，输入为 `[B,10240,15]`，输出为 `[B,6,10240]`。状态更新和 SiLU 由调用方负责。
 
 所有张量位于同一 NPU，输入不修改；零行返回空输出。
 
@@ -30,7 +33,7 @@ PLE 深度卷积：输入为 [B,10240,9+W]，W=1..4，权重为 [10240,1,4]，�
 
 | 参数 | 类型 | 形状 / 类型 | 默认值 | 约束 |
 | --- | --- | --- | --- | --- |
-| `conv_input` | Tensor | [B,10240,9+W], BF16/FP16 | required | 连续 NPU 张量；W=1..4。 |
+| `conv_input` | Tensor | [B,10240,9+W], BF16/FP16 | required | 连续 NPU 张量；W=1..8。 |
 | `weight` | Tensor | [10240,1,4], conv_input.dtype | required | 同设备连续张量。 |
 | `dilation` | int | — | required | 必须为 3。 |
 | `single_token` | bool | — | False | 仅 W=1；去掉 token 维。 |

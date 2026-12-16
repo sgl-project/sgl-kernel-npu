@@ -1,10 +1,30 @@
 """Public grouped Gemma RMSNorm with independent backend implementations."""
 
+import torch
+
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _grouped_gemma_rmsnorm_triton_fn = None
 _grouped_gemma_rmsnorm_torch_fn = None
+
+
+def can_use_grouped_gemma_rmsnorm(x, weight, group_size) -> bool:
+    """Check whether the fused kernel can normalize these input rows in four groups."""
+    return (
+        isinstance(x, torch.Tensor)
+        and isinstance(weight, torch.Tensor)
+        and x.device.type == "npu"
+        and weight.device == x.device
+        and type(group_size) is int
+        and group_size == 2560
+        and x.ndim == 2
+        and x.shape[1] == 10240
+        and weight.shape == (10240,)
+        and x.dtype == weight.dtype == torch.bfloat16
+        and x.is_contiguous()
+        and weight.is_contiguous()
+    )
 
 
 @register_impl(
@@ -19,6 +39,11 @@ _grouped_gemma_rmsnorm_torch_fn = None
 )
 def _grouped_gemma_rmsnorm_triton(x, weight, group_size, eps):
     global _grouped_gemma_rmsnorm_triton_fn
+    if not can_use_grouped_gemma_rmsnorm(x, weight, group_size):
+        raise ValueError(
+            "Expected contiguous BF16 x[R,10240] and weight[10240] "
+            "on the same NPU with group_size=2560"
+        )
     if _grouped_gemma_rmsnorm_triton_fn is None:
         from ...implementation.triton.norm.grouped_gemma_rmsnorm import (
             grouped_gemma_rmsnorm,
