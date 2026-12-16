@@ -20,10 +20,10 @@ INT8_QMAX = 127.0
 
 # Normal finite representable bounds of output quantization scales (`torch.finfo`),
 # preventing small non-zero BF16 activations from underflowing FP16 scales to 0.
-FP16_SCALE_MIN = 6.103515625e-5  # torch.finfo(torch.float16).tiny == 2**-14
-FP16_SCALE_MAX = 65504.0  # torch.finfo(torch.float16).max
-FP32_SCALE_MIN = 1.1754943508222875e-38  # torch.finfo(torch.float32).tiny == 2**-126
-FP32_SCALE_MAX = 3.4028234663852886e38  # torch.finfo(torch.float32).max
+FP16_SCALE_MIN = tl.constexpr(torch.finfo(torch.float16).tiny)
+FP16_SCALE_MAX = tl.constexpr(torch.finfo(torch.float16).max)
+FP32_SCALE_MIN = tl.constexpr(torch.finfo(torch.float32).tiny)
+FP32_SCALE_MAX = tl.constexpr(torch.finfo(torch.float32).max)
 
 
 def prepare_interleaved_hadamard_128(hadamard: torch.Tensor) -> torch.Tensor:
@@ -80,16 +80,11 @@ def compute_row_scale_and_inv(absmax, SCALE_IS_FP16: tl.constexpr):
     safe_absmax = tl.where(nonzero, absmax, 1.0)
     raw_scale = absmax / 127.0
     if SCALE_IS_FP16:
-        clamped = tl.minimum(tl.maximum(raw_scale, 6.103515625e-5), 65504.0)
-        in_range = (raw_scale >= 6.103515625e-5) & (raw_scale <= 65504.0)
+        clamped = tl.minimum(tl.maximum(raw_scale, FP16_SCALE_MIN), FP16_SCALE_MAX)
+        in_range = (raw_scale >= FP16_SCALE_MIN) & (raw_scale <= FP16_SCALE_MAX)
     else:
-        clamped = tl.minimum(
-            tl.maximum(raw_scale, 1.1754943508222875e-38),
-            3.4028234663852886e38,
-        )
-        in_range = (raw_scale >= 1.1754943508222875e-38) & (
-            raw_scale <= 3.4028234663852886e38
-        )
+        clamped = tl.minimum(tl.maximum(raw_scale, FP32_SCALE_MIN), FP32_SCALE_MAX)
+        in_range = (raw_scale >= FP32_SCALE_MIN) & (raw_scale <= FP32_SCALE_MAX)
     scale = tl.where(nonzero, clamped, 1.0)
     inv = tl.where(
         nonzero,
