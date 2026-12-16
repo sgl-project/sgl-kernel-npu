@@ -71,6 +71,7 @@
 #include <ctime>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <string>
 
 #include <fcntl.h>
@@ -149,15 +150,26 @@ inline Config& config() {
   // Leaky singleton: never destroyed, so logging remains safe from static
   // destructors of other translation units during process exit.
   static Config* cfg = []() {
-    Config* c = new Config();
-    try {
-      c->load_from_env();
-    } catch (...) {
-      // Env parsing never throws on its own; this guard only covers an
-      // allocation failure, after which the remaining defaults stay in place
-      // and logging must not throw out of the first call.
+    // nothrow so a first-call allocation failure cannot escape the macro.
+    Config* c = new (std::nothrow) Config();
+    if (c != nullptr) {
+      try {
+        c->load_from_env();
+      } catch (...) {
+        // Env parsing never throws on its own; this guard only covers an
+        // allocation failure, after which the remaining defaults stay in
+        // place and logging must not throw out of the first call.
+      }
+      return c;
     }
-    return c;
+    // Allocation failure while an OOM/error path is being reported: fall
+    // back to a non-allocating default state (WARN level, console only, no
+    // file) instead of letting std::bad_alloc mask the original error.
+    // Placement-new into aligned static storage so this fallback, like the
+    // heap singletons above, is never destroyed (leaky by design).
+    alignas(Config) static unsigned char fallback_storage[sizeof(Config)];
+    static Config* fallback = new (fallback_storage) Config();
+    return fallback;
   }();
   return *cfg;
 }
@@ -182,10 +194,18 @@ struct ProcessLock {
       : fd(open(lock_path.c_str(), O_RDWR | O_CREAT, 0600)), valid(false) {
     // O_RDWR: flock(LOCK_EX) is an exclusive lock valid on any open fd, and
     // open with O_CREAT bootstraps the lock file (no separate fallback). A
-    // failed open or flock leaves valid == false: without mutual exclusion
-    // another rank may be renaming the shared file, so the caller must skip
-    // the shared sink instead of writing into it unprotected.
-    if (fd >= 0 && flock(fd, LOCK_EX) == 0) valid = true;
+    // blocking flock interrupted by a signal (EINTR) retries and keeps
+    // waiting; any other open or flock failure leaves valid == false:
+    // without mutual exclusion another rank may be renaming the shared
+    // file, so the caller must skip the shared sink instead of writing
+    // into it unprotected.
+    if (fd >= 0) {
+      int rc;
+      do {
+        rc = flock(fd, LOCK_EX);
+      } while (rc != 0 && errno == EINTR);
+      valid = (rc == 0);
+    }
   }
   bool holds_lock() const { return valid; }
   ~ProcessLock() {
