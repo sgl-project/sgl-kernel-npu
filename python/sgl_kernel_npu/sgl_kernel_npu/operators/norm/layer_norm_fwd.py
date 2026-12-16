@@ -115,7 +115,8 @@ def layer_norm_fwd(
     x is [rows, hidden]; group_size defaults to hidden and must divide it.
     When norm_before_gate is True, gate the affine-normalized output; otherwise
     gate x before computing normalization statistics. Use activation="sigmoid"
-    for a sigmoid gate. Other activation values retain the default SiLU gate.
+    for a sigmoid gate. None (default), "swish", and "silu" select SiLU.
+    Other values raise ValueError even when z is None.
 
     Return (out, mean, rstd), with FP32 statistics flattened in group-major
     order. mean is None for RMSNorm. Both statistics are None when
@@ -123,6 +124,10 @@ def layer_norm_fwd(
     returned by identity. impl selects auto (Triton), triton, or torch_native."""
     rows, hidden = x.shape
     size = hidden if group_size is None else group_size
+    if activation not in (None, "swish", "silu", "sigmoid"):
+        raise ValueError(
+            f"Unsupported activation {activation!r}. Expected None, 'swish', 'silu', or 'sigmoid'."
+        )
     assert hidden % size == 0
     assert x.stride(-1) == 1
     if z is not None:

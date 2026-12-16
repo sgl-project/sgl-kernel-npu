@@ -45,7 +45,7 @@ def layer_norm_fwd(
 
 随后乘 `weight`、加可选 `bias`。存在 `z` 且 `norm_before_gate=True` 时，在仿射之后乘 `gate(z)`。
 
-设置 `activation="sigmoid"` 时，门控为 `sigmoid(z)`。默认值和 `"swish"` 使用 SiLU，即 `z * sigmoid(z)`。省略 `z` 时只执行归一化和仿射变换。
+设置 `activation="sigmoid"` 时，门控为 `sigmoid(z)`。`None`（默认值）、`"swish"` 和 `"silu"` 使用 SiLU，即 `z * sigmoid(z)`。省略 `z` 时只执行归一化和仿射变换。
 
 使用 sigmoid 门控时，两个后端都会先将中间值转为指定类型，再转回 FP32 继续计算。
 
@@ -65,7 +65,7 @@ def layer_norm_fwd(
 | `group_size` | `int` 或 `None` | — | — | `None` | 正整数，必须整除 N；None 表示 N。组宽不能超过 `65536 // x.element_size()`。 |
 | `norm_before_gate` | `bool` | — | — | `True` | True：归一化、仿射后门控；False：对门控后的输入归一化。 |
 | `is_rms_norm` | `bool` | — | — | `False` | False 使用 LayerNorm，True 使用 RMSNorm。 |
-| `activation` | `str` 或 `None` | — | — | `None` | 有 z 时，传入 `"sigmoid"` 使用 sigmoid 门控，其余值使用 SiLU。 |
+| `activation` | `str` 或 `None` | — | — | `None` | `"sigmoid"` 使用 sigmoid 门控，`None`、`"swish"` 和 `"silu"` 使用 SiLU。其他值会引发 `ValueError`，即使 `z=None` 也会校验。 |
 | `return_stats` | `bool` | — | — | `True` | 设为 `False` 可跳过统计量的分配和写回。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 

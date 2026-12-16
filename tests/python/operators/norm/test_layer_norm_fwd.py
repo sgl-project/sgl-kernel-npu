@@ -317,3 +317,15 @@ def test_layer_norm_gate(dtype, size, rms, norm_first, return_stats, activation)
             expected = expected * gate
         assert_accuracy(actual, expected.to(dtype))
     check_performance(executor, enable_perf=False)
+
+
+def test_layer_norm_invalid_activation():
+    from sgl_kernel_npu.operators.norm import layer_norm_fwd
+
+    impl, _ = get_test_impls()
+    x, weight, bias, z = generate_test_data(torch.float32, 3, True, False)
+    for activation, gate in (("gelu", z), ("unknown", z), ("gelu", None)):
+        with pytest.raises(ValueError, match="Unsupported activation"):
+            layer_norm_fwd(
+                x, weight, bias, 1e-5, z=gate, activation=activation, impl=impl
+            )
