@@ -1,5 +1,7 @@
 # mhc_post
 
+**Autograd:** This inference-only operator detaches inputs requiring gradients before backend dispatch, even when gradient recording is enabled; gradients do not propagate through these inputs.
+
 ## Hardware support
 
 | Implementation | arch22 (A3) | arch35 (950DT) |

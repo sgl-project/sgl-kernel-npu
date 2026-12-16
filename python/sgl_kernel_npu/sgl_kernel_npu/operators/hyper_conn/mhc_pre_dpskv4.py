@@ -233,6 +233,8 @@ def mhc_pre_dpskv4(
     impl: auto (SDK-selected), cann_ops_transformers_cann920,
     cann_ops_transformers_cann920_v2, cann_recipes_infer_cann910,
     cann_recipes_infer_cann920 (ARCH35 Recipes backend), or torch_native.
+    Inputs requiring gradients are detached before backend dispatch, even when
+    gradients are enabled. This inference-only operator does not propagate gradients.
     """
     if not isinstance(return_pre, bool):
         raise TypeError("return_pre must be bool")

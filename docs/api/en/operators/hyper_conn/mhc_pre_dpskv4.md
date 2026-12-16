@@ -1,5 +1,7 @@
 # mHC pre mixing
 
+**Autograd:** This inference-only operator detaches inputs requiring gradients before backend dispatch, even when gradient recording is enabled; gradients do not propagate through these inputs.
+
 ## Hardware support
 
 | Implementation | ARCH22 / A3 | ARCH35 / A5 |

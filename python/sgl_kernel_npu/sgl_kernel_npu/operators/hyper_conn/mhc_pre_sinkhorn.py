@@ -53,6 +53,8 @@ def mhc_pre_sinkhorn(
     Returns (hin [T,D], hpost [T,N], hres [T,N*N]), preserving vendor
     output dtypes. Input constraints are delegated to the selected backend.
     No output layer normalization is fused.
+    Inputs requiring gradients are detached before backend dispatch, even when
+    gradients are enabled. This inference-only operator does not propagate gradients.
     """
     x, phi, alpha, bias = detach_inference_inputs(x, phi, alpha, bias)
     impl_fn = get_impl_by_name("hyper_conn.mhc_pre_sinkhorn", impl)
