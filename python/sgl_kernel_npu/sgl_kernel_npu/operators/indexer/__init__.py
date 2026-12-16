@@ -16,6 +16,7 @@ from .lightning_indexer import lightning_indexer
 from .lightning_indexer_ratio4_prefill import lightning_indexer_ratio4_prefill
 from .lightning_indexer_v2 import lightning_indexer_v2
 from .lightning_indexer_v2_metadata import lightning_indexer_v2_metadata
+from .longcat_restore_windows import longcat_restore_windows
 from .mlp_lightning_indexer import mlp_lightning_indexer
 from .pack_pool_key_indexer_indices import pack_pool_key_indexer_indices
 from .pool_key_indexer import pool_key_indexer
@@ -58,6 +59,7 @@ __all__ = [
     "pack_pool_key_indexer_indices",
     "pool_key_indexer",
     "prepare_pool_key_indexer_inputs",
+    "longcat_restore_windows",
     "mlp_lightning_indexer",
     "quant_lightning_indexer_dsl",
     "quant_lightning_indexer_metadata_dsl",
