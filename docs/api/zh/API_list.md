@@ -233,9 +233,9 @@
 | [build_qsa_fia_mask](operators/attention/build_qsa_fia_mask.md) | `triton`, `torch_native` |
 | [copy_qsa_fia_output](operators/attention/copy_qsa_fia_output.md) | `triton`, `torch_native` |
 | [qsa_sort_count_groups](operators/attention/qsa_sort_count_groups.md) | `triton`, `torch_native` |
-| [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `triton`, `torch_native` |
-| [hc_mix](operators/hyper_conn/hc_mix.md) | `triton`, `torch_native` |
-| [hc_combine](operators/hyper_conn/hc_combine.md) | `triton`, `torch_native` |
+| [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
+| [hc_mix](operators/hyper_conn/hc_mix.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
+| [hc_combine](operators/hyper_conn/hc_combine.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
 | [situ](operators/activation/situ.md) | `triton`, `torch_native` |
 | [swiglu_quant](operators/activation/swiglu_quant.md) | `triton`, `torch_native` |
 | [swiglu_oai](operators/activation/swiglu_oai.md) | `triton`, `torch_native` |
