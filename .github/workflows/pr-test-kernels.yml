@@ -9,21 +9,41 @@ on:
       - "python/sgl_kernel_npu/**"
       - "tests/python/operators/**"
       - "tests/python/framework/**"
+      - "tests/python/sgl_kernel_npu/test_third_party_ci_cache.py"
+      - "tests/python/sgl_kernel_npu/test_package_schedule.py"
       - "tests/python/conftest.py"
       - "tests/python/__init__.py"
       - "tests/python/utils/**"
       - "tests/__init__.py"
       - "pytest.ini"
       - "build.sh"
+      - "setup.py"
+      - "config.ini"
+      - "include/**/*.h"
+      - "include/**/*.hpp"
       - "cmake/**"
+      - "scripts/npu_ci_install_dependency.sh"
       - "scripts/prepare_kernel_tests.sh"
+      - "scripts/third_party_ci_cache.py"
       - "scripts/run_kernel_tests.sh"
+      - "third_party/__init__.py"
+      - "third_party/opapi.py"
+      - "third_party/profiles/**"
+      - "third_party/cann_recipes_infer/**"
+      - "third_party/ops_transformer/**"
+      - "third_party/pto-isa"
       - "third_party/pto-isa/**"
+      - "third_party/catlass"
       - "third_party/catlass/**"
       - ".gitmodules"
       - ".github/workflows/pr-test-kernels.yml"
       - ".github/workflows/pr-test-kernel-group.yml"
       - ".github/workflows/pr-build-kernel-wheel.yml"
+      - ".github/workflows/third-party-cache.yml"
+      - ".github/third-party-ci.Dockerfile"
+      - ".github/scripts/third_party_cache_bundle.py"
+      - ".github/scripts/third_party_cache_workflow.py"
+      - ".github/actions/publish-cache-entry/action.yml"
   workflow_dispatch:
 
 concurrency:
@@ -107,6 +127,10 @@ jobs:
               if any(path.is_file() for path in Path(directory).rglob("test_*.py"))
           }
 
+          packaging_tests = {
+              "tests/python/sgl_kernel_npu/test_third_party_ci_cache.py",
+              "tests/python/sgl_kernel_npu/test_package_schedule.py",
+          }
           selected = set()
           if os.environ["EVENT_NAME"] == "workflow_dispatch":
               selected = active
@@ -119,7 +143,9 @@ jobs:
                   if not raw_path:
                       continue
                   path = os.fsdecode(raw_path)
-                  if path.startswith(("csrc/deepep/", "tests/python/sgl_kernel_npu/")):
+                  if path not in packaging_tests and path.startswith(
+                      ("csrc/deepep/", "tests/python/sgl_kernel_npu/")
+                  ):
                       continue
                   group = next(
                       (group for group, directory in directories.items()

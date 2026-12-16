@@ -5,6 +5,9 @@ import os
 import re
 import shutil
 import sys
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from functools import partial
+from itertools import islice
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "python/sgl_kernel_npu"))
@@ -47,6 +50,17 @@ def arguments(argv=None):
         help="build only repository-owned operators",
     )
     parser.add_argument(
+        "--third-party-workers",
+        type=int,
+        default=1,
+        help="maximum number of third-party units to build at once for a wheel; each keeps its --jobs setting",
+    )
+    parser.add_argument(
+        "--overlap-native",
+        action="store_true",
+        help="build the repository RUN alongside the selected third-party wheel dependencies",
+    )
+    parser.add_argument(
         "--plan",
         action="store_true",
         help="print third-party build commands without building",
@@ -67,6 +81,8 @@ def arguments(argv=None):
         parser.error("--arch-version is required")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.third_party_workers < 1:
+        parser.error("--third-party-workers must be positive")
     if args.third_party is not None:
         if args.artifact != "wheel":
             parser.error("--third-party requires --artifact wheel")
@@ -80,6 +96,32 @@ def arguments(argv=None):
     except ValueError as error:
         parser.error(str(error))
     return args
+
+
+def concurrent_components(plan, workers, build_dependencies, native=None):
+    """Keep a bounded number of complete unit builds active and preserve plan order."""
+    units = iter(enumerate(plan))
+    results = [None] * len(plan)
+    native_build = None
+    workers = min(workers, len(plan))
+    with ThreadPoolExecutor(max_workers=workers + int(native is not None)) as pool:
+        pending = {pool.submit(native): None} if native is not None else {}
+        free_slots = workers
+        while True:
+            for index, unit in islice(units, free_slots):
+                pending[pool.submit(build_dependencies, [unit])] = index
+            if not pending:
+                break
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            free_slots = 0
+            for future in done:
+                index = pending.pop(future)
+                if index is None:
+                    native_build = future.result()
+                else:
+                    (results[index],) = future.result()
+                    free_slots += 1
+    return results, native_build
 
 
 def main(argv=None):
@@ -112,18 +154,27 @@ def main(argv=None):
 
         print(json.dumps(plan, indent=2))
         return
-    dependencies = build_dependencies(plan) if plan else []
+    native = partial(
+        build_cann, args.arch_version, args.native_operators, jobs=args.jobs
+    )
+    native_build = None
+    if plan and (args.third_party_workers > 1 or args.overlap_native):
+        dependencies, native_build = concurrent_components(
+            plan,
+            args.third_party_workers,
+            build_dependencies,
+            native if args.overlap_native else None,
+        )
+    else:
+        dependencies = build_dependencies(plan) if plan else []
 
     output = PROJECT_ROOT / "output"
     output.mkdir(exist_ok=True)
     extension = "whl" if args.artifact == "wheel" else "run"
     for path in output.glob(f"sgl_kernel_npu-*.{extension}"):
         path.unlink()
-    native_build = build_cann(
-        args.arch_version,
-        args.native_operators,
-        jobs=args.jobs,
-    )
+    if native_build is None:
+        native_build = native()
     if args.artifact == "run":
         destination = (
             output

@@ -11,7 +11,20 @@ on:
         type: string
 
 jobs:
+  cache-pilot:
+    # Example allowlist: 9.1.0-a3,9.2.0-950. Empty keeps the existing build.
+    cache-mode: read
+    if: contains(format(',{0},', vars.KERNEL_THIRD_PARTY_CI_PR_TARGETS), format(',{0}-{1},', inputs.cann_version, inputs.npu_hardware))
+    uses: ./.github/workflows/third-party-cache.yml
+    with:
+      cann_version: ${{ inputs.cann_version }}
+      npu_hardware: ${{ inputs.npu_hardware }}
+
   build-kernel-wheel:
+    needs: cache-pilot
+    if: >-
+      !cancelled() && (needs.cache-pilot.result == 'skipped' ||
+      (needs.cache-pilot.result == 'success' && needs.cache-pilot.outputs.wheel_artifact == ''))
     name: Build wheel (CANN ${{ inputs.cann_version }}, ${{ inputs.npu_hardware }})
     runs-on: ${{ inputs.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
     timeout-minutes: 180
