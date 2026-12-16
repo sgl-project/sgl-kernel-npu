@@ -830,3 +830,20 @@ def test_snapshot_capacity_exceeds_steps():
         expected["intermediate_states_buffer"],
         standard=state_standard(FP32),
     )
+
+
+@pytest.mark.parametrize("slots", [0, 2])
+def test_all_padding_starts_from_zero(slots):
+    from sgl_kernel_npu.operators.mamba import selective_state_update
+
+    state = torch.ones(slots, 2, 4, 8, device="npu")
+    x = torch.ones(2, 1, 2, 4, device="npu")
+    A = torch.zeros(2, 4, 8, device="npu")
+    B = torch.ones(2, 1, 1, 8, device="npu")
+    indices = torch.full((2,), -1, dtype=torch.int32, device="npu")
+    out = torch.empty_like(x)
+    selective_state_update(
+        state, x, x, A, B, B, state_batch_indices=indices, out=out, impl="torch_native"
+    )
+    torch.testing.assert_close(out, torch.full_like(out, 8))
+    torch.testing.assert_close(state, torch.ones_like(state))

@@ -58,8 +58,11 @@ def selective_state_update(
 
     # Gather the working state; pad rows start from zeros like the kernel's
     # masked load with other=0.0.
+    has_active_rows = not has_slots or bool(valid_state_slot.any())
     if not has_slots:
         working = state[:batch].to(torch.float32).clone()
+    elif not has_active_rows:
+        working = state.new_zeros((batch, nheads, dim, dstate), dtype=torch.float32)
     else:
         gather_rows = torch.where(valid_state_slot, slots, 0)
         working = state[gather_rows].to(torch.float32)
@@ -97,7 +100,7 @@ def selective_state_update(
         if (
             intermediate_states_buffer is not None
             and has_slots
-            and valid_cache_row.any()
+            and has_active_rows
         ):
             snapshot = working[valid_cache_row].to(intermediate_states_buffer.dtype)
             intermediate_states_buffer[cache_rows[valid_cache_row], step] = snapshot
@@ -110,7 +113,7 @@ def selective_state_update(
             out_t = out_t * (z_t * torch.sigmoid(z_t))
         out[:, step] = out_t.to(out.dtype)
 
-    if not disable_state_update:
+    if not disable_state_update and has_active_rows:
         final = working.to(state.dtype)
         if has_slots:
             state[slots[valid_state_slot]] = final[valid_state_slot]
