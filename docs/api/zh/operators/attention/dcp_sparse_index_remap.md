@@ -26,7 +26,7 @@ dcp_sparse_index_remap(
 
 ## 功能描述
 
-将解码上下文并行（DCP）的全局稀疏 token 索引压缩为当前 rank 的本地 KV 位置。设输入索引为 $i \geq 0$，页大小为 $P$，DCP 组大小为 $D$，则全局页号为 $p = \lfloor i/P \rfloor$。当 $p \bmod D = r$ 时，rank $r$ 保留该索引，并写入 $\lfloor p/D \rfloor P + i \bmod P$。
+将解码上下文并行（DCP）的全局稀疏 token 索引压缩为当前 rank 的本地 KV 位置。设输入索引为 $i \geq 0$，分片粒度为 $P$ 个 token，DCP 组大小为 $D$，则全局分块编号为 $p = \lfloor i/P \rfloor$。当 $p \bmod D = r$ 时，rank $r$ 保留该索引，并写入 $\lfloor p/D \rfloor P + i \bmod P$。
 
 每行保留的索引按输入顺序排列，重复索引也会保留。负数输入会被忽略，剩余输出列填充 `-1`。
 
@@ -37,7 +37,7 @@ dcp_sparse_index_remap(
 | `indices` | `torch.Tensor` | 连续的 int32 张量 `[rows, 2048]`。`ascendc` 要求张量位于 NPU 上。 |
 | `dcp_size` | `int` | DCP 组大小，取 2 或 4。 |
 | `dcp_rank` | `int` | 从 0 开始的 rank 编号，范围为 `[0, dcp_size)`。 |
-| `page_size` | `int` | 每页 token 数，须为 `[1, 65536]` 内的 2 的幂。 |
+| `page_size` | `int` | 每个分块的 token 数，须为 `[1, 65536]` 内的 2 的幂。按 token 分片时传 `1`，与物理 KV 页大小无关。 |
 | `impl` | `str` | 后端选择，默认为 `"auto"`。 |
 
 | 返回值 | 类型 | 含义 |
@@ -60,7 +60,7 @@ import torch
 from sgl_kernel_npu.operators.attention import dcp_sparse_index_remap
 
 indices = torch.full((1, 2048), -1, dtype=torch.int32, device="npu")
-indices[0, :3] = torch.tensor([128, 0, 130], dtype=torch.int32, device="npu")
-local_indices = dcp_sparse_index_remap(indices, 4, 1, 128, impl="ascendc")
-assert local_indices[0, :3].tolist() == [0, 2, -1]
+indices[0, :3] = torch.tensor([513, 128, 129], dtype=torch.int32, device="npu")
+local_indices = dcp_sparse_index_remap(indices, 4, 1, 1, impl="ascendc")
+assert local_indices[0, :3].tolist() == [128, 32, -1]
 ```

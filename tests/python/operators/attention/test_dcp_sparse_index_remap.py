@@ -9,7 +9,7 @@ from tests.python.utils.performance import check_performance
 torch = pytest.importorskip("torch")
 
 # GLM-5.2 Target Verify dimensions with four query rows and 128K context.
-perf_shape = [(4, 4, 3, 128, "mixed")]
+perf_shape = [(4, 4, 3, 1, "mixed"), (4, 4, 3, 128, "mixed")]
 
 
 def generate_data(rows, dcp_size, dcp_rank, page_size, pattern):
@@ -33,7 +33,8 @@ def generate_data(rows, dcp_size, dcp_rank, page_size, pattern):
 @pytest.mark.parametrize(
     "rows,dcp_size,dcp_rank,page_size,pattern",
     [
-        pytest.param(*perf_shape[0], id="glm52-verify-128k-dcp4-topk2048"),
+        pytest.param(*perf_shape[0], id="glm52-verify-128k-dcp4-token-topk2048"),
+        pytest.param(*perf_shape[1], id="glm52-verify-128k-dcp4-topk2048"),
         pytest.param(
             2, 2, 1, 1, "empty_and_full", id="dcp2-unit-pages-all-rejected-and-retained"
         ),

@@ -234,25 +234,22 @@ class OpsLowLatencyCommStrategy(LowLatencyEPCommStrategy):
         )
         x_active_mask[: x.size(0)] = True
         padding_size = num_max_dispatch_tokens_per_rank - x.size(0)
-        if self.comm_alg == "hierarchy":
-            assert (
-                topk_weights is not None
-            ), "When comm_alg='hierarchy', topk_weights can not be None"
-        x_padding = torch.empty(
+        assert topk_weights is not None, "topk_weights can not be None"
+        x_padding = torch.zeros(
             padding_size,
             x.size(1),
             dtype=x.dtype,
             device=x.device,
         )
         x_padding = torch.cat((x, x_padding), dim=0)
-        topk_padding = torch.empty(
+        topk_padding = torch.zeros(
             padding_size,
             topk_ids.size(1),
             dtype=topk_ids.dtype,
             device=topk_ids.device,
         )
         topk_padding = torch.cat((topk_ids, topk_padding), dim=0)
-        weight_padding = torch.empty(
+        weight_padding = torch.zeros(
             padding_size,
             topk_weights.size(1),
             dtype=topk_weights.dtype,
@@ -661,7 +658,7 @@ class AllToAllLowLatencyCommStrategy(LowLatencyEPCommStrategy):
         recv_all_raw = recv_all_raw.reshape(
             group_size * num_local_experts, expert_capacity, hidden
         )
-        topk_weights_padding = torch.empty(
+        topk_weights_padding = torch.zeros(
             expert_capacity,
             topk_weights.size(1),
             dtype=topk_weights.dtype,

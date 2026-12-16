@@ -48,7 +48,8 @@ def dcp_sparse_index_remap(
         indices: Contiguous int32 tensor [rows, 2048]. Negative entries are padding.
         dcp_size: Number of ranks in the DCP group (2 or 4).
         dcp_rank: Zero-based rank in the DCP group.
-        page_size: Number of tokens per page (power of two up to 65536).
+        page_size: Tokens per ownership block (power of two up to 65536).
+            Pass 1 for token sharding, independent of the physical KV page size.
         impl: Backend name. The default "auto" selects "ascendc" on arch22.
 
     Returns:

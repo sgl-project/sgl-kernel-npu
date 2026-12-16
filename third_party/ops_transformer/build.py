@@ -3,28 +3,25 @@
 import hashlib
 import re
 import shutil
+import sys
+import zipfile
 from pathlib import Path
 
 from build_tools.cann import run
-from build_tools.third_party import detect_soc_version, extract_python, read_json
+from build_tools.third_party import extract_python, read_json, resolve_soc_version
+
+from third_party.opapi import isolate_staged_opapis
 
 
 def configure(config, jobs):
     """Resolve ops-transformer's names and command placeholders."""
     config = dict(config)
-    config["soc"] = detect_soc_version()
-    supported_socs = {
-        "2201": ("ascend910b", "ascend910_93"),
-        "3510": ("ascend950",),
-    }
-    if config["soc"] not in supported_socs[config["arch_version"]]:
-        raise RuntimeError(
-            "Detected SoC {} does not match architecture {}".format(
-                config["soc"], config["arch_version"]
-            )
-        )
+    config["soc"] = resolve_soc_version(config["arch_version"])
     config["vendor_name"] = "vendor_" + config["name"]
     config["python_package"] = config["name"]
+    config["python_bindings"] = config.get("python_bindings", True)
+    if not isinstance(config["python_bindings"], bool):
+        raise ValueError("python_bindings must be a boolean")
     values = dict(config, jobs=jobs or 8)
     values["ops"] = ",".join(config["ops"])
     config["commands"] = [
@@ -38,6 +35,11 @@ def stage_python(wheel, item, package):
     destination = package / "_third_party" / item["python_package"]
     # Upstream adds its own package prefix; only its temporary wheel uses it.
     upstream_package = "cann_ops_transformer_" + item["vendor_name"]
+    with zipfile.ZipFile(wheel) as archive:
+        roots = {name.split("/", 1)[0] for name in archive.namelist()}
+    # The pinned 9.1 setup.py predates vendor-suffixed packages and op folders.
+    if upstream_package not in roots:
+        upstream_package = "cann_ops_transformer"
     extract_python(wheel, upstream_package, destination)
     ops_root = destination / "ops"
     modules = sorted(
@@ -45,6 +47,10 @@ def stage_python(wheel, item, package):
         for path in ops_root.glob("*/*/__init__.py")
         if path.parent.name in item["ops"]
     )
+    if not modules:
+        modules = sorted(
+            path.stem for path in ops_root.glob("*.py") if path.stem in item["ops"]
+        )
     if not modules:
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
@@ -57,6 +63,11 @@ def stage_python(wheel, item, package):
     )
     for path in destination.rglob("*.py"):
         source = re.sub(pattern, lambda m: m[1] + qualified, path.read_text())
+        # The flat 9.1 builder references the package by its original root name.
+        source = source.replace(
+            "import " + qualified + "\n",
+            "import " + qualified + " as cann_ops_transformer\n",
+        )
         # CompressorV2 creates ops.ds41 using a Python module-cache lookup.
         source = source.replace(
             'sys.modules["cann_ops_transformer.ops"]',
@@ -113,9 +124,12 @@ def inspect_vendor(vendor, item):
     kernel = vendor / "op_impl/ai_core/tbe/kernel"
     for op in item["ops"]:
         config = kernel / "config" / item["soc"] / (op + ".json")
+        # AscendC template kernels use an _apt suffix in installed paths.
+        if not config.exists():
+            config = config.with_name(op + "_apt.json")
         if config.exists():
             read_json(require(config))
-            binaries = sorted((kernel / item["soc"] / op).glob("*.o"))
+            binaries = sorted((kernel / item["soc"] / config.stem).glob("*.o"))
             if not binaries:
                 raise RuntimeError("No AICore binaries for " + op)
             for binary in binaries:
@@ -126,13 +140,53 @@ def inspect_vendor(vendor, item):
             raise RuntimeError("No installed AICore/AICPU implementation for " + op)
 
 
+def _isolate_mhc_pre_sinkhorn(source):
+    """Give the bundled V2 its own OPP type and ACLNN symbols."""
+    op = source / "mhc/mhc_pre_sinkhorn"
+
+    def rename(text):
+        changes = (
+            (r"(?<!aclnn_)mhc_pre_sinkhorn(?!_backward|_v2)", "mhc_pre_sinkhorn_v2"),
+            (r"(?<!aclnn)MhcPreSinkhorn(?!Backward|V2)", "MhcPreSinkhornV2"),
+            (r"(?<!ACLNN_)MHC_PRE_SINKHORN(?!_BACKWARD|_V2)", "MHC_PRE_SINKHORN_V2"),
+            (r"aclnn_mhc_pre_sinkhorn", "aclnn_sgl_mhc_pre_sinkhorn"),
+            (r"aclnnMhcPreSinkhorn", "aclnnSglMhcPreSinkhorn"),
+            (r"ACLNN_MHC_PRE_SINKHORN", "ACLNN_SGL_MHC_PRE_SINKHORN"),
+        )
+        for original, private in changes:
+            text = re.sub(original, private, text)
+        return text
+
+    for path in sorted(op.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+        if path.is_file() and (
+            path.suffix in (".cpp", ".h", ".py", ".json", ".ini")
+            or path.name == "CMakeLists.txt"
+        ):
+            path.write_text(rename(path.read_text(encoding="utf-8")), encoding="utf-8")
+        name = rename(path.name)
+        if name != path.name:
+            path.rename(path.with_name(name))
+    op.rename(source / "experimental/mhc/mhc_pre_sinkhorn_v2")
+
+
 def build(item, source, directory):
+    if "mhc_pre_sinkhorn_v2" in item["ops"]:
+        _isolate_mhc_pre_sinkhorn(source)
     for index, command in enumerate(item["commands"]):
         run(command, directory / ("build-{}.log".format(index)), cwd=source)
+    # The pinned 9.1 build.sh has no --torch_extension option.
+    if item["python_bindings"] and not any(
+        "--torch_extension" in command for command in item["commands"]
+    ):
+        run(
+            [sys.executable, "setup.py", "bdist_wheel"],
+            directory / "build-python.log",
+            cwd=source / "torch_extension",
+        )
     installers = list((source / "build_out").glob("*.run"))
     wheels = list((source / "torch_extension/dist").glob("*.whl"))
-    if len(installers) != 1 or len(wheels) != 1:
-        raise RuntimeError("Expected exactly one upstream .run and Python wheel")
+    if len(installers) != 1 or (item["python_bindings"] and len(wheels) != 1):
+        raise RuntimeError("Expected one upstream .run and, if enabled, Python wheel")
     installed = directory / "installed"
     installed.mkdir()
     run(
@@ -148,7 +202,7 @@ def build(item, source, directory):
     return dict(
         config=item,
         vendor=vendor,
-        wheel=wheels[0],
+        wheel=wheels[0] if item["python_bindings"] else None,
         license=source / item["license"],
     )
 
@@ -166,7 +220,9 @@ def stage(result, package):
     # Installer-generated scripts embed the temporary absolute installation path.
     if (target / "bin").exists():
         shutil.rmtree(target / "bin")
-    stage_python(result["wheel"], item, package)
+    opapi_sonames = isolate_staged_opapis(package)
+    if item["python_bindings"]:
+        stage_python(result["wheel"], item, package)
     licenses = package / "_third_party/licenses" / item["name"]
     licenses.mkdir(parents=True)
     shutil.copy2(result["license"], licenses / "LICENSE")
@@ -176,5 +232,9 @@ def stage(result, package):
         if p.is_file()
     }
     return dict(
-        item, vendor_directory=vendor.name, files=hashes, binding="upstream_jit"
+        item,
+        vendor_directory=vendor.name,
+        files=hashes,
+        binding="upstream_jit" if item["python_bindings"] else "vendor_only",
+        opapi_soname=opapi_sonames[vendor.name],
     )

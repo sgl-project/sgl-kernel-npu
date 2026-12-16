@@ -26,7 +26,7 @@ dcp_sparse_index_remap(
 
 ## Description
 
-Convert global sparse token indices into compact rank-local KV positions for decode context parallelism (DCP). For an input index $i \geq 0$, let $P$ be the page size and $D$ the DCP group size. Its global page is $p = \lfloor i/P \rfloor$. Rank $r$ keeps the index if $p \bmod D = r$ and writes $\lfloor p/D \rfloor P + i \bmod P$.
+Convert global sparse token indices into compact rank-local KV positions for decode context parallelism (DCP). For an input index $i \geq 0$, let $P$ be the ownership block size and $D$ the DCP group size. Its global block is $p = \lfloor i/P \rfloor$. Rank $r$ keeps the index if $p \bmod D = r$ and writes $\lfloor p/D \rfloor P + i \bmod P$.
 
 Each row preserves the order and duplicates of retained indices. Negative inputs are ignored and unused output columns are filled with `-1`.
 
@@ -37,7 +37,7 @@ Each row preserves the order and duplicates of retained indices. Negative inputs
 | `indices` | `torch.Tensor` | Contiguous int32 tensor `[rows, 2048]`. Use an NPU tensor with `ascendc`. |
 | `dcp_size` | `int` | DCP group size, 2 or 4. |
 | `dcp_rank` | `int` | Zero-based rank in `[0, dcp_size)`. |
-| `page_size` | `int` | Tokens per page. A power of two in `[1, 65536]`. |
+| `page_size` | `int` | Tokens per ownership block, a power of two in `[1, 65536]`. Use `1` for token sharding regardless of the physical KV page size. |
 | `impl` | `str` | Backend selector. Defaults to `"auto"`. |
 
 | Return value | Type | Description |
@@ -60,7 +60,7 @@ import torch
 from sgl_kernel_npu.operators.attention import dcp_sparse_index_remap
 
 indices = torch.full((1, 2048), -1, dtype=torch.int32, device="npu")
-indices[0, :3] = torch.tensor([128, 0, 130], dtype=torch.int32, device="npu")
-local_indices = dcp_sparse_index_remap(indices, 4, 1, 128, impl="ascendc")
-assert local_indices[0, :3].tolist() == [0, 2, -1]
+indices[0, :3] = torch.tensor([513, 128, 129], dtype=torch.int32, device="npu")
+local_indices = dcp_sparse_index_remap(indices, 4, 1, 1, impl="ascendc")
+assert local_indices[0, :3].tolist() == [128, 32, -1]
 ```
