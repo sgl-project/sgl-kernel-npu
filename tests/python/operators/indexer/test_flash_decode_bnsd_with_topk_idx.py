@@ -176,8 +176,17 @@ def test_local_block_append_contract():
     assert run_case(seq_lens=(512,), topk=2, mode="desc")[0, 0].tolist() == [0, 1, 3]
 
 
-@pytest.mark.extra_checks
-@pytest.mark.parametrize("seq_lens", [(256,), (128, 129)])
+@pytest.mark.parametrize(
+    "seq_lens",
+    [
+        pytest.param((256,), id="edge-two-pages-topk-exhaustion"),
+        pytest.param(
+            (128, 129),
+            id="edge-packed-page-boundary",
+            marks=pytest.mark.extra_checks,
+        ),
+    ],
+)
 def test_fused_short_row_padding(seq_lens):
     result = run_case(
         q_heads=len(seq_lens),
