@@ -12,14 +12,20 @@ from sgl_kernel_npu.operators.norm import (
 from tests.python.operators.hyper_conn.test_hc_mix import _cast_fractal_nz
 from tests.python.utils.common import get_skip_acc_check, require_test_impl
 
-pytestmark = pytest.mark.extra_checks
-
 
 def _rand(*shape):
     return torch.randn(shape, dtype=torch.bfloat16, device="npu") * 0.02
 
 
-@pytest.mark.parametrize("impl", ["auto", "triton", "ascendc", "torch_native"])
+@pytest.mark.parametrize(
+    "impl",
+    [
+        "auto",
+        pytest.param("triton", marks=pytest.mark.extra_checks),
+        pytest.param("ascendc", marks=pytest.mark.extra_checks),
+        pytest.param("torch_native", marks=pytest.mark.extra_checks),
+    ],
+)
 @pytest.mark.parametrize("op", [grouped_gemma_rmsnorm, hc_mix, hc_combine])
 def test_parameter_inference(op, impl):
     require_test_impl(op, impl)
@@ -61,6 +67,7 @@ def test_parameter_inference(op, impl):
                     op(*detached, out=out, impl=impl)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("norm", [True, False])
 def test_adapter_schema(norm):
     require_test_impl(grouped_gemma_rmsnorm if norm else hc_combine, "ascendc")
@@ -87,6 +94,7 @@ def test_adapter_schema(norm):
         assert torch.equal(out, result)
 
 
+@pytest.mark.extra_checks
 def test_adapter_rejects_internal_format():
     require_test_impl(hc_mix, "ascendc")
     x = _rand(16, 256)
