@@ -23,6 +23,8 @@ def generate_test_data(shape, dtype, mode, seed=42):
     normal: random input exercises the general reduction path.
     zero: zero input exercises eps handling and must produce a zero output.
     constant: uniform magnitude checks the normalization scale per row.
+    large_magnitude: scaled inputs where sum(x^2) exceeds FP16 max (65504),
+        verifying FP32 variance accumulation avoids silent underflow to zero.
     """
     torch.npu.manual_seed(seed)
     x = torch.randn(shape, dtype=dtype)
@@ -30,6 +32,8 @@ def generate_test_data(shape, dtype, mode, seed=42):
         x.zero_()
     elif mode == "constant":
         x.fill_(1.5)
+    elif mode == "large_magnitude":
+        x.mul_(10.0)
     elif mode != "normal":
         raise ValueError(f"Unknown data mode: {mode}")
     return x
@@ -73,3 +77,27 @@ def test_fused_rmsnorm_without_weight(
     )
     enable_perf = shape in perf_shape and dtype == torch.bfloat16 and mode == "normal"
     check_performance(executor, enable_perf=enable_perf)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param((1, 130, 2048), id="ltx2-audio-1x130x2048"),
+        pytest.param((2, 1, 4096), id="ltx2-video-2x1x4096"),
+        pytest.param((4, 32, 4096), id="fp16-overflow-4x32x4096"),
+    ],
+)
+@pytest.mark.parametrize("eps", [1e-6, 1e-5])
+def test_fused_rmsnorm_without_weight_fp16_large_magnitude(
+    shape,
+    eps,
+):
+    # Large activations where sum(x^2) > 65504 must not overflow FP16 variance.
+    from sgl_kernel_npu.operators.norm import fused_rmsnorm_without_weight
+
+    x = generate_test_data(shape, torch.float16, "large_magnitude")
+    executor = check_accuracy(
+        fused_rmsnorm_without_weight,
+        args=(x, eps),
+    )
+    check_performance(executor, enable_perf=False)
