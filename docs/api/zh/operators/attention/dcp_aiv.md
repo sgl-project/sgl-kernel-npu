@@ -14,6 +14,10 @@
 ## 签名
 
 ```python
+from sgl_kernel_npu.operators.attention import (
+    DcpAivContext, dcp_aiv_gather_q, dcp_aiv_output_reduce,
+)
+
 DcpAivContext(process_group=None, capacity=32, *, heads_per_rank=16)
 context.initialize()
 dcp_aiv_gather_q(q_nope, q_rope, context, *, impl="auto")
@@ -21,22 +25,24 @@ dcp_aiv_output_reduce(output, maxima, sums, context, *, impl="auto")
 context.close()
 ```
 
-三个公共接口均从 `sgl_kernel_npu.operators.attention` 导出。
+所有 rank 必须使用相同的 `capacity` 和 `heads_per_rank`。初始化会在原通信组上检查配置和实际窗口大小，配置不一致时抛出 `RuntimeError`。
 
 ## 功能
 
 Q 收集拼接每个 rank 的 H 个 Q head，每个查询内按 rank 排列。输出归并交换局部注意力结果。对于来自 rank `r` 的结果，令 `ell_r = maxima_r + log(sums_r)`、`w_r = softmax(ell)_r`，计算 `sum_r(w_r * output_r)`。使用 FP32 累加、返回 BF16，每个目标 rank 保留自己的 H 个 head。注意力归并公式不变。
 
+## 参数与返回值
+
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
 | `process_group` | 通信组或 `None` | 同机的 DCP 组，至少两个 rank。`None` 表示 WORLD。初始化前设置当前 NPU。 |
-| `capacity` | 正整数 | 临时区分块行数，不限制 batch 大小。更大的运行时 `N` 由算子分块处理。 |
+| `capacity` | 正整数 | 临时区分块行数，默认 32，不限制 batch 大小。更大的运行时 `N` 由算子分块处理。 |
 | `heads_per_rank` | 正整数 | 用于分配临时区的每卡头数，默认 16。实际头数 H 取自输入，所有 rank 必须一致。每个窗口槽至少须容纳一整行。 |
 | `q_nope` | BF16 `[N,H,512]` | 最内层 stride 为 1；token/head stride 和地址按 32 字节对齐。 |
 | `q_rope` | BF16 `[N,H,64]` | 同设备、相同对齐要求；支持连续、打包切片和 head-major Q 视图。 |
 | `output` | 连续 BF16 `[N,H*peers,512]` | 局部结果，目标 head 按 rank 分组。 |
 | `maxima`、`sums` | 连续 FP32 `[N,H*peers]` | 对应的局部 softmax 统计量。 |
-| `context` | `DcpAivContext` | 已在输入设备初始化的原生上下文。 |
+| `context` | `DcpAivContext` | 原生后端要求在输入设备上初始化。 |
 | `impl` | `str` | `auto`、`ascendc` 或 `torch_native`，默认 `auto`。 |
 
 Q 收集返回连续 BF16 `[N,H*peers,512]` 和 `[N,H*peers,64]`。输出归并返回连续 BF16 `[N,H,512]`。零查询调用返回空张量，不推进设备同步状态。
@@ -65,7 +71,9 @@ import os
 import torch
 import torch.distributed as dist
 import torch_npu
-from sgl_kernel_npu.operators.attention import DcpAivContext, dcp_aiv_gather_q
+from sgl_kernel_npu.operators.attention import (
+    DcpAivContext, dcp_aiv_gather_q, dcp_aiv_output_reduce,
+)
 
 torch.npu.set_device(int(os.environ["LOCAL_RANK"]))
 dist.init_process_group("hccl")
@@ -73,18 +81,12 @@ context = DcpAivContext(capacity=32).initialize()
 try:
     q = torch.randn(17, 16, 512, device="npu", dtype=torch.bfloat16)
     rope = torch.randn(17, 16, 64, device="npu", dtype=torch.bfloat16)
-    gathered_q, gathered_rope = dcp_aiv_gather_q(q, rope, context)
+    gathered_q, gathered_rope = dcp_aiv_gather_q(q, rope, context, impl="auto")
+    partial = torch.randn_like(gathered_q)
+    maxima = torch.zeros(partial.shape[:2], device="npu", dtype=torch.float32)
+    merged = dcp_aiv_output_reduce(partial, maxima, torch.ones_like(maxima), context)
+    assert merged.shape == q.shape
 finally:
     context.close()
     dist.destroy_process_group()
 ```
-
-## 分布式验证
-
-所有 rank 执行相同的 collective 测试序列：
-
-```bash
-torchrun --standalone --nproc-per-node=4 -m pytest -m "" -q tests/python/operators/attention/test_dcp_aiv.py
-```
-
-通过 `--nproc-per-node` 设置本机组大小。已验证 2、3、4、8、16 卡。测试覆盖动态查询行数、打包及 head-major Q、空 softmax 统计量，以及更新输入后的混合 Q/输出图回放。`-m ""` 会包含标记为 `extra_checks` 的补充尺寸；省略时只运行生产及核心边界用例。单进程 pytest 会跳过这些 collective 测试。

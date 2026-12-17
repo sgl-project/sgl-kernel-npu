@@ -1,16 +1,10 @@
-#include <algorithm>
 #include <cstdint>
 #include <limits>
 
 #include <c10/core/DeviceGuard.h>
 
-#ifndef SGL_KERNEL_ENABLE_A3_ONLY_OPS
 #include "../dcp_common/aclnn.h"
 #include "aclnn_sgl_dcp_sparse_index_remap.h"
-#else
-#include "aclrtlaunch_sgl_dcp_sparse_index_remap.h"
-#include "torch_helper.h"
-#endif
 
 #include <torch/library.h>
 
@@ -29,11 +23,9 @@ at::Tensor dcp_sparse_index_remap(const at::Tensor &input, int64_t dcp_size, int
                 "DSA DCP remap input exceeds the kernel index range");
     const c10::DeviceGuard guard(input.device());
     auto output = at::empty_like(input);
-    const uint32_t rows = input.size(0);
-    if (rows == 0) {
+    if (input.size(0) == 0) {
         return output;
     }
-#ifndef SGL_KERNEL_ENABLE_A3_ONLY_OPS
     static const auto query = reinterpret_cast<decltype(&aclnnSglDcpSparseIndexRemapGetWorkspaceSize)>(
         sgl_cann::op_api_symbol("aclnnSglDcpSparseIndexRemapGetWorkspaceSize"));
     static const auto execute = reinterpret_cast<decltype(&aclnnSglDcpSparseIndexRemap)>(
@@ -41,13 +33,6 @@ at::Tensor dcp_sparse_index_remap(const at::Tensor &input, int64_t dcp_size, int
     dcp::AclnnCall call;
     call.run("aclnnSglDcpSparseIndexRemap", query, execute, call.tensor(input, ACL_INT32), dcp_size, rank, page_size,
              call.tensor(output, ACL_INT32));
-#else
-    const uint32_t blocks = std::min(rows, 32U);
-    const int32_t page_shift = __builtin_ctzll(static_cast<uint64_t>(page_size));
-    const int32_t group_size = static_cast<int32_t>(dcp_size);
-    const int32_t dcp_rank = rank;
-    EXEC_KERNEL_CMD(sgl_dcp_sparse_index_remap, blocks, input, output, rows, page_shift, group_size, dcp_rank);
-#endif
     return output;
 }
 }  // namespace

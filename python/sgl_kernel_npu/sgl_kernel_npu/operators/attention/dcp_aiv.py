@@ -18,7 +18,8 @@ class DcpAivContext:
     ``heads_per_rank`` sizes the scratch window. Each call uses its actual head
     count and may split large rows into smaller chunks of queries.
     Initialize collectively before graph capture. All peers execute the same
-    operations and query counts; streams require caller-provided dependencies.
+    operations with matching capacity, heads_per_rank and tensor shapes.
+    The caller establishes dependencies across streams.
     Close on all peers after the last operation/graph has finished.
     """
 
@@ -37,6 +38,21 @@ class DcpAivContext:
         self.state = None
         self._group = None
 
+    def _check_layout(self, *values):
+        # Use the parent group. An ordinary collective on the private group
+        # would overwrite the epochs at the start of its HCCL window.
+        device = (
+            "cpu" if dist.get_backend(self.process_group) == "gloo" else self.device
+        )
+        local = torch.tensor(values, dtype=torch.int64, device=device)
+        peers = [torch.empty_like(local) for _ in range(self.world_size)]
+        dist.all_gather(peers, local, group=self.process_group)
+        layouts = torch.stack(peers).cpu()
+        if not torch.equal(layouts, layouts[:1].expand_as(layouts)):
+            raise RuntimeError(
+                "DCP ranks disagree on capacity, heads_per_rank or window layout"
+            )
+
     def initialize(self):
         """Create an AIV domain and stable HCCL windows before capture."""
         if self.windows is not None:
@@ -47,6 +63,8 @@ class DcpAivContext:
         self.device = torch.device("npu", torch.npu.current_device())
         if "_93" not in torch.npu.get_device_name(self.device):
             raise RuntimeError("DCP MC2 AIV currently supports Ascend910_93 only")
+        # Different chunk counts can leave a peer waiting for an extra epoch.
+        self._check_layout(self.capacity, self.heads_per_rank)
         # Keep custom flags separate from ordinary HCCL collectives. Allocate
         # only the two scratch slots plus flags, rounded to two-MiB units.
         # Each of the 16 blocks publishes one epoch per peer.
@@ -67,29 +85,33 @@ class DcpAivContext:
             pg_options=options,
             use_local_synchronization=True,
         )
+        try:
+            self._initialize_windows(flag_bytes, row_bytes)
+        except Exception:
+            self.close()
+            raise
+        return self
+
+    def _initialize_windows(self, flag_bytes, row_bytes):
         group_name = self._group._get_backend(self.device).get_hccl_comm_name(self.rank)
         self.state = torch.zeros(16 * 8, dtype=torch.int32, device=self.device)
-        self.windows = torch.ops.npu.sgl_dcp_aiv_context(
+        windows = torch.ops.npu.sgl_dcp_aiv_context(
             self.state, group_name, self.rank, self.world_size, self.capacity
         )
-        # Initialization and peer validation happen once, outside graph capture.
         torch.npu.synchronize(self.device)
-        self.window_bytes, capacity, rank, peers, *pointers = (
-            self.windows.cpu().tolist()
-        )
+        self.window_bytes, capacity, rank, peers, *pointers = windows.cpu().tolist()
         slot_bytes = (self.window_bytes - flag_bytes) // 2 // 32 * 32
         self._max_heads = slot_bytes // row_bytes
-        if (
-            (rank, peers) != (self.rank, self.world_size)
-            or capacity != self.capacity
-            or self._max_heads < 1
-            or not all(pointers[:peers])
-        ):
+        valid = (
+            (rank, peers, capacity) == (self.rank, self.world_size, self.capacity)
+            and self._max_heads >= 1
+            and all(addr not in (0, -1) for addr in pointers[:peers])
+        )
+        # This collective also waits for every peer to finish clearing its flags.
+        self._check_layout(self.window_bytes, int(valid))
+        if not valid:
             raise RuntimeError("Invalid HCCL AIV window metadata")
-        # Do not use the private domain for ordinary collectives: they can
-        # reuse its window prefix, which is reserved for the custom epochs.
-        dist.barrier(group=self.process_group)
-        return self
+        self.windows = windows
 
     def close(self):
         """Finish local NPU work and release the private HCCL communication group."""
@@ -177,8 +199,8 @@ def dcp_aiv_gather_q(q_nope, q_rope, context, *, impl="auto"):
     Args:
         q_nope: BF16 tensor [N,H,512], with aligned token/head strides.
         q_rope: BF16 tensor [N,H,64], on the same device and similarly aligned.
-        context: DcpAivContext initialized for the same-host peer group.
-        impl: Backend name; ``auto`` selects ``ascendc`` on arch22.
+        context: Same-host DcpAivContext. Initialize it for the native backend.
+        impl: Backend name (str). ``auto`` selects ``ascendc`` on Ascend910_93.
 
     Returns:
         Contiguous BF16 tensors [N,H*peers,512] and [N,H*peers,64].
@@ -194,8 +216,8 @@ def dcp_aiv_output_reduce(output, maxima, sums, context, *, impl="auto"):
         output: Contiguous BF16 partial outputs [N,H*peers,512].
         maxima: Contiguous FP32 partial softmax maxima [N,H*peers].
         sums: Contiguous FP32 partial softmax sums [N,H*peers].
-        context: DcpAivContext initialized for the same-host peer group.
-        impl: Backend name; ``auto`` selects ``ascendc`` on arch22.
+        context: Same-host DcpAivContext. Initialize it for the native backend.
+        impl: Backend name (str). ``auto`` selects ``ascendc`` on Ascend910_93.
 
     Returns:
         Contiguous BF16 merged output [N,H,512] for this rank's heads.

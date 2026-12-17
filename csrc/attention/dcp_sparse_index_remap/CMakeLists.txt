@@ -8,5 +8,4 @@ sgl_register_operator(
     INFER_SOURCES op_host/dcp_sparse_index_remap.cpp
     TILING_SOURCES op_host/dcp_sparse_index_remap.cpp
     KERNEL_SOURCES op_kernel/dcp_sparse_index_remap.cpp
-    KERNEL_COMPILE_DEFINITIONS SGL_DCP_CANN_PACKAGE
 )

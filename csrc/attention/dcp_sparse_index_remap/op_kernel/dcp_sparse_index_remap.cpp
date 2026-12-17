@@ -1,8 +1,6 @@
 #include "kernel_operator.h"
 
-#ifdef SGL_DCP_CANN_PACKAGE
 #include "dcp_sparse_index_remap_tiling.h"
-#endif
 
 namespace {
 constexpr uint32_t kTopK = 2048;
@@ -46,7 +44,8 @@ public:
             auto output = out_queue_.AllocTensor<int32_t>();
 
             uint64_t count = 0;
-            if ((dcp_size & (dcp_size - 1)) == 0) {
+            // Owner IDs must be exactly representable for the FP32 vector comparison.
+            if (dcp_size <= (1 << 24) && (dcp_size & (dcp_size - 1)) == 0) {
                 AscendC::ShiftRight(page, input, page_shift, kTopK);
                 AscendC::PipeBarrier<PIPE_V>();
                 AscendC::ShiftRight(local, page, dcp_shift, kTopK);
@@ -109,7 +108,6 @@ private:
 };
 }  // namespace
 
-#ifdef SGL_DCP_CANN_PACKAGE
 extern "C" __global__ __aicore__ void sgl_dcp_sparse_index_remap(GM_ADDR input, GM_ADDR output, GM_ADDR workspace,
                                                                  GM_ADDR tiling)
 {
@@ -120,13 +118,3 @@ extern "C" __global__ __aicore__ void sgl_dcp_sparse_index_remap(GM_ADDR input, 
     op.Init(input, output, data.rows);
     op.Run(data.rows, data.page_shift, data.dcp_size, data.dcp_rank);
 }
-#else
-extern "C" __global__ __aicore__ void sgl_dcp_sparse_index_remap(GM_ADDR input, GM_ADDR output, uint32_t rows,
-                                                                 int32_t page_shift, int32_t dcp_size, int32_t dcp_rank)
-{
-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    Remap op;
-    op.Init(input, output, rows);
-    op.Run(rows, page_shift, dcp_size, dcp_rank);
-}
-#endif

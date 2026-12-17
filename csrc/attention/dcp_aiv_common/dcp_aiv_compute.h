@@ -2,7 +2,7 @@
 #include "dcp_aiv_sync.h"
 namespace DcpAiv {
 __aicore__ inline void Gather(GM_ADDR n, GM_ADDR r, GM_ADDR no, GM_ADDR ro, GM_ADDR windows, GM_ADDR state, int queries,
-                              int peers, int localHeads, int nt, int nh, int rt, int rh)
+                              int peers, int localHeads, uint64_t nt, uint64_t nh, uint64_t rt, uint64_t rh)
 {
     const int pe = Meta(windows, 2), block = GetBlockIdx();
     const uint64_t offset = DataOffset(peers);

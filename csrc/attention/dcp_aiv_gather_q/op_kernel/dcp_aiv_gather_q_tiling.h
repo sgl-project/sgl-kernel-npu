@@ -2,6 +2,7 @@
 #include <cstdint>
 namespace optiling {
 struct SglDcpAivGatherQTilingData {
-    uint32_t rows, peers, nt, nh, rt, rh, heads;
+    uint64_t nt, nh, rt, rh;
+    uint32_t rows, peers, heads;
 };
 }  // namespace optiling

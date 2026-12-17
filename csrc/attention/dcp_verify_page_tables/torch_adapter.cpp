@@ -5,13 +5,8 @@
 #include <ATen/MemoryOverlap.h>
 #include <c10/core/DeviceGuard.h>
 
-#ifndef SGL_KERNEL_ENABLE_A3_ONLY_OPS
 #include "../dcp_common/aclnn.h"
 #include "aclnn_sgl_dcp_verify_page_tables.h"
-#else
-#include "aclrtlaunch_sgl_dcp_verify_page_tables.h"
-#include "torch_helper.h"
-#endif
 
 #include <torch/library.h>
 
@@ -65,7 +60,6 @@ void dcp_verify_page_tables(const at::Tensor &slots, const at::Tensor &requests,
     at::assert_no_overlap(ordinary, requests);
     at::assert_no_overlap(local, requests);
     const c10::DeviceGuard guard(device);
-#ifndef SGL_KERNEL_ENABLE_A3_ONLY_OPS
     // An empty tensor can make ACLNN skip the launch. Clear nonempty tables
     // explicitly when there cannot be any valid output pages.
     if (slots.numel() == 0 || ordinary.numel() == 0 || local.numel() == 0) {
@@ -82,21 +76,6 @@ void dcp_verify_page_tables(const at::Tensor &slots, const at::Tensor &requests,
     call.run("aclnnSglDcpVerifyPageTables", query, execute, call.tensor(slots, ACL_INT32),
              call.tensor(requests, index_type), call.tensor(ordinary, ACL_INT32), call.tensor(local, ACL_INT32),
              active_cols, query_len, page_size, dcp_size);
-#else
-    const auto blocks = static_cast<uint32_t>(std::min(kMaxBlocks, rows * tiles));
-    const auto batch = static_cast<uint32_t>(rows);
-    const auto slot_rows = static_cast<uint32_t>(slots.size(0));
-    const auto slot_cols = static_cast<uint32_t>(slots.size(1));
-    const auto ordinary_cols = static_cast<uint32_t>(ordinary.size(1));
-    const auto local_cols = static_cast<uint32_t>(local.size(1));
-    const auto active = static_cast<uint32_t>(active_cols);
-    const auto width = static_cast<uint32_t>(query_len);
-    const auto page = static_cast<uint32_t>(page_size);
-    const auto dcp = static_cast<uint32_t>(dcp_size);
-    const auto index_bytes = static_cast<uint32_t>(requests.element_size());
-    EXEC_KERNEL_CMD(sgl_dcp_verify_page_tables, blocks, slots, requests, ordinary, local, batch, slot_rows, slot_cols,
-                    ordinary_cols, local_cols, active, width, page, dcp, index_bytes);
-#endif
 }
 }  // namespace
 
