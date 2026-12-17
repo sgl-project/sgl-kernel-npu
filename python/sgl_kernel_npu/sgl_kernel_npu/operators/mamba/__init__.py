@@ -9,6 +9,9 @@ from .move_intermediate_cache import move_intermediate_cache
 from .move_intermediate_cache_kda import move_intermediate_cache_kda
 from .short_conv import short_conv
 from .speculative_state_scatter import speculative_state_scatter
+from .ssd_bmm import ssd_bmm_chunk_fwd
+from .ssd_chunk_cumsum import ssd_chunk_cumsum_fwd
+from .ssd_state_passing import ssd_state_passing_fwd
 
 __all__ = [
     "causal_conv1d",
@@ -20,4 +23,7 @@ __all__ = [
     "move_intermediate_cache_kda",
     "short_conv",
     "speculative_state_scatter",
+    "ssd_bmm_chunk_fwd",
+    "ssd_chunk_cumsum_fwd",
+    "ssd_state_passing_fwd",
 ]
