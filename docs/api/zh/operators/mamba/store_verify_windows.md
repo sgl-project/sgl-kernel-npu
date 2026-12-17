@@ -24,7 +24,7 @@ store_verify_windows(source, valid, cache, 4, None, impl="auto")
 | --- | --- |
 | `source` | 连续 BF16 张量 `[R, C, 13]`，C 为 128 的正整数倍。 |
 | `valid` | 连续布尔掩码，按行排列，共 `4 * R` 个元素。 |
-| `cache` | BF16 或 FP32 张量 `[slots, steps, C, 9]`，至少有四步，最后两维连续。 |
+| `cache` | BF16 或 FP32 张量 `[slots, steps, C, 9]`，至少有四步，最后两维连续。不同槽位或步骤的窗口不得重叠，允许填充。 |
 | `width` | 固定为 4。 |
 | `destinations` | 传入 `None` 时写入前 R 个槽位。也可使用连续的 int32 或 int64 张量 `[R]`，槽位索引须互不重复且不越界。 |
 | `impl` | 仅限关键字传参，默认为 `auto`。 |

@@ -10,6 +10,18 @@ _triton_fn = None
 _torch_native_fn = None
 
 
+def _has_disjoint_windows(cache, window_size):
+    # Check the tighter axis first so either slots or steps can be contiguous.
+    span = window_size
+    for stride, size in sorted(zip(cache.stride()[:2], cache.shape[:2])):
+        if size <= 1:
+            continue
+        if stride < span:
+            return False
+        span += (size - 1) * stride
+    return True
+
+
 def can_use_store_verify_windows(source, valid, cache, width, destinations) -> bool:
     """Check the source and scratch strides for four speculative convolution windows."""
     if source.ndim != 3 or cache.ndim != 4:
@@ -30,6 +42,7 @@ def can_use_store_verify_windows(source, valid, cache, width, destinations) -> b
         or cache.shape[2:] != (channels, state)
         or cache.stride(-1) != 1
         or cache.stride(-2) != state
+        or not _has_disjoint_windows(cache, channels * state)
         or valid.dtype != torch.bool
         or valid.device != source.device
         or valid.numel() != rows * width
@@ -54,7 +67,9 @@ def can_use_store_verify_windows(source, valid, cache, width, destinations) -> b
 def _triton_impl(source, valid, cache, width, destinations):
     global _triton_fn
     if not can_use_store_verify_windows(source, valid, cache, width, destinations):
-        raise ValueError("Expected source [R,C,S+W] and scratch [slots,steps,C,S]")
+        raise ValueError(
+            "Expected source [R,C,S+W] and non-overlapping scratch [slots,steps,C,S]"
+        )
     if _triton_fn is None:
         from ...implementation.triton.mamba.store_verify_windows import (
             store_verify_windows,

@@ -79,3 +79,25 @@ def test_unsupported_verify_layout(channels, width):
     require_test_impl(store_verify_windows, "triton")
     with pytest.raises(ValueError, match="Expected source"):
         store_verify_windows(*args, impl="triton")
+
+
+@pytest.mark.extra_checks
+def test_verify_cache_strides():
+    from sgl_kernel_npu.operators.mamba.store_verify_windows import (
+        can_use_store_verify_windows,
+    )
+
+    source, valid, cache, width, _ = generate_data((2, 128), torch.float32, None)
+
+    def supported(view):
+        return can_use_store_verify_windows(source, valid, view, width, None)
+
+    assert supported(cache)
+    assert supported(cache[:, :4])  # Padding between slots.
+    assert supported(cache.transpose(0, 1))
+    assert not supported(cache[:1].expand_as(cache))
+    assert not supported(cache[:, :1].expand_as(cache))
+
+    slot, step, *inner = cache.stride()
+    assert not supported(cache.as_strided(cache.shape, (slot - 1, step, *inner)))
+    assert not supported(cache.as_strided(cache.shape, (slot, step - 1, *inner)))
