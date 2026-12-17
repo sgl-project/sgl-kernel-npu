@@ -35,7 +35,7 @@ dcp_sparse_index_remap(
 | 参数 | 类型 | 含义与约束 |
 | --- | --- | --- |
 | `indices` | `torch.Tensor` | 连续的 int32 张量 `[rows, 2048]`。`ascendc` 要求张量位于 NPU 上。 |
-| `dcp_size` | `int` | DCP 组大小，取 2 或 4。 |
+| `dcp_size` | `int` | DCP 组大小，取正整数。 |
 | `dcp_rank` | `int` | 从 0 开始的 rank 编号，范围为 `[0, dcp_size)`。 |
 | `page_size` | `int` | 每个分块的 token 数，须为 `[1, 65536]` 内的 2 的幂。按 token 分片时传 `1`，与物理 KV 页大小无关。 |
 | `impl` | `str` | 后端选择，默认为 `"auto"`。 |

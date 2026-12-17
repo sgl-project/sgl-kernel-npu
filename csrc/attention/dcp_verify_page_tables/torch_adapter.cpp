@@ -35,9 +35,9 @@ void dcp_verify_page_tables(const at::Tensor &slots, const at::Tensor &requests,
                     local.scalar_type() == at::kInt &&
                     (requests.scalar_type() == at::kInt || requests.scalar_type() == at::kLong),
                 "DSA DCP page tables require int32 slots/tables and int32 or int64 request indices");
-    TORCH_CHECK((dcp_size == 2 || dcp_size == 4) && query_len > 0 && page_size > 0 && page_size <= 65536 &&
-                    (page_size & (page_size - 1)) == 0,
-                "Expected DCP2 or DCP4, positive query length and a power-of-two page size");
+    TORCH_CHECK(dcp_size > 0 && dcp_size <= std::numeric_limits<int32_t>::max() && query_len > 0 && page_size > 0 &&
+                    page_size <= 65536 && (page_size & (page_size - 1)) == 0,
+                "Expected positive DCP size, positive query length and a power-of-two page size");
     constexpr int64_t kMaxIndex = std::numeric_limits<uint32_t>::max();
     TORCH_CHECK(slots.size(0) <= kMaxIndex && slots.size(1) <= kMaxIndex && ordinary.numel() <= kMaxIndex &&
                     local.numel() <= kMaxIndex && query_len <= kMaxIndex && requests.numel() <= kMaxIndex,

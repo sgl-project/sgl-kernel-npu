@@ -58,7 +58,7 @@ def dcp_verify_page_tables(
         active_cols: Number of populated ordinary page columns.
         query_len: Positive number of query tokens per request.
         page_size: Number of tokens per page (power of two up to 65536).
-        dcp_size: Number of ranks in the DCP group (2 or 4).
+        dcp_size: Number of ranks in the DCP group.
         impl: Backend name. The default "auto" selects "ascendc" on arch22.
 
     All tensors are on the same device. Outputs must not overlap any other tensor.

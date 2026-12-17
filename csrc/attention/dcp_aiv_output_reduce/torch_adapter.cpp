@@ -6,22 +6,22 @@ namespace {
 at::Tensor run(const at::Tensor &output, const at::Tensor &maxima, const at::Tensor &sums, const at::Tensor &windows,
                const at::Tensor &state, int64_t peers)
 {
-    TORCH_CHECK((peers == 2 || peers == 4) && output.device().type() == c10::DeviceType::PrivateUse1 &&
+    TORCH_CHECK(peers > 1 && output.device().type() == c10::DeviceType::PrivateUse1 &&
                     output.scalar_type() == at::kBFloat16 && output.is_contiguous() && output.dim() == 3 &&
-                    output.size(1) == 16 * peers && output.size(2) == 512,
-                "Expected contiguous BF16 DCP2/4 output [N,16*peers,512]");
+                    output.size(1) > 0 && output.size(1) % peers == 0 && output.size(2) == 512,
+                "Expected contiguous BF16 DCP output [N,H*peers,512]");
     TORCH_CHECK(maxima.device() == output.device() && sums.device() == output.device() &&
                     maxima.scalar_type() == at::kFloat && sums.scalar_type() == at::kFloat && maxima.is_contiguous() &&
                     sums.is_contiguous() && maxima.dim() == 2 && maxima.size(0) == output.size(0) &&
                     maxima.size(1) == output.size(1) && maxima.sizes() == sums.sizes(),
-                "Expected contiguous FP32 softmax statistics [N,16*peers]");
+                "Expected contiguous FP32 softmax statistics [N,H*peers]");
     TORCH_CHECK(windows.device() == output.device() && windows.scalar_type() == at::kLong && windows.is_contiguous() &&
-                    windows.numel() == 8 && state.device() == output.device() && state.scalar_type() == at::kInt &&
-                    state.is_contiguous() && state.numel() == 128,
+                    windows.numel() == 4 + (peers + 3) / 4 * 4 && state.device() == output.device() &&
+                    state.scalar_type() == at::kInt && state.is_contiguous() && state.numel() == 128,
                 "Invalid DCP AIV window/state tensors");
     const c10::DeviceGuard guard(output.device());
     const int64_t rows = output.size(0);
-    auto result = at::empty({rows, 16, 512}, output.options());
+    auto result = at::empty({rows, output.size(1) / peers, 512}, output.options());
     if (!rows) return result;
     static const auto query = reinterpret_cast<decltype(&aclnnSglDcpAivOutputReduceGetWorkspaceSize)>(
         sgl_cann::op_api_symbol("aclnnSglDcpAivOutputReduceGetWorkspaceSize"));

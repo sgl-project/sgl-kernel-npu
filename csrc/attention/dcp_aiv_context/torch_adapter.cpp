@@ -8,10 +8,10 @@ at::Tensor run(const at::Tensor &state, const std::string &group, int64_t rank, 
     TORCH_CHECK(state.device().type() == c10::DeviceType::PrivateUse1 && state.scalar_type() == at::kInt &&
                     state.is_contiguous() && state.numel() == 128,
                 "DCP AIV state must be contiguous int32[128] on NPU");
-    TORCH_CHECK((peers == 2 || peers == 4) && rank >= 0 && rank < peers && capacity > 0,
-                "DCP AIV requires valid DCP2/4 rank and positive capacity");
+    TORCH_CHECK(peers > 1 && rank >= 0 && rank < peers && capacity > 0,
+                "DCP AIV requires a valid group rank and positive capacity");
     const c10::DeviceGuard guard(state.device());
-    auto windows = at::empty({8}, state.options().dtype(at::kLong));
+    auto windows = at::empty({4 + (peers + 3) / 4 * 4}, state.options().dtype(at::kLong));
     static const auto query = reinterpret_cast<decltype(&aclnnSglDcpAivContextGetWorkspaceSize)>(
         sgl_cann::op_api_symbol("aclnnSglDcpAivContextGetWorkspaceSize"));
     static const auto execute =

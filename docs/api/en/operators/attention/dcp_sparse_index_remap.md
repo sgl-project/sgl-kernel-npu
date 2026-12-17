@@ -35,7 +35,7 @@ Each row preserves the order and duplicates of retained indices. Negative inputs
 | Parameter | Type | Description and constraints |
 | --- | --- | --- |
 | `indices` | `torch.Tensor` | Contiguous int32 tensor `[rows, 2048]`. Use an NPU tensor with `ascendc`. |
-| `dcp_size` | `int` | DCP group size, 2 or 4. |
+| `dcp_size` | `int` | Positive DCP group size. |
 | `dcp_rank` | `int` | Zero-based rank in `[0, dcp_size)`. |
 | `page_size` | `int` | Tokens per ownership block, a power of two in `[1, 65536]`. Use `1` for token sharding regardless of the physical KV page size. |
 | `impl` | `str` | Backend selector. Defaults to `"auto"`. |

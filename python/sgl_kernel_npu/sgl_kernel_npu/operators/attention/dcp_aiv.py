@@ -12,23 +12,26 @@ _output_reduce_reference = None
 
 
 class DcpAivContext:
-    """Own one same-host DCP2/4 HCCL domain and persistent device epochs.
+    """Own one same-host DCP HCCL domain and persistent device epochs.
 
     ``capacity`` is a scratch chunk size, not a limit on runtime query count.
+    ``heads_per_rank`` sizes the scratch window. Each call uses its actual head
+    count and may split large rows into smaller chunks of queries.
     Initialize collectively before graph capture. All peers execute the same
     operations and query counts; streams require caller-provided dependencies.
     Close on all peers after the last operation/graph has finished.
     """
 
-    def __init__(self, process_group=None, capacity=32):
-        if capacity <= 0:
-            raise ValueError("DCP AIV capacity must be positive")
+    def __init__(self, process_group=None, capacity=32, *, heads_per_rank=16):
+        if capacity <= 0 or heads_per_rank <= 0:
+            raise ValueError("DCP AIV capacity and heads_per_rank must be positive")
         self.process_group = process_group
         self.rank = dist.get_rank(process_group)
         self.world_size = dist.get_world_size(process_group)
-        if self.world_size not in (2, 4):
-            raise ValueError("DCP AIV requires two or four same-host peers")
+        if self.world_size < 2:
+            raise ValueError("DCP AIV requires at least two same-host peers")
         self.capacity = capacity
+        self.heads_per_rank = heads_per_rank
         self.device = None
         self.windows = None
         self.state = None
@@ -46,7 +49,10 @@ class DcpAivContext:
             raise RuntimeError("DCP MC2 AIV currently supports Ascend910_93 only")
         # Keep custom flags separate from ordinary HCCL collectives. Allocate
         # only the two scratch slots plus flags, rounded to two-MiB units.
-        scratch = 2048 + 2 * self.capacity * self.world_size * 16 * (512 + 64) * 2
+        # Each of the 16 blocks publishes one epoch per peer.
+        flag_bytes = 16 * self.world_size * 32
+        row_bytes = self.world_size * (512 + 64) * 2
+        scratch = flag_bytes + 2 * self.capacity * self.heads_per_rank * row_bytes
         mib = 1024 * 1024
         buffer_mb = max(8, ((scratch + 2 * mib - 1) // (2 * mib)) * 2)
         options = torch_npu._C._distributed_c10d.ProcessGroupHCCL.Options()
@@ -68,15 +74,18 @@ class DcpAivContext:
         )
         # Initialization and peer validation happen once, outside graph capture.
         torch.npu.synchronize(self.device)
-        pointers = self.windows.cpu().tolist()
+        self.window_bytes, capacity, rank, peers, *pointers = (
+            self.windows.cpu().tolist()
+        )
+        slot_bytes = (self.window_bytes - flag_bytes) // 2 // 32 * 32
+        self._max_heads = slot_bytes // row_bytes
         if (
-            pointers[6:] != [self.rank, self.world_size]
-            or pointers[5] <= 0
-            or not all(pointers[: self.world_size])
+            (rank, peers) != (self.rank, self.world_size)
+            or capacity != self.capacity
+            or self._max_heads < 1
+            or not all(pointers[:peers])
         ):
-            raise RuntimeError(f"Invalid HCCL AIV windows: {pointers}")
-        self.capacity = pointers[5]
-        self.window_bytes = pointers[4]
+            raise RuntimeError("Invalid HCCL AIV window metadata")
         # Do not use the private domain for ordinary collectives: they can
         # reuse its window prefix, which is reserved for the custom epochs.
         dist.barrier(group=self.process_group)
@@ -90,9 +99,11 @@ class DcpAivContext:
             self._group = None
             self.windows = self.state = None
 
-    def _check_device(self, *tensors):
+    def _check_device(self, heads, *tensors):
         if self.windows is None:
             raise RuntimeError("Initialize DcpAivContext before native execution")
+        if not 0 < heads <= self._max_heads:
+            raise ValueError("One row of DCP heads must fit in a communication slot")
         if any(t.device != self.device for t in tensors):
             raise ValueError("Inputs must be on the context's NPU")
 
@@ -100,15 +111,15 @@ class DcpAivContext:
 @register_impl("attention.dcp_aiv_gather_q", "auto", supported_generations=_ARCH22)
 @register_impl("attention.dcp_aiv_gather_q", "ascendc", supported_generations=_ARCH22)
 def _gather_ascendc(q_nope, q_rope, context):
-    context._check_device(q_nope, q_rope)
     if (
         q_nope.ndim != 3
-        or q_nope.shape[1:] != (16, 512)
-        or q_rope.shape != (q_nope.shape[0], 16, 64)
+        or q_nope.shape[2] != 512
+        or q_rope.shape != (*q_nope.shape[:2], 64)
         or q_nope.dtype != q_rope.dtype
         or q_nope.dtype != torch.bfloat16
     ):
-        raise ValueError("Expected BF16 Q [N,16,512] and RoPE [N,16,64]")
+        raise ValueError("Expected BF16 Q [N,H,512] and RoPE [N,H,64]")
+    context._check_device(q_nope.shape[1], q_nope, q_rope)
     if (
         q_nope.stride(2) != 1
         or q_rope.stride(2) != 1
@@ -127,10 +138,10 @@ def _gather_ascendc(q_nope, q_rope, context):
     "attention.dcp_aiv_output_reduce", "ascendc", supported_generations=_ARCH22
 )
 def _reduce_ascendc(output, maxima, sums, context):
-    context._check_device(output, maxima, sums)
     if (
         output.ndim != 3
-        or output.shape[1:] != (16 * context.world_size, 512)
+        or output.shape[1] % context.world_size != 0
+        or output.shape[2] != 512
         or output.dtype != torch.bfloat16
         or not output.is_contiguous()
         or maxima.shape != output.shape[:2]
@@ -141,8 +152,9 @@ def _reduce_ascendc(output, maxima, sums, context):
         or not sums.is_contiguous()
     ):
         raise ValueError(
-            "Expected contiguous BF16 O [N,16*peers,512] and FP32 max/sum [N,16*peers]"
+            "Expected contiguous BF16 O [N,H*peers,512] and FP32 max/sum [N,H*peers]"
         )
+    context._check_device(output.shape[1] // context.world_size, output, maxima, sums)
     return torch.ops.npu.sgl_dcp_aiv_output_reduce(
         output, maxima, sums, context.windows, context.state, context.world_size
     )
@@ -173,13 +185,13 @@ def dcp_aiv_gather_q(q_nope, q_rope, context, *, impl="auto"):
     """Gather BF16 Q directly into the peer SFA head layout.
 
     Args:
-        q_nope: BF16 tensor [N,16,512], with aligned token/head strides.
-        q_rope: BF16 tensor [N,16,64], on the same device and similarly aligned.
-        context: DcpAivContext for two or four peers; initialize for native use.
+        q_nope: BF16 tensor [N,H,512], with aligned token/head strides.
+        q_rope: BF16 tensor [N,H,64], on the same device and similarly aligned.
+        context: DcpAivContext initialized for the same-host peer group.
         impl: Backend name; ``auto`` selects ``ascendc`` on arch22.
 
     Returns:
-        Contiguous BF16 tensors [N,16*peers,512] and [N,16*peers,64].
+        Contiguous BF16 tensors [N,H*peers,512] and [N,H*peers,64].
     """
     return get_impl_by_name("attention.dcp_aiv_gather_q", impl)(q_nope, q_rope, context)
 
@@ -189,14 +201,14 @@ def dcp_aiv_output_reduce(output, maxima, sums, context, *, impl="auto"):
     """Fuse peer sends, synchronization and the existing FP32 weighted merge.
 
     Args:
-        output: Contiguous BF16 partial outputs [N,16*peers,512].
-        maxima: Contiguous FP32 partial softmax maxima [N,16*peers].
-        sums: Contiguous FP32 partial softmax sums [N,16*peers].
-        context: DcpAivContext for two or four peers; initialize for native use.
+        output: Contiguous BF16 partial outputs [N,H*peers,512].
+        maxima: Contiguous FP32 partial softmax maxima [N,H*peers].
+        sums: Contiguous FP32 partial softmax sums [N,H*peers].
+        context: DcpAivContext initialized for the same-host peer group.
         impl: Backend name; ``auto`` selects ``ascendc`` on arch22.
 
     Returns:
-        Contiguous BF16 merged output [N,16,512] for this rank's heads.
+        Contiguous BF16 merged output [N,H,512] for this rank's heads.
     """
     return get_impl_by_name("attention.dcp_aiv_output_reduce", impl)(
         output, maxima, sums, context

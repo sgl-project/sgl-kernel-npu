@@ -18,28 +18,37 @@ extern "C" __global__ __aicore__ void sgl_dcp_aiv_context(GM_ADDR state, GM_ADDR
     client.InitV2(AscendC::GetHcclContext<AscendC::HCCL_GROUP_ID_0>(), &data.mc2InitTiling);
     TBuf<QuePosition::VECCALC> zeros, meta;
     pipe.InitBuffer(zeros, 128);
-    pipe.InitBuffer(meta, 64);
+    pipe.InitBuffer(meta, 32);
     auto zero = zeros.Get<uint32_t>();
     Duplicate(zero, uint32_t(0), 32);
     PipeBarrier<PIPE_ALL>();
     GM_ADDR local = GetBaseWindAddrByRankId(context, data.rank, data.rank);
-    DataCopy(Global(reinterpret_cast<__gm__ uint32_t *>(local + GetBlockIdx() * 128)), zero, 32);
+    for (uint32_t i = GetBlockIdx(); i < kBlocks * data.peers; i += kBlocks) {
+        DataCopy(Global(reinterpret_cast<__gm__ uint32_t *>(local + i * 32)), zero, 8);
+    }
     DataCopy(Global(reinterpret_cast<__gm__ uint32_t *>(state_ref + GetBlockIdx() * 32)), zero, 8);
     if (GetBlockIdx() == 0) {
         auto values = meta.Get<uint64_t>();
-        for (uint32_t index = 0; index < 8; ++index)
-            values.SetValue(index, uint64_t(0));
+        // One metadata block, then a block-aligned array of peer pointers.
+        auto table = Global(reinterpret_cast<__gm__ uint64_t *>(windows));
+        values.SetValue(0, GetWinSize(context));
+        values.SetValue(1, data.capacity);
+        values.SetValue(2, GetRankId(context));
+        values.SetValue(3, GetRankDim(context));
         PipeBarrier<PIPE_ALL>();
-        for (uint32_t peer = 0; peer < data.peers; ++peer)
-            values.SetValue(peer, reinterpret_cast<uint64_t>(GetBaseWindAddrByRankId(context, peer, data.rank)));
-        uint64_t win = GetWinSize(context);
-        uint64_t fit = win > kDataOffset ? (win - kDataOffset) / (2 * data.peers * kHeads * (kWidth + kRope) * 2) : 0;
-        values.SetValue(4, win);
-        values.SetValue(5, fit < data.capacity ? fit : data.capacity);
-        values.SetValue(6, GetRankId(context));
-        values.SetValue(7, GetRankDim(context));
-        PipeBarrier<PIPE_ALL>();
-        DataCopy(Global(reinterpret_cast<__gm__ uint64_t *>(windows)), values, 8);
+        DataCopy(table, values, 4);
+        for (uint32_t base = 0; base < data.peers; base += 4) {
+            PipeBarrier<PIPE_ALL>();
+            for (uint32_t i = 0; i < 4; ++i) {
+                uint32_t peer = base + i;
+                uint64_t addr = peer < data.peers
+                                    ? reinterpret_cast<uint64_t>(GetBaseWindAddrByRankId(context, peer, data.rank))
+                                    : 0;
+                values.SetValue(i, addr);
+            }
+            PipeBarrier<PIPE_ALL>();
+            DataCopy(table[4 + base], values, 4);
+        }
     }
     PipeBarrier<PIPE_ALL>();
     client.Finalize();

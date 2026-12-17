@@ -34,9 +34,9 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
     const int64_t rank = *attr1;
     const int64_t page_size = *attr2;
     constexpr int64_t kTopK = 2048;
-    if (rows <= 0 || rows > std::numeric_limits<uint32_t>::max() / kTopK || shape.GetDim(1) != kTopK ||
-        (dcp_size != 2 && dcp_size != 4) || rank < 0 || rank >= dcp_size || page_size <= 0 || page_size > 65536 ||
-        (page_size & (page_size - 1)) != 0) {
+    if (rows <= 0 || rows > std::numeric_limits<uint32_t>::max() / kTopK || shape.GetDim(1) != kTopK || dcp_size <= 0 ||
+        dcp_size > std::numeric_limits<int32_t>::max() || rank < 0 || rank >= dcp_size || page_size <= 0 ||
+        page_size > 65536 || (page_size & (page_size - 1)) != 0) {
         return ge::GRAPH_FAILED;
     }
     const int64_t jobs = rows;
@@ -55,7 +55,7 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
     }
     data->rows = static_cast<uint32_t>(rows);
     data->page_shift = __builtin_ctzll(static_cast<uint64_t>(page_size));
-    data->dcp_shift = dcp_size == 2 ? 1 : 2;
+    data->dcp_size = static_cast<int32_t>(dcp_size);
     data->dcp_rank = static_cast<int32_t>(rank);
     raw->SetDataSize(sizeof(SglDcpSparseIndexRemapTilingData));
     context->SetBlockDim(std::min({cores, jobs, kMaxBlocks}));

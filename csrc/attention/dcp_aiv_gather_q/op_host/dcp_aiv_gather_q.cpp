@@ -14,6 +14,7 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
     data->nh = *attrs->GetAttrPointer<int64_t>(3);
     data->rt = *attrs->GetAttrPointer<int64_t>(4);
     data->rh = *attrs->GetAttrPointer<int64_t>(5);
+    data->heads = *attrs->GetAttrPointer<int64_t>(6);
     context->GetRawTilingData()->SetDataSize(sizeof(SglDcpAivGatherQTilingData));
     context->SetBlockDim(16);
     context->SetScheduleMode(1);
@@ -27,9 +28,10 @@ static ge::graphStatus InferShape(gert::InferShapeContext *context)
 {
     auto rows = *context->GetAttrs()->GetAttrPointer<int64_t>(0);
     auto peers = *context->GetAttrs()->GetAttrPointer<int64_t>(1);
+    auto heads = *context->GetAttrs()->GetAttrPointer<int64_t>(6);
     *context->GetOutputShape(0) = *context->GetInputShape(3);
-    *context->GetOutputShape(1) = gert::Shape({rows, 16 * peers, 512});
-    *context->GetOutputShape(2) = gert::Shape({rows, 16 * peers, 64});
+    *context->GetOutputShape(1) = gert::Shape({rows, heads * peers, 512});
+    *context->GetOutputShape(2) = gert::Shape({rows, heads * peers, 64});
     return ge::GRAPH_SUCCESS;
 }
 static ge::graphStatus InferType(gert::InferDataTypeContext *context)
@@ -85,6 +87,7 @@ public:
         this->Attr("nh").AttrType(REQUIRED).Int();
         this->Attr("rt").AttrType(REQUIRED).Int();
         this->Attr("rh").AttrType(REQUIRED).Int();
+        this->Attr("heads").AttrType(REQUIRED).Int();
         this->SetInferShape(InferShape).SetInferDataType(InferType);
         this->AICore().SetTiling(optiling::Tiling);
         for (const auto *config : SGL_CANN_CONFIGS)

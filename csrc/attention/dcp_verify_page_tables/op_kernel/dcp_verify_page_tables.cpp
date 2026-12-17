@@ -31,16 +31,17 @@ __aicore__ inline void Run(GM_ADDR slots, GM_ADDR requests, GM_ADDR ordinary, GM
     for (auto remaining = page; remaining > 1; remaining >>= 1) {
         ++page_shift;
     }
-    const uint32_t dcp_shift = dcp == 4 ? 2 : 1;
     const uint32_t all_cols = ordinary_cols > local_cols * dcp ? ordinary_cols : local_cols * dcp;
     const uint32_t tiles = (all_cols + kTile - 1) / kTile;
     for (uint32_t job = GetBlockIdx(); job < rows * tiles; job += GetBlockNum()) {
         const uint32_t row = job / tiles;
         const uint32_t col = (job % tiles) * kTile;
-        const uint32_t local_col = col >> dcp_shift;
+        // The first sampled column in this tile is ceil(col / dcp) * dcp.
+        const uint32_t local_col = col / dcp + (col % dcp != 0);
+        const uint32_t first = local_col * dcp - col;
         const uint32_t full_count =
             col >= ordinary_cols ? 0 : (ordinary_cols - col < kTile ? ordinary_cols - col : kTile);
-        const uint32_t local_tile = kTile >> dcp_shift;
+        const uint32_t local_tile = first < kTile ? 1 + (kTile - 1 - first) / dcp : 0;
         const uint32_t local_count =
             local_col >= local_cols ? 0 : (local_cols - local_col < local_tile ? local_cols - local_col : local_tile);
         const auto request = req.GetValue(row);
@@ -63,8 +64,10 @@ __aicore__ inline void Run(GM_ADDR slots, GM_ADDR requests, GM_ADDR ordinary, GM
             full.SetValue(i, id);
         }
         for (uint32_t i = 0; i < local_count; ++i) {
-            const uint32_t source = i << dcp_shift;
-            int32_t id = source < valid ? input.GetValue(source * 8) >> (page_shift + dcp_shift) : 0;
+            const uint32_t source = first + i * dcp;
+            const int32_t page_id = source < valid ? input.GetValue(source * 8) >> page_shift : 0;
+            const int32_t divisor = static_cast<int32_t>(dcp);
+            const int32_t id = page_id / divisor - (page_id % divisor < 0);
             local_tile_out.SetValue(i, id);
         }
         input_queue.FreeTensor(input);

@@ -45,7 +45,7 @@ Both buffers are overwritten in place. Inactive columns and all output rows for 
 | `active_cols` | `int` | Active ordinary page count in `[0, min(ceil(slot_cols / page_size), ordinary_cols, local_cols * dcp_size)]`. |
 | `query_len` | `int` | Positive query count per request. |
 | `page_size` | `int` | Tokens per page. A power of two in `[1, 65536]`. |
-| `dcp_size` | `int` | DCP group size, 2 or 4. |
+| `dcp_size` | `int` | Positive DCP group size. |
 | `impl` | `str` | Backend selector. Defaults to `"auto"`. |
 
 | Return value | Type | Description |

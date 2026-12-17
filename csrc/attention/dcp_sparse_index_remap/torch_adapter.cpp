@@ -21,8 +21,8 @@ at::Tensor dcp_sparse_index_remap(const at::Tensor &input, int64_t dcp_size, int
                 "DSA DCP remap requires int32 NPU indices");
     TORCH_CHECK(input.dim() == 2 && input.size(1) == 2048 && input.is_contiguous(),
                 "DSA DCP remap requires contiguous [rows, 2048] indices");
-    TORCH_CHECK((dcp_size == 2 || dcp_size == 4) && rank >= 0 && rank < dcp_size,
-                "DSA DCP remap requires a valid rank in a DCP2 or DCP4 group");
+    TORCH_CHECK(dcp_size > 0 && dcp_size <= std::numeric_limits<int32_t>::max() && rank >= 0 && rank < dcp_size,
+                "DSA DCP remap requires a valid DCP rank");
     TORCH_CHECK(page_size > 0 && page_size <= 65536 && !(page_size & (page_size - 1)),
                 "DSA DCP remap requires a power-of-two page size");
     TORCH_CHECK(input.numel() <= std::numeric_limits<uint32_t>::max(),
@@ -64,9 +64,9 @@ at::Tensor dcp_sparse_index_remap(const at::Tensor &input, int64_t dcp_size, int
 #else
     const uint32_t blocks = std::min(rows, 32U);
     const int32_t page_shift = __builtin_ctzll(static_cast<uint64_t>(page_size));
-    const int32_t dcp_shift = dcp_size == 2 ? 1 : 2;
+    const int32_t group_size = static_cast<int32_t>(dcp_size);
     const int32_t dcp_rank = rank;
-    EXEC_KERNEL_CMD(sgl_dcp_sparse_index_remap, blocks, input, output, rows, page_shift, dcp_shift, dcp_rank);
+    EXEC_KERNEL_CMD(sgl_dcp_sparse_index_remap, blocks, input, output, rows, page_shift, group_size, dcp_rank);
 #endif
     return output;
 }

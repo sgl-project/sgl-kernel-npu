@@ -3,10 +3,12 @@
 
 namespace DcpAiv {
 using namespace AscendC;
-constexpr uint32_t kHeads = 16, kWidth = 512, kRope = 64, kBlocks = 16;
-constexpr uint64_t kDataOffset = 2048;
-constexpr uint64_t kRankFlags = kBlocks * 32;
-constexpr uint64_t kDoneFlag = kRankFlags + 4 * 32;
+constexpr uint32_t kWidth = 512, kRope = 64, kBlocks = 16;
+constexpr uint32_t kStagingHeads = 64;  // Bound the UB payload, independent of the group size.
+__aicore__ inline uint64_t DataOffset(uint32_t peers)
+{
+    return uint64_t(kBlocks) * peers * 32;
+}
 
 template <typename T>
 __aicore__ inline GlobalTensor<T> Global(__gm__ T *pointer)
@@ -17,24 +19,24 @@ __aicore__ inline GlobalTensor<T> Global(__gm__ T *pointer)
 }
 __aicore__ inline GM_ADDR Peer(GM_ADDR windows, uint32_t rank)
 {
-    return reinterpret_cast<GM_ADDR>(Global(reinterpret_cast<__gm__ uint64_t *>(windows)).GetValue(rank));
+    return reinterpret_cast<GM_ADDR>(Global(reinterpret_cast<__gm__ uint64_t *>(windows)).GetValue(4 + rank));
 }
 __aicore__ inline uint64_t Meta(GM_ADDR windows, uint32_t index)
 {
     return Global(reinterpret_cast<__gm__ uint64_t *>(windows)).GetValue(index);
 }
-__aicore__ inline int TileHeads(int queries, int limit)
+__aicore__ inline int TileHeads(int queries, int localHeads, int limit)
 {
-    const int rows = (queries * kHeads + kBlocks - 1) / kBlocks;
+    const int rows = (queries * localHeads + kBlocks - 1) / kBlocks;
     int tile = 1;
-    while (tile * 2 <= limit && tile * 2 <= rows)
+    while (tile * 2 <= limit && tile * 2 <= rows && localHeads % (tile * 2) == 0)
         tile *= 2;
     return tile;
 }
 
-// All blocks fit concurrently. First join local producers, then exchange
-// per-rank epochs through the HCCL windows, then release local consumers.
-// Monotonic comparisons allow a faster peer to publish the following epoch.
+// Block b sends and consumes the same tiles on every rank. It publishes its
+// own epoch after its payload and waits only for block b on the other peers.
+// Even idle blocks participate so the ping-pong slots are safe across kernels.
 class Barrier
 {
 public:
@@ -48,23 +50,14 @@ public:
     {
         auto send = send_.Get<uint32_t>();
         auto poll = poll_.Get<uint32_t>();
-        auto local = Peer(windows_, rank_);
+        const uint64_t offset = uint64_t(GetBlockIdx()) * peers_ * 32;
         Duplicate(send, sequence, 8);
         PipeBarrier<PIPE_ALL>();
-        DataCopy(Flags(local + GetBlockIdx() * 32), send, 8);
-        PipeBarrier<PIPE_ALL>();
-        if (GetBlockIdx() == 0) {
-            Join(local, kBlocks, sequence, poll);
-            for (uint32_t peer = 0; peer < peers_; ++peer) {
-                DataCopy(Flags(Peer(windows_, peer) + kRankFlags + rank_ * 32), send, 8);
-            }
-            PipeBarrier<PIPE_ALL>();
-            Join(local + kRankFlags, peers_, sequence, poll);
-            DataCopy(Flags(local + kDoneFlag), send, 8);
-            PipeBarrier<PIPE_ALL>();
-        } else {
-            Join(local + kDoneFlag, 1, sequence, poll);
+        for (uint32_t peer = 0; peer < peers_; ++peer) {
+            DataCopy(Flags(Peer(windows_, peer) + offset + rank_ * 32), send, 8);
         }
+        PipeBarrier<PIPE_ALL>();
+        Join(Peer(windows_, rank_) + offset, peers_, sequence, poll);
     }
 
 private:
@@ -76,15 +69,18 @@ private:
     }
     __aicore__ inline void Join(GM_ADDR pointer, uint32_t count, uint32_t sequence, LocalTensor<uint32_t> poll)
     {
-        bool complete;
-        do {
-            DataCopy(poll, Flags(pointer), count * 8);
-            PipeBarrier<PIPE_ALL>();
-            complete = true;
-            for (uint32_t index = 0; index < count; ++index) {
-                complete &= static_cast<int32_t>(poll.GetValue(index * 8) - sequence) >= 0;
-            }
-        } while (!complete);
+        for (uint32_t start = 0; start < count; start += kBlocks) {
+            const uint32_t n = count - start < kBlocks ? count - start : kBlocks;
+            bool complete;
+            do {
+                DataCopy(poll, Flags(pointer + start * 32), n * 8);
+                PipeBarrier<PIPE_ALL>();
+                complete = true;
+                for (uint32_t index = 0; index < n; ++index) {
+                    complete &= static_cast<int32_t>(poll.GetValue(index * 8) - sequence) >= 0;
+                }
+            } while (!complete);
+        }
     }
     GM_ADDR windows_;
     uint32_t peers_, rank_;

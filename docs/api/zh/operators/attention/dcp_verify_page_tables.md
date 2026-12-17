@@ -45,7 +45,7 @@ dcp_verify_page_tables(
 | `active_cols` | `int` | 有效普通页数，范围为 `[0, min(ceil(slot_cols / page_size), ordinary_cols, local_cols * dcp_size)]`。 |
 | `query_len` | `int` | 每个请求的 query 数，须大于 0。 |
 | `page_size` | `int` | 每页 token 数，须为 `[1, 65536]` 内的 2 的幂。 |
-| `dcp_size` | `int` | DCP 组大小，取 2 或 4。 |
+| `dcp_size` | `int` | DCP 组大小，取正整数。 |
 | `impl` | `str` | 后端选择，默认为 `"auto"`。 |
 
 | 返回值 | 类型 | 含义 |

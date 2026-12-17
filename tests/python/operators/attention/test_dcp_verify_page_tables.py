@@ -44,6 +44,10 @@ def generate_data(
     "dcp_size,page_size,query_len,active_cols,cols,index_dtype,pattern",
     [
         pytest.param(*perf_shape[0], id="glm52-verify-128k-dcp4"),
+        pytest.param(8, 128, 4, 513, 546, torch.int64, "verify", id="dcp8-verify"),
+        pytest.param(
+            3, 128, 4, 260, 263, torch.int32, "shrink", id="dcp3-tile-boundary"
+        ),
         pytest.param(
             2,
             64,

@@ -19,6 +19,7 @@ def generate_data(rows, dcp_size, dcp_rank, page_size, pattern):
     )
     if pattern == "mixed":
         indices[0, ::3] = -1
+        indices[0, :4] = torch.tensor([2**24 + 1, 2**31 - 1, -1, 0], dtype=torch.int32)
         indices[1, :4] = (
             torch.tensor([7, 3, 7, 5], device="cpu") * dcp_size + dcp_rank
         ) * page_size
@@ -38,6 +39,9 @@ def generate_data(rows, dcp_size, dcp_rank, page_size, pattern):
         pytest.param(
             2, 2, 1, 1, "empty_and_full", id="dcp2-unit-pages-all-rejected-and-retained"
         ),
+        pytest.param(8, 8, 7, 1, "mixed", id="dcp8-token"),
+        pytest.param(4, 16, 15, 128, "mixed", id="dcp16-pages"),
+        pytest.param(3, 3, 1, 1, "mixed", id="non-power-of-two"),
         pytest.param(0, 4, 0, 128, "empty", id="no-query-rows"),
     ],
 )

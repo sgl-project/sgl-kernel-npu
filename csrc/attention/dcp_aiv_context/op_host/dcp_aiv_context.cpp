@@ -30,7 +30,8 @@ namespace ops {
 static ge::graphStatus InferShape(gert::InferShapeContext *context)
 {
     *context->GetOutputShape(0) = *context->GetInputShape(0);
-    *context->GetOutputShape(1) = gert::Shape({8});
+    const auto peers = *context->GetAttrs()->GetAttrPointer<int64_t>(2);
+    *context->GetOutputShape(1) = gert::Shape({4 + (peers + 3) / 4 * 4});
     return ge::GRAPH_SUCCESS;
 }
 static ge::graphStatus InferType(gert::InferDataTypeContext *context)

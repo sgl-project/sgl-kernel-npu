@@ -27,8 +27,11 @@ public:
         pipe_.InitBuffer(valid_mask_, kMaskBytes);
     }
 
-    __aicore__ inline void Run(uint32_t rows, int32_t page_shift, int32_t dcp_shift, float rank)
+    __aicore__ inline void Run(uint32_t rows, int32_t page_shift, int32_t dcp_size, int32_t rank)
     {
+        int32_t dcp_shift = 0;
+        for (int32_t n = dcp_size; n > 1; n >>= 1)
+            ++dcp_shift;
         for (uint32_t row = AscendC::GetBlockIdx(); row < rows; row += AscendC::GetBlockNum()) {
             auto input = in_queue_.AllocTensor<int32_t>();
             AscendC::DataCopy(input, input_[row * kTopK], kTopK);
@@ -42,33 +45,44 @@ public:
             auto valid_mask = valid_mask_.Get<uint8_t>();
             auto output = out_queue_.AllocTensor<int32_t>();
 
-            AscendC::ShiftRight(page, input, page_shift, kTopK);
-            AscendC::PipeBarrier<PIPE_V>();
-            AscendC::ShiftRight(local, page, dcp_shift, kTopK);
-            AscendC::PipeBarrier<PIPE_V>();
-            AscendC::ShiftLeft(temp, local, dcp_shift, kTopK);
-            AscendC::PipeBarrier<PIPE_V>();
-            AscendC::Sub(temp, page, temp, kTopK);
-            AscendC::PipeBarrier<PIPE_V>();
-            AscendC::Cast(compare, temp, AscendC::RoundMode::CAST_NONE, kTopK);
-            AscendC::PipeBarrier<PIPE_V>();
-            AscendC::CompareScalar(owner_mask, compare, rank, AscendC::CMPMODE::EQ, kTopK);
-            AscendC::PipeBarrier<PIPE_V>();
-
-            AscendC::Cast(compare, input, AscendC::RoundMode::CAST_NONE, kTopK);
-            AscendC::Sub(temp, page, local, kTopK);
-            AscendC::PipeBarrier<PIPE_V>();
-            AscendC::CompareScalar(valid_mask, compare, 0.0f, AscendC::CMPMODE::GE, kTopK);
-            AscendC::ShiftLeft(temp, temp, page_shift, kTopK);
-            AscendC::PipeBarrier<PIPE_V>();
-            auto owner_bits = owner_mask.ReinterpretCast<uint16_t>();
-            AscendC::And(owner_bits, owner_bits, valid_mask.ReinterpretCast<uint16_t>(), kMaskBytes / 2);
-            AscendC::Sub(local, input, temp, kTopK);
-            AscendC::PipeBarrier<PIPE_V>();
-
             uint64_t count = 0;
-            AscendC::GatherMask(output, local, owner_mask.ReinterpretCast<uint32_t>(), true, kTopK, {1, 1, 0, 0},
-                                count);
+            if ((dcp_size & (dcp_size - 1)) == 0) {
+                AscendC::ShiftRight(page, input, page_shift, kTopK);
+                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::ShiftRight(local, page, dcp_shift, kTopK);
+                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::ShiftLeft(temp, local, dcp_shift, kTopK);
+                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::Sub(temp, page, temp, kTopK);
+                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::Cast(compare, temp, AscendC::RoundMode::CAST_NONE, kTopK);
+                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::CompareScalar(owner_mask, compare, static_cast<float>(rank), AscendC::CMPMODE::EQ, kTopK);
+                AscendC::PipeBarrier<PIPE_V>();
+
+                AscendC::Cast(compare, input, AscendC::RoundMode::CAST_NONE, kTopK);
+                AscendC::Sub(temp, page, local, kTopK);
+                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::CompareScalar(valid_mask, compare, 0.0f, AscendC::CMPMODE::GE, kTopK);
+                AscendC::ShiftLeft(temp, temp, page_shift, kTopK);
+                AscendC::PipeBarrier<PIPE_V>();
+                auto owner_bits = owner_mask.ReinterpretCast<uint16_t>();
+                AscendC::And(owner_bits, owner_bits, valid_mask.ReinterpretCast<uint16_t>(), kMaskBytes / 2);
+                AscendC::Sub(local, input, temp, kTopK);
+                AscendC::PipeBarrier<PIPE_V>();
+
+                AscendC::GatherMask(output, local, owner_mask.ReinterpretCast<uint32_t>(), true, kTopK, {1, 1, 0, 0},
+                                    count);
+            } else {
+                // Preserve exact ownership over the entire int32 range, including
+                // positions that cannot be represented exactly in float32.
+                for (uint32_t i = 0; i < kTopK; ++i) {
+                    const int32_t token = input.GetValue(i);
+                    if (token < 0) continue;
+                    const int32_t p = token >> page_shift;
+                    if (p % dcp_size == rank) output.SetValue(count++, token - ((p - p / dcp_size) << page_shift));
+                }
+            }
             AscendC::PipeBarrier<PIPE_ALL>();
             uint32_t aligned = (count + kInt32PerBlock - 1) / kInt32PerBlock * kInt32PerBlock;
             for (uint32_t i = count; i < aligned; ++i) {
@@ -104,16 +118,15 @@ extern "C" __global__ __aicore__ void sgl_dcp_sparse_index_remap(GM_ADDR input, 
     GET_TILING_DATA(data, tiling);
     Remap op;
     op.Init(input, output, data.rows);
-    op.Run(data.rows, data.page_shift, data.dcp_shift, static_cast<float>(data.dcp_rank));
+    op.Run(data.rows, data.page_shift, data.dcp_size, data.dcp_rank);
 }
 #else
 extern "C" __global__ __aicore__ void sgl_dcp_sparse_index_remap(GM_ADDR input, GM_ADDR output, uint32_t rows,
-                                                                 int32_t page_shift, int32_t dcp_shift,
-                                                                 int32_t dcp_rank)
+                                                                 int32_t page_shift, int32_t dcp_size, int32_t dcp_rank)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     Remap op;
     op.Init(input, output, rows);
-    op.Run(rows, page_shift, dcp_shift, static_cast<float>(dcp_rank));
+    op.Run(rows, page_shift, dcp_size, dcp_rank);
 }
 #endif

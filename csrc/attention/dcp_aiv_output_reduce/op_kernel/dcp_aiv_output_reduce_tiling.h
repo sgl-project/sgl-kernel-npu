@@ -2,6 +2,6 @@
 #include <cstdint>
 namespace optiling {
 struct SglDcpAivOutputReduceTilingData {
-    uint32_t rows, peers;
+    uint32_t rows, peers, heads;
 };
 }  // namespace optiling

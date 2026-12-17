@@ -53,8 +53,9 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
     constexpr int64_t kMaxIndex = std::numeric_limits<uint32_t>::max();
     constexpr int64_t kTile = 128;
     if (rows <= 0 || rows > kMaxIndex || slot_rows < 0 || slot_rows > kMaxIndex || slot_cols < 0 ||
-        slot_cols > kMaxIndex || query_len <= 0 || query_len > kMaxIndex / rows || (dcp_size != 2 && dcp_size != 4) ||
-        page_size <= 0 || page_size > 65536 || (page_size & (page_size - 1)) != 0 || ordinary_shape.GetDim(0) != rows ||
+        slot_cols > kMaxIndex || query_len <= 0 || query_len > kMaxIndex / rows || dcp_size <= 0 ||
+        dcp_size > std::numeric_limits<int32_t>::max() || page_size <= 0 || page_size > 65536 ||
+        (page_size & (page_size - 1)) != 0 || ordinary_shape.GetDim(0) != rows ||
         local_shape.GetDim(0) != rows * query_len || ordinary_cols < 0 || ordinary_cols > kMaxIndex / rows ||
         local_cols < 0 || local_cols > kMaxIndex / (rows * query_len) || active_cols < 0 ||
         active_cols > (slot_cols + page_size - 1) / page_size || active_cols > ordinary_cols ||

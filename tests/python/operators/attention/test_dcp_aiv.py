@@ -1,4 +1,4 @@
-"""Collective checks: launch the same pytest command with torchrun on 2/4 NPUs.
+"""Collective checks: launch the same pytest command with torchrun on at least two NPUs.
 
 The shared adaptive performance loop is not used: all ranks must execute the
 same collective count. Graph replay checks also cover the persistent device
@@ -15,8 +15,8 @@ dist = pytest.importorskip("torch.distributed")
 torch_npu = pytest.importorskip("torch_npu")
 
 pytestmark = pytest.mark.skipif(
-    int(os.environ.get("WORLD_SIZE", "1")) not in (2, 4),
-    reason="Launch with torchrun --nproc-per-node=2 (or 4) -m pytest",
+    int(os.environ.get("WORLD_SIZE", "1")) < 2,
+    reason="Launch with torchrun and at least two local ranks",
 )
 
 # N=4/16 are captured GLM-5.2 Verify calls (one/four requests per DP).
@@ -55,10 +55,12 @@ def context():
         dist.destroy_process_group()
 
 
-def generate_data(rows, rank, world_size, layout="packed", seed=123):
+def generate_data(rows, rank, world_size, layout="packed", seed=123, heads=16):
     generator = torch.Generator(device="cpu").manual_seed(seed + rank)
     packed = (
-        torch.randn(rows, 16, 576, generator=generator, device="cpu").bfloat16().npu()
+        torch.randn(rows, heads, 576, generator=generator, device="cpu")
+        .bfloat16()
+        .npu()
     )
     q, rope = packed[..., :512], packed[..., 512:]
     if layout == "contiguous":
@@ -66,7 +68,7 @@ def generate_data(rows, rank, world_size, layout="packed", seed=123):
     elif layout == "head_major":
         q = q.transpose(0, 1).contiguous().transpose(0, 1)
         rope = rope.transpose(0, 1).contiguous().transpose(0, 1)
-    shape = (rows, 16 * world_size)
+    shape = (rows, heads * world_size)
     output = (
         torch.randn(*shape, 512, generator=generator, device="cpu").bfloat16().npu()
     )
@@ -177,3 +179,27 @@ def test_dcp_aiv_mixed_mutable_graph(context, rows):
         torch.testing.assert_close(
             reduced.cpu(), reference_out.cpu(), rtol=1e-2, atol=2e-3
         )
+
+
+@pytest.mark.parametrize(
+    ("rows", "heads"),
+    [(33, 3), (33, 4), (33, 8), (33, 32), (4, 8), (8, 8), (1, 5)],
+)
+def test_dcp_aiv_variable_head_shards(context, rows, heads):
+    from sgl_kernel_npu.operators.attention import (
+        dcp_aiv_gather_q,
+        dcp_aiv_output_reduce,
+    )
+
+    # Vary the tile ownership across calls. The 4/8-row cases retain the
+    # local output in UB, while the 33-row cases also exercise slot reuse.
+    q, rope, out, maxima, sums = generate_data(
+        rows, context.rank, context.world_size, "head_major", heads=heads
+    )
+    assert_q_equal(
+        dcp_aiv_gather_q(q, rope, context),
+        dcp_aiv_gather_q(q, rope, context, impl="torch_native"),
+    )
+    actual = dcp_aiv_output_reduce(out, maxima, sums, context)
+    expected = dcp_aiv_output_reduce(out, maxima, sums, context, impl="torch_native")
+    torch.testing.assert_close(actual.cpu(), expected.cpu(), rtol=1e-2, atol=2e-3)

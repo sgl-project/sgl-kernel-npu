@@ -10,6 +10,8 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
     if (!data || !attrs) return ge::GRAPH_FAILED;
     data->rows = *attrs->GetAttrPointer<int64_t>(0);
     data->peers = *attrs->GetAttrPointer<int64_t>(1);
+    if (data->peers < 2) return ge::GRAPH_FAILED;
+    data->heads = context->GetInputShape(0)->GetStorageShape().GetDim(1) / data->peers;
     context->GetRawTilingData()->SetDataSize(sizeof(SglDcpAivOutputReduceTilingData));
     context->SetBlockDim(16);
     context->SetScheduleMode(1);
@@ -22,8 +24,11 @@ namespace ops {
 static ge::graphStatus InferShape(gert::InferShapeContext *context)
 {
     auto rows = *context->GetAttrs()->GetAttrPointer<int64_t>(0);
+    const auto peers = *context->GetAttrs()->GetAttrPointer<int64_t>(1);
+    if (peers < 2) return ge::GRAPH_FAILED;
+    const auto heads = context->GetInputShape(0)->GetDim(1) / peers;
     *context->GetOutputShape(0) = *context->GetInputShape(4);
-    *context->GetOutputShape(1) = gert::Shape({rows, 16, 512});
+    *context->GetOutputShape(1) = gert::Shape({rows, heads, 512});
     return ge::GRAPH_SUCCESS;
 }
 static ge::graphStatus InferType(gert::InferDataTypeContext *context)
