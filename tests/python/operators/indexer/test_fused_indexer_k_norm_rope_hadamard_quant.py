@@ -9,7 +9,11 @@ from tests.python.utils.standards import AccuracyStandard
 # Representative production shapes monitored for performance regressions:
 # (bs, is_rms_norm, is_neox_style)
 PERF_CASES = {
-    (16, False, False),  # GLM-5 / GLM-5.2 decode batch 16 (LayerNorm + interleaved RoPE).
+    (
+        16,
+        False,
+        False,
+    ),  # GLM-5 / GLM-5.2 decode batch 16 (LayerNorm + interleaved RoPE).
     (256, True, True),  # Short/chunked prefill 256 tokens (RMSNorm + NeoX RoPE).
 }
 
@@ -107,7 +111,9 @@ def test_fused_indexer_k_empty_batch():
 @pytest.mark.parametrize(
     "three_dim,apply_rope,do_quant,use_hadamard,prepared_h",
     [
-        pytest.param(False, True, True, True, False, id="interleave-unprepared-hadamard"),
+        pytest.param(
+            False, True, True, True, False, id="interleave-unprepared-hadamard"
+        ),
         pytest.param(True, True, True, True, True, id="3d-input-prepermuted-hadamard"),
         pytest.param(False, False, True, True, False, id="skip-rope-quant"),
         pytest.param(False, True, True, False, False, id="rope-quant-no-hadamard"),

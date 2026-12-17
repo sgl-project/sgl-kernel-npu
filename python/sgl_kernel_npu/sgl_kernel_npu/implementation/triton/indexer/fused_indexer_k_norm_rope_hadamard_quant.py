@@ -8,7 +8,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .indexer_utils import (
+from .fused_indexer_hadamard_quant_utils import (
     BLOCK_M,
     HEAD_DIM,
     compute_row_scale_and_inv,
@@ -85,25 +85,19 @@ def _k_full_kernel(
 
     if IS_RMS_NORM:
         sum_sq = (
-            tl.sum(a * a, axis=1)
-            + tl.sum(b * b, axis=1)
-            + tl.sum(nope * nope, axis=1)
+            tl.sum(a * a, axis=1) + tl.sum(b * b, axis=1) + tl.sum(nope * nope, axis=1)
         )
         rstd = tl.rsqrt(sum_sq / 128.0 + eps)
         a = a * rstd[:, None] * w0[None, :]
         b = b * rstd[:, None] * w1[None, :]
         nope = nope * rstd[:, None] * wn[None, :]
     else:
-        mean = (
-            tl.sum(a, axis=1) + tl.sum(b, axis=1) + tl.sum(nope, axis=1)
-        ) / 128.0
+        mean = (tl.sum(a, axis=1) + tl.sum(b, axis=1) + tl.sum(nope, axis=1)) / 128.0
         da = a - mean[:, None]
         db = b - mean[:, None]
         dn = nope - mean[:, None]
         var = (
-            tl.sum(da * da, axis=1)
-            + tl.sum(db * db, axis=1)
-            + tl.sum(dn * dn, axis=1)
+            tl.sum(da * da, axis=1) + tl.sum(db * db, axis=1) + tl.sum(dn * dn, axis=1)
         ) / 128.0
         rstd = tl.rsqrt(var + eps)
         a = da * rstd[:, None] * w0[None, :]
@@ -127,9 +121,9 @@ def _k_full_kernel(
         cos = tl.load(cs + offs_32[None, :], mask=mask[:, None], other=1.0).to(
             tl.float32
         )
-        sin = tl.load(
-            cs + 32 + offs_32[None, :], mask=mask[:, None], other=0.0
-        ).to(tl.float32)
+        sin = tl.load(cs + 32 + offs_32[None, :], mask=mask[:, None], other=0.0).to(
+            tl.float32
+        )
         a, b = a * cos - b * sin, b * cos + a * sin
 
     a_bf16 = a.to(tl.bfloat16)
@@ -237,9 +231,7 @@ def fused_indexer_k_norm_rope_hadamard_quant(
         else k2
     )
     scale = (
-        torch.empty((bs,), dtype=scale_dtype, device=k_proj.device)
-        if do_quant
-        else out
+        torch.empty((bs,), dtype=scale_dtype, device=k_proj.device) if do_quant else out
     )
 
     grid = (triton.cdiv(bs, BLOCK_M),)

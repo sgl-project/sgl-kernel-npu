@@ -8,7 +8,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .indexer_utils import (
+from .fused_indexer_hadamard_quant_utils import (
     BLOCK_M,
     HEAD_DIM,
     compute_row_scale_and_inv,
@@ -165,9 +165,9 @@ def _q_full_generic_kernel(
 
     a = tl.load(base + idx0[None, :], mask=mask[:, None], other=0.0).to(tl.float32)
     b = tl.load(base + idx1[None, :], mask=mask[:, None], other=0.0).to(tl.float32)
-    nope_bf16 = tl.load(
-        base + 64 + offs_64[None, :], mask=mask[:, None], other=0.0
-    ).to(tl.bfloat16)
+    nope_bf16 = tl.load(base + 64 + offs_64[None, :], mask=mask[:, None], other=0.0).to(
+        tl.bfloat16
+    )
 
     if APPLY_ROPE:
         tok_i64 = (rows // N_HEADS).to(tl.int64)
@@ -289,14 +289,13 @@ def fused_indexer_q_rope_hadamard_quant(
     cs_stride = cs.stride(0) if apply_rope else 0
     scale_is_fp16 = scale_dtype == torch.float16
 
-    # Work around a BiShengIR (triton-ascend 3.2.x) ConvertLinalgRToBinary bug
-    # ("getIndexingMaps not implemented") triggered only when unmasked 2-D
-    # stride-2 loads (`IS_NEOX=False`) coexist with `tl.dot` (`APPLY_HADAMARD=True`).
+    # Work around BiShengIR lowering bugs when unmasked `_q_full_tok16_kernel`
+    # coexists with `tl.dot` (`APPLY_HADAMARD=True`):
+    # - `IS_NEOX=False` hits ConvertLinalgRToBinary (getIndexingMaps).
+    # - `IS_NEOX=True` with FP16 scales drops clamped small lanes to 0.0 on A3.
     # The masked `_q_full_generic_kernel` lowers cleanly while launching the same
     # 16x128 tile count whenever `n_heads % 16 == 0`.
-    use_tok16_kernel = (n_heads % BLOCK_M == 0) and (
-        effective_is_neox or not apply_hadamard
-    )
+    use_tok16_kernel = (n_heads % BLOCK_M == 0) and not apply_hadamard
     if use_tok16_kernel:
         head_tiles = n_heads // BLOCK_M
         _q_full_tok16_kernel[(bs * head_tiles,)](

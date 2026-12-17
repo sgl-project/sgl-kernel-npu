@@ -6,7 +6,7 @@ from typing import Optional, Tuple
 
 import torch
 
-from .indexer_utils import (
+from .fused_indexer_hadamard_quant_utils import (
     HEAD_DIM,
     apply_partial_rope_bf16,
     hadamard_quant_int8_bf16,

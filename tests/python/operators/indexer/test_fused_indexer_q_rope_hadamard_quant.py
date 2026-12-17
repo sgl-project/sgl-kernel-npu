@@ -106,8 +106,12 @@ def test_fused_indexer_q_empty_batch():
         pytest.param(
             True, True, True, True, torch.float16, id="interleave-prepermuted-hadamard"
         ),
-        pytest.param(False, True, True, False, torch.float32, id="skip-rope-fp32-scale"),
-        pytest.param(True, True, False, False, torch.float16, id="rope-quant-no-hadamard"),
+        pytest.param(
+            False, True, True, False, torch.float32, id="skip-rope-fp32-scale"
+        ),
+        pytest.param(
+            True, True, False, False, torch.float16, id="rope-quant-no-hadamard"
+        ),
         pytest.param(True, False, False, False, torch.float16, id="rope-only-bf16"),
     ],
 )
