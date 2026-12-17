@@ -43,14 +43,13 @@ def _store_ple_verify_windows(
     out = tl.arange(0, OUTPUT)
     live = out < BLOCK * STATE
     for task in range(tl.program_id(0), TASKS, GRID):
-        row = task // (CHANNELS // BLOCK)
+        # Widen before multiplying by the row stride for sources over 2**31 elements.
+        row = (task // (CHANNELS // BLOCK)).to(tl.int64)
         channel = task % (CHANNELS // BLOCK) * BLOCK
         x = tl.load(
             source + (row * CHANNELS + channel) * time + ix, ix < BLOCK * time, other=0
         )
-        dest = (
-            tl.load(destinations + row).to(tl.int64) if INDIRECT else row.to(tl.int64)
-        )
+        dest = tl.load(destinations + row).to(tl.int64) if INDIRECT else row
         for step in tl.static_range(WIDTH):
             positions = (out // STATE) * time + (out % STATE) + step + 1
             values = tl.gather(x, tl.where(live, positions, 0), 0)
