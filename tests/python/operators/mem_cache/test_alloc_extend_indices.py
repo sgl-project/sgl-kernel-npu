@@ -96,10 +96,13 @@ def test_alloc_extend_indices(page_size, batch, dtype):
         pytest.param(255, id="rows-255"),
         pytest.param(256, id="rows-256"),
         pytest.param(257, id="rows-257"),
+        pytest.param(512, id="rows-512"),
+        pytest.param(513, id="rows-513-precomputed"),
+        pytest.param(1024, id="rows-1024-precomputed"),
     ],
 )
 def test_alloc_extend_indices_block_bs_boundaries(page_size, batch):
-    """Verify BLOCK_BS=256 prefix-sum loop across 255/256/257 mixed requests."""
+    """Verify BLOCK_BS=256 chunked scan and BS>512 precomputed prefix-sum paths."""
     from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
 
     _, impl_ref = get_test_impls()
@@ -298,4 +301,34 @@ def test_small_page_specialization(
     for offsets in ((0, 0), (0, 1), (1, 0), (1, 1)):
         _run_small_page_case(page_size, dtype, batch, extension, base, offsets)
     assert len(hashes) == 5
+    assert len(set(hashes)) == 1, hashes
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64], ids=["int32", "int64"])
+def test_alloc_extend_indices_large_batch_no_recompile(dtype, monkeypatch):
+    """Verify BS > 512 precomputed prefix-sum path reuses one compiled kernel."""
+    from sgl_kernel_npu.implementation.triton.mem_cache.alloc_extend_indices import (
+        _alloc_extend_precomputed_kernel,
+    )
+    from sgl_kernel_npu.operators.mem_cache import alloc_extend_indices
+
+    hashes = []
+    launch = _alloc_extend_precomputed_kernel.run
+
+    def record_launch(*args, **kwargs):
+        compiled = launch(*args, **kwargs)
+        hashes.append(compiled.hash)
+        return compiled
+
+    monkeypatch.setattr(_alloc_extend_precomputed_kernel, "run", record_launch)
+    page_size = 128
+    for batch in (513, 1024, 1536):
+        args = generate_data(page_size, batch, dtype)
+        reference = tuple(x.clone() if isinstance(x, torch.Tensor) else x for x in args)
+        alloc_extend_indices(*args, impl="triton")
+        if not get_skip_acc_check():
+            alloc_extend_indices(*reference, impl="torch_native")
+            assert_accuracy(args[5], reference[5])
+    assert len(hashes) == 3
     assert len(set(hashes)) == 1, hashes
