@@ -224,6 +224,7 @@ private:
     uint32_t constExpertNum_{0};
     uint32_t moeExpertNum_{0};
     uint32_t globalBS_{0};
+    uint32_t maxTokenIdBound_{0};
     __gm__ HcclOpParam *epWinContext_{nullptr};
     __gm__ HcclOpParam *tpWinContext_{nullptr};
     uint32_t tpStateOffsetOnWin_{0};
@@ -436,6 +437,7 @@ MoeDistributeCombineV2A5<A5CombineTemplateArgs>::InitTilingAttrs(const MoeDistri
     epRankId_ = tilingData->moeDistributeCombineV2Info.epRankId;
     epRankIdOriginal_ = tilingData->moeDistributeCombineV2Info.epRankId;
     epWorldSize_ = tilingData->moeDistributeCombineV2Info.epWorldSize;
+    maxTokenIdBound_ = (epWorldSize_ != 0U) ? (globalBS_ / epWorldSize_) : axisBS_;
     moeExpertPerRankNum_ = tilingData->moeDistributeCombineV2Info.moeExpertPerRankNum;
     tpWorldSize_ = tilingData->moeDistributeCombineV2Info.tpWorldSize;
     tpRankId_ = tilingData->moeDistributeCombineV2Info.tpRankId;
@@ -1115,6 +1117,9 @@ __aicore__ inline void MoeDistributeCombineV2A5<A5CombineTemplateArgs>::ProcessS
             if (isScalingDownFlag_) {
                 toRankId = elasticInfoTensor_.GetValue(ELASTIC_INFO_OFFSET + epWorldSizeOriginal_ + rankIdExpandIdx);
             }
+            if (toRankId >= epWorldSize_ || tokenId >= maxTokenIdBound_ || topkId >= flagRcvCount_) {
+                continue;
+            }
             ExpertAlltoAllDispatchInnerCopyAdd(toRankId, tokenId, topkId, tkIndex);  // 搬运当前 token 到目标 rank
             PipeBarrier<PIPE_MTE3>();
             GM_ADDR stateGM = GetWinStateAddrByRankId(toRankId, EP_DOMAIN) + tokenId * flagRcvCount_ * stateOffset_ +
@@ -1144,6 +1149,8 @@ __aicore__ inline void MoeDistributeCombineV2A5<A5CombineTemplateArgs>::Int8Quan
     Cast(scaleDivTensor_, reduceMaxFloatTensor_, RoundMode::CAST_RINT, scaleNum_);  // 有效个数
     PipeBarrier<PIPE_V>();
     Brcb(scaleDupLocalTensor_, reduceMaxFloatTensor_, repeatNum_, {1, BLOCK_NUM});  // 一次256
+    PipeBarrier<PIPE_V>();
+    Maxs(scaleDupLocalTensor_, scaleDupLocalTensor_, 1e-12f, axisH_);  // 全零 token 保护，避免除零
     PipeBarrier<PIPE_V>();
     Div(winTpSendCountFloatTensor_, winTpSendCountFloatTensor_, scaleDupLocalTensor_, axisH_);  // 有效个数
     PipeBarrier<PIPE_V>();

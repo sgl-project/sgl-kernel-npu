@@ -2,57 +2,91 @@
 
 ## Hardware support
 
-| impl | arch22 | arch35 |
-| --- | --- | --- |
-| `tilelang` | Unsupported | Supported |
-| `triton` | Supported | Supported |
-| `auto` | Supported | Supported |
-| `torch_native` | Supported | Supported |
+arch22 is split because the two members of that family are validated
+differently. A3 means Ascend910_93 series, A2 means Ascend910B series.
+
+| Implementation | arch22 A3 | arch22 A2 | arch35 |
+| --- | --- | --- | --- |
+| `tilelang` | Unsupported | Unsupported | Supported |
+| `triton` | Supported | Unverified | Supported |
+| `ascendc` | Supported | Unverified | Unsupported |
+| `auto` | Supported | Unverified | Supported |
+| `torch_native` | Supported | Unverified | Supported |
+
+`auto` prefers `tilelang` on `arch35` when TileLang-Ascend is installed,
+`return_extra_rows == 0`, and `hs` is a multiple of 64 in `[64, 8192]`, and
+otherwise selects the generalized `triton` path on both `arch22` and `arch35`.
+Explicit `impl="ascendc"` uses the CANN/ACLNN AIV operators
+`hyper_conn_scaled_silu` and `hyper_conn_branch_mix` (`SUPPORTED_ARCHS 2201`)
+with BF16 `F.linear` projections; arch35 rejects `impl="ascendc"` via
+`UnsupportedGenerationError` in the registry.
 
 ## Signature
-
-`auto` → `tilelang` on `arch35` when `tilelang` is installed and `hs` is a multiple of 64 in `[64, 8192]`, otherwise `triton`.
 
 ```python
 from sgl_kernel_npu.operators.hyper_conn import hc_mix
 
-def hc_mix(x, down, up, hc, hs, *, impl="auto"):
+def hc_mix(x, down, up, hc, hs, *, return_extra_rows=0, impl="auto"):
     ...
 ```
 
 ## Description
 
-General Hyper-Connection sigmoid-gated mixing for positive integers `(hc, hs, L)`. Contiguous BF16 `x[R, hc*hs]`, `down[L, hc*hs]`, `up[hc*hs, L]`. Returns contiguous BF16 `[R, hs]`.
+Compute the low-rank sigmoid-gated branch average over a packed `[rows, hc * hs]`
+normalized residual for positive integers `(hc, hs, low_rank)`:
 
-All tensors are on the same NPU. Inputs are not modified; zero rows return empty output.
+```text
+t   = (x @ down[:low_rank].T) / hc
+h   = t * sigmoid(t)
+g   = sigmoid(h @ up.T)
+out = sum_c (g[:, c, :] * x[:, c, :]) / hc
+```
 
-Let `h = SiLU(x @ down.T / hc)` and `g = sigmoid(h @ up.T)`. Reshape `x` and `g` to `[R, hc, hs]`; output `sum(g * x, dim=1) / hc`. Both fast backends run BF16 GEMMs (`down`/`up` projections and BF16 SiLU activation) with FP32 accumulation, SiLU, and weighted-sum reduction, rounding the final output to BF16.
+All tensors are on the same NPU. Inputs are not modified; zero rows return empty
+output. When `return_extra_rows > 0`, `down` carries extra trailing rows and the
+operator returns `(out, extra)` where `extra = x @ down[low_rank : low_rank + return_extra_rows].T`.
 
 ## Parameters and return value
 
 | Parameter | Type | Shape / dtype | Default | Constraints |
 | --- | --- | --- | --- | --- |
-| `x` | Tensor | [R, hc*hs], BF16 | required | Contiguous NPU input. |
-| `down` | Tensor | [L, hc*hs], BF16 | required | Contiguous on `x.device`, `L >= 1`. |
-| `up` | Tensor | [hc*hs, L], BF16 | required | Contiguous on `x.device`. |
-| `hc / hs` | int | — | required | Positive integers (`hc >= 1`, `hs >= 1`). |
-| `impl` | str | — | "auto" | Keyword-only: `auto`, `tilelang`, `triton`, `torch_native`. |
+| `x` | `torch.Tensor` | `[R, hc * hs]`, BF16 | Required | Contiguous NPU input. |
+| `down` | `torch.Tensor` | `[low_rank, hc * hs]` (or `[>= low_rank + return_extra_rows, hc * hs]`), BF16 | Required | Contiguous on `x.device`; `ascendc` requires `low_rank` multiple of 16 in `[16, 4096]`. |
+| `up` | `torch.Tensor` | `[hc * hs, low_rank]`, BF16 | Required | Contiguous on `x.device`; `ascendc` also accepts pre-converted `FRACTAL_NZ`. |
+| `hc` | `int` | — | Required | Positive integer (`ascendc` requires power of two in `[1, 8]`). |
+| `hs` | `int` | — | Required | Positive integer (`ascendc` requires multiple of 16 in `[16, 4096]`). |
+| `return_extra_rows` | `int` | — | `0` | Optional keyword-only non-negative integer (`triton`/`torch_native` only). |
+| `impl` | `str` | — | `"auto"` | Keyword-only: `"auto"`, `"tilelang"`, `"triton"`, `"ascendc"`, or `"torch_native"`. |
 
-| Return | Type | Shape | Dtype | Device / layout |
+| Return | Type | Shape | Dtype | Description |
 | --- | --- | --- | --- | --- |
-| `output` | Tensor | [R, hs] | BF16 | Input device; contiguous, newly allocated. |
+| `output` | `torch.Tensor` \| `tuple[torch.Tensor, torch.Tensor]` | `[R, hs]` (or `([R, hs], [R, return_extra_rows])`) | `torch.bfloat16` | Newly allocated contiguous output on `x.device`. |
 
-## tilelang
+## tilelang backend
 
-Available on `arch35` when TileLang-Ascend (CANN 9.2+) is installed and `hs` is a multiple of 64 in `[64, 8192]`. Small batches (`R <= 32`) with 16-aligned `L <= 512` use fused Cube MixedKernels; larger batches combine `F.linear` with TileLang SimdVF kernels. Explicit `impl="tilelang"` raises `ValueError` on unsupported shapes.
+Available on `arch35` when TileLang-Ascend (CANN 9.2+) is installed, `return_extra_rows == 0`,
+and `hs` is a multiple of 64 in `[64, 8192]`. Small batches (`R <= 32`) with 16-aligned
+`low_rank <= 512` use fused Cube MixedKernels; larger batches combine `F.linear` with
+TileLang SimdVF kernels. Explicit `impl="tilelang"` raises `ValueError` on unsupported shapes.
 
-## triton
+## triton backend
 
-Checks input metadata before launch. Supports arbitrary positive `(hc, hs, L)`, graph capture, and replay after in-place input updates.
+Runs BF16 `F.linear` down/up projections with fused FP32-internal scaled-SiLU and
+weighted-sum reduction kernels, rounding the final output to BF16. Checks input
+metadata before launch. Supports arbitrary positive `(hc, hs, low_rank)`, optional
+`return_extra_rows`, graph capture, and replay after in-place input updates.
 
-## torch_native
+## ascendc backend
 
-Independent CPU FP64 reference; returns results to the input device. Use outside graph capture. Select explicitly with `impl="torch_native"`.
+Runs `F.linear` projections in BF16 (accepting both ND and
+pre-converted `FRACTAL_NZ` `up` weights) and evaluates each AIV vector stage
+(`hyper_conn_scaled_silu`, `hyper_conn_branch_mix`) in FP32, rounding to BF16
+at stage output boundaries. Supports power-of-two `hc` in `[1, 8]` and
+multiples of 16 up to 4096 for `hs` and `low_rank`.
+
+## torch_native backend
+
+Independent CPU FP64 accuracy reference.
 
 ## Example
 
@@ -61,8 +95,9 @@ import torch
 import torch_npu
 from sgl_kernel_npu.operators.hyper_conn import hc_mix
 
-x = torch.randn(1, 8192, device="npu", dtype=torch.bfloat16)
-down = torch.zeros(256, 8192, device="npu", dtype=x.dtype)
-up = torch.zeros(8192, 256, device="npu", dtype=x.dtype)
-y = hc_mix(x, down, up, 4, 2048, impl="auto")
+x = torch.randn(32, 8192, device="npu", dtype=torch.bfloat16)
+down = torch.zeros(256, 8192, device="npu", dtype=torch.bfloat16)
+up = torch.zeros(8192, 256, device="npu", dtype=torch.bfloat16)
+y_auto = hc_mix(x, down, up, 4, 2048)
+y_ascendc = hc_mix(x, down, up, 4, 2048, impl="ascendc")
 ```

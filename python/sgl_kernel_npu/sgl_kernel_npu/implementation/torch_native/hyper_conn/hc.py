@@ -8,10 +8,9 @@ import math
 import torch
 
 
-def _ref_hc(op, args):
+def _ref_hc(op, args, hc, hs):
     """CPU FP64, with BF16 rounding only at the public output boundary."""
     tensors = [v.detach().cpu() for v in args if isinstance(v, torch.Tensor)]
-    hc, hs = args[-2], args[-1]
     rows = tensors[0].shape[0]
     width = hs if op == "mix" else hc * hs
     result = torch.empty((rows, width), dtype=torch.bfloat16, device="cpu")
@@ -37,7 +36,7 @@ def _ref_hc(op, args):
 
 def mix(x, down, up, hc, hs, return_extra_rows: int = 0):
     lowrank = up.shape[1]
-    y = _ref_hc("mix", (x, down[:lowrank], up, hc, hs)).to(x.device)
+    y = _ref_hc("mix", (x, down[:lowrank], up), hc, hs).to(x.device)
     if return_extra_rows > 0:
         extra = (
             (
@@ -93,7 +92,7 @@ def combine(
             (r_cpu + gate[:, :, None] * b_cpu[:, None, :]).flatten(1).to(torch.bfloat16)
         )
     else:
-        combined = _ref_hc("combine", (block, residual, normed, weight, hc, hs))
+        combined = _ref_hc("combine", (block, residual, normed, weight), hc, hs)
     if norm_weight is None:
         return combined.to(block.device)
     nw = norm_weight.detach().cpu().double().reshape(1, hc, hs) + 1.0

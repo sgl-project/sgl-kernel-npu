@@ -32,13 +32,16 @@ list(APPEND SOURCES_DEEPEP
 )
 
 pybind11_add_module(deep_ep_cpp pybind_extension.cpp ${SOURCES_DEEPEP})
-set_target_properties(deep_ep_cpp PROPERTIES CXX_STANDARD 17)
+sgl_target_torch_standard(deep_ep_cpp "${TORCH_VERSION}")
 
 # Define __DAV_C310__ for C310/A5 chip builds so that #ifdef __DAV_C310__ guards
 # work in host/pybind compilation context (they only exist natively in AscendC device compilation)
 # DEEPEP_IS_A5_BUILD is passed from build.sh when SOC_VERSION=Ascend950
 if("${DEEPEP_IS_A5_BUILD}" STREQUAL "ON")
     target_compile_definitions(deep_ep_cpp PRIVATE __DAV_C310__)
+endif()
+if(DEEPEP_IS_A5_BUILD OR "$ENV{ASCEND_COMPUTE_UNIT}" MATCHES "^ascend960")
+    target_compile_definitions(deep_ep_cpp PRIVATE DEEPEP_USE_MX_FUSED_MOE)
 endif()
 target_include_directories( deep_ep_cpp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}

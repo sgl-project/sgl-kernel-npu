@@ -1,8 +1,8 @@
-"""PLE convolution: [B,10240,9+W] -> [B,W,10240], W=1..4, dilation=3.
+"""PLE convolution: [B,10240,9+W] -> [B,W,10240], W=1..8, dilation=3.
 
 Reference: native NPU F.conv1d outside capture. BF16 atol=rtol=.02;
 FP16 atol=rtol=.003. State writes and SiLU belong to framework tests.
-Qwen3.8-Flash-Next uses BF16, decode W1 and four-token MTP verification.
+Qwen3.8-Flash-Next uses BF16, decode W1 and variable-width MTP verification.
 B1/B8 follow the serving setup; inputs are synthetic, not captured tensors.
 SGLang qwen4_exp.py uses local batches under attention DP; TP/EP do not
 split the 10240 channels. Prefill uses a different convolution path.
@@ -11,6 +11,7 @@ split the 10240 channels. Prefill uses a different convolution path.
 import pytest
 import torch
 from sgl_kernel_npu.operators.mamba import short_conv
+from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
@@ -26,7 +27,14 @@ STANDARD = {
     "torch.bfloat16": AccuracyStandard(atol=0.02, rtol=0.02),
     "torch.float16": AccuracyStandard(atol=0.003, rtol=0.003),
 }
-perf_shape = [(1, 1, True), (8, 1, True), (8, 4, False)]
+perf_shape = [(1, 1, True), (8, 1, True), (8, 4, False), (1, 6, False)]
+
+
+def _skip_wide_window_on_cann_9_1(width):
+    # W=5..8 share the wide-window kernel configuration. On arch35,
+    # compiling W=6 with CANN 9.1.0 exceeds the vector stack limit.
+    if 5 <= width <= 8 and detect_cann_version().startswith("9.1."):
+        pytest.skip("Triton short_conv requires CANN 9.2+ for W=5..8")
 
 
 def generate_data(batch, width, dtype):
@@ -66,6 +74,13 @@ def generate_data(batch, width, dtype):
         pytest.param(3, 2, False, torch.bfloat16, id="edge-width2-bf16"),
         pytest.param(3, 3, False, torch.bfloat16, id="edge-width3-bf16"),
         pytest.param(65, 4, False, torch.bfloat16, id="edge-batch-tail-b65"),
+        pytest.param(1, 5, False, torch.bfloat16, id="edge-first-wide-window"),
+        pytest.param(
+            1, 6, False, torch.bfloat16, id="qwen3-8-flash-next-verify-b1-w6-bf16"
+        ),
+        pytest.param(3, 7, False, torch.float16, id="edge-aligned-history-w7"),
+        pytest.param(1, 8, False, torch.bfloat16, id="edge-max-width-b1"),
+        pytest.param(8, 8, False, torch.bfloat16, id="edge-max-width-b8"),
         pytest.param(1, 1, True, torch.float16, id="edge-width1-fp16"),
         pytest.param(3, 2, False, torch.float16, id="edge-width2-fp16"),
         pytest.param(3, 3, False, torch.float16, id="edge-width3-fp16"),
@@ -73,6 +88,7 @@ def generate_data(batch, width, dtype):
     ],
 )
 def test_short_conv_accuracy(batch, width, single, dtype):
+    _skip_wide_window_on_cann_9_1(width)
     # For W=4, 13 input positions produce four output tokens.
     args = generate_data(batch, width, dtype)
     saved = [x.clone() for x in args[:2]]
@@ -104,9 +120,14 @@ def test_short_conv_accuracy(batch, width, single, dtype):
         pytest.param(
             1, 4, False, torch.bfloat16, id="qwen3-8-flash-next-verify-b1-w4-bf16"
         ),
+        pytest.param(
+            1, 6, False, torch.bfloat16, id="qwen3-8-flash-next-verify-b1-w6-bf16"
+        ),
+        pytest.param(8, 8, False, torch.bfloat16, id="edge-max-width-graph"),
     ],
 )
 def test_short_conv_graph_updates(batch, width, single, dtype):
+    _skip_wide_window_on_cann_9_1(width)
     args = generate_data(batch, width, dtype)
     _check_graph_updates(
         short_conv,

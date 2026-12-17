@@ -74,54 +74,69 @@ def _grouped_gemma_rmsnorm_tiled_kernel(
             tl.store(Y + base_x + cols, (x * rstd * w).to(tl.bfloat16), mask=mask)
 
 
-def grouped_gemma_rmsnorm(x, weight, group_size, eps):
+def grouped_gemma_rmsnorm(x, weight, group_size=None, eps=1e-6, out=None):
     if not isinstance(x, torch.Tensor) or not isinstance(weight, torch.Tensor):
         raise ValueError("Expected tensors")
     if x.device.type != "npu" or weight.device != x.device:
         raise ValueError("Expected tensors on the same NPU")
     if any(t.dtype != torch.bfloat16 or not t.is_contiguous() for t in (x, weight)):
         raise ValueError("Expected contiguous BF16 tensors")
-    if type(group_size) is not int or group_size <= 0:
-        raise ValueError("Expected positive integer group_size")
-    if x.ndim != 2 or x.shape[1] <= 0 or x.shape[1] % group_size != 0:
+    if x.ndim < 2 or weight.ndim != 1:
+        raise ValueError("Expected >=2D x and 1D weight")
+    if group_size is None:
+        width = x.shape[-1]
+    elif isinstance(group_size, bool) or not isinstance(group_size, int):
+        raise ValueError("Expected positive integer group_size or None")
+    else:
+        width = group_size
+    if width <= 0 or x.shape[-1] <= 0 or x.shape[-1] % width != 0:
         raise ValueError(
-            f"Expected 2D x[R, G*{group_size}] with positive width divisible by {group_size}"
+            f"Expected positive group_size dividing x.shape[-1], got x={tuple(x.shape)}, group_size={width}"
         )
-    width = x.shape[1]
-    if weight.shape != (width,):
-        raise ValueError(f"Expected weight[{width}]")
-    if type(eps) not in (int, float) or not math.isfinite(eps) or eps <= 0:
+    slices, remainder = divmod(weight.numel(), width)
+    if remainder or slices <= 0 or (x.numel() // width) % slices != 0:
+        raise ValueError(
+            f"Expected weight length to be a positive multiple of {width} whose period divides group count"
+        )
+    if (
+        isinstance(eps, bool)
+        or not isinstance(eps, (int, float))
+        or not math.isfinite(eps)
+        or eps <= 0
+    ):
         raise ValueError("Expected finite positive epsilon")
 
-    rows = x.shape[0]
-    out = torch.empty_like(x)
-    if rows == 0:
-        return out
-    num_groups = width // group_size
-    grid = (min(rows * num_groups, _vector_cores(x.device.index)),)
-    if group_size <= _MAX_SINGLE_PASS_BLOCK:
-        block_n = max(16, triton.next_power_of_2(group_size))
+    out_buf = out if out is not None else torch.empty_like(x)
+    if x.numel() == 0:
+        return out_buf
+    period_elems = slices * width
+    flat_rows = x.numel() // period_elems
+    x_2d = x.reshape(flat_rows, period_elems)
+    out_2d = out_buf.reshape(flat_rows, period_elems)
+    grid = (min(flat_rows * slices, _vector_cores(x.device.index)),)
+    if width <= _MAX_SINGLE_PASS_BLOCK:
+        block_n = max(16, triton.next_power_of_2(width))
         _grouped_gemma_rmsnorm_kernel[grid](
-            x,
+            x_2d,
             weight,
-            out,
-            rows,
+            out_2d,
+            flat_rows,
             float(eps),
-            num_groups,
-            group_size,
+            slices,
+            width,
             block_n,
             enable_fp_fusion=False,
         )
     else:
         _grouped_gemma_rmsnorm_tiled_kernel[grid](
-            x,
+            x_2d,
             weight,
-            out,
-            rows,
+            out_2d,
+            flat_rows,
             float(eps),
-            num_groups,
-            group_size,
+            slices,
+            width,
             _MAX_SINGLE_PASS_BLOCK,
             enable_fp_fusion=False,
         )
-    return out
+    return out_buf

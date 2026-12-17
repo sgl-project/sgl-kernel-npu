@@ -1284,6 +1284,10 @@ static ge::graphStatus MoeDistributeCombineCheckCommAlg(gert::TilingContext *con
 {
     isLayered = false;
     auto attrs = context->GetAttrs();
+    if (attrs == nullptr) {
+        OP_LOGE(K_INNER_DEBUG, "attrs is nullptr.");
+        return ge::GRAPH_FAILED;
+    }
     auto commAlg = attrs->GetAttrPointer<char>(static_cast<int>(ATTR_COMM_ALG_INDEX));
 
     const char *hcclIntraPcieEnable = getenv("HCCL_INTRA_PCIE_ENABLE");
@@ -1299,7 +1303,8 @@ static ge::graphStatus MoeDistributeCombineCheckCommAlg(gert::TilingContext *con
                 "ENV HCCL_INTRA_PCIE_ENABLE != 1 or HCCL_INTRA_ROCE_ENABLE != 0, use default fullmesh algorithm.");
     }
 
-    if (commAlg == nullptr || strlen(commAlg) == 0) {
+    if (commAlg == nullptr || strnlen(commAlg, MAX_GROUP_NAME_LENGTH) == 0 ||
+        strnlen(commAlg, MAX_GROUP_NAME_LENGTH) == MAX_GROUP_NAME_LENGTH) {
         OP_LOGE(K_INNER_DEBUG, "Attr commAlg is invalid, please configure fullmesh or hierarchy.");
         return GRAPH_FAILED;
     }

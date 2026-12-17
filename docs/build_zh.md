@@ -8,7 +8,7 @@
 
 ## 构建 wheel
 
-在 Linux 上进入仓库根目录，加载本机安装的 CANN 开发工具包。以下命令使用一种常见的安装路径，请按实际位置调整。构建需要 CMake 3.20 或更高版本，以及支持 C++17 的编译器。构建 wheel 时，当前 Python 环境还需要配套的 PyTorch、`torch_npu`、Python 开发头文件、`setuptools` 和 `wheel`。项目使用的镜像与依赖安装步骤见[发布工作流](../.github/workflows/build_and_release.yml)。
+在 Linux 上进入仓库根目录，加载本机安装的 CANN 开发工具包。以下命令使用一种常见的安装路径，请按实际位置调整。构建需要 CMake 3.20 或更高版本。PyTorch 低于 2.14 时，Host 编译器须支持 C++17。PyTorch 2.14 或更新版本需要支持 C++20 的 Host 编译器。构建 wheel 时，当前 Python 环境还需要配套的 PyTorch、`torch_npu`、Python 开发头文件、`setuptools` 和 `wheel`。项目使用的镜像与依赖安装步骤见[发布工作流](../.github/workflows/build_and_release.yml)。
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
