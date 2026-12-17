@@ -9,7 +9,14 @@ the same way without importing the legacy module.
 
 import torch
 
-from ...utils.indexer_utils import checked_prefill_max_blocks
+
+def _checked_prefill_max_blocks(cu, lens, page_size):
+    """Validate each request using the same lengths as the reference loop."""
+    for i, seq_len in enumerate(lens):
+        q_len = cu[i + 1] - cu[i]
+        if q_len > seq_len:
+            raise ValueError(f"request {i}: q_len={q_len} exceeds seq_len={seq_len}")
+    return (max(lens) + page_size - 1) // page_size
 
 
 # Copied from indexer/flash_block_score_prefill.py; keep byte-identical.
@@ -100,9 +107,11 @@ def flash_prefill_bnsd_score(
     assert score_type in ("max", "lse"), f"unsupported score_type: {score_type!r}"
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
-    max_blocks = max_seqblock_k
     device = q.device
+    cu = cu_seqlens.to(device=device, dtype=torch.long).tolist()
+    lens = seq_lens.to(device=device, dtype=torch.long).tolist()
+    max_seqblock_k = _checked_prefill_max_blocks(cu, lens, page_size)
+    max_blocks = max_seqblock_k
 
     if qblock_mappings is None:
         (
@@ -144,8 +153,6 @@ def flash_prefill_bnsd_score(
         dtype=torch.float32,
     )
 
-    cu = cu_seqlens.to(device=device, dtype=torch.long).tolist()
-    lens = seq_lens.to(device=device, dtype=torch.long).tolist()
     # Query-block rows of one request are consecutive and start at qb_to_qblock == 0.
     first_row = [i for i, local in enumerate(qb_to_qblock.tolist()) if local == 0]
     active = [r for r in range(len(lens)) if cu[r + 1] > cu[r]]

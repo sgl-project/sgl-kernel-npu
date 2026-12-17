@@ -5,7 +5,6 @@ from typing import Optional
 import torch
 import triton
 import triton.language as tl
-from sgl_kernel_npu.implementation.utils.indexer_utils import checked_prefill_max_blocks
 from sgl_kernel_npu.indexer.flash_block_score_decode import (
     _choose_num_score_chunks,
     _next_power_of_2,
@@ -91,9 +90,6 @@ def _prefill_bnsd_score_kernel(
     pid_h_base = pid_kh * gqa_group_size
     q_token_raw = q_start + q_block_local * BLOCK_SIZE_Q + qi  # [BSQ*H]
     head_flat = pid_h_base + hh  # actual idx-head index per row
-    # Q is packed across requests. Align each request's last query with its
-    # last KV token, including the prefix already in the cache.
-    query_pos = seq_len - (q_end - q_token_raw)
     # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
     row_valid = (q_token_raw < q_end) & (hh < gqa_group_size)
     q_token_flat = tl.maximum(q_start, tl.minimum(q_token_raw, q_end - 1))
@@ -139,7 +135,7 @@ def _prefill_bnsd_score_kernel(
             qk = tl.dot(q, k) * sm_scale_log2e  # [BSQ*H, N], 2D dot
 
             # Causal: query token >= key position.
-            causal = query_pos[:, None] >= key_pos[None, :]
+            causal = q_token_raw[:, None] >= key_pos[None, :]
             qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
             sub_max = tl.max(qk, axis=1)  # [BSQ*H]
@@ -194,7 +190,7 @@ def _prefill_bnsd_score_kernel(
 
             qk = tl.dot(q, k) * sm_scale_log2e  # [BSQ*H, BLOCKS_PER_STEP*block_size]
 
-            causal = query_pos[:, None] >= key_pos[None, :]
+            causal = q_token_raw[:, None] >= key_pos[None, :]
             qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
             # Reduce + store one score per logical block.
@@ -290,11 +286,8 @@ def _prefill_bnsd_score_attn_kernel(
     qi = off_qh // BLOCK_SIZE_H
     hh = off_qh % BLOCK_SIZE_H
     pid_h_base = pid_kh * gqa_group_size
-    q_token_raw = q_start + q_block_local * BLOCK_SIZE_Q + qi
-    # Q is packed across requests. Align each request's last query with its
-    # last KV token, including the prefix already in the cache.
-    query_pos = seq_len - (q_end - q_token_raw)
     # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
+    q_token_raw = q_start + q_block_local * BLOCK_SIZE_Q + qi
     row_valid = (q_token_raw < q_end) & (hh < gqa_group_size)
     q_token_flat = tl.maximum(q_start, tl.minimum(q_token_raw, q_end - 1))
     head_flat = pid_h_base + hh
@@ -335,7 +328,7 @@ def _prefill_bnsd_score_attn_kernel(
             other=0.0,
         )
         qk = tl.dot(q, k) * sm_scale_log2e  # [M, N]
-        causal = query_pos[:, None] >= key_pos[None, :]
+        causal = q_token_raw[:, None] >= key_pos[None, :]
         qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
         # per-block score
@@ -458,7 +451,7 @@ def flash_prefill_bnsd_score(
     assert num_idx_heads % num_kv_heads == 0
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
+    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
     max_blocks = max_seqblock_k
     device = q.device
 
@@ -514,13 +507,6 @@ def flash_prefill_bnsd_score(
         "MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP must be one of 1/2/4, "
         f"got {blocks_per_step!r}"
     )
-    # Multi-page gathers need per-element K offsets. A 128 x 128 gather
-    # overflows UB on arch35, so cap it at the next smaller power-of-two
-    # tile. The single-page path uses a scalar page ID and needs no cap.
-    if blocks_per_step > 1:
-        page_elements = triton.next_power_of_2(head_dim) * page_size
-        while blocks_per_step > 1 and blocks_per_step * page_elements > 128 * 64:
-            blocks_per_step //= 2
 
     score = torch.full(
         (num_idx_heads, total_q, max_seqblock_k),
@@ -591,7 +577,7 @@ def flash_prefill_bnsd_score_attn(
     assert num_idx_heads % num_kv_heads == 0
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
+    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
     max_blocks = max_seqblock_k
     device = q.device
 
@@ -892,6 +878,7 @@ def flash_prefill_bnsd_with_topk_idx(
     per_query_seq_lens: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Prefill indexer: score (varlen, batched over query-blocks) + topk."""
+    max_seqblock_k = (int(seq_lens.max().item()) + block_size_k - 1) // block_size_k
     score = flash_prefill_bnsd_score(
         q,
         k_cache_bnsd,
@@ -909,7 +896,7 @@ def flash_prefill_bnsd_with_topk_idx(
         return flash_prefill_bnsd_topk_from_score(
             score, per_query_seq_lens, topk, block_size_k
         )
-    actual_topk = min(topk, score.shape[-1])
+    actual_topk = min(topk, max_seqblock_k)
     idx = torch.topk(score, k=actual_topk, dim=-1).indices.to(torch.int32)
     if actual_topk < topk:
         pad = torch.full(

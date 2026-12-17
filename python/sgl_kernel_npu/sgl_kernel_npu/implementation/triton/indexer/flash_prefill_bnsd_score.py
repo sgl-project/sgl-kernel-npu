@@ -10,8 +10,6 @@ import torch
 import triton
 import triton.language as tl
 
-from ...utils.indexer_utils import checked_prefill_max_blocks
-
 # Tunable launch configs for the score kernel (deterministic, cuda-graph safe).
 _SCORE_NW = 4
 _SCORE_NS = 2
@@ -255,6 +253,24 @@ def _prefill_bnsd_score_kernel(
                 )
 
 
+def _checked_prefill_max_blocks(
+    cu_seqlens: torch.Tensor, seq_lens: torch.Tensor, page_size: int
+) -> int:
+    """Size the score tensor and reject requests with a negative prefix length."""
+    q_lens = cu_seqlens[1:] - cu_seqlens[:-1]
+    invalid = q_lens > seq_lens
+    # Read the flag with the score width to avoid a second sync on valid inputs.
+    max_len, has_invalid = torch.stack(
+        (seq_lens.max(), invalid.any().to(seq_lens.dtype))
+    ).tolist()
+    if has_invalid:
+        i = invalid.tolist().index(True)
+        raise ValueError(
+            f"request {i}: q_len={q_lens[i].item()} exceeds seq_len={seq_lens[i].item()}"
+        )
+    return (max_len + page_size - 1) // page_size
+
+
 # Copied from indexer/flash_block_score_prefill.py; keep byte-identical.
 def _build_qblock_mappings(
     cu_seqlens: torch.Tensor,
@@ -330,7 +346,7 @@ def flash_prefill_bnsd_score(
     assert score_type in ("max", "lse"), f"unsupported score_type: {score_type!r}"
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
+    max_seqblock_k = _checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
     max_blocks = max_seqblock_k
     device = q.device
 
