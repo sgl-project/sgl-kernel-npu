@@ -83,9 +83,7 @@ def _dense_reference(inputs):
     key = torch.cat((key_nope, key_rope), dim=-1).reshape(-1, 1, 576).float()
     value = value.reshape(-1, 1, 512).float()
     scores = torch.einsum("qhd,shd->qhs", query, key) * inputs["scale_value"]
-    return torch.einsum("qhs,shd->qhd", torch.softmax(scores, dim=-1), value).to(
-        torch.bfloat16
-    )
+    return torch.einsum("qhs,shd->qhd", torch.softmax(scores, dim=-1), value)
 
 
 def test_dsa_sparse_flash_attention_matches_dense_reference():
@@ -222,7 +220,10 @@ def test_dsa_dcp_lse_npu_graph_replay_matches_reference():
     graph.replay()
     torch.npu.synchronize()
     torch.testing.assert_close(
-        graph_output, _dense_reference(staging), rtol=1e-2, atol=1e-2
+        graph_output,
+        _dense_reference(staging),
+        rtol=1e-2,
+        atol=1e-2,
     )
 
     query = torch.cat((staging["query"], staging["query_rope"]), dim=-1).float()

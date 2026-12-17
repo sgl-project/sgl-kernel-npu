@@ -5,7 +5,7 @@
 | Implementation | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
 | `ascendc` | Supported | Supported |
-| `cce` | Not supported | Supported |
+| `cce` | Unsupported | Supported |
 | `torch_native` | Supported | Supported |
 
 ## Signature
@@ -56,9 +56,13 @@ softmax over the selected positions and multiplies `value`:
 
 ```text
 positions = pad_truncate(sparse_indices * sparse_block_size, sparse_block_size)
-logits    = q @ k[positions].T * scale_value
+q_full    = concat(q, q_rope)
+k_full    = concat(k, k_rope)
+logits    = q_full @ k_full[positions].T * scale_value
 attn_out  = softmax(logits) @ v[positions]
-lse       = logmax(logits) + log(sum(exp(logits - logmax(logits))))
+row_max   = max(logits)
+row_sum   = sum(exp(logits - row_max))
+lse       = row_max + log(row_sum)
 ```
 
 `-1` index entries are padding and stop the selection. Positions at or beyond
@@ -70,6 +74,8 @@ the visible KV length are ignored.
 TND, `N1`/`N2` the query/KV head counts, `D` the non-rope head dimension and
 `D_rope` the rope dimension. The AscendC kernel supports `D = 512`,
 `D_rope = 64`, `N2 = 1` and `N1` in `1..64` or `128`.
+
+### Parameters
 
 | Parameter | Shape | Dtype / default | Description |
 | --- | --- | --- | --- |
@@ -92,9 +98,11 @@ TND, `N1`/`N2` the query/KV head counts, `D` the non-rope head dimension and
 | `return_softmax_lse` | — | `False` | Also return the softmax max/sum split. |
 | `impl` | — | `"auto"` | Keyword-only: `auto`, `ascendc`, `cce`, `torch_native`. |
 
+### Return values
+
 | Return | Shape | Dtype |
 | --- | --- | --- |
-| `attention_out` | Same as `query` | Same as `query` |
+| `attention_out` | Same as `query` | FP32 for BF16 inputs with `ascendc` or `torch_native`. Otherwise matches `query`. |
 | `softmax_max` | `[N2, T, N1/N2]` (TND) or `[B, N2, S1, N1/N2]` (BSND) | FP32 |
 | `softmax_sum` | Same as `softmax_max` | FP32 |
 
@@ -103,8 +111,51 @@ Usage notes:
 - All tensors must be on the same NPU and contiguous.
 - With `ascendc` or `torch_native`, `softmax_max`/`softmax_sum` are empty tensors unless `return_softmax_lse` is
   true; `softmax_max + log(softmax_sum)` is the natural-log LSE.
-- The `torch_native` reference covers `sparse_mode=0` and `attention_mode=2`,
-  which is the DSA production path.
+## AscendC backend
+
+This backend implements `auto`. BF16 inputs produce FP32
+attention outputs for all supported query and KV layouts, with or without
+softmax statistics. DCP callers can combine these values using the per-rank LSE
+before converting the merged output to the model dtype.
+
+### Example with FP32 local output
+
+Run on a supported Ascend NPU with the SFA wheel installed.
+
+```python
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.attention import sparse_flash_attention
+
+device = "npu"
+options = {"device": device, "dtype": torch.bfloat16}
+query = torch.randn(1, 12, 512, **options)
+query_rope = torch.randn(1, 12, 64, **options)
+kv = torch.randn(2, 128, 1, 512, **options)
+key_rope = torch.randn(2, 128, 1, 64, **options)
+indices = torch.arange(128, device=device, dtype=torch.int32).view(1, 1, 128)
+pages = torch.tensor([[0, 1]], device=device, dtype=torch.int32)
+q_lengths = torch.tensor([1], device=device, dtype=torch.int32)
+kv_lengths = torch.tensor([129], device=device, dtype=torch.int32)
+
+out, softmax_max, softmax_sum = sparse_flash_attention(
+    query, kv, kv, indices, 1.0 / 24.0,
+    block_table=pages,
+    actual_seq_lengths_query=q_lengths,
+    actual_seq_lengths_kv=kv_lengths,
+    query_rope=query_rope, key_rope=key_rope,
+    layout_query="TND", layout_kv="PA_BSND", sparse_mode=0,
+    return_softmax_lse=True, impl="ascendc",
+)
+torch.npu.synchronize()
+assert out.dtype == torch.float32
+```
+
+## torch_native backend
+
+The independent PyTorch reference supports `attention_mode=2`,
+`sparse_mode=0`, and `sparse_mode=3` with the default causal window.
+It returns FP32 local outputs under the same conditions as AscendC.
 
 ## CCE backend (arch35 only)
 
