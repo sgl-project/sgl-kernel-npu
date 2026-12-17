@@ -176,7 +176,13 @@ def _triton_impl(x, weight, group_size, eps, out=None):
         )
 
         _triton_fn = grouped_gemma_rmsnorm
-    return _triton_fn(x, weight, group_size, eps, out=out)
+    if x.numel() == 0 and out is not None:
+        return out
+    result = _triton_fn(x, weight, group_size, eps)
+    if out is not None:
+        out.copy_(result)
+        return out
+    return result
 
 
 # Native CANN/ACLNN AIV kernel declares SUPPORTED_ARCHS 2201, so impl="ascendc"

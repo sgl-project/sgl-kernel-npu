@@ -58,7 +58,7 @@ out[g, d] = bf16((x_g[d] * inv) * (1 + weight[(g * group_size + d) % weight.nume
 
 `triton` supports arbitrary positive group widths dividing `x.shape[-1]`,
 shared (`[group_size]`) or per-branch cycling weights, `>= 2-D` contiguous
-inputs, and zero-copy pre-allocated `out` buffers. `ascendc` supports group
+inputs, and pre-allocated `out` buffers. `ascendc` supports group
 widths that are multiples of 8 up to 4096, shared or per-branch cycling weights,
 2-D/3-D contiguous inputs, and zero-copy pre-allocated `out` buffers.
 
@@ -89,7 +89,7 @@ kernel. Explicit `impl="tilelang"` raises `ValueError` on unsupported shapes.
 Checks input metadata before launch. Runs a fused single-pass Triton kernel
 (tiled fallback for `group_size > 4096`) reading BF16 weights live with inline
 `+ 1.0`. Supports arbitrary positive `(G, D)`, periodic weights, `>= 2-D` inputs,
-zero-copy `out`, graph capture, and replay after in-place input updates.
+`out` buffers, graph capture, and replay after in-place input updates.
 
 ## ascendc backend
 

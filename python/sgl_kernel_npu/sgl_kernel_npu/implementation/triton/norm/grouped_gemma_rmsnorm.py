@@ -74,7 +74,7 @@ def _grouped_gemma_rmsnorm_tiled_kernel(
             tl.store(Y + base_x + cols, (x * rstd * w).to(tl.bfloat16), mask=mask)
 
 
-def grouped_gemma_rmsnorm(x, weight, group_size=None, eps=1e-6, out=None):
+def grouped_gemma_rmsnorm(x, weight, group_size=None, eps=1e-6):
     if not isinstance(x, torch.Tensor) or not isinstance(weight, torch.Tensor):
         raise ValueError("Expected tensors")
     if x.device.type != "npu" or weight.device != x.device:
@@ -106,7 +106,7 @@ def grouped_gemma_rmsnorm(x, weight, group_size=None, eps=1e-6, out=None):
     ):
         raise ValueError("Expected finite positive epsilon")
 
-    out_buf = out if out is not None else torch.empty_like(x)
+    out_buf = torch.empty_like(x)
     if x.numel() == 0:
         return out_buf
     period_elems = slices * width

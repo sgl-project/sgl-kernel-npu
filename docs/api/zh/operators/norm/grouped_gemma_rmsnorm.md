@@ -46,7 +46,7 @@ out[g, d] = bf16((x_g[d] * inv) * (1 + weight[(g * group_size + d) % weight.nume
 
 其中 `g` 为组索引，`d` 为组内列索引（`0 <= d < group_size`）。
 
-`triton` 支持任意整除 `x.shape[-1]` 的正整数 `group_size`、共享或分 branch 循环权重、`>= 2-D` 连续输入以及零拷贝预分配 `out`。`ascendc` 支持 8 的倍数且不超过 4096 的通用组宽、共享或分 branch 循环权重、2-D/3-D 连续输入以及零拷贝预分配 `out`。
+`triton` 支持任意整除 `x.shape[-1]` 的正整数 `group_size`、共享或分 branch 循环权重、`>= 2-D` 连续输入以及预分配 `out`。`ascendc` 支持 8 的倍数且不超过 4096 的通用组宽、共享或分 branch 循环权重、2-D/3-D 连续输入以及零拷贝预分配 `out`。
 
 ## 参数与返回值
 
@@ -69,7 +69,7 @@ out[g, d] = bf16((x_g[d] * inv) * (1 + weight[(g * group_size + d) % weight.nume
 
 ## triton 后端
 
-启动前检查输入元数据，使用单遍融合 Triton 核（`group_size > 4096` 时走分块路径）在线读取 BF16 权重并加 1。支持任意正整数 `(G, D)`、循环权重、`>= 2-D` 输入、零拷贝 `out`、graph capture 以及原地更新输入后的 replay。
+启动前检查输入元数据，使用单遍融合 Triton 核（`group_size > 4096` 时走分块路径）在线读取 BF16 权重并加 1。支持任意正整数 `(G, D)`、循环权重、`>= 2-D` 输入、预分配 `out`、graph capture 以及原地更新输入后的 replay。
 
 ## ascendc 后端
 
