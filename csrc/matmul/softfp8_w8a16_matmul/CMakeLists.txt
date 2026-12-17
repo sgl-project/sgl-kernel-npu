@@ -1,4 +1,4 @@
-# Soft-FP8 W8A16 blockwise-scaled matmul for Ascend A2/A3 (arch22, 2201).
+# Soft-FP8 W8A16 blockwise-scaled matmul for Ascend arch22 (2201).
 sgl_register_operator(
     ID softfp8_w8a16_matmul
     EXECUTION_UNIT AICORE

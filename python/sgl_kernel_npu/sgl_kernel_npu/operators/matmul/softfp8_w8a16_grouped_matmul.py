@@ -6,14 +6,14 @@ from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _OP_NAME = "matmul.softfp8_w8a16_grouped_matmul"
-_A2_A3_ONLY = {Generation.ARCH22}
+_ARCH22_ONLY = {Generation.ARCH22}
 _BLOCK_SIZE = 128
 _UINT32_MAX = 2**32 - 1
 _torch_native_fn = None
 
 
-@register_impl(_OP_NAME, "auto", supported_generations=_A2_A3_ONLY)
-@register_impl(_OP_NAME, "ascendc", supported_generations=_A2_A3_ONLY)
+@register_impl(_OP_NAME, "auto", supported_generations=_ARCH22_ONLY)
+@register_impl(_OP_NAME, "ascendc", supported_generations=_ARCH22_ONLY)
 def _ascendc_impl(mat1, mat2, scale, group_list, out_dtype):
     return torch.ops.npu.softfp8_w8a16_grouped_matmul(
         mat1, mat2, scale, group_list, out_dtype

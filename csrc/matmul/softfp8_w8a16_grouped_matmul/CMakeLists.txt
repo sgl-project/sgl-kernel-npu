@@ -1,4 +1,4 @@
-# Soft-FP8 W8A16 blockwise-scaled grouped matmul for Ascend A2/A3 (arch22, 2201).
+# Soft-FP8 W8A16 blockwise-scaled grouped matmul for Ascend arch22 (2201).
 sgl_register_operator(
     ID softfp8_w8a16_grouped_matmul
     EXECUTION_UNIT AICORE
