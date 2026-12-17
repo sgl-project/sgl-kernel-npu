@@ -1,6 +1,6 @@
 # lightning_indexer_v2_metadata
 
-The CANN **9.2.0** backend is registered for arch22 and arch35.
+The bundled backend supports CANN **9.2.x** and **9.3.x** on arch22 and arch35.
 
 See [lightning_indexer_metadata in the CANN PyTorch API documentation](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer_metadata).
 
@@ -12,7 +12,7 @@ See [lightning_indexer_metadata in the CANN PyTorch API documentation](https://g
 
 ## Signature
 
-On CANN 9.2.0, `auto` selects `cann_ops_transformers_cann920`. There is no automatic fallback.
+On CANN 9.2.x and 9.3.x, `auto` selects `cann_ops_transformers_cann920`. There is no automatic fallback.
 
 ```python
 from sgl_kernel_npu.operators.indexer import lightning_indexer_v2_metadata
@@ -86,7 +86,7 @@ The upstream documentation lists 2048 elements. The bundled [CANN PyTorch implem
 
 This backend runs `aclnnLightningIndexerV2Metadata` on the AICPU. The operator leaves inputs unchanged and has no separate `torch_native` implementation.
 
-This backend requires CANN 9.2.0. The `ops_transformer` build profile bundles the matching vendor package, bindings, LICENSE, manifest, and AICPU resources for metadata in the wheel. The first call may JIT-compile the C++ bindings. This requires a compiler and compatible versions of PyTorch and `torch_npu`.
+This backend requires CANN 9.2.x or 9.3.x. The `ops_transformer` build profile bundles the matching vendor package, bindings, LICENSE, manifest, and AICPU resources for metadata in the wheel. The first call may JIT-compile the C++ bindings. This requires a compiler and compatible versions of PyTorch and `torch_npu`.
 
 ## Example
 

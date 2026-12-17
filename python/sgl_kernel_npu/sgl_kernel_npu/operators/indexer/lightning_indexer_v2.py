@@ -1,4 +1,4 @@
-"""CANN 9.2.0 LightningIndexerV2 interface."""
+"""Bundled LightningIndexerV2 interface."""
 
 import torch
 
@@ -26,8 +26,8 @@ def _binding():
 @register_impl("indexer.lightning_indexer_v2", "auto")
 @register_impl("indexer.lightning_indexer_v2", "cann_ops_transformers_cann920")
 def _cann_impl(*args, **kwargs):
-    if detect_cann_version() != "9.2.0":
-        raise RuntimeError("lightning_indexer_v2 requires CANN 9.2.0")
+    if not detect_cann_version().startswith(("9.2.", "9.3.")):
+        raise RuntimeError("lightning_indexer_v2 requires CANN 9.2.x or 9.3.x")
     if get_hardware().generation == Generation.ARCH35:
         if kwargs.get("candidate_topk_blocks") not in (None, -1):
             raise ValueError("Candidate block selection requires arch22")
@@ -75,7 +75,7 @@ def lightning_indexer_v2(
 ):
     """Select weighted ReLU query/key TopK and optional candidate blocks.
 
-    The default auto implementation uses bundled CANN 9.2.0 operators.
+    On CANN 9.2.x and 9.3.x, auto uses the bundled ops-transformer binding.
 
     Args:
         q (Tensor): Contiguous fp16/bf16 [B,Q,H,128] or TND [Tq,H,128].
