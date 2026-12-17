@@ -76,5 +76,11 @@ def _torch_native_impl(source, valid, cache, width, destinations):
 
 @register_operator(OP)
 def store_verify_windows(source, valid, cache, width, destinations, *, impl="auto"):
-    """Write each speculative convolution window into its intermediate state slot."""
+    """Store four PLE verify windows in place. By default, use Triton.
+
+    Read BF16 source [R, C, 13] and a boolean mask of 4R elements. Write
+    BF16 or FP32 cache [slots, steps, C, 9] at the first four steps.
+    width must be 4. destinations is None or an int32/int64 vector of R
+    distinct in-range cache slots. Invalid steps write zeros. Return None.
+    """
     return get_impl_by_name(OP, impl)(source, valid, cache, width, destinations)

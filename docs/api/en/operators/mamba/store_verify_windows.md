@@ -1,21 +1,38 @@
 # store_verify_windows
 
-Write the nine-token convolution history after each of four speculative steps. Source index step+1 begins each window. Invalid steps write zeros. Only the selected rows and steps of the intermediate cache are modified in place.
+Store PLE short-convolution history for four speculative verification steps.
+For each row and zero-based step `s`, copy `source[row, :, s+1:s+10]` into the
+corresponding cache slot at step `s`. Invalid steps write zeros. Other slots
+and later steps are untouched. Acceptance updates the final state separately.
+
+## Interface
 
 ```python
+import torch
 from sgl_kernel_npu.operators.mamba import store_verify_windows
 
-store_verify_windows(source, valid, cache, width, destinations, impl="auto")
+source = torch.randn(1, 10240, 13, device="npu", dtype=torch.bfloat16)
+valid = torch.tensor([[True, True, True, False]], device="npu")
+cache = torch.empty(1, 4, 10240, 9, device="npu", dtype=torch.float32)
+store_verify_windows(source, valid, cache, 4, None, impl="auto")
 ```
 
-## Inputs and outputs
+## Parameters
 
-Contiguous BF16 source [R,C,13], C a positive multiple of 128. Contiguous bool valid contains 4R elements. cache [slots,steps,C,9] is BF16 or FP32 with contiguous final two axes and steps >= 4. width is 4. destinations is None for the first R cache rows, or contiguous int32/int64 [R] of distinct in-range slots. All tensors are on one NPU. Returns None.
+All tensors must be on the same NPU. The operation updates `cache` in place and returns `None`.
 
-On ARCH22, `auto` selects `triton`. Use `torch_native` for the independent PyTorch reference.
+| Parameter | Description |
+| --- | --- |
+| `source` | Contiguous BF16 `[R, C, 13]`. C is a positive multiple of 128. |
+| `valid` | Contiguous boolean mask with `4 * R` elements in row-major order. |
+| `cache` | BF16 or FP32 `[slots, steps, C, 9]`. At least four steps and contiguous last two axes. |
+| `width` | Must be 4. |
+| `destinations` | `None` writes the first R slots. Otherwise supply a contiguous int32 or int64 tensor `[R]` with distinct, in-range slot indices. |
+| `impl` | Keyword only. Defaults to `auto`. |
 
-A5 (ARCH35) is registered. Hardware validation is pending.
+## Backends
 
-## Example latency
-
-On one ARCH22 die with CANN 9.2, the median of seven batches of 20 calls, timed with NPU events after three warm-up calls, was 172.01 µs per call with `auto` and 1187.48 µs with `torch_native` (32 × 4 rows).
+| Architecture | Default (`auto`) | Reference |
+| --- | --- | --- |
+| A3 (ARCH22) | `triton` | `torch_native` |
+| A5 (ARCH35) | `triton` | `torch_native` |
