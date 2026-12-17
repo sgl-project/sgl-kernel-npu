@@ -48,7 +48,9 @@ def can_use_store_verify_windows(source, valid, cache, width, destinations) -> b
 
 
 @register_impl(OP, "auto", supported_generations={Generation.ARCH22, Generation.ARCH35})
-@register_impl(OP, "triton", supported_generations={Generation.ARCH22, Generation.ARCH35})
+@register_impl(
+    OP, "triton", supported_generations={Generation.ARCH22, Generation.ARCH35}
+)
 def _triton_impl(source, valid, cache, width, destinations):
     global _triton_fn
     if not can_use_store_verify_windows(source, valid, cache, width, destinations):
@@ -62,7 +64,9 @@ def _triton_impl(source, valid, cache, width, destinations):
     return _triton_fn(source, valid, cache, width, destinations)
 
 
-@register_impl(OP, "torch_native", supported_generations={Generation.ARCH22, Generation.ARCH35})
+@register_impl(
+    OP, "torch_native", supported_generations={Generation.ARCH22, Generation.ARCH35}
+)
 def _torch_native_impl(source, valid, cache, width, destinations):
     global _torch_native_fn
     if _torch_native_fn is None:
