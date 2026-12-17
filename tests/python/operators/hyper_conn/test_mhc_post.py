@@ -51,6 +51,7 @@ def test_mhc_post(tokens, hidden, dtype):
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
 def test_mhc_post_detaches_inference_inputs(monkeypatch, mode):
     import importlib

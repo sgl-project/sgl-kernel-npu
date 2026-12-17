@@ -147,6 +147,7 @@ def test_mhc_pre_dpskv4_premix_graph_replay(tokens):
             torch.testing.assert_close(actual.cpu(), reference, atol=2e-4, rtol=2e-4)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
 @pytest.mark.parametrize("premix_case", ["none", "tensor", "return_pre"])
 def test_mhc_pre_dpskv4_detaches_inference_inputs(monkeypatch, mode, premix_case):

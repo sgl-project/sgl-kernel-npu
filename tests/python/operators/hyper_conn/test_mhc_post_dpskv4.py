@@ -44,6 +44,7 @@ def test_mhc_post_dpskv4(shape):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
 def test_mhc_post_dpskv4_detaches_inference_inputs(monkeypatch, mode):
     import importlib

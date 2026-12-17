@@ -64,6 +64,7 @@ def test_mhc_pre_sinkhorn(tokens, hidden, dtype, hc_eps, norm_eps):
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
 def test_mhc_pre_sinkhorn_detaches_inference_inputs(monkeypatch, mode):
     import importlib

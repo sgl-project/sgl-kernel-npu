@@ -1,7 +1,7 @@
 """Autograd-metadata handling for inference-only operators."""
 
 
-def detach_inference_inputs(*tensors):
+def detach_tensors(*tensors):
     """Strip autograd tracking from operator inputs, preserving ``None`` slots.
 
     Vendored CANN wrappers select their training path from ``.requires_grad``

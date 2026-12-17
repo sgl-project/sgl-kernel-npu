@@ -1,6 +1,6 @@
 """Inference mHC post mapping, with the CANN public argument order."""
 
-from ..utils.grad import detach_inference_inputs
+from ..utils.grad import detach_tensors
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _cann_fn = None
@@ -38,6 +38,6 @@ def mhc_post(x, h_res, h_out, h_post, *, impl="auto"):
     Inputs requiring gradients are detached before backend dispatch, even when
     gradients are enabled. This inference-only operator does not propagate gradients.
     """
-    x, h_res, h_out, h_post = detach_inference_inputs(x, h_res, h_out, h_post)
+    x, h_res, h_out, h_post = detach_tensors(x, h_res, h_out, h_post)
     impl_fn = get_impl_by_name("hyper_conn.mhc_post", impl)
     return impl_fn(x, h_res, h_out, h_post)
