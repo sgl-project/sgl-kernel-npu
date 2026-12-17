@@ -137,6 +137,37 @@ class TestMemFabricMultiPool(unittest.TestCase):
         self.assertEqual(self.host_memory.lookup_host_dva(view_a), 0)
         self.assertEqual(self.host_memory.lookup_host_dva(view_b), 0)
 
+    def test_duplicate_and_overlapping_registrations(self):
+        first, second = _pool(0x4000), _pool(0x8000)
+        register = self.host_memory.register_host_memory_for_pool
+        self.host_memory.set_memfabric_pool(first)
+        mapping = self.host_memory.register_host_memory(_tensor(0x1000))
+        self.assertIs(register(_tensor(0x1000), first), mapping)
+        first.host_register.assert_called_once_with(0x1000)
+        self.assertEqual(len(self.host_memory._G_MAPPINGS), 1)
+
+        # Each tensor spans eight bytes. Check both edges and an exact overlap.
+        for addr in (0x0FFC, 0x1000, 0x1004):
+            with self.subTest(addr=addr), self.assertRaisesRegex(ValueError, "overlap"):
+                register(_tensor(addr), second)
+        second.host_register.assert_not_called()
+        register(_tensor(0x1008), second)
+        self.assertEqual(self.host_memory.resolve_host_dva(_tensor(0x1000)), 0x5000)
+        self.assertEqual(self.host_memory.resolve_host_dva(_tensor(0x1008)), 0x9008)
+
+    def test_explicit_aicpu_rejects_partial_registration(self):
+        pool = _pool(0x4000)
+        self.host_memory.set_memfabric_pool(pool)
+        self.host_memory.register_host_memory(_tensor(0x1000))
+        with (
+            patch.dict("os.environ", SGLANG_HICACHE_HOST_MEM_BACKEND="memfabric"),
+            self.assertRaisesRegex(ValueError, "registered"),
+        ):
+            self._transfer(
+                _tensor(0x1000), host_v=_tensor(0x2000), backend="memfabric_aicpu"
+            )
+        self.submit.assert_not_called()
+
     def test_aicpu_rejects_components_from_different_pools(self):
         first, second = _pool(0x4000), _pool(0x8000)
         host_k, host_v = _tensor(0x1000), _tensor(0x2000)
@@ -183,7 +214,7 @@ class TestMemFabricMultiPool(unittest.TestCase):
         legacy.uninitialize.assert_called_once_with()
         explicit.uninitialize.assert_called_once_with()
 
-    def test_acl_registration_still_uses_aiv(self):
+    def _register_acl(self, host):
         acl = Mock(
             host_get_device_pointer=Mock(return_value=(0, 1)),
             host_register=Mock(return_value=(0x4000, 0)),
@@ -192,9 +223,24 @@ class TestMemFabricMultiPool(unittest.TestCase):
         self.context.enter_context(
             patch.object(self.host_memory, "_load_acl_rt", return_value=acl)
         )
-        host = _tensor(0x1000)
         self.host_memory.register_acl_host_memory(host)
+        return acl
 
+    def test_auto_rejects_mixed_registrations_in_either_order(self):
+        acl, mf = _tensor(0x1000), _tensor(0x2000)
+        self._register_acl(acl)
+        self.host_memory.register_host_memory_for_pool(mf, _pool(0x4000))
+        for k, v in ((acl, mf), (mf, acl)):
+            with self.subTest(k=k.data_ptr()), self.assertRaisesRegex(
+                ValueError, "ACL"
+            ):
+                self._transfer(k, host_v=v)
+        self.submit.assert_not_called()
+        self.kv_exchange.assert_not_called()
+
+    def test_acl_registration_still_uses_aiv(self):
+        host = _tensor(0x1000)
+        acl = self._register_acl(host)
         self._transfer(host)
 
         self.submit.assert_not_called()

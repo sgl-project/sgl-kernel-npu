@@ -17,6 +17,7 @@ resolves interior tensor views of either kind of block by byte offset.
 """
 
 import logging
+from threading import Lock
 from typing import NamedTuple, Optional, Tuple
 
 import torch
@@ -40,8 +41,12 @@ class _RegisteredHostBlock(NamedTuple):
     mapping: HostMemoryMapping
     pool: Optional[object] = None
 
+    def device_address(self, host_ptr: int) -> int:
+        return int(self.mapping.device_ptr + (host_ptr - self.host_ptr))
+
 
 _G_MAPPINGS: list[_RegisteredHostBlock] = []
+_mf_registration_lock = Lock()
 
 
 def _lookup_mapping(host_ptr: int) -> Optional[_RegisteredHostBlock]:
@@ -75,14 +80,15 @@ def get_memfabric_pool():
 
 
 def _register_host_block(host_ptr: int, nbytes: int, pool) -> _RegisteredHostBlock:
-    """Register one MF-allocated block and record its owner and DVA."""
+    """Register one MF-allocated block and record its owner and DVA.
+
+    The pool must provide host_register() and host_get_device_pointer().
+    """
     if host_ptr <= 0 or nbytes <= 0:
         raise ValueError(
             f"host_ptr and nbytes must be positive, got {host_ptr}, {nbytes}"
         )
 
-    if pool is None:
-        pool = _load_offload()
     register = getattr(pool, "host_register", None)
     if register is None:
         raise RuntimeError(
@@ -130,9 +136,25 @@ def _register_host_memory(tensor: torch.Tensor, pool) -> HostMemoryMapping:
     if nbytes <= 0:
         raise RuntimeError("register_host_memory: tensor must be non-empty")
 
-    block = _register_host_block(host_ptr, nbytes, pool)
-    _G_MAPPINGS.append(block)
-    return block.mapping
+    if pool is None:
+        pool = _load_offload()
+
+    # MF releases the GIL during registration. Keep the check and insert atomic.
+    end = host_ptr + nbytes
+    with _mf_registration_lock:
+        for block in _G_MAPPINGS:
+            if block.pool is None:
+                continue
+            if block.host_ptr >= end or block.host_ptr + block.nbytes <= host_ptr:
+                continue
+            if block.pool is not pool:
+                raise ValueError("Host range overlaps another MemFabric pool")
+            if block.host_ptr == host_ptr and block.nbytes == nbytes:
+                return block.mapping
+
+        block = _register_host_block(host_ptr, nbytes, pool)
+        _G_MAPPINGS.append(block)
+        return block.mapping
 
 
 # ---------------------------------------------------------------------------
@@ -300,7 +322,7 @@ def lookup_host_dva(tensor: torch.Tensor) -> int:
     block = _lookup_mapping(host_ptr)
     if block is None:
         return 0
-    return int(block.mapping.device_ptr + (host_ptr - block.host_ptr))
+    return block.device_address(host_ptr)
 
 
 def resolve_host_dva(tensor: torch.Tensor) -> int:

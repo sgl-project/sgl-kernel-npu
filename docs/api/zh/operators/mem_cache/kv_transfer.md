@@ -84,7 +84,7 @@ Device 布局始终为 `[layer,page,token,head,dim]`。带 `pf_lf` 的逐层入�
 
 A3 使用 `python3 setup.py --arch-version 2201 --ops kv_exchange` 构建，A5 使用 `--arch-version 3510`。
 
-使用 MemFabric 时，创建 `memfabric_hybrid.offload.Offload` 实例，以 `Scene.LOCAL` 且 `alloc_size == reserve_size` 初始化，通过 `host_memory.set_memfabric_pool` 发布实例，用 `pool.empty` 分配 Host 缓冲区，并在传入切片前为每个完整分配调用一次 `host_memory.register_host_memory`。使用 ACL 时，分配 CPU 张量，并为每个完整分配调用一次 `host_memory.register_acl_host_memory`。
+使用 MemFabric 时，以 `Scene.LOCAL` 和 `alloc_size == reserve_size` 初始化 Offload 实例。用 `pool.empty` 分配 Host 缓冲区，并在传入切片前对每个完整缓冲区调用一次 `host_memory.register_host_memory_for_pool(tensor, pool)`。若已通过 `host_memory.set_memfabric_pool` 发布默认池，可用 `host_memory.register_host_memory(tensor)` 注册该池的缓冲区。使用 ACL 时，对每个完整 CPU 缓冲区调用一次 `host_memory.register_acl_host_memory`。
 
 ## memfabric_aicpu
 
@@ -100,10 +100,14 @@ A3 使用 `python3 setup.py --arch-version 2201 --ops kv_exchange` 构建，A5 �
 及 `lengths`、`count`（int32），记录按组件、页、层排列。组件描述通过 ACLNN 整数数组
 属性传递，无需暂存张量或单独的 H2D 拷贝。CANN 负责序列化并下发任务参数。
 
-Python 将 `host_memory.set_memfabric_pool` 发布的已初始化池的 `sparse_copy`
-传给 Host C++ 提交入口。该入口在调用者的当前流上提交 AICPU 构表任务，回调同一池的
-`sparse_copy`，再记录 transfer 内部完成事件。没有发布池时，沿用已初始化的旧版模块级
-`offload.sparse_copy`。事件管理下沉到 C++，并未删除内部事件；调用方的完成事件保持不变。
+H2D 时，`auto` 检查所有参与搬运的 Host 组件（K、V、Indexer 和 scale）。
+这些组件必须全部使用 ACL 注册，或全部注册到同一个 MemFabric 实例。
+显式指定 `impl="memfabric_aicpu"` 时，所有参与搬运的组件须注册到同一个 MemFabric 实例。只注册部分组件会报错。
+若全部未注册，则使用已发布的默认池。未发布默认池时，使用已初始化的模块级 `offload`。
+
+Python 将所属实例的 `sparse_copy` 方法传给 Host C++ 提交入口。
+该入口在调用者的当前流上提交 AICPU 构表任务，调用 `sparse_copy`，再记录内部搬运完成事件。
+调用方的完成事件保持不变。
 
 设备 AICPU 根据 NPU 上的 indices 构建地址表。已安装的 MemFabric 包决定 `sparse_copy` 的执行单元。
 所选 MemFabric copy 须支持构表产生的原始 Host 虚拟地址（HVA），Host 缓冲区须来自同一个池。
