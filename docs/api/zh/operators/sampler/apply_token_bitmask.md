@@ -8,8 +8,10 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | 已实现；本次整改待上机验收 | 已实现；待上机验收 |
-| `torch_native` | 已实现；NPU 待验收 | 已实现；NPU 待验收 |
+| `ascendc` | 已验证 | 已验证 |
+| `torch_native` | 已验证 | 已验证 |
+
+在 CANN 9.1.0 环境中，公开接口精度测试分别在两个架构的 NPU 上对比了 `auto`（调用 `ascendc`）和 `torch_native`，每个架构均通过全部 45 个用例。[arch22 CI](https://github.com/sgl-project/sgl-kernel-npu/actions/runs/46805538628/job/143211366715) · [arch35 CI](https://github.com/sgl-project/sgl-kernel-npu/actions/runs/46805538628/job/143211366883)
 
 ## 接口
 
