@@ -1,4 +1,4 @@
-#include "aclnn_runtime.h"
+#include "../dcp_common/aclnn.h"
 #include "aclnn_sgl_dcp_aiv_gather_q.h"
 #include <torch/library.h>
 #include <c10/core/DeviceGuard.h>
@@ -35,35 +35,10 @@ std::tuple<at::Tensor, at::Tensor> run(const at::Tensor &q, const at::Tensor &ro
         sgl_cann::op_api_symbol("aclnnSglDcpAivGatherQGetWorkspaceSize"));
     static const auto execute =
         reinterpret_cast<decltype(&aclnnSglDcpAivGatherQ)>(sgl_cann::op_api_symbol("aclnnSglDcpAivGatherQ"));
-    auto q_flat_desc = sgl_cann::tensor_descriptor(q_flat, ACL_BF16);
-    auto rope_flat_desc = sgl_cann::tensor_descriptor(rope_flat, ACL_BF16);
-    auto windows_desc = sgl_cann::tensor_descriptor(windows, ACL_INT64);
-    auto state_desc = sgl_cann::tensor_descriptor(state, ACL_INT32);
-    auto nope_out_desc = sgl_cann::tensor_descriptor(nope_out, ACL_BF16);
-    auto rope_out_desc = sgl_cann::tensor_descriptor(rope_out, ACL_BF16);
-    uint64_t workspace_size = 0;
-    aclOpExecutor *executor = nullptr;
-    const auto status =
-        query(q_flat_desc.get(), rope_flat_desc.get(), windows_desc.get(), state_desc.get(), rows, peers, nt, nh, rt,
-              rh, heads, nope_out_desc.get(), rope_out_desc.get(), &workspace_size, &executor);
-    TORCH_CHECK(status == ACL_SUCCESS, "SglDcpAivGatherQ workspace query failed: ", aclGetRecentErrMsg());
-    auto workspace = at::empty({static_cast<int64_t>(workspace_size)}, state.options().dtype(at::kByte));
-    auto stream = c10_npu::getCurrentNPUStream();
-    q_flat.record_stream(stream);
-    rope_flat.record_stream(stream);
-    windows.record_stream(stream);
-    state.record_stream(stream);
-    nope_out.record_stream(stream);
-    rope_out.record_stream(stream);
-    workspace.record_stream(stream);
-    auto acl_stream = stream.stream(false);
-    auto launch = [q_flat, rope_flat, windows, state, nope_out, rope_out, q_flat_desc, rope_flat_desc, windows_desc,
-                   state_desc, nope_out_desc, rope_out_desc, workspace, workspace_size, executor, acl_stream]() -> int {
-        const auto rc = execute(workspace_size ? workspace.data_ptr() : nullptr, workspace_size, executor, acl_stream);
-        TORCH_CHECK(rc == ACL_SUCCESS, "SglDcpAivGatherQ launch failed: ", aclGetRecentErrMsg());
-        return rc;
-    };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglDcpAivGatherQ", launch);
+    dcp::AclnnCall call;
+    call.run("aclnnSglDcpAivGatherQ", query, execute, call.tensor(q_flat, ACL_BF16), call.tensor(rope_flat, ACL_BF16),
+             call.tensor(windows, ACL_INT64), call.tensor(state, ACL_INT32), rows, peers, nt, nh, rt, rh, heads,
+             call.tensor(nope_out, ACL_BF16), call.tensor(rope_out, ACL_BF16));
     return {nope_out, rope_out};
 }
 }  // namespace

@@ -1,7 +1,6 @@
 #include "../op_kernel/dcp_sparse_index_remap_tiling.h"
 
-#include "register/op_def_registry.h"
-#include "sgl_operator_config.h"
+#include "../../dcp_common/op_def.h"
 #include "tiling/platform/platform_ascendc.h"
 
 #include <algorithm>
@@ -17,10 +16,10 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
     if (!attrs || !context->GetPlatformInfo()) {
         return ge::GRAPH_FAILED;
     }
-    const auto *attr0 = attrs->GetAttrPointer<int64_t>(0);
-    const auto *attr1 = attrs->GetAttrPointer<int64_t>(1);
-    const auto *attr2 = attrs->GetAttrPointer<int64_t>(2);
-    if (!attr0 || !attr1 || !attr2) {
+    const auto *dcp_size_attr = attrs->GetAttrPointer<int64_t>(0);
+    const auto *rank_attr = attrs->GetAttrPointer<int64_t>(1);
+    const auto *page_size_attr = attrs->GetAttrPointer<int64_t>(2);
+    if (!dcp_size_attr || !rank_attr || !page_size_attr) {
         return ge::GRAPH_FAILED;
     }
 
@@ -30,16 +29,15 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
     }
     const auto &shape = indices->GetStorageShape();
     const int64_t rows = shape.GetDim(0);
-    const int64_t dcp_size = *attr0;
-    const int64_t rank = *attr1;
-    const int64_t page_size = *attr2;
+    const int64_t dcp_size = *dcp_size_attr;
+    const int64_t rank = *rank_attr;
+    const int64_t page_size = *page_size_attr;
     constexpr int64_t kTopK = 2048;
     if (rows <= 0 || rows > std::numeric_limits<uint32_t>::max() / kTopK || shape.GetDim(1) != kTopK || dcp_size <= 0 ||
         dcp_size > std::numeric_limits<int32_t>::max() || rank < 0 || rank >= dcp_size || page_size <= 0 ||
         page_size > 65536 || (page_size & (page_size - 1)) != 0) {
         return ge::GRAPH_FAILED;
     }
-    const int64_t jobs = rows;
 
     platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());
     const int64_t cores = platform.GetCoreNumAiv();
@@ -58,7 +56,7 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
     data->dcp_size = static_cast<int32_t>(dcp_size);
     data->dcp_rank = static_cast<int32_t>(rank);
     raw->SetDataSize(sizeof(SglDcpSparseIndexRemapTilingData));
-    context->SetBlockDim(std::min({cores, jobs, kMaxBlocks}));
+    context->SetBlockDim(std::min({cores, rows, kMaxBlocks}));
     context->SetTilingKey(0);
     workspace[0] = 0;
     return ge::GRAPH_SUCCESS;
@@ -90,23 +88,15 @@ class SglDcpSparseIndexRemap : public OpDef
 public:
     explicit SglDcpSparseIndexRemap(const char *name) : OpDef(name)
     {
-        this->Input("indices")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Output("output")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Attr("dcp_size").AttrType(REQUIRED).Int();
-        this->Attr("dcp_rank").AttrType(REQUIRED).Int();
-        this->Attr("page_size").AttrType(REQUIRED).Int();
-        this->SetInferShape(InferShape).SetInferDataType(InferDataType);
-        this->AICore().SetTiling(optiling::Tiling);
+        DcpTensor(Input("indices"), {ge::DT_INT32});
+        DcpTensor(Output("output"), {ge::DT_INT32});
+        Attr("dcp_size").AttrType(REQUIRED).Int();
+        Attr("dcp_rank").AttrType(REQUIRED).Int();
+        Attr("page_size").AttrType(REQUIRED).Int();
+        SetInferShape(InferShape).SetInferDataType(InferDataType);
+        AICore().SetTiling(optiling::Tiling);
         for (const auto *config : SGL_CANN_CONFIGS) {
-            this->AICore().AddConfig(config);
+            AICore().AddConfig(config);
         }
     }
 };

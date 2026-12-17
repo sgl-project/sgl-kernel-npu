@@ -21,17 +21,20 @@ pytestmark = pytest.mark.skipif(
 
 # N=4/16 are captured GLM-5.2 Verify calls (one/four requests per DP).
 # The context has capacity32; N=33 checks scratch reuse across chunk boundaries.
-_ROWS = [
-    pytest.param(0, id="empty"),
+_GRAPH_ROWS = [
     pytest.param(1, id="single-row", marks=pytest.mark.extra_checks),
     pytest.param(3, id="odd-rows", marks=pytest.mark.extra_checks),
     pytest.param(4, id="glm52-verify-bs1"),
     pytest.param(16, id="glm52-verify-bs4"),
     pytest.param(17, id="above-bs4", marks=pytest.mark.extra_checks),
-    pytest.param(32, id="full-chunk", marks=pytest.mark.extra_checks),
     pytest.param(33, id="chunk-tail"),
     pytest.param(65, id="three-chunks", marks=pytest.mark.extra_checks),
     pytest.param(129, id="five-chunks", marks=pytest.mark.extra_checks),
+]
+_ROWS = [
+    *_GRAPH_ROWS,
+    pytest.param(0, id="empty"),
+    pytest.param(32, id="full-chunk", marks=pytest.mark.extra_checks),
 ]
 
 
@@ -55,8 +58,8 @@ def context():
         dist.destroy_process_group()
 
 
-def generate_data(rows, rank, world_size, layout="packed", seed=123, heads=16):
-    generator = torch.Generator(device="cpu").manual_seed(seed + rank)
+def generate_data(context, rows, layout="packed", seed=123, heads=16):
+    generator = torch.Generator(device="cpu").manual_seed(seed + context.rank)
     packed = (
         torch.randn(rows, heads, 576, generator=generator, device="cpu")
         .bfloat16()
@@ -68,7 +71,7 @@ def generate_data(rows, rank, world_size, layout="packed", seed=123, heads=16):
     elif layout == "head_major":
         q = q.transpose(0, 1).contiguous().transpose(0, 1)
         rope = rope.transpose(0, 1).contiguous().transpose(0, 1)
-    shape = (rows, heads * world_size)
+    shape = (rows, heads * context.world_size)
     output = (
         torch.randn(*shape, 512, generator=generator, device="cpu").bfloat16().npu()
     )
@@ -96,7 +99,7 @@ def assert_q_equal(actual, reference):
 def test_dcp_aiv_gather_q(context, rows, layout):
     from sgl_kernel_npu.operators.attention import dcp_aiv_gather_q
 
-    q, rope, *_ = generate_data(rows, context.rank, context.world_size, layout)
+    q, rope, *_ = generate_data(context, rows, layout)
     actual = dcp_aiv_gather_q(q, rope, context)
     reference = dcp_aiv_gather_q(q, rope, context, impl="torch_native")
     assert_q_equal(actual, reference)
@@ -114,7 +117,7 @@ def test_dcp_aiv_gather_q(context, rows, layout):
 def test_dcp_aiv_output_reduce(context, rows, empty):
     from sgl_kernel_npu.operators.attention import dcp_aiv_output_reduce
 
-    _, _, output, maxima, sums = generate_data(rows, context.rank, context.world_size)
+    _, _, output, maxima, sums = generate_data(context, rows)
     if empty == "all" or (empty == "rank0" and context.rank == 0):
         sums.zero_()
     actual = dcp_aiv_output_reduce(output, maxima, sums, context)
@@ -122,32 +125,19 @@ def test_dcp_aiv_output_reduce(context, rows, empty):
         output, maxima, sums, context, impl="torch_native"
     )
     # An entirely empty softmax has NaN weights; verify its NaN mask explicitly.
-    assert torch.equal(torch.isnan(actual.cpu()), torch.isnan(reference.cpu()))
-    torch.testing.assert_close(
-        actual.cpu(), reference.cpu(), rtol=1e-2, atol=2e-3, equal_nan=True
-    )
+    actual, reference = actual.cpu(), reference.cpu()
+    assert torch.equal(torch.isnan(actual), torch.isnan(reference))
+    torch.testing.assert_close(actual, reference, rtol=1e-2, atol=2e-3, equal_nan=True)
 
 
-@pytest.mark.parametrize(
-    "rows",
-    [
-        pytest.param(1, id="single-row", marks=pytest.mark.extra_checks),
-        pytest.param(3, id="odd-rows", marks=pytest.mark.extra_checks),
-        pytest.param(4, id="glm52-verify-bs1"),
-        pytest.param(16, id="glm52-verify-bs4"),
-        pytest.param(17, id="above-bs4", marks=pytest.mark.extra_checks),
-        pytest.param(33, id="chunk-tail"),
-        pytest.param(65, id="three-chunks", marks=pytest.mark.extra_checks),
-        pytest.param(129, id="five-chunks", marks=pytest.mark.extra_checks),
-    ],
-)
+@pytest.mark.parametrize("rows", _GRAPH_ROWS)
 def test_dcp_aiv_mixed_mutable_graph(context, rows):
     from sgl_kernel_npu.operators.attention import (
         dcp_aiv_gather_q,
         dcp_aiv_output_reduce,
     )
 
-    inputs = generate_data(rows, context.rank, context.world_size)
+    inputs = generate_data(context, rows)
     q, rope, output, maxima, sums = inputs
     for _ in range(3):
         dcp_aiv_gather_q(q, rope, context)
@@ -160,9 +150,7 @@ def test_dcp_aiv_mixed_mutable_graph(context, rows):
         reduced = dcp_aiv_output_reduce(output, maxima, sums, context)
         last = dcp_aiv_gather_q(q, rope, context)
     for iteration in range(21):
-        fresh = generate_data(
-            rows, context.rank, context.world_size, seed=1000 + iteration
-        )
+        fresh = generate_data(context, rows, seed=1000 + iteration)
         for target, value in zip(inputs, fresh):
             target.copy_(value)
         torch.npu.synchronize()
@@ -193,9 +181,7 @@ def test_dcp_aiv_variable_head_shards(context, rows, heads):
 
     # Vary the tile ownership across calls. The 4/8-row cases retain the
     # local output in UB, while the 33-row cases also exercise slot reuse.
-    q, rope, out, maxima, sums = generate_data(
-        rows, context.rank, context.world_size, "head_major", heads=heads
-    )
+    q, rope, out, maxima, sums = generate_data(context, rows, "head_major", heads=heads)
     assert_q_equal(
         dcp_aiv_gather_q(q, rope, context),
         dcp_aiv_gather_q(q, rope, context, impl="torch_native"),

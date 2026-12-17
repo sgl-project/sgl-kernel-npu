@@ -1,5 +1,4 @@
-#include "register/op_def_registry.h"
-#include "sgl_operator_config.h"
+#include "../../dcp_common/op_def.h"
 #include "../op_kernel/dcp_aiv_output_reduce_tiling.h"
 
 namespace optiling {
@@ -42,47 +41,19 @@ class SglDcpAivOutputReduce : public OpDef
 public:
     explicit SglDcpAivOutputReduce(const char *name) : OpDef(name)
     {
-        this->Input("output")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_BF16})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Input("maxima")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Input("sums")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_FLOAT})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Input("windows")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT64})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Input("state")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Output("state")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Output("result")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_BF16})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Attr("rows").AttrType(REQUIRED).Int();
-        this->Attr("peers").AttrType(REQUIRED).Int();
-        this->SetInferShape(InferShape).SetInferDataType(InferType);
-        this->AICore().SetTiling(optiling::Tiling);
+        DcpTensor(Input("output"), {ge::DT_BF16});
+        DcpTensor(Input("maxima"), {ge::DT_FLOAT});
+        DcpTensor(Input("sums"), {ge::DT_FLOAT});
+        DcpTensor(Input("windows"), {ge::DT_INT64});
+        DcpTensor(Input("state"), {ge::DT_INT32});
+        DcpTensor(Output("state"), {ge::DT_INT32});
+        DcpTensor(Output("result"), {ge::DT_BF16});
+        Attr("rows").AttrType(REQUIRED).Int();
+        Attr("peers").AttrType(REQUIRED).Int();
+        SetInferShape(InferShape).SetInferDataType(InferType);
+        AICore().SetTiling(optiling::Tiling);
         for (const auto *config : SGL_CANN_CONFIGS)
-            this->AICore().AddConfig(config);
+            AICore().AddConfig(config);
     }
 };
 OP_ADD(SglDcpAivOutputReduce);

@@ -1,5 +1,4 @@
-#include "register/op_def_registry.h"
-#include "sgl_operator_config.h"
+#include "../../dcp_common/op_def.h"
 #include "../op_kernel/dcp_aiv_gather_q_tiling.h"
 
 namespace optiling {
@@ -46,52 +45,24 @@ class SglDcpAivGatherQ : public OpDef
 public:
     explicit SglDcpAivGatherQ(const char *name) : OpDef(name)
     {
-        this->Input("q")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_BF16})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Input("rope")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_BF16})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Input("windows")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT64})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Input("state")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Output("state")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Output("nope_out")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_BF16})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Output("rope_out")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_BF16})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Attr("rows").AttrType(REQUIRED).Int();
-        this->Attr("peers").AttrType(REQUIRED).Int();
-        this->Attr("nt").AttrType(REQUIRED).Int();
-        this->Attr("nh").AttrType(REQUIRED).Int();
-        this->Attr("rt").AttrType(REQUIRED).Int();
-        this->Attr("rh").AttrType(REQUIRED).Int();
-        this->Attr("heads").AttrType(REQUIRED).Int();
-        this->SetInferShape(InferShape).SetInferDataType(InferType);
-        this->AICore().SetTiling(optiling::Tiling);
+        DcpTensor(Input("q"), {ge::DT_BF16});
+        DcpTensor(Input("rope"), {ge::DT_BF16});
+        DcpTensor(Input("windows"), {ge::DT_INT64});
+        DcpTensor(Input("state"), {ge::DT_INT32});
+        DcpTensor(Output("state"), {ge::DT_INT32});
+        DcpTensor(Output("nope_out"), {ge::DT_BF16});
+        DcpTensor(Output("rope_out"), {ge::DT_BF16});
+        Attr("rows").AttrType(REQUIRED).Int();
+        Attr("peers").AttrType(REQUIRED).Int();
+        Attr("nt").AttrType(REQUIRED).Int();
+        Attr("nh").AttrType(REQUIRED).Int();
+        Attr("rt").AttrType(REQUIRED).Int();
+        Attr("rh").AttrType(REQUIRED).Int();
+        Attr("heads").AttrType(REQUIRED).Int();
+        SetInferShape(InferShape).SetInferDataType(InferType);
+        AICore().SetTiling(optiling::Tiling);
         for (const auto *config : SGL_CANN_CONFIGS)
-            this->AICore().AddConfig(config);
+            AICore().AddConfig(config);
     }
 };
 OP_ADD(SglDcpAivGatherQ);

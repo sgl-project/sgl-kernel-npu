@@ -1,5 +1,4 @@
-#include "register/op_def_registry.h"
-#include "sgl_operator_config.h"
+#include "../../dcp_common/op_def.h"
 #include "tiling/hccl/hccl_tiling.h"
 #include "../op_kernel/dcp_aiv_context_tiling.h"
 
@@ -45,30 +44,18 @@ class SglDcpAivContext : public OpDef
 public:
     explicit SglDcpAivContext(const char *name) : OpDef(name)
     {
-        this->Input("state")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Output("state")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Output("windows")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT64})
-            .Format({ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND});
-        this->Attr("group").AttrType(REQUIRED).String();
-        this->Attr("rank").AttrType(REQUIRED).Int();
-        this->Attr("peers").AttrType(REQUIRED).Int();
-        this->Attr("capacity").AttrType(REQUIRED).Int();
-        this->SetInferShape(InferShape).SetInferDataType(InferType);
-        this->AICore().SetTiling(optiling::Tiling);
+        DcpTensor(Input("state"), {ge::DT_INT32});
+        DcpTensor(Output("state"), {ge::DT_INT32});
+        DcpTensor(Output("windows"), {ge::DT_INT64});
+        Attr("group").AttrType(REQUIRED).String();
+        Attr("rank").AttrType(REQUIRED).Int();
+        Attr("peers").AttrType(REQUIRED).Int();
+        Attr("capacity").AttrType(REQUIRED).Int();
+        SetInferShape(InferShape).SetInferDataType(InferType);
+        AICore().SetTiling(optiling::Tiling);
         for (const auto *config : SGL_CANN_CONFIGS)
-            this->AICore().AddConfig(config);
-        this->MC2().HcclGroup({"group"});
+            AICore().AddConfig(config);
+        MC2().HcclGroup({"group"});
     }
 };
 OP_ADD(SglDcpAivContext);

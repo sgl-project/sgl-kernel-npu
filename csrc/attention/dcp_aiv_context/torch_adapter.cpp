@@ -1,4 +1,4 @@
-#include "aclnn_runtime.h"
+#include "../dcp_common/aclnn.h"
 #include "aclnn_sgl_dcp_aiv_context.h"
 #include <torch/library.h>
 #include <c10/core/DeviceGuard.h>
@@ -16,27 +16,10 @@ at::Tensor run(const at::Tensor &state, const std::string &group, int64_t rank, 
         sgl_cann::op_api_symbol("aclnnSglDcpAivContextGetWorkspaceSize"));
     static const auto execute =
         reinterpret_cast<decltype(&aclnnSglDcpAivContext)>(sgl_cann::op_api_symbol("aclnnSglDcpAivContext"));
-    auto state_desc = sgl_cann::tensor_descriptor(state, ACL_INT32);
-    auto windows_desc = sgl_cann::tensor_descriptor(windows, ACL_INT64);
-    uint64_t workspace_size = 0;
-    aclOpExecutor *executor = nullptr;
-    auto group_name = std::make_shared<std::string>(group);
-    const auto status = query(state_desc.get(), group_name->data(), rank, peers, capacity, windows_desc.get(),
-                              &workspace_size, &executor);
-    TORCH_CHECK(status == ACL_SUCCESS, "SglDcpAivContext workspace query failed: ", aclGetRecentErrMsg());
-    auto workspace = at::empty({static_cast<int64_t>(workspace_size)}, state.options().dtype(at::kByte));
-    auto stream = c10_npu::getCurrentNPUStream();
-    state.record_stream(stream);
-    windows.record_stream(stream);
-    workspace.record_stream(stream);
-    auto acl_stream = stream.stream(false);
-    auto launch = [state, windows, state_desc, windows_desc, workspace, workspace_size, executor, acl_stream,
-                   group_name]() -> int {
-        const auto rc = execute(workspace_size ? workspace.data_ptr() : nullptr, workspace_size, executor, acl_stream);
-        TORCH_CHECK(rc == ACL_SUCCESS, "SglDcpAivContext launch failed: ", aclGetRecentErrMsg());
-        return rc;
-    };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglDcpAivContext", launch);
+    dcp::AclnnCall call;
+    call.group = std::make_shared<std::string>(group);
+    call.run("aclnnSglDcpAivContext", query, execute, call.tensor(state, ACL_INT32), call.group->data(), rank, peers,
+             capacity, call.tensor(windows, ACL_INT64));
     return windows;
 }
 }  // namespace

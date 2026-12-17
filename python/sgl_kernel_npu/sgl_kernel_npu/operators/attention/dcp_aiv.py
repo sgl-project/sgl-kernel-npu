@@ -111,23 +111,17 @@ class DcpAivContext:
 @register_impl("attention.dcp_aiv_gather_q", "auto", supported_generations=_ARCH22)
 @register_impl("attention.dcp_aiv_gather_q", "ascendc", supported_generations=_ARCH22)
 def _gather_ascendc(q_nope, q_rope, context):
-    if (
-        q_nope.ndim != 3
-        or q_nope.shape[2] != 512
-        or q_rope.shape != (*q_nope.shape[:2], 64)
-        or q_nope.dtype != q_rope.dtype
-        or q_nope.dtype != torch.bfloat16
+    if not (
+        q_nope.ndim == 3
+        and q_nope.shape[2] == 512
+        and q_rope.shape == (*q_nope.shape[:2], 64)
+        and q_nope.dtype == q_rope.dtype == torch.bfloat16
     ):
         raise ValueError("Expected BF16 Q [N,H,512] and RoPE [N,H,64]")
     context._check_device(q_nope.shape[1], q_nope, q_rope)
-    if (
-        q_nope.stride(2) != 1
-        or q_rope.stride(2) != 1
-        or any(s % 16 for s in (*q_nope.stride()[:2], *q_rope.stride()[:2]))
-        or q_nope.data_ptr() % 32
-        or q_rope.data_ptr() % 32
-    ):
-        raise ValueError("Q requires unit inner stride and 32-byte aligned rows")
+    for q in (q_nope, q_rope):
+        if q.stride(2) != 1 or any(s % 16 for s in q.stride()[:2]) or q.data_ptr() % 32:
+            raise ValueError("Q requires unit inner stride and 32-byte aligned rows")
     return torch.ops.npu.sgl_dcp_aiv_gather_q(
         q_nope, q_rope, context.windows, context.state, context.world_size
     )
@@ -138,18 +132,14 @@ def _gather_ascendc(q_nope, q_rope, context):
     "attention.dcp_aiv_output_reduce", "ascendc", supported_generations=_ARCH22
 )
 def _reduce_ascendc(output, maxima, sums, context):
-    if (
-        output.ndim != 3
-        or output.shape[1] % context.world_size != 0
-        or output.shape[2] != 512
-        or output.dtype != torch.bfloat16
-        or not output.is_contiguous()
-        or maxima.shape != output.shape[:2]
-        or sums.shape != output.shape[:2]
-        or maxima.dtype != torch.float32
-        or sums.dtype != torch.float32
-        or not maxima.is_contiguous()
-        or not sums.is_contiguous()
+    if not (
+        output.ndim == 3
+        and output.shape[1] % context.world_size == 0
+        and output.shape[2] == 512
+        and output.dtype == torch.bfloat16
+        and maxima.shape == sums.shape == output.shape[:2]
+        and maxima.dtype == sums.dtype == torch.float32
+        and all(t.is_contiguous() for t in (output, maxima, sums))
     ):
         raise ValueError(
             "Expected contiguous BF16 O [N,H*peers,512] and FP32 max/sum [N,H*peers]"

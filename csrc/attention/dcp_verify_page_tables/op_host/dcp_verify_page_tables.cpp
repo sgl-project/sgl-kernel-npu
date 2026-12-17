@@ -1,7 +1,6 @@
 #include "../op_kernel/dcp_verify_page_tables_tiling.h"
 
-#include "register/op_def_registry.h"
-#include "sgl_operator_config.h"
+#include "../../dcp_common/op_def.h"
 #include "tiling/platform/platform_ascendc.h"
 
 #include <algorithm>
@@ -17,11 +16,11 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
     if (!attrs || !context->GetPlatformInfo()) {
         return ge::GRAPH_FAILED;
     }
-    const auto *attr0 = attrs->GetAttrPointer<int64_t>(0);
-    const auto *attr1 = attrs->GetAttrPointer<int64_t>(1);
-    const auto *attr2 = attrs->GetAttrPointer<int64_t>(2);
-    const auto *attr3 = attrs->GetAttrPointer<int64_t>(3);
-    if (!attr0 || !attr1 || !attr2 || !attr3) {
+    const auto *active_cols_attr = attrs->GetAttrPointer<int64_t>(0);
+    const auto *query_len_attr = attrs->GetAttrPointer<int64_t>(1);
+    const auto *page_size_attr = attrs->GetAttrPointer<int64_t>(2);
+    const auto *dcp_size_attr = attrs->GetAttrPointer<int64_t>(3);
+    if (!active_cols_attr || !query_len_attr || !page_size_attr || !dcp_size_attr) {
         return ge::GRAPH_FAILED;
     }
 
@@ -41,10 +40,10 @@ static ge::graphStatus Tiling(gert::TilingContext *context)
         local_shape.GetDimNum() != 2) {
         return ge::GRAPH_FAILED;
     }
-    const int64_t active_cols = *attr0;
-    const int64_t query_len = *attr1;
-    const int64_t page_size = *attr2;
-    const int64_t dcp_size = *attr3;
+    const int64_t active_cols = *active_cols_attr;
+    const int64_t query_len = *query_len_attr;
+    const int64_t page_size = *page_size_attr;
+    const int64_t dcp_size = *dcp_size_attr;
     const int64_t rows = request_shape.GetDim(0);
     const int64_t slot_rows = slot_shape.GetDim(0);
     const int64_t slot_cols = slot_shape.GetDim(1);
@@ -132,45 +131,21 @@ class SglDcpVerifyPageTables : public OpDef
 public:
     explicit SglDcpVerifyPageTables(const char *name) : OpDef(name)
     {
-        this->Input("slots")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32, ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Input("requests")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32, ge::DT_INT64})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Input("ordinary")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32, ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Input("local")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32, ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
+        DcpTensor(Input("slots"), {ge::DT_INT32, ge::DT_INT32});
+        DcpTensor(Input("requests"), {ge::DT_INT32, ge::DT_INT64});
+        DcpTensor(Input("ordinary"), {ge::DT_INT32, ge::DT_INT32});
+        DcpTensor(Input("local"), {ge::DT_INT32, ge::DT_INT32});
         // Matching input and output names generate ACLNN reference parameters.
-        this->Output("ordinary")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32, ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Output("local")
-            .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32, ge::DT_INT32})
-            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
-            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND});
-        this->Attr("active_cols").AttrType(REQUIRED).Int();
-        this->Attr("query_len").AttrType(REQUIRED).Int();
-        this->Attr("page_size").AttrType(REQUIRED).Int();
-        this->Attr("dcp_size").AttrType(REQUIRED).Int();
-        this->SetInferShape(InferShape).SetInferDataType(InferDataType);
-        this->AICore().SetTiling(optiling::Tiling);
+        DcpTensor(Output("ordinary"), {ge::DT_INT32, ge::DT_INT32});
+        DcpTensor(Output("local"), {ge::DT_INT32, ge::DT_INT32});
+        Attr("active_cols").AttrType(REQUIRED).Int();
+        Attr("query_len").AttrType(REQUIRED).Int();
+        Attr("page_size").AttrType(REQUIRED).Int();
+        Attr("dcp_size").AttrType(REQUIRED).Int();
+        SetInferShape(InferShape).SetInferDataType(InferDataType);
+        AICore().SetTiling(optiling::Tiling);
         for (const auto *config : SGL_CANN_CONFIGS) {
-            this->AICore().AddConfig(config);
+            AICore().AddConfig(config);
         }
     }
 };

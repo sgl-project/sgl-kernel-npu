@@ -6,7 +6,7 @@
 #include <c10/core/DeviceGuard.h>
 
 #ifndef SGL_KERNEL_ENABLE_A3_ONLY_OPS
-#include "aclnn_runtime.h"
+#include "../dcp_common/aclnn.h"
 #include "aclnn_sgl_dcp_verify_page_tables.h"
 #else
 #include "aclrtlaunch_sgl_dcp_verify_page_tables.h"
@@ -77,35 +77,11 @@ void dcp_verify_page_tables(const at::Tensor &slots, const at::Tensor &requests,
         sgl_cann::op_api_symbol("aclnnSglDcpVerifyPageTablesGetWorkspaceSize"));
     static const auto execute = reinterpret_cast<decltype(&aclnnSglDcpVerifyPageTables)>(
         sgl_cann::op_api_symbol("aclnnSglDcpVerifyPageTables"));
-    auto slots_desc = sgl_cann::tensor_descriptor(slots, ACL_INT32);
+    dcp::AclnnCall call;
     const auto index_type = requests.scalar_type() == at::kLong ? ACL_INT64 : ACL_INT32;
-    auto requests_desc = sgl_cann::tensor_descriptor(requests, index_type);
-    auto ordinary_desc = sgl_cann::tensor_descriptor(ordinary, ACL_INT32);
-    auto local_desc = sgl_cann::tensor_descriptor(local, ACL_INT32);
-    uint64_t workspace_size = 0;
-    aclOpExecutor *executor = nullptr;
-    const auto status = query(slots_desc.get(), requests_desc.get(), ordinary_desc.get(), local_desc.get(), active_cols,
-                              query_len, page_size, dcp_size, &workspace_size, &executor);
-    TORCH_CHECK(status == ACL_SUCCESS, "aclnnSglDcpVerifyPageTables workspace query failed: ", aclGetRecentErrMsg());
-    TORCH_CHECK(workspace_size <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
-                "ACLNN workspace size exceeds the Tensor allocation limit");
-    auto workspace = at::empty({static_cast<int64_t>(workspace_size)}, slots.options().dtype(at::kByte));
-    auto stream = c10_npu::getCurrentNPUStream();
-    slots.record_stream(stream);
-    requests.record_stream(stream);
-    ordinary.record_stream(stream);
-    local.record_stream(stream);
-    workspace.record_stream(stream);
-    auto acl_stream = stream.stream(false);
-    // Retain descriptors and tensors until the queued host launch has run.
-    auto launch = [slots, requests, ordinary, local, slots_desc, requests_desc, ordinary_desc, local_desc, workspace,
-                   workspace_size, executor, acl_stream]() -> int {
-        const auto result =
-            execute(workspace_size ? workspace.data_ptr() : nullptr, workspace_size, executor, acl_stream);
-        TORCH_CHECK(result == ACL_SUCCESS, "aclnnSglDcpVerifyPageTables execution failed: ", aclGetRecentErrMsg());
-        return result;
-    };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglDcpVerifyPageTables", launch);
+    call.run("aclnnSglDcpVerifyPageTables", query, execute, call.tensor(slots, ACL_INT32),
+             call.tensor(requests, index_type), call.tensor(ordinary, ACL_INT32), call.tensor(local, ACL_INT32),
+             active_cols, query_len, page_size, dcp_size);
 #else
     const auto blocks = static_cast<uint32_t>(std::min(kMaxBlocks, rows * tiles));
     const auto batch = static_cast<uint32_t>(rows);

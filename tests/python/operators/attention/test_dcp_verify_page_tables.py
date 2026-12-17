@@ -65,9 +65,8 @@ def test_dcp_verify_page_tables(
 ):
     from sgl_kernel_npu.operators.attention import dcp_verify_page_tables
 
-    args = generate_data(
-        dcp_size, page_size, query_len, active_cols, cols, index_dtype, pattern
-    )
+    case = (dcp_size, page_size, query_len, active_cols, cols, index_dtype, pattern)
+    args = generate_data(*case)
     executor = make_executor(dcp_verify_page_tables, args=args)
     if get_skip_acc_check():
         require_test_impl(dcp_verify_page_tables, executor.impl)
@@ -87,19 +86,7 @@ def test_dcp_verify_page_tables(
             )
             assert_accuracy(actual, expected)
         executor.accuracy_checked = True
-    check_performance(
-        executor,
-        enable_perf=(
-            dcp_size,
-            page_size,
-            query_len,
-            active_cols,
-            cols,
-            index_dtype,
-            pattern,
-        )
-        in perf_shape,
-    )
+    check_performance(executor, enable_perf=case in perf_shape)
 
 
 @pytest.mark.extra_checks
