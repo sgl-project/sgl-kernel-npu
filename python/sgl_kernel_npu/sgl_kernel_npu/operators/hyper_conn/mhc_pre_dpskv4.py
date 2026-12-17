@@ -16,15 +16,15 @@ _torch_native_fn = None
 def _auto_mhc_pre(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = "cann_recipes_infer_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+        return _cann_9_1_mhc_pre(
+            x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
         )
-    return get_impl_by_name("hyper_conn.mhc_pre_dpskv4", backend)(
-        x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
+    if cann_version.startswith(("9.2.", "9.3.")):
+        return _cann_mhc_pre(
+            x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps
+        )
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 
@@ -32,12 +32,15 @@ def _auto_mhc_pre(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_
 def _cann_mhc_pre(x, fn, scale, base, hc_mult, sinkhorn_iters, hc_eps, rms_norm_eps):
     global _cann_920_fn
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
-        from ..._third_party.sgl_ops_transformer_dsv4 import ops
+        if cann_version.startswith("9.3."):
+            from ..._third_party.sgl_ops_transformer import ops
+        else:
+            from ..._third_party.sgl_ops_transformer_dsv4 import ops
 
         _cann_920_fn = ops.mhc_pre_sinkhorn
 
@@ -107,9 +110,9 @@ def _cann_9_2_mhc_pre_v2(
 ):
     global _cann_920_v2_fn
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_v2_fn is None:
         from ..._third_party.sgl_cann_recipes_infer import npu_hc_pre_v2

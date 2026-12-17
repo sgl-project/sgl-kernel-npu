@@ -4,12 +4,12 @@
 
 ## Hardware support
 
-| Implementation | arch22 (A3) | arch35 (950DT) |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | cann_ops_transformer | Verified | Verified |
 | torch_native | Verified on NPU | Verified on NPU |
 
-CANN 9.1.0 supports small hidden sizes such as 128 and 256 on A3 and Ascend950. On Ascend950, CANN 9.2.0 only supports hidden sizes 4096 and 7168. The GLM-5.3-Flash hidden size of 4096 is supported by both versions.
+CANN 9.1.0 supports small hidden sizes such as 128 and 256 on arch22 and arch35. On arch35, CANN 9.2.0 only supports hidden sizes 4096 and 7168. The GLM-5.3-Flash hidden size of 4096 is supported by both versions.
 
 ## Signature
 
@@ -50,7 +50,7 @@ The facade forwards inputs without imposing additional dtype, stride, device, sh
 
 ## cann_ops_transformer
 
-Uses `sgl_kernel_npu._third_party.sgl_ops_transformer.ops.mhc_pre_sinkhorn` bundled in a wheel built with the matching CANN 9.1 or 9.2 third-party profile. A separately installed `cann_ops_transformer` package is not required. Imported and cached on first execution. Missing dependency and execution errors propagate; legacy custom_ops is never used. No additional architecture whitelist is imposed.
+Uses `sgl_kernel_npu._third_party.sgl_ops_transformer.ops.mhc_pre_sinkhorn` bundled in a wheel built with the matching CANN 9.1.x, 9.2.x, or 9.3.x third-party profile. Imported and cached on first execution. Missing dependency and execution errors propagate; legacy custom_ops is never used. No additional architecture whitelist is imposed.
 
 The facade expands [T,N,D] to [T,1,N,D] for the vendor BSND wrapper and squeezes the singleton sequence dimension of each output. Output dtypes are preserved; any activation conversion belongs to the SGLang caller, matching GitCode glmx PR #21.
 

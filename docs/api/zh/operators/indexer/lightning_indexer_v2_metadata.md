@@ -1,6 +1,6 @@
 # lightning_indexer_v2_metadata
 
-CANN **9.2.0** 后端已在 arch22 和 arch35 上注册。
+随包提供的后端在 arch22 和 arch35 上均支持 CANN **9.2.x** 和 **9.3.x**。
 
 上游接口见 [CANN PyTorch 文档中的 lightning_indexer_metadata](https://gitcode.com/cann/ops-transformer/blob/525196cfc19a1592d307bb8e8822f67085aafac5/attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md#lightning_indexer_metadata)。
 
@@ -12,7 +12,7 @@ CANN **9.2.0** 后端已在 arch22 和 arch35 上注册。
 
 ## 函数原型
 
-默认 `auto` 在 CANN 9.2.0 上选择 `cann_ops_transformers_cann920`，不自动回退。
+默认 `auto` 在 CANN 9.2.x 和 9.3.x 上选择 `cann_ops_transformers_cann920`，不自动回退。
 
 ```python
 from sgl_kernel_npu.operators.indexer import lightning_indexer_v2_metadata
@@ -86,7 +86,7 @@ def lightning_indexer_v2_metadata(
 
 通过 AICPU 执行 `aclnnLightningIndexerV2Metadata`。该接口不修改输入，也没有独立的 `torch_native` 实现。
 
-要求 CANN 9.2.0，wheel 中包含匹配的 vendor、绑定、LICENSE 和 manifest。首次调用可能 JIT 编译 C++ 适配代码，需要编译器及匹配的 Torch / torch_npu。通过 `ops_transformer` profile 构建；metadata 的 AICPU 资源随依赖包分发。
+要求 CANN 9.2.x 或 9.3.x，wheel 中包含匹配的 vendor、绑定、LICENSE 和 manifest。首次调用可能 JIT 编译 C++ 适配代码，需要编译器及匹配的 Torch / torch_npu。通过 `ops_transformer` profile 构建；metadata 的 AICPU 资源随依赖包分发。
 
 ## 调用示例
 

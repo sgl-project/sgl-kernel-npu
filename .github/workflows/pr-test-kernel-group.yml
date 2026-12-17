@@ -61,6 +61,9 @@ jobs:
           path: .ci-wheel
       - name: Set up test dependencies and install kernel wheel
         run: bash scripts/prepare_kernel_tests.sh --wheel .ci-wheel/sgl_kernel_npu-*.whl
+      - name: Install TileLang (Ascend 950 / arch35)
+        if: ${{ inputs.npu_hardware == '950' }}
+        run: bash scripts/install_tilelang.sh 0.1.16
       - name: Install MemFabric kernels
         if: ${{ inputs.group == 'mem_cache' }}
         shell: bash
