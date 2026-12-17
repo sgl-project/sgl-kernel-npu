@@ -14,6 +14,7 @@ from sgl_kernel_npu.implementation.triton.sample._common import (
     _IS_TRITON_LT_33,
     _STEP_DTYPES,
     _round_step_dtype,
+    validate_softcap,
 )
 from sgl_kernel_npu.implementation.triton.sample._common import is_arch35 as _is_arch35
 from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
@@ -22,8 +23,8 @@ from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
 
 
 @functools.lru_cache(maxsize=None)
-def _arch35_bishengir_opts(*items):
-    if not _is_arch35():
+def _arch35_bishengir_opts(device_index: Optional[int], *items):
+    if not _is_arch35(device_index):
         return {}
     try:
         from triton.backends.ascend.compiler import NPUOptions
@@ -311,7 +312,9 @@ def _launch_partial(
 ):
     # Returns the [rows, parts * 2] (value, index bits) candidates of each block.
     rows, padded = base_logits.shape
-    is_arch35 = _is_arch35()
+    softcap = validate_softcap(softcap)
+    device_index = base_logits.device.index
+    is_arch35 = _is_arch35(device_index)
     use_i64_philox = _IS_TRITON_LT_33 and exp_noise is None
     bitexact_cast = _IS_TRITON_LT_33 and step_dtype != torch.float32
     # The padded width fixes the transport shape on every rank; WIDTH masks padding.
@@ -331,6 +334,7 @@ def _launch_partial(
     elif is_arch35:
         launch_kwargs.update(
             _arch35_bishengir_opts(
+                device_index,
                 ("vf_fusion_mode", "all-op"),
                 ("enable_auto_vectorize_v2", True),
                 ("hfusion_enable_multiple_consumer_fusion", True),
@@ -365,7 +369,7 @@ def _launch_partial(
         has_sampled_rows is not False,
         exp_noise is not None,
         _PHILOX_ROUNDS,
-        softcap is not None and softcap > 0,
+        softcap is not None,
         vocab_limit is not None,
         bitexact_cast,
         use_i64_philox,
@@ -448,6 +452,7 @@ def markov_sample_step_triton(
         gather_logits,
         logits_out,
     )
+    softcap = validate_softcap(softcap)
     if exp_noise is not None:
         noise_shape = (
             logits_out.shape

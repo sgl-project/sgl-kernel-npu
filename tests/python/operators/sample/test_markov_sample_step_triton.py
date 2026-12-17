@@ -367,3 +367,80 @@ def test_markov_sample_reuses_compilation_across_batch_and_step():
 
     assert _cache_size(_markov_sample_partial_kernel) == partial_first
     assert _cache_size(_markov_sample_finish_kernel) == finish_first
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "version,expected",
+    [
+        ("3.2", True),
+        ("3.2.0", True),
+        ("3.2rc1", True),
+        ("3.2.0.dev1", True),
+        ("3.3", False),
+        ("3.3rc1", False),
+        ("3.6.0", False),
+        ("4.0.0", False),
+    ],
+)
+def test_triton_version_lt_33_parses_prereleases(version, expected):
+    from sgl_kernel_npu.implementation.triton.sample._common import (
+        _triton_version_lt_33,
+    )
+
+    assert _triton_version_lt_33(version) is expected
+
+
+@pytest.mark.extra_checks
+def test_is_arch35_caches_per_device(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from sgl_kernel_npu.implementation.triton.sample import _common
+
+    calls = []
+
+    def fake_get_device_info(dev_idx, attr):
+        calls.append((dev_idx, attr))
+        return (3510 if dev_idx == 0 else 2201), 0
+
+    fake_acl = SimpleNamespace(rt=SimpleNamespace(get_device_info=fake_get_device_info))
+    monkeypatch.setitem(sys.modules, "acl", fake_acl)
+    _common._is_arch35_for_device.cache_clear()
+    try:
+        assert _common.is_arch35(0) is True
+        assert _common.is_arch35(1) is False
+        assert _common.is_arch35(torch.device("npu:0")) is True
+        assert _common.is_arch35(torch.device("npu:1")) is False
+        # Cached per device index: exactly one query per distinct device.
+        assert [c[0] for c in calls] == [0, 1]
+    finally:
+        _common._is_arch35_for_device.cache_clear()
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("impl", ["triton", "torch_native"])
+@pytest.mark.parametrize(
+    "bad_softcap",
+    [0, 0.0, -1.0, float("inf"), float("-inf"), float("nan"), True, False],
+)
+def test_markov_sample_rejects_invalid_softcap(impl, bad_softcap):
+    from sgl_kernel_npu.operators.sample import markov_sample_step_triton
+
+    device = torch.get_default_device()
+    base = torch.randn(2, 64, dtype=torch.bfloat16, device=device)
+    bias = torch.zeros_like(base)
+    temps = torch.zeros(2, dtype=torch.float32, device=device)
+    offset = torch.zeros(1, dtype=torch.int64, device=device)
+    with pytest.raises(ValueError, match="softcap"):
+        markov_sample_step_triton(
+            base_logits=base,
+            bias=bias,
+            temperatures=temps,
+            key=1,
+            offset=offset,
+            step=0,
+            step_dtype=torch.bfloat16,
+            softcap=bad_softcap,
+            impl=impl,
+        )

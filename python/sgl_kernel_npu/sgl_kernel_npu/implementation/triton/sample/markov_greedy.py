@@ -225,7 +225,7 @@ def markov_greedy_add_argmax_triton(
         return out
     step_dtype = _STEP_DTYPES[torch.promote_types(base_logits.dtype, bias.dtype)]
     cores = get_device_properties()[1]
-    is_arch35 = _is_arch35()
+    is_arch35 = _is_arch35(base_logits.device)
     bitexact_cast = _IS_TRITON_LT_33 and step_dtype != tl.float32
     arch22_tile = 2048 if (bitexact_cast and step_dtype == tl.float16) else 4096
     row_tile = (

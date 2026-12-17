@@ -79,7 +79,7 @@ def row_argmax(x: torch.Tensor) -> torch.Tensor:
     out = torch.empty(rows, dtype=torch.int64, device=x.device)
     if rows == 0:
         return out
-    is_arch35 = _is_arch35()
+    is_arch35 = _is_arch35(x.device)
     if x.dtype == torch.float32:
         tile = _TILE_FP32
     elif is_arch35:

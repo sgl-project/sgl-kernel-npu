@@ -1,9 +1,27 @@
 """Public markov_sample_step_triton operator and backend registration."""
 
+import math
+
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
 _torch_native_fn = None
+
+
+def _validate_softcap(softcap):
+    if softcap is None:
+        return None
+    if (
+        isinstance(softcap, bool)
+        or not isinstance(softcap, (int, float))
+        or not math.isfinite(softcap)
+        or softcap <= 0
+    ):
+        raise ValueError(
+            "softcap must be None (disabled) or a finite positive number, "
+            f"got {softcap!r}"
+        )
+    return float(softcap)
 
 
 @register_impl("sample.markov_sample_step_triton", "auto")
@@ -53,6 +71,7 @@ def markov_sample_step_triton(
     **kwargs,
 ):
     """Dispatch to the selected backend, ignoring unknown extra keyword arguments."""
+    softcap = _validate_softcap(softcap)
     return get_impl_by_name("sample.markov_sample_step_triton", impl)(
         base_logits=base_logits,
         bias=bias,

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import math
+import re
 
 import torch
 import triton
@@ -19,24 +21,42 @@ _STEP_DTYPES = {
 }
 
 
-def _triton_version_lt_33() -> bool:
+def _triton_version_lt_33(version: str | None = None) -> bool:
+    ver = triton.__version__ if version is None else version
     parts = []
-    for token in triton.__version__.split(".")[:2]:
-        digits = "".join(ch for ch in token if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
+    for token in ver.split(".")[:2]:
+        match = re.match(r"(\d+)", token.strip())
+        parts.append(int(match.group(1)) if match else 0)
+    while len(parts) < 2:
+        parts.append(0)
     return tuple(parts) < (3, 3)
 
 
 _IS_TRITON_LT_33 = _triton_version_lt_33()
 
 
-@functools.lru_cache(maxsize=1)
-def is_arch35() -> bool:
-    """Return True when the active Ascend NPU belongs to arch35 (e.g. Ascend 950)."""
+def _normalize_device_index(device: int | torch.device | None) -> int:
+    if device is None:
+        try:
+            return int(torch.npu.current_device())
+        except Exception:
+            return 0
+    if isinstance(device, torch.device):
+        if device.index is not None:
+            return int(device.index)
+        try:
+            return int(torch.npu.current_device())
+        except Exception:
+            return 0
+    return int(device)
+
+
+@functools.lru_cache(maxsize=None)
+def _is_arch35_for_device(device_index: int) -> bool:
     try:
         import acl
 
-        arch_id, ret = acl.rt.get_device_info(0, _ACL_DEV_ATTR_NPU_ARCH)
+        arch_id, ret = acl.rt.get_device_info(device_index, _ACL_DEV_ATTR_NPU_ARCH)
         if ret == 0:
             return int(arch_id) == _ARCH_ID_ARCH35
     except Exception:
@@ -44,10 +64,33 @@ def is_arch35() -> bool:
     try:
         import torch_npu
 
-        soc = int(torch_npu._C._npu_get_soc_version())
+        with torch_npu.npu.device(device_index):
+            soc = int(torch_npu._C._npu_get_soc_version())
         return (soc // 10 * 10) == _SOC_FAMILY_ARCH35
     except Exception:
         return False
+
+
+def is_arch35(device: int | torch.device | None = None) -> bool:
+    """Return True when the target Ascend NPU device belongs to arch35 (e.g. Ascend 950)."""
+    return _is_arch35_for_device(_normalize_device_index(device))
+
+
+def validate_softcap(softcap: float | None) -> float | None:
+    """Validate optional logit softcap: None disables; finite positive float enables."""
+    if softcap is None:
+        return None
+    if (
+        isinstance(softcap, bool)
+        or not isinstance(softcap, (int, float))
+        or not math.isfinite(softcap)
+        or softcap <= 0
+    ):
+        raise ValueError(
+            "softcap must be None (disabled) or a finite positive number, "
+            f"got {softcap!r}"
+        )
+    return float(softcap)
 
 
 @triton.jit

@@ -52,7 +52,7 @@ def markov_sample_step_triton(
 | `logits_out` | `torch.Tensor` 或 `None` | 本地为 `[B, P]`，汇聚时为 `[B, V_global]`；`step_dtype` | `None` | 可选输出缓冲区，原地写入舍入后的 logits；列步长为 1。 |
 | `has_sampled_rows` | `bool` 或 `None` | — | `None` | 仅当所有行均为贪心模式时可设为 `False`，跳过噪声生成。 |
 | `exp_noise` | `torch.Tensor` 或 `None` | 与本地 logits 或汇聚后的 `logits_out` 同形状；`torch.float32` | `None` | 输入设备上的正指数分布样本，列步长为 1；随机数序列由调用方管理。 |
-| `softcap` | `float` 或 `None` | — | `None` | 可选 logit softcap，在舍入后计算 `tanh(value / softcap) * softcap` 并再次舍入到 `step_dtype`。 |
+| `softcap` | `float` 或 `None` | — | `None` | 可选有限正数 logit softcap，在舍入后计算 `tanh(value / softcap) * softcap` 并再次舍入到 `step_dtype`。`None` 表示禁用；`0`、负数、`NaN` 和 `inf` 将抛出 `ValueError`。 |
 | `vocab_limit` | `int` 或 `None` | — | `None` | 可选全局词表上界（不含）；全局列号 `vocab_start + col >= vocab_limit` 的位置被设为 `-inf`。 |
 | `impl` | `str` | — | `"auto"` | 可选 `"auto"`、`"triton"` 或 `"torch_native"`。 |
 

@@ -1,5 +1,7 @@
 """Torch implementation of DSpark Markov sampling, adapted from SGLang."""
 
+import math
+
 import torch
 
 
@@ -104,7 +106,18 @@ def markov_sample_step_torch(
     )
     value[:, :width] += bias.float()
     value = value.to(step_dtype).float()
-    if softcap is not None and softcap > 0:
+    if softcap is not None:
+        if (
+            isinstance(softcap, bool)
+            or not isinstance(softcap, (int, float))
+            or not math.isfinite(softcap)
+            or softcap <= 0
+        ):
+            raise ValueError(
+                "softcap must be None (disabled) or a finite positive number, "
+                f"got {softcap!r}"
+            )
+        softcap = float(softcap)
         value = (torch.tanh(value / softcap) * softcap).to(step_dtype).float()
     if vocab_limit is not None:
         columns = vocab_start + torch.arange(value.shape[1], device=value.device)

@@ -62,7 +62,7 @@ the selected backend; the table describes the implementation requirements.
 | `logits_out` | `torch.Tensor` or `None` | `[B, P]` locally, `[B, V_global]` when gathered; `step_dtype` | `None` | Optional output buffer mutated in place with rounded logits; unit column stride. |
 | `has_sampled_rows` | `bool` or `None` | - | `None` | Set to `False` only when every row is greedy; skips noise generation. |
 | `exp_noise` | `torch.Tensor` or `None` | Same shape as local logits, or gathered `logits_out`; `torch.float32` | `None` | Positive precomputed exponential samples on the input device, with unit column stride. The caller owns the RNG sequence. |
-| `softcap` | `float` or `None` | - | `None` | Optional logit softcap applied after rounding: `tanh(value / softcap) * softcap`, re-rounded to `step_dtype`. |
+| `softcap` | `float` or `None` | - | `None` | Optional finite positive logit softcap applied after rounding: `tanh(value / softcap) * softcap`, re-rounded to `step_dtype`. `None` disables softcapping; `0`, negative, `NaN`, and `inf` raise `ValueError`. |
 | `vocab_limit` | `int` or `None` | - | `None` | Optional exclusive global vocabulary upper bound; columns with `vocab_start + col >= vocab_limit` are masked to `-inf`. |
 | `impl` | `str` | - | `"auto"` | `"auto"`, `"triton"`, or `"torch_native"`. |
 
