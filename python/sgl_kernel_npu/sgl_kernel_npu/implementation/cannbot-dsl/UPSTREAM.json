@@ -28,7 +28,7 @@
     {
       "path": "samples/attention/quant_lightning_indexer/quant_lightning_indexer.py",
       "file": "indexer/quant_lightning_indexer.py",
-      "sha256": "9f521cb2671de55306c9dba29676f40bf268c44c663617f9152697715ea098c7",
+      "sha256": "264c853de8c2a933abc4da5fbd2240165343a04cb0f881cbe034df63b35e97cb",
       "upstream_sha256": "e2dd446eabc64b051f2568aaf114eb91dc93bb807a5a60efd2b0df9a7faaecae"
     },
     {
@@ -67,6 +67,10 @@
         "indexer/quant_sparse_lightning_indexer_metadata.py"
       ],
       "description": "Align attention/indexer domains and apply repository formatting and local spelling annotations; executable AST is unchanged apart from import ordering."
+    },
+    {
+      "file": "indexer/quant_lightning_indexer.py",
+      "description": "Load DMA TopK page-order seeds through MTE2 before reading the score words."
     }
   ]
 }

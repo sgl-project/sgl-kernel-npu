@@ -5063,8 +5063,15 @@ class DmaTopKSelectPreprocessor(TopKSelectPreprocessor):
         num_pages = (
             length + DMA_TOPK_SELECT_PAGE_SIZE - 1
         ) // DMA_TOPK_SELECT_PAGE_SIZE
-        low = dtypes.uint32(gm_keys[row, 0])
-        high = dtypes.uint32(gm_keys[row, 1])
+        # Read the seed through MTE2, like the pages that follow. Scalar GM
+        # loads can see stale keys when the score workspace is reused. One
+        # 32-byte DMA block covers both uint16 seed words.
+        seed_target = self.input_slots.next_write()
+        mem_copy(seed_target[0:1, 0:16], gm_keys[row : row + 1, 0:16])
+        seed_source = self.input_slots.next_read()
+        vec_sync_all()
+        low = dtypes.uint32(seed_source[0, 0])
+        high = dtypes.uint32(seed_source[0, 1])
         seed0 = (low ^ dtypes.uint32(length)) % dtypes.uint32(65536)
         seed1 = (
             (high ^ dtypes.uint32(length) // dtypes.uint32(65536))
