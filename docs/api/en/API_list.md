@@ -198,6 +198,8 @@
 | [flash_prefill_bnsd_indexer](operators/indexer/flash_prefill_bnsd_indexer.md) | `triton`, `torch_native` |
 | [flash_prefill_bnsd_with_topk_idx](operators/indexer/flash_prefill_bnsd_with_topk_idx.md) | `triton`, `torch_native` |
 | [swiglu_oai_quant](operators/activation/swiglu_oai_quant.md) | `triton`, `torch_native` |
+| [fused_indexer_q_rope_hadamard_quant](operators/indexer/fused_indexer_q_rope_hadamard_quant.md) | `triton`, `torch_native` |
+| [fused_indexer_k_norm_rope_hadamard_quant](operators/indexer/fused_indexer_k_norm_rope_hadamard_quant.md) | `triton`, `torch_native` |
 
 ## Batch-invariant operators
 
