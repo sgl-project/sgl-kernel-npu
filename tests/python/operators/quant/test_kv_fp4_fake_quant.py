@@ -12,6 +12,7 @@ from sgl_kernel_npu.operators.quant import (
     fake_quant_compressed_kv_pair,
 )
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
 from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
