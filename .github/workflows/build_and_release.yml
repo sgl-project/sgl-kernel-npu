@@ -12,6 +12,7 @@ on:
       - .github/workflows/build_and_release.yml
       - config.ini
       - build.sh
+
 jobs:
   build-and-release:
     defaults:
@@ -27,7 +28,7 @@ jobs:
         cann_version: ['9.3.0', '9.2.0']
         include:
           - cann_version: '9.3.0'
-            image_version: '9.3.0.P250'
+            image_version: '9.3.0.P252'
           - cann_version: '9.2.0'
             image_version: '9.2.0'
           - arch: x86_64
@@ -71,13 +72,7 @@ jobs:
             export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH}:${ASCEND_HOME_PATH}/\$(arch)-linux/devlib &&
             python3 setup.py --arch-version 3510 --ops all --artifact wheel
           "
-      - name: Build Attentions
-        run: |
-          env -i PATH="${PATH}" bash --login -c "
-            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
-            ./build.sh -a attentions
-          "
-
+    
       - name: Build Torch-Memory-Saver
         run: |
           env -i PATH="${PATH}" bash --login -c "
@@ -86,7 +81,7 @@ jobs:
           "
 
       - name: Build DeepEP for a3
-        if: matrix.npu_hardware == 'a3'
+        if: matrix.npu_hardware == 'a3' && matrix.cann_version == '9.2.0'
         run: |
           env -i PATH="${PATH}" bash --login -c "
             export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
@@ -94,7 +89,7 @@ jobs:
           "
 
       - name: Build DeepEP for 950
-        if: matrix.npu_hardware == '950'
+        if: matrix.npu_hardware == '950' && matrix.cann_version == '9.2.0'
         run: |
           env -i PATH="${PATH}" bash --login -c "
             export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
