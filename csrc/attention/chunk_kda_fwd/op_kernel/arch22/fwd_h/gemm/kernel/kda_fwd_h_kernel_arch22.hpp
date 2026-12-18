@@ -371,25 +371,19 @@ public:
 
         constexpr uint32_t MAX_K_ROWS = 64;
         constexpr uint32_t ACCUM_OFFSET = 0;
-        constexpr uint32_t WEIGHT_BROADCAST_OFFSET = 32 * 1024;
-        constexpr uint32_t WEIGHT_INPUT_OFFSET = 64 * 1024;
-        constexpr uint32_t WEIGHT_FLOAT_OFFSET = 65 * 1024;
-        constexpr uint32_t V_INPUT_OFFSET = 66 * 1024;
-        constexpr uint32_t V_FLOAT_OFFSET = 67 * 1024;
-        constexpr uint32_t PRODUCT_OFFSET = 68 * 1024;
-        constexpr uint32_t BROADCAST_SCRATCH_OFFSET = 96 * 1024;
+        constexpr uint32_t WEIGHT_INPUT_OFFSET = 32 * 1024;
+        constexpr uint32_t WEIGHT_FLOAT_OFFSET = 33 * 1024;
+        constexpr uint32_t V_INPUT_OFFSET = 34 * 1024;
+        constexpr uint32_t V_FLOAT_OFFSET = 35 * 1024;
+        constexpr uint32_t PRODUCT_OFFSET = 36 * 1024;
 
         AscendC::LocalTensor<float> accumUb = resource.ubBuf.template GetBufferByByte<float>(ACCUM_OFFSET);
-        AscendC::LocalTensor<float> weightBroadcastUb =
-            resource.ubBuf.template GetBufferByByte<float>(WEIGHT_BROADCAST_OFFSET);
         AscendC::LocalTensor<ElementK> weightInputUb =
             resource.ubBuf.template GetBufferByByte<ElementK>(WEIGHT_INPUT_OFFSET);
         AscendC::LocalTensor<float> weightFloatUb = resource.ubBuf.template GetBufferByByte<float>(WEIGHT_FLOAT_OFFSET);
         AscendC::LocalTensor<ElementV> vInputUb = resource.ubBuf.template GetBufferByByte<ElementV>(V_INPUT_OFFSET);
         AscendC::LocalTensor<float> vFloatUb = resource.ubBuf.template GetBufferByByte<float>(V_FLOAT_OFFSET);
         AscendC::LocalTensor<float> productUb = resource.ubBuf.template GetBufferByByte<float>(PRODUCT_OFFSET);
-        AscendC::LocalTensor<uint8_t> broadcastScratchUb =
-            resource.ubBuf.template GetBufferByByte<uint8_t>(BROADCAST_SCRATCH_OFFSET);
 
         AscendC::ResetMask();
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventId);
@@ -407,20 +401,19 @@ public:
                 AscendC::Cast(weightFloatUb, weightInputUb, AscendC::RoundMode::CAST_NONE, kHeadDim);
                 AscendC::Cast(vFloatUb, vInputUb, AscendC::RoundMode::CAST_NONE, offsets.vBlockDim);
                 AscendC::PipeBarrier<PIPE_V>();
-
-                uint32_t dstShape[2] = {rowCount, offsets.vBlockDim};
-                uint32_t srcShape[2] = {rowCount, 1};
-                AscendC::Broadcast<float, 2, 1>(weightBroadcastUb, weightFloatUb[kTileStart], dstShape, srcShape,
-                                                broadcastScratchUb);
-                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::SetFlag<AscendC::HardEvent::V_S>(eventId);
+                AscendC::WaitFlag<AscendC::HardEvent::V_S>(eventId);
 
                 for (uint32_t localRow = 0; localRow < rowCount; ++localRow) {
                     uint32_t rowOffset = localRow * offsets.vBlockDim;
-                    AscendC::Mul<float>(productUb, vFloatUb, weightBroadcastUb[rowOffset], offsets.vBlockDim);
+                    float weightVal = weightFloatUb.GetValue(kTileStart + localRow);
+                    AscendC::Muls<float>(productUb, vFloatUb, weightVal, offsets.vBlockDim);
                     AscendC::PipeBarrier<PIPE_V>();
                     AscendC::Add<float>(accumUb[rowOffset], accumUb[rowOffset], productUb, offsets.vBlockDim);
                     AscendC::PipeBarrier<PIPE_V>();
                 }
+                AscendC::SetFlag<AscendC::HardEvent::S_V>(eventId);
+                AscendC::WaitFlag<AscendC::HardEvent::S_V>(eventId);
                 AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventId);
                 AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventId);
             }
@@ -519,8 +512,6 @@ public:
             for (uint32_t waveIdx = 0; waveIdx < taskWaveCount; ++waveIdx) {
                 BlockMmadWH blockMmadWH(resource);
                 BlockMmadKV blockMmadKV(resource);
-                BlockMmadWH blockMmadWHTail(resource);
-                BlockMmadKV blockMmadKVTail(resource);
                 AscendC::SyncAll<false>();
                 cubeBlockScheduler.InitTaskWave(waveIdx);
                 uint32_t currStage = 0;  // 0: C1, 1: C2
@@ -528,6 +519,7 @@ public:
                     if (currStage == 0) {
                         /* C1: v_work = w @ h[i] */
                         cubeBlockScheduler.InitTasks();
+                        blockMmadWH.preSetFlags();
                         for (uint32_t i = 0; i < PING_PONG_STAGES; ++i) {
                             uint32_t streamId = cubeBlockScheduler.GetStreamId(i);
                             const auto &stream = cubeBlockScheduler.GetStream(i);
@@ -555,20 +547,14 @@ public:
                                 GetTile(tensorH, tla::MakeCoord(0, 0), tla::MakeShape(cube1Shape.k(), cube1Shape.n()));
                             auto tensorBlockV =
                                 GetTile(tensorV, tla::MakeCoord(0, 0), tla::MakeShape(cube1Shape.m(), cube1Shape.n()));
-                            if (cube1Offsets.blockTokens < chunkSize) {
-                                blockMmadWHTail.preSetFlags();
-                                blockMmadWHTail(tensorBlockW, tensorBlockH, tensorBlockV, cube1Shape, EmptyClass{},
-                                                true);
-                                blockMmadWHTail.finalWaitFlags();
-                            } else {
-                                blockMmadWH.preSetFlags();
-                                blockMmadWH(tensorBlockW, tensorBlockH, tensorBlockV, cube1Shape);
-                                blockMmadWH.finalWaitFlags();
-                            }
+                            blockMmadWH(tensorBlockW, tensorBlockH, tensorBlockV, cube1Shape, EmptyClass{},
+                                        cube1Offsets.blockTokens < chunkSize);
                             Arch::CrossCoreSetFlag<0x2, PIPE_FIX>(cubeBlockScheduler.cube1Done[streamId]);
                         }
+                        blockMmadWH.finalWaitFlags();
                     } else {
                         /* C2: h[i+1] = k.T @ v_work */
+                        blockMmadKV.preSetFlags();
                         for (uint32_t i = 0; i < PING_PONG_STAGES; ++i) {
                             uint32_t streamId = cubeBlockScheduler.GetStreamId(i);
                             const auto &stream = cubeBlockScheduler.GetStream(i);
@@ -596,19 +582,12 @@ public:
                                                                 tla::MakeShape(cube2Shape.k(), cube2Shape.n()));
                                 auto tensorBlockHwork = GetTile(tensorHwork, tla::MakeCoord(0, 0),
                                                                 tla::MakeShape(cube2Shape.m(), cube2Shape.n()));
-                                if (cube2Offsets.blockTokens < chunkSize) {
-                                    blockMmadKVTail.preSetFlags();
-                                    blockMmadKVTail(tensorBlockK, tensorBlockVwork, tensorBlockHwork, cube2Shape,
-                                                    EmptyClass{}, true);
-                                    blockMmadKVTail.finalWaitFlags();
-                                } else {
-                                    blockMmadKV.preSetFlags();
-                                    blockMmadKV(tensorBlockK, tensorBlockVwork, tensorBlockHwork, cube2Shape);
-                                    blockMmadKV.finalWaitFlags();
-                                }
+                                blockMmadKV(tensorBlockK, tensorBlockVwork, tensorBlockHwork, cube2Shape, EmptyClass{},
+                                            cube2Offsets.blockTokens < chunkSize);
                             }
                             Arch::CrossCoreSetFlag<0x2, PIPE_FIX>(cubeBlockScheduler.cube2Done[streamId]);
                         }
+                        blockMmadKV.finalWaitFlags();
                     }
                     currStage ^= 0x01;
                 }
