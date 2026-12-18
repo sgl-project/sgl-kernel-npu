@@ -72,7 +72,7 @@ jobs:
             export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH}:${ASCEND_HOME_PATH}/\$(arch)-linux/devlib &&
             python3 setup.py --arch-version 3510 --ops all --artifact wheel
           "
-    
+
       - name: Build Torch-Memory-Saver
         run: |
           env -i PATH="${PATH}" bash --login -c "
