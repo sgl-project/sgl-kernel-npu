@@ -71,6 +71,8 @@ public:
                                         const RunInfo &runInfo);
     __aicore__ inline void CopyInKv(int64_t &mte2Size, int64_t mte3Size, int64_t mergeMte3Idx, int64_t realS2Idx1,
                                     int64_t realS2Idx2, const RunInfo &runInfo);
+    __aicore__ inline void DequantAndStoreInt8Batch(uint32_t rows, int64_t s2GmStartOffset, int64_t mte3Offset,
+                                                    uint32_t pingPong, const RunInfo &runInfo);
     __aicore__ inline void CopyOutMrgeResult(int64_t mte2Size, int64_t mte3Size, int64_t s2StartGmOffset,
                                              int64_t mergeMte3Idx, const RunInfo &runInfo);
     __aicore__ inline void SetInfInBlk(const LocalTensor<T> &mmResUb, uint32_t dealRowCount, uint32_t columnCount,
@@ -145,6 +147,7 @@ private:
     static constexpr SFA_LAYOUT KV_LAYOUT_T = SFAT::kvLayout;
 
     static constexpr uint64_t MERGE_CACHE_GM_BUF_NUM = 4;
+    static constexpr uint32_t kS2WorkspaceStride = 544U;
     static constexpr uint64_t SYNC_INPUT_BUF1_FLAG = 2;
     static constexpr uint64_t SYNC_INPUT_BUF1_PONG_FLAG = 3;
     static constexpr uint64_t SYNC_INPUT_BUF2_FLAG = 4;
@@ -152,14 +155,15 @@ private:
     static constexpr uint64_t SYNC_OUTPUT_BUF1_FLAG = 4;
     static constexpr uint64_t SYNC_OUTPUT_BUF2_FLAG = 5;
     static constexpr uint64_t SYNC_INPUT_V0BUF_FLAG = 6;
-    static constexpr uint32_t INPUT1_BUFFER_OFFSET = ConstInfo::BUFFER_SIZE_BYTE_32K;
+    static constexpr uint32_t INPUT1_BUFFER_OFFSET = 34816U;  // 16 * 544 * sizeof(float) = 34 KiB (for tail-absorb)
     static constexpr uint32_t SOFTMAX_TMP_BUFFER_OFFSET = ConstInfo::BUFFER_SIZE_BYTE_1K;
-    static constexpr uint32_t BASE_BLOCK_MAX_ELEMENT_NUM = ConstInfo::BUFFER_SIZE_BYTE_32K / sizeof(T);  // 32768/4=8096
-    static constexpr uint32_t BLOCK_ELEMENT_NUM = BYTE_BLOCK / sizeof(T);                                // 32/4=8
+    static constexpr uint32_t BASE_BLOCK_MAX_ELEMENT_NUM = INPUT1_BUFFER_OFFSET / sizeof(T);  // 34816/4=8704
+    static constexpr uint32_t BLOCK_ELEMENT_NUM = BYTE_BLOCK / sizeof(T);                     // 32/4=8
     static constexpr T FLOAT_E_SCALAR = 8388608;
     static constexpr T LN2 = 0.6931471805599453094172;
     static constexpr T RECIP_OF_LN2 = 1 / LN2;
     static constexpr T SOFTMAX_MIN_NUM = -2e38;
+    static constexpr uint32_t kSoftmaxTilingCacheSlots = 2U;
 
     const __gm__ SparseFlashAttentionTilingDataMla *__restrict tilingData;
 
@@ -172,11 +176,12 @@ private:
     int64_t kvBlockMask_ = 0;
     uint32_t cachedBlkBatchIdx_ = UINT32_MAX;
     uint32_t cachedBlkCount_ = 0U;
-    uint32_t lastSoftmaxRow_ = 0U;
-    uint32_t lastSoftmaxCol_ = 0U;
-    uint32_t lastSoftmaxActCol_ = 0U;
-    uint32_t lastSoftmaxTmpSize_ = 0U;
-    SoftMaxTiling cachedSoftmaxTiling_{};
+    uint32_t lastSoftmaxRow_[kSoftmaxTilingCacheSlots] = {0U, 0U};
+    uint32_t lastSoftmaxCol_[kSoftmaxTilingCacheSlots] = {0U, 0U};
+    uint32_t lastSoftmaxActCol_[kSoftmaxTilingCacheSlots] = {0U, 0U};
+    uint32_t lastSoftmaxTmpSize_[kSoftmaxTilingCacheSlots] = {0U, 0U};
+    uint32_t nextSoftmaxCacheSlot_ = 0U;
+    SoftMaxTiling cachedSoftmaxTiling_[kSoftmaxTilingCacheSlots]{};
 
     GlobalTensor<int32_t> mm2ResInt32Gm;
     GlobalTensor<MM1_OUT_T> mm1ResGm;
@@ -243,8 +248,8 @@ private:
 template <typename SFAT>
 __aicore__ inline void SFAVectorService<SFAT>::InitBuffers(TPipe *pipe)
 {
-    pipe->InitBuffer(inputBuff1, ConstInfo::BUFFER_SIZE_BYTE_32K * 2);  // 2:pingpong
-    pipe->InitBuffer(inputBuff2, ConstInfo::BUFFER_SIZE_BYTE_8K * 2);   // 2:pingpong
+    pipe->InitBuffer(inputBuff1, INPUT1_BUFFER_OFFSET * 2);            // 2:pingpong (34K * 2 = 68K)
+    pipe->InitBuffer(inputBuff2, ConstInfo::BUFFER_SIZE_BYTE_8K * 2);  // 2:pingpong
     pipe->InitBuffer(outputBuff1, ConstInfo::BUFFER_SIZE_BYTE_32K);
     pipe->InitBuffer(outputBuff2, ConstInfo::BUFFER_SIZE_BYTE_4K);
 
@@ -608,17 +613,26 @@ __aicore__ inline void SFAVectorService<SFAT>::SoftmaxFlashV2Compute(const RunIn
     if (actualColumnCount != 0) {
         uint32_t tmpSize = softmaxTmpUb.GetSize();
         SoftMaxShapeInfo srcShape{dealRowCount, columnCount, dealRowCount, actualColumnCount};
-        if (dealRowCount != lastSoftmaxRow_ || columnCount != lastSoftmaxCol_ ||
-            actualColumnCount != lastSoftmaxActCol_ || tmpSize != lastSoftmaxTmpSize_) {
-            cachedSoftmaxTiling_ = SoftMaxFlashV2TilingFunc(srcShape, sizeof(T), sizeof(T), tmpSize, true, false);
-            lastSoftmaxRow_ = dealRowCount;
-            lastSoftmaxCol_ = columnCount;
-            lastSoftmaxActCol_ = actualColumnCount;
-            lastSoftmaxTmpSize_ = tmpSize;
+        uint32_t slot = kSoftmaxTilingCacheSlots;
+        if (dealRowCount == lastSoftmaxRow_[0] && columnCount == lastSoftmaxCol_[0] &&
+            actualColumnCount == lastSoftmaxActCol_[0] && tmpSize == lastSoftmaxTmpSize_[0]) {
+            slot = 0U;
+        } else if (dealRowCount == lastSoftmaxRow_[1] && columnCount == lastSoftmaxCol_[1] &&
+                   actualColumnCount == lastSoftmaxActCol_[1] && tmpSize == lastSoftmaxTmpSize_[1]) {
+            slot = 1U;
+        } else {
+            slot = nextSoftmaxCacheSlot_;
+            nextSoftmaxCacheSlot_ ^= 1U;
+            cachedSoftmaxTiling_[slot] = SoftMaxFlashV2TilingFunc(srcShape, sizeof(T), sizeof(T), tmpSize, true, false);
+            lastSoftmaxRow_[slot] = dealRowCount;
+            lastSoftmaxCol_[slot] = columnCount;
+            lastSoftmaxActCol_[slot] = actualColumnCount;
+            lastSoftmaxTmpSize_[slot] = tmpSize;
         }
         SoftmaxFlashV2<T, true, true, false, false, SFA_SOFTMAX_FLASHV2_CFG_WITHOUT_BRC>(
             mmResUb, softmaxSumUb[softmaxOutOffset], softmaxMaxUb[softmaxOutOffset], mmResUb,
-            softmaxExpUb[softmaxOutOffset], inSumTensor, inMaxTensor, softmaxTmpUb, cachedSoftmaxTiling_, srcShape);
+            softmaxExpUb[softmaxOutOffset], inSumTensor, inMaxTensor, softmaxTmpUb, cachedSoftmaxTiling_[slot],
+            srcShape);
     } else {
         uint32_t dealRowCountAlign = SFAAlign(dealRowCount, FP32_BLOCK_ELEMENT_NUM);
         DataCopy(softmaxSumUb[softmaxOutOffset], inSumTensor, dealRowCountAlign);
@@ -1114,6 +1128,79 @@ __aicore__ inline void SFAVectorService<SFAT>::CopyInKv(int64_t &mte2Size, int64
 }
 
 template <typename SFAT>
+__aicore__ inline void SFAVectorService<SFAT>::DequantAndStoreInt8Batch(uint32_t rows, int64_t s2GmStartOffset,
+                                                                        int64_t mte3Offset, uint32_t pingPong,
+                                                                        const RunInfo &runInfo)
+{
+    // Single-pass 16-row INT8 dequant:
+    //   inputBuff1[pingPong][0..16KB)     : packed INT8 rows (<= 16 * 672 = 10.75 KB)
+    //   inputBuff1[pingPong][16KB..32KB)  : widened FP16 -> output BF16 latent (16 * 512 * 2 = 16 KB)
+    //   tmpBuff1 (32 KB)                  : FP32 scratch (16 * 512 * 4 = 32 KB)
+    WaitFlag<AscendC::HardEvent::MTE2_V>(pingPong);
+    constexpr uint32_t latentDim = kSfaPackedKvLatentDim;
+    constexpr uint32_t tile = kSfaPackedKvQuantBlockSize;
+    const uint32_t totalElems = rows * latentDim;
+    auto packed = inputBuff1.Get<int8_t>()[pingPong * INPUT1_BUFFER_OFFSET];
+    auto widened =
+        inputBuff1.Get<half>()[(pingPong * INPUT1_BUFFER_OFFSET + ConstInfo::BUFFER_SIZE_BYTE_16K) / sizeof(half)];
+    LocalTensor<KV_T> latent =
+        inputBuff1.Get<KV_T>()[(pingPong * INPUT1_BUFFER_OFFSET + ConstInfo::BUFFER_SIZE_BYTE_16K) / sizeof(KV_T)];
+    LocalTensor<KV_T> rope = ropeMergUb_[pingPong * kMergeRows * kSfaPackedKvRopeDim];
+    auto scratch = tmpBuff1.Get<float>();
+    // The first 8 KiB of inputBuff2 contain the two RoPE tiles.
+    auto broadcastScales = inputBuff2.Get<float>()[ConstInfo::BUFFER_SIZE_BYTE_8K / sizeof(float)];
+    auto scaleRows = broadcastScales[1280];
+    for (uint32_t offset = 0; offset < latentDim; offset += tile) {
+        Cast(widened[offset], packed[offset], RoundMode::CAST_NONE, tile, static_cast<uint8_t>(rows),
+             {1, 1, latentDim * sizeof(half) / BYTE_BLOCK, kPackedStride / BYTE_BLOCK});
+    }
+    const uint32_t rowBytes = kPackedKvRowBytes;
+    auto scale = packed[rowBytes - kSfaPackedKvScaleBytes].template ReinterpretCast<float>();
+    const DataCopyParams scaleCopy{static_cast<uint16_t>(rows), 1, kPackedStride / BYTE_BLOCK - 1, 0};
+    DataCopy(scaleRows, scale, scaleCopy);
+    PipeBarrier<PIPE_V>();
+    Brcb(broadcastScales, scaleRows, static_cast<uint8_t>(rows), {1, 4});
+    PipeBarrier<PIPE_V>();
+
+    Cast(scratch, widened, RoundMode::CAST_NONE, totalElems);
+    PipeBarrier<PIPE_V>();
+    for (uint32_t tileIdx = 0; tileIdx < latentDim / tile; ++tileIdx) {
+        const uint32_t tileOff = tileIdx * tile;
+        const uint32_t scaleOff = tileIdx * 8U;
+        Mul(scratch[tileOff], scratch[tileOff], broadcastScales[scaleOff], FP32_REPEAT_ELEMENT_NUM,
+            static_cast<uint8_t>(rows), {1, 1, 0, 64, 64, 4});
+        Mul(scratch[tileOff + FP32_REPEAT_ELEMENT_NUM], scratch[tileOff + FP32_REPEAT_ELEMENT_NUM],
+            broadcastScales[scaleOff], FP32_REPEAT_ELEMENT_NUM, static_cast<uint8_t>(rows), {1, 1, 0, 64, 64, 4});
+    }
+    PipeBarrier<PIPE_V>();
+    Cast(latent, scratch, RoundMode::CAST_RINT, totalElems);
+    if constexpr (HAS_ROPE) {
+        auto inputRope = packed[latentDim].template ReinterpretCast<KV_T>();
+        Copy(rope, inputRope, kSfaPackedKvRopeDim, static_cast<uint8_t>(rows),
+             {1, 1, kSfaPackedKvRopeDim * sizeof(KV_T) / BYTE_BLOCK, kPackedStride / BYTE_BLOCK});
+    }
+    SetFlag<AscendC::HardEvent::V_MTE3>(pingPong);
+    WaitFlag<AscendC::HardEvent::V_MTE3>(pingPong);
+
+    DataCopyExtParams dataCopyParams;
+    dataCopyParams.blockCount = rows;
+    dataCopyParams.blockLen = constInfo.headDim * sizeof(KV_T);
+    dataCopyParams.srcStride = 0;
+    dataCopyParams.dstStride = 0;
+
+    DataCopyPad(kvMergeGm_[runInfo.loop % 4 * kS2WorkspaceStride * kKvMergeHeadStride +
+                           (s2GmStartOffset + mte3Offset) * constInfo.headDim],
+                latent, dataCopyParams);
+    if constexpr (HAS_ROPE) {
+        dataCopyParams.blockLen = constInfo.headDimRope * sizeof(KV_T);
+        DataCopyPad(
+            kvMergeGm_[runInfo.loop % 4 * kS2WorkspaceStride * kKvMergeHeadStride +
+                       kS2WorkspaceStride * constInfo.headDim + (s2GmStartOffset + mte3Offset) * constInfo.headDimRope],
+            rope, dataCopyParams);
+    }
+}
+
+template <typename SFAT>
 __aicore__ inline void SFAVectorService<SFAT>::CopyOutMrgeResult(int64_t mte2Size, int64_t mte3Size,
                                                                  int64_t s2GmStartOffset, int64_t mergeMte3Idx,
                                                                  const RunInfo &runInfo)
@@ -1126,71 +1213,8 @@ __aicore__ inline void SFAVectorService<SFAT>::CopyOutMrgeResult(int64_t mte2Siz
     LocalTensor<KV_T> latent = kvMergUb_[pingPong * kMergeRows * kSfaPackedKvLatentDim];
     LocalTensor<KV_T> rope = ropeMergUb_[pingPong * kMergeRows * kSfaPackedKvRopeDim];
     if constexpr (kInt8Kv) {
-        // Single-pass 16-row INT8 dequant:
-        //   inputBuff1[pingPong][0..16KB)     : packed INT8 rows (<= 16 * 672 = 10.75 KB)
-        //   inputBuff1[pingPong][16KB..32KB) : widened FP16 -> output BF16 latent (16 * 512 * 2 = 16 KB)
-        //   tmpBuff1 (32 KB)                 : FP32 scratch (16 * 512 * 4 = 32 KB)
-        SetFlag<AscendC::HardEvent::MTE2_V>(0);
-        WaitFlag<AscendC::HardEvent::MTE2_V>(0);
-        constexpr uint32_t latentDim = kSfaPackedKvLatentDim;
-        constexpr uint32_t tile = kSfaPackedKvQuantBlockSize;
-        const uint32_t totalElems = rows * latentDim;
-        auto packed = inputBuff1.Get<int8_t>()[pingPong * INPUT1_BUFFER_OFFSET];
-        auto widened =
-            inputBuff1.Get<half>()[(pingPong * INPUT1_BUFFER_OFFSET + ConstInfo::BUFFER_SIZE_BYTE_16K) / sizeof(half)];
-        latent =
-            inputBuff1.Get<KV_T>()[(pingPong * INPUT1_BUFFER_OFFSET + ConstInfo::BUFFER_SIZE_BYTE_16K) / sizeof(KV_T)];
-        auto scratch = tmpBuff1.Get<float>();
-        // The first 8 KiB of inputBuff2 contain the two RoPE tiles.
-        auto broadcastScales = inputBuff2.Get<float>()[ConstInfo::BUFFER_SIZE_BYTE_8K / sizeof(float)];
-        auto scaleRows = broadcastScales[1280];
-        for (uint32_t offset = 0; offset < latentDim; offset += tile) {
-            Cast(widened[offset], packed[offset], RoundMode::CAST_NONE, tile, static_cast<uint8_t>(rows),
-                 {1, 1, latentDim * sizeof(half) / BYTE_BLOCK, kPackedStride / BYTE_BLOCK});
-        }
-        const uint32_t rowBytes = kPackedKvRowBytes;
-        auto scale = packed[rowBytes - kSfaPackedKvScaleBytes].template ReinterpretCast<float>();
-        const DataCopyParams scaleCopy{static_cast<uint16_t>(rows), 1, kPackedStride / BYTE_BLOCK - 1, 0};
-        DataCopy(scaleRows, scale, scaleCopy);
-        PipeBarrier<PIPE_V>();
-        Brcb(broadcastScales, scaleRows, static_cast<uint8_t>(rows), {1, 4});
-        PipeBarrier<PIPE_V>();
-
-        Cast(scratch, widened, RoundMode::CAST_NONE, totalElems);
-        PipeBarrier<PIPE_V>();
-        for (uint32_t tileIdx = 0; tileIdx < latentDim / tile; ++tileIdx) {
-            const uint32_t tileOff = tileIdx * tile;
-            const uint32_t scaleOff = tileIdx * 8U;
-            Mul(scratch[tileOff], scratch[tileOff], broadcastScales[scaleOff], FP32_REPEAT_ELEMENT_NUM,
-                static_cast<uint8_t>(rows), {1, 1, 0, 64, 64, 4});
-            Mul(scratch[tileOff + FP32_REPEAT_ELEMENT_NUM], scratch[tileOff + FP32_REPEAT_ELEMENT_NUM],
-                broadcastScales[scaleOff], FP32_REPEAT_ELEMENT_NUM, static_cast<uint8_t>(rows), {1, 1, 0, 64, 64, 4});
-        }
-        PipeBarrier<PIPE_V>();
-        Cast(latent, scratch, RoundMode::CAST_RINT, totalElems);
-        if constexpr (HAS_ROPE) {
-            auto inputRope = packed[latentDim].template ReinterpretCast<KV_T>();
-            Copy(rope, inputRope, kSfaPackedKvRopeDim, static_cast<uint8_t>(rows),
-                 {1, 1, kSfaPackedKvRopeDim * sizeof(KV_T) / BYTE_BLOCK, kPackedStride / BYTE_BLOCK});
-        }
-        SetFlag<AscendC::HardEvent::V_MTE3>(0);
-        WaitFlag<AscendC::HardEvent::V_MTE3>(0);
-
-        DataCopyExtParams dataCopyParams;
-        dataCopyParams.blockCount = rows;
-        dataCopyParams.blockLen = constInfo.headDim * sizeof(KV_T);
-        dataCopyParams.srcStride = 0;
-        dataCopyParams.dstStride = 0;
-
-        DataCopyPad(
-            kvMergeGm_[runInfo.loop % 4 * 512 * kKvMergeHeadStride + (s2GmStartOffset + mte3Size) * constInfo.headDim],
-            latent, dataCopyParams);
-        if constexpr (HAS_ROPE) {
-            dataCopyParams.blockLen = constInfo.headDimRope * sizeof(KV_T);
-            DataCopyPad(kvMergeGm_[runInfo.loop % 4 * 512 * kKvMergeHeadStride + 512 * 512 +
-                                   (s2GmStartOffset + mte3Size) * constInfo.headDimRope],
-                        rope, dataCopyParams);
-        }
+        SetFlag<AscendC::HardEvent::MTE2_V>(pingPong);
+        DequantAndStoreInt8Batch(rows, s2GmStartOffset, mte3Size, pingPong, runInfo);
     } else {
         SetFlag<AscendC::HardEvent::MTE2_MTE3>(0);
         WaitFlag<AscendC::HardEvent::MTE2_MTE3>(0);
@@ -1201,13 +1225,14 @@ __aicore__ inline void SFAVectorService<SFAT>::CopyOutMrgeResult(int64_t mte2Siz
         dataCopyParams.srcStride = 0;
         dataCopyParams.dstStride = 0;
 
-        DataCopyPad(
-            kvMergeGm_[runInfo.loop % 4 * 512 * kKvMergeHeadStride + (s2GmStartOffset + mte3Size) * constInfo.headDim],
-            latent, dataCopyParams);
+        DataCopyPad(kvMergeGm_[runInfo.loop % 4 * kS2WorkspaceStride * kKvMergeHeadStride +
+                               (s2GmStartOffset + mte3Size) * constInfo.headDim],
+                    latent, dataCopyParams);
 
         if constexpr (HAS_ROPE) {
             dataCopyParams.blockLen = constInfo.headDimRope * sizeof(KV_T);
-            DataCopyPad(kvMergeGm_[runInfo.loop % 4 * 512 * kKvMergeHeadStride + 512 * 512 +
+            DataCopyPad(kvMergeGm_[runInfo.loop % 4 * kS2WorkspaceStride * kKvMergeHeadStride +
+                                   kS2WorkspaceStride * constInfo.headDim +
                                    (s2GmStartOffset + mte3Size) * constInfo.headDimRope],
                         rope, dataCopyParams);
         }
@@ -1294,6 +1319,11 @@ __aicore__ inline void SFAVectorService<SFAT>::MergeKv(const RunInfo &runInfo)
             const uint32_t topkStartU = static_cast<uint32_t>(topkIdxStart);
             const uint32_t spCountU = constInfo.sparseBlockCount;
 
+            bool hasPending = false;
+            uint32_t pendingPingPong = 0U;
+            uint32_t pendingRows = 0U;
+            int64_t pendingMte3Offset = 0;
+
             for (uint32_t batchStart = static_cast<uint32_t>(s2GmStartOffset); batchStart < limitU;
                  batchStart += kInt8MergeRows) {
                 const uint32_t batchEnd =
@@ -1376,15 +1406,28 @@ __aicore__ inline void SFAVectorService<SFAT>::MergeKv(const RunInfo &runInfo)
                         DataCopyPad(packed[runUbStart * kPackedStride],
                                     packedKvGm_[runGmStart * static_cast<int64_t>(rowBytes)], copy, pad);
                     }
+                    SetFlag<AscendC::HardEvent::MTE2_V>(pingPong);
+                    if (hasPending) {
+                        DequantAndStoreInt8Batch(pendingRows, s2GmStartOffset, pendingMte3Offset, pendingPingPong,
+                                                 runInfo);
+                        SetFlag<AscendC::HardEvent::MTE3_MTE2>(pendingPingPong);
+                        mte3Size += pendingRows;
+                    }
+                    pendingPingPong = pingPong;
+                    pendingRows = batchCount;
+                    pendingMte3Offset = mte2Size;
                     mte2Size += batchCount;
-                    CopyOutMrgeResult(mte2Size, mte3Size, s2GmStartOffset, mergeMte3Idx, runInfo);
-                    mte3Size = mte2Size;
-                    SetFlag<AscendC::HardEvent::MTE3_MTE2>(pingPong);
+                    hasPending = true;
                     mergeMte3Idx++;
                 }
                 if (hitNegTopk) {
                     break;
                 }
+            }
+            if (hasPending) {
+                DequantAndStoreInt8Batch(pendingRows, s2GmStartOffset, pendingMte3Offset, pendingPingPong, runInfo);
+                SetFlag<AscendC::HardEvent::MTE3_MTE2>(pendingPingPong);
+                mte3Size += pendingRows;
             }
         } else {
             int64_t s2IdxArray0 = -1;
@@ -1463,15 +1506,15 @@ __aicore__ inline void SFAVectorService<SFAT>::MergeKv(const RunInfo &runInfo)
         dataCopyParams.srcStride = 0;
         dataCopyParams.dstStride = 0;
         for (int64_t s2GmOffset = s2GmStartOffset + mte2Size; s2GmOffset < s2GmLimit; s2GmOffset++) {
-            DataCopyPad(kvMergeGm_[runInfo.loop % MERGE_CACHE_GM_BUF_NUM * 512 * kKvMergeHeadStride +
+            DataCopyPad(kvMergeGm_[runInfo.loop % MERGE_CACHE_GM_BUF_NUM * kS2WorkspaceStride * kKvMergeHeadStride +
                                    s2GmOffset * constInfo.headDim],
                         kvMergUb_, dataCopyParams);
         }
         if constexpr (HAS_ROPE) {
             dataCopyParams.blockLen = constInfo.headDimRope * sizeof(KV_T);
             for (int64_t s2GmOffset = s2GmStartOffset + mte2Size; s2GmOffset < s2GmLimit; s2GmOffset++) {
-                DataCopyPad(kvMergeGm_[runInfo.loop % MERGE_CACHE_GM_BUF_NUM * 512 * kKvMergeHeadStride +
-                                       512 * constInfo.headDim + s2GmOffset * constInfo.headDimRope],
+                DataCopyPad(kvMergeGm_[runInfo.loop % MERGE_CACHE_GM_BUF_NUM * kS2WorkspaceStride * kKvMergeHeadStride +
+                                       kS2WorkspaceStride * constInfo.headDim + s2GmOffset * constInfo.headDimRope],
                             kvMergUb_, dataCopyParams);
             }
         }
@@ -1583,7 +1626,7 @@ template <typename SFAT>
 __aicore__ inline void SFAVectorService<SFAT>::ProcessVec2Inner(const RunInfo &info, const MSplitInfo &mSplitInfo,
                                                                 uint32_t mStartRow, uint32_t mDealSize)
 {
-    uint32_t mSplitSize = BASE_BLOCK_MAX_ELEMENT_NUM / constInfo.headDim;
+    uint32_t mSplitSize = (ConstInfo::BUFFER_SIZE_BYTE_32K / sizeof(T)) / constInfo.headDim;
     if (mSplitSize > mDealSize) {
         mSplitSize = mDealSize;
     }
