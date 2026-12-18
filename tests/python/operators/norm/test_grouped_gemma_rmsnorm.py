@@ -8,7 +8,11 @@ pytest.importorskip("torch_npu")
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
-from tests.python.utils.common import get_skip_acc_check, require_test_impl
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    get_test_impls,
+    require_test_impl,
+)
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -106,6 +110,50 @@ def test_grouped_gemma_rmsnorm_graph_updates(rows):
         [lambda: args[0].mul_(-0.5), lambda: args[1].add_(0.125)],
         standard=STANDARD,
     )
+
+
+@pytest.mark.parametrize(
+    "rows,num_groups,group_size",
+    [
+        pytest.param(4, 4, 2048, id="qwen4-35b-a3b-g4-d2048"),
+        pytest.param(5, 2, 192, id="general-g2-d192-tail64"),
+        pytest.param(3, 5, 3072, id="general-odd-g5-d3072"),
+        pytest.param(2, 2, 6144, id="general-large-d6144"),
+        pytest.param(4, 3, 100, id="general-unaligned-d100"),
+    ],
+)
+def test_grouped_gemma_rmsnorm_general_shapes(rows, num_groups, group_size):
+    if not _supported_generation():
+        pytest.skip("These model operators target arch22 and arch35")
+    from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
+
+    impl, _ = get_test_impls()
+    if impl == "tilelang" and (group_size % 64 != 0 or group_size > 16384):
+        pytest.skip(
+            "TileLang grouped_gemma_rmsnorm requires 64-aligned group_size <= 16384"
+        )
+    if impl == "ascendc" and (group_size % 8 != 0 or group_size > 4096):
+        pytest.skip(
+            "Ascend C grouped_gemma_rmsnorm requires 8-aligned group_size <= 4096"
+        )
+    generator = torch.Generator(device="cpu").manual_seed(101 + group_size)
+    width = num_groups * group_size
+    x = (
+        torch.randn(rows, width, generator=generator, device="cpu")
+        .to(torch.bfloat16)
+        .to("npu")
+    )
+    weight = (
+        (torch.randn(width, generator=generator, device="cpu") * 0.1)
+        .to(torch.bfloat16)
+        .to("npu")
+    )
+    args = (x, weight, group_size, 1e-6)
+    saved = None if get_skip_acc_check() else [x.clone(), weight.clone()]
+    executor = check_accuracy(grouped_gemma_rmsnorm, args=args, standard=STANDARD)
+    if executor.accuracy_checked:
+        assert executor().is_contiguous()
+        _assert_unchanged(args, saved)
 
 
 @pytest.mark.parametrize("weight_layout", WEIGHT_LAYOUTS)
@@ -240,7 +288,7 @@ def test_grouped_gemma_rmsnorm_ascendc_three_dimensional(shape, layout):
 
 
 @pytest.mark.extra_checks
-@pytest.mark.parametrize("impl", ["ascendc", "torch_native"])
+@pytest.mark.parametrize("impl", ["triton", "ascendc", "torch_native"])
 def test_grouped_gemma_rmsnorm_out_buffer(impl):
     """Pre-allocated out buffers are written in place without mutating inputs."""
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
@@ -377,6 +425,9 @@ def test_grouped_gemma_rmsnorm_rejects_inputs(case, message):
     """Unsupported inputs must raise ValueError before any implementation runs."""
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
+    impl = "ascendc" if case in ("group_size", "too_wide") else "auto"
+    if impl == "ascendc":
+        require_test_impl(grouped_gemma_rmsnorm, "ascendc")
     x, weight = generate_data((8, 4, 2048), "per_branch")
     group_size, eps = 2048, 1e-6
     if case == "dtype":
@@ -417,7 +468,7 @@ def test_grouped_gemma_rmsnorm_rejects_inputs(case, message):
     elif case == "grad":
         x = x.requires_grad_()
     with pytest.raises(ValueError, match=message):
-        grouped_gemma_rmsnorm(x, weight, group_size, eps)
+        grouped_gemma_rmsnorm(x, weight, group_size, eps, impl=impl)
 
 
 @pytest.mark.extra_checks

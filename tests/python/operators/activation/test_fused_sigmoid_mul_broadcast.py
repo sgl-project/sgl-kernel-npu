@@ -100,3 +100,46 @@ def test_invalid_inputs(x_shape, gate_shape, message):
     gate = torch.empty(gate_shape)
     with pytest.raises(ValueError, match=message):
         fused_sigmoid_mul_broadcast(x, gate)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param((0, 2048), id="empty-d2048"),
+        pytest.param((1, 2048), id="decode-b1-d2048"),
+        pytest.param((32, 2048), id="decode-b32-d2048"),
+        pytest.param((128, 2048), id="verify-b128-d2048"),
+        pytest.param((17, 3584), id="non-pow2-d3584"),
+        pytest.param((17, 5120), id="tiled-d5120"),
+    ],
+)
+def test_fused_gate_sigmoid_mul_add(shape, dtype):
+    from sgl_kernel_npu.operators.activation import fused_gate_sigmoid_mul_add
+
+    rows, width = shape
+    torch.npu.manual_seed(42 + rows + width)
+    h = torch.randn((rows, width), dtype=dtype, device="npu") * 0.1
+    w = torch.randn((width,), dtype=dtype, device="npu") * 0.1
+    s = torch.randn((rows, width), dtype=dtype, device="npu")
+    r_tr = torch.randn((rows, width), dtype=dtype, device="npu")
+    r_ref = r_tr.clone()
+
+    fused_gate_sigmoid_mul_add(h, w, s, r_tr, impl="triton")
+    fused_gate_sigmoid_mul_add(h, w, s, r_ref, impl="torch_native")
+    if get_skip_acc_check() is not True and rows > 0:
+        assert_accuracy(r_tr, r_ref, STANDARD)
+
+
+@pytest.mark.extra_checks
+def test_fused_gate_sigmoid_mul_add_invalid_inputs():
+    from sgl_kernel_npu.operators.activation import fused_gate_sigmoid_mul_add
+
+    h = torch.empty((4, 16))
+    w = torch.empty((16,))
+    s = torch.empty((4, 16))
+    r = torch.empty((4, 16))
+    with pytest.raises(ValueError, match="matching shapes"):
+        fused_gate_sigmoid_mul_add(h, w, torch.empty((3, 16)), r)
+    with pytest.raises(ValueError, match="gate_weight numel"):
+        fused_gate_sigmoid_mul_add(h, torch.empty((8,)), s, r)
