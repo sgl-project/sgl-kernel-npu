@@ -14,7 +14,7 @@
 ```python
 from sgl_kernel_npu.operators.indexer import qsa_mqa_paged
 
-def qsa_mqa_paged(q, cache, table, lengths, width, *, impl="auto"):
+def qsa_mqa_paged(q, cache, table, lengths, width, *, min_scored_len=0, impl="auto"):
     ...
 ```
 
@@ -35,6 +35,7 @@ def qsa_mqa_paged(q, cache, table, lengths, width, *, impl="auto"):
 | `table` | Tensor | [R,L], int32 | required | 连续物理页表；仅有效长度内的页号需要合法。 |
 | `lengths` | Tensor | [R], int32 | required | q 同设备连续张量；0 <= lengths <= width。 |
 | `width` | int | — | required | 16*L。 |
+| `min_scored_len` | int | — | 0 | 仅关键字参数：大于 0 时，对 `lengths[r] <= min_scored_len` 的行直接短路跳过缓存读取与打分（用于稠密分支不使用打分结果的行）。 |
 | `impl` | str | — | "auto" | 仅关键字参数：auto、triton、torch_native。 |
 
 | 返回值 | 类型 | 形状 | 类型 | 设备 / 布局 |

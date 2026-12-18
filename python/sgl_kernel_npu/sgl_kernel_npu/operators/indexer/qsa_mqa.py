@@ -70,13 +70,15 @@ _qsa_mqa_paged_torch_fn = None
     "triton",
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
-def _qsa_mqa_paged_triton(q, cache, table, lengths, width):
+def _qsa_mqa_paged_triton(q, cache, table, lengths, width, min_scored_len=0):
     global _qsa_mqa_paged_triton_fn
     if _qsa_mqa_paged_triton_fn is None:
         from ...implementation.triton.indexer.qsa_mqa import paged
 
         _qsa_mqa_paged_triton_fn = paged
-    return _qsa_mqa_paged_triton_fn(q, cache, table, lengths, width)
+    return _qsa_mqa_paged_triton_fn(
+        q, cache, table, lengths, width, min_scored_len=min_scored_len
+    )
 
 
 @register_impl(
@@ -84,17 +86,30 @@ def _qsa_mqa_paged_triton(q, cache, table, lengths, width):
     "torch_native",
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
-def _qsa_mqa_paged_torch(q, cache, table, lengths, width):
+def _qsa_mqa_paged_torch(q, cache, table, lengths, width, min_scored_len=0):
     global _qsa_mqa_paged_torch_fn
     if _qsa_mqa_paged_torch_fn is None:
         from ...implementation.torch_native.indexer.qsa_mqa import paged
 
         _qsa_mqa_paged_torch_fn = paged
-    return _qsa_mqa_paged_torch_fn(q, cache, table, lengths, width)
+    return _qsa_mqa_paged_torch_fn(
+        q, cache, table, lengths, width, min_scored_len=min_scored_len
+    )
+
+
+def _validate_min_scored_len(min_scored_len):
+    if (
+        not isinstance(min_scored_len, int)
+        or isinstance(min_scored_len, bool)
+        or min_scored_len < 0
+    ):
+        raise ValueError(
+            f"min_scored_len must be a non-negative int, got {min_scored_len!r}"
+        )
 
 
 @register_operator("indexer.qsa_mqa_paged")
-def qsa_mqa_paged(q, cache, table, lengths, width, *, impl="auto"):
+def qsa_mqa_paged(q, cache, table, lengths, width, *, min_scored_len=0, impl="auto"):
     """Compute QSA scores using a physical key-cache page table.
 
     q is BF16 [R,4,128], cache is BF16 [P,16,1,128], table is int32 [R,L],
@@ -102,11 +117,15 @@ def qsa_mqa_paged(q, cache, table, lengths, width, *, impl="auto"):
     Integer width equals 16 * L; each length is between zero and width.
     Return FP32 [R,width], summing ReLU(q @ key) / sqrt(128) over heads,
     with -inf after each sequence. Only active page-table entries are read.
+    When min_scored_len > 0, rows with lengths[r] <= min_scored_len short-circuit
+    without reading cache (triton leaves them unwritten; torch_native leaves -inf),
+    and columns >= lengths[r] may be left unwritten.
     impl defaults to auto, selecting Triton. Inputs are unchanged.
 
     torch_native is an independent accuracy reference for use outside graph
     capture; it is never selected automatically after a failure.
     """
+    _validate_min_scored_len(min_scored_len)
     return get_impl_by_name("indexer.qsa_mqa_paged", impl)(
-        q, cache, table, lengths, width
+        q, cache, table, lengths, width, min_scored_len=min_scored_len
     )
