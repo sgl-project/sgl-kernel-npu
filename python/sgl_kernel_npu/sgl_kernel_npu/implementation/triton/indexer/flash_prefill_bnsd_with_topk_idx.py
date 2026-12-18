@@ -1,9 +1,4 @@
-"""Triton implementation of the prefill score + topk operator.
-
-Composition of the two migrated Triton leaves, preserved line for line from the
-legacy ``flash_prefill_bnsd_with_topk_idx``: only the imports point at the new
-leaf modules.
-"""
+"""Triton implementation of the prefill score + topk operator."""
 
 from typing import Optional
 
@@ -29,7 +24,6 @@ def flash_prefill_bnsd_with_topk_idx(
     per_query_seq_lens: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Prefill indexer: score (varlen, batched over query-blocks) + topk."""
-    max_seqblock_k = (int(seq_lens.max().item()) + block_size_k - 1) // block_size_k
     score = flash_prefill_bnsd_score(
         q,
         k_cache_bnsd,
@@ -47,7 +41,7 @@ def flash_prefill_bnsd_with_topk_idx(
         return flash_prefill_bnsd_topk_from_score(
             score, per_query_seq_lens, topk, block_size_k
         )
-    actual_topk = min(topk, max_seqblock_k)
+    actual_topk = min(topk, score.shape[-1])
     idx = torch.topk(score, k=actual_topk, dim=-1).indices.to(torch.int32)
     if actual_topk < topk:
         pad = torch.full(
