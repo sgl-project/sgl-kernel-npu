@@ -74,6 +74,7 @@ struct KdaFwdHStream {
     uint32_t chunkIdx{0};
     uint32_t vHeadIdx;
     uint32_t kHeadIdx;
+    uint32_t vBlockIdx{0};
     uint32_t shapeBatchIdx;
     uint32_t tokenBatchIdx;
 
@@ -100,6 +101,7 @@ struct BlockSchedulerKdaFwdH {
     uint32_t vHeadDim;
     uint32_t chunkSize;
     uint32_t vBlockSize{128};
+    uint32_t vBlockCount{1};
     uint32_t isVariedLen;
     uint32_t shapeBatch;
     uint32_t tokenBatch;
@@ -214,8 +216,16 @@ struct BlockSchedulerKdaFwdH {
 
         cubeCoreIdx = coreIdx;
         cubeCoreNum = coreNum;
-        vBlockSize = vHeadDim;
-        taskNum = batch * vNumHead;
+        uint32_t baseTasks = batch * vNumHead;
+        uint32_t targetVBlock = vHeadDim;
+        if (vHeadDim % 32 == 0) {
+            while (targetVBlock > 32 && baseTasks * (vHeadDim / targetVBlock) < cubeCoreNum * PING_PONG_STAGES) {
+                targetVBlock /= 2;
+            }
+        }
+        vBlockSize = targetVBlock;
+        vBlockCount = vHeadDim / vBlockSize;
+        taskNum = baseTasks * vBlockCount;
         headGroups = vNumHead / kNumHead;
         InitTaskWave(0);
     }
@@ -223,22 +233,22 @@ struct BlockSchedulerKdaFwdH {
     CATLASS_DEVICE
     void InitTaskWave(uint32_t waveIdx)
     {
-        uint32_t firstTaskIdx = waveIdx * cubeCoreNum + cubeCoreIdx;
+        uint32_t waveBase = waveIdx * cubeCoreNum * PING_PONG_STAGES;
         taskStride = taskNum;
         for (uint32_t streamId = 0; streamId < PING_PONG_STAGES; ++streamId) {
             auto &stream = runningQ.streams[streamId];
-            stream.nextTaskIdx = streamId == 0 ? firstTaskIdx : taskNum;
+            stream.nextTaskIdx = waveBase + streamId * cubeCoreNum + cubeCoreIdx;
             stream.chunkIdx = 0;
             stream.batchChunks = 0;
             stream.active = false;
         }
-        isRunning = firstTaskIdx < taskNum;
+        isRunning = (waveBase + cubeCoreIdx) < taskNum;
     }
 
     CATLASS_DEVICE
     uint32_t GetTaskWaveCount() const
     {
-        return CeilDiv(taskNum, cubeCoreNum);
+        return CeilDiv(taskNum, cubeCoreNum * PING_PONG_STAGES);
     }
 
     CATLASS_DEVICE
@@ -281,8 +291,10 @@ struct BlockSchedulerKdaFwdH {
     CATLASS_DEVICE
     void InitNewStream(KdaFwdHStream &newStream)
     {
-        newStream.batchIdx = taskIdx / vNumHead;
-        newStream.vHeadIdx = taskIdx % vNumHead;
+        uint32_t headTaskIdx = taskIdx / vBlockCount;
+        newStream.vBlockIdx = taskIdx % vBlockCount;
+        newStream.batchIdx = headTaskIdx / vNumHead;
+        newStream.vHeadIdx = headTaskIdx % vNumHead;
         newStream.kHeadIdx = newStream.vHeadIdx / headGroups;
         newStream.shapeBatchIdx = isVariedLen ? 0 : newStream.batchIdx;
         newStream.tokenBatchIdx = isVariedLen ? newStream.batchIdx : 0;
@@ -324,8 +336,8 @@ struct BlockSchedulerKdaFwdH {
 
         offset.isInitialState = stream.chunkIdx == 0;
         offset.isFinalState = stream.chunkIdx == (stream.batchChunks - 1);
-        uint32_t vBlockOffset = 0;
-        uint32_t vBlockDim = vBlockSize;
+        uint32_t vBlockOffset = stream.vBlockIdx * vBlockSize;
+        uint32_t vBlockDim = Min(vBlockSize, vHeadDim - vBlockOffset);
         offset.initialStateOffset = (stream.batchIdx * vNumHead + stream.vHeadIdx) * kHeadDim * vHeadDim + vBlockOffset;
         offset.finalStateOffset = (stream.batchIdx * vNumHead + stream.vHeadIdx) * kHeadDim * vHeadDim + vBlockOffset;
         offset.hSrcOffset = (stream.shapeBatchIdx * vNumHead * totalChunks + stream.vHeadIdx * totalChunks +
