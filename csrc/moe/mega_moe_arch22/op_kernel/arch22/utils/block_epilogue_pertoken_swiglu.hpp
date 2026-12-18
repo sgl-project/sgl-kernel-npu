@@ -112,24 +112,6 @@ public:
         weightScales_.SetGlobalBuffer(scales);
     }
 
-    struct Params {
-        __gm__ ElementPerTokenScale *ptrPerTokenScale{nullptr};
-        LayoutPerTokenScale layoutPerTokenScale{};
-        __gm__ ElementD *ptrD{nullptr};
-        LayoutD layoutD{};
-
-        CATLASS_DEVICE Params() {};
-
-        CATLASS_DEVICE
-        Params(__gm__ ElementPerTokenScale *ptrPerTokenScale_, LayoutPerTokenScale const &layoutPerTokenScale_,
-               __gm__ ElementD *ptrD_, LayoutD const &layoutD_)
-            : ptrPerTokenScale(ptrPerTokenScale_),
-              layoutPerTokenScale(layoutPerTokenScale_),
-              ptrD(ptrD_),
-              layoutD(layoutD_)
-        {}
-    };
-
     CATLASS_DEVICE
     PerTokenSwigluImpl(Arch::Resource<ArchTag> const &resource, int32_t n)
     {
@@ -169,14 +151,6 @@ public:
         sharedTmpBuffer = resource.ubBuf.template GetBufferByByte<uint8_t>(ubOffset);
     }
 
-    // Execution receives its tensors directly; retain the explicit Params overload for compatibility.
-    CATLASS_DEVICE
-    PerTokenSwigluImpl(Arch::Resource<ArchTag> const &resource, int32_t n, Params const &params)
-        : PerTokenSwigluImpl(resource, n)
-    {
-        (void)params;
-    }
-
     CATLASS_DEVICE
     void Finalize()
     {
@@ -187,12 +161,6 @@ public:
     }
 
     CATLASS_DEVICE ~PerTokenSwigluImpl() {}
-
-    CATLASS_DEVICE
-    void UpdateParams(Params const &params_)
-    {
-        (void)params_;
-    }
 
     CATLASS_DEVICE void EnableRowBatch(bool enabled, Arch::Resource<ArchTag> const &resource)
     {

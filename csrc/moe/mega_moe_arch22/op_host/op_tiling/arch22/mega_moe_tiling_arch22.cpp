@@ -14,9 +14,7 @@
  */
 
 #include <vector>
-#include <map>
 #include <algorithm>
-#include <cfloat>
 #include <cmath>
 #include <optional>
 
@@ -25,7 +23,6 @@
 #include "register/op_def_registry.h"
 #include "graph/utils/type_utils.h"
 #include "mc2_log.h"
-#include "mc2_hcom_topo_info.h"
 #include "mc2_tiling_utils.h"
 #include "mc2_exception_dump.h"
 #include "../../../op_kernel/arch22/mega_moe_tiling_a2a3.h"
@@ -46,6 +43,23 @@ using Mc2Tiling::g_tilingSelectParams;
 namespace MegaMoeA2A3Tiling {
 namespace CompactIndexLayout = Mc2Tiling::MegaMoeCompactIndex;
 
+// Host-only tiling scratch fields; only MegaMoeA2A3TilingData is serialized to the device.
+struct MegaMoeHostTiling : MegaMoeA2A3TilingData {
+    uint32_t moeExpertNum;
+    uint32_t epWorldSize;
+    int64_t cclBufferSize;
+    uint64_t maxRecvTokenNum;
+    int32_t dispatchQuantOutDtype;
+    uint32_t numMaxTokensPerRank;
+    uint32_t isTransposeW1;
+    uint32_t isTransposeW2;
+    uint32_t isQuantRouting;
+    uint32_t isW4A8;
+    uint32_t sharedGmm2Bf16;
+    uint32_t sharedIsQuant;
+    uint32_t sharedIsW4A8;
+};
+
 const char *K_INNER_DEBUG = "MegaMoeA2A3 Tiling Debug";
 const char *K_OP_NAME = "MegaMoe";
 
@@ -56,7 +70,6 @@ constexpr uint32_t ATTR_CCL_BUFFER_SIZE_INDEX = 2;          // HCCL 通信缓冲
 constexpr uint32_t ATTR_MAX_RECV_TOKEN_NUM_INDEX = 3;       // 最大接收 token 数（用于预分配 workspace）
 constexpr uint32_t ATTR_DISPATCH_QUANT_MODE_INDEX = 4;      // 分发阶段量化模式
 constexpr uint32_t ATTR_DISPATCH_QUANT_OUT_TYPE_INDEX = 5;  // 分发阶段量化输出数据类型
-constexpr uint32_t ATTR_SHARED_EXPERT_QUANT_OUT_TYPE_INDEX = 6;  // 共享专家量化输出类型（arch22 不使用）
 constexpr uint32_t ATTR_COMBINE_QUANT_MODE_INDEX = 7;            // 合并阶段量化模式
 constexpr uint32_t ATTR_COMM_ALG_INDEX = 8;                      // 通信算法配置
 constexpr uint32_t ATTR_NUM_MAX_TOKENS_PER_RANK_INDEX = 9;       // 每个 rank 的最大 token 数(bs数量)
@@ -109,7 +122,6 @@ constexpr uint64_t MB_SIZE = 1024UL * 1024UL;
 constexpr uint64_t RESERVED_SPACE_SIZE = 10 * 1024 * 1024;
 
 // CCL Buffer 相关常量
-constexpr int64_t PEERMEM_DATA_OFFSET = 1024 * 60LL;  // （预留）60KB 固定偏移
 constexpr int64_t ALIGN_128 = 128LL;
 constexpr int64_t ALIGN_512 = 512LL;
 // 与 kernel 侧 SYNC_STATE_RESERVED_SIZE 保持一致：
@@ -146,7 +158,6 @@ constexpr int64_t VALID_EP_WORLD_SIZE[] = {2, 4, 8, 16, 32, 48, 64, 96, 128};
 
 constexpr uint32_t TWO_DIMS = 2U;
 constexpr uint32_t ONE_DIM = 1U;
-constexpr uint32_t THREE_DIMS = 3U;
 
 //
 constexpr int64_t DISPATCH_QUANT_MODE_PASSTHROUGH = 0;
@@ -155,7 +166,7 @@ constexpr int64_t DISPATCH_QUANT_MODE_PER_TENSOR = 2;
 constexpr int64_t MOE_PERMUTE_CHUNK = Mc2Tiling::MEGA_MOE_PERMUTE_CHUNK;
 
 // Convert host descriptors to the scalar policy shared with the device kernels.
-static bool CanUseBatchedDispatch(const gert::TilingContext *context, const MegaMoeA2A3TilingData &info,
+static bool CanUseBatchedDispatch(const gert::TilingContext *context, const MegaMoeHostTiling &info,
                                   uint32_t archCode)
 {
     if (archCode != SOC_ASCEND910B && archCode != SOC_ASCEND910_93) {
@@ -185,7 +196,7 @@ static int64_t SelectPermuteChunkTokens(bool useBatchedDispatch, bool isA3, bool
 }
 
 // Fallback for callers that build the workspace before the buffer check has stored the chunk.
-static int64_t GetStoredPermuteChunk(const MegaMoeA2A3TilingData &info)
+static int64_t GetStoredPermuteChunk(const MegaMoeHostTiling &info)
 {
     if (info.permuteChunkTokens > 0U) {
         return static_cast<int64_t>(info.permuteChunkTokens);
@@ -274,7 +285,7 @@ static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_
     return offsetTokenPerExpert + offsetTensor + offsetFlag + RESERVED_SPACE_SIZE;
 }
 
-static int64_t ConfigureA3CompactIndexWindow(MegaMoeA2A3TilingData &info, int64_t availableWindowBytes)
+static int64_t ConfigureA3CompactIndexWindow(MegaMoeHostTiling &info, int64_t availableWindowBytes)
 {
     const bool batched = info.useBatchedDispatch != 0U;
     const int64_t maxTokens = info.numMaxTokensPerRank;
@@ -472,7 +483,7 @@ static ge::graphStatus CheckActivationParamCount(uint32_t activationCode, size_t
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus SetActivationParams(const float *data, size_t paramCount, MegaMoeA2A3TilingData &info)
+static ge::graphStatus SetActivationParams(const float *data, size_t paramCount, MegaMoeHostTiling &info)
 {
     if (info.activationCode == ACTIVATION_CODE_SWIGLU || info.activationCode == ACTIVATION_CODE_SWIGLU_STEP) {
         OP_TILING_CHECK(CheckActivationParamCount(info.activationCode, paramCount, 1U, 1U) != ge::GRAPH_SUCCESS,
@@ -496,7 +507,7 @@ static ge::graphStatus SetActivationParams(const float *data, size_t paramCount,
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus ValidateActivationParams(size_t paramCount, const MegaMoeA2A3TilingData &info)
+static ge::graphStatus ValidateActivationParams(size_t paramCount, const MegaMoeHostTiling &info)
 {
     if (info.activationCode != ACTIVATION_CODE_SITU) {
         OP_TILING_CHECK(
@@ -531,7 +542,7 @@ static ge::graphStatus ValidateActivationParams(size_t paramCount, const MegaMoe
 }
 
 static ge::graphStatus CheckActivationParamsAttr(const gert::TypedContinuousVector<float> *params,
-                                                 MegaMoeA2A3TilingData &info)
+                                                 MegaMoeHostTiling &info)
 {
     OP_TILING_CHECK(params == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "activation_params"), return GRAPH_FAILED);
     size_t paramCount = params->GetSize();
@@ -605,7 +616,7 @@ static ge::graphStatus CheckWeight1InterleaveAttr(gert::TilingContext *context, 
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus CheckExpertAndBufferAttrs(gert::TilingContext *context, MegaMoeA2A3TilingData &info,
+static ge::graphStatus CheckExpertAndBufferAttrs(gert::TilingContext *context, MegaMoeHostTiling &info,
                                                  const int64_t *moeExpertNumPtr, const int64_t *epWorldSizePtr,
                                                  const int64_t *cclBufferSizePtr, const int64_t *maxRecvTokenNumPtr)
 {
@@ -638,7 +649,7 @@ static ge::graphStatus CheckExpertAndBufferAttrs(gert::TilingContext *context, M
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus CheckRoutingQuantAttrs(gert::TilingContext *context, MegaMoeA2A3TilingData &info,
+static ge::graphStatus CheckRoutingQuantAttrs(gert::TilingContext *context, MegaMoeHostTiling &info,
                                               const int64_t *dispatchQuantModePtr,
                                               const int64_t *dispatchQuantOutDtypePtr,
                                               const int64_t *combineQuantModePtr, const int64_t *numMaxTokensPerRankPtr)
@@ -647,13 +658,11 @@ static ge::graphStatus CheckRoutingQuantAttrs(gert::TilingContext *context, Mega
     OP_TILING_CHECK(
         CheckDispatchQuantAttrs(context, dispatchQuantModePtr, dispatchQuantOutDtypePtr) != ge::GRAPH_SUCCESS,
         OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "CheckDispatchQuantAttrs failed."), return GRAPH_FAILED);
-    info.dispatchQuantMode = static_cast<uint32_t>(*dispatchQuantModePtr);
     info.dispatchQuantOutDtype = static_cast<uint32_t>(*dispatchQuantOutDtypePtr);
 
     // 7. combine_quant_mode
     OP_TILING_CHECK(CheckCombineQuantModeAttr(combineQuantModePtr) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "CheckCombineQuantModeAttr failed."), return GRAPH_FAILED);
-    info.combineQuantMode = static_cast<uint32_t>(*combineQuantModePtr);
 
     // 8. num_max_token_per_rank
     OP_TILING_CHECK(CheckNumMaxTokensPerRankAttr(context, numMaxTokensPerRankPtr) != ge::GRAPH_SUCCESS,
@@ -671,7 +680,7 @@ static void ReportUnsupportedMaskBuffer(const std::string &socVersion)
     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(K_OP_NAME, "mask_buffer", reason.c_str());
 }
 
-static ge::graphStatus CheckRankMaskAttr(gert::TilingContext *context, MegaMoeA2A3TilingData &info,
+static ge::graphStatus CheckRankMaskAttr(gert::TilingContext *context, MegaMoeHostTiling &info,
                                          const std::string &socVersion)
 {
     auto maskBuffer = context->GetOptionalInputTensor(MASK_BUFFER_INDEX);
@@ -696,7 +705,7 @@ static ge::graphStatus CheckRankMaskAttr(gert::TilingContext *context, MegaMoeA2
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus CheckActivationAndWeightAttrs(gert::TilingContext *context, MegaMoeA2A3TilingData &info,
+static ge::graphStatus CheckActivationAndWeightAttrs(gert::TilingContext *context, MegaMoeHostTiling &info,
                                                      const char *activationPtr,
                                                      const gert::TypedContinuousVector<float> *activationParamsPtr,
                                                      const int64_t *activationOutDtypePtr,
@@ -714,8 +723,6 @@ static ge::graphStatus CheckActivationAndWeightAttrs(gert::TilingContext *contex
     // 11. activation_out_dtype
     OP_TILING_CHECK(CheckActivationOutDtypeAttr(activationOutDtypePtr) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "CheckActivationOutDtypeAttr failed."), return GRAPH_FAILED);
-    info.activationOutDtype = activationOutDtypePtr != nullptr ? static_cast<uint32_t>(*activationOutDtypePtr)
-                                                               : static_cast<uint32_t>(ge::DT_UNDEFINED);
 
     // 12-13. transpose_weight1/2
     OP_TILING_CHECK(CheckTransposeWeightAttr(transposeWeight1Ptr, transposeWeight2Ptr) != ge::GRAPH_SUCCESS,
@@ -726,11 +733,10 @@ static ge::graphStatus CheckActivationAndWeightAttrs(gert::TilingContext *contex
     // 14. weight1_interleave
     OP_TILING_CHECK(CheckWeight1InterleaveAttr(context, weight1InterleavePtr) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "CheckWeight1InterleaveAttr failed."), return GRAPH_FAILED);
-    info.weight1Interleave = static_cast<uint32_t>(*weight1InterleavePtr);
     return ge::GRAPH_SUCCESS;
 }
 
-static void SetRecvRoundBudget(MegaMoeA2A3TilingData &info, const std::string &socVersion, int64_t permuteChunk)
+static void SetRecvRoundBudget(MegaMoeHostTiling &info, const std::string &socVersion, int64_t permuteChunk)
 {
     // 接收侧轮次预算（route 行粒度）：
     // A3: B = min(chunk_recv_max, max_recv_token_num)，
@@ -766,7 +772,7 @@ static void SetRecvRoundBudget(MegaMoeA2A3TilingData &info, const std::string &s
     }
 }
 
-static void SetA3SplitWindowRecvBudget(MegaMoeA2A3TilingData &info, const std::string &socVersion, int64_t commChunk)
+static void SetA3SplitWindowRecvBudget(MegaMoeHostTiling &info, const std::string &socVersion, int64_t commChunk)
 {
     SetRecvRoundBudget(info, socVersion, MOE_PERMUTE_CHUNK);
     if (info.isQuantRouting == 0U) {
@@ -794,28 +800,24 @@ static void SetA3SplitWindowRecvBudget(MegaMoeA2A3TilingData &info, const std::s
     info.recvRoundsMax = (commChunk * routes + info.recvRoundBudget - 1) / info.recvRoundBudget;
 }
 
-static void LogAttrTiling(const MegaMoeA2A3TilingData &info)
+static void LogAttrTiling(const MegaMoeHostTiling &info)
 {
     OP_LOGD(K_INNER_DEBUG, "moeExpertNum=%u", info.moeExpertNum);
     OP_LOGD(K_INNER_DEBUG, "epWorldSize=%u", info.epWorldSize);
     OP_LOGD(K_INNER_DEBUG, "cclBufferSize=%u", info.cclBufferSize);
     OP_LOGD(K_INNER_DEBUG, "maxRecvTokenNum=%u", info.maxRecvTokenNum);
-    OP_LOGD(K_INNER_DEBUG, "dispatchQuantMode=%u", info.dispatchQuantMode);
     OP_LOGD(K_INNER_DEBUG, "dispatchQuantOutDtype=%u", info.dispatchQuantOutDtype);
-    OP_LOGD(K_INNER_DEBUG, "combineQuantMode=%u", info.combineQuantMode);
     OP_LOGD(K_INNER_DEBUG, "numMaxTokensPerRank=%u", info.numMaxTokensPerRank);
     OP_LOGD(K_INNER_DEBUG, "activationCode=%u", info.activationCode);
     OP_LOGD(K_INNER_DEBUG, "activationClamp=%f", info.activationClamp);
     OP_LOGD(K_INNER_DEBUG, "activationParams1=%f", info.activationParams1);
     OP_LOGD(K_INNER_DEBUG, "activationParams2=%f", info.activationParams2);
-    OP_LOGD(K_INNER_DEBUG, "activationOutDtype=%u", info.activationOutDtype);
     OP_LOGD(K_INNER_DEBUG, "transposeWeight1=%u", info.isTransposeW1);
     OP_LOGD(K_INNER_DEBUG, "transposeWeight2=%u", info.isTransposeW2);
-    OP_LOGD(K_INNER_DEBUG, "weight1Interleave=%u", info.weight1Interleave);
     OP_LOGD(K_INNER_DEBUG, "worldSize=%u", info.worldSize);
 }
 
-static ge::graphStatus MegaMoeA2A3CheckAttrAndSetTiling(gert::TilingContext *context, MegaMoeA2A3TilingData &info)
+static ge::graphStatus MegaMoeA2A3CheckAttrAndSetTiling(gert::TilingContext *context, MegaMoeHostTiling &info)
 {
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "Failed to get operator attributes."),
@@ -1709,7 +1711,7 @@ static ge::graphStatus CheckRoutingInputShapes(gert::TilingContext *context, int
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus CheckWeightInputShapes(gert::TilingContext *context, MegaMoeA2A3TilingData &info,
+static ge::graphStatus CheckWeightInputShapes(gert::TilingContext *context, MegaMoeHostTiling &info,
                                               int64_t hiddenSize, uint32_t &N, uint32_t &expertPerRank,
                                               ge::DataType &w1DataType, ge::Format &w1Format)
 {
@@ -1733,7 +1735,7 @@ static ge::graphStatus CheckWeightInputShapes(gert::TilingContext *context, Mega
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus MegaMoeA2A3CheckShapeAndSetTiling(gert::TilingContext *context, MegaMoeA2A3TilingData &info)
+static ge::graphStatus MegaMoeA2A3CheckShapeAndSetTiling(gert::TilingContext *context, MegaMoeHostTiling &info)
 {
     int64_t bs = 0;
     int64_t hiddenSize = 0;
@@ -1798,7 +1800,7 @@ static ge::graphStatus MegaMoeA2A3CheckShapeAndSetTiling(gert::TilingContext *co
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus MegaMoeA2A3GetPlatformInfoAndSetTiling(gert::TilingContext *context, MegaMoeA2A3TilingData &info)
+static ge::graphStatus MegaMoeA2A3GetPlatformInfoAndSetTiling(gert::TilingContext *context, MegaMoeHostTiling &info)
 {
     auto *platformInfo = context->GetPlatformInfo();
     OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "Failed to get platform info."),
@@ -1812,10 +1814,9 @@ static ge::graphStatus MegaMoeA2A3GetPlatformInfoAndSetTiling(gert::TilingContex
     OP_TILING_CHECK(ubSize == 0U, OP_LOGE_FOR_INVALID_VALUE(K_OP_NAME, "ubSize", "0", "greater than 0"),
                     return ge::GRAPH_FAILED);
     info.aivNum = aivNum;
-    info.totalUbSize = ubSize;
 
     OP_LOGD(K_INNER_DEBUG, "aivNum=%d", info.aivNum);
-    OP_LOGD(K_INNER_DEBUG, "ubSize=%lu", info.totalUbSize);
+    OP_LOGD(K_INNER_DEBUG, "ubSize=%lu", ubSize);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1837,7 +1838,7 @@ static ge::graphStatus MegaMoeA2A3CommAlg(const gert::TilingContext *context)
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext *context, MegaMoeA2A3TilingData &info)
+static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext *context, MegaMoeHostTiling &info)
 {
     const char *nodeName = K_INNER_DEBUG;
     // info.cclBufferSize是winIn和winOut空间之和（两者相等），这里只通过winIn校验
@@ -1910,7 +1911,7 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext *c
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus CheckYOutput(gert::TilingContext *context, const MegaMoeA2A3TilingData &info)
+static ge::graphStatus CheckYOutput(gert::TilingContext *context, const MegaMoeHostTiling &info)
 {
     // ==================== 1. y 输出校验 ====================
     const gert::StorageShape *yStorageShape = context->GetOutputShape(OUTPUT_Y_INDEX);
@@ -1955,7 +1956,7 @@ static ge::graphStatus CheckYOutput(gert::TilingContext *context, const MegaMoeA
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus CheckExpertTokenNumsOutput(gert::TilingContext *context, const MegaMoeA2A3TilingData &info)
+static ge::graphStatus CheckExpertTokenNumsOutput(gert::TilingContext *context, const MegaMoeHostTiling &info)
 {
     // ==================== 2. expert_token_nums 输出校验 ====================
     const gert::StorageShape *expertTokenNumsStorageShape = context->GetOutputShape(OUTPUT_EXPERT_TOKEN_NUMS_INDEX);
@@ -1997,7 +1998,7 @@ static ge::graphStatus CheckExpertTokenNumsOutput(gert::TilingContext *context, 
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus MegaMoeA2A3CheckOutputTensor(gert::TilingContext *context, const MegaMoeA2A3TilingData &info)
+static ge::graphStatus MegaMoeA2A3CheckOutputTensor(gert::TilingContext *context, const MegaMoeHostTiling &info)
 {
     auto status = CheckYOutput(context, info);
     if (status != ge::GRAPH_SUCCESS) {
@@ -2006,7 +2007,7 @@ static ge::graphStatus MegaMoeA2A3CheckOutputTensor(gert::TilingContext *context
     return CheckExpertTokenNumsOutput(context, info);
 }
 
-static ge::graphStatus CheckAndSetCommonTiling(gert::TilingContext *context, MegaMoeA2A3TilingData &info)
+static ge::graphStatus CheckAndSetCommonTiling(gert::TilingContext *context, MegaMoeHostTiling &info)
 {
     OP_TILING_CHECK(MegaMoeA2A3GetPlatformInfoAndSetTiling(context, info) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "MegaMoeA2A3 GetPlatformInfoAndSetTiling Failed"),
@@ -2028,7 +2029,7 @@ static ge::graphStatus CheckAndSetCommonTiling(gert::TilingContext *context, Meg
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus SetMegaMoeTilingKey(gert::TilingContext *context, MegaMoeA2A3TilingData &info,
+static ge::graphStatus SetMegaMoeTilingKey(gert::TilingContext *context, MegaMoeHostTiling &info,
                                            uint32_t &archCode)
 {
     // 3. set tiling key
@@ -2062,7 +2063,7 @@ static ge::graphStatus SetMegaMoeTilingKey(gert::TilingContext *context, MegaMoe
     return ge::GRAPH_SUCCESS;
 }
 
-static void SetA3WorkspaceSize(const MegaMoeA2A3TilingData &info, uint32_t n2, uint32_t k2, uint64_t &megeMoeWorkspace,
+static void SetA3WorkspaceSize(const MegaMoeHostTiling &info, uint32_t n2, uint32_t k2, uint64_t &megeMoeWorkspace,
                                int64_t permuteChunk)
 {
     // 接收缓冲按单轮路由行数分配，超过预算的接收数据分轮处理并复用缓冲。
@@ -2139,7 +2140,7 @@ static void SetA3WorkspaceSize(const MegaMoeA2A3TilingData &info, uint32_t n2, u
     }
 }
 
-static void SetA2WorkspaceSize(const MegaMoeA2A3TilingData &info, uint32_t n2, uint32_t k2, uint64_t &megeMoeWorkspace,
+static void SetA2WorkspaceSize(const MegaMoeHostTiling &info, uint32_t n2, uint32_t k2, uint64_t &megeMoeWorkspace,
                                int64_t permuteChunk)
 {
     // A2 发送侧 chunk：逐 PERMUTE_CHUNK token 一条完整 dispatch/GMM/combine 流水，逐 chunk 复用。
@@ -2169,7 +2170,7 @@ static void SetA2WorkspaceSize(const MegaMoeA2A3TilingData &info, uint32_t n2, u
     }
 }
 
-static void SetA2BatchedWorkspaceSize(const MegaMoeA2A3TilingData &info, uint32_t n2, uint32_t k2,
+static void SetA2BatchedWorkspaceSize(const MegaMoeHostTiling &info, uint32_t n2, uint32_t k2,
                                       uint64_t &megeMoeWorkspace)
 {
     SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, GetStoredPermuteChunk(info));
@@ -2178,25 +2179,26 @@ static void SetA2BatchedWorkspaceSize(const MegaMoeA2A3TilingData &info, uint32_
     megeMoeWorkspace -= info.recvRoundBudget * (std::max(info.K, k2) - k2) * elementBytes;
 }
 
-static ge::graphStatus StoreMegaMoeCommonTiling(gert::TilingContext *context, MegaMoeA2A3TilingData &info)
+static ge::graphStatus StoreMegaMoeCommonTiling(gert::TilingContext *context, const MegaMoeHostTiling &info)
 {
+    const MegaMoeA2A3TilingData &common = info;
     if (info.isQuantRouting != 0U) {
         MegaMoeTilingDataQuant *quantTilingData = context->GetTilingData<MegaMoeTilingDataQuant>();
         OP_TILING_CHECK(quantTilingData == nullptr,
                         OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "Failed to get quant tiling data."),
                         return ge::GRAPH_FAILED);
-        quantTilingData->common = info;
+        quantTilingData->common = common;
     } else {
         MegaMoeTilingDataNonQuant *nonQuantTilingData = context->GetTilingData<MegaMoeTilingDataNonQuant>();
         OP_TILING_CHECK(nonQuantTilingData == nullptr,
                         OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "Failed to get non-quant tiling data."),
                         return ge::GRAPH_FAILED);
-        nonQuantTilingData->common = info;
+        nonQuantTilingData->common = common;
     }
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus SetDedupWorkspace(MegaMoeA2A3TilingData &info, int64_t chunkTokens, uint64_t dedupRecvBudget,
+static ge::graphStatus SetDedupWorkspace(MegaMoeHostTiling &info, int64_t chunkTokens, uint64_t dedupRecvBudget,
                                          double dedupGateG, uint64_t &megeMoeWorkspace)
 {
     MegaMoeDedup::DedupTilingOutput dedupOut;
@@ -2220,7 +2222,7 @@ static ge::graphStatus SetDedupWorkspace(MegaMoeA2A3TilingData &info, int64_t ch
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus ConfigureRequestedDedup(MegaMoeA2A3TilingData &info, uint64_t &megeMoeWorkspace)
+static ge::graphStatus ConfigureRequestedDedup(MegaMoeHostTiling &info, uint64_t &megeMoeWorkspace)
 {
     const int64_t chunkTokens = std::min<int64_t>(info.M, MOE_PERMUTE_CHUNK);
     uint64_t dedupRecvBudget = info.recvRoundBudget;
@@ -2261,7 +2263,7 @@ static ge::graphStatus ConfigureRequestedDedup(MegaMoeA2A3TilingData &info, uint
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus ConfigureDedupTiling(gert::TilingContext *context, MegaMoeA2A3TilingData &info,
+static ge::graphStatus ConfigureDedupTiling(gert::TilingContext *context, MegaMoeHostTiling &info,
                                             uint32_t archCode, uint64_t &megeMoeWorkspace)
 {
     // ===== 通信零冗余（Dedup）=====
@@ -2309,7 +2311,7 @@ static ge::graphStatus ConfigureDedupTiling(gert::TilingContext *context, MegaMo
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus CalcSharedExpertWorkspace(MegaMoeA2A3TilingData &info, uint32_t archCode,
+static ge::graphStatus CalcSharedExpertWorkspace(MegaMoeHostTiling &info, uint32_t archCode,
                                                  uint64_t &sharedExpertWorkspace)
 {
     if (info.sharedExpertNum > 0U) {
@@ -2372,7 +2374,7 @@ struct RoutedWorkspaceResult {
     std::optional<uint64_t> compactIndexTilingKey;
 };
 
-static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData &info, uint32_t archCode)
+static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeHostTiling &info, uint32_t archCode)
 {
     uint32_t n2 = info.K;
     uint32_t k2 = info.N / 2;
@@ -2412,7 +2414,7 @@ static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData &in
     return {megeMoeWorkspace, compactIndexTilingKey};
 }
 
-static ge::graphStatus InitCommonTiling(gert::TilingContext *context, MegaMoeA2A3TilingData *&common,
+static ge::graphStatus InitCommonTiling(gert::TilingContext *context, MegaMoeHostTiling &info,
                                         uint32_t &archCode)
 {
     // 涉及SyncAll，设置batch mode模式，所有核同时启动
@@ -2424,8 +2426,6 @@ static ge::graphStatus InitCommonTiling(gert::TilingContext *context, MegaMoeA2A
     OP_TILING_CHECK(tilingData == nullptr, OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "Failed to get tiling data."),
                     return ge::GRAPH_FAILED);
     OP_LOGI(K_INNER_DEBUG, "MegaMoeA2A3 get tilingData.");
-    common = &tilingData->common;
-    MegaMoeA2A3TilingData &info = *common;
     info = {};
     OP_LOGI(K_INNER_DEBUG, "MegaMoeA2A3 get tilingData info.");
 
@@ -2456,12 +2456,11 @@ static ge::graphStatus InitCommonTiling(gert::TilingContext *context, MegaMoeA2A
 
 static ge::graphStatus MegaMoeA2A3TilingFuncImpl(gert::TilingContext *context)
 {
-    MegaMoeA2A3TilingData *common = nullptr;
+    MegaMoeHostTiling info{};
     uint32_t archCode;
-    if (InitCommonTiling(context, common, archCode) != ge::GRAPH_SUCCESS) {
+    if (InitCommonTiling(context, info, archCode) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    MegaMoeA2A3TilingData &info = *common;
     int64_t expertNum = info.expertPerRank * info.worldSize;
     size_t initRoutingWorkspace = 0;
 

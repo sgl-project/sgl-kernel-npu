@@ -26,7 +26,6 @@
 #include "catlass/gemm_coord.hpp"
 #include "catlass/matrix_coord.hpp"
 #include "catlass/layout/layout.hpp"
-#include "catlass/detail/callback.hpp"
 
 #include "const_args.hpp"
 #include "hccl_shmem.hpp"

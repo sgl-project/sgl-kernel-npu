@@ -38,8 +38,6 @@ public:
     // Data infos
     using ElementC = typename CType_::Element;  // gmC2 元素（锚点槽双半行/出值）
     using ElementD = typename DType_::Element;  // last 远传元素
-    using TTypeC = Gemm::GemmType<ElementC, layout::RowMajor>;
-    using TTypeD = Gemm::GemmType<ElementD, layout::RowMajor>;
     using CopyGmToUbC = typename TileCopy_::CopyGmToUbC;
     using CopyUbToGmD = typename TileCopy_::CopyUbToGmD;
     using TTypeAnchor = Gemm::GemmType<float, layout::RowMajor>;

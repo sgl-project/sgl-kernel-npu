@@ -44,12 +44,10 @@ using namespace AscendC;
 #include "catlass/epilogue/dispatch_policy.hpp"
 #include "catlass/epilogue/block/block_epilogue.hpp"
 #include "catlass/epilogue/tile/tile_copy.hpp"
-#include "catlass/epilogue/tile/tile_elemwise_add.hpp"
 #include "catlass/epilogue/tile/tile_elemwise_muls.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
 #include "catlass/gemm/block/block_swizzle.hpp"
 #include "catlass/gemm/dispatch_policy.hpp"
-#include "catlass/gemm/kernel/matmul_epilogue.hpp"
 #include "catlass/gemm/gemm_type.hpp"
 #include "catlass/layout/layout.hpp"
 
@@ -173,7 +171,6 @@ private:
     GM_ADDR bias1GM_;
     GM_ADDR bias2GM_;
     GM_ADDR xActiveMaskGM_;
-    GM_ADDR scalesGM_;
     GM_ADDR maskBufferGM_;
     GM_ADDR sharedWeight1GM_;
     GM_ADDR sharedWeight2GM_;
@@ -187,15 +184,7 @@ private:
     GM_ADDR tilingGM_;
     MegaMoeA2A3TilingData common_{};
 
-    GM_ADDR moeInitRoutingQuantV2Scale_ = nullptr;
-    GM_ADDR moeInitRoutingQuantV2Offset_ = nullptr;
-    GM_ADDR expertTokensBeforeCapacity_ = nullptr;
-
-    TBuf<AscendC::TPosition::VECCALC> uBuf_;
-
     int32_t aivNum_;
-
-    static constexpr int32_t UB_MOVE_NUM = 16 * 1024;
 
     int32_t m_;
     int32_t k_;
@@ -270,6 +259,7 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::Init(
     constexpr bool kRoutingIsQuant =
         std::is_same_v<BType_, AscendC::int4b_t> || std::is_same_v<BType_, int32_t> || std::is_same_v<BType_, int8_t>;
 
+    (void)scalesGM;
     contextGM_ = contextGM;
     xGM_ = xGM;
     topkIdsGM_ = topkIdsGM;
@@ -281,7 +271,6 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::Init(
     bias1GM_ = bias1GM;
     bias2GM_ = bias2GM;
     xActiveMaskGM_ = xActiveMaskGM;
-    scalesGM_ = scalesGM;
     maskBufferGM_ = maskBufferGM;
     sharedWeight1GM_ = sharedWeight1GM;
     sharedWeight2GM_ = sharedWeight2GM;
@@ -562,14 +551,10 @@ __aicore__ inline Params MegaMoe<MegaMoeFunc>::CreateDispatchParams()
         geometry.layoutD1,
         geometry.layoutD2,
         topkIdsGM_,
-        moeInitRoutingQuantV2Scale_,
-        moeInitRoutingQuantV2Offset_,
-        expertTokensBeforeCapacity_,
         topkWeightsGM_,
         workspaceGM_,
         gmExpertTokenNums_,
         xActiveMaskGM_,
-        scalesGM_,
         epilogueGranularity,
         activationClamp_,
         activationCode_,

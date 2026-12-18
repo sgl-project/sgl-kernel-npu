@@ -14,8 +14,6 @@
 
 #include "register/op_impl_registry.h"
 #include "mc2_log.h"
-#include "platform/platform_info.h"
-#include "runtime/rt_external_base.h"
 #include "op_host/util/op_const_def.h"
 
 using namespace ge;

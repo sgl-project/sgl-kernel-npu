@@ -248,49 +248,22 @@ struct MegaMoeA2A3TilingData {
     uint32_t N;
     uint32_t expertPerRank;
     uint32_t aivNum;
-    uint32_t totalUbSize;
     uint32_t topK;
     uint32_t worldSize;
     uint32_t listLen;
 
-    uint32_t moeExpertNum;
-    uint32_t epWorldSize;
-    uint32_t dispatchQuantMode;
-    int64_t cclBufferSize;
-    uint64_t maxRecvTokenNum;
-
-    int32_t dispatchQuantOutDtype;
-    uint32_t combineQuantMode;
-    uint32_t commAlgCode;
-    uint32_t numMaxTokensPerRank;
     uint32_t activationCode;
     float activationClamp;
     float activationParams1;
     float activationParams2;
-    uint32_t isTransposeW1;
-    uint32_t isTransposeW2;
 
-    uint32_t hasBias1;
-    uint32_t hasBias2;
-    uint32_t hasXActiveMask;
-    uint32_t hasScales;
-
-    uint32_t isQuantRouting;
-    uint32_t isW4A8;
     uint32_t sharedExpertNum;
-    uint32_t sharedGmm2Bf16;
-    uint32_t sharedIsQuant;
-    uint32_t sharedIsW4A8;
     uint64_t sharedWorkspaceOffset;
-
-    int32_t activationOutDtype;
-    uint32_t weight1Interleave;
+    uint32_t sharedN;
 
     // A3 接收侧 chunk（轮次切分）：
     // recvRoundBudget = 单轮接收预算 B（route 行，= min(maxRecvTokenNum, PERMUTE_CHUNK*EP*min(topK,epr))）
     // recvRoundsMax   = 轮表份数上限 = ceil(PERMUTE_CHUNK*EP*min(topK,epr) / B)，≥1
-    // A2（发送侧 chunk）：recvRoundsMax = 1，B = maxRecvTokenNum（无接收侧轮次切分；
-    //   单 chunk 接收行数 <= 总接收行数 <= maxRecvTokenNum，kernel 的 maxOutputSize 取 B）。
     uint64_t recvRoundBudget;
     uint64_t recvRoundsMax;
 
@@ -304,8 +277,6 @@ struct MegaMoeA2A3TilingData {
     int64_t distTokenFirstPosSize;      // workspace FP 表段字节数
     int64_t distTokenLastPosSize;       // workspace LP 表段字节数
     int64_t dedupRowMetaSize;           // workspace rowMeta 段字节数
-    // Independent shared intermediate width (2 * I_s).
-    uint32_t sharedN;
     uint32_t useBatchedDispatch;  // Final host-selected execution policy.
     // Sender-side permute chunk in tokens, selected by the host for the A2 W4A8 batched path
     // (1024 / 4096 / 8192). 0 keeps the compile-time default GetPermuteChunk(useBatchedDispatch);

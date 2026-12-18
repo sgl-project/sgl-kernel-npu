@@ -36,8 +36,6 @@
 #include "a2_routing_helpers.hpp"
 #include "utils/const_args.hpp"
 #include "utils/block_epilogue_pertoken_swiglu.hpp"
-#include "utils/block_epilogue_w4a8post_pertoken_swiglu.hpp"
-#include "utils/block_epilogue_w4a8post_pertoken_v2.hpp"
 #include "mega_moe_tiling_a2a3.h"
 #include "utils/layout3d.hpp"
 
@@ -84,7 +82,6 @@ public:
     static constexpr uint32_t DISPATCH_PEER_WORKERS = MegaMoeConfig::A2_DISPATCH_PEER_WORKERS;
     static constexpr uint32_t RECV_PEER_WORKERS = 4;
     static constexpr uint32_t DISPATCH_EXPERT_BATCH = 8;
-    static constexpr int32_t UB_MOVE_NUM = 16 * 1024;
 
     struct Params {
         uint32_t dispatchExpertBatch{DISPATCH_EXPERT_BATCH};
@@ -126,16 +123,9 @@ public:
         uint32_t gmmA1PreRowStride = 0;
         //--------------
         GM_ADDR expertIdx;
-        GM_ADDR moeInitRoutingQuantV2Scale;
-        GM_ADDR moeInitRoutingQuantV2Offset;
-        GM_ADDR expandedX;
         GM_ADDR expandedRowIdx;
-        GM_ADDR expertTokensCountOrCumsum;
-        GM_ADDR expertTokensBeforeCapacity;
-        GM_ADDR dynamicQuantScale;
         GM_ADDR probs;
         GM_ADDR ptrXActiveMask;
-        GM_ADDR ptrScales;
         int64_t topK;
         uint32_t epilogueCoreNum;
         // Epilogue scheduling granularity. Default 0 keeps the legacy W4A8
@@ -158,11 +148,10 @@ public:
                LayoutA layoutA_, LayoutA layoutA2_, GM_ADDR ptrB1_, LayoutB layoutB1_, GM_ADDR ptrBias1_,
                GM_ADDR ptrB2_, LayoutB layoutB2_, GM_ADDR ptrBias2_, GM_ADDR ptrScale1_, LayoutScale layoutScale1_,
                GM_ADDR ptrScale2_, LayoutScale layoutScale2_, GM_ADDR ptrOutput_, LayoutD1 layoutD1_,
-               LayoutD2 layoutD2_, GM_ADDR expertIdx_, GM_ADDR moeInitRoutingQuantV2Scale_,
-               GM_ADDR moeInitRoutingQuantV2Offset_, GM_ADDR expertTokensBeforeCapacity_, GM_ADDR probs_,
-               GM_ADDR ptrWorkspace_, GM_ADDR gmExpertTokenNums_, GM_ADDR ptrXActiveMask_, GM_ADDR ptrScales_,
-               uint32_t epilogueGranularity_ = 0, float swigluLimit_ = std::numeric_limits<float>::infinity(),
-               uint32_t activationCode_ = 0, float activationParams1_ = Epilogue::SwigluOaiActivation::DEFAULT_ALPHA,
+               LayoutD2 layoutD2_, GM_ADDR expertIdx_, GM_ADDR probs_, GM_ADDR ptrWorkspace_,
+               GM_ADDR gmExpertTokenNums_, GM_ADDR ptrXActiveMask_, uint32_t epilogueGranularity_ = 0,
+               float swigluLimit_ = std::numeric_limits<float>::infinity(), uint32_t activationCode_ = 0,
+               float activationParams1_ = Epilogue::SwigluOaiActivation::DEFAULT_ALPHA,
                float activationParams2_ = Epilogue::SituActivation::DEFAULT_BETA, GM_ADDR tilingGM_ = nullptr)
             : problemShape(problemShape_),
               EP(EP_),
@@ -195,12 +184,8 @@ public:
               layoutD1(layoutD1_),
               layoutD2(layoutD2_),
               expertIdx(expertIdx_),
-              moeInitRoutingQuantV2Scale(moeInitRoutingQuantV2Scale_),
-              moeInitRoutingQuantV2Offset(moeInitRoutingQuantV2Offset_),
-              expertTokensBeforeCapacity(expertTokensBeforeCapacity_),
               probs(probs_),
               ptrXActiveMask(ptrXActiveMask_),
-              ptrScales(ptrScales_),
               ptrWorkspace(ptrWorkspace_),
               ptrExpertTokenNums(gmExpertTokenNums_)
         {
@@ -318,7 +303,6 @@ private:
         gmA2I4.SetGlobalBuffer(reinterpret_cast<__gm__ int4b_t *>(workspaceInfo.ptrA2Int4));
         gmA2I4_I8.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t *>(workspaceInfo.ptrA2Int4));
         gmS2.SetGlobalBuffer(params.ptrScale2);
-        gmA.SetGlobalBuffer(reinterpret_cast<__gm__ ElementABefore *>(shmem() + peermemInfo.offsetA));
 
         gmC.SetGlobalBuffer(reinterpret_cast<__gm__ ElementC *>(workspaceInfo.ptrC));
         gmC2.SetGlobalBuffer(reinterpret_cast<__gm__ ElementC *>(workspaceInfo.ptrC2));
@@ -375,13 +359,6 @@ private:
         ubPreSumCombineCache = resource.ubBuf.template GetBufferByByte<int32_t>(
             routeCacheUbOffset + kRouteCacheCount * routeCacheBytes + tpeCacheBytes);
         ubPreSumCombineCache.SetSize(routeCacheNum);
-    }
-
-    template <typename T>
-    CATLASS_DEVICE void CopyGMToGM(AscendC::GlobalTensor<T> dst, AscendC::GlobalTensor<T> src, int32_t elemNum,
-                                   int32_t ubMoveNum)
-    {
-        Detail::CopyGMToGMShared<ArchTag>(resource, dst, src, elemNum, ubMoveNum);
     }
 
     CATLASS_DEVICE void FetchAndPreprocessInt8ToInt4(uint64_t gmOffsetA, AscendC::GlobalTensor<float> dstScale,
@@ -1077,9 +1054,6 @@ private:
                                      hiddenSize, params.gmmA1PreRowStride);
         return;
     }
-
-    CATLASS_DEVICE
-    void CombineSetFlag() {}
 
     CATLASS_DEVICE
     void RunChunkPrologue(Params const &params, int64_t chunkTokens, int64_t hidden, int64_t topK, int64_t tokenBase,
@@ -1785,23 +1759,19 @@ private:
     uint32_t coreNum;
     uint32_t nSyncSwiglu;
 
-    Params params;
     WorkspaceInfo workspaceInfo;
     PeermemInfo peermemInfo;
 
     uint32_t dequantSum[16] = {0};
 
-    AscendC::GlobalTensor<ElementABefore> gmA;
     AscendC::GlobalTensor<ElementC> gmC;
     AscendC::GlobalTensor<ElementScale> gmS;
 
     AscendC::GlobalTensor<int4b_t> gmA1I4;
     AscendC::GlobalTensor<int8_t> gmA1I4_I8;
-    AscendC::GlobalTensor<int8_t> gmB1_I8;
     AscendC::GlobalTensor<int4b_t> gmA2I4;
     AscendC::GlobalTensor<int8_t> gmA2I4_I8;
 
-    AscendC::GlobalTensor<ElementD1> gmPermutedToken;
     AscendC::GlobalTensor<ElementScale> gmS2;
     AscendC::GlobalTensor<ElementC> gmC2;
 
@@ -1817,7 +1787,6 @@ private:
 
     // 路由表 UB 缓存（仅 AIV 使用）：[TPE 发送视图][TPE 接收视图][preSumDispatch][preSumCombine]
     // 紧凑索引均为 [dstEpIdx * expertPerRank + groupIdx]，每 chunk 由 CacheRouteTablesToUb 刷新
-    static constexpr int32_t kRouteCacheBufCnt = 4;  // 路由表 4 份独立 UB 缓存：send/recv 的 tokenPerExpert 与 preSum
     int32_t routeCacheNum = 0;
     int32_t expertPerRankAligned = 0;
     AscendC::LocalTensor<int32_t> ubTpeSendCache;

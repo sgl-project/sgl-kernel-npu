@@ -30,9 +30,7 @@ constexpr uint32_t GEMM_SWIZZLE_DIRECTION = 1;
 }  // namespace MegaMoeImpl
 
 constexpr static uint64_t MB_SIZE = 1024 * 1024UL;
-constexpr static int32_t NUMS_PER_FLAG = 16;
 constexpr static int32_t CACHE_LINE = 512;
-constexpr static int32_t RESET_VAL = 0xffff;
 constexpr static int32_t FLAGSTRIDE = 16;
 constexpr static int32_t UB_ALIGN = 32;
 constexpr static int32_t ALIGN_128 = 128;
@@ -73,8 +71,6 @@ constexpr static int32_t ICACHE_PRELOAD_LINES = 8;
 constexpr static uint32_t RDMA_UB_OFFSET_BYTES = 128 * 1024;
 // MoePermutePrologue UB 流水级数（双缓冲）
 constexpr static uint32_t PROLOGUE_UB_STAGES = 2;
-// GetSumPreRank 每核槽位步长（元素），16 元素 = 64B，避免跨核伪共享
-constexpr static int32_t PRE_SUM_SLOT_STRIDE = 16;
 // Dedup 打包段 AllGather 推送的 UB 单次搬运粒度（元素，int32 视图；8192×4B = 32KB，
 // 与 CopyGMToGM 内部 32KB pingpong 缓冲匹配）
 constexpr static int32_t DEDUP_PACK_UB_MOVE_ELEMS = 8192;

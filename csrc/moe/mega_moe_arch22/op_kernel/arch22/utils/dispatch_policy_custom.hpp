@@ -20,13 +20,6 @@
 
 namespace Catlass::Gemm {
 
-template <bool ENABLE_UNIT_FLAG_ = false, bool ENABLE_SHUFFLE_K_ = false>
-struct MmadAtlasA2PreloadFixpipeQuant : public MmadAtlasA2 {
-    static constexpr uint32_t STAGES = 2;
-    static constexpr bool ENABLE_UNIT_FLAG = ENABLE_UNIT_FLAG_;
-    static constexpr bool ENABLE_SHUFFLE_K = ENABLE_SHUFFLE_K_;
-};
-
 // ------------------------------------------------------------------
 // A2 dispatch policy for INT8 / BF16 / FP16 (no FixPipe quant path).
 // Used on Atlas A2 (910B) hardware.
@@ -91,18 +84,6 @@ using MmadDispatchPolicyFor_t =
 
 namespace Catlass::Epilogue {
 
-template <uint32_t UB_STAGES_>
-struct EpilogueAtlasA2UnQuant {
-    using ArchTag = Arch::AtlasA2;
-    static constexpr uint32_t UB_STAGES = UB_STAGES_;
-};
-
-template <uint32_t UB_STAGES_>
-struct EpilogueAtlasA2PerTokenDequantQuant {
-    using ArchTag = Arch::AtlasA2;
-    static constexpr uint32_t UB_STAGES = UB_STAGES_;
-};
-
 template <uint32_t UB_STAGES_, bool EnableBatched_ = false>
 struct EpilogueAtlasA2PerTokenDequantSwigluQuant {
     static constexpr bool ENABLE_BATCHED = EnableBatched_;
@@ -127,18 +108,6 @@ struct EpilogueAtlasA2W4A8PostPerTokenDequantSwigluQuant {
 
 template <uint32_t UB_STAGES_>
 struct EpilogueAtlasA2PerTokenDequantV2 {
-    using ArchTag = Arch::AtlasA2;
-    static constexpr uint32_t UB_STAGES = UB_STAGES_;
-};
-
-template <uint32_t UB_STAGES_>
-struct EpilogueAtlasA2PerTokenDequantInt8 {
-    using ArchTag = Arch::AtlasA2;
-    static constexpr uint32_t UB_STAGES = UB_STAGES_;
-};
-
-template <uint32_t UB_STAGES_>
-struct EpilogueAtlasA2PerTokenDequantBF16 {
     using ArchTag = Arch::AtlasA2;
     static constexpr uint32_t UB_STAGES = UB_STAGES_;
 };

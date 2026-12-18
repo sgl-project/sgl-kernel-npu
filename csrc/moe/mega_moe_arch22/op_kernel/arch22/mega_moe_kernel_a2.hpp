@@ -21,7 +21,6 @@
 #include "catlass/arch/cross_core_sync.hpp"
 #include "catlass/arch/resource.hpp"
 #include "catlass/coord.hpp"
-#include "catlass/detail/callback.hpp"
 #include "catlass/gemm_coord.hpp"
 #include "catlass/matrix_coord.hpp"
 #include "catlass/epilogue/tile/tile_copy.hpp"
@@ -35,9 +34,6 @@
 #include "a2_a3_copy_helpers.hpp"
 #include "a2_routing_helpers.hpp"
 #include "utils/const_args.hpp"
-#include "utils/block_epilogue_pertoken_swiglu.hpp"
-#include "utils/block_epilogue_w4a8post_pertoken_swiglu.hpp"
-#include "utils/block_epilogue_w4a8post_pertoken_v2.hpp"
 #include "mega_moe_tiling_a2a3.h"
 #include "utils/layout3d.hpp"
 
@@ -92,8 +88,6 @@ public:
     using LayoutD2 = typename BlockEpilogue2::LayoutD;
     using ElementABefore = std::conditional_t<IsInt8_, int8_t, ElementA>;
 
-    static constexpr int32_t UB_MOVE_NUM = 16 * 1024;
-
     struct Params {
         uint32_t dispatchExpertBatch{DISPATCH_EXPERT_BATCH};
         bool decodeFastPath{false};
@@ -123,16 +117,9 @@ public:
         // for reuse workspace, gmm1 out preRow Stride use max(n,k)
         uint32_t gmmOutPreRowStride;
         GM_ADDR expertIdx;
-        GM_ADDR moeInitRoutingQuantV2Scale;
-        GM_ADDR moeInitRoutingQuantV2Offset;
-        GM_ADDR expandedX;
         GM_ADDR expandedRowIdx;
-        GM_ADDR expertTokensCountOrCumsum;
-        GM_ADDR expertTokensBeforeCapacity;
-        GM_ADDR dynamicQuantScale;
         GM_ADDR probs;
         GM_ADDR ptrXActiveMask;
-        GM_ADDR ptrScales;
         int64_t topK;
         uint32_t epilogueCoreNum;
         uint32_t epilogueGranularity{0};
@@ -151,11 +138,10 @@ public:
                LayoutA layoutA_, LayoutA layoutA2_, GM_ADDR ptrB1_, LayoutB layoutB1_, GM_ADDR ptrBias1_,
                GM_ADDR ptrB2_, LayoutB layoutB2_, GM_ADDR ptrBias2_, GM_ADDR ptrScale1_, LayoutScale layoutScale1_,
                GM_ADDR ptrScale2_, LayoutScale layoutScale2_, GM_ADDR ptrOutput_, LayoutD1 layoutD1_,
-               LayoutD2 layoutD2_, GM_ADDR expertIdx_, GM_ADDR moeInitRoutingQuantV2Scale_,
-               GM_ADDR moeInitRoutingQuantV2Offset_, GM_ADDR expertTokensBeforeCapacity_, GM_ADDR probs_,
-               GM_ADDR ptrWorkspace_, GM_ADDR gmExpertTokenNums_, GM_ADDR ptrXActiveMask_, GM_ADDR ptrScales_,
-               uint32_t epilogueGranularity_ = 0, float swigluLimit_ = std::numeric_limits<float>::infinity(),
-               uint32_t activationCode_ = 0, float activationParams1_ = Epilogue::SwigluOaiActivation::DEFAULT_ALPHA,
+               LayoutD2 layoutD2_, GM_ADDR expertIdx_, GM_ADDR probs_, GM_ADDR ptrWorkspace_,
+               GM_ADDR gmExpertTokenNums_, GM_ADDR ptrXActiveMask_, uint32_t epilogueGranularity_ = 0,
+               float swigluLimit_ = std::numeric_limits<float>::infinity(), uint32_t activationCode_ = 0,
+               float activationParams1_ = Epilogue::SwigluOaiActivation::DEFAULT_ALPHA,
                float activationParams2_ = Epilogue::SituActivation::DEFAULT_BETA, GM_ADDR tilingGM_ = nullptr)
             : problemShape(problemShape_),
               EP(EP_),
@@ -188,12 +174,8 @@ public:
               layoutD1(layoutD1_),
               layoutD2(layoutD2_),
               expertIdx(expertIdx_),
-              moeInitRoutingQuantV2Scale(moeInitRoutingQuantV2Scale_),
-              moeInitRoutingQuantV2Offset(moeInitRoutingQuantV2Offset_),
-              expertTokensBeforeCapacity(expertTokensBeforeCapacity_),
               probs(probs_),
               ptrXActiveMask(ptrXActiveMask_),
-              ptrScales(ptrScales_),
               ptrWorkspace(ptrWorkspace_),
               ptrExpertTokenNums(gmExpertTokenNums_)
         {
@@ -395,13 +377,6 @@ private:
             reinterpret_cast<__gm__ int32_t *>(workspaceInfo.ptrSumBeforeRankForCombine));
 
         InitRouteCache(params);
-    }
-
-    template <typename T>
-    CATLASS_DEVICE void CopyGMToGM(AscendC::GlobalTensor<T> dst, AscendC::GlobalTensor<T> src, int32_t elemNum,
-                                   int32_t ubMoveNum)
-    {
-        Detail::CopyGMToGMShared<ArchTag>(resource, dst, src, elemNum, ubMoveNum);
     }
 
     template <typename T, typename CopyIn, typename CopyOut>
@@ -2160,7 +2135,6 @@ private:
     HcclShmem<true> shmem;
 
     // 路由表 UB 缓存（dispatch / combine / epilogue 标量读经此，规避跨 chunk GM 读 D-Cache 陈旧）
-    static constexpr int32_t kRouteCacheBufCnt = 4;  // 路由表 4 份独立 UB 缓存：send/recv 的 tokenPerExpert 与 preSum
     int32_t routeCacheNum = 0;
     int32_t expertPerRankAligned = 0;
     AscendC::LocalTensor<int32_t> ubTpeSendCache;
