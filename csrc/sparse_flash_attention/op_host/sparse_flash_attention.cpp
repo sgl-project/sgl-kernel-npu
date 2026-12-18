@@ -182,6 +182,12 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention(
     c10::string_view layout_query, c10::string_view layout_kv, int64_t sparse_mode, int64_t pre_tokens,
     int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse)
 {
+    SGL_LOG_DEBUG("op[sparse_flash_attention] entry: query=%s key=%s value=%s sparse_indices=%s layout_query=%.*s "
+                  "layout_kv=%.*s scale=%g sparse_block_size=%ld sparse_mode=%ld return_softmax_lse=%d",
+                  DescribeTensor(query).c_str(), DescribeTensor(key).c_str(), DescribeTensor(value).c_str(),
+                  DescribeTensor(sparse_indices).c_str(), static_cast<int>(layout_query.size()), layout_query.data(),
+                  static_cast<int>(layout_kv.size()), layout_kv.data(), scale_value,
+                  static_cast<long>(sparse_block_size), static_cast<long>(sparse_mode), return_softmax_lse ? 1 : 0);
     const auto query_input = query.contiguous();
     const auto key_input = key.contiguous();
     const auto value_input = value.contiguous();
@@ -292,6 +298,10 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_meta(
     c10::string_view layout_query, c10::string_view layout_kv, int64_t sparse_mode, int64_t pre_tokens,
     int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse)
 {
+    SGL_LOG_DEBUG("op[sparse_flash_attention_meta] entry: query=%s key=%s layout_query=%.*s layout_kv=%.*s",
+                  DescribeTensor(query).c_str(), DescribeTensor(key).c_str(),
+                  static_cast<int>(layout_query.size()), layout_query.data(),
+                  static_cast<int>(layout_kv.size()), layout_kv.data());
     return make_meta_outputs(query, key, layout_query, layout_kv, return_softmax_lse);
 }
 

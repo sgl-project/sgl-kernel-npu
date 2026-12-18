@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #ifdef SGL_CPP_CCE_CAUSAL_CONV1D
 #include <ATen/ATen.h>
 #include <c10/core/DeviceGuard.h>
@@ -12,6 +14,13 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
                          const c10::optional<at::Tensor> &slots, const c10::optional<at::Tensor> &initial,
                          int64_t activation, int64_t pad, int64_t mode)
 {
+    SGL_LOG_DEBUG("op[causal_conv1d] entry: x=%s weight=%s state=%s bias=%s query=%s",
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(weight).c_str(),
+                  sglang::npu_kernel::DescribeTensor(state).c_str(),
+                  sglang::npu_kernel::DescribeTensor(bias).c_str(),
+                  sglang::npu_kernel::DescribeTensor(query).c_str());
+
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
     TORCH_CHECK(x.dim() == 2 || x.dim() == 3, "x must be [T,D] or [B,L,D]");
     int64_t dim = x.size(-1), total = x.numel() / std::max<int64_t>(dim, 1);

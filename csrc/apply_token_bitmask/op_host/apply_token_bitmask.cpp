@@ -13,6 +13,9 @@ namespace npu_kernel {
 
 HOST_API at::Tensor apply_token_bitmask(at::Tensor logits, at::Tensor bitmask, c10::optional<at::Tensor> indices)
 {
+    SGL_LOG_DEBUG("op[apply_token_bitmask] entry: logits=%s bitmask=%s indices=%s", DescribeTensor(logits).c_str(),
+                  DescribeTensor(bitmask).c_str(),
+                  (indices.has_value() && indices->defined()) ? DescribeTensor(*indices).c_str() : "none");
     // Input validation
     TORCH_CHECK(logits.dim() == 2, "logits must be 2D, got ", logits.dim(), "D tensor");
     TORCH_CHECK(bitmask.dim() == 2, "bitmask must be 2D, got ", bitmask.dim(), "D tensor");
@@ -46,7 +49,10 @@ HOST_API at::Tensor apply_token_bitmask(at::Tensor logits, at::Tensor bitmask, c
     }
 
     int64_t numIndices = hasIndices ? rowIndices.size(0) : batch;
-    if (numIndices == 0) return logits;
+    if (numIndices == 0) {
+        SGL_LOG_DEBUG("op[apply_token_bitmask] no rows selected, skip launch");
+        return logits;
+    }
 
     // --- Alignment ---
     // Use 256 elements as alignment unit to satisfy both:
@@ -56,6 +62,10 @@ HOST_API at::Tensor apply_token_bitmask(at::Tensor logits, at::Tensor bitmask, c
     constexpr int64_t ALIGN_UNIT = 256;
     int64_t paddedVocabSize = ((vocabSize + ALIGN_UNIT - 1) / ALIGN_UNIT) * ALIGN_UNIT;
     bool needsPadding = (paddedVocabSize != vocabSize);
+    if (needsPadding) {
+        SGL_LOG_INFO("op[apply_token_bitmask] vocab_size=%ld is not aligned to %ld, padded to %ld "
+                     "(extra copy/slow path)", vocabSize, ALIGN_UNIT, paddedVocabSize);
+    }
 
     // Prepare working logits [numIndices, paddedVocabSize]
     at::Tensor workingLogits;
@@ -127,6 +137,8 @@ HOST_API at::Tensor apply_token_bitmask(at::Tensor logits, at::Tensor bitmask, c
 
     // Safety floor
     if (tileLength < static_cast<uint32_t>(ALIGN_UNIT)) {
+        SGL_LOG_WARN("op[apply_token_bitmask] computed tileLength=%u below minimum, clamped to %ld", tileLength,
+                     static_cast<int64_t>(ALIGN_UNIT));
         tileLength = static_cast<uint32_t>(ALIGN_UNIT);
     }
 

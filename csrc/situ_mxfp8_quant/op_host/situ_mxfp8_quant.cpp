@@ -17,6 +17,7 @@ namespace npu_kernel {
 HOST_API std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x, const at::Tensor &group_list,
                                                              int64_t group_list_type, double beta, double linear_beta)
 {
+    SGL_LOG_DEBUG("op[situ_mxfp8_quant] entry: x=%s: group_list=%s", DescribeTensor(x).c_str(), DescribeTensor(group_list).c_str());
     TORCH_CHECK(x.dim() == 2, "x must be 2D [capacity, 2 * hidden], got dim=", x.dim());
     TORCH_CHECK(x.scalar_type() == at::kBFloat16, "x must be BF16, got ", x.scalar_type());
     TORCH_CHECK(x.is_contiguous(), "x must be contiguous");

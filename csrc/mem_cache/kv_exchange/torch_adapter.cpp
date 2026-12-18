@@ -13,6 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_kv_exchange.h"
 #include "op_kernel/kv_exchange_tiling.h"
@@ -141,6 +143,11 @@ void kv_exchange_submit(const at::Tensor &device_indices, const at::Tensor &host
                         at::TensorList device_components, at::TensorList host_components, at::IntArrayRef host_dvas,
                         int64_t page_size, int64_t direction, int64_t host_layout_mode)
 {
+    SGL_LOG_DEBUG("op[kv_exchange] entry: device_indices=%s host_indices=%s device_components=%s host_components=%s",
+                  sglang::npu_kernel::DescribeTensor(device_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(host_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(device_components).c_str(),
+                  sglang::npu_kernel::DescribeTensor(host_components).c_str());
     TORCH_CHECK(direction == kDirectionH2D || direction == kDirectionD2H, "direction must be H2D (1) or D2H (2), got ",
                 direction);
     TORCH_CHECK(host_layout_mode == kHostLayoutPageFirst || host_layout_mode == kHostLayoutLayerFirst,

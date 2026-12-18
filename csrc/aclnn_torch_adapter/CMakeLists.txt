@@ -36,6 +36,7 @@ foreach(id IN LISTS cann_operators)
     list(APPEND torch_adapters "${adapter}")
 endforeach()
 list(APPEND torch_adapters ${host_adapters})
+list(APPEND torch_adapters "${CMAKE_CURRENT_SOURCE_DIR}/log_binding.cpp")
 list(REMOVE_DUPLICATES torch_adapters)
 if(NOT torch_adapters)
     message(FATAL_ERROR "No CANN or HOST operators selected for the Torch library")
@@ -55,8 +56,8 @@ sgl_target_torch_standard(sgl_kernel_npu "${torch_version}")
 target_compile_options(sgl_kernel_npu PRIVATE ${torch_flags})
 target_compile_definitions(sgl_kernel_npu PRIVATE ${host_definitions})
 target_include_directories(sgl_kernel_npu PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}" "${torch_npu_root}/include" "${sdk}/include"
-    ${Python3_INCLUDE_DIRS})
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../utils"
+    "${torch_npu_root}/include" "${sdk}/include" ${Python3_INCLUDE_DIRS})
 target_link_libraries(sgl_kernel_npu PRIVATE ${TORCH_LIBRARIES})
 set_target_properties(sgl_kernel_npu PROPERTIES CXX_EXTENSIONS OFF
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_scatter_nd_update_hp.h"
 
@@ -101,6 +103,10 @@ struct PreparedCall {
 
 void Scatter(at::Tensor &cache, const at::Tensor &indices, const at::Tensor &updates)
 {
+    SGL_LOG_DEBUG("op[scatter_nd_update_hp] entry: cache=%s indices=%s updates=%s",
+                  sglang::npu_kernel::DescribeTensor(cache).c_str(),
+                  sglang::npu_kernel::DescribeTensor(indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(updates).c_str());
     TORCH_CHECK(cache.device().type() == c10::DeviceType::PrivateUse1, "cache must be on NPU");
     TORCH_CHECK(indices.device() == cache.device() && updates.device() == cache.device(),
                 "All tensors must be on the same NPU");

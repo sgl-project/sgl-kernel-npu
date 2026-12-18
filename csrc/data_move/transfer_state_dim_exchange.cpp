@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
+#include "torch_helper.h"
 #include <vector>
 
 #include "acl/acl.h"
@@ -210,6 +211,9 @@ std::vector<std::pair<int64_t, int64_t>> build_contiguous_runs(const int64_t *de
 void transfer_kv_all_layer_direct_lf_pf(at::TensorList device_states, at::TensorList host_states,
                                         const at::Tensor &device_indices, const at::Tensor &host_indices, int64_t flags)
 {
+    SGL_LOG_DEBUG("op[transfer_kv_all_layer_direct_lf_pf] entry: num_layers=%zu device_indices=%s host_indices=%s flags=%ld",
+                  device_states.size(), sglang::npu_kernel::DescribeTensor(device_indices).c_str(), sglang::npu_kernel::DescribeTensor(host_indices).c_str(),
+                  static_cast<long>(flags));
     TORCH_CHECK(device_states.size() != 0, "device_states must not be empty");
     TORCH_CHECK(device_states.size() == host_states.size(),
                 "device_states and host_states must contain the same number of components");
@@ -257,6 +261,9 @@ void transfer_kv_all_layer_direct_lf_pf(at::TensorList device_states, at::Tensor
 void transfer_kv_per_layer_direct_pf_lf(const at::Tensor &src, const at::Tensor &dst, const at::Tensor &src_indices,
                                         const at::Tensor &dst_indices, int64_t layer_id, int64_t flags)
 {
+    SGL_LOG_DEBUG("op[transfer_kv_per_layer_direct_pf_lf] entry: src=%s dst=%s src_indices=%s dst_indices=%s layer_id=%ld flags=%ld",
+                  sglang::npu_kernel::DescribeTensor(src).c_str(), sglang::npu_kernel::DescribeTensor(dst).c_str(), sglang::npu_kernel::DescribeTensor(src_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(dst_indices).c_str(), static_cast<long>(layer_id), static_cast<long>(flags));
     TORCH_CHECK(src_indices.numel() == dst_indices.numel(),
                 "source and destination indices must contain the same number of slots");
     TORCH_CHECK((flags & STATE_TRANS_FLAG_2D) == STATE_TRANS_FLAG_2D,

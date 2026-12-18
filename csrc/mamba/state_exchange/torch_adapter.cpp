@@ -1,6 +1,8 @@
 // BSD 3-Clause License
 // Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_state_exchange.h"
 #include "op_kernel/state_exchange_tiling.h"
@@ -136,6 +138,11 @@ void state_exchange_submit(const at::Tensor &device_indices, const at::Tensor &h
                            at::TensorList device_components, at::TensorList host_components, at::IntArrayRef host_dvas,
                            int64_t direction)
 {
+    SGL_LOG_DEBUG("op[state_exchange] entry: device_indices=%s host_indices=%s device_components=%s host_components=%s",
+                  sglang::npu_kernel::DescribeTensor(device_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(host_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(device_components).c_str(),
+                  sglang::npu_kernel::DescribeTensor(host_components).c_str());
     TORCH_CHECK(direction == kDirectionH2D || direction == kDirectionD2H, "direction must be H2D (1) or D2H (2), got ",
                 direction);
     TORCH_CHECK(!device_components.empty() && device_components.size() == host_components.size(),

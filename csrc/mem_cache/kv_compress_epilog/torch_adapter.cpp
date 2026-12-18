@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_kv_compress_epilog.h"
 #include <array>
@@ -9,6 +11,10 @@ namespace {
 void kv_compress_epilog(at::Tensor kv_compress_cache, at::Tensor x, at::Tensor slot_mapping, int64_t quant_group_size,
                         int64_t quant_mode, bool round_scale_flag, int64_t layout)
 {
+    SGL_LOG_DEBUG("op[kv_compress_epilog] entry: kv_compress_cache=%s x=%s slot_mapping=%s",
+                  sglang::npu_kernel::DescribeTensor(kv_compress_cache).c_str(),
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(slot_mapping).c_str());
     TORCH_CHECK(x.dim() == 2, "x must be 2D tensor, but got dimensions: ", x.dim());
     TORCH_CHECK(x.size(0) > 0 && x.size(1) > 0, "x dimensions must be positive, but got: [", x.size(0), ", ", x.size(1),
                 "]");

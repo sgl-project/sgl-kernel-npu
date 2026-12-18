@@ -1,5 +1,7 @@
 /** Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * Licensed under CANN Open Software License Agreement Version 2.0. */
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_kv_quant_sparse_attn_sharedkv.h"
 #include <c10/core/DeviceGuard.h>
@@ -50,6 +52,12 @@ std::tuple<at::Tensor, at::Tensor> kv_quant_sparse_attn_sharedkv(
     double softmax_scale, int64_t cmp_ratio, int64_t ori_mask_mode, int64_t cmp_mask_mode, int64_t ori_win_left,
     int64_t ori_win_right, c10::string_view layout_q, c10::string_view layout_kv, bool return_softmax_lse)
 {
+    SGL_LOG_DEBUG("op[kv_quant_sparse_attn_sharedkv] entry: q=%s ori_kv=%s cmp_kv=%s ori_sparse_indices=%s cmp_sparse_indices=%s",
+                  sglang::npu_kernel::DescribeTensor(q).c_str(),
+                  sglang::npu_kernel::DescribeTensor(ori_kv).c_str(),
+                  sglang::npu_kernel::DescribeTensor(cmp_kv).c_str(),
+                  sglang::npu_kernel::DescribeTensor(ori_sparse_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(cmp_sparse_indices).c_str());
     constexpr const char *opName = "kv_quant_sparse_attn_sharedkv";
     TORCH_CHECK(q.device().type() == c10::DeviceType::PrivateUse1, opName, ": q must be an NPU tensor");
     TORCH_CHECK(q.scalar_type() == at::kBFloat16, opName, ": q must be bfloat16");

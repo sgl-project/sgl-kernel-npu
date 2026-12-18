@@ -9,6 +9,7 @@
 // limitations under the License.
 
 #include "shm_allocator.h"
+#include "sgl_log.h"
 
 #include <acl/acl.h>
 #include <driver/ascend_hal_define.h>
@@ -221,6 +222,7 @@ void shm_set_mode(ShmAllocatorMode mode)
 {
     std::lock_guard<std::mutex> lock(g_mu);
     g_mode = mode;
+    SGL_LOG_INFO("op[shm_allocator] mode set: mode=%d", static_cast<int>(mode));
 }
 
 int shm_create_and_register(const char *name, int device_id, uint64_t size, int capacity, uint64_t *out_dev_ptr)
@@ -230,10 +232,15 @@ int shm_create_and_register(const char *name, int device_id, uint64_t size, int 
     }
 
     std::lock_guard<std::mutex> lock(g_mu);
+    SGL_LOG_DEBUG("op[shm_allocator] create_and_register: name=%s size=%llu device_id=%d capacity=%d", name,
+                  static_cast<unsigned long long>(size), device_id, capacity);
 
     auto existing = g_entries.find(name);
     if (existing != g_entries.end()) {
         if (existing->second.size != size) {
+            SGL_LOG_WARN("op[shm_allocator] size mismatch for %s: existing=%llu requested=%llu", name,
+                         static_cast<unsigned long long>(existing->second.size),
+                         static_cast<unsigned long long>(size));
             return -6;
         }
         if (existing->second.is_registered) {
@@ -248,6 +255,8 @@ int shm_create_and_register(const char *name, int device_id, uint64_t size, int 
     int shm_id = -1;
     int ret = AllocHostMemory(size, &host_ptr, &shm_id);
     if (ret != 0) {
+        SGL_LOG_ERROR("op[shm_allocator] AllocHostMemory failed: name=%s size=%llu ret=%d", name,
+                      static_cast<unsigned long long>(size), ret);
         return ret;
     }
 
@@ -263,6 +272,8 @@ int shm_create_and_register(const char *name, int device_id, uint64_t size, int 
 
     ret = RegisterHostPtrLocked(name, device_id, host_ptr, size, capacity, true, out_dev_ptr);
     if (ret != 0) {
+        SGL_LOG_ERROR("op[shm_allocator] register failed: name=%s size=%llu device_id=%d ret=%d", name,
+                      static_cast<unsigned long long>(size), device_id, ret);
         auto it = g_entries.find(name);
         if (it != g_entries.end()) {
             FreeHostMemory(it->second);
@@ -270,6 +281,8 @@ int shm_create_and_register(const char *name, int device_id, uint64_t size, int 
         }
         return ret;
     }
+    SGL_LOG_INFO("op[shm_allocator] created: name=%s size=%llu device_id=%d mode=%d", name,
+                 static_cast<unsigned long long>(size), device_id, static_cast<int>(ResolveMode()));
     return 0;
 }
 
@@ -314,6 +327,8 @@ int shm_register(const char *name, int device_id, void *host_ptr, uint64_t size,
         return -1;
     }
     std::lock_guard<std::mutex> lock(g_mu);
+    SGL_LOG_DEBUG("op[shm_allocator] register: name=%s size=%llu device_id=%d", name,
+                  static_cast<unsigned long long>(size), device_id);
     return RegisterHostPtrLocked(name, device_id, host_ptr, size, 1, false, out_dev_ptr);
 }
 

@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cctype>
 #include <climits>
+#include "sgl_log.h"
 #include <limits>
 #include <string>
 #include <vector>
@@ -919,6 +920,10 @@ at::Tensor kv_quant_sparse_attn_sharedkv_metadata_host(int64_t num_heads_q, int6
                                                        bool has_cmp_kv, int64_t kv_quant_mode, int64_t tile_size,
                                                        int64_t rope_head_dim)
 {
+    SGL_LOG_DEBUG("op[kv_quant_sparse_attn_sharedkv_metadata_host] entry: num_heads_q=%ld num_heads_kv=%ld head_dim=%ld layout_q=%s layout_kv=%s batch_size=%ld kv_quant_mode=%ld tile_size=%ld rope_head_dim=%ld",
+                  static_cast<long>(num_heads_q), static_cast<long>(num_heads_kv), static_cast<long>(head_dim),
+                  layout_q.c_str(), layout_kv.c_str(), static_cast<long>(batch_size),
+                  static_cast<long>(kv_quant_mode), static_cast<long>(tile_size), static_cast<long>(rope_head_dim));
     TORCH_CHECK(kv_quant_mode == 1 && tile_size == 64 && rope_head_dim == 64,
                 "kv_quant_sparse_attn_sharedkv_metadata_host: expected kv_quant_mode=1, tile_size=64, "
                 "rope_head_dim=64");

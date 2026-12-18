@@ -1,6 +1,8 @@
 // BSD 3-Clause License
 // Copyright (c) 2024, Huawei Technologies Co., Ltd. All rights reserved.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_apply_token_bit_mask.h"
 #include <torch/library.h>
@@ -10,6 +12,10 @@
 namespace {
 at::Tensor apply_token_bitmask(at::Tensor logits, at::Tensor bitmask, c10::optional<at::Tensor> indices)
 {
+    SGL_LOG_DEBUG("op[apply_token_bitmask] entry: logits=%s bitmask=%s indices=%s",
+                  sglang::npu_kernel::DescribeTensor(logits).c_str(),
+                  sglang::npu_kernel::DescribeTensor(bitmask).c_str(),
+                  sglang::npu_kernel::DescribeTensor(indices).c_str());
     TORCH_CHECK(logits.device().type() == c10::DeviceType::PrivateUse1, "logits must be on an NPU");
     TORCH_CHECK(bitmask.device() == logits.device(), "logits and bitmask must be on the same NPU");
     if (indices.has_value() && indices->defined() && indices->numel() > 0) {

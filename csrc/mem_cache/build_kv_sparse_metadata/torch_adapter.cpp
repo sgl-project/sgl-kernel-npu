@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "build_kv_sparse_metadata_args.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_build_kv_sparse_metadata.h"
@@ -183,6 +185,11 @@ static SparseMetadata BuildMetadataImpl(const at::Tensor &device_indices, const 
 SparseMetadata BuildMetadata(const at::Tensor &device_indices, const at::Tensor &host_indices, at::TensorList devices,
                              at::TensorList hosts, int64_t page_size, int64_t direction)
 {
+    SGL_LOG_DEBUG("op[build_kv_sparse_metadata] entry: device_indices=%s host_indices=%s devices=%s hosts=%s",
+                  sglang::npu_kernel::DescribeTensor(device_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(host_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(devices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(hosts).c_str());
     bool capturing;
     return BuildMetadataImpl(device_indices, host_indices, devices, hosts, page_size, direction, capturing);
 }

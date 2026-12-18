@@ -2,6 +2,8 @@
 // Validation and output layout follow the legacy attentions plugin; the
 // computation remains in the separately copied native implementation.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_laser_attention.h"
 
@@ -40,6 +42,12 @@ std::tuple<at::Tensor, at::Tensor> la(const at::Tensor &query, const at::Tensor 
                                       int64_t head_num, std::string input_layout, double keep_prob, int64_t pre_tokens,
                                       int64_t next_tokens, bool is_highPrecision)
 {
+    SGL_LOG_DEBUG("op[la] entry: query=%s key=%s value=%s atten_mask_opt=%s alibi_mask_opt=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(key).c_str(),
+                  sglang::npu_kernel::DescribeTensor(value).c_str(),
+                  sglang::npu_kernel::DescribeTensor(atten_mask_opt).c_str(),
+                  sglang::npu_kernel::DescribeTensor(alibi_mask_opt).c_str());
     TORCH_CHECK(query.dim() == 4, "The first input dimension of la must be 4 but got ", query.dim());
     TORCH_CHECK(query.device().type() == c10::DeviceType::PrivateUse1, "query must be on an NPU");
     TORCH_CHECK(key.device() == query.device() && value.device() == query.device(),

@@ -57,6 +57,7 @@ HOST_API void unidex_copy(const at::Tensor &src, at::Tensor &dst, const at::Tens
                           int64_t block_bytes, int64_t max_copy, int64_t block_dim, c10::optional<int64_t> src_ptr,
                           c10::optional<int64_t> dst_ptr)
 {
+    SGL_LOG_DEBUG("op[unidex_copy] entry: src=%s: dst=%s: src_index=%s: dst_index=%s: valid_mask=%s", DescribeTensor(src).c_str(), DescribeTensor(dst).c_str(), DescribeTensor(src_index).c_str(), DescribeTensor(dst_index).c_str(), DescribeTensor(valid_mask).c_str());
     const bool useRawSrc = src_ptr.has_value();
     const bool useRawDst = dst_ptr.has_value();
 

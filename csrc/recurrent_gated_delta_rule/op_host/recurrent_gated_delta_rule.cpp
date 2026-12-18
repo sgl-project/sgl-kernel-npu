@@ -38,6 +38,7 @@ HOST_API at::Tensor recurrent_gated_delta_rule(at::Tensor &mix_qkv, at::Tensor &
                                                c10::optional<at::Tensor> num_accepted_tokens_opt,
                                                c10::optional<at::Tensor> g_opt, c10::optional<at::Tensor> gk_opt)
 {
+    SGL_LOG_DEBUG("op[recurrent_gated_delta_rule] entry: mix_qkv=%s: recurrent_state=%s: beta=%s: actual_seq_lengths=%s: ssm_state_indices=%s", DescribeTensor(mix_qkv).c_str(), DescribeTensor(recurrent_state).c_str(), DescribeTensor(beta).c_str(), DescribeTensor(actual_seq_lengths).c_str(), DescribeTensor(ssm_state_indices).c_str());
     TORCH_CHECK(mix_qkv.defined(), "MixQKV tensor must be defined");
     TORCH_CHECK(recurrent_state.defined(), "State tensor must be defined");
 

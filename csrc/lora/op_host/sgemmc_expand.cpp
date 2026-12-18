@@ -27,6 +27,7 @@ namespace npu_kernel {
 HOST_API at::Tensor sgemmc_expand(at::Tensor &x, at::Tensor &weight, at::Tensor &lora_indices, at::Tensor &seq_len,
                                   at::Tensor &lora_ranks, at::Tensor &slice_offsets, at::Tensor &y)
 {
+    SGL_LOG_DEBUG("op[sgemmc_expand] entry: x=%s: weight=%s: lora_indices=%s: seq_len=%s: lora_ranks=%s: slice_offsets=%s", DescribeTensor(x).c_str(), DescribeTensor(weight).c_str(), DescribeTensor(lora_indices).c_str(), DescribeTensor(seq_len).c_str(), DescribeTensor(lora_ranks).c_str(), DescribeTensor(slice_offsets).c_str());
     at::ScalarType scalar_type = y.scalar_type();
     TORCH_CHECK(scalar_type == at::kHalf || scalar_type == at::kBFloat16, "only support half and bf16");
     TORCH_CHECK(x.dim() == 2, "x should be [batch_size, hidden_in]");

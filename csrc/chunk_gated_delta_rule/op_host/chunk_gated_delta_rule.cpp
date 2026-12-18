@@ -175,6 +175,7 @@ chunk_gated_delta_rule(const at::Tensor &query, const at::Tensor &key, const at:
                        const c10::optional<at::Tensor> &actual_seq_lengths, const c10::optional<double> &scale,
                        const c10::optional<at::Tensor> &g, const c10::optional<at::Tensor> &chunk_state)
 {
+    SGL_LOG_DEBUG("op[chunk_gated_delta_rule] entry: query=%s: key=%s: value=%s", DescribeTensor(query).c_str(), DescribeTensor(key).c_str(), DescribeTensor(value).c_str());
     TORCH_CHECK(query.defined() && key.defined() && value.defined(), "query/key/value must be defined");
     TORCH_CHECK(beta.has_value() && beta->defined(), "beta must be provided");
     TORCH_CHECK(initial_state.has_value() && initial_state->defined(), "initial_state must be provided");

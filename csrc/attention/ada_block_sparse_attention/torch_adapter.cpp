@@ -2,6 +2,8 @@
 // Argument order and validation follow the legacy attentions plugin; the
 // computation remains in the separately copied native implementation.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_ada_block_sparse_attention.h"
 
@@ -56,6 +58,12 @@ at::Tensor ada_block_sparse_attention(const at::Tensor &query, const at::Tensor 
                                       c10::OptionalIntArrayRef actual_seq_lengths,
                                       c10::OptionalIntArrayRef actual_seq_lengths_kv)
 {
+    SGL_LOG_DEBUG("op[ada_block_sparse_attention] entry: query=%s key=%s value=%s sparse_mask=%s sparse_count_table=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(key).c_str(),
+                  sglang::npu_kernel::DescribeTensor(value).c_str(),
+                  sglang::npu_kernel::DescribeTensor(sparse_mask).c_str(),
+                  sglang::npu_kernel::DescribeTensor(sparse_count_table).c_str());
     TORCH_CHECK(input_layout != "TND", "input_layout currently does not support 'TND'.");
     TORCH_CHECK(query.device().type() == c10::DeviceType::PrivateUse1, "query must be on an NPU");
     for (const auto &tensor : {key, value, sparse_mask, sparse_count_table}) {

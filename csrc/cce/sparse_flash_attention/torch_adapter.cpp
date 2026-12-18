@@ -1,6 +1,8 @@
 // Torch adapter for the CCE sparse flash attention operator, exposing
 // torch.ops.cce.sparse_flash_attention. The kernel launches through the host
 // dispatch archived in libsgl_host_operators.a.
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #ifdef SGL_CPP_CCE_SPARSE_FLASH_ATTENTION
 
 #include <ATen/ATen.h>
@@ -36,6 +38,13 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_npu(const 
                                                                           const at::Tensor &keyRope,
                                                                           const at::Tensor &indices, double scale)
 {
+    SGL_LOG_DEBUG("op[sparse_flash_attention] entry: query=%s queryRope=%s latent=%s keyRope=%s indices=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(queryRope).c_str(),
+                  sglang::npu_kernel::DescribeTensor(latent).c_str(),
+                  sglang::npu_kernel::DescribeTensor(keyRope).c_str(),
+                  sglang::npu_kernel::DescribeTensor(indices).c_str());
+
     const auto device = query.device();
     TORCH_CHECK(device.type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
     TORCH_CHECK(query.dim() == 4 && query.size(0) >= 1 && query.size(1) > 0 && query.size(1) <= 8192,

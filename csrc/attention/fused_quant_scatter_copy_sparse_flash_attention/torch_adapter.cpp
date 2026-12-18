@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "arch35_copy_sfa_ops.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_fused_quant_scatter_copy_sparse_flash_attention.h"
@@ -306,6 +308,12 @@ void fused_quant_scatter_copy_sparse_flash_attention(
     const at::Tensor &actualSeqLengthsKv, const at::Tensor &numCacheTokens, const at::Tensor &missSrcIds,
     const at::Tensor &missDstSlots, const at::Tensor &missCounts, double scaleValue, at::Tensor attentionOut)
 {
+    SGL_LOG_DEBUG("op[fused_quant_scatter_copy_sparse_flash_attention] entry: query=%s hbmKvBytes=%s dramKvBytes=%s hbmBlockTable=%s dramBlockTable=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(hbmKvBytes).c_str(),
+                  sglang::npu_kernel::DescribeTensor(dramKvBytes).c_str(),
+                  sglang::npu_kernel::DescribeTensor(hbmBlockTable).c_str(),
+                  sglang::npu_kernel::DescribeTensor(dramBlockTable).c_str());
     Validate(query, hbmKvBytes, dramKvBytes, dramKvDevPtr, hbmBlockTable, dramBlockTable, topkDstSlots, topkSrcIds,
              topkMissCounts, actualSeqLengthsQuery, actualSeqLengthsKv, numCacheTokens, missSrcIds, missDstSlots,
              missCounts, scaleValue, attentionOut);
@@ -326,6 +334,12 @@ void fused_quant_scatter_copy_sparse_flash_attention_v2(
     const std::optional<at::Tensor> &currentValid, const std::optional<at::Tensor> &requestSlots,
     const std::optional<at::Tensor> &reqToToken, const std::optional<at::Tensor> &residentEnd, bool nativeLimPlan)
 {
+    SGL_LOG_DEBUG("op[fused_quant_scatter_copy_sparse_flash_attention_v2] entry: queryNope=%s queryRope=%s hbmKvBytes=%s dramKvBytes=%s hbmBlockTable=%s",
+                  sglang::npu_kernel::DescribeTensor(queryNope).c_str(),
+                  sglang::npu_kernel::DescribeTensor(queryRope).c_str(),
+                  sglang::npu_kernel::DescribeTensor(hbmKvBytes).c_str(),
+                  sglang::npu_kernel::DescribeTensor(dramKvBytes).c_str(),
+                  sglang::npu_kernel::DescribeTensor(hbmBlockTable).c_str());
     ValidateV2(queryNope, queryRope, hbmKvBytes, dramKvBytes, dramKvDevPtr, hbmBlockTable, dramBlockTable, topkDstSlots,
                topkSrcIds, topkMissCounts, actualSeqLengthsQuery, actualSeqLengthsKv, numCacheTokens, missSrcIds,
                missDstSlots, missCounts, scaleValue, attentionOut, current, positions, currentValid, requestSlots,

@@ -1,6 +1,8 @@
 // BSD 3-Clause License
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 // Torch schema and ACLNN argument conversion for LayerNorm. The descriptor
 // semantics match the legacy attentions plugin, including its storage-based
 // tensor spans and rank-derived formats.
@@ -89,6 +91,11 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> layernorm(const at::Tensor &input
                                                          const c10::optional<at::Tensor> &bias, double eps,
                                                          int64_t impl_mode)
 {
+    SGL_LOG_DEBUG("op[layernorm] entry: input=%s weight=%s bias=%s",
+                  sglang::npu_kernel::DescribeTensor(input).c_str(),
+                  sglang::npu_kernel::DescribeTensor(weight).c_str(),
+                  sglang::npu_kernel::DescribeTensor(bias).c_str());
+
     const at::Tensor weight_op = weight.value_or(at::Tensor());
     const at::Tensor bias_op = bias.value_or(at::Tensor());
 

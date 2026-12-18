@@ -18,6 +18,7 @@ namespace npu_kernel {
 
 HOST_API at::Tensor helloworld(const at::Tensor &x, const at::Tensor &y)
 {
+    SGL_LOG_DEBUG("op[helloworld] entry: x=%s y=%s", DescribeTensor(x).c_str(), DescribeTensor(y).c_str());
     /* create a result tensor */
     at::Tensor z = at::empty_like(x);
 

@@ -57,6 +57,14 @@ std::tuple<at::Tensor, at::Tensor> sparse_attn_sharedkv(
     int64_t cmp_mask_mode, int64_t ori_win_left, int64_t ori_win_right, c10::string_view layout_q,
     c10::string_view layout_kv, bool return_softmax_lse)
 {
+    SGL_LOG_DEBUG("op[sparse_attn_sharedkv] entry: q=%s ori_kv=%s cmp_kv=%s layout_q=%.*s layout_kv=%.*s "
+                  "softmax_scale=%g cmp_ratio=%ld ori_mask_mode=%ld cmp_mask_mode=%ld",
+                  DescribeTensor(q).c_str(),
+                  ori_kv.has_value() && ori_kv->defined() ? DescribeTensor(*ori_kv).c_str() : "none",
+                  cmp_kv.has_value() && cmp_kv->defined() ? DescribeTensor(*cmp_kv).c_str() : "none",
+                  static_cast<int>(layout_q.size()), layout_q.data(),
+                  static_cast<int>(layout_kv.size()), layout_kv.data(), softmax_scale, static_cast<long>(cmp_ratio),
+                  static_cast<long>(ori_mask_mode), static_cast<long>(cmp_mask_mode));
     TORCH_CHECK(q.scalar_type() == at::kHalf || q.scalar_type() == at::kBFloat16,
                 "sparse_attn_sharedkv: q must be float16 or bfloat16");
     TORCH_CHECK(q.device().type() == DEVICE_TYPE, "sparse_attn_sharedkv: q must be an NPU tensor");

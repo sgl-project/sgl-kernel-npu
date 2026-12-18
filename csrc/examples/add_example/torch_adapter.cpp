@@ -1,6 +1,8 @@
 // BSD 3-Clause License
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_add_example.h"
 #include <c10/core/DeviceGuard.h>
@@ -11,6 +13,9 @@
 namespace {
 at::Tensor add_example(const at::Tensor &x1, const at::Tensor &x2)
 {
+    SGL_LOG_DEBUG("op[sgl_add_example] entry: x1=%s x2=%s",
+                  sglang::npu_kernel::DescribeTensor(x1).c_str(),
+                  sglang::npu_kernel::DescribeTensor(x2).c_str());
     TORCH_CHECK(x1.device().type() == c10::DeviceType::PrivateUse1, "x1 must be on an NPU");
     TORCH_CHECK(x2.device() == x1.device(), "inputs must be on the same NPU");
     TORCH_CHECK(x1.sizes() == x2.sizes(), "inputs must have identical shapes; broadcasting is not supported");

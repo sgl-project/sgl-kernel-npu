@@ -10,6 +10,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 // Torch bridge preserving csrc/attentions/csrc/plugin/sparse_block_estimate.cpp.
 // Computation and scheduling remain in the copied legacy CANN implementation.
 
@@ -59,6 +61,9 @@ std::tuple<at::Tensor, at::Tensor> sparse_block_estimate(const at::Tensor &query
                                                          double scale_value, double threshold, bool causal,
                                                          bool keep_sink, bool keep_recent, double row_sparse)
 {
+    SGL_LOG_DEBUG("op[sparse_block_estimate] entry: query=%s key=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(key).c_str());
     TORCH_CHECK(num_heads != 0, "num_heads must be nonzero.");
     TORCH_CHECK(sparse_size != 0, "sparse_size must be nonzero.");
 

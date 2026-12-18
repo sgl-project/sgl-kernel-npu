@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_assign_cache.h"
 #include <acl/acl_rt.h>
@@ -34,6 +36,12 @@ std::shared_ptr<aclTensor> SourceBytes(const at::Tensor &source)
 bool assign_cache_op(at::Tensor dst, at::Tensor src, at::Tensor dst_start, at::Tensor dst_end, at::Tensor src_start,
                      at::Tensor src_end)
 {
+    SGL_LOG_DEBUG("op[assign_cache_op] entry: dst=%s src=%s dst_start=%s dst_end=%s src_start=%s",
+                  sglang::npu_kernel::DescribeTensor(dst).c_str(),
+                  sglang::npu_kernel::DescribeTensor(src).c_str(),
+                  sglang::npu_kernel::DescribeTensor(dst_start).c_str(),
+                  sglang::npu_kernel::DescribeTensor(dst_end).c_str(),
+                  sglang::npu_kernel::DescribeTensor(src_start).c_str());
     const auto payloadType = PayloadType(dst.element_size());
     // No kernel branch performs a copy for other element widths.
     if (payloadType == ACL_DT_UNDEFINED) return true;

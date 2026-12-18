@@ -85,6 +85,11 @@ HOST_API void checkParams(const at::Tensor &reqPoolIndices, const at::Tensor &to
     if ((reqIdxType != at::kInt && reqIdxType != at::kLong) || tokenPool.options().dtype() != at::kInt ||
         startOffset.options().dtype() != at::kLong || endOffset.options().dtype() != at::kLong ||
         outCacheLoc.options().dtype() != at::kInt) {
+        SGL_LOG_ERROR("op[cache_loc_assign] unsupported dtype combo: reqPoolIndices=%s tokenPool=%s startOffset=%s "
+                      "endOffset=%s outCacheLoc=%s",
+                      c10::toString(reqIdxType).c_str(), c10::toString(tokenPool.scalar_type()).c_str(),
+                      c10::toString(startOffset.scalar_type()).c_str(), c10::toString(endOffset.scalar_type()).c_str(),
+                      c10::toString(outCacheLoc.scalar_type()).c_str());
         throw std::invalid_argument(
             "Only support inputTensor combo1: int64, int32, int64, int64, int32; combo2: "
             "int32, int32, int64, int64, int32");
@@ -95,6 +100,9 @@ HOST_API at::Tensor cache_loc_assign(const at::Tensor &reqPoolIndices, const at:
                                      const at::Tensor &startOffset, const at::Tensor &endOffset,
                                      const at::Tensor &outCacheLoc)
 {
+    SGL_LOG_DEBUG("op[cache_loc_assign] entry: reqPoolIndices=%s tokenPool=%s outCacheLoc=%s",
+                  DescribeTensor(reqPoolIndices).c_str(), DescribeTensor(tokenPool).c_str(),
+                  DescribeTensor(outCacheLoc).c_str());
     checkParams(reqPoolIndices, tokenPool, startOffset, endOffset, outCacheLoc);
     uint32_t blockDim;
     uint32_t cacheAssignMode = 0;
@@ -110,6 +118,9 @@ HOST_API at::Tensor cache_loc_update(const at::Tensor &reqPoolIndices, const at:
                                      const at::Tensor &startOffset, const at::Tensor &endOffset,
                                      const at::Tensor &outCacheLoc)
 {
+    SGL_LOG_DEBUG("op[cache_loc_update] entry: reqPoolIndices=%s tokenPool=%s outCacheLoc=%s",
+                  DescribeTensor(reqPoolIndices).c_str(), DescribeTensor(tokenPool).c_str(),
+                  DescribeTensor(outCacheLoc).c_str());
     checkParams(reqPoolIndices, tokenPool, startOffset, endOffset, outCacheLoc);
     uint32_t blockDim;
     uint32_t cacheAssignMode = 1;

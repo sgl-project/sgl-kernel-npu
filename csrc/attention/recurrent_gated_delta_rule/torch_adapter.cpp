@@ -1,4 +1,6 @@
 // Torch bridge for the independent RGDR CANN operator. Legacy direct launch is retained.
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_recurrent_gated_delta_rule.h"
 #include <c10/core/DeviceGuard.h>
@@ -36,6 +38,12 @@ at::Tensor recurrent_gated_delta_rule(const at::Tensor &mix_qkv, const at::Tenso
                                       const c10::optional<at::Tensor> &num_accepted_tokens,
                                       const c10::optional<at::Tensor> &g, const c10::optional<at::Tensor> &gk)
 {
+    SGL_LOG_DEBUG("op[recurrent_gated_delta_rule] entry: mix_qkv=%s recurrent_state=%s beta=%s actual_seq_lengths=%s ssm_state_indices=%s",
+                  sglang::npu_kernel::DescribeTensor(mix_qkv).c_str(),
+                  sglang::npu_kernel::DescribeTensor(recurrent_state).c_str(),
+                  sglang::npu_kernel::DescribeTensor(beta).c_str(),
+                  sglang::npu_kernel::DescribeTensor(actual_seq_lengths).c_str(),
+                  sglang::npu_kernel::DescribeTensor(ssm_state_indices).c_str());
     TORCH_CHECK(mix_qkv.dim() == 3, "MixQKV must be 3-dimensional (B, S, D)");
     TORCH_CHECK(recurrent_state.dim() == 4, "State must be 4-dimensional (N, nv, dv, dk)");
     TORCH_CHECK(beta.dim() == 3, "Beta must be 3-dimensional (B, S, nv)");

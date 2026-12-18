@@ -5,7 +5,8 @@ sgl_collect_host_sources(sources adapters definitions
     ARCH "${SGL_ARCH_VERSION}" OPERATORS ${cce_operators})
 add_library(sgl_cce_operators STATIC ${sources})
 target_compile_features(sgl_cce_operators PRIVATE cxx_std_17)
-target_include_directories(sgl_cce_operators PRIVATE "${ASCEND_CANN_PACKAGE_PATH}/include")
+target_include_directories(sgl_cce_operators PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../../utils" "${ASCEND_CANN_PACKAGE_PATH}/include")
 target_compile_definitions(sgl_cce_operators PRIVATE ${definitions})
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     target_compile_options(sgl_cce_operators PRIVATE -O3)

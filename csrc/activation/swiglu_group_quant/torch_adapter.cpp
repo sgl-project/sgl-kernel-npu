@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_swiglu_group_quant.h"
 #include <torch/library.h>
@@ -54,6 +56,10 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> swiglu_group_quant(
     c10::optional<at::ScalarType> dst_type, int64_t quant_mode, int64_t group_size, bool round_scale, bool ue8m0_scale,
     bool output_origin, int64_t group_list_type, double clamp_value)
 {
+    SGL_LOG_DEBUG("op[swiglu_group_quant] entry: x=%s topk_weight=%s group_index=%s",
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(topk_weight).c_str(),
+                  sglang::npu_kernel::DescribeTensor(group_index).c_str());
     TORCH_CHECK(x.dim() >= 1, "x must have at least one dimension, but got ", x.dim());
     TORCH_CHECK(x.scalar_type() == at::kHalf || x.scalar_type() == at::kBFloat16,
                 "x should be FLOAT16 or BFLOAT16, but got ", x.scalar_type());

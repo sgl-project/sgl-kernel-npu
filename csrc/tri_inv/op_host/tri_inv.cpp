@@ -38,6 +38,7 @@ at::Tensor calc_tiling(const TriInvColumnSweepTiling &tiling)
 
 HOST_API at::Tensor tri_inv_col_sweep(const at::Tensor &tensor)
 {
+    SGL_LOG_DEBUG("op[tri_inv_col_sweep] entry: tensor=%s", DescribeTensor(tensor).c_str());
     const auto dtype = tensor.options().dtype();
     if (tensor.dim() < 2) {
         throw std::runtime_error("Input tensor must have at least 2 dimensions.\n");

@@ -9,6 +9,7 @@
 // limitations under the License.
 
 #include "transfer_utils.h"
+#include "torch_helper.h"
 #include <ATen/ATen.h>
 #include <torch_npu/csrc/core/npu/NPUStream.h>
 
@@ -33,6 +34,10 @@ enum TransferDirection : int64_t {
 void transfer_mamba_state(at::Tensor &device_buf, at::Tensor &host_buf, const at::Tensor &device_indices,
                           const at::Tensor &host_indices, int64_t direction)
 {
+    SGL_LOG_DEBUG("op[transfer_mamba_state] entry: device_buf=%s host_buf=%s device_indices=%s host_indices=%s direction=%ld",
+                  sglang::npu_kernel::DescribeTensor(device_buf).c_str(), sglang::npu_kernel::DescribeTensor(host_buf).c_str(),
+                  sglang::npu_kernel::DescribeTensor(device_indices).c_str(), sglang::npu_kernel::DescribeTensor(host_indices).c_str(),
+                  static_cast<long>(direction));
     TORCH_CHECK(device_buf.numel() != 0, "device_buf must not be empty");
     TORCH_CHECK(host_buf.numel() != 0, "host_buf must not be empty");
     TORCH_CHECK(device_buf.dim() >= 2, "device_buf must have at least 2 dims, got %d", device_buf.dim());

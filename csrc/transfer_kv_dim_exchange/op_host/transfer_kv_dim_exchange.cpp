@@ -30,6 +30,7 @@ HOST_API void transfer_kv_dim_exchange(at::Tensor &device_k, at::Tensor &host_k,
                                        const at::Tensor &host_indices, int64_t page_size, int64_t direction,
                                        int64_t flags)
 {
+    SGL_LOG_DEBUG("op[transfer_kv_dim_exchange] entry: device_k=%s: host_k=%s: device_v=%s: host_v=%s: device_indices=%s: host_indices=%s", DescribeTensor(device_k).c_str(), DescribeTensor(host_k).c_str(), DescribeTensor(device_v).c_str(), DescribeTensor(host_v).c_str(), DescribeTensor(device_indices).c_str(), DescribeTensor(host_indices).c_str());
     TORCH_CHECK(device_k.numel() != 0, "device_k must not be empty");
     TORCH_CHECK(host_k.numel() != 0, "host_k must not be empty");
     TORCH_CHECK(device_k.dim() == host_k.dim(), "the number of dimensions of device_k must be equal to host_k");

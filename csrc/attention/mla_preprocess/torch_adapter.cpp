@@ -1,6 +1,8 @@
 // BSD 3-Clause License
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 // Framework bridge for the migrated MLA preprocess CANN operator. Validation
 // mirrors the legacy Host wrapper; all computation remains in the copied kernel.
 
@@ -82,6 +84,12 @@ std::tuple<at::Tensor &, at::Tensor &, at::Tensor &, at::Tensor &> sgl_mla_prepr
     const c10::optional<c10::string_view> &cache_mode, const c10::optional<c10::string_view> &quant_mode,
     at::Tensor &q_out0, at::Tensor &kv_cache_out0, at::Tensor &q_out1, at::Tensor &kv_cache_out1)
 {
+    SGL_LOG_DEBUG("op[mla_preprocess] entry: hidden_state=%s gamma0=%s beta0=%s wdqkv=%s descale0=%s",
+                  sglang::npu_kernel::DescribeTensor(hidden_state).c_str(),
+                  sglang::npu_kernel::DescribeTensor(gamma0).c_str(),
+                  sglang::npu_kernel::DescribeTensor(beta0).c_str(),
+                  sglang::npu_kernel::DescribeTensor(wdqkv).c_str(),
+                  sglang::npu_kernel::DescribeTensor(descale0).c_str());
     TORCH_CHECK(hidden_state.device().type() == c10::DeviceType::PrivateUse1, "hidden_state must be on an NPU");
     for (const at::Tensor *tensor : std::initializer_list<const at::Tensor *>{
              &gamma0,      &beta0,         &wdqkv,         &descale0,     &gamma1,       &beta1,         &wuq,

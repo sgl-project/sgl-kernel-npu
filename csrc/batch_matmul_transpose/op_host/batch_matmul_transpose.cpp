@@ -47,6 +47,7 @@ HOST_API void batch_matmul_transpose(const at::Tensor &tensor_a, const at::Tenso
                                      c10::optional<c10::string_view> format_mode,
                                      c10::optional<c10::string_view> quant_mode)
 {
+    SGL_LOG_DEBUG("op[batch_matmul_transpose] entry: tensor_a=%s: tensor_b=%s: tensor_c=%s", DescribeTensor(tensor_a).c_str(), DescribeTensor(tensor_b).c_str(), DescribeTensor(tensor_c).c_str());
     auto tensorAShape = tensor_a.sizes();
     auto tensorBShape = tensor_b.sizes();
     auto tensorCShape = tensor_c.sizes();
@@ -58,6 +59,10 @@ HOST_API void batch_matmul_transpose(const at::Tensor &tensor_a, const at::Tenso
     at::ScalarType aType = tensor_a.scalar_type();
     at::ScalarType bType = tensor_b.scalar_type();
     at::ScalarType cType = tensor_c.scalar_type();
+    if (!(aType == bType && bType == cType)) {
+        SGL_LOG_ERROR("op[batch_matmul_transpose] dtype mismatch: tensor_a=%s tensor_b=%s tensor_c=%s",
+                      c10::toString(aType).c_str(), c10::toString(bType).c_str(), c10::toString(cType).c_str());
+    }
     TORCH_CHECK(aType == bType && bType == cType, "tensor type is not the same");
     TORCH_CHECK((aType == at::ScalarType::BFloat16) || (aType == at::ScalarType::Half),
                 "tensor type only support half or bf16");
@@ -111,6 +116,8 @@ HOST_API void batch_matmul_transpose(const at::Tensor &tensor_a, const at::Tenso
                     tilingSize, ACL_MEMCPY_HOST_TO_DEVICE);
     } else {
         // Handle the case where batchIdx is out of range
+        SGL_LOG_ERROR("op[batch_matmul_transpose] batchIdx out of range: batchIdx=%d MAX_CAPTURE_NUM=%u", batchIdx,
+                      MAX_CAPTURE_NUM);
         TORCH_CHECK(false, "batchIdx is out of range: ", batchIdx);
     }
     at::Tensor tiling_tensor =
