@@ -155,7 +155,7 @@ private:
 
     static constexpr uint32_t M_SPLIT_SIZE = 128;      // m方向切分
     static constexpr uint32_t N_SPLIT_SIZE = 128;      // n方向切分
-    static constexpr uint32_t N_WORKSPACE_SIZE = 512;  // n方向切分
+    static constexpr uint32_t N_WORKSPACE_SIZE = 544;  // n方向切分 (512 + 32 tail-absorb)
 
     static constexpr uint32_t kKvMergeHeadStride = HAS_ROPE ? 576U : 512U;
     static constexpr uint32_t L1_BLOCK_SIZE = (64 * kKvMergeHeadStride * sizeof(Q_T));
@@ -1010,7 +1010,7 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm2(const RunInfo &info, c
             uint32_t kb = kvL1BufIter % 3;
             WaitFlag<HardEvent::MTE1_MTE2>(mte21KVIds[kb]);
             bL1Tensor = l1KVTensor[kb * L1_BLOCK_OFFSET];
-            uint32_t kOffset = k1 * kL0Loops;
+            uint32_t kOffset = k1 * 2U;
             kL0Size = 128;
             // 此处必须先初始化kL0Size, 再求kL0Loops, 否则由于循环会改变kL0Size大小, 导致kL0Loops错误
             kL0Loops = (kL1Size + kL0Size - 1) / kL0Size;
