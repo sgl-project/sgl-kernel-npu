@@ -670,8 +670,16 @@ private:
             Cast(kLocal, typedLocal, RoundMode::CAST_NONE, static_cast<uint32_t>(elemCount));
             PipeBarrier<PIPE_V>();
 
-            for (uint64_t row = 0; row < tileRows; ++row) {
-                Sub(expLocal[row * K_], gateLast, gLocal[row * K_], static_cast<uint32_t>(K_));
+            if (K_ % 64 == 0 && (K_ * sizeof(float)) / 32 <= 255) {
+                const uint8_t rowBlkStride = static_cast<uint8_t>((K_ * sizeof(float)) / 32);
+                for (uint64_t col = 0; col < K_; col += 64) {
+                    Sub(expLocal[col], gateLast[col], gLocal[col], 64, static_cast<uint8_t>(tileRows),
+                        {1, 1, 1, rowBlkStride, 0, rowBlkStride});
+                }
+            } else {
+                for (uint64_t row = 0; row < tileRows; ++row) {
+                    Sub(expLocal[row * K_], gateLast, gLocal[row * K_], static_cast<uint32_t>(K_));
+                }
             }
             PipeBarrier<PIPE_V>();
             Muls(expLocal, expLocal, LN2, static_cast<uint32_t>(elemCount));

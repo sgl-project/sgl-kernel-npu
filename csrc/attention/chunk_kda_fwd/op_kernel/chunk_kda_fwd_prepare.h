@@ -74,6 +74,8 @@ constexpr uint32_t KDA_SELECT_ZERO_BYTE_OFFSET = KDA_SELECT_AKK_MASK_BYTE_OFFSET
 constexpr uint32_t KDA_SELECT_ZERO_FLOAT_OFFSET = KDA_SELECT_ZERO_BYTE_OFFSET / sizeof(float);
 constexpr uint32_t KDA_EYE16_BYTE_OFFSET = 123 * 1024;
 constexpr uint32_t KDA_EYE16_FLOAT_OFFSET = KDA_EYE16_BYTE_OFFSET / sizeof(float);
+constexpr uint32_t KDA_DIAG_CACHE_BYTE_OFFSET = 124 * 1024;
+constexpr uint32_t KDA_DIAG_CACHE_FLOAT_OFFSET = KDA_DIAG_CACHE_BYTE_OFFSET / sizeof(float);
 constexpr uint32_t KDA_GATE_BETA_FLOAT_OFFSET = 24576;
 constexpr uint8_t KDA_SCORE_DONE_FLAG0 = 2;
 constexpr uint8_t KDA_SCORE_DONE_FLAG1 = 3;
@@ -678,6 +680,11 @@ private:
         return exp2Local;
     }
 
+    __aicore__ inline bool UsePreScaledQg() const
+    {
+        return IsSameType<T, bfloat16_t>::value && BT_ == 64 && K_ == 128 && V_ >= 16 && V_ % 16 == 0;
+    }
+
     __aicore__ inline void PrepareScoreFactorsBulk(uint64_t b, uint64_t h, uint64_t hv, uint64_t start,
                                                    uint64_t subBlockIdx, uint64_t subBlockNum, uint64_t refToken,
                                                    uint64_t scoreRowBegin, uint64_t scoreRowCount, uint64_t validColEnd,
@@ -689,7 +696,7 @@ private:
         uint64_t qwBegin = scoreRowBegin + (scoreRowCount * subBlockIdx) / subBlockNum;
         uint64_t qwEnd = scoreRowBegin + (scoreRowCount * (subBlockIdx + 1)) / subBlockNum;
         uint64_t qwMaxRows = GatePipelineRows();
-        bool qwOutputPending = false;
+        bool slotOutputPending[2] = {false, false};
         uint64_t qwSlot = 0;
         if (qwBegin < qwEnd && qwMaxRows > 0) {
             uint64_t firstRows = qwEnd - qwBegin;
@@ -724,12 +731,12 @@ private:
             } else {
                 Cast(gFp32, gateTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
             }
-            if (qwOutputPending) {
-                WaitGateOutputForMte2();
-                WaitGateOutputForVector();
-            }
             uint64_t nextTileRow = tileRow + qwMaxRows;
             if (nextTileRow < qwEnd) {
+                if (slotOutputPending[qwSlot ^ 1]) {
+                    WaitGateOutputForMte2(qwSlot ^ 1);
+                    slotOutputPending[qwSlot ^ 1] = false;
+                }
                 uint64_t nextRows = qwEnd - nextTileRow;
                 if (nextRows > qwMaxRows) {
                     nextRows = qwMaxRows;
@@ -737,8 +744,16 @@ private:
                 PrefetchQKGate(qwSlot ^ 1, b, h, hv, start + nextTileRow, nextRows * K_);
             }
             PipeBarrier<PIPE_V>();
-            for (uint64_t row = 0; row < tileRows; ++row) {
-                Sub(expFp32[row * K_], gFp32[row * K_], refFp32, static_cast<uint32_t>(K_));
+            if (K_ % 64 == 0 && (K_ * sizeof(float)) / 32 <= 255) {
+                const uint8_t rowBlkStride = static_cast<uint8_t>((K_ * sizeof(float)) / 32);
+                for (uint64_t col = 0; col < K_; col += 64) {
+                    Sub(expFp32[col], gFp32[col], refFp32[col], 64, static_cast<uint8_t>(tileRows),
+                        {1, 1, 1, rowBlkStride, rowBlkStride, 0});
+                }
+            } else {
+                for (uint64_t row = 0; row < tileRows; ++row) {
+                    Sub(expFp32[row * K_], gFp32[row * K_], refFp32, static_cast<uint32_t>(K_));
+                }
             }
             PipeBarrier<PIPE_V>();
             Muls(expFp32, expFp32, LN2, static_cast<uint32_t>(elems));
@@ -762,19 +777,29 @@ private:
             WaitFlag<HardEvent::V_MTE3>(vToMte3Event_);
             CopyVectorOut(scoreWorkspace_, ScoreScratchOffset(scoreSlot, KDA_SCORE_SCRATCH_QG, tileRow), qScore, elems);
             CopyVectorOut(scoreWorkspace_, ScoreScratchOffset(scoreSlot, KDA_SCORE_SCRATCH_W, tileRow), kScore, elems);
-            SignalGateOutputDone();
-            qwOutputPending = true;
+            SignalGateOutputDoneForMte2(qwSlot);
+            if (nextTileRow >= qwEnd) {
+                SetFlag<HardEvent::MTE3_V>(mte3ToVEvent_);
+            }
+            slotOutputPending[qwSlot] = true;
             qwSlot ^= 1;
         }
-        if (qwOutputPending) {
-            WaitGateOutputForMte2();
+        bool anyQwPending = slotOutputPending[0] || slotOutputPending[1];
+        if (slotOutputPending[0]) {
+            WaitGateOutputForMte2(0);
+            slotOutputPending[0] = false;
+        }
+        if (slotOutputPending[1]) {
+            WaitGateOutputForMte2(1);
+            slotOutputPending[1] = false;
+        }
+        if (anyQwPending) {
             WaitGateOutputForVector();
         }
 
         uint64_t kgBegin = (validColEnd * subBlockIdx) / subBlockNum;
         uint64_t kgEnd = (validColEnd * (subBlockIdx + 1)) / subBlockNum;
         uint64_t kgMaxRows = GatePipelineRows();
-        bool kgOutputPending = false;
         uint64_t kgSlot = 0;
         if (kgBegin < kgEnd && kgMaxRows > 0) {
             uint64_t firstRows = kgEnd - kgBegin;
@@ -805,12 +830,12 @@ private:
             } else {
                 Cast(gFp32, gateTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(elems));
             }
-            if (kgOutputPending) {
-                WaitGateOutputForMte2();
-                WaitGateOutputForVector();
-            }
             uint64_t nextTileRow = tileRow + kgMaxRows;
             if (nextTileRow < kgEnd) {
+                if (slotOutputPending[kgSlot ^ 1]) {
+                    WaitGateOutputForMte2(kgSlot ^ 1);
+                    slotOutputPending[kgSlot ^ 1] = false;
+                }
                 uint64_t nextRows = kgEnd - nextTileRow;
                 if (nextRows > kgMaxRows) {
                     nextRows = kgMaxRows;
@@ -818,8 +843,16 @@ private:
                 PrefetchKGate(kgSlot ^ 1, b, h, hv, start + nextTileRow, nextRows * K_);
             }
             PipeBarrier<PIPE_V>();
-            for (uint64_t row = 0; row < tileRows; ++row) {
-                Sub(expFp32[row * K_], refFp32, gFp32[row * K_], static_cast<uint32_t>(K_));
+            if (K_ % 64 == 0 && (K_ * sizeof(float)) / 32 <= 255) {
+                const uint8_t rowBlkStride = static_cast<uint8_t>((K_ * sizeof(float)) / 32);
+                for (uint64_t col = 0; col < K_; col += 64) {
+                    Sub(expFp32[col], refFp32[col], gFp32[col], 64, static_cast<uint8_t>(tileRows),
+                        {1, 1, 1, rowBlkStride, 0, rowBlkStride});
+                }
+            } else {
+                for (uint64_t row = 0; row < tileRows; ++row) {
+                    Sub(expFp32[row * K_], refFp32, gFp32[row * K_], static_cast<uint32_t>(K_));
+                }
             }
             PipeBarrier<PIPE_V>();
             Muls(expFp32, expFp32, LN2, static_cast<uint32_t>(elems));
@@ -837,12 +870,21 @@ private:
             WaitFlag<HardEvent::V_MTE3>(vToMte3Event_);
             CopyVectorOut(scoreWorkspace_, ScoreScratchOffset(scoreSlot, KDA_SCORE_SCRATCH_KG, tileRow), kgScore,
                           elems);
-            SignalGateOutputDone();
-            kgOutputPending = true;
+            SignalGateOutputDoneForMte2(kgSlot);
+            if (nextTileRow >= kgEnd) {
+                SetFlag<HardEvent::MTE3_V>(mte3ToVEvent_);
+            }
+            slotOutputPending[kgSlot] = true;
             kgSlot ^= 1;
         }
-        if (kgOutputPending) {
-            WaitGateOutputForMte2();
+        bool anyKgPending = slotOutputPending[0] || slotOutputPending[1];
+        if (slotOutputPending[0]) {
+            WaitGateOutputForMte2(0);
+        }
+        if (slotOutputPending[1]) {
+            WaitGateOutputForMte2(1);
+        }
+        if (anyKgPending) {
             WaitGateOutputForVector();
         }
     }
@@ -933,8 +975,16 @@ private:
             PipeBarrier<PIPE_V>();
 
             if (useRef) {
-                for (uint64_t row = 0; row < tileRows; ++row) {
-                    Sub(expFp32[row * K_], gFp32[row * K_], refFp32, static_cast<uint32_t>(K_));
+                if (K_ % 64 == 0 && (K_ * sizeof(float)) / 32 <= 255) {
+                    const uint8_t rowBlkStride = static_cast<uint8_t>((K_ * sizeof(float)) / 32);
+                    for (uint64_t col = 0; col < K_; col += 64) {
+                        Sub(expFp32[col], gFp32[col], refFp32[col], 64, static_cast<uint8_t>(tileRows),
+                            {1, 1, 1, rowBlkStride, rowBlkStride, 0});
+                    }
+                } else {
+                    for (uint64_t row = 0; row < tileRows; ++row) {
+                        Sub(expFp32[row * K_], gFp32[row * K_], refFp32, static_cast<uint32_t>(K_));
+                    }
                 }
             } else {
                 Adds(expFp32, gFp32, 0.0f, static_cast<uint32_t>(elems));
@@ -952,7 +1002,19 @@ private:
 
             Mul(outFp32, qFp32, expFp32, static_cast<uint32_t>(elems));
             PipeBarrier<PIPE_V>();
-            if (writeScoreScratch) {
+            if (fastFusedPath) {
+                if (UsePreScaledQg()) {
+                    if (storeQG_) {
+                        ClampFp32ToOutputType(outFp32, static_cast<uint32_t>(elems));
+                        Cast(kgTyped, outFp32, RoundMode::CAST_RINT, static_cast<uint32_t>(elems));
+                        PipeBarrier<PIPE_V>();
+                    }
+                    Muls(outFp32, outFp32, scale_, static_cast<uint32_t>(elems));
+                    PipeBarrier<PIPE_V>();
+                }
+                ClampFp32ToOutputType(outFp32, static_cast<uint32_t>(elems));
+                Cast(qTyped, outFp32, RoundMode::CAST_RINT, static_cast<uint32_t>(elems));
+            } else if (writeScoreScratch) {
                 ClampFp32ForCast<SCORE_T>(outFp32, static_cast<uint32_t>(elems));
                 Cast(qScore, outFp32, RoundMode::CAST_RINT, static_cast<uint32_t>(elems));
             } else {
@@ -964,6 +1026,24 @@ private:
             Mul(outFp32, kFp32, expFp32, static_cast<uint32_t>(elems));
             PipeBarrier<PIPE_V>();
             if (fastFusedPath) {
+                if (curT <= 128) {
+                    LocalTensor<float> diagCache = vecBuf_.Get<float>()[KDA_DIAG_CACHE_FLOAT_OFFSET];
+                    Mul(qFp32, qFp32, kFp32, static_cast<uint32_t>(elems));
+                    PipeBarrier<PIPE_V>();
+                    if (K_ == 128 && (tileRow & 7U) == 0) {
+                        const uint8_t kStrideBlk = static_cast<uint8_t>(K_ * sizeof(float) / 32);
+                        Add(qFp32, qFp32, qFp32[64], 64, static_cast<uint8_t>(tileRows),
+                            {1, 1, 1, kStrideBlk, kStrideBlk, kStrideBlk});
+                        PipeBarrier<PIPE_V>();
+                        WholeReduceSum(diagCache[tileRow], qFp32, 64, static_cast<int32_t>(tileRows), 1, 1, kStrideBlk);
+                        PipeBarrier<PIPE_V>();
+                    } else {
+                        for (uint64_t r = 0; r < tileRows; ++r) {
+                            ReduceSum(diagCache[tileRow + r], qFp32[r * K_], kFp32, static_cast<int32_t>(K_));
+                            PipeBarrier<PIPE_V>();
+                        }
+                    }
+                }
                 // Fuse w = (k * exp(g)) * beta directly into wSeed so PrepareWuCubeInputs
                 // no longer re-reads wSeed from GM, and skip the unused kg output.
                 constexpr uint64_t vecElemsPerRepeat = 64;
@@ -986,7 +1066,7 @@ private:
                 WaitFlag<HardEvent::V_MTE3>(vToMte3Event_);
                 CopyVectorOut(kg_, KVOffset(b, hv, token, 0, K_), qTyped, elems);
                 if (storeQG_) {
-                    CopyVectorOut(qg_, KVOffset(b, hv, token, 0, K_), qTyped, elems);
+                    CopyVectorOut(qg_, KVOffset(b, hv, token, 0, K_), UsePreScaledQg() ? kgTyped : qTyped, elems);
                 }
                 CopyVectorOut(w_, KVOffset(b, hv, token, 0, K_), kTyped, elems);
                 SignalGateOutputDoneForMte2(gateSlot);
@@ -1211,43 +1291,79 @@ private:
         eye16Ready_ = true;
     }
 
-    __aicore__ inline void ForwardSubDiag16(LocalTensor<float> diag, LocalTensor<float> row, LocalTensor<float> prod,
-                                            LocalTensor<float> rowBrcb, LocalTensor<float> reduced, uint64_t valid)
+    __aicore__ inline void ForwardSubDiag16(LocalTensor<float> diag, LocalTensor<float> prod,
+                                            LocalTensor<float> rowBrcb, uint64_t valid)
     {
         constexpr uint32_t brcbStride = 8;
         constexpr uint32_t diagSize = KDA_SOLVE_DIAG_BT;
         constexpr uint8_t rowBlk = diagSize * sizeof(float) / 32;
 
-        for (uint64_t i = 2; i < valid; ++i) {
-            uint32_t rowOffset = static_cast<uint32_t>(i * diagSize);
-            DataCopy(row, diag[rowOffset], diagSize);
-            PipeBarrier<PIPE_V>();
-
-            Brcb(rowBrcb, row, diagSize / brcbStride, {1, 8});
+        for (uint32_t i = 2; i < valid; ++i) {
+            uint32_t rowOffset = i * diagSize;
+            Brcb(rowBrcb, diag[rowOffset], diagSize / brcbStride, {1, 8});
             PipeBarrier<PIPE_V>();
             for (uint32_t col = 0; col < diagSize; col += brcbStride) {
-                Mul(prod[col], diag[col], rowBrcb, brcbStride, static_cast<uint8_t>(diagSize),
-                    {1, 1, 0, rowBlk, rowBlk, 1});
+                Mul(prod[col], diag[col], rowBrcb, brcbStride, static_cast<uint8_t>(i), {1, 1, 0, rowBlk, rowBlk, 1});
             }
             PipeBarrier<PIPE_V>();
 
-            uint32_t remain = diagSize;
+            uint32_t remain = i;
             while (remain > 1) {
                 uint32_t calcCount = (remain / 2) * diagSize;
                 remain = (remain + 1) / 2;
                 Add(prod, prod, prod[remain * diagSize], calcCount);
                 PipeBarrier<PIPE_V>();
             }
-            DataCopy(reduced, prod, diagSize);
-            PipeBarrier<PIPE_V>();
-            Add(row, row, reduced, diagSize);
-            PipeBarrier<PIPE_V>();
-            DataCopy(diag[rowOffset], row, diagSize);
+            Add(diag[rowOffset], diag[rowOffset], prod, diagSize);
             PipeBarrier<PIPE_V>();
         }
 
         LocalTensor<float> eye16 = vecBuf_.Get<float>()[KDA_EYE16_FLOAT_OFFSET];
         Add(diag, diag, eye16, diagSize * diagSize);
+        PipeBarrier<PIPE_V>();
+    }
+
+    __aicore__ inline void ForwardSubDiag16Batched(LocalTensor<float> diagBatched, LocalTensor<float> prodBatched,
+                                                   LocalTensor<float> rowBrcb, uint32_t numBlocks)
+    {
+        constexpr uint32_t diagSize = KDA_SOLVE_DIAG_BT;
+        const uint32_t stride = numBlocks * diagSize;
+        const uint8_t blkStride = static_cast<uint8_t>((stride * sizeof(float)) / 32);
+
+        for (uint32_t i = 2; i < diagSize; ++i) {
+            const uint32_t rowOffset = i * stride;
+            for (uint32_t blk = 0; blk < numBlocks; ++blk) {
+                Brcb(rowBrcb[blk * 128], diagBatched[rowOffset + blk * diagSize], 2, {1, 8});
+            }
+            PipeBarrier<PIPE_V>();
+
+            for (uint32_t blk = 0; blk < numBlocks; ++blk) {
+                const uint32_t colOff = blk * diagSize;
+                const uint32_t brcbOff = blk * 128;
+                Mul(prodBatched[colOff], diagBatched[colOff], rowBrcb[brcbOff], 8, static_cast<uint8_t>(i),
+                    {1, 1, 0, blkStride, blkStride, 1});
+                Mul(prodBatched[colOff + 8], diagBatched[colOff + 8], rowBrcb[brcbOff], 8, static_cast<uint8_t>(i),
+                    {1, 1, 0, blkStride, blkStride, 1});
+            }
+            PipeBarrier<PIPE_V>();
+
+            uint32_t remain = i;
+            while (remain > 1) {
+                const uint32_t half = remain / 2;
+                const uint32_t nextRemain = (remain + 1) / 2;
+                Add(prodBatched, prodBatched, prodBatched[nextRemain * stride], half * stride);
+                PipeBarrier<PIPE_V>();
+                remain = nextRemain;
+            }
+            Add(diagBatched[rowOffset], diagBatched[rowOffset], prodBatched, stride);
+            PipeBarrier<PIPE_V>();
+        }
+
+        LocalTensor<float> eye16 = vecBuf_.Get<float>()[KDA_EYE16_FLOAT_OFFSET];
+        for (uint32_t blk = 0; blk < numBlocks; ++blk) {
+            Add(diagBatched[blk * diagSize], diagBatched[blk * diagSize], eye16, diagSize, diagSize,
+                {1, 1, 1, blkStride, blkStride, 2});
+        }
         PipeBarrier<PIPE_V>();
     }
 
@@ -1260,13 +1376,46 @@ private:
         constexpr uint32_t brcbElements = diagSize * 8;
 
         EnsureEye16();
-        LocalTensor<float> diag = arena[scratchBase];
-        LocalTensor<float> row = diag[diagElements];
-        LocalTensor<float> prod = row[diagSize];
-        LocalTensor<float> rowBrcb = prod[diagElements];
-        LocalTensor<float> reduced = rowBrcb[brcbElements];
-
         uint64_t rowEnd = rowBegin + rowCount;
+        if (rowBegin % diagSize == 0 && rowCount % diagSize == 0) {
+            uint64_t numBlocks64 = rowCount / diagSize;
+            if ((numBlocks64 == 2 || numBlocks64 == 4) && curT >= rowEnd) {
+                uint32_t numBlocks = static_cast<uint32_t>(numBlocks64);
+                uint32_t stride = numBlocks * diagSize;
+                uint32_t batchedElems = diagSize * stride;
+                LocalTensor<float> diagBatched = arena[scratchBase];
+                LocalTensor<float> prodBatched = diagBatched[batchedElems];
+                LocalTensor<float> rowBrcb = prodBatched[batchedElems];
+
+                for (uint32_t blk = 0; blk < numBlocks; ++blk) {
+                    uint64_t blockBegin = rowBegin + blk * diagSize;
+                    uint64_t localBlockRow = blk * diagSize;
+                    for (uint32_t rowIdx = 0; rowIdx < diagSize; ++rowIdx) {
+                        uint64_t srcOffset = (localBlockRow + rowIdx) * BT_ + blockBegin;
+                        Muls(diagBatched[rowIdx * stride + blk * diagSize], akkMat[srcOffset], -1.0f, diagSize);
+                    }
+                }
+                PipeBarrier<PIPE_V>();
+
+                ForwardSubDiag16Batched(diagBatched, prodBatched, rowBrcb, numBlocks);
+
+                for (uint32_t blk = 0; blk < numBlocks; ++blk) {
+                    uint64_t blockBegin = rowBegin + blk * diagSize;
+                    uint64_t localBlockRow = blk * diagSize;
+                    for (uint32_t rowIdx = 0; rowIdx < diagSize; ++rowIdx) {
+                        uint64_t dstOffset = (localBlockRow + rowIdx) * BT_ + blockBegin;
+                        Adds(xMat[dstOffset], diagBatched[rowIdx * stride + blk * diagSize], 0.0f, diagSize);
+                    }
+                }
+                PipeBarrier<PIPE_V>();
+                return;
+            }
+        }
+
+        LocalTensor<float> diag = arena[scratchBase];
+        LocalTensor<float> prod = diag[diagElements];
+        LocalTensor<float> rowBrcb = prod[diagElements];
+
         for (uint64_t blockBegin = 0; blockBegin < BT_; blockBegin += diagSize) {
             if (blockBegin < rowBegin || blockBegin + diagSize > rowEnd) {
                 continue;
@@ -1285,7 +1434,7 @@ private:
             }
             PipeBarrier<PIPE_V>();
 
-            ForwardSubDiag16(diag, row, prod, rowBrcb, reduced, valid);
+            ForwardSubDiag16(diag, prod, rowBrcb, valid);
             for (uint32_t rowIdx = 0; rowIdx < diagSize; ++rowIdx) {
                 uint64_t dstOffset = (localBlockRow + rowIdx) * BT_ + blockBegin;
                 Adds(xMat[dstOffset], diag[rowIdx * diagSize], 0.0f, diagSize);
@@ -1487,7 +1636,8 @@ private:
 
     __aicore__ inline void PrepareAqkAkkSolveInputRows(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start,
                                                        uint64_t curT, uint64_t rowBegin, uint64_t rowEnd,
-                                                       bool storeLToAkk, bool storeLToScratch)
+                                                       bool storeLToAkk, bool storeLToScratch,
+                                                       bool useCachedDiag = false)
     {
         uint64_t rowCount = rowEnd - rowBegin;
         if (rowCount == 0) {
@@ -1536,70 +1686,83 @@ private:
 
         LocalTensor<T> aqkTyped = gateWritebackBuf_.Get<T>();
         if (validRowCount > 0 && !storeLToAkk) {
-            const uint64_t gateStageElems = GateStageElems();
-            const uint64_t gatePipelineBytes =
-                KDA_GATE_PIPELINE_DEPTH *
-                (gateStageElems * (2 * sizeof(T) + sizeof(GK_T)) + gateStageElems * sizeof(T));
-            const uint64_t aqkTypedBytes = ((validElemCount * sizeof(T) + 31) / 32) * 32;
-            const uint64_t availTypedRows =
-                gatePipelineBytes > aqkTypedBytes ? (gatePipelineBytes - aqkTypedBytes) / (2 * K_ * sizeof(T)) : 0;
-            const uint64_t diagScratchStart = 2 * elemCount;
-            const uint64_t maskLimitFloats = KDA_SELECT_AQK_MASK_BYTE_OFFSET / sizeof(float);
-            const uint64_t reserveTailFloats = 320;
-            const uint64_t availFloatRows = maskLimitFloats > diagScratchStart + reserveTailFloats
-                                                ? (maskLimitFloats - diagScratchStart - reserveTailFloats) / (2 * K_)
-                                                : 0;
-            uint64_t diagTileRows = availTypedRows < availFloatRows ? availTypedRows : availFloatRows;
-            if (diagTileRows > validRowCount) {
-                diagTileRows = validRowCount;
-            }
-            if (diagTileRows == 0) {
-                diagTileRows = 1;
-            }
-            const uint64_t h = hv / (HV_ / H_);
-            const uint64_t seqStride = inputSequenceMajor_ ? H_ * K_ : K_;
-            const uint64_t typedElemsOffset = aqkTypedBytes / sizeof(T);
-            for (uint64_t rOff = 0; rOff < validRowCount; rOff += diagTileRows) {
-                const uint64_t tileRows = (validRowCount - rOff) > diagTileRows ? diagTileRows : (validRowCount - rOff);
-                const uint64_t tileElems = tileRows * K_;
-                LocalTensor<T> qTyped = gateWritebackBuf_.Get<T>()[typedElemsOffset];
-                LocalTensor<T> kTyped = gateWritebackBuf_.Get<T>()[typedElemsOffset + tileElems];
-                LocalTensor<float> qFp32 = arena[diagScratchStart];
-                LocalTensor<float> kFp32 = arena[diagScratchStart + tileElems];
-                LocalTensor<float> diagSums = arena[diagScratchStart + 2 * tileElems];
-                LocalTensor<float> reduceWork = arena[diagScratchStart + 2 * tileElems + 64];
-
-                SetFlag<HardEvent::V_MTE2>(vToMte2Event_);
-                WaitFlag<HardEvent::V_MTE2>(vToMte2Event_);
-                CopyRowsIn(qTyped, q_, QOffset(b, h, token + rOff, 0), tileRows, K_, seqStride);
-                CopyRowsIn(kTyped, k_, QOffset(b, h, token + rOff, 0), tileRows, K_, seqStride);
-                SetFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
-                WaitFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
-                Cast(qFp32, qTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(tileElems));
-                Cast(kFp32, kTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(tileElems));
-                PipeBarrier<PIPE_V>();
-                Mul(qFp32, qFp32, kFp32, static_cast<uint32_t>(tileElems));
-                PipeBarrier<PIPE_V>();
-
-                if (K_ == 128) {
-                    const uint8_t kStrideBlk = static_cast<uint8_t>(K_ * sizeof(float) / 32);
-                    Add(qFp32, qFp32, qFp32[64], 64, static_cast<uint8_t>(tileRows),
-                        {1, 1, 1, kStrideBlk, kStrideBlk, kStrideBlk});
-                    PipeBarrier<PIPE_V>();
-                    WholeReduceSum(diagSums, qFp32, 64, static_cast<int32_t>(tileRows), 1, 1, kStrideBlk);
-                } else {
-                    for (uint64_t r = 0; r < tileRows; ++r) {
-                        ReduceSum(diagSums[r], qFp32[r * K_], reduceWork, static_cast<int32_t>(K_));
-                        PipeBarrier<PIPE_V>();
-                    }
-                }
+            if (useCachedDiag) {
+                LocalTensor<float> diagCache = vecBuf_.Get<float>()[KDA_DIAG_CACHE_FLOAT_OFFSET];
                 SetFlag<HardEvent::V_S>(EXP2_EVENT_ID);
                 WaitFlag<HardEvent::V_S>(EXP2_EVENT_ID);
-                for (uint64_t r = 0; r < tileRows; ++r) {
-                    aqkMat.SetValue((rOff + r) * BT_ + rowBegin + rOff + r, diagSums.GetValue(r));
+                for (uint64_t r = 0; r < validRowCount; ++r) {
+                    aqkMat.SetValue(r * BT_ + rowBegin + r, diagCache.GetValue(rowBegin + r));
                 }
                 SetFlag<HardEvent::S_V>(EXP2_EVENT_ID);
                 WaitFlag<HardEvent::S_V>(EXP2_EVENT_ID);
+            } else {
+                const uint64_t gateStageElems = GateStageElems();
+                const uint64_t gatePipelineBytes =
+                    KDA_GATE_PIPELINE_DEPTH *
+                    (gateStageElems * (2 * sizeof(T) + sizeof(GK_T)) + gateStageElems * sizeof(T));
+                const uint64_t aqkTypedBytes = ((validElemCount * sizeof(T) + 31) / 32) * 32;
+                const uint64_t availTypedRows =
+                    gatePipelineBytes > aqkTypedBytes ? (gatePipelineBytes - aqkTypedBytes) / (2 * K_ * sizeof(T)) : 0;
+                const uint64_t diagScratchStart = 2 * elemCount;
+                const uint64_t maskLimitFloats = KDA_SELECT_AQK_MASK_BYTE_OFFSET / sizeof(float);
+                const uint64_t reserveTailFloats = 320;
+                const uint64_t availFloatRows =
+                    maskLimitFloats > diagScratchStart + reserveTailFloats
+                        ? (maskLimitFloats - diagScratchStart - reserveTailFloats) / (2 * K_)
+                        : 0;
+                uint64_t diagTileRows = availTypedRows < availFloatRows ? availTypedRows : availFloatRows;
+                if (diagTileRows > validRowCount) {
+                    diagTileRows = validRowCount;
+                }
+                if (diagTileRows == 0) {
+                    diagTileRows = 1;
+                }
+                const uint64_t h = hv / (HV_ / H_);
+                const uint64_t seqStride = inputSequenceMajor_ ? H_ * K_ : K_;
+                const uint64_t typedElemsOffset = aqkTypedBytes / sizeof(T);
+                for (uint64_t rOff = 0; rOff < validRowCount; rOff += diagTileRows) {
+                    const uint64_t tileRows =
+                        (validRowCount - rOff) > diagTileRows ? diagTileRows : (validRowCount - rOff);
+                    const uint64_t tileElems = tileRows * K_;
+                    LocalTensor<T> qTyped = gateWritebackBuf_.Get<T>()[typedElemsOffset];
+                    LocalTensor<T> kTyped = gateWritebackBuf_.Get<T>()[typedElemsOffset + tileElems];
+                    LocalTensor<float> qFp32 = arena[diagScratchStart];
+                    LocalTensor<float> kFp32 = arena[diagScratchStart + tileElems];
+                    LocalTensor<float> diagSums = arena[diagScratchStart + 2 * tileElems];
+                    LocalTensor<float> reduceWork = arena[diagScratchStart + 2 * tileElems + 64];
+
+                    SetFlag<HardEvent::V_MTE2>(vToMte2Event_);
+                    WaitFlag<HardEvent::V_MTE2>(vToMte2Event_);
+                    CopyRowsIn(qTyped, q_, QOffset(b, h, token + rOff, 0), tileRows, K_, seqStride);
+                    CopyRowsIn(kTyped, k_, QOffset(b, h, token + rOff, 0), tileRows, K_, seqStride);
+                    SetFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
+                    WaitFlag<HardEvent::MTE2_V>(mte2ToVEvent_);
+                    Cast(qFp32, qTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(tileElems));
+                    Cast(kFp32, kTyped, RoundMode::CAST_NONE, static_cast<uint32_t>(tileElems));
+                    PipeBarrier<PIPE_V>();
+                    Mul(qFp32, qFp32, kFp32, static_cast<uint32_t>(tileElems));
+                    PipeBarrier<PIPE_V>();
+
+                    if (K_ == 128) {
+                        const uint8_t kStrideBlk = static_cast<uint8_t>(K_ * sizeof(float) / 32);
+                        Add(qFp32, qFp32, qFp32[64], 64, static_cast<uint8_t>(tileRows),
+                            {1, 1, 1, kStrideBlk, kStrideBlk, kStrideBlk});
+                        PipeBarrier<PIPE_V>();
+                        WholeReduceSum(diagSums, qFp32, 64, static_cast<int32_t>(tileRows), 1, 1, kStrideBlk);
+                    } else {
+                        for (uint64_t r = 0; r < tileRows; ++r) {
+                            ReduceSum(diagSums[r], qFp32[r * K_], reduceWork, static_cast<int32_t>(K_));
+                            PipeBarrier<PIPE_V>();
+                        }
+                    }
+                    SetFlag<HardEvent::V_S>(EXP2_EVENT_ID);
+                    WaitFlag<HardEvent::V_S>(EXP2_EVENT_ID);
+                    for (uint64_t r = 0; r < tileRows; ++r) {
+                        aqkMat.SetValue((rOff + r) * BT_ + rowBegin + rOff + r, diagSums.GetValue(r));
+                    }
+                    SetFlag<HardEvent::S_V>(EXP2_EVENT_ID);
+                    WaitFlag<HardEvent::S_V>(EXP2_EVENT_ID);
+                }
             }
             Muls(aqkMat, aqkMat, scale_, static_cast<uint32_t>(validElemCount));
             PipeBarrier<PIPE_V>();
@@ -2271,14 +2434,21 @@ private:
         }
         if (useAkkCubeSolve) {
             if (pairHeads) {
-                for (uint64_t rowPart = 0; rowPart < KDA_SCORE_LANES; ++rowPart) {
-                    uint64_t pairRowBegin = 0;
-                    uint64_t pairRowEnd = 0;
-                    GetSolveRowRange(BT_, rowPart, KDA_SCORE_LANES, pairRowBegin, pairRowEnd);
-                    PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, pairRowBegin, pairRowEnd, false, false);
+                if (BT_ <= 64) {
+                    PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, 0, BT_, false, false,
+                                                !fusedScoreWriteback);
+                } else {
+                    for (uint64_t rowPart = 0; rowPart < KDA_SCORE_LANES; ++rowPart) {
+                        uint64_t pairRowBegin = 0;
+                        uint64_t pairRowEnd = 0;
+                        GetSolveRowRange(BT_, rowPart, KDA_SCORE_LANES, pairRowBegin, pairRowEnd);
+                        PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, pairRowBegin, pairRowEnd, false,
+                                                    false, !fusedScoreWriteback && curT <= 128);
+                    }
                 }
             } else {
-                PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd, false, false);
+                PrepareAqkAkkSolveInputRows(b, hv, chunkIdx, start, curT, solveRowBegin, solveRowEnd, false, false,
+                                            !fusedScoreWriteback && curT == BT_ && curT <= 128);
             }
             if (deferSafeSolve) {
                 SignalAicSolveReady();
