@@ -64,7 +64,7 @@ floating 指 float16、bfloat16 或 float32；参与运算的 tensor 须与输�
 
 ## triton 后端
 
-保留 fused_split_qk_norm_kernel：每个 token 一个 program，方差和仿射运算使用 FP32，再转换为输出 dtype。启动前检查元信息；空 token 输入直接返回空输出，不启动 kernel。
+Triton 最多为每个向量核启动一个 program。同一 program 处理多个 token 时复用仿射参数。方差和仿射运算使用 FP32，再转换为输出 dtype。启动前检查元信息。空 token 输入直接返回空输出，不启动 kernel。
 
 原 `sgl_kernel_npu.norm` 脚本保持不变；这里的输入检查属于迁移后的实现。
 
