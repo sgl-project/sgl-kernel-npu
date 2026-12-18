@@ -265,6 +265,35 @@ public:
     }
 
     template <typename Element>
+    __aicore__ inline void CopyGmToUbSlice(AscendC::LocalTensor<Element> dst, AscendC::GlobalTensor<Element> src,
+                                           uint32_t rows, uint32_t cols, uint32_t srcStride)
+    {
+        if (cols == srcStride) {
+            AscendC::DataCopy(dst, src, rows * cols);
+            return;
+        }
+        AscendC::DataCopyExtParams copyParams{static_cast<uint16_t>(rows),
+                                              static_cast<uint32_t>(cols * sizeof(Element)),
+                                              static_cast<uint32_t>((srcStride - cols) * sizeof(Element)), 0, 0};
+        AscendC::DataCopyPadExtParams<Element> padParams{false, 0, 0, 0};
+        AscendC::DataCopyPad(dst, src, copyParams, padParams);
+    }
+
+    template <typename Element>
+    __aicore__ inline void CopyUbToGmSlice(AscendC::GlobalTensor<Element> dst, AscendC::LocalTensor<Element> src,
+                                           uint32_t rows, uint32_t cols, uint32_t dstStride)
+    {
+        if (cols == dstStride) {
+            AscendC::DataCopy(dst, src, rows * cols);
+            return;
+        }
+        AscendC::DataCopyExtParams copyParams{static_cast<uint16_t>(rows),
+                                              static_cast<uint32_t>(cols * sizeof(Element)), 0,
+                                              static_cast<uint32_t>((dstStride - cols) * sizeof(Element)), 0};
+        AscendC::DataCopyPad(dst, src, copyParams);
+    }
+
+    template <typename Element>
     __aicore__ inline float LoadScalarAsFloat(AscendC::GlobalTensor<Element> tensor, uint32_t offset) const
     {
         Element value = tensor.GetValue(offset);
@@ -536,7 +565,6 @@ public:
                                 blockMmadWH(tensorBlockW, tensorBlockH, tensorBlockV, cube1Shape);
                                 blockMmadWH.finalWaitFlags();
                             }
-                            AscendC::PipeBarrier<PIPE_ALL>();
                             Arch::CrossCoreSetFlag<0x2, PIPE_FIX>(cubeBlockScheduler.cube1Done[streamId]);
                         }
                     } else {
@@ -578,7 +606,6 @@ public:
                                     blockMmadKV(tensorBlockK, tensorBlockVwork, tensorBlockHwork, cube2Shape);
                                     blockMmadKV.finalWaitFlags();
                                 }
-                                AscendC::PipeBarrier<PIPE_ALL>();
                             }
                             Arch::CrossCoreSetFlag<0x2, PIPE_FIX>(cubeBlockScheduler.cube2Done[streamId]);
                         }
@@ -611,53 +638,65 @@ public:
             AscendC::LocalTensor<ElementH> hUbTensorPing = resource.ubBuf.template GetBufferByByte<ElementH>(64 * 1024);
             AscendC::LocalTensor<ElementH> hUbTensorPong =
                 resource.ubBuf.template GetBufferByByte<ElementH>(160 * 1024);
+            uint32_t vBlockSize = vecBlockScheduler.vBlockSize;
+            uint32_t vBlockCount = vecBlockScheduler.vBlockCount;
+            uint32_t taskNum = vecBlockScheduler.taskNum;
             uint32_t taskWaveCount = vecBlockScheduler.GetTaskWaveCount();
             for (uint32_t waveIdx = 0; waveIdx < taskWaveCount; ++waveIdx) {
                 EpilogueKdaFwdHVnew epilogueKdaFwdHVnew(resource);
                 EpilogueKdaFwdHUpdate epilogueKdaFwdHUpdate(resource);
-                uint32_t taskIdx = waveIdx * coreNum + coreIdx;
                 uint32_t pingpongFlag = 1;
                 AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
                 AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID1);
-                if (taskIdx < taskCount) {
-                    uint32_t batchIdx = taskIdx / vNumHead;
-                    uint32_t vHeadIdx = taskIdx % vNumHead;
+                for (uint32_t streamId = 0; streamId < PING_PONG_STAGES; ++streamId) {
+                    uint32_t taskIdx = (waveIdx * PING_PONG_STAGES + streamId) * coreNum + coreIdx;
+                    if (taskIdx >= taskNum) {
+                        continue;
+                    }
+                    uint32_t headTaskIdx = taskIdx / vBlockCount;
+                    uint32_t vBlockIdx = taskIdx % vBlockCount;
+                    uint32_t vBlockOffset = vBlockIdx * vBlockSize;
+                    uint32_t vBlockDim = Min(vBlockSize, vHeadDim - vBlockOffset);
+                    uint32_t batchIdx = headTaskIdx / vNumHead;
+                    uint32_t vHeadIdx = headTaskIdx % vNumHead;
                     uint32_t chunkOffset = isVariedLen ? vecBlockScheduler.GetVarlenChunkOffset(batchIdx) : 0;
                     uint32_t shapeBatchIdx = isVariedLen ? 0 : batchIdx;
                     uint32_t hBaseOffset =
                         (shapeBatchIdx * vNumHead * totalChunks + vHeadIdx * totalChunks + chunkOffset) *
                         stateBlockSize;
-                    uint32_t initialStateBaseOffset = taskIdx * stateBlockSize;
+                    uint32_t initialStateBaseOffset = headTaskIdx * stateBlockSize;
                     for (uint32_t rowOffset = rowBegin; rowOffset < rowEnd; rowOffset += rowsPerTile) {
                         uint32_t rowsThisTile = Min(rowsPerTile, rowEnd - rowOffset);
-                        uint32_t stateTileElems = rowsThisTile * vHeadDim;
-                        uint32_t hOffset = hBaseOffset + rowOffset * vHeadDim;
+                        uint32_t stateTileElems = rowsThisTile * vBlockDim;
+                        uint32_t hOffset = hBaseOffset + rowOffset * vHeadDim + vBlockOffset;
                         AscendC::LocalTensor<ElementInitialState> stateUbTensor =
                             pingpongFlag ? stateUbTensorPing : stateUbTensorPong;
                         AscendC::LocalTensor<ElementH> hUbTensor = pingpongFlag ? hUbTensorPing : hUbTensorPong;
                         auto eventId = pingpongFlag ? EVENT_ID1 : EVENT_ID0;
                         AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(eventId);
                         if (useInitialState) {
-                            uint32_t initialStateOffset = initialStateBaseOffset + rowOffset * vHeadDim;
+                            uint32_t initialStateOffset = initialStateBaseOffset + rowOffset * vHeadDim + vBlockOffset;
                             if constexpr (!std::is_same<ElementInitialState, ElementH>::value) {
-                                AscendC::DataCopy(stateUbTensor, gmInitialState[initialStateOffset], stateTileElems);
+                                CopyGmToUbSlice(stateUbTensor, gmInitialState[initialStateOffset], rowsThisTile,
+                                                vBlockDim, vHeadDim);
                                 AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(eventId);
                                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventId);
                                 AscendC::Cast(hUbTensor, stateUbTensor, AscendC::RoundMode::CAST_RINT, stateTileElems);
                                 AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventId);
                                 AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventId);
-                                AscendC::DataCopy(gmH[hOffset], hUbTensor, stateTileElems);
+                                CopyUbToGmSlice(gmH[hOffset], hUbTensor, rowsThisTile, vBlockDim, vHeadDim);
                             } else {
-                                AscendC::DataCopy(stateUbTensor, gmInitialState[initialStateOffset], stateTileElems);
+                                CopyGmToUbSlice(stateUbTensor, gmInitialState[initialStateOffset], rowsThisTile,
+                                                vBlockDim, vHeadDim);
                                 AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(eventId);
                                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(eventId);
-                                AscendC::DataCopy(gmH[hOffset], stateUbTensor, stateTileElems);
+                                CopyUbToGmSlice(gmH[hOffset], stateUbTensor, rowsThisTile, vBlockDim, vHeadDim);
                             }
                         } else {
                             AscendC::Duplicate(hUbTensor, static_cast<ElementH>(0), stateTileElems);
                             AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventId);
                             AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventId);
-                            AscendC::DataCopy(gmH[hOffset], hUbTensor, stateTileElems);
+                            CopyUbToGmSlice(gmH[hOffset], hUbTensor, rowsThisTile, vBlockDim, vHeadDim);
                         }
                         AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(eventId);
                         pingpongFlag = 1 - pingpongFlag;
