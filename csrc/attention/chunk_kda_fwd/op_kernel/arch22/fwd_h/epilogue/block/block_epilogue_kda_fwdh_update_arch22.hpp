@@ -189,7 +189,7 @@ public:
             AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID3 + pingpongFlag);
         }
 
-        if (nActual <= 128 && nActual == outputStride) {
+        if (nActual <= 128) {
             uint32_t mActualThisSubBlock = rowEnd - rowBegin;
             AscendC::GlobalTensor<HElementOutput> hOutputThisSubBlock = hOutput[rowBegin * outputStride];
             AscendC::GlobalTensor<HElementInput> hInputThisSubBlock = hInput[rowBegin * outputStride];
@@ -204,16 +204,16 @@ public:
             if constexpr (std::is_same<FinalStateElement, float>::value) {
                 if (useFp32StateUpdate) {
                     if (isInitialState) {
-                        AscendC::DataCopy(calcUbTensor, initialState[rowBegin * outputStride],
-                                          mActualThisSubBlock * nActual);
+                        CopyGmToUb(calcUbTensor, initialState[rowBegin * outputStride], mActualThisSubBlock, nActual,
+                                   outputStride);
                     } else {
-                        AscendC::DataCopy(calcUbTensor, finalStateThisSubBlock, mActualThisSubBlock * nActual);
+                        CopyGmToUb(calcUbTensor, finalStateThisSubBlock, mActualThisSubBlock, nActual, outputStride);
                     }
                 } else {
-                    AscendC::DataCopy(hUbTensor, hInputThisSubBlock, mActualThisSubBlock * nActual);
+                    CopyGmToUb(hUbTensor, hInputThisSubBlock, mActualThisSubBlock, nActual, outputStride);
                 }
             } else {
-                AscendC::DataCopy(hUbTensor, hInputThisSubBlock, mActualThisSubBlock * nActual);
+                CopyGmToUb(hUbTensor, hInputThisSubBlock, mActualThisSubBlock, nActual, outputStride);
             }
             AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
@@ -285,10 +285,10 @@ public:
                     }
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
                     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
-                    AscendC::DataCopy(finalStateThisSubBlock, hUpdateUbTensor, mActualThisSubBlock * nActual);
+                    CopyUbToGm(finalStateThisSubBlock, hUpdateUbTensor, mActualThisSubBlock, nActual, outputStride);
                     AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0 + pingpongFlag);
                     if (!isFinalState) {
-                        AscendC::DataCopy(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock * nActual);
+                        CopyUbToGm(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock, nActual, outputStride);
                         AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
                     }
                 } else {
@@ -298,7 +298,7 @@ public:
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
                     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
-                    AscendC::DataCopy(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock * nActual);
+                    CopyUbToGm(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock, nActual, outputStride);
                     AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
                 }
             } else {
@@ -309,7 +309,7 @@ public:
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
                     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
-                    AscendC::DataCopy(finalStateThisSubBlock, finalOutputUbTensor, mActualThisSubBlock * nActual);
+                    CopyUbToGm(finalStateThisSubBlock, finalOutputUbTensor, mActualThisSubBlock, nActual, outputStride);
                 } else {
                     AscendC::Cast(hUbTensor, hUpdateUbTensor, AscendC::RoundMode::CAST_RINT,
                                   mActualThisSubBlock * nActual);
@@ -317,7 +317,7 @@ public:
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
                     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID2 + pingpongFlag);
-                    AscendC::DataCopy(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock * nActual);
+                    CopyUbToGm(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock, nActual, outputStride);
                 }
                 AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
             }

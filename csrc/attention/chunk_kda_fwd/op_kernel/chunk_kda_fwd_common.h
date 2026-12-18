@@ -196,14 +196,12 @@ __aicore__ inline void RunFrontEnd(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR g, G
     }
     GM_ADDR uSeed = (tiling.fusePostWu || tiling.fusePostWuIntoFwdH) ? addresses.u : addresses.uSeed;
     GM_ADDR wSeed = addresses.w;
-#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
     if (!tiling.fusePostWu && !tiling.fusePostWuIntoFwdH) {
-        // Arch35 PostWU reads the prepared W seed while producing W. Keep the
-        // seed in the already-reserved PostWU workspace so output stores can
-        // never overwrite seed rows that have not been consumed yet.
+        // PostWU reads the prepared W seed while producing W. Keep the seed in
+        // the already-reserved PostWU workspace so output stores never overwrite
+        // seed rows before they are consumed.
         wSeed = userWorkspace + tiling.postWuScratchOffset;
     }
-#endif
 
     KdaPrepare::RunChunkKdaPrepare<SAFE_GATE, T, GK_T, TilingData, COMPILE_BT, COMPILE_K, COMPILE_V>(
         q, k, v, addresses.gk, g, aLog, dtBias, beta, initialState, cuSeqlens, chunkIndices, aqk, akk, addresses.qg,
