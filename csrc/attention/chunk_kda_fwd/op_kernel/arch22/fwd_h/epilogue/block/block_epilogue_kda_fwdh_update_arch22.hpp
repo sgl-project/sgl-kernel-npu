@@ -196,6 +196,116 @@ public:
             AscendC::GlobalTensor<float> hUpdateInputThisSubBlock = hUpdateInput[rowBegin * nActual];
             AscendC::GlobalTensor<FinalStateElement> finalStateThisSubBlock = finalState[rowBegin * outputStride];
 
+            const bool residentFp32State = storeFinalState && std::is_same<FinalStateElement, float>::value &&
+                                           (mActualThisSubBlock * nActual * sizeof(float) <= 16 * 1024);
+            if (residentFp32State) {
+                AscendC::LocalTensor<float> stateUbTensor = gkBroadcastUbTensor;
+                const uint32_t stateElems = mActualThisSubBlock * nActual;
+                if (isInitialState) {
+                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID2 + pingpongFlag);
+                    if (useInitialState) {
+                        CopyGmToUb(stateUbTensor, initialState[rowBegin * outputStride], mActualThisSubBlock, nActual,
+                                   outputStride);
+                        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
+                        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
+                    } else {
+                        AscendC::Duplicate<float>(stateUbTensor, 0.0f, stateElems);
+                        AscendC::PipeBarrier<PIPE_V>();
+                    }
+                } else {
+                    AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
+                }
+
+                const bool stateNonZero = !isInitialState || useInitialState;
+                if constexpr (scalarGated) {
+                    if (stateNonZero) {
+                        AscendC::Muls(stateUbTensor, stateUbTensor, muls, stateElems);
+                        AscendC::PipeBarrier<PIPE_V>();
+                    }
+                }
+
+                if constexpr (kGated) {
+                    AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(EVENT_ID1 + pingpongFlag);
+                    if (stateNonZero) {
+                        AscendC::GlobalTensor<GElementInput> gkLastInput =
+                            gkInput[(chunkSize - 1) * kHeadDim + rowBegin];
+                        AscendC::LocalTensor<float> gkLastUbTensor = isPing ? gkLastUbTensor_ping : gkLastUbTensor_pong;
+                        AscendC::LocalTensor<GElementInput> gkInputUbTensor =
+                            isPing ? gkInputUbTensor_ping : gkInputUbTensor_pong;
+                        if constexpr (std::is_same<GElementInput, float>::value) {
+                            AscendC::DataCopy(gkLastUbTensor, gkLastInput, mActualThisSubBlock);
+                        } else {
+                            AscendC::DataCopy(gkInputUbTensor, gkLastInput, mActualThisSubBlock);
+                        }
+                        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
+                        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID2 + pingpongFlag);
+                        if constexpr (!std::is_same<GElementInput, float>::value) {
+                            AscendC::Cast(gkLastUbTensor, gkInputUbTensor, AscendC::RoundMode::CAST_NONE,
+                                          mActualThisSubBlock);
+                        }
+                        AscendC::PipeBarrier<PIPE_V>();
+                        AscendC::Muls(gkLastUbTensor, gkLastUbTensor, LN2, mActualThisSubBlock);
+                        AscendC::PipeBarrier<PIPE_V>();
+                        AscendC::Exp(gkLastUbTensor, gkLastUbTensor, mActualThisSubBlock);
+                        AscendC::PipeBarrier<PIPE_V>();
+
+                        if (mActualThisSubBlock % 8 == 0 && nActual % 8 == 0 && (nActual * sizeof(float)) / 32 <= 255) {
+                            AscendC::LocalTensor<float> gkBrcb = shareBufferGk_.template ReinterpretCast<float>();
+                            AscendC::Brcb(gkBrcb, gkLastUbTensor, static_cast<uint8_t>(mActualThisSubBlock / 8),
+                                          {1, 8});
+                            AscendC::PipeBarrier<PIPE_V>();
+                            const uint8_t rowBlkStride = static_cast<uint8_t>((nActual * sizeof(float)) / 32);
+                            for (uint32_t col = 0; col < nActual; col += 64) {
+                                uint32_t mask = (nActual - col) > 64 ? 64 : (nActual - col);
+                                AscendC::Mul(stateUbTensor[col], stateUbTensor[col], gkBrcb, mask,
+                                             static_cast<uint8_t>(mActualThisSubBlock),
+                                             {1, 1, 0, rowBlkStride, rowBlkStride, 1});
+                            }
+                            AscendC::PipeBarrier<PIPE_V>();
+                        } else {
+                            uint32_t gkBrcReptime = (mActualThisSubBlock + 8 - 1) / 8;
+                            uint32_t dstShapeGk[2] = {gkBrcReptime * 8, nActual};
+                            uint32_t srcShapeGk[2] = {gkBrcReptime * 8, 1};
+                            AscendC::Broadcast<float, 2, 1>(calcUbTensor, gkLastUbTensor, dstShapeGk, srcShapeGk,
+                                                            shareBufferGk_);
+                            AscendC::PipeBarrier<PIPE_V>();
+                            AscendC::Mul(stateUbTensor, stateUbTensor, calcUbTensor, stateElems);
+                            AscendC::PipeBarrier<PIPE_V>();
+                        }
+                    }
+                }
+
+                if (!cube2AlreadyWaited) {
+                    Arch::CrossCoreWaitFlag(cube2Done);
+                }
+
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0 + pingpongFlag);
+                AscendC::DataCopy(hUpdateUbTensor, hUpdateInputThisSubBlock, stateElems);
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0 + pingpongFlag);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0 + pingpongFlag);
+                AscendC::Add<float>(stateUbTensor, stateUbTensor, hUpdateUbTensor, stateElems);
+                AscendC::PipeBarrier<PIPE_V>();
+
+                if (isFinalState) {
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID2 + pingpongFlag);
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
+                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
+                    CopyUbToGm(finalStateThisSubBlock, stateUbTensor, mActualThisSubBlock, nActual, outputStride);
+                    AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0 + pingpongFlag);
+                } else {
+                    AscendC::Cast(hUbTensor, stateUbTensor, AscendC::RoundMode::CAST_RINT, stateElems);
+                    AscendC::PipeBarrier<PIPE_V>();
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
+                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0 + pingpongFlag);
+                    CopyUbToGm(hOutputThisSubBlock, hUbTensor, mActualThisSubBlock, nActual, outputStride);
+                    AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0 + pingpongFlag);
+                    AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2 + pingpongFlag);
+                }
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0 + pingpongFlag);
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID2 + pingpongFlag);
+                return;
+            }
+
             if (storeFinalState && isInitialState && std::is_same<FinalStateElement, float>::value) {
                 AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID2 + pingpongFlag);
             } else {
@@ -222,8 +332,10 @@ public:
                 AscendC::Cast(calcUbTensor, hUbTensor, AscendC::RoundMode::CAST_NONE, mActualThisSubBlock * nActual);
                 AscendC::PipeBarrier<PIPE_V>();
             }
-            AscendC::Muls(calcUbTensor, calcUbTensor, muls, mActualThisSubBlock * nActual);
-            AscendC::PipeBarrier<PIPE_V>();
+            if constexpr (scalarGated) {
+                AscendC::Muls(calcUbTensor, calcUbTensor, muls, mActualThisSubBlock * nActual);
+                AscendC::PipeBarrier<PIPE_V>();
+            }
 
             if constexpr (kGated) {
                 AscendC::GlobalTensor<GElementInput> gkLastInput = gkInput[(chunkSize - 1) * kHeadDim + rowBegin];
@@ -248,15 +360,30 @@ public:
                 AscendC::Exp(gkLastUbTensor, gkLastUbTensor, mActualThisSubBlock);
                 AscendC::PipeBarrier<PIPE_V>();
 
-                uint32_t gkBrcReptime = (mActualThisSubBlock + 8 - 1) / 8;
-                uint32_t dstShapeGk[2] = {gkBrcReptime * 8, nActual};
-                uint32_t srcShapeGk[2] = {gkBrcReptime * 8, 1};
-                AscendC::Broadcast<float, 2, 1>(hUpdateUbTensor, gkLastUbTensor, dstShapeGk, srcShapeGk,
-                                                shareBufferGk_);
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::Mul(calcUbTensor, calcUbTensor, hUpdateUbTensor, mActualThisSubBlock * nActual);
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1 + pingpongFlag);
+                if (mActualThisSubBlock % 8 == 0 && nActual % 8 == 0 && (nActual * sizeof(float)) / 32 <= 255) {
+                    AscendC::LocalTensor<float> gkBrcb = shareBufferGk_.template ReinterpretCast<float>();
+                    AscendC::Brcb(gkBrcb, gkLastUbTensor, static_cast<uint8_t>(mActualThisSubBlock / 8), {1, 8});
+                    AscendC::PipeBarrier<PIPE_V>();
+                    const uint8_t rowBlkStride = static_cast<uint8_t>((nActual * sizeof(float)) / 32);
+                    for (uint32_t col = 0; col < nActual; col += 64) {
+                        uint32_t mask = (nActual - col) > 64 ? 64 : (nActual - col);
+                        AscendC::Mul(calcUbTensor[col], calcUbTensor[col], gkBrcb, mask,
+                                     static_cast<uint8_t>(mActualThisSubBlock),
+                                     {1, 1, 0, rowBlkStride, rowBlkStride, 1});
+                    }
+                    AscendC::PipeBarrier<PIPE_V>();
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1 + pingpongFlag);
+                } else {
+                    uint32_t gkBrcReptime = (mActualThisSubBlock + 8 - 1) / 8;
+                    uint32_t dstShapeGk[2] = {gkBrcReptime * 8, nActual};
+                    uint32_t srcShapeGk[2] = {gkBrcReptime * 8, 1};
+                    AscendC::Broadcast<float, 2, 1>(hUpdateUbTensor, gkLastUbTensor, dstShapeGk, srcShapeGk,
+                                                    shareBufferGk_);
+                    AscendC::PipeBarrier<PIPE_V>();
+                    AscendC::Mul(calcUbTensor, calcUbTensor, hUpdateUbTensor, mActualThisSubBlock * nActual);
+                    AscendC::PipeBarrier<PIPE_V>();
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1 + pingpongFlag);
+                }
             }
 
             if (!cube2AlreadyWaited) {
@@ -371,8 +498,10 @@ public:
                 AscendC::Cast(calcUbTensor, hUbTensor, AscendC::RoundMode::CAST_NONE, rowsThisTile * nActual);
                 AscendC::PipeBarrier<PIPE_V>();
             }
-            AscendC::Muls(calcUbTensor, calcUbTensor, muls, rowsThisTile * nActual);
-            AscendC::PipeBarrier<PIPE_V>();
+            if constexpr (scalarGated) {
+                AscendC::Muls(calcUbTensor, calcUbTensor, muls, rowsThisTile * nActual);
+                AscendC::PipeBarrier<PIPE_V>();
+            }
 
             if constexpr (kGated) {
                 AscendC::GlobalTensor<GElementInput> gkLastInput = gkInput[(chunkSize - 1) * kHeadDim + rowStart];

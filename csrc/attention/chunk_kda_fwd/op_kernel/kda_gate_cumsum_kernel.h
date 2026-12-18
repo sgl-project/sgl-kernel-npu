@@ -608,9 +608,9 @@ private:
         Duplicate(output, 1.0f, elems);
         if (hasDtBias_) {
             LocalTensor<float> bias = biasBuf_.Get<float>();
-            for (uint32_t row = 0; row < GATE_BULK_ROWS; ++row) {
-                Add(input[row * GATE_BULK_COLS], input[row * GATE_BULK_COLS], bias, GATE_BULK_COLS);
-            }
+            constexpr uint8_t rowBlkStride = static_cast<uint8_t>((GATE_BULK_COLS * sizeof(float)) / 32);
+            Add(input, input, bias, 64, GATE_BULK_ROWS, {1, 1, 1, rowBlkStride, rowBlkStride, 0});
+            Add(input[64], input[64], bias[64], 64, GATE_BULK_ROWS, {1, 1, 1, rowBlkStride, rowBlkStride, 0});
             PipeBarrier<PIPE_V>();
         }
         Muls(input, input, -expA_, elems);
