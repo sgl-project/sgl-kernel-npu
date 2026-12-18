@@ -7,7 +7,7 @@
 | `auto` / `ascendc` | 支持实现 | 不支持 |
 | `torch_native` | 独立参考实现 | 不支持 |
 
-构建和安装步骤见[公共构建指南](../../../../../python/sgl_kernel_npu/README.md)。
+构建和安装步骤见[公共构建指南](../../../../build_zh.md)。
 此表表示实现范围，不表示本次新增的硬件验证结果。
 
 ## 函数原型
@@ -76,7 +76,7 @@ id[i, f] = offset[f] + (sum_j ((history[p-j] * weight[n-2,k,j]) % mod[n-2,k])) %
 沿用官方独立 CANN 版本的 host、tiling 和 kernel，通过本仓库的 Torch adapter 调用
 `aclnnSglComputeNGramIdsGetWorkspaceSize` 和 `aclnnSglComputeNGramIds`。CANN 管理 tiling
 与 kernel 调度，不再使用旧直接启动路径的手写 tiling cache。公共 API 不增加输入归一化
-或新的输入校验。使用根目录 REFACTOR 构建，arch22 的 `--ops all` 包含此算子。
+或新的输入校验。通过根目录的 `setup.py` 构建时，arch22 的 `--ops all` 包含此算子。
 
 ## torch_native 后端
 

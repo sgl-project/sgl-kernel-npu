@@ -1,9 +1,7 @@
 """Triton implementation of the prefill block-score operator.
 
-Standalone copy of ``flash_prefill_bnsd_score`` from
-``indexer/flash_block_score_prefill.py``: the kernel is byte-identical, the
-wrapper only gains a ``score_type`` assertion, and the helpers it needs are
-copied here instead of importing the legacy module.
+Derived from ``indexer/flash_block_score_prefill.py``. Small dot tiles
+are padded for A3 compatibility while logical block sizes stay unchanged.
 """
 
 from typing import Optional
@@ -108,14 +106,23 @@ def _prefill_bnsd_score_kernel(
     off_d = tl.arange(0, BLOCK_SIZE_D)  # [D]
     off_n = tl.arange(0, BLOCK_SIZE_N)  # [N]
     # Flatten (query-row, head-within-group) to 1D: small-H 2D fails Ascend stride alignment.
-    off_qh = tl.arange(0, BLOCK_SIZE_Q * BLOCK_SIZE_H)  # [BSQ*H]
+    # Pad short dot tiles without changing the query stride or block mappings.
+    if BLOCK_SIZE_Q * BLOCK_SIZE_H < 16:
+        off_qh = tl.arange(0, 16)
+    else:
+        off_qh = tl.arange(0, BLOCK_SIZE_Q * BLOCK_SIZE_H)
     qi = off_qh // BLOCK_SIZE_H  # query row within the block
     hh = off_qh % BLOCK_SIZE_H  # head index within the GQA group
     pid_h_base = pid_kh * gqa_group_size
     q_token_raw = q_start + q_block_local * BLOCK_SIZE_Q + qi  # [BSQ*H]
     head_flat = pid_h_base + hh  # actual idx-head index per row
+    # Q is packed across requests. Align each request's last query with its
+    # last KV token, including the prefix already in the cache.
+    query_pos = seq_len - (q_end - q_token_raw)
     # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
     row_valid = (q_token_raw < q_end) & (hh < gqa_group_size)
+    if BLOCK_SIZE_Q * BLOCK_SIZE_H < 16:
+        row_valid = row_valid & (qi < BLOCK_SIZE_Q)
     q_token_flat = tl.maximum(q_start, tl.minimum(q_token_raw, q_end - 1))
 
     # Q load: [BSQ*H, D]
@@ -143,6 +150,9 @@ def _prefill_bnsd_score_kernel(
 
             key_pos = logical_block * block_size + off_n  # [N]
             pos_mask = key_pos < seq_len
+            if BLOCK_SIZE_N > block_size:
+                # Padded columns must not read into another physical page.
+                pos_mask = (off_n < block_size) & pos_mask
 
             k_offsets = (
                 physical_block * stride_k_block
@@ -159,7 +169,7 @@ def _prefill_bnsd_score_kernel(
             qk = tl.dot(q, k) * sm_scale_log2e  # [BSQ*H, N], 2D dot
 
             # Causal: query token >= key position.
-            causal = q_token_raw[:, None] >= key_pos[None, :]
+            causal = query_pos[:, None] >= key_pos[None, :]
             qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
             sub_max = tl.max(qk, axis=1)  # [BSQ*H]
@@ -214,7 +224,7 @@ def _prefill_bnsd_score_kernel(
 
             qk = tl.dot(q, k) * sm_scale_log2e  # [BSQ*H, BLOCKS_PER_STEP*block_size]
 
-            causal = q_token_raw[:, None] >= key_pos[None, :]
+            causal = query_pos[:, None] >= key_pos[None, :]
             qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
             # Reduce + store one score per logical block.
@@ -241,6 +251,24 @@ def _prefill_bnsd_score_kernel(
                     score_j.to(score_ptr.dtype.element_ty),
                     mask=row_valid & (logical_block_j < chunk_end_block),
                 )
+
+
+def _checked_prefill_max_blocks(
+    cu_seqlens: torch.Tensor, seq_lens: torch.Tensor, page_size: int
+) -> int:
+    """Size the score tensor and reject requests with a negative prefix length."""
+    q_lens = cu_seqlens[1:] - cu_seqlens[:-1]
+    invalid = q_lens > seq_lens
+    # Read the flag with the score width to avoid a second sync on valid inputs.
+    max_len, has_invalid = torch.stack(
+        (seq_lens.max(), invalid.any().to(seq_lens.dtype))
+    ).tolist()
+    if has_invalid:
+        i = invalid.tolist().index(True)
+        raise ValueError(
+            f"request {i}: q_len={q_lens[i].item()} exceeds seq_len={seq_lens[i].item()}"
+        )
+    return (max_len + page_size - 1) // page_size
 
 
 # Copied from indexer/flash_block_score_prefill.py; keep byte-identical.
@@ -318,7 +346,7 @@ def flash_prefill_bnsd_score(
     assert score_type in ("max", "lse"), f"unsupported score_type: {score_type!r}"
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
+    max_seqblock_k = _checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
     max_blocks = max_seqblock_k
     device = q.device
 
@@ -374,6 +402,13 @@ def flash_prefill_bnsd_score(
         "MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP must be one of 1/2/4, "
         f"got {blocks_per_step!r}"
     )
+    # Multi-page gathers need per-element K offsets. A 128 x 128 gather
+    # overflows UB on arch35, so cap it at the next smaller power-of-two
+    # tile. The single-page path uses a scalar page ID and needs no cap.
+    if blocks_per_step > 1:
+        page_elements = triton.next_power_of_2(head_dim) * page_size
+        while blocks_per_step > 1 and blocks_per_step * page_elements > 128 * 64:
+            blocks_per_step //= 2
 
     score = torch.full(
         (num_idx_heads, total_q, max_seqblock_k),
@@ -381,6 +416,11 @@ def flash_prefill_bnsd_score(
         device=device,
         dtype=torch.float32,
     )
+
+    block_size_n = triton.next_power_of_2(page_size * blocks_per_step)
+    if blocks_per_step == 1:
+        # Avoid unaligned vector accesses on A3 with CANN 9.2.
+        block_size_n = max(32, block_size_n)
 
     grid = (all_seqblock_q * num_score_chunks, num_kv_heads)
     _prefill_bnsd_score_kernel[grid](
@@ -415,7 +455,7 @@ def flash_prefill_bnsd_score(
         BLOCK_SIZE_Q,
         triton.next_power_of_2(gqa_group_size),
         triton.next_power_of_2(head_dim),
-        triton.next_power_of_2(page_size * blocks_per_step),
+        block_size_n,
         score_type,
         blocks_per_step,
         num_warps=_SCORE_NW,

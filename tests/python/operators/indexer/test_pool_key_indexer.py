@@ -253,13 +253,10 @@ def test_pool_key_indexer_int8_paged():
     q_descale = torch.ones_like(inputs["weights"])
     k_descale = torch.ones_like(inputs["pool_key"][..., 0], dtype=torch.float16)
     k_descale[:, :4, :] = 32
+    inputs["q_descale"] = q_descale
+    inputs["k_descale"] = k_descale
 
-    indices, values = pool_key_indexer(
-        **inputs,
-        q_descale=q_descale,
-        k_descale=k_descale,
-        impl=impl,
-    )
+    indices, values = pool_key_indexer(**inputs, impl=impl)
 
     # The scaled first four pools outrank the remaining twelve for every request.
     expected = torch.cat((torch.arange(16), torch.arange(64, 67))).to(torch.int32)
@@ -269,17 +266,17 @@ def test_pool_key_indexer_int8_paged():
 
 
 @pytest.fixture
-def require_cann_9_2_0_arch35():
+def require_cann_9_2_or_9_3_arch35():
     from sgl_kernel_npu.operators.utils.cann import detect_cann_version
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
     if get_hardware().generation != Generation.ARCH35:
         pytest.skip("FP8 pool_key_indexer requires Ascend A5 (arch35)")
-    if detect_cann_version() != "9.2.0":
-        pytest.skip("FP8 pool_key_indexer requires CANN 9.2.0")
+    if not detect_cann_version().startswith(("9.2.", "9.3.")):
+        pytest.skip("FP8 pool_key_indexer requires CANN 9.2.x or 9.3.x")
 
 
-@pytest.mark.usefixtures("require_cann_9_2_0_arch35")
+@pytest.mark.usefixtures("require_cann_9_2_or_9_3_arch35")
 @pytest.mark.parametrize("layout", ["BSND", "TND", "PA_BBND"])
 def test_pool_key_indexer_fp8(layout):
     from sgl_kernel_npu.operators.indexer import pool_key_indexer
@@ -342,7 +339,15 @@ def test_pool_key_indexer_fp8(layout):
         impl=impl,
         **kwargs,
     )
-    assert_accuracy(indices, expected)
+    actual_indices, actual_values = canonicalize_selected_pools(
+        (indices, actual_values), 8, 4
+    )
+    expected_indices, expected_values = canonicalize_selected_pools(
+        (expected, values), 8, 4
+    )
+    assert_accuracy(actual_indices, expected_indices)
     assert_accuracy(
-        actual_values, values, {"torch.float32": AccuracyStandard(atol=5e-2, rtol=5e-2)}
+        actual_values,
+        expected_values,
+        {"torch.float32": AccuracyStandard(atol=5e-2, rtol=5e-2)},
     )

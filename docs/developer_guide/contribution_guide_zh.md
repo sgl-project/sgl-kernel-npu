@@ -12,7 +12,9 @@ cd sgl-kernel-npu
 git switch -c feature/new-operator
 ```
 
-按[构建安装文档](https://github.com/sgl-project/sgl-kernel-npu/blob/main/python/sgl_kernel_npu/README.md)准备匹配的 CANN、PyTorch、torch_npu 及所需后端环境。使用当前修改构建并安装包，再执行测试，确认测试实际加载的是本次构建的代码。具体构建参数以目标分支的 `python/sgl_kernel_npu/README.md` 为准。
+按[构建安装指南](../build_zh.md)准备匹配的 CANN、PyTorch、torch_npu 及所需后端环境。构建并安装包含本次改动的 wheel，再运行测试。
+
+需要从本仓库的 `csrc/` 编译原生代码时，可参考 [ELU 实现教程](ascendc_operator_tutorial_zh.md)和 [CMake 声明参考](csrc_operator_cmake_zh.md)。
 
 ## 1. 明确算子需求与接口
 
