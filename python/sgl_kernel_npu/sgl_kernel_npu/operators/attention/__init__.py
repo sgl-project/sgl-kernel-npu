@@ -78,6 +78,7 @@ from .sparse_flash_mla_metadata import (
     get_sparse_flash_mla_metadata_size,
     sparse_flash_mla_metadata,
 )
+from .zero_invalid_attention_rows import zero_invalid_attention_rows_
 
 __all__ = [
     "QSAFIAMaskWorkspace",
@@ -141,4 +142,5 @@ __all__ = [
     "sparse_flash_attention",
     "sparse_flash_mla",
     "sparse_flash_mla_metadata",
+    "zero_invalid_attention_rows_",
 ]

@@ -235,6 +235,7 @@
 | [qsa_store_cache_rows](operators/mem_cache/qsa_store_cache_rows.md) | `triton`, `torch_native` |
 | [build_qsa_fia_mask](operators/attention/build_qsa_fia_mask.md) | `triton`, `torch_native` |
 | [copy_qsa_fia_output](operators/attention/copy_qsa_fia_output.md) | `triton`, `torch_native` |
+| [zero_invalid_attention_rows_](operators/attention/zero_invalid_attention_rows_.md) | `triton`, `torch_native` |
 | [qsa_sort_count_groups](operators/attention/qsa_sort_count_groups.md) | `triton`, `torch_native` |
 | [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
 | [hc_mix](operators/hyper_conn/hc_mix.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
