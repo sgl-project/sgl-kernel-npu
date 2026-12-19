@@ -1,5 +1,6 @@
 from .append_local_block_to_topk_idx import append_local_block_to_topk_idx
 from .build_pooled_page_table import build_pooled_page_table
+from .compact_indexer_pages import compact_indexer_pages
 from .expand_causal_seqlens import expand_causal_seqlens
 from .expand_kpool_group_and_tail_to_topk import expand_kpool_group_and_tail_to_topk
 from .flash_decode_bnsd_with_topk_idx import flash_decode_bnsd_with_topk_idx
@@ -40,6 +41,7 @@ from .quant_sparse_lightning_indexer_metadata_dsl import (
     quant_sparse_lightning_indexer_metadata_dsl,
 )
 from .sparse_lightning_indexer import sparse_lightning_indexer
+from .unpack_indexer_topk import unpack_indexer_topk
 
 __all__ = [
     "lightning_indexer",
@@ -47,8 +49,10 @@ __all__ = [
     "lightning_indexer_v2",
     "lightning_indexer_v2_metadata",
     "sparse_lightning_indexer",
+    "unpack_indexer_topk",
     "append_local_block_to_topk_idx",
     "build_pooled_page_table",
+    "compact_indexer_pages",
     "expand_causal_seqlens",
     "expand_kpool_group_and_tail_to_topk",
     "flash_decode_bnsd_with_topk_idx",
