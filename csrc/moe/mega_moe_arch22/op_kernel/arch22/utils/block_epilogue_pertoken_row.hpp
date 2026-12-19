@@ -22,7 +22,6 @@
 #include "catlass/gemm_coord.hpp"
 #include "catlass/matrix_coord.hpp"
 #include "catlass/layout/layout.hpp"
-#include "catlass/detail/callback.hpp"
 #include "catlass/epilogue/block/block_epilogue.hpp"
 
 #include "shared_w8_dequant.hpp"
@@ -67,22 +66,17 @@ public:
     }
 
     struct Params {
-        __gm__ int32_t *ptrTokenPerExpert{nullptr};
-        int32_t EP;
-        int32_t expertPerRank;
-        int32_t n2;
+        int32_t n2{0};
 
         CATLASS_DEVICE
         Params() {};
 
         CATLASS_DEVICE
-        Params(int32_t EP_, int32_t expertPerRank_, __gm__ int32_t *ptrTokenPerExpert_, int32_t n2_)
-            : ptrTokenPerExpert(ptrTokenPerExpert_), EP(EP_), expertPerRank(expertPerRank_), n2(n2_)
-        {}
+        explicit Params(int32_t n2_) : n2(n2_) {}
     };
 
     CATLASS_DEVICE
-    BlockEpilogue(Arch::Resource<ArchTag> const &resource, Params const &params = Params{}) : params(params)
+    BlockEpilogue(Arch::Resource<ArchTag> const &resource, Params const &params = Params{})
     {
         size_t ubOffset = 0;
         int32_t eventVMTE2 = 0;
@@ -130,12 +124,6 @@ public:
     ~BlockEpilogue() {}
 
     CATLASS_DEVICE
-    void UpdateParams(Params const &params_)
-    {
-        params = params_;
-    }
-
-    CATLASS_DEVICE
     void operator()(AscendC::GlobalTensor<ElementC> const &gmC, MatrixCoord const &shapeC,
                     AscendC::GlobalTensor<ElementPerTokenScale> const &gmPerTokenScale,
                     AscendC::GlobalTensor<ElementD> const &gmD)
@@ -149,7 +137,6 @@ public:
             auto gmTileC = gmC[loopIdx * blockN];
             auto &ubC = ubCList[ubListId];
             auto &ubCFp32 = ubCFp32List[ubListId];
-            auto &ubMul = ubMulList[ubListId];
             auto &ubD = ubDList[ubListId];
             auto gmTileD = gmD[loopIdx * blockN];
             LayoutC layoutUbC{1, blockN};
@@ -222,8 +209,6 @@ public:
     }
 
 private:
-    Params params;
-
     AscendC::GlobalTensor<uint64_t> weightScales_;
     AscendC::LocalTensor<ElementC> ubCList[UB_STAGES];
     AscendC::LocalTensor<ElementD> ubDList[UB_STAGES];
@@ -236,7 +221,6 @@ private:
     uint32_t ubListId{0};
 
     AscendC::LocalTensor<float> ubCFp32List[UB_STAGES];
-    AscendC::LocalTensor<float> ubMulList[UB_STAGES];
     AscendC::LocalTensor<float> ubPerTokenScaleInput;
 
     CopyGmToUbC copyGmToUbC;

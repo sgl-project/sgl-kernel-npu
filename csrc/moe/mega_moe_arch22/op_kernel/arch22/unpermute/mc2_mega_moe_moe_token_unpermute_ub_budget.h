@@ -156,18 +156,6 @@ MEGA_MOE_UNPERMUTE_BUDGET_INLINE HiddenTiling ClampHiddenTiling(HiddenTiling fro
     return clamped;
 }
 
-// Total UB bytes InitLocalBuffers() would allocate for a given hidden tile.
-// Exposed so the host stub can assert the budget directly instead of trusting
-// the inverse computation above.
-MEGA_MOE_UNPERMUTE_BUDGET_INLINE int64_t TotalUbBytes(int64_t hiddenTile, int64_t blockSplitedLength, int64_t bufferNum,
-                                                      int64_t t1Bytes, int64_t t2Bytes, int64_t t3Bytes, bool hasProbs,
-                                                      bool probsNeedCast, bool hasShared)
-{
-    const int64_t aligned = AlignUpTo(hiddenTile, TILE_ALIGN_BYTES);
-    return aligned * HiddenScaledBytesPerElement(bufferNum, t1Bytes, hasShared) +
-           HiddenInvariantBytes(blockSplitedLength, t2Bytes, t3Bytes, hasProbs, probsNeedCast);
-}
-
 }  // namespace MoeTokenUnpermuteUbBudget
 
 #undef MEGA_MOE_UNPERMUTE_BUDGET_INLINE

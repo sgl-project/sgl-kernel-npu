@@ -22,7 +22,6 @@
 #include "catlass/gemm_coord.hpp"
 #include "catlass/matrix_coord.hpp"
 #include "catlass/layout/layout.hpp"
-#include "catlass/detail/callback.hpp"
 
 #include "dispatch_policy_custom.hpp"
 #include "block_epilogue_pertoken_v2.hpp"
@@ -31,8 +30,6 @@
 #include "hccl_shmem.hpp"
 #include "layout3d.hpp"
 #include "per_token_v2_route_utils.hpp"
-
-#define NO_POST_PROCESS
 
 namespace Catlass::Epilogue::Block {
 namespace detail {

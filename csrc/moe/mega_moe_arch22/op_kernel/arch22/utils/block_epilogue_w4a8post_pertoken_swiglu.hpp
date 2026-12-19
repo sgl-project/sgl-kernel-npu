@@ -112,28 +112,8 @@ public:
     using CopyUbToGmDequantScale =
         Epilogue::Tile::CopyUb2Gm<ArchTag, Gemm::GemmType<ElementPerTokenScale, LayoutPerTokenScale>>;
 
-    struct Params {
-        __gm__ ElementPerTokenScale *ptrPerTokenScale{nullptr};
-        LayoutPerTokenScale layoutPerTokenScale{};
-        __gm__ ElementD *ptrD{nullptr};
-        LayoutD layoutD{};
-        int32_t expertPerRank{0};
-
-        CATLASS_DEVICE Params() {};
-
-        CATLASS_DEVICE
-        Params(__gm__ ElementPerTokenScale *ptrPerTokenScale_, LayoutPerTokenScale const &layoutPerTokenScale_,
-               __gm__ ElementD *ptrD_, LayoutD const &layoutD_, int32_t expertPerRank_)
-            : ptrPerTokenScale(ptrPerTokenScale_),
-              layoutPerTokenScale(layoutPerTokenScale_),
-              ptrD(ptrD_),
-              layoutD(layoutD_),
-              expertPerRank(expertPerRank_)
-        {}
-    };
-
     CATLASS_DEVICE
-    BlockEpilogue(Arch::Resource<ArchTag> const &resource, int32_t n, Params const &params = Params{}) : params(params)
+    BlockEpilogue(Arch::Resource<ArchTag> const &resource, int32_t n)
     {
         (void)n;
         ubOffset = 0;
@@ -199,12 +179,6 @@ public:
     }
 
     CATLASS_DEVICE ~BlockEpilogue() {}
-
-    CATLASS_DEVICE
-    void UpdateParams(Params const &params_)
-    {
-        params = params_;
-    }
 
     CATLASS_DEVICE
     void AccumulateSwigluRowMax(AscendC::GlobalTensor<ElementC> &gmTileC, uint32_t branchLength,
@@ -985,7 +959,6 @@ private:
         return ::Catlass::Epilogue::Block::detail::ReadSwigluRowAbsMax(ubRowAbsMax);
     }
 
-    Params params;
     AscendC::LocalTensor<ElementC> ubCList[UB_STAGES];
     AscendC::LocalTensor<float> ubWeightAuxList[UB_STAGES];
     AscendC::LocalTensor<int4b_t> xHighI4TensorList[UB_STAGES];

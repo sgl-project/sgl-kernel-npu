@@ -59,12 +59,8 @@ public:
     using ArchTag = typename DispatchPolicy_::ArchTag;
     using ElementSrc = ElementSrc_;
     using ElementDst = ElementDst_;
-    static constexpr MoeQuantMode QUANT_MODE = DispatchPolicy_::quantmode;
-
     static constexpr uint32_t TOKEN_CAPACITY = TokenCapacity_;
     static constexpr uint32_t MAX_TOPK = 32;
-    static constexpr uint32_t MAX_HIDDEN = 10240;
-    static constexpr uint32_t MAX_EXPERTS = 1024;
 
     struct Params : MoeTokenCoreParams<TOKEN_MAJOR> {
         int64_t numTokens;

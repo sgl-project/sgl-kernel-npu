@@ -28,8 +28,6 @@
 #include "moe_distribute_base.h"
 
 #define FORCE_INLINE_AICORE inline __attribute__((always_inline)) __aicore__
-constexpr int32_t SHMEM_MEM = 700 * MB_SIZE;
-
 constexpr uint16_t SEND_SYNC_EVENT_ID = 9;
 constexpr uint16_t RECV_SYNC_EVENT_ID = 10;
 
