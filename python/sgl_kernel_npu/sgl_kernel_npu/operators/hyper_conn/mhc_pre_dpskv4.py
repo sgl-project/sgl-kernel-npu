@@ -2,6 +2,7 @@
 
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
+from ..utils.grad import detach_tensors
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _cann_920_fn = None
@@ -235,6 +236,8 @@ def mhc_pre_dpskv4(
     impl: auto (SDK-selected), cann_ops_transformers_cann920,
     cann_ops_transformers_cann920_v2, cann_recipes_infer_cann910,
     cann_recipes_infer_cann920 (ARCH35 Recipes backend), or torch_native.
+    Inputs requiring gradients are detached before backend dispatch, even when
+    gradients are enabled. This inference-only operator does not propagate gradients.
     """
     if not isinstance(return_pre, bool):
         raise TypeError("return_pre must be bool")
@@ -250,6 +253,7 @@ def mhc_pre_dpskv4(
             "pre_mix and return_pre require impl 'cann_ops_transformers_cann920_v2', "
             f"'cann_recipes_infer_cann920', or 'torch_native', got {impl!r}"
         )
+    x, fn, scale, base, pre_mix = detach_tensors(x, fn, scale, base, pre_mix)
     impl_fn = get_impl_by_name("hyper_conn.mhc_pre_dpskv4", impl)
     if needs_pre:
         return impl_fn(

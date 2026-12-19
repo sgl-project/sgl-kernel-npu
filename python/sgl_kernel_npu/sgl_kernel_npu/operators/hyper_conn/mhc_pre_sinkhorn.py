@@ -1,5 +1,6 @@
 """Inference mHC projection and Sinkhorn normalization."""
 
+from ..utils.grad import detach_tensors
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _cann_fn = None
@@ -52,6 +53,9 @@ def mhc_pre_sinkhorn(
     Returns (hin [T,D], hpost [T,N], hres [T,N*N]), preserving vendor
     output dtypes. Input constraints are delegated to the selected backend.
     No output layer normalization is fused.
+    Inputs requiring gradients are detached before backend dispatch, even when
+    gradients are enabled. This inference-only operator does not propagate gradients.
     """
+    x, phi, alpha, bias = detach_tensors(x, phi, alpha, bias)
     impl_fn = get_impl_by_name("hyper_conn.mhc_pre_sinkhorn", impl)
     return impl_fn(x, phi, alpha, bias, hc_mult, num_iters, hc_eps, norm_eps)
