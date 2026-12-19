@@ -1,5 +1,6 @@
 from .build_ragged_verify_window import build_ragged_verify_window_triton
 from .build_tree import build_tree
+from .build_uniform_verify_window import build_uniform_verify_window
 from .chain_speculative_sampling import chain_speculative_sampling
 from .reconstruct_indices_from_tree_mask import reconstruct_indices_from_tree_mask
 from .tree_speculative_sampling_target_only import tree_speculative_sampling_target_only
@@ -9,6 +10,7 @@ from .verify_tree_greedy import verify_tree_greedy
 __all__ = [
     "build_ragged_verify_window_triton",
     "build_tree",
+    "build_uniform_verify_window",
     "chain_speculative_sampling",
     "reconstruct_indices_from_tree_mask",
     "tree_speculative_sampling_target_only",
