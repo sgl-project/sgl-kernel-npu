@@ -23,7 +23,15 @@ def configure(config, jobs):
     config["python_bindings"] = config.get("python_bindings", True)
     if not isinstance(config["python_bindings"], bool):
         raise ValueError("python_bindings must be a boolean")
+    # Keep native ops (including mHC) at the tested revision. FlashKDA only
+    # needs Python bindings on Arch35 and has no vendor binary to inspect.
+    config["python_ops"] = list(config["ops"])
+    if config["arch_version"] == "3510" and config.get("flash_kda_commit"):
+        if not re.fullmatch(r"[0-9a-f]{40}", config["flash_kda_commit"]):
+            raise ValueError("FlashKDA requires a full upstream commit SHA")
+        config["python_ops"].append("flash_kda")
     values = dict(config, jobs=jobs or 8)
+    values["python_ops"] = ",".join(config["python_ops"])
     values["ops"] = ",".join(config["ops"])
     config["commands"] = [
         [arg.format(**values) for arg in command] for command in config["commands"]
@@ -168,15 +176,18 @@ def stage_python(wheel, item, package):
         upstream_package = "cann_ops_transformer"
     extract_python(wheel, upstream_package, destination)
     ops_root = destination / "ops"
+    python_ops = item.get("python_ops", item["ops"])
     modules = sorted(
         ".".join(path.parent.relative_to(ops_root).parts)
         for path in ops_root.glob("*/*/__init__.py")
-        if path.parent.name in item["ops"]
+        if path.parent.name in python_ops
     )
     if not modules:
         modules = sorted(
-            path.stem for path in ops_root.glob("*.py") if path.stem in item["ops"]
+            path.stem for path in ops_root.glob("*.py") if path.stem in python_ops
         )
+    if "flash_kda" in python_ops and "attention.flash_kda" not in modules:
+        raise RuntimeError("Missing FlashKDA Python bindings in ops-transformer wheel")
     if not modules:
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
@@ -310,6 +321,21 @@ def build(item, source, directory):
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
     for index, command in enumerate(item["commands"]):
+        if "--torch_extension" in command and "flash_kda" in item.get("python_ops", ()):
+            # Only the isolated upstream build checkout is changed.
+            run(
+                [
+                    "git",
+                    "restore",
+                    "--source",
+                    item["flash_kda_commit"],
+                    "--worktree",
+                    "--",
+                    "attention/flash_kda",
+                ],
+                directory / "flash-kda-source.log",
+                cwd=source,
+            )
         run(command, directory / ("build-{}.log".format(index)), cwd=source)
     # The pinned 9.1 build.sh has no --torch_extension option.
     if item["python_bindings"] and not any(
