@@ -297,6 +297,10 @@ ge::graphStatus LIInfoParser::GetQueryKeyAndOutLayout()
         qLayout_ = it->second;
     }
 
+    // The kernel reads B+1 prefix boundaries, but BSND supplies only B lengths.
+    OPS_ERR_IF(socVersion_ == platform_ascendc::SocVersion::ASCEND950 && qLayout_ != DataLayout::TND,
+               OPS_LOG_E(opName_, "Ascend 950 requires layout_query=TND."), return ge::GRAPH_FAILED);
+
     std::string layoutKey(opParamInfo_.layOutKey);
     auto itKey = layoutMap.find(layoutKey);
     if (itKey != layoutMap.end()) {

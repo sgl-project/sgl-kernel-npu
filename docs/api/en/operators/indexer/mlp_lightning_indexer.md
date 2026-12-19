@@ -4,7 +4,7 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `auto` / `ascendc` | Supported implementation | Supported implementation |
+| `auto` / `ascendc` | Supported implementation | TND queries only |
 | `torch_native` | Independent PyTorch reference | Independent PyTorch reference |
 
 This table describes implementation scope, not a new hardware validation result.
@@ -89,7 +89,7 @@ existing contract; the public dispatch layer adds no new input checks or casts.
 | `block_table` | Optional Tensor `[B,max_pages]`, int32 | `None` | Logical-to-physical page IDs; required for PA_BSND, absent for non-paged keys. |
 | `init_tensor` | Optional Tensor `[B]`, int32 | `None` | Per-request initial token counts, overriding `init_num`. |
 | `local_tensor` | Optional Tensor `[B]`, int32 | `None` | Per-request local token counts, overriding `local_num`. |
-| `layout_query` | str | `"BSND"` | Historical native layouts: BSND or TND. Reference coverage is described below. |
+| `layout_query` | str | `"BSND"` | Set `"TND"` explicitly for `auto` and `ascendc` on Ascend 950 (arch 3510). |
 | `layout_key` | str | `"PA_BSND"` | PA_BSND, or the same non-paged layout as query. |
 | `sparse_count` | int | `2048` | Output width; native accepts `1..2048`, or multiples of 128 through 8192. |
 | `kv_block_len` | int | `1` | Scoring block width: 1, 2, 4, 8, or 16; distinct from physical page size. |
@@ -115,9 +115,11 @@ Uses the official CANN OpDef, shape/dtype inference, tiling, and template kernel
 through this repository's Torch adapter, calling
 `aclnnSglMlpLightningIndexerGetWorkspaceSize` and `aclnnSglMlpLightningIndexer`.
 CANN manages tiling and kernel dispatch; the private tiling cache from the old
-direct-launch path is no longer used. The public API retains the historical BSND
-signature and branch without expanding it. TND with PA_BSND is the paired
-LongCat2 path; the caller continues to supply int64 lengths.
+direct-launch path is no longer used.
+
+On Ascend 950 (arch 3510), the host rejects BSND queries before kernel launch,
+including calls that omit `layout_query`. Use `layout_query="TND"` with PA_BSND
+or TND keys and two int64 `B+1` prefix arrays. LongCat2 uses PA_BSND keys.
 
 NPU accuracy, performance, and the existing graph capture/replay cases must be
 rerun with the ACLNN build. Earlier direct-launch graph results do not validate
@@ -129,9 +131,8 @@ Independently computes scores, block reduction, candidate priorities, and select
 using PyTorch. The current accuracy tests cover TND queries with PA_BSND or TND
 keys, including the existing zero-query physical slot convention. The reference
 also retains BSND branches and uses explicit `B+1` cumulative boundaries for both
-length arrays. The native BSND host expects length arrays of size `B`, while its
-device branch reads cumulative boundaries; this inherited discrepancy is outside
-the current TND validation scope. The reference does not synthesize lengths when
+length arrays. On arch22 the legacy native BSND host expects `B` entries, while
+the kernel reads `B+1` boundaries. The reference does not synthesize lengths when
 they are `None`.
 
 This is an accuracy reference, not an automatic native fallback. As with the

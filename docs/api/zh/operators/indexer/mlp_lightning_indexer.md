@@ -4,7 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `auto` / `ascendc` | 支持实现 | 支持实现 |
+| `auto` / `ascendc` | 支持实现 | 仅支持 TND query |
 | `torch_native` | 独立 PyTorch 参考实现 | 独立 PyTorch 参考实现 |
 
 此表表示实现范围，不表示本次新增的硬件验证结果。在 Linux/CANN 环境执行
@@ -80,7 +80,7 @@ Tensor 输入沿用同一 NPU、连续存储的调用约定。Q/K dtype 相同�
 | `block_table` | 可选 Tensor `[B,max_pages]`，int32 | `None` | 逻辑页到物理页的映射；PA_BSND 必填，非分页 key 不传。 |
 | `init_tensor` | 可选 Tensor `[B]`，int32 | `None` | 每请求的开头 token 数，覆盖 `init_num`。 |
 | `local_tensor` | 可选 Tensor `[B]`，int32 | `None` | 每请求的 local token 数，覆盖 `local_num`。 |
-| `layout_query` | str | `"BSND"` | 历史原生布局：BSND 或 TND；参考实现范围见后文。 |
+| `layout_query` | str | `"BSND"` | 在 Ascend 950（arch 3510）上使用 `auto` 或 `ascendc` 时必须显式传入 `"TND"`。 |
 | `layout_key` | str | `"PA_BSND"` | PA_BSND，或与 query 相同的非分页布局。 |
 | `sparse_count` | int | `2048` | 输出宽度；原生支持 `1..2048`，或不超过 8192 的 128 倍数。 |
 | `kv_block_len` | int | `1` | 打分 block 宽度：1、2、4、8、16；与物理页大小不同。 |
@@ -105,8 +105,10 @@ Tensor 输入沿用同一 NPU、连续存储的调用约定。Q/K dtype 相同�
 沿用官方 CANN OpDef、shape/dtype 推导、tiling 和模板 kernel，通过本仓库的 Torch
 adapter 调用 `aclnnSglMlpLightningIndexerGetWorkspaceSize` 和 `aclnnSglMlpLightningIndexer`。
 CANN 管理 tiling 与 kernel 调度，不再使用旧直接启动路径的私有 tiling cache。
-公共 API 保留历史 BSND 签名和分支，本次迁移不扩展该分支。TND + PA_BSND 是配套
-LongCat2 路径；继续由调用方提供 int64 长度。
+
+在 Ascend 950（arch 3510）上，Host 在启动 kernel 前拒绝 BSND query，包括省略
+`layout_query` 的调用。请显式传入 `layout_query="TND"`，搭配 PA_BSND 或 TND key，
+并提供两个长度为 `B+1` 的 int64 累计边界数组。LongCat2 使用 PA_BSND key。
 
 ACLNN 迁移后的 NPU 精度、性能和已有 graph capture/replay 用例需要在对应构建上重新
 验证。此前直接启动路径的 graph 结果不能作为新链路的验证结果。
@@ -115,8 +117,8 @@ ACLNN 迁移后的 NPU 精度、性能和已有 graph capture/replay 用例需�
 
 使用 PyTorch 独立计算分数、block 归约、候选优先级和选择。当前精度测试覆盖 TND query
 搭配 PA_BSND 或 TND key，包括现有零 query 物理槽约定。参考实现也保留 BSND 分支，
-两个长度数组均显式使用 `B+1` 累计边界。原生 BSND host 要求长度数组为 `B` 项，
-而 device 分支读取累计边界；这一继承的差异不属于本次 TND 验收范围。
+两个长度数组均显式使用 `B+1` 累计边界。arch22 原生 BSND 路径的 Host
+要求长度数组为 `B` 项，而 kernel 读取 `B+1` 个累计边界。
 参考实现不会在长度为 `None` 时补造默认长度。
 
 它用于精度参考，不是原生后端的自动回退。与原生结果一样，

@@ -64,8 +64,11 @@ def mlp_lightning_indexer(
 ):
     """Select LongCat2 block indices; auto selects Ascend C on arch22/arch35.
 
-    Parameters and defaults mirror the native schema. The LongCat2 path uses
-    TND queries, PA_BSND keys, fp32 weights and int64 B+1 length prefixes.
+    On Ascend 950 (arch 3510), auto and ascendc require layout_query="TND".
+    The host rejects the historical "BSND" default before kernel launch.
+
+    LongCat2 uses TND queries, PA_BSND keys, fp32 weights and int64 B+1
+    length prefixes.
     Logical zero-length queries occupy one physical token slot. Returns an
     (int32 indices, query-dtype values) tuple; values are undefined when
     return_value=False. The reference uses the kernel's B+1 prefix convention
