@@ -635,7 +635,9 @@ def fused_qkvzba_split_reshape_cat_contiguous(
 
     target_elements_per_iter = (ub_size_bytes * 0.4) // dtype_size
     rows_per_iter = max(1, int(target_elements_per_iter // block_size_col))
-    rows_per_iter = triton.next_power_of_2(rows_per_iter)
+    # The UB budget is an upper bound. Rounding 17 BF16 rows up to 32
+    # overflows UB on Ascend 950 for the default 1024-column tile.
+    rows_per_iter = 1 << (rows_per_iter.bit_length() - 1)
     rows_per_iter = min(rows_per_iter, MAX_ROWS_PER_ITER)
 
     rows_per_vec = triton.cdiv(total_rows, grid_size)

@@ -179,6 +179,7 @@ def fused_qkvzba_split_reshape_cat_torch_contiguous(
             id="B{}-num_heads_qk{}-num_heads_v{}-head_qk{}-head_v{}-{}".format(*test),
         )
         for test in [
+            (1, 2, 4, 128, 128, torch.bfloat16),
             # Original small cases (for robustness)
             (1, 4, 8, 128, 128, torch.float16),
             (2, 4, 8, 128, 128, torch.float16),
