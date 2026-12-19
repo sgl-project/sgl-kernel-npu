@@ -35,6 +35,7 @@
 | [move_mla_kv_cache](operators/mem_cache/move_mla_kv_cache.md) | `triton`, `torch_native` |
 | [scatter_nd_update_](operators/mem_cache/scatter_nd_update_.md) | `ops-nn`, `ascendc`, `torch_native` |
 | [scatter_pa_kv_cache](operators/mem_cache/scatter_pa_kv_cache.md) | `ops-transformer`, `torch_native` |
+| [store_padded_cache_rows](operators/mem_cache/store_padded_cache_rows.md) | `triton`, `torch_native` |
 | [add_rms_norm](operators/norm/add_rms_norm.md) | `ops-nn`, `torch_native` |
 | [rms_norm](operators/norm/rms_norm.md) | `ops-nn`, `torch_native` |
 | [dynamic_block_quant](operators/quant/dynamic_block_quant.md) | `ops-nn`, `torch_native` |
