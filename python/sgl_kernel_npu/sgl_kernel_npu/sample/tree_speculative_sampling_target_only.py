@@ -56,8 +56,9 @@ def _tree_target_only_accept_kernel(
                 target_prob_single = tl.load(target_probs + prob_offset).to(tl.float32)
                 prob_acc += target_prob_single
 
-                accepted = (coin <= prob_acc / threshold_acc) | (
-                    target_prob_single >= threshold_single
+                accepted = (target_prob_single > 0.0) & (
+                    (coin < prob_acc / threshold_acc)
+                    | (target_prob_single >= threshold_single)
                 )
                 if accepted:
                     tl.store(predicts + last_accepted_idx, draft_token)
