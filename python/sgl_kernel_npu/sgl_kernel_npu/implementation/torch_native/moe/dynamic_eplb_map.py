@@ -13,13 +13,17 @@ def dynamic_eplb_map(
     samples=None,
     num_token_non_padded=None,
     count_buf=None,
+    replica_offsets=None,
 ):
     rows = torch.arange(topk_ids.shape[0], device=topk_ids.device, dtype=torch.int32)
     logical = topk_ids.long()
     counts = replica_counts[logical].int()
     choices = rows[:, None] if rank_invariant else samples.view_as(topk_ids)
     slots = choices.remainder(counts)
-    mapped = logical_to_physical[logical, slots.long()].int()
+    if replica_offsets is not None:
+        mapped = logical_to_physical[replica_offsets[logical] + slots.long()].int()
+    else:
+        mapped = logical_to_physical[logical, slots.long()].int()
     if num_token_non_padded is None:
         live = torch.ones_like(rows, dtype=torch.bool)
     else:

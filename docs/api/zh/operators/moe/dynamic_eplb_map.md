@@ -15,7 +15,7 @@ from sgl_kernel_npu.operators.moe import dynamic_eplb_map
 def dynamic_eplb_map(
     topk_ids, topk_weights, logical_to_physical, replica_counts, *,
     rank_invariant=False, samples=None, num_token_non_padded=None,
-    count_buf=None, impl="auto",
+    count_buf=None, replica_offsets=None, impl="auto",
 ): ...
 ```
 
@@ -27,6 +27,8 @@ def dynamic_eplb_map(
 
 对 token 行 `r` 的第 `j` 个槽，令 `e = topk_ids[r, j]`。补齐行的 `-1` 按 PyTorch 负索引规则指向最后一个逻辑专家。按行确定副本时取 `u = r`，否则取 `u = samples[r * K + j]`。物理 ID 为 `logical_to_physical[e, u % replica_counts[e]]`。
 
+紧凑表按逻辑专家顺序拼接每行有效前缀，并传入 `replica_offsets`（`replica_counts` 的排他前缀和）。等价查表为 `logical_to_physical[replica_offsets[e] + u % replica_counts[e]]`。只在布局变化时打包，不在每次路由时打包。图回放前必须将物理 ID、副本数和偏移一起原地刷新；无法保证时使用稠密表。
+
 所有行均做映射。补齐行保留映射后的 ID，只将权重清零。传入 `count_buf` 时，每个有效槽给对应的物理专家计数加一，包含重复 ID 和零权重槽。调用方不能对同一批路由重复记账。
 
 ## 参数与返回值
@@ -37,8 +39,9 @@ def dynamic_eplb_map(
 | --- | --- | --- |
 | `topk_ids` | Tensor | int32 `[T, K]`，`1 <= K <= 16`，ID 在 `[0, L)` 内，补齐行可为 `-1`。 |
 | `topk_weights` | Tensor | float32 `[T, K]`，仅用于推理。 |
-| `logical_to_physical` | Tensor | int32 或 int64 `[L, C]`，`L, C > 0`。每行有效前缀内是可用 int32 表示的 `[0, P)` 物理 ID。 |
-| `replica_counts` | Tensor | 连续 int32 或 int64 `[L]`，每项在 `[1, C]` 内。 |
+| `logical_to_physical` | Tensor | int32 或 int64 `[L, C]`，`L, C > 0`；或连续紧凑向量 `[P]`，`1 <= L <= P <= 512`。物理 ID 须在 `[0, P)` 内且能用 int32 表示。 |
+| `replica_counts` | Tensor | 连续 int32 或 int64 `[L]`；各项均为正数，稠密表每项不超过 `C`，紧凑表各项合计为 `P`。 |
+| `replica_offsets` | Tensor 或 None | 紧凑表各行起点，连续 int32 `[L]`。稠密表默认为 `None`。 |
 | `rank_invariant` | bool | 默认 `False`。为 `True` 时按 token 行号选副本，不允许传 `samples`。 |
 | `samples` | Tensor 或 None | 连续 int32 `[T * K]`，行优先排列的 `[0, 65536)` 随机样本，**包含补齐行**。默认 `None`，`rank_invariant=False` 时必传。 |
 | `num_token_non_padded` | Tensor 或 None | 仅含一个 int32 或 int64 值，范围 `[0, T]`。默认 `None` 表示所有行有效。 |

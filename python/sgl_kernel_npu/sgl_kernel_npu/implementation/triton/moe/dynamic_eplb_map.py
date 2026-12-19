@@ -11,6 +11,7 @@ def _dynamic_eplb_map_kernel(
     weights,
     mapping,
     replica_counts,
+    replica_offsets,
     samples,
     num_live,
     counts,
@@ -31,6 +32,7 @@ def _dynamic_eplb_map_kernel(
     BLOCK: tl.constexpr,
     REPLICA_TILE: tl.constexpr,
     COUNT_TILE: tl.constexpr,
+    COMPACT: tl.constexpr,
 ):
     offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = offsets < rows * TOP_K
@@ -46,7 +48,7 @@ def _dynamic_eplb_map_kernel(
     logical = tl.where(logical == -1, experts - 1, logical)
     valid = (logical >= 0) & (logical < experts)
     safe_logical = tl.where(valid, logical, 0)
-    if REPLICA_TILE and not STRIDED:
+    if COMPACT or (REPLICA_TILE and not STRIDED):
         expert = tl.arange(0, REPLICA_TILE)
         local_counts = tl.load(replica_counts + expert, expert < experts, other=1)
         replicas = tl.gather(local_counts.to(tl.int32), safe_logical, axis=0)
@@ -57,9 +59,16 @@ def _dynamic_eplb_map_kernel(
     else:
         selection = tl.load(samples + offsets, mask, other=0)
     slot = selection % tl.maximum(replicas, 1)
-    valid = valid & (slot >= 0) & (slot < copies)
-    address = safe_logical * map_stride + tl.where(valid, slot, 0)
-    mapped = tl.load(mapping + address).to(tl.int32)
+    if COMPACT:
+        starts = tl.load(replica_offsets + expert, expert < experts, other=0)
+        address = tl.gather(starts, safe_logical, axis=0) + slot
+        valid = valid & (address >= 0) & (address < copies)
+        table = tl.load(mapping + expert, expert < copies, other=0).to(tl.int32)
+        mapped = tl.gather(table, tl.where(valid, address, 0), axis=0)
+    else:
+        valid = valid & (slot >= 0) & (slot < copies)
+        address = safe_logical * map_stride + tl.where(valid, slot, 0)
+        mapped = tl.load(mapping + address).to(tl.int32)
     mapped = tl.where(valid, mapped, -1)
     live = mask
     if PADDED:
@@ -88,13 +97,17 @@ def dynamic_eplb_map(
     samples=None,
     num_token_non_padded=None,
     count_buf=None,
+    replica_offsets=None,
 ):
     if topk_ids.device.type != "npu":
         raise ValueError("Triton dynamic EPLB requires an NPU")
     rows, topk = topk_ids.shape
     if topk_ids.numel() > 2**31 - 1:
         raise ValueError("routing outputs exceed int32 addressing")
+    compact = replica_offsets is not None
     for matrix in (topk_ids, topk_weights, logical_to_physical):
+        if matrix.ndim == 1:
+            continue
         if (matrix.shape[0] - 1) * matrix.stride(0) + matrix.shape[1] > 2**31 - 1:
             raise ValueError("routing matrix exceeds int32 addressing")
     out_ids = torch.empty_like(topk_ids, memory_format=torch.contiguous_format)
@@ -104,7 +117,7 @@ def dynamic_eplb_map(
 
     record = count_buf is not None
     physical = count_buf.numel() if record else 0
-    block = 8 if topk_ids.numel() <= 8 else 16
+    block = 32 if compact else (8 if topk_ids.numel() <= 8 else 16)
     table_tile = 512
     with torch.npu.device(topk_ids.device):
         _dynamic_eplb_map_kernel[(triton.cdiv(topk_ids.numel(), block),)](
@@ -112,6 +125,7 @@ def dynamic_eplb_map(
             topk_weights,
             logical_to_physical,
             replica_counts,
+            replica_offsets,
             samples if samples is not None else topk_ids,
             num_token_non_padded if num_token_non_padded is not None else topk_ids,
             count_buf if record else out_ids,
@@ -121,8 +135,8 @@ def dynamic_eplb_map(
             topk_ids.stride(0),
             topk_weights.stride(0),
             logical_to_physical.stride(0),
-            logical_to_physical.shape[0],
-            logical_to_physical.shape[1],
+            replica_counts.numel(),
+            logical_to_physical.shape[-1],
             physical,
             TOP_K=topk,
             RANK_INVARIANT=rank_invariant,
@@ -132,5 +146,6 @@ def dynamic_eplb_map(
             BLOCK=block,
             REPLICA_TILE=table_tile if replica_counts.numel() <= table_tile else 0,
             COUNT_TILE=table_tile if 0 < physical <= table_tile else 0,
+            COMPACT=compact,
         )
     return out_ids, out_weights

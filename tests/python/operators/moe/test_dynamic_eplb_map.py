@@ -144,6 +144,87 @@ def test_dynamic_eplb_rejects_invalid_inputs():
         dynamic_eplb_map(*wide_args, **wide_kwargs)
 
 
+@pytest.mark.parametrize(
+    "rows,experts,strided", [(8, 7, True), (128, 384, False), (256, 496, False)]
+)
+@pytest.mark.parametrize("rank_invariant", [False, True])
+@pytest.mark.parametrize("record", [False, True])
+def test_compact_dynamic_eplb(rows, experts, strided, rank_invariant, record):
+    from sgl_kernel_npu.operators.moe import dynamic_eplb_map
+
+    args, kwargs = generate_data(
+        (rows, experts, 6), rank_invariant, record, live=rows - 2, strided=strided
+    )
+    ids, weights, mapping, counts = args
+    compact = mapping[mapping >= 0].contiguous()
+    starts = (counts.cumsum(0) - counts).int()
+    executor = check_accuracy(
+        dynamic_eplb_map,
+        args=(ids, weights, compact, counts),
+        kwargs=dict(kwargs, replica_offsets=starts),
+        mutable_kwargs=("count_buf",) if record else (),
+        standard={"torch.float32": AccuracyStandard(atol=0, rtol=0)},
+    )
+    check_performance(executor, enable_perf=not strided and not rank_invariant)
+
+
+def test_invalid_compact_dynamic_eplb():
+    from sgl_kernel_npu.operators.moe import dynamic_eplb_map
+
+    args, kwargs = generate_data((2, 4, 6), False, False)
+    ids, weights, mapping, counts = args
+    starts = (counts.cumsum(0) - counts).int()
+    compact = mapping[mapping >= 0].contiguous()
+    with pytest.raises(ValueError, match="replica_offsets"):
+        dynamic_eplb_map(ids, weights, compact, counts, **kwargs)
+    with pytest.raises(ValueError, match="replica_offsets"):
+        dynamic_eplb_map(
+            ids, weights, compact, counts, replica_offsets=starts[:-1], **kwargs
+        )
+    with pytest.raises(TypeError, match="replica_offsets"):
+        dynamic_eplb_map(
+            ids, weights, compact, counts, replica_offsets=starts.long(), **kwargs
+        )
+    with pytest.raises(ValueError, match="compact mapping"):
+        dynamic_eplb_map(
+            ids, weights, compact.repeat(65), counts, replica_offsets=starts, **kwargs
+        )
+
+
+@pytest.mark.extra_checks
+def test_compact_eplb_graph_refresh():
+    from sgl_kernel_npu.operators.moe import dynamic_eplb_map
+
+    args, kwargs = generate_data((128, 384, 6), False, True, live=121)
+    ids, weights, mapping, counts = args
+    compact = mapping[mapping >= 0].contiguous()
+    starts = (counts.cumsum(0) - counts).int()
+    for _ in range(3):
+        dynamic_eplb_map(
+            ids, weights, compact, counts, replica_offsets=starts, **kwargs
+        )
+    torch.npu.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        result = dynamic_eplb_map(
+            ids, weights, compact, counts, replica_offsets=starts, **kwargs
+        )
+    kwargs["count_buf"].zero_()
+    expected_counts = torch.zeros_like(kwargs["count_buf"])
+    for shift, live in [(5, 93), (37, 0), (11, 128)]:
+        mapping.copy_(mapping.roll(shift, 0))
+        counts.copy_(counts.roll(shift))
+        compact.copy_(mapping[mapping >= 0])
+        starts.copy_((counts.cumsum(0) - counts).int())
+        kwargs["num_token_non_padded"].fill_(live)
+        graph.replay()
+        torch.npu.synchronize()
+        reference = dict(kwargs, count_buf=expected_counts)
+        expected = dynamic_eplb_map(*args, **reference, impl="torch_native")
+        torch.testing.assert_close(result, expected, rtol=0, atol=0)
+        torch.testing.assert_close(kwargs["count_buf"], expected_counts, rtol=0, atol=0)
+
+
 @pytest.mark.extra_checks
 def test_dynamic_eplb_graph_replay():
     from sgl_kernel_npu.operators.moe import dynamic_eplb_map

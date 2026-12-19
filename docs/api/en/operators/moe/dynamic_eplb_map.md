@@ -15,7 +15,7 @@ from sgl_kernel_npu.operators.moe import dynamic_eplb_map
 def dynamic_eplb_map(
     topk_ids, topk_weights, logical_to_physical, replica_counts, *,
     rank_invariant=False, samples=None, num_token_non_padded=None,
-    count_buf=None, impl="auto",
+    count_buf=None, replica_offsets=None, impl="auto",
 ): ...
 ```
 
@@ -27,6 +27,8 @@ Map **routed logical** experts after Top-K and before adding shared slots. This 
 
 For token row `r` and slot `j`, let `e = topk_ids[r, j]`. A padding sentinel `-1` indexes the last logical expert, matching PyTorch. Select `u = r` in rank-invariant mode, otherwise `u = samples[r * K + j]`. The physical ID is `logical_to_physical[e, u % replica_counts[e]]`.
 
+For a compact table, concatenate each logical expert's valid prefix in order and pass `replica_offsets` (the exclusive prefix sum of `replica_counts`). The equivalent lookup is `logical_to_physical[replica_offsets[e] + u % replica_counts[e]]`. Build this representation when placement changes, not in the hot path. For captured graphs, refresh IDs, counts and offsets in place together before the next replay. If this is not possible, use the dense representation.
+
 Map all rows, including padding. Set padding weights to zero without rewriting mapped IDs. When `count_buf` is supplied, add one per live slot to its physical expert, including duplicate IDs and zero-weight slots. The caller must not record these routes twice.
 
 ## Arguments and returns
@@ -37,8 +39,9 @@ All tensors must be on the same device. `T` is the token count (possibly zero), 
 | --- | --- | --- |
 | `topk_ids` | Tensor | int32 `[T, K]`, `1 <= K <= 16`, IDs in `[0, L)` or `-1` on padding rows. |
 | `topk_weights` | Tensor | float32 `[T, K]`, inference only. |
-| `logical_to_physical` | Tensor | int32 or int64 `[L, C]`, `L, C > 0`. Each valid prefix contains physical IDs in `[0, P)` representable as int32. |
-| `replica_counts` | Tensor | Contiguous int32 or int64 `[L]`; entries in `[1, C]`. |
+| `logical_to_physical` | Tensor | int32 or int64 `[L, C]`, `L, C > 0`, or contiguous compact `[P]` with `1 <= L <= P <= 512`. Physical IDs must be in `[0, P)` and fit int32. |
+| `replica_counts` | Tensor | Contiguous int32 or int64 `[L]`; positive counts bounded by `C` for a dense table, summing to `P` for a compact one. |
+| `replica_offsets` | Tensor or None | Contiguous int32 `[L]` starts for the compact table. Default `None` for a dense table. |
 | `rank_invariant` | bool | Default `False`. `True` selects replicas by token row and forbids `samples`. |
 | `samples` | Tensor or None | Contiguous int32 `[T * K]` draws in `[0, 65536)` in row-major order, **including padding**. Default `None`; required when `rank_invariant=False`. |
 | `num_token_non_padded` | Tensor or None | One int32 or int64 value in `[0, T]`. Default `None` means all rows are live. |

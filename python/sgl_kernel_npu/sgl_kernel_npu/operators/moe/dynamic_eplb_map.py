@@ -38,6 +38,7 @@ def _check_inputs(
     samples,
     num_token_non_padded,
     count_buf,
+    replica_offsets,
 ):
     integers = (torch.int32, torch.int64)
     for tensor in (
@@ -47,6 +48,7 @@ def _check_inputs(
         samples,
         num_token_non_padded,
         count_buf,
+        replica_offsets,
     ):
         if tensor is not None and tensor.device != topk_ids.device:
             raise ValueError("all tensors must be on the same device")
@@ -58,9 +60,32 @@ def _check_inputs(
         raise TypeError("expected int32 topk_ids and float32 topk_weights")
     if topk_weights.requires_grad:
         raise ValueError("dynamic_eplb_map is inference only")
-    if logical_to_physical.ndim != 2 or logical_to_physical.numel() == 0:
-        raise ValueError("logical_to_physical must be a nonempty matrix")
-    for matrix in (topk_ids, topk_weights, logical_to_physical):
+    if replica_offsets is not None:
+        if not (
+            logical_to_physical.ndim == 1
+            and logical_to_physical.is_contiguous()
+            and 0 < replica_counts.numel() <= logical_to_physical.numel() <= 512
+        ):
+            raise ValueError("compact mapping requires 1 to 512 contiguous replica IDs")
+        if replica_offsets.dtype != torch.int32:
+            raise TypeError("replica_offsets must be int32")
+        if (
+            replica_offsets.shape != replica_counts.shape
+            or not replica_offsets.is_contiguous()
+        ):
+            raise ValueError(
+                "replica_offsets must be contiguous and match replica_counts"
+            )
+        experts = replica_counts.numel()
+    elif logical_to_physical.ndim == 2 and logical_to_physical.numel():
+        experts = logical_to_physical.shape[0]
+        if logical_to_physical.stride(1) != 1:
+            raise ValueError("routing matrices must have unit inner stride")
+    else:
+        raise ValueError(
+            "expected a nonempty matrix or compact mapping with replica_offsets"
+        )
+    for matrix in (topk_ids, topk_weights):
         if matrix.numel() and matrix.stride(1) != 1:
             raise ValueError("routing matrices must have unit inner stride")
     if (
@@ -68,10 +93,7 @@ def _check_inputs(
         or replica_counts.dtype not in integers
     ):
         raise TypeError("logical_to_physical and replica_counts must be int32 or int64")
-    if (
-        replica_counts.shape != (logical_to_physical.shape[0],)
-        or not replica_counts.is_contiguous()
-    ):
+    if replica_counts.shape != (experts,) or not replica_counts.is_contiguous():
         raise ValueError(
             "replica_counts must be a contiguous vector with one entry per expert"
         )
@@ -111,6 +133,7 @@ def dynamic_eplb_map(
     samples=None,
     num_token_non_padded=None,
     count_buf=None,
+    replica_offsets=None,
     impl="auto",
 ):
     """Select physical experts, zero padding weights and optionally count routes.
@@ -123,7 +146,9 @@ def dynamic_eplb_map(
         topk_ids (torch.Tensor): int32 [tokens, k] logical IDs, 1 <= k <= 16.
             A padding ID of -1 indexes the last logical expert as in PyTorch.
         topk_weights (torch.Tensor): float32 [tokens, k] routing weights.
-        logical_to_physical (torch.Tensor): int32/int64 [experts, copies] table.
+        logical_to_physical (torch.Tensor): int32/int64 [experts, copies] table
+            or a contiguous vector of at most 512 physical IDs, concatenating
+            each expert's valid prefix in order. Update it with replica_counts.
         replica_counts (torch.Tensor): Contiguous int32/int64 [experts] valid
             prefix sizes in [1, copies]. Matrices must have unit inner stride.
         rank_invariant (bool): Use the token row instead of samples. Default False.
@@ -133,6 +158,9 @@ def dynamic_eplb_map(
             count. Defaults to all rows.
         count_buf (torch.Tensor | None): Optional contiguous int32 [physical]
             counter incremented in place for every live route. Must not alias inputs.
+        replica_offsets (torch.Tensor | None): Contiguous int32 [experts] start
+            offsets for a compact vector, or None for a dense table. Offsets
+            are the exclusive prefix sum of replica_counts.
         impl (str): "auto" (Triton on NPU), "triton" or "torch_native".
 
     Returns:
@@ -148,6 +176,7 @@ def dynamic_eplb_map(
         samples,
         num_token_non_padded,
         count_buf,
+        replica_offsets,
     )
     impl_fn = get_impl_by_name("moe.dynamic_eplb_map", impl)
     return impl_fn(
@@ -159,4 +188,5 @@ def dynamic_eplb_map(
         samples=samples,
         num_token_non_padded=num_token_non_padded,
         count_buf=count_buf,
+        replica_offsets=replica_offsets,
     )
