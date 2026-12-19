@@ -9,6 +9,7 @@ from .move_intermediate_cache import move_intermediate_cache
 from .move_intermediate_cache_kda import move_intermediate_cache_kda
 from .short_conv import short_conv
 from .speculative_state_scatter import speculative_state_scatter
+from .store_verify_windows import store_verify_windows
 
 __all__ = [
     "causal_conv1d",
@@ -20,4 +21,5 @@ __all__ = [
     "move_intermediate_cache_kda",
     "short_conv",
     "speculative_state_scatter",
+    "store_verify_windows",
 ]
