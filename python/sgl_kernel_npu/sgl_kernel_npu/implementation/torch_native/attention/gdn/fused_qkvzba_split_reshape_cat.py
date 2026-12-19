@@ -67,6 +67,6 @@ def fused_qkvzba_split_reshape_cat_contiguous(
     return (
         torch.cat([q, k, v], dim=-1),
         z,
-        mixed_ba[:, 0:num_heads_v].contiguous(),
-        mixed_ba[:, num_heads_v:].contiguous(),
+        mixed_ba[:, 0:num_heads_v].clone(memory_format=torch.contiguous_format),
+        mixed_ba[:, num_heads_v:].clone(memory_format=torch.contiguous_format),
     )
