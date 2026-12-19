@@ -4,7 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 未验证 |
+| `triton` | 支持 | 不支持 |
 | `torch_native` | 支持 | 未验证 |
 
 ## 函数签名
@@ -33,7 +33,7 @@ compact_indexer_pages(blocks, query_offsets, kv_lengths, block_table, num_key_pa
 | `block_table` | `[requests, pages]` | 物理页编号，1 至 2048 列。 |
 | `num_key_pages` | int | 实际物理页数，1 至 4096。 |
 | `candidate_lengths` | `[rows, 1]` 或 None | 每行有效候选前缀长度。若生产者仅预留空长度张量并用 -1 填充，则省略。 |
-| `impl` | str | `auto` 选择 `triton`，`torch_native` 选择参考实现。 |
+| `impl` | str | `auto` 和 `triton` 与候选块生成算子一样仅支持 arch22，`torch_native` 选择参考实现。 |
 
 返回 `(logical, physical, used, launch)`。前两项分别为补零的 `[rows, 2048]` 逻辑块号和虚拟页号。物理页 `p` 内的逻辑块 `b` 对应虚拟页 `8*p + b%8`。两个 `[rows]` 长度均为**复制后的行数**，不是逻辑键数。空行 `used` 为零，`launch = max(used, 1)` 可供启动时占位，恢复结果时须按 `used` 过滤。
 

@@ -2,13 +2,14 @@
 
 import torch
 
+from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _OP = "indexer.compact_indexer_pages"
 
 
-@register_impl(_OP, "auto")
-@register_impl(_OP, "triton")
+@register_impl(_OP, "auto", supported_generations={Generation.ARCH22})
+@register_impl(_OP, "triton", supported_generations={Generation.ARCH22})
 def _triton_impl(*args):
     from ...implementation.triton.indexer.compact_indexer_pages import (
         compact_indexer_pages,
@@ -52,7 +53,8 @@ def compact_indexer_pages(
         num_key_pages: Number of physical 64-key pages in the pool.
         candidate_lengths: Optional int32 [rows, 1] valid prefix sizes.
             Omit for a producer that reserves but does not fill lengths.
-        impl: "auto" (Triton), "triton" or "torch_native".
+        impl: "auto" and "triton" require arch22, like the LI V2 candidate
+            producer. "torch_native" selects the tensor reference.
 
     Returns:
         Int32 logical blocks and virtual page IDs [rows, 2048], both zero

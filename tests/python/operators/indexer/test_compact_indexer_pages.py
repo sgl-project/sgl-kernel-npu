@@ -5,6 +5,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.common import require_test_impl
 from tests.python.utils.performance import check_performance
 
 perf_shape = [(8, 1, 1024), (128, 16, 2048)]
@@ -32,10 +33,31 @@ def test_compact_indexer_pages(shape, bounded):
     check_performance(executor, enable_perf=shape in perf_shape and not bounded)
 
 
+def test_compaction_dispatch():
+    from sgl_kernel_npu.operators.indexer import compact_indexer_pages
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+    from sgl_kernel_npu.operators.utils.registry import (
+        UnsupportedGenerationError,
+        get_impl,
+    )
+
+    reference = get_impl(compact_indexer_pages, "torch_native")
+    if get_hardware().generation == Generation.ARCH22:
+        assert get_impl(compact_indexer_pages, "auto") is get_impl(
+            compact_indexer_pages, "triton"
+        )
+        assert get_impl(compact_indexer_pages, "auto") is not reference
+    else:
+        for impl in ("auto", "triton"):
+            with pytest.raises(UnsupportedGenerationError):
+                get_impl(compact_indexer_pages, impl)
+
+
 @pytest.mark.parametrize("impl", ["torch_native", "triton"])
 def test_partial_duplicate_and_padding(impl):
     from sgl_kernel_npu.operators.indexer import compact_indexer_pages
 
+    require_test_impl(compact_indexer_pages, impl)
     blocks = torch.full((4, 1, 2048), -1, dtype=torch.int32)
     blocks[:, 0, :10] = torch.tensor(
         [9, 8, 8, -1, 1, 0, 7, 14, 100, 9], dtype=torch.int32
@@ -72,6 +94,7 @@ def test_partial_duplicate_and_padding(impl):
 def test_full_width_high_ordinals(impl):
     from sgl_kernel_npu.operators.indexer import compact_indexer_pages
 
+    require_test_impl(compact_indexer_pages, impl)
     blocks = 16383 - torch.arange(2048, dtype=torch.int32)
     table = 2048 + torch.arange(2048, dtype=torch.int32)
     logical, physical, used, launch = compact_indexer_pages(
@@ -106,6 +129,7 @@ def test_invalid_shapes():
 def test_compact_indexer_pages_replay(bounded):
     from sgl_kernel_npu.operators.indexer import compact_indexer_pages
 
+    require_test_impl(compact_indexer_pages, "auto")
     args, kwargs = generate_data((17, 2, 31), bounded)
     for warmup in range(3):
         compact_indexer_pages(*args, **kwargs)

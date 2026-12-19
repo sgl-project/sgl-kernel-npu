@@ -23,7 +23,7 @@
 | [format_cast](operators/data_move/format_cast.md) | `ops-math`, `torch_native` |
 | [prefetch](operators/data_move/prefetch.md) | `runtime` |
 | [fused_lightning_indexer_manage](operators/indexer/fused_lightning_indexer_manage.md) | `ascendc`, `torch_native` |
-| [compact_indexer_pages](operators/indexer/compact_indexer_pages.md) | `triton`, `torch_native` |
+| [compact_indexer_pages](operators/indexer/compact_indexer_pages.md) | `triton` (ARCH22), `torch_native` |
 | [unpack_indexer_topk](operators/indexer/unpack_indexer_topk.md) | `triton`, `torch_native` |
 | [lightning_indexer](operators/indexer/lightning_indexer.md) | `ops-transformer`, `torch_native` |
 | [dual_level_quant_matmul](operators/matmul/dual_level_quant_matmul.md) | `ops-nn`, `torch_native` |

@@ -4,7 +4,7 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Not verified |
+| `triton` | Supported | Not supported |
 | `torch_native` | Supported | Not verified |
 
 ## Signature
@@ -33,7 +33,7 @@ All tensors are int32 on one device, contiguous except for the outer stride of `
 | `block_table` | `[requests, pages]` | Physical 64-key page IDs, 1–2048 columns. |
 | `num_key_pages` | int | Physical page count, 1–4096. |
 | `candidate_lengths` | `[rows, 1]` or None | Valid candidate prefix sizes. Omit when the producer reserves an empty length tensor and pads with -1. |
-| `impl` | str | `auto` selects `triton`; `torch_native` selects the reference. |
+| `impl` | str | `auto` and `triton` require arch22, like the candidate producer. `torch_native` selects the reference. |
 
 Returns `(logical, physical, used, launch)`. The first two are zero-padded `[rows, 2048]` block IDs and virtual page IDs. For block `b` on physical page `p`, the virtual page is `8*p + b%8`. Both lengths are `[rows]` in **duplicated rows**, not logical keys. `used` is zero on empty rows, `launch = max(used, 1)` permits a dummy read. Use `used`, not `launch`, to reject padding in results.
 
