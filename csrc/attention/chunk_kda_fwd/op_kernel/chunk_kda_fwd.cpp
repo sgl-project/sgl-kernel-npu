@@ -15,9 +15,15 @@
 #include "chunk_kda_fwd_tiling_data.h"
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
 #define KDA_COMPILE_ARCH35_FAST_PATH 1
+#define KDA_COMPILE_MIXED_ARCH22 0
 #include "arch35/chunk_kda_fwd_impl.h"
+#elif defined(__CCE_AICORE__) && __CCE_AICORE__ != 310
+#define KDA_COMPILE_ARCH35_FAST_PATH 0
+#define KDA_COMPILE_MIXED_ARCH22 1
+#include "arch22/mixed/chunk_kda_mixed_device.h"
 #else
 #define KDA_COMPILE_ARCH35_FAST_PATH 0
+#define KDA_COMPILE_MIXED_ARCH22 0
 #endif
 
 namespace KdaForward {
@@ -79,6 +85,48 @@ __aicore__ inline void DispatchGenericSafeGate(GM_ADDR q, GM_ADDR k, GM_ADDR v, 
     }
 }
 
+#if KDA_COMPILE_MIXED_ARCH22
+template <typename TilingData>
+__aicore__ inline KdaMixedArch22::MixedChunkKdaShape MakeMixedShape(const TilingData &tiling)
+{
+    const int tokens = static_cast<int>(tiling.batch * tiling.seqlen);
+    const int sequences = static_cast<int>(tiling.isVarLen ? tiling.seqNum : tiling.batch);
+    const int heads = static_cast<int>(tiling.vHeadNum);
+    const int blocks = static_cast<int>(tiling.prepareUsedCoreNum);
+    const int chunks = static_cast<int>(tiling.mixedChunksPerSequence);
+    const int groups = static_cast<int>(heads * (tiling.isVarLen ? tiling.totalChunks : sequences * chunks));
+    const int waves = (groups + blocks * 2 - 1) / (blocks * 2);
+    const int batches = static_cast<int>(tiling.mixedBatches > 0 ? tiling.mixedBatches : 1);
+    const auto layout = tiling.isVarLen ? (tiling.inputSequenceMajor ? KdaMixedArch22::MixedInputLayout::TND
+                                                                     : KdaMixedArch22::MixedInputLayout::NTD)
+                                        : (tiling.inputSequenceMajor ? KdaMixedArch22::MixedInputLayout::BSND
+                                                                     : KdaMixedArch22::MixedInputLayout::BNSD);
+    return {
+        tokens,
+        heads,
+        sequences,
+        chunks,
+        blocks,
+        groups,
+        batches,
+        (waves + batches - 1) / batches,
+        static_cast<int>(tiling.qHeadNum),
+        static_cast<int>(tiling.kHeadDim),
+        static_cast<int>(tiling.vHeadDim),
+        static_cast<int>(tiling.mixedVSplits > 0 ? tiling.mixedVSplits : 1),
+        tiling.scale,
+        layout,
+        tiling.hasInitialState,
+        tiling.storeFinalState,
+        true,
+        tiling.mixedPrecomputedGate,
+        tiling.mixedBf16Beta,
+        static_cast<int>(tiling.totalChunks),
+        tiling.isVarLen && sequences > 1,
+    };
+}
+#endif
+
 }  // namespace KdaForward
 
 using optiling::ChunkKdaFwdTilingData;
@@ -105,6 +153,30 @@ extern "C" __global__ __aicore__ void sgl_chunk_kda_fwd(GM_ADDR q, GM_ADDR k, GM
     // Tiling key 2 is selected when chunk_size == 64 and K == V == 128; the
     // host encodes it implicitly through these shape fields, so dispatch on
     // them instead of the aclnn TILING_KEY_IS compile-time key.
+#if KDA_COMPILE_MIXED_ARCH22
+    if (tilingData->useMixedArch22) {
+        if (!tilingData->mixedExtended) {
+            KdaMixedArch22::RunMixedChunkKda<bfloat16_t, false>(q, k, v, g, beta, cu_seqlens, initial_state, aqk, akk,
+                                                                attn_out, final_state, userWorkspace,
+                                                                KdaForward::MakeMixedShape(*tilingData));
+        } else {
+            GM_ADDR gate = g;
+            if (tilingData->mixedPrecomputedGate) {
+                gate = tilingData->storeGk ? gk : userWorkspace + tilingData->mixedGatePrefixOffset;
+                KdaForward::RunGateCumsum(g, a_log, dt_bias, cu_seqlens, chunk_indices, gate, *tilingData);
+                AscendC::SyncAll<false>();
+            }
+            const KdaMixedArch22::MixedChunkKdaOutputs extra{
+                tilingData->storeQG ? qg : nullptr,      tilingData->storeKg ? kg : nullptr,
+                tilingData->storeW ? w : nullptr,        tilingData->storeU ? u : nullptr,
+                tilingData->storeVNew ? v_new : nullptr, tilingData->storeH ? h : nullptr};
+            KdaMixedArch22::RunMixedChunkKda<bfloat16_t, true>(q, k, v, gate, beta, cu_seqlens, initial_state, aqk, akk,
+                                                               attn_out, final_state, userWorkspace,
+                                                               KdaForward::MakeMixedShape(*tilingData), extra);
+        }
+        return;
+    }
+#endif
     const bool useFastPath = tilingData->chunkSize == 64 && tilingData->kHeadDim == 128 && tilingData->vHeadDim == 128;
     if (useFastPath) {
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
@@ -123,4 +195,5 @@ extern "C" __global__ __aicore__ void sgl_chunk_kda_fwd(GM_ADDR q, GM_ADDR k, GM
     }
 }
 
+#undef KDA_COMPILE_MIXED_ARCH22
 #undef KDA_COMPILE_ARCH35_FAST_PATH

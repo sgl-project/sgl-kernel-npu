@@ -4,6 +4,7 @@ import torch
 
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation, get_hardware
+from ..utils.grad import detach_tensors
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _cann_930_fn = None
@@ -96,5 +97,8 @@ def mhc_post_dpskv4(x, residual, post, comb, *, impl="auto"):
 
     impl: auto (SDK-selected), cann_recipes_infer_cann910, cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
+    Inputs requiring gradients are detached before backend dispatch, even when
+    gradients are enabled. This inference-only operator does not propagate gradients.
     """
+    x, residual, post, comb = detach_tensors(x, residual, post, comb)
     return get_impl_by_name("hyper_conn.mhc_post_dpskv4", impl)(x, residual, post, comb)

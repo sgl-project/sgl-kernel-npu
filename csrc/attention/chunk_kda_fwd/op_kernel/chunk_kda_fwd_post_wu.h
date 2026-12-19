@@ -515,58 +515,44 @@ private:
                K_ % 16 == 0 && V_ % 16 == 0;
     }
 
-    __aicore__ inline void ComputePostWuCube(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t curT)
+    using PostLayoutTagA = Catlass::layout::RowMajor;
+    using PostLayoutTagB = Catlass::layout::RowMajor;
+    using PostLayoutTagC = Catlass::layout::RowMajor;
+    using PostTileCopy128 = Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, AKK_T, PostLayoutTagA, T, PostLayoutTagB,
+                                                                   OUT_T, PostLayoutTagC>;
+    using PostL1TileShape128 = tla::Shape<KdaInt128, KdaInt128, tla::_256>;
+    using PostL0TileShape128 = tla::Shape<KdaInt128, KdaInt128, KdaInt128>;
+    using PostL1TileShape256 = tla::Shape<KdaInt128, tla::_256, tla::_256>;
+    using PostL0TileShape256 = tla::Shape<KdaInt128, tla::_256, KdaInt64>;
+    using WuBlockMmad128 = Catlass::Gemm::Block::BlockMmadTla<KdaDispatchPolicy, PostL1TileShape128, PostL0TileShape128,
+                                                              AKK_T, T, OUT_T, void, PostTileCopy128>;
+    using UBlockMmad256 = Catlass::Gemm::Block::BlockMmadTla<KdaDispatchPolicy, PostL1TileShape256, PostL0TileShape256,
+                                                             AKK_T, T, OUT_T, void, PostTileCopy128>;
+
+    __aicore__ inline void ComputePostWuCube128(WuBlockMmad128 &wuBlockMmad, uint64_t b, uint64_t hv, uint64_t start,
+                                                uint64_t curT)
     {
-        using ElementA = AKK_T;
-        using ElementB = T;
-        using LayoutTagA = Catlass::layout::RowMajor;
-        using LayoutTagB = Catlass::layout::RowMajor;
-        using LayoutTagC = Catlass::layout::RowMajor;
-        using WTileCopy = Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, ElementA, LayoutTagA, ElementB, LayoutTagB,
-                                                                 float, LayoutTagC>;
-        using UTileCopy = Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, ElementA, LayoutTagA, ElementB, LayoutTagB,
-                                                                 OUT_T, LayoutTagC>;
-        using PostL1TileShape128 = tla::Shape<KdaInt128, KdaInt128, tla::_256>;
-        using PostL0TileShape128 = tla::Shape<KdaInt128, KdaInt128, KdaInt128>;
-        using PostL1TileShape256 = tla::Shape<KdaInt128, tla::_256, tla::_256>;
-        using PostL0TileShape256 = tla::Shape<KdaInt128, tla::_256, KdaInt64>;
-        using WBlockMmad = Catlass::Gemm::Block::BlockMmadTla<KdaDispatchPolicy, PostL1TileShape128, PostL0TileShape128,
-                                                              ElementA, ElementB, float, void, WTileCopy>;
-        using UBlockMmad128 =
-            Catlass::Gemm::Block::BlockMmadTla<KdaDispatchPolicy, PostL1TileShape128, PostL0TileShape128, ElementA,
-                                               ElementB, OUT_T, void, UTileCopy>;
-        using UBlockMmad256 =
-            Catlass::Gemm::Block::BlockMmadTla<KdaDispatchPolicy, PostL1TileShape256, PostL0TileShape256, ElementA,
-                                               ElementB, OUT_T, void, UTileCopy>;
-        LayoutTagA tagA = LayoutTagA::template MakeLayout<ElementA>(BT_, BT_);
-        auto layoutA = tla::MakeLayoutFromTag(tagA);
+        auto layoutA = tla::MakeLayout<AKK_T, PostLayoutTagA>(BT_, BT_);
         auto tensorA = tla::MakeTensor(preparedAqk_[AOffset(b, hv, start, 0)], layoutA, Catlass::Arch::PositionGM{});
 
         {
-            LayoutTagB tagB = LayoutTagB::template MakeLayout<ElementB>(BT_, K_);
-            LayoutTagC tagC = LayoutTagC::template MakeLayout<float>(BT_, K_);
-            auto layoutB = tla::MakeLayoutFromTag(tagB);
-            auto layoutC = tla::MakeLayoutFromTag(tagC);
+            auto layoutB = tla::MakeLayout<T, PostLayoutTagB>(BT_, K_);
+            auto layoutC = tla::MakeLayout<OUT_T, PostLayoutTagC>(BT_, K_);
             Catlass::GemmCoord shape{static_cast<uint32_t>(curT), static_cast<uint32_t>(K_),
                                      static_cast<uint32_t>(curT)};
             auto tensorB =
                 tla::MakeTensor(preparedQG_[KVOffset(b, hv, start, 0, K_)], layoutB, Catlass::Arch::PositionGM{});
-            auto tensorC =
-                tla::MakeTensor(h_[WScratchOffset(b, hv, chunkIdx, 0, 0)], layoutC, Catlass::Arch::PositionGM{});
+            auto tensorC = tla::MakeTensor(w_[KVOffset(b, hv, start, 0, K_)], layoutC, Catlass::Arch::PositionGM{});
             auto blockA = GetTile(tensorA, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.k()));
             auto blockB = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(shape.k(), shape.n()));
             auto blockC = GetTile(tensorC, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.n()));
-            Catlass::Arch::Resource<KdaArchTag> wResource;
-            WBlockMmad wBlockMmad(wResource);
-            wBlockMmad(blockA, blockB, blockC, shape);
+            wuBlockMmad(blockA, blockB, blockC, shape);
             PipeBarrier<PIPE_ALL>();
         }
 
         {
-            LayoutTagB tagB = LayoutTagB::template MakeLayout<ElementB>(BT_, V_);
-            LayoutTagC tagC = LayoutTagC::template MakeLayout<OUT_T>(BT_, V_);
-            auto layoutB = tla::MakeLayoutFromTag(tagB);
-            auto layoutC = tla::MakeLayoutFromTag(tagC);
+            auto layoutB = tla::MakeLayout<T, PostLayoutTagB>(BT_, V_);
+            auto layoutC = tla::MakeLayout<OUT_T, PostLayoutTagC>(BT_, V_);
             Catlass::GemmCoord shape{static_cast<uint32_t>(curT), static_cast<uint32_t>(V_),
                                      static_cast<uint32_t>(curT)};
             auto tensorB =
@@ -575,12 +561,50 @@ private:
             auto blockA = GetTile(tensorA, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.k()));
             auto blockB = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(shape.k(), shape.n()));
             auto blockC = GetTile(tensorC, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.n()));
-            Catlass::Arch::Resource<KdaArchTag> uResource;
+            wuBlockMmad(blockA, blockB, blockC, shape);
+            PipeBarrier<PIPE_ALL>();
+        }
+    }
+
+    __aicore__ inline void ComputePostWuCube(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b, uint64_t hv,
+                                             uint64_t chunkIdx, uint64_t start, uint64_t curT)
+    {
+        (void)chunkIdx;
+        auto layoutA = tla::MakeLayout<AKK_T, PostLayoutTagA>(BT_, BT_);
+        auto tensorA = tla::MakeTensor(preparedAqk_[AOffset(b, hv, start, 0)], layoutA, Catlass::Arch::PositionGM{});
+
+        {
+            auto layoutB = tla::MakeLayout<T, PostLayoutTagB>(BT_, K_);
+            auto layoutC = tla::MakeLayout<OUT_T, PostLayoutTagC>(BT_, K_);
+            Catlass::GemmCoord shape{static_cast<uint32_t>(curT), static_cast<uint32_t>(K_),
+                                     static_cast<uint32_t>(curT)};
+            auto tensorB =
+                tla::MakeTensor(preparedQG_[KVOffset(b, hv, start, 0, K_)], layoutB, Catlass::Arch::PositionGM{});
+            auto tensorC = tla::MakeTensor(w_[KVOffset(b, hv, start, 0, K_)], layoutC, Catlass::Arch::PositionGM{});
+            auto blockA = GetTile(tensorA, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.k()));
+            auto blockB = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(shape.k(), shape.n()));
+            auto blockC = GetTile(tensorC, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.n()));
+            WuBlockMmad128 wBlockMmad(resource);
+            wBlockMmad(blockA, blockB, blockC, shape);
+            PipeBarrier<PIPE_ALL>();
+        }
+
+        {
+            auto layoutB = tla::MakeLayout<T, PostLayoutTagB>(BT_, V_);
+            auto layoutC = tla::MakeLayout<OUT_T, PostLayoutTagC>(BT_, V_);
+            Catlass::GemmCoord shape{static_cast<uint32_t>(curT), static_cast<uint32_t>(V_),
+                                     static_cast<uint32_t>(curT)};
+            auto tensorB =
+                tla::MakeTensor(propagatedVNew_[KVOffset(b, hv, start, 0, V_)], layoutB, Catlass::Arch::PositionGM{});
+            auto tensorC = tla::MakeTensor(u_[KVOffset(b, hv, start, 0, V_)], layoutC, Catlass::Arch::PositionGM{});
+            auto blockA = GetTile(tensorA, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.k()));
+            auto blockB = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(shape.k(), shape.n()));
+            auto blockC = GetTile(tensorC, tla::MakeCoord(0, 0), tla::MakeShape(shape.m(), shape.n()));
             if (V_ <= 128) {
-                UBlockMmad128 uBlockMmad(uResource);
+                WuBlockMmad128 uBlockMmad(resource);
                 uBlockMmad(blockA, blockB, blockC, shape);
             } else {
-                UBlockMmad256 uBlockMmad(uResource);
+                UBlockMmad256 uBlockMmad(resource);
                 uBlockMmad(blockA, blockB, blockC, shape);
             }
             PipeBarrier<PIPE_ALL>();
@@ -646,8 +670,16 @@ private:
             Cast(kLocal, typedLocal, RoundMode::CAST_NONE, static_cast<uint32_t>(elemCount));
             PipeBarrier<PIPE_V>();
 
-            for (uint64_t row = 0; row < tileRows; ++row) {
-                Sub(expLocal[row * K_], gateLast, gLocal[row * K_], static_cast<uint32_t>(K_));
+            if (K_ % 64 == 0 && (K_ * sizeof(float)) / 32 <= 255) {
+                const uint8_t rowBlkStride = static_cast<uint8_t>((K_ * sizeof(float)) / 32);
+                for (uint64_t col = 0; col < K_; col += 64) {
+                    Sub(expLocal[col], gateLast[col], gLocal[col], 64, static_cast<uint8_t>(tileRows),
+                        {1, 1, 1, rowBlkStride, 0, rowBlkStride});
+                }
+            } else {
+                for (uint64_t row = 0; row < tileRows; ++row) {
+                    Sub(expLocal[row * K_], gateLast, gLocal[row * K_], static_cast<uint32_t>(K_));
+                }
             }
             PipeBarrier<PIPE_V>();
             Muls(expLocal, expLocal, LN2, static_cast<uint32_t>(elemCount));
@@ -782,22 +814,20 @@ private:
         }
         if (curT < BT_) {
             ComputeTailWuVector(b, hv, start, curT, subBlockIdx, subBlockNum);
-            CopyScratchWAndFinalizeKg(b, h, hv, chunkIdx, start, curT, subBlockIdx, subBlockNum, false);
-            return;
         }
-        Catlass::Arch::CrossCoreWaitFlagWithReverse<0x2, PIPE_MTE2>(syncDoneFlag_);
-        CopyScratchWAndFinalizeKg(b, h, hv, chunkIdx, start, curT, subBlockIdx, subBlockNum, true);
+        CopyScratchWAndFinalizeKg(b, h, hv, chunkIdx, start, curT, subBlockIdx, subBlockNum, false);
     }
 
-    __aicore__ inline void ProcessChunkPostAic(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t end)
+    __aicore__ inline void ProcessChunkPostAic(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b, uint64_t hv,
+                                               uint64_t chunkIdx, uint64_t start, uint64_t end)
     {
         if constexpr (IsSameType<AKK_T, T>::value) {
-            ProcessChunkPostAicTyped(b, hv, chunkIdx, start, end);
+            ProcessChunkPostAicTyped(resource, b, hv, chunkIdx, start, end);
         }
     }
 
-    __aicore__ inline void ProcessChunkPostAicTyped(uint64_t b, uint64_t hv, uint64_t chunkIdx, uint64_t start,
-                                                    uint64_t end)
+    __aicore__ inline void ProcessChunkPostAicTyped(Catlass::Arch::Resource<KdaArchTag> &resource, uint64_t b,
+                                                    uint64_t hv, uint64_t chunkIdx, uint64_t start, uint64_t end)
     {
         uint64_t curT = end - start;
         if (curT == 0 || !UsePostWuCube(curT)) {
@@ -806,8 +836,7 @@ private:
         if (curT < BT_) {
             return;
         }
-        ComputePostWuCube(b, hv, chunkIdx, start, curT);
-        Catlass::Arch::CrossCoreSetFlagWithReverse<0x2, PIPE_FIX>(syncDoneFlag_);
+        ComputePostWuCube(resource, b, hv, chunkIdx, start, curT);
     }
 
     __aicore__ inline void ProcessPostAiv()
@@ -838,13 +867,258 @@ private:
         }
     }
 
+    __aicore__ inline bool UsePipelinedPostWuArch22() const
+    {
+        return IsSameType<T, bfloat16_t>::value && IsSameType<AKK_T, bfloat16_t>::value &&
+               IsSameType<OUT_T, bfloat16_t>::value && BT_ == 64 && K_ == 128 && V_ == 128;
+    }
+
+    __aicore__ inline void PrefetchPostWuTileArch22(Catlass::Arch::Resource<KdaArchTag> &resource, uint32_t slot,
+                                                    uint64_t b, uint64_t hv, uint64_t start)
+    {
+        using ElementA = AKK_T;
+        using ElementB = T;
+        using LayoutTagA = Catlass::layout::RowMajor;
+        using LayoutTagB = Catlass::layout::RowMajor;
+        using LayoutTagC = Catlass::layout::RowMajor;
+        using TileCopy = Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, ElementA, LayoutTagA, ElementB, LayoutTagB,
+                                                                float, LayoutTagC>;
+        using LayoutTagL1A = typename TileCopy::LayoutTagL1A;
+        using LayoutTagL1B = typename TileCopy::LayoutTagL1B;
+
+        constexpr uint32_t kL1SlotBytes = 64 * 1024;
+        constexpr uint32_t kL1AOffset = 0;
+        constexpr uint32_t kL1B0Offset = 64 * 64 * sizeof(ElementA);
+        constexpr uint32_t kL1B1Offset = kL1B0Offset + 64 * 128 * sizeof(ElementB);
+        const uint32_t slotBase = slot * kL1SlotBytes;
+
+        auto layoutA = tla::MakeLayout<ElementA, LayoutTagA>(64U, 64U);
+        auto layoutB = tla::MakeLayout<ElementB, LayoutTagB>(64U, 128U);
+        auto tensorA = tla::MakeTensor(preparedAqk_[AOffset(b, hv, start, 0)], layoutA, Catlass::Arch::PositionGM{});
+        auto tensorB0 =
+            tla::MakeTensor(preparedQG_[KVOffset(b, hv, start, 0, K_)], layoutB, Catlass::Arch::PositionGM{});
+        auto tensorB1 =
+            tla::MakeTensor(propagatedVNew_[KVOffset(b, hv, start, 0, V_)], layoutB, Catlass::Arch::PositionGM{});
+        auto blockA = GetTile(tensorA, tla::MakeCoord(0, 0), tla::MakeShape(64U, 64U));
+        auto blockB0 = GetTile(tensorB0, tla::MakeCoord(0, 0), tla::MakeShape(64U, 128U));
+        auto blockB1 = GetTile(tensorB1, tla::MakeCoord(0, 0), tla::MakeShape(64U, 128U));
+
+        using CopyGmToL1A = typename TileCopy::template CopyGmToL1A<decltype(blockA)>;
+        using CopyGmToL1B = typename TileCopy::template CopyGmToL1B<decltype(blockB0)>;
+        CopyGmToL1A copyGmToL1A;
+        CopyGmToL1B copyGmToL1B;
+
+        LocalTensor<ElementA> l1A = resource.l1Buf.template GetBufferByByte<ElementA>(slotBase + kL1AOffset);
+        LocalTensor<ElementB> l1B0 = resource.l1Buf.template GetBufferByByte<ElementB>(slotBase + kL1B0Offset);
+        LocalTensor<ElementB> l1B1 = resource.l1Buf.template GetBufferByByte<ElementB>(slotBase + kL1B1Offset);
+        auto tensorL1A =
+            tla::MakeTensor(l1A, tla::MakeLayout<ElementA, LayoutTagL1A>(64U, 64U), Catlass::Arch::PositionL1{});
+        auto tensorL1B0 =
+            tla::MakeTensor(l1B0, tla::MakeLayout<ElementB, LayoutTagL1B>(64U, 128U), Catlass::Arch::PositionL1{});
+        auto tensorL1B1 =
+            tla::MakeTensor(l1B1, tla::MakeLayout<ElementB, LayoutTagL1B>(64U, 128U), Catlass::Arch::PositionL1{});
+
+        WaitFlag<HardEvent::MTE1_MTE2>(slot);
+        copyGmToL1A(tensorL1A, blockA);
+        copyGmToL1B(tensorL1B0, blockB0);
+        copyGmToL1B(tensorL1B1, blockB1);
+        SetFlag<HardEvent::MTE2_MTE1>(slot);
+    }
+
+    __aicore__ inline void ComputePrefetchedPostWuTileArch22(Catlass::Arch::Resource<KdaArchTag> &resource,
+                                                             uint32_t slot, uint64_t b, uint64_t hv, uint64_t start)
+    {
+        using ElementA = AKK_T;
+        using ElementB = T;
+        using LayoutTagA = Catlass::layout::RowMajor;
+        using LayoutTagB = Catlass::layout::RowMajor;
+        using LayoutTagC = Catlass::layout::RowMajor;
+        using TileCopy = Catlass::Gemm::Tile::PackedTileCopyTla<KdaArchTag, ElementA, LayoutTagA, ElementB, LayoutTagB,
+                                                                float, LayoutTagC>;
+        using LayoutTagL1A = typename TileCopy::LayoutTagL1A;
+        using LayoutTagL1B = typename TileCopy::LayoutTagL1B;
+        using LayoutTagL0A = typename TileCopy::LayoutTagL0A;
+        using LayoutTagL0B = typename TileCopy::LayoutTagL0B;
+        using CopyL1ToL0A = typename TileCopy::CopyL1ToL0A;
+        using CopyL1ToL0B = typename TileCopy::CopyL1ToL0B;
+        using TileMmad = Catlass::Gemm::Tile::TileMmadTla<KdaArchTag, ElementA, LayoutTagL1A>;
+
+        constexpr uint32_t kL1SlotBytes = 64 * 1024;
+        constexpr uint32_t kL1AOffset = 0;
+        constexpr uint32_t kL1B0Offset = 64 * 64 * sizeof(ElementA);
+        constexpr uint32_t kL1B1Offset = kL1B0Offset + 64 * 128 * sizeof(ElementB);
+        constexpr uint32_t kL0B0Offset = 0;
+        constexpr uint32_t kL0B1Offset = 64 * 128 * sizeof(ElementB);
+        constexpr uint32_t kL0C0Offset = 0;
+        constexpr uint32_t kL0C1Offset = 64 * 128 * sizeof(float);
+        const uint32_t slotBase = slot * kL1SlotBytes;
+
+        LocalTensor<ElementA> l1A = resource.l1Buf.template GetBufferByByte<ElementA>(slotBase + kL1AOffset);
+        LocalTensor<ElementB> l1B0 = resource.l1Buf.template GetBufferByByte<ElementB>(slotBase + kL1B0Offset);
+        LocalTensor<ElementB> l1B1 = resource.l1Buf.template GetBufferByByte<ElementB>(slotBase + kL1B1Offset);
+        LocalTensor<ElementA> l0A = resource.l0ABuf.template GetBufferByByte<ElementA>(0);
+        LocalTensor<ElementB> l0B0 = resource.l0BBuf.template GetBufferByByte<ElementB>(kL0B0Offset);
+        LocalTensor<ElementB> l0B1 = resource.l0BBuf.template GetBufferByByte<ElementB>(kL0B1Offset);
+        LocalTensor<float> l0C0 = resource.l0CBuf.template GetBufferByByte<float>(kL0C0Offset);
+        LocalTensor<float> l0C1 = resource.l0CBuf.template GetBufferByByte<float>(kL0C1Offset);
+
+        auto tensorL1A =
+            tla::MakeTensor(l1A, tla::MakeLayout<ElementA, LayoutTagL1A>(64U, 64U), Catlass::Arch::PositionL1{});
+        auto tensorL1B0 =
+            tla::MakeTensor(l1B0, tla::MakeLayout<ElementB, LayoutTagL1B>(64U, 128U), Catlass::Arch::PositionL1{});
+        auto tensorL1B1 =
+            tla::MakeTensor(l1B1, tla::MakeLayout<ElementB, LayoutTagL1B>(64U, 128U), Catlass::Arch::PositionL1{});
+        auto tensorL0A =
+            tla::MakeTensor(l0A, tla::MakeLayout<ElementA, LayoutTagL0A>(64U, 64U), Catlass::Arch::PositionL0A{});
+        auto tensorL0B0 =
+            tla::MakeTensor(l0B0, tla::MakeLayout<ElementB, LayoutTagL0B>(64U, 128U), Catlass::Arch::PositionL0B{});
+        auto tensorL0B1 =
+            tla::MakeTensor(l0B1, tla::MakeLayout<ElementB, LayoutTagL0B>(64U, 128U), Catlass::Arch::PositionL0B{});
+        auto tensorL0C0 = tla::MakeTensor(l0C0, tla::MakeLayoutL0C(64U, 128U), Catlass::Arch::PositionL0C{});
+        auto tensorL0C1 = tla::MakeTensor(l0C1, tla::MakeLayoutL0C(64U, 128U), Catlass::Arch::PositionL0C{});
+
+        uint32_t localRow = 0;
+        uint32_t localColumn = 0;
+        auto tileL1A = GetTile(tensorL1A, tla::MakeCoord(localRow, localColumn), tla::MakeShape(64U, 64U));
+        auto tileL1B0 = GetTile(tensorL1B0, tla::MakeCoord(localRow, localColumn), tla::MakeShape(64U, 128U));
+        auto tileL1B1 = GetTile(tensorL1B1, tla::MakeCoord(localRow, localColumn), tla::MakeShape(64U, 128U));
+        auto tileL0A = GetTile(tensorL0A, tla::MakeCoord(localRow, localColumn), tla::MakeShape(64U, 64U));
+        auto tileL0B0 = GetTile(tensorL0B0, tla::MakeCoord(localRow, localColumn), tla::MakeShape(64U, 128U));
+        auto tileL0B1 = GetTile(tensorL0B1, tla::MakeCoord(localRow, localColumn), tla::MakeShape(64U, 128U));
+        auto tileL0C0 = GetTile(tensorL0C0, tla::MakeCoord(localRow, localColumn), tla::MakeShape(64U, 128U));
+        auto tileL0C1 = GetTile(tensorL0C1, tla::MakeCoord(localRow, localColumn), tla::MakeShape(64U, 128U));
+
+        CopyL1ToL0A copyL1ToL0A;
+        CopyL1ToL0B copyL1ToL0B;
+        TileMmad tileMmad;
+
+        WaitFlag<HardEvent::MTE2_MTE1>(slot);
+        copyL1ToL0A(tileL0A, tileL1A);
+        copyL1ToL0B(tileL0B0, tileL1B0);
+        copyL1ToL0B(tileL0B1, tileL1B1);
+        SetFlag<HardEvent::MTE1_MTE2>(slot);
+        SetFlag<HardEvent::MTE1_M>(0);
+
+        WaitFlag<HardEvent::MTE1_M>(0);
+        tileMmad(tileL0C0, tileL0A, tileL0B0, 64U, 128U, 64U, true, 0);
+        PipeBarrier<PIPE_M>();
+        tileMmad(tileL0C1, tileL0A, tileL0B1, 64U, 128U, 64U, true, 0);
+
+        SetFlag<HardEvent::M_FIX>(0);
+        WaitFlag<HardEvent::M_FIX>(0);
+        FixpipeParamsV220 fixParams;
+        fixParams.nSize = 128U;
+        fixParams.mSize = 64U;
+        fixParams.srcStride = 64U;
+        fixParams.dstStride = 128U;
+        fixParams.quantPre = QuantMode_t::F322BF16;
+        fixParams.reluEn = false;
+        fixParams.unitFlag = 0;
+        Fixpipe<OUT_T, float, CFG_ROW_MAJOR>(w_[KVOffset(b, hv, start, 0, K_)], l0C0, fixParams);
+        Fixpipe<OUT_T, float, CFG_ROW_MAJOR>(u_[KVOffset(b, hv, start, 0, V_)], l0C1, fixParams);
+        PipeBarrier<PIPE_ALL>();
+    }
+
+    __aicore__ inline void ProcessPostAicPipelinedArch22()
+    {
+        SetHF32Mode(false);
+        SetMMLayoutTransform(false);
+        uint64_t taskNum = static_cast<uint64_t>((isVarLen_ ? NT_ : B_ * NT_) * HV_);
+        uint64_t coreNum = usedCoreNum_ == 0 ? 1 : usedCoreNum_;
+        uint64_t currentTask = static_cast<uint64_t>(GetBlockIdx());
+        uint64_t seq = 0;
+        uint64_t b = 0;
+        uint64_t h = 0;
+        uint64_t hv = 0;
+        uint64_t chunkIdx = 0;
+        uint64_t start = 0;
+        uint64_t end = 0;
+        while (currentTask < taskNum &&
+               (!ResolveFlatChunk(currentTask, seq, b, h, hv, chunkIdx, start, end) || (end - start) != BT_)) {
+            currentTask += coreNum;
+        }
+        if (currentTask >= taskNum) {
+            return;
+        }
+
+        Catlass::Arch::Resource<KdaArchTag> resource;
+        uint32_t slot = 0;
+        SetFlag<HardEvent::MTE1_MTE2>(0);
+        SetFlag<HardEvent::MTE1_MTE2>(1);
+        PrefetchPostWuTileArch22(resource, slot, b, hv, start);
+
+        while (true) {
+            uint64_t nextTask = currentTask + coreNum;
+            uint64_t nextSeq = 0;
+            uint64_t nextB = 0;
+            uint64_t nextH = 0;
+            uint64_t nextHv = 0;
+            uint64_t nextChunkIdx = 0;
+            uint64_t nextStart = 0;
+            uint64_t nextEnd = 0;
+            while (nextTask < taskNum &&
+                   (!ResolveFlatChunk(nextTask, nextSeq, nextB, nextH, nextHv, nextChunkIdx, nextStart, nextEnd) ||
+                    (nextEnd - nextStart) != BT_)) {
+                nextTask += coreNum;
+            }
+            bool hasNext = nextTask < taskNum;
+            const uint32_t nextSlot = slot ^ 1U;
+            if (hasNext) {
+                PrefetchPostWuTileArch22(resource, nextSlot, nextB, nextHv, nextStart);
+            }
+            ComputePrefetchedPostWuTileArch22(resource, slot, b, hv, start);
+            if (!hasNext) {
+                break;
+            }
+            currentTask = nextTask;
+            seq = nextSeq;
+            b = nextB;
+            h = nextH;
+            hv = nextHv;
+            chunkIdx = nextChunkIdx;
+            start = nextStart;
+            end = nextEnd;
+            slot = nextSlot;
+        }
+        WaitFlag<HardEvent::MTE1_MTE2>(0);
+        WaitFlag<HardEvent::MTE1_MTE2>(1);
+        PipeBarrier<PIPE_ALL>();
+    }
+
     __aicore__ inline void ProcessPostAic()
     {
         if constexpr (IsSameType<T, float>::value) {
             return;
         }
+        if (UsePipelinedPostWuArch22()) {
+            ProcessPostAicPipelinedArch22();
+            return;
+        }
+        Catlass::Arch::Resource<KdaArchTag> resource;
         uint64_t taskNum = static_cast<uint64_t>((isVarLen_ ? NT_ : B_ * NT_) * HV_);
         uint64_t coreNum = usedCoreNum_ == 0 ? 1 : usedCoreNum_;
+        if (K_ <= 128 && V_ <= 128) {
+            WuBlockMmad128 wuBlockMmad(resource);
+            for (uint64_t task = GetBlockIdx(); task < taskNum; task += coreNum) {
+                uint64_t seq = 0;
+                uint64_t b = 0;
+                uint64_t h = 0;
+                uint64_t hv = 0;
+                uint64_t chunkIdx = 0;
+                uint64_t start = 0;
+                uint64_t end = 0;
+                if (ResolveFlatChunk(task, seq, b, h, hv, chunkIdx, start, end)) {
+                    (void)seq;
+                    (void)h;
+                    (void)chunkIdx;
+                    uint64_t curT = end - start;
+                    if (curT == BT_ && UsePostWuCube(curT)) {
+                        ComputePostWuCube128(wuBlockMmad, b, hv, start, curT);
+                    }
+                }
+            }
+            return;
+        }
         for (uint64_t task = GetBlockIdx(); task < taskNum; task += coreNum) {
             uint64_t seq = 0;
             uint64_t b = 0;
@@ -856,7 +1130,7 @@ private:
             if (ResolveFlatChunk(task, seq, b, h, hv, chunkIdx, start, end)) {
                 (void)seq;
                 (void)h;
-                ProcessChunkPostAic(b, hv, chunkIdx, start, end);
+                ProcessChunkPostAic(resource, b, hv, chunkIdx, start, end);
             }
         }
     }
