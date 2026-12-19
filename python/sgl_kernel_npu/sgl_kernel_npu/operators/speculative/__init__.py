@@ -1,3 +1,4 @@
+from .build_draft_window import build_draft_window
 from .build_ragged_verify_window import build_ragged_verify_window_triton
 from .build_tree import build_tree
 from .chain_speculative_sampling import chain_speculative_sampling
@@ -7,6 +8,7 @@ from .verify_ngram_tree_greedy import verify_ngram_tree_greedy
 from .verify_tree_greedy import verify_tree_greedy
 
 __all__ = [
+    "build_draft_window",
     "build_ragged_verify_window_triton",
     "build_tree",
     "chain_speculative_sampling",
