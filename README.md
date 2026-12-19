@@ -18,6 +18,8 @@ By default the wheel includes the Python package, all registered native operator
 
 The default arch 2201 main wheel includes all five operators from the original `attentions` plugin. Use the public APIs in `sgl_kernel_npu.operators`. Applications that still call `torch.ops.attentions.*` can use the separate plugin wheel. See the [API mapping and compatibility build](docs/build.md#migrated-attentions-operators).
 
+**Wheel upgrade:** If you call `torch.ops.npu.chunk_gated_delta_rule` directly, pass the fourth and subsequent arguments by keyword. See the [migration example](docs/api/en/operators/attention/gdn/chunk_gated_delta_rule.md#migrating-direct-torch-calls).
+
 Prebuilt packages are available on the [releases page](https://github.com/sgl-project/sgl-kernel-npu/releases). Match the archive to your NPU, CPU architecture, CANN, PyTorch and Python versions.
 
 **Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`.

@@ -39,6 +39,24 @@ def chunk_gated_delta_rule(
 原生实现不可用时报错，不自动切换实现。
 虽然签名中默认为 `None`，`beta`、`initial_state`、`actual_seq_lengths` 必须提供。
 
+### 直接调用 Torch 算子的迁移示例
+
+升级 wheel 后，`torch.ops.npu.chunk_gated_delta_rule` 不再接受 `value` 之后的位置参数。
+从第 4 个参数起，`beta`、`initial_state`、`actual_seq_lengths`、`scale`、
+`g` 和 `chunk_state` 均须按关键字传入。公开的 Python 接口原本就有这一要求。
+
+```python
+op = torch.ops.npu.chunk_gated_delta_rule
+
+# 升级前（新版本不再接受）
+# out, final_state = op(query, key, value, beta, state, lengths)
+
+# 升级后
+out, final_state = op(
+    query, key, value, beta=beta, initial_state=state, actual_seq_lengths=lengths
+)
+```
+
 ## 功能说明
 
 计算分块 Gated Delta Rule attention，返回每个 token 的输出和各序列的最终状态。
