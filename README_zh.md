@@ -30,6 +30,7 @@ arch 2201 的默认主 wheel 已包含原 `attentions` 插件的全部五个算�
 | --- | --- | --- |
 | [DeepEP](python/deep_ep/README.md#中文) | 在混合专家模型中跨专家分发、汇集 token。组件指南列出了所需依赖和目标选择方式。 | `bash build.sh -a deepep` |
 | [Torch Memory Saver](contrib/torch_memory_saver/README.md) | 在 PyTorch 中按区域释放和恢复 NPU 显存。 | `bash build.sh -a memory-saver` |
+| [DeepGEMM-Ascend](python/deep_gemm/README.md#中文) | 从当前源码构建可选的 arch35 算子。 | `bash build.sh -a deepgemm` |
 
 DeepEP 的测试条件和结果见[性能表](python/deep_ep/README.md#deepep-ascend-performance)。
 
