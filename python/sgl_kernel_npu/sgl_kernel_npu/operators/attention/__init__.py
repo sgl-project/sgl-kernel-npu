@@ -9,6 +9,9 @@ from .build_qsa_fia_mask import QSAFIAMaskWorkspace, build_qsa_fia_mask
 from .compressor import compressor
 from .compressor_v2 import compressor_v2
 from .copy_qsa_fia_output import copy_qsa_fia_output
+from .dcp_aiv import DcpAivContext, dcp_aiv_gather_q, dcp_aiv_output_reduce
+from .dcp_sparse_index_remap import dcp_sparse_index_remap
+from .dcp_verify_page_tables import dcp_verify_page_tables
 from .fia_prep import fia_prep
 from .flash_decode_bnsd_with_gqa_share_sparse import (
     flash_decode_bnsd_with_gqa_share_sparse,
@@ -91,6 +94,11 @@ __all__ = [
     "compressor",
     "compressor_v2",
     "copy_qsa_fia_output",
+    "DcpAivContext",
+    "dcp_aiv_gather_q",
+    "dcp_aiv_output_reduce",
+    "dcp_sparse_index_remap",
+    "dcp_verify_page_tables",
     "fia_prep",
     "flash_attention_qlens",
     "flash_decode_bnsd_with_gqa_share_sparse",
