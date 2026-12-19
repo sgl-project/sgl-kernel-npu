@@ -111,16 +111,6 @@ def select_components(
     return components
 
 
-def _resolve_host_dva(host):
-    # Mirrors the AIV host_memory contract, device-validated there: the
-    # registration table (host_register + host_get_device_pointer at
-    # allocation time, interior views by byte offset) is the ONLY DVA source;
-    # unregistered MF memory is an error with no HVA/get_dva fallback.
-    from .host_memory import resolve_host_dva
-
-    return resolve_host_dva(host)
-
-
 @lru_cache(maxsize=1)
 def _get_aicpu_submit():
     # The operator's pybind entry lives in the already loaded Torch library.
@@ -140,13 +130,25 @@ def _get_aicpu_submit():
     return module.submit
 
 
-def _submit_aicpu(
-    components, device_indices, host_indices, page_size, direction, device
-):
+def _aicpu_pool(blocks, *, auto):
+    """Return the common MF owner, or None for an all-ACL auto transfer."""
+    if not auto and all(block is None for block in blocks):
+        # Preserve explicit AICPU calls using the default pool without registration.
+        pool = get_memfabric_pool()
+        return _load_offload() if pool is None else pool
+
+    if any(block is None for block in blocks):
+        raise ValueError("Every active Host component must be registered")
+    pool = blocks[0].pool
+    if any(block.pool is not pool for block in blocks[1:]):
+        raise ValueError("Host components must all use ACL or the same MemFabric pool")
+    if pool is None and not auto:
+        raise ValueError("MemFabric AICPU requires MF-registered Host components")
+    return pool
+
+
+def _submit_aicpu(pool, components, device_indices, host_indices, page_size, direction):
     submit = _get_aicpu_submit()
-    pool = get_memfabric_pool()
-    if pool is None:
-        pool = _load_offload()
     submit(
         pool.sparse_copy,
         device_indices,
@@ -155,15 +157,20 @@ def _submit_aicpu(
         [host for _, host in components],
         page_size,
         direction,
-        device,
+        device_indices.device,
     )
 
 
-def _submit_aiv(components, di, hi, page_size, direction, host_layout):
+def _submit_aiv(components, blocks, di, hi, page_size, direction, host_layout):
     # Host tensors have PF-shaped metadata views even when their storage is LF.
     # Actual page/layer strides preserve the original physical layout.
     # The ACLNN adapter passes the component description to CANN tiling.
-    host_dvas = [_resolve_host_dva(host) for _, host in components]
+    if any(block is None for block in blocks):
+        raise RuntimeError("Host memory is not registered for AIV transfer")
+    host_dvas = [
+        block.device_address(host.data_ptr())
+        for (_, host), block in zip(components, blocks)
+    ]
     torch.ops.npu.kv_exchange(
         di,
         hi,
@@ -235,29 +242,27 @@ def transfer_kv(
         _check_component(dev, host, page_size, device)
     if not device_indices.numel():
         return
-    if backend == "auto":
-        backend = "ascendc_aiv"
-        if direction == H2D:
-            # The selected components share a host pool. Its K view identifies
-            # the registration provider even when it starts inside a block.
-            mapping, _ = _lookup_mapping(components[0][1].data_ptr())
-            if mapping is not None and mapping.kind == "memfabric":
-                backend = "memfabric_aicpu"
-    elif (
+    if (
         backend == "memfabric_aicpu"
         and os.environ.get("SGLANG_HICACHE_HOST_MEM_BACKEND", "").lower() == "acl"
     ):
         raise ValueError(
             "impl='memfabric_aicpu' requires MF host-pool memory, not ACL host registration"
         )
+
+    blocks = [_lookup_mapping(host.data_ptr()) for _, host in components]
+    pool = None
+    if backend == "memfabric_aicpu" or (backend == "auto" and direction == H2D):
+        pool = _aicpu_pool(blocks, auto=backend == "auto")
+
     with _submit_lock, torch.npu.device(device):
-        if backend == "ascendc_aiv":
+        if pool is None:
             if torch.npu.is_current_stream_capturing():
                 raise RuntimeError("AIV KV transfer does not support NPU graph capture")
             di = device_indices.contiguous()
             hi = host_indices.contiguous()
-            _submit_aiv(components, di, hi, page_size, direction, host_layout)
+            _submit_aiv(components, blocks, di, hi, page_size, direction, host_layout)
         else:
             _submit_aicpu(
-                components, device_indices, host_indices, page_size, direction, device
+                pool, components, device_indices, host_indices, page_size, direction
             )
