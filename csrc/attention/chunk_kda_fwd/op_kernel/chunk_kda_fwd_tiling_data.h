@@ -81,6 +81,16 @@ struct ChunkKdaFwdTilingData {
 
     // beta storage dtype (0 = fp32, 1 = bf16)
     int64_t betaDataType;
+
+    // arch22 mixed Cube/Vector Chunk=64 path
+    bool useMixedArch22;
+    bool mixedExtended;
+    bool mixedPrecomputedGate;
+    bool mixedBf16Beta;
+    int64_t mixedChunksPerSequence;
+    int64_t mixedBatches;
+    int64_t mixedVSplits;
+    int64_t mixedGatePrefixOffset;
 };
 #pragma pack(pop)
 
