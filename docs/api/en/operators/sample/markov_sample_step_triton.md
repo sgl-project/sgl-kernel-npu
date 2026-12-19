@@ -9,7 +9,12 @@
 | `tilelang` | Not implemented | Not implemented |
 | `ascendc` | Not implemented | Not implemented |
 
-The default `impl="auto"` selects the same implementation as `"triton"`.
+On A3 (`Ascend910_93*`), `impl="auto"` can reduce each row in one Triton
+launch without a partial-candidate buffer. This requires 8–128 rows, 16384–131072
+columns, a full-width FP32 bias, FP32 or BF16 base logits, and an FP32 step.
+Only local greedy steps (`has_sampled_rows=False`, zero vocabulary offset, no
+gather, saved logits, external noise, fold, softcap or vocabulary limit) qualify.
+Other calls and explicit `impl="triton"` retain the two-stage selection path.
 Registration does not establish hardware validation; the table records the
 currently verified status.
 
@@ -26,8 +31,8 @@ def markov_sample_step_triton(
     ...
 ```
 
-Extra keyword arguments are accepted for upstream compatibility and ignored
-regardless of value. They are not forwarded to the backend.
+Extra keyword arguments are not forwarded to the backend. A non-`None` `fold`,
+`softcap` or `vocab_limit` disables the shortcut; these options are not applied.
 
 ## Description
 

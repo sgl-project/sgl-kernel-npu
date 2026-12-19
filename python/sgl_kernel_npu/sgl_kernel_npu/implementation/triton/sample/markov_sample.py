@@ -282,6 +282,27 @@ def _check(
             assert logits_out.shape[0] == base_logits.shape[0]
 
 
+def _local_greedy_step(base_logits, bias):
+    """Stream two inputs per tile, re-reading only the winning tile for its ID."""
+    from .row_argmax import _row_argmax_kernel
+
+    rows, width = base_logits.shape
+    tile = 4096
+    result = base_logits.new_empty(rows, dtype=torch.int64)
+    _row_argmax_kernel[(rows,)](
+        base_logits,
+        result,
+        width,
+        base_logits.stride(0),
+        rows,
+        triton.cdiv(width, tile),
+        tile,
+        bias,
+        bias.stride(0),
+    )
+    return result
+
+
 def markov_sample_step_triton(
     *,
     base_logits: torch.Tensor,
@@ -297,6 +318,7 @@ def markov_sample_step_triton(
     logits_out: Optional[torch.Tensor] = None,
     has_sampled_rows: Optional[bool] = None,
     exp_noise: Optional[torch.Tensor] = None,
+    allow_local_greedy: bool = False,
 ) -> torch.Tensor:
     """Add bias, round to step_dtype and select global token ids on NPU.
 
@@ -334,6 +356,25 @@ def markov_sample_step_triton(
         assert exp_noise.device == base_logits.device
         assert exp_noise.dtype == torch.float32 and exp_noise.stride(1) == 1
     rows, width = bias.shape
+    if (
+        allow_local_greedy
+        and has_sampled_rows is False
+        and logits_out is None
+        and exp_noise is None
+        and gather is None
+        and gather_logits is None
+        and vocab_start == 0
+        and step_dtype == bias.dtype == torch.float32
+        and base_logits.dtype in (torch.float32, torch.bfloat16)
+        and base_logits.shape == bias.shape
+        and base_logits.device == bias.device
+        and 8 <= rows <= 128
+        and 16384 <= width <= 131072
+        and torch.npu.get_device_name(base_logits.device.index).startswith(
+            "Ascend910_93"
+        )
+    ):
+        return _local_greedy_step(base_logits, bias)
     launch = functools.partial(
         _launch_partial,
         temperatures=temperatures,
