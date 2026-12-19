@@ -64,6 +64,7 @@ jobs:
           CACHE_HOST: ${{ vars.CACHE_HOST }}
           CACHE_USER: ${{ vars.CACHE_USER }}
           CACHE_PORT: ${{ vars.CACHE_PORT }}
+          CACHE_ROOT: ${{ vars.CACHE_ROOT }}
           CACHE_SSH_KEY: ${{ secrets.CACHE_SSH_KEY }}
           CACHE_KNOWN_HOSTS: ${{ secrets.CACHE_KNOWN_HOSTS }}
         run: |
