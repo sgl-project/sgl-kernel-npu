@@ -157,6 +157,42 @@ def _isolate_cpp_bindings(destination, alternatives, name):
                 path.write_text(rewritten)
 
 
+def _adapt_910b_indexer_meta(destination):
+    """Keep QLI Meta allocation on the input device and match FP32 scores."""
+    binding = (
+        destination
+        / "ops/attention/quant_lightning_indexer_v2/quant_lightning_indexer.py"
+    )
+    source = binding.read_text()
+    start = source.index("            if return_value:")
+    end = source.index(
+        "            return (sparse_indices_out, sparse_values_out)", start
+    )
+    if (
+        source[start:end].count("dtype=torch.bfloat16") != 3
+        or source.count(
+            'return torch.empty((QLI_METADATA_SIZE), dtype=torch.int32, device="npu")'
+        )
+        != 1
+    ):
+        raise RuntimeError("Unexpected 910B indexer Meta binding")
+    source = (
+        source[:start]
+        + source[start:end].replace(
+            "dtype=torch.bfloat16",
+            "dtype=torch.float32 if return_value else torch.bfloat16",
+        )
+        + source[end:]
+    )
+    source = source.replace(
+        'return torch.empty((QLI_METADATA_SIZE), dtype=torch.int32, device="npu")',
+        "device = next((t.device for t in (cu_seqlens_q, cu_seqlens_k, seqused_q, "
+        'seqused_k, cmp_residual_k) if t is not None), "npu")\n'
+        "            return torch.empty(QLI_METADATA_SIZE, dtype=torch.int32, device=device)",
+    )
+    binding.write_text(source)
+
+
 def stage_python(wheel, item, package):
     name = item["name"]
     destination = package / "_third_party" / item["python_package"]
@@ -210,6 +246,8 @@ def stage_python(wheel, item, package):
                 op_builder="op_builder" in path.relative_to(destination).parts,
             )
         path.write_text(source)
+    if item.get("a3_indexer_bindings"):
+        _adapt_910b_indexer_meta(destination)
     if isolate_bindings:
         _isolate_cpp_bindings(destination, alternatives, name)
     # Do not discover globally installed entry points or import unrelated operators.

@@ -199,6 +199,38 @@ def test_quant_lightning_indexer_queued_lifetimes(case):
         assert_indexer_accuracy(result, expected)
 
 
+def test_910b_indexer_meta_device_and_scores():
+    from sgl_kernel_npu.operators.indexer import (
+        quant_lightning_indexer,
+        quant_lightning_indexer_metadata,
+    )
+    from sgl_kernel_npu.operators.indexer.quant_lightning_indexer import (
+        supports_candidate_indexer,
+    )
+
+    if not supports_candidate_indexer():
+        pytest.skip("Requires the native 910B candidate wheel")
+    with torch.device("cpu"):
+        args, common, table = generate_data(((513,), (1,), (0,)), 2)
+
+    def meta(t):
+        return t.to("meta") if isinstance(t, torch.Tensor) else t
+
+    common = {key: meta(value) for key, value in common.items()}
+    common["cmp_ratio"] = 2
+    metadata = quant_lightning_indexer_metadata(64, 1, 128, 512, 2, **common)
+    assert metadata.device.type == "meta" and metadata.dtype == torch.int32
+    indices, scores = quant_lightning_indexer(
+        *map(meta, args),
+        **common,
+        block_table=meta(table),
+        metadata=metadata,
+        return_value=1,
+    )
+    assert indices.device.type == scores.device.type == "meta"
+    assert scores.shape == indices.shape and scores.dtype == torch.float32
+
+
 @pytest.mark.parametrize("ratio,query_length,heads", [(1, 1, 32), (2, 5, 64)])
 def test_910b_v41_three_modes_and_graph_replay(ratio, query_length, heads):
     from sgl_kernel_npu.operators.indexer import (
