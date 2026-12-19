@@ -40,6 +40,7 @@ struct GateRuntimeTiling {
     int64_t rank;
     int64_t chunkSize;
     int64_t seqNum;
+    int64_t totalChunks;
     int64_t hasCuSeqlens;
     int64_t hasALog;
     int64_t hasDtBias;
@@ -146,6 +147,7 @@ __aicore__ inline GateRuntimeTiling MakeGateTiling(const TilingData &tiling)
         tiling.inputRank,
         tiling.chunkSize,
         tiling.seqNum,
+        tiling.totalChunks,
         tiling.isVarLen ? 1 : 0,
         tiling.hasALog ? 1 : 0,
         tiling.hasDtBias ? 1 : 0,
@@ -159,8 +161,8 @@ __aicore__ inline GateRuntimeTiling MakeGateTiling(const TilingData &tiling)
 }
 
 template <typename TilingData>
-__aicore__ inline void RunGateCumsum(GM_ADDR g, GM_ADDR aLog, GM_ADDR dtBias, GM_ADDR cuSeqlens, GM_ADDR gk,
-                                     const TilingData &tiling)
+__aicore__ inline void RunGateCumsum(GM_ADDR g, GM_ADDR aLog, GM_ADDR dtBias, GM_ADDR cuSeqlens, GM_ADDR chunkIndices,
+                                     GM_ADDR gk, const TilingData &tiling)
 {
     if (tiling.computeGateInPrepare) {
         return;
@@ -169,11 +171,14 @@ __aicore__ inline void RunGateCumsum(GM_ADDR g, GM_ADDR aLog, GM_ADDR dtBias, GM
         GateRuntimeTiling gateTiling = MakeGateTiling(tiling);
         TPipe gatePipe;
         if (gateTiling.dataType == 2) {
-            KdaGateCumsum::DispatchKdaGateCumsum<float>(g, aLog, dtBias, cuSeqlens, gk, gateTiling, &gatePipe);
+            KdaGateCumsum::DispatchKdaGateCumsum<float>(g, aLog, dtBias, cuSeqlens, chunkIndices, gk, gateTiling,
+                                                        &gatePipe);
         } else if (gateTiling.dataType == 1) {
-            KdaGateCumsum::DispatchKdaGateCumsum<bfloat16_t>(g, aLog, dtBias, cuSeqlens, gk, gateTiling, &gatePipe);
+            KdaGateCumsum::DispatchKdaGateCumsum<bfloat16_t>(g, aLog, dtBias, cuSeqlens, chunkIndices, gk, gateTiling,
+                                                             &gatePipe);
         } else {
-            KdaGateCumsum::DispatchKdaGateCumsum<half>(g, aLog, dtBias, cuSeqlens, gk, gateTiling, &gatePipe);
+            KdaGateCumsum::DispatchKdaGateCumsum<half>(g, aLog, dtBias, cuSeqlens, chunkIndices, gk, gateTiling,
+                                                       &gatePipe);
         }
     }
 }
@@ -185,20 +190,18 @@ __aicore__ inline void RunFrontEnd(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR g, G
                                    GM_ADDR aqk, GM_ADDR akk, const ChunkKdaFwdAddresses &addresses,
                                    GM_ADDR userWorkspace, const TilingData &tiling, TPipe &pipe)
 {
-    RunGateCumsum(g, aLog, dtBias, cuSeqlens, addresses.gk, tiling);
+    RunGateCumsum(g, aLog, dtBias, cuSeqlens, chunkIndices, addresses.gk, tiling);
     if (!tiling.computeGateInPrepare) {
         SyncAll<false>();
     }
     GM_ADDR uSeed = (tiling.fusePostWu || tiling.fusePostWuIntoFwdH) ? addresses.u : addresses.uSeed;
     GM_ADDR wSeed = addresses.w;
-#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
     if (!tiling.fusePostWu && !tiling.fusePostWuIntoFwdH) {
-        // Arch35 PostWU reads the prepared W seed while producing W. Keep the
-        // seed in the already-reserved PostWU workspace so output stores can
-        // never overwrite seed rows that have not been consumed yet.
+        // PostWU reads the prepared W seed while producing W. Keep the seed in
+        // the already-reserved PostWU workspace so output stores never overwrite
+        // seed rows before they are consumed.
         wSeed = userWorkspace + tiling.postWuScratchOffset;
     }
-#endif
 
     KdaPrepare::RunChunkKdaPrepare<SAFE_GATE, T, GK_T, TilingData, COMPILE_BT, COMPILE_K, COMPILE_V>(
         q, k, v, addresses.gk, g, aLog, dtBias, beta, initialState, cuSeqlens, chunkIndices, aqk, akk, addresses.qg,

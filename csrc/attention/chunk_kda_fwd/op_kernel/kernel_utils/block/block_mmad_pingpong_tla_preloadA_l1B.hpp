@@ -195,6 +195,7 @@ public:
                 }
             } else {
                 l0CTensorList[0] = resource.l0CBuf.template GetBufferByByte<ElementAccumulator>(0);
+                l0CEventList[0] = 0;
             }
         }
     }
@@ -473,7 +474,7 @@ protected:
     int32_t l1BEventList[L1B_STAGES];
     int32_t l0AEventList[L0A_STAGES];
     int32_t l0BEventList[L0B_STAGES];
-    int32_t l0CEventList[L0C_STAGES];
+    int32_t l0CEventList[L0C_STAGES]{};
 
     __gm__ typename AscendC::GlobalTensor<ElementA>::PrimType *lastAddrA[L1A_STAGES];
     __gm__ typename AscendC::GlobalTensor<ElementB>::PrimType *lastAddrB[L1B_STAGES];

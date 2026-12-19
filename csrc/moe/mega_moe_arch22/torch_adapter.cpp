@@ -14,9 +14,11 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -321,8 +323,34 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
     TORCH_CHECK(workspace_size <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
                 "MegaMoE workspace exceeds Tensor allocation limit");
 
-    auto workspace = at::empty({static_cast<int64_t>(workspace_size)}, x.options().dtype(at::kByte));
+    // Reuse one persistent workspace per (device, stream) so async OpCommand queueing
+    // across many MoE layers does not hold N separate multi-GB workspaces simultaneously.
     auto stream = c10_npu::getCurrentNPUStream().stream(false);
+    at::Tensor workspace;
+    if (workspace_size > 0) {
+        struct StreamWorkspaceKey {
+            c10::DeviceIndex device;
+            aclrtStream stream;
+            bool operator==(const StreamWorkspaceKey &other) const
+            {
+                return device == other.device && stream == other.stream;
+            }
+        };
+        struct StreamWorkspaceHash {
+            size_t operator()(const StreamWorkspaceKey &key) const
+            {
+                return std::hash<int64_t>{}(static_cast<int64_t>(key.device)) ^ (std::hash<void *>{}(key.stream) << 1);
+            }
+        };
+        static auto *workspace_mutex = new std::mutex();
+        static auto *workspace_cache = new std::unordered_map<StreamWorkspaceKey, at::Tensor, StreamWorkspaceHash>();
+        std::lock_guard<std::mutex> lock(*workspace_mutex);
+        auto &cached = (*workspace_cache)[{x.device().index(), stream}];
+        if (!cached.defined() || static_cast<uint64_t>(cached.numel()) < workspace_size) {
+            cached = at::empty({static_cast<int64_t>(workspace_size)}, x.options().dtype(at::kByte));
+        }
+        workspace = cached;
+    }
     auto inputs = std::make_tuple(context, x, topk_ids, topk_weights, weight1, weight2, weight_scales1, weight_scales2,
                                   bias1, bias2, x_active_mask, shared_weight1, shared_weight2, shared_weight_scales1,
                                   shared_weight_scales2, shared_bias1, shared_bias2, mask_buffer);
