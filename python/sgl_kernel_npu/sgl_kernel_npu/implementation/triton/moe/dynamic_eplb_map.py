@@ -18,15 +18,12 @@ def _dynamic_eplb_map_kernel(
     out_ids,
     out_weights,
     rows,
-    ids_stride,
-    weights_stride,
     map_stride,
     experts,
     copies,
     physical,
     TOP_K: tl.constexpr,
     RANK_INVARIANT: tl.constexpr,
-    STRIDED: tl.constexpr,
     PADDED: tl.constexpr,
     RECORD: tl.constexpr,
     BLOCK: tl.constexpr,
@@ -36,19 +33,12 @@ def _dynamic_eplb_map_kernel(
 ):
     offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = offsets < rows * TOP_K
-    if STRIDED:
-        row = offsets // TOP_K
-        id_offsets = offsets + row * (ids_stride - TOP_K)
-        weight_offsets = offsets + row * (weights_stride - TOP_K)
-    else:
-        id_offsets = offsets
-        weight_offsets = offsets
-    logical = tl.load(ids + id_offsets, mask, other=0)
-    values = tl.load(weights + weight_offsets, mask, other=0.0)
+    logical = tl.load(ids + offsets, mask, other=0)
+    values = tl.load(weights + offsets, mask, other=0.0)
     logical = tl.where(logical == -1, experts - 1, logical)
     valid = (logical >= 0) & (logical < experts)
     safe_logical = tl.where(valid, logical, 0)
-    if COMPACT or (REPLICA_TILE and not STRIDED):
+    if REPLICA_TILE:
         expert = tl.arange(0, REPLICA_TILE)
         local_counts = tl.load(replica_counts + expert, expert < experts, other=1)
         replicas = tl.gather(local_counts.to(tl.int32), safe_logical, axis=0)
@@ -105,13 +95,14 @@ def dynamic_eplb_map(
     if topk_ids.numel() > 2**31 - 1:
         raise ValueError("routing outputs exceed int32 addressing")
     compact = replica_offsets is not None
-    for matrix in (topk_ids, topk_weights, logical_to_physical):
-        if matrix.ndim == 1:
-            continue
-        if (matrix.shape[0] - 1) * matrix.stride(0) + matrix.shape[1] > 2**31 - 1:
+    if not compact:
+        experts, copies = logical_to_physical.shape
+        if (experts - 1) * logical_to_physical.stride(0) + copies > 2**31 - 1:
             raise ValueError("routing matrix exceeds int32 addressing")
-    out_ids = torch.empty_like(topk_ids, memory_format=torch.contiguous_format)
-    out_weights = torch.empty_like(topk_weights, memory_format=torch.contiguous_format)
+    topk_ids = topk_ids.contiguous()
+    topk_weights = topk_weights.contiguous()
+    out_ids = torch.empty_like(topk_ids)
+    out_weights = torch.empty_like(topk_weights)
     if not rows:
         return out_ids, out_weights
 
@@ -132,15 +123,12 @@ def dynamic_eplb_map(
             out_ids,
             out_weights,
             rows,
-            topk_ids.stride(0),
-            topk_weights.stride(0),
             logical_to_physical.stride(0),
             replica_counts.numel(),
             logical_to_physical.shape[-1],
             physical,
             TOP_K=topk,
             RANK_INVARIANT=rank_invariant,
-            STRIDED=not (topk_ids.is_contiguous() and topk_weights.is_contiguous()),
             PADDED=num_token_non_padded is not None,
             RECORD=record,
             BLOCK=block,

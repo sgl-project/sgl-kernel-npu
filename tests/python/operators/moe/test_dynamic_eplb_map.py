@@ -79,6 +79,30 @@ def test_dynamic_eplb_map(shape, live, strided, rank_invariant, record):
     check_performance(executor, enable_perf=shape in perf_shape and not rank_invariant)
 
 
+@pytest.mark.parametrize("rows", [31, 32, 33])
+def test_single_column_route_offsets(rows):
+    from sgl_kernel_npu.operators.moe import dynamic_eplb_map
+
+    args, kwargs = generate_data((rows, 384, 1), False, True, strided=True)
+    ids, weights, mapping, replicas = args
+    assert ids.stride(0) == weights.stride(0) == 4
+    assert ids.storage_offset() == 1
+    for shift in (0, 13, 1):
+        logical = [row * 4 + 1 + shift for row in range(rows)]
+        ids[:, 0] = torch.tensor(logical, dtype=torch.int32)
+        kwargs["count_buf"].zero_()
+        mapped, values = dynamic_eplb_map(ids, weights, mapping, replicas, **kwargs)
+        expected = [
+            expert + 384 if expert < 16 and row % 2 else expert
+            for row, expert in enumerate(logical)
+        ]
+        assert mapped.flatten().tolist() == expected
+        assert values.flatten().tolist() == [row / 16 for row in range(rows)]
+        assert kwargs["count_buf"].tolist() == [
+            expected.count(expert) for expert in range(400)
+        ]
+
+
 @pytest.mark.parametrize("impl", ["triton", "torch_native"])
 @pytest.mark.parametrize("rank_invariant", [False, True])
 def test_routing_contract(impl, rank_invariant):
