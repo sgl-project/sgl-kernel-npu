@@ -60,6 +60,11 @@ def detect_cann_version():
 def resolve_soc_version(arch_version):
     """Return the third-party SoC target for the requested architecture."""
     try:
+        if (
+            str(arch_version) == "2201"
+            and os.environ.get("SGL_KERNEL_NPU_910B_NATIVE") == "1"
+        ):
+            return "ascend910b"
         return _SOC_BY_ARCH[str(arch_version)]
     except KeyError:
         raise ValueError(
@@ -78,6 +83,13 @@ def resolve_plan(
     arch_name = {"2201": "arch22", "3510": "arch35"}[str(arch)]
     root = Path(source_root) / "third_party"
     profile = root / "profiles" / ("cann-" + version)
+    if os.environ.get("SGL_KERNEL_NPU_910B_NATIVE") == "1":
+        if arch_name != "arch22" or version not in ("9.2.0", "9.2.1"):
+            raise ValueError(
+                "The native 910B profile requires arch 2201 and CANN 9.2.0 or 9.2.1"
+            )
+        # The two patch releases share sources, never compiled artifacts.
+        profile = root / "profiles/cann-9.2.0/ascend910b"
     configs = sorted(profile.glob("*.json"))
     if third_party is not None:
         available = {path.stem for path in configs}
@@ -315,6 +327,21 @@ def _build_dependency(item, root):
         ["git", "clone", "--no-checkout", item["repository"], source],
         directory / "clone.log",
     )
+    # A pinned revision may be reachable only from a merge request on
+    # the upstream server. A normal clone only fetches branches and tags.
+    if (
+        item.get("soc") == "ascend910b"
+        and subprocess.run(
+            ["git", "cat-file", "-e", item["commit"] + "^{commit}"],
+            cwd=source,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+    ):
+        run(
+            ["git", "fetch", "--depth=1", "origin", item["commit"]],
+            directory / "fetch.log",
+            cwd=source,
+        )
     run(
         ["git", "checkout", "--detach", item["commit"]],
         directory / "checkout.log",

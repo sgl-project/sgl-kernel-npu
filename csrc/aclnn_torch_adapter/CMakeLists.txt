@@ -58,6 +58,13 @@ target_include_directories(sgl_kernel_npu PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${torch_npu_root}/include" "${sdk}/include"
     ${Python3_INCLUDE_DIRS})
 target_link_libraries(sgl_kernel_npu PRIVATE ${TORCH_LIBRARIES})
+if("$ENV{SGL_KERNEL_NPU_910B_NATIVE}" STREQUAL "1")
+    # Resolve at::Tensor pybind casters from the same PyTorch installation
+    # without requiring a process-wide RTLD_GLOBAL preload on CPython.
+    find_library(SGL_TORCH_PYTHON torch_python PATHS "${TORCH_INSTALL_PREFIX}/lib"
+        NO_DEFAULT_PATH REQUIRED)
+    target_link_libraries(sgl_kernel_npu PRIVATE "${SGL_TORCH_PYTHON}")
+endif()
 set_target_properties(sgl_kernel_npu PROPERTIES CXX_EXTENSIONS OFF
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 # CCE launch stubs require the CANN runtime.
