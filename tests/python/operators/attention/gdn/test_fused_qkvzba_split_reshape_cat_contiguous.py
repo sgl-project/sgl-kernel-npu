@@ -97,3 +97,29 @@ def test_rejects_invalid_inputs(case, match):
         ba = torch.randn((rows, 2 * v - 2), dtype=torch.bfloat16)
     with pytest.raises(AssertionError, match=match):
         fused_qkvzba_split_reshape_cat_contiguous(qkvz, ba, qk, v, HEAD, HEAD)
+
+
+def test_empty_batch_skips_device_query(monkeypatch):
+    from importlib import import_module
+    from unittest.mock import Mock
+
+    from sgl_kernel_npu.operators.attention.gdn import (
+        fused_qkvzba_split_reshape_cat_contiguous,
+    )
+
+    module = import_module(
+        "sgl_kernel_npu.implementation.triton.attention.gdn.fused_qkvzba_split_reshape_cat"
+    )
+    device_query = Mock(side_effect=AssertionError("empty batch must not query device"))
+    monkeypatch.setattr(module, "get_device_properties", device_query)
+    mixed_qkvz, mixed_ba = generate_test_data((0, 2, 4), torch.bfloat16)
+    outputs = fused_qkvzba_split_reshape_cat_contiguous(
+        mixed_qkvz, mixed_ba, 2, 4, HEAD, HEAD, impl="triton"
+    )
+    assert [output.shape for output in outputs] == [
+        (0, 1024),
+        (0, 4, 128),
+        (0, 4),
+        (0, 4),
+    ]
+    device_query.assert_not_called()
