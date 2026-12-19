@@ -1,5 +1,8 @@
 """Compare both outputs and modified state with independent inputs."""
 
+from importlib import import_module
+from unittest.mock import Mock
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -92,3 +95,20 @@ def test_fused_gdn_decode(shape, varlen, normalize, dtype):
         warmup=warmup,
         active=active,
     )
+
+
+@pytest.mark.parametrize("impl", ["triton", "torch_native"])
+def test_rejects_mismatched_qk_heads(impl, monkeypatch):
+    from sgl_kernel_npu.operators.attention.gdn import fused_gdn_decode
+
+    module = import_module("sgl_kernel_npu.operators.attention.gdn.fused_gdn_decode")
+    resolver = Mock(side_effect=AssertionError("backend resolution must not occur"))
+    monkeypatch.setattr(module, "get_impl_by_name", resolver)
+    args, kwargs, state, indices = generate_test_data(
+        (1, 2, 4, 64), False, False, torch.float16
+    )
+    args = list(args)
+    args[6] = args[6][:, :, :1, :].contiguous()
+    with pytest.raises(ValueError, match="q and k must have matching shapes"):
+        fused_gdn_decode(*args, state, indices, impl=impl, **kwargs)
+    resolver.assert_not_called()
