@@ -5,6 +5,7 @@
 
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_situ_mxfp8_quant.h"
+#include "../../utils/sgl_log.h"
 
 #include <c10/core/DeviceGuard.h>
 #include <limits>
@@ -16,6 +17,10 @@ namespace {
 std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x, const at::Tensor &group_list,
                                                     int64_t group_list_type, double beta, double linear_beta)
 {
+    SGL_LOG_DEBUG("situ_mxfp8_quant adapter entry: rows=%zd cols=%zd gl_type=%ld beta=%g linear_beta=%g",
+                  (ssize_t)(x.defined() && x.dim() > 0 ? x.size(0) : -1),
+                  (ssize_t)(x.defined() && x.dim() > 1 ? x.size(1) : -1),
+                  (long)group_list_type, beta, linear_beta);
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "x must be on an NPU");
     TORCH_CHECK(x.dim() == 2, "x must be 2D [capacity, 2 * hidden], got dim=", x.dim());
     TORCH_CHECK(x.scalar_type() == at::kBFloat16, "x must be BF16, got ", x.scalar_type());
@@ -55,6 +60,9 @@ std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x, const a
     auto status =
         query(xDesc.get(), groupDesc.get(), group_list_type, static_cast<float>(beta), static_cast<float>(linear_beta),
               payloadDesc.get(), scalesDesc.get(), &workspaceSize, &executor);
+    if (status != ACL_SUCCESS) {
+        SGL_LOG_ERROR("situ_mxfp8_quant workspace query failed: %s", aclGetRecentErrMsg());
+    }
     TORCH_CHECK(status == ACL_SUCCESS, "situ_mxfp8_quant workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(workspaceSize <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
                 "ACLNN workspace size exceeds the Tensor allocation limit");
@@ -66,6 +74,9 @@ std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x, const a
     auto launch = [x, group_list, payload, scales, workspace, xDesc, groupDesc, payloadDesc, scalesDesc, workspaceSize,
                    executor, aclStream]() -> int {
         auto result = execute(workspaceSize ? workspace.data_ptr() : nullptr, workspaceSize, executor, aclStream);
+        if (result != ACL_SUCCESS) {
+            SGL_LOG_ERROR("situ_mxfp8_quant execution failed: %s", aclGetRecentErrMsg());
+        }
         TORCH_CHECK(result == ACL_SUCCESS, "situ_mxfp8_quant execution failed: ", aclGetRecentErrMsg());
         return result;
     };
