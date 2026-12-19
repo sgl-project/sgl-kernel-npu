@@ -53,7 +53,7 @@ def chunk_local_cumsum(
     dtype must equal g.dtype: pass output_dtype=None or g.dtype for FP16/BF16
     inputs, since the default is torch.float32.
     Triton rejects head_first with cu_seqlens and head counts yielding BLOCK_T
-    smaller than chunk_size. head_first requires T divisible by BLOCK_T.
+    smaller than chunk_size.
     BLOCK_T is the next power of two of floor(2**18 / (H * chunk_size)).
     """
     if g.ndim != 3:
@@ -70,16 +70,12 @@ def chunk_local_cumsum(
     if impl in ("auto", "triton"):
         if head_first and cu_seqlens is not None:
             raise ValueError("Triton does not support head_first=True with cu_seqlens")
-        H, T = (g.shape[1], g.shape[2]) if head_first else (g.shape[2], g.shape[1])
+        H = g.shape[1] if head_first else g.shape[2]
         tile_budget = (2**18) // (H * chunk_size)
         block_t = 1 << (max(tile_budget, 1) - 1).bit_length()
         if tile_budget == 0 or block_t < chunk_size:
             raise ValueError(
                 "Triton head count and chunk_size require BLOCK_T >= chunk_size"
-            )
-        if head_first and T % block_t:
-            raise ValueError(
-                f"Triton head_first requires T divisible by BLOCK_T={block_t}"
             )
     if cu_seqlens is not None and g.shape[0] != 1:
         raise ValueError("variable-length input requires batch size 1")
