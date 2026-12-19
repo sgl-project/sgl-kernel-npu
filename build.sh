@@ -41,6 +41,7 @@ Usage:
     ./build.sh -a deepep [SOC_VERSION]          Build deep_ep; auto-detect A2, A3, A5, or A6.
     ./build.sh -a deepep2 [SOC_VERSION]         Build deep_ep for A2 (compatible alias).
     ./build.sh -a kernels [SOC_VERSION]         Build the deprecated sgl-kernel-npu wheel.
+    ./build.sh -a deepgemm                      Build the optional arch35 DeepGEMM wheel.
     ./build.sh -a memory-saver                  Build torch_memory_saver.
     ./build.sh -a attentions                    Build the plugin for torch.ops.attentions.* callers.
 
@@ -63,6 +64,7 @@ TARGET:
     deepep         Build deep_ep and auto-select ops (A3/A5/A6) or ops2 (A2).
     deepep2        Build deep_ep with ops2 for A2 (compatible alias).
     kernels        Build the legacy sgl-kernel-npu wheel (deprecated).
+    deepgemm       Build DeepGEMM for Ascend 950 only.
     memory-saver   Build torch_memory_saver only.
     attentions     Build the separate wheel for the original torch.ops.attentions.* API.
 
@@ -157,6 +159,9 @@ function configure_build_target()
         kernels )
             BUILD_KERNELS_MODULE="ON"
             ;;
+        deepgemm )
+            # Standalone JIT provider. The default build has no DeepJIT dependency.
+            ;;
         memory-saver )
             BUILD_MEMORY_SAVER_MODULE="ON"
             ;;
@@ -164,7 +169,7 @@ function configure_build_target()
             BUILD_ATTENTIONS_MODULE="ON"
             ;;
         * )
-            die "Invalid target '$BUILD_TARGET'. Allowed values: all|deepep|deepep2|kernels|memory-saver|attentions"
+            die "Invalid target '$BUILD_TARGET'. Allowed values: all|deepep|deepep2|deepgemm|kernels|memory-saver|attentions"
             ;;
     esac
 }
@@ -317,9 +322,9 @@ function configure_soc_version()
             # A2-only by definition, so there is nothing to detect.
             SOC_VERSION="${REQUESTED_SOC_VERSION:-Ascend910B1}"
             ;;
-        memory-saver )
+        deepgemm | memory-saver )
             if [[ -n "$REQUESTED_SOC_VERSION" ]]; then
-                die "Target 'memory-saver' does not accept SOC_VERSION."
+                die "Target '$BUILD_TARGET' does not accept SOC_VERSION."
             fi
             SOC_VERSION=""
             ;;
@@ -696,6 +701,9 @@ function main()
     ensure_wheel_package
 
     # Package only the modules selected above.
+    if [[ "$BUILD_TARGET" == "deepgemm" ]]; then
+        bash "$PROJECT_ROOT/python/deep_gemm/build.sh"
+    fi
     if [[ "$BUILD_DEEPEP_MODULE" == "ON" ]]; then
         make_deepep_package
     fi
