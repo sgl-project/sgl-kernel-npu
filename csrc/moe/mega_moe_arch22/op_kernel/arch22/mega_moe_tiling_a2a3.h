@@ -78,7 +78,12 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform 
     // this shape additionally relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit 192 KB UB.
     const bool ds41W4A8A2 = platform == Platform::A2 && hiddenSize == 5120 && firstProjectionWidth == 4608 &&
                             expertCount == 384 && topK == 6 && epSize == 8;
-    return small || large || ds41W4A8A2;
+    // GLM-5.3-Flash W8A8 @ Atlas A3, single server: hidden 4096, gate/up 2 * 2048 = 4096,
+    // 288 routed experts (plus 0..64 EPLB redundant experts, aligned to epSize), topK 8, EP16.
+    const bool glm53FlashA3 = platform == Platform::A3 && hiddenSize == 4096 && firstProjectionWidth == 4096 &&
+                              expertCount >= 288 && expertCount <= 352 && (expertCount % epSize == 0) && topK == 8 &&
+                              epSize == 16;
+    return small || large || ds41W4A8A2 || glm53FlashA3;
 }
 
 // Host-only switches of the Atlas A2 W4A8 batched dispatch path. Both are read on every tiling call and
