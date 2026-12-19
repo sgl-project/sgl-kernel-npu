@@ -68,6 +68,18 @@ python3 -m pytest tests/python/operators/sampler/test_apply_token_bitmask.py \
 
 wheel 文件名的构建标签包括架构、`all` 或 `custom`、实际原生算子集合的哈希；捆绑第三方库时还会加上依赖指纹。各个 wheel 的发行包名称相同，安装新的子集会替换之前的子集。更换后重新启动 Python，加载新包里的动态库。各算子支持的 `impl` 名称见 [API 索引](api/zh/API_list.md)。
 
+## 可选 TileLang 后端（`arch35` 与 `arch22`）
+
+`sgl_kernel_npu/implementation/tilelang/` 下的 TileLang 算子为**纯 Python 运行时 JIT 可选后端**，不向 `setup.py` 引入硬依赖，也不改动 CMake/C++ 构建流程。算子发现阶段通过 `sgl_kernel_npu.operators.utils.tilelang_utils` 做无 `import` 副作用的环境探测；当环境未安装 TileLang 或工具链不满足时，自动回退到 `triton` 或 `torch_native`：
+
+| 架构 | TileLang 后端 | 上游仓库 | 运行时工具链要求 | 探测函数 |
+| --- | --- | --- | --- | --- |
+| `arch35`（Ascend 950） | `SimdVF` / `MixedKernel`（`ascendc`） | [`tile-ai/tilelang-ascend`](https://github.com/tile-ai/tilelang-ascend)（CANN 9.2+，如 `tilelang 0.1.16`） | `tilelang/ascend/language/simd.py`、`bisheng`、`ld.lld`、`c_api/asc_simd.h` | `tilelang_available()` |
+| `arch22`（Ascend 910B / A2 / A3） | `NPUIR`（`target="npuir"`） | [`tile-ai/tilelang-mlir-ascend`](https://github.com/tile-ai/tilelang-mlir-ascend)（AscendNPU IR） | `tilelang/language/customize_npuir.py`、`bishengir-compile` | `tilelang_npuir_available()` |
+
+- 运行时设置 `SGL_NPU_DISABLE_TILELANG=1` 可全局关闭所有 TileLang 后端调度。
+- CI 或本地测试可通过环境变量 `TILELANG_ASCEND_WHL=/path/or/url/to/tilelang.whl` 传给 `scripts/prepare_kernel_tests.sh` 安装（或在已预装 TileLang 的 runner 镜像中自动识别）。
+
 ## 生成原生安装包
 
 使用 `--artifact run` 可构建独立的原生安装包。安装器的 `--install-path` 参数指定安装目录。在调用算子的 shell 中加载该目录下的 `vendors/sgl_kernel_npu/bin/set_env.bash`，即可使用安装的资源。
