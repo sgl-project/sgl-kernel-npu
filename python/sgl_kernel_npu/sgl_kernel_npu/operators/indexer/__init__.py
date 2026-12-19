@@ -41,6 +41,7 @@ from .quant_sparse_lightning_indexer_metadata_dsl import (
     quant_sparse_lightning_indexer_metadata_dsl,
 )
 from .sparse_lightning_indexer import sparse_lightning_indexer
+from .unpack_indexer_topk import unpack_indexer_topk
 
 __all__ = [
     "lightning_indexer",
@@ -48,6 +49,7 @@ __all__ = [
     "lightning_indexer_v2",
     "lightning_indexer_v2_metadata",
     "sparse_lightning_indexer",
+    "unpack_indexer_topk",
     "append_local_block_to_topk_idx",
     "build_pooled_page_table",
     "compact_indexer_pages",
