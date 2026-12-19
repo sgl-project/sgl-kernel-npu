@@ -1,5 +1,6 @@
 """Public activation operators."""
 
+from .engram_gate import engram_gate
 from .fast_gelu import fast_gelu
 from .fused_sigmoid_mul import fused_sigmoid_mul
 from .fused_sigmoid_mul_broadcast import fused_sigmoid_mul_broadcast
@@ -14,6 +15,7 @@ from .swiglu_oai_quant import swiglu_oai_quant
 from .swiglu_quant import swiglu_quant
 
 __all__ = [
+    "engram_gate",
     "fast_gelu",
     "geglu",
     "swiglu",
