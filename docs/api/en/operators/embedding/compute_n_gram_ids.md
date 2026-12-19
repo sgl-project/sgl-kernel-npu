@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `auto` / `ascendc` | Supported implementation | Unsupported |
-| `torch_native` | Independent reference | Unsupported |
+| `auto` / `ascendc` | Supported implementation | Supported implementation |
+| `torch_native` | Independent reference | Independent reference |
 
 See the [build and installation guide](../../../../build.md).
 This table describes implementation scope, not a new hardware validation result.
@@ -81,7 +81,7 @@ repository's Torch adapter, calling `aclnnSglComputeNGramIdsGetWorkspaceSize` an
 `aclnnSglComputeNGramIds`. CANN manages tiling and kernel dispatch; the handwritten
 tiling cache from the old direct-launch path is no longer used. The public API
 adds no input normalization or new input checks. When building from the repository root,
-`--ops all` includes this operator on arch22.
+`--ops all` includes this operator on arch22 and arch35.
 
 ## torch_native backend
 

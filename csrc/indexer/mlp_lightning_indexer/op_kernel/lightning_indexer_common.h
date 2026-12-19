@@ -33,6 +33,7 @@ struct LIType {
 };
 
 struct RunInfo {
+    bool directScoreTile = false;
     uint32_t loop;
     uint32_t bN2Idx;
     uint32_t bIdx;
@@ -57,6 +58,8 @@ struct RunInfo {
 };
 
 struct ConstInfo {
+    static constexpr uint32_t DIRECT_SCORE_ELEMENTS = 32 * 1024;
+    bool directScore = false;
     // CUBE与VEC核间同步的模式
     static constexpr uint32_t FIA_SYNC_MODE2 = 2;
     // BUFFER的字节数

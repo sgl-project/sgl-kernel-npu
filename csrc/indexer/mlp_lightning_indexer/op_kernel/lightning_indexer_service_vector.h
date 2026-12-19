@@ -77,6 +77,8 @@ private:
     TQue<QuePosition::VECOUT, 1> outQueue_;
 
     // tmp buff for vector
+    TBuf<TPosition::VECCALC> directScoreBuf_;
+    TBuf<TPosition::VECCALC> directWeightsBuf_;
     TBuf<TPosition::VECCALC> sortOutBuf_;
     TBuf<TPosition::VECCALC> tmpBuf_;
     TBuf<TPosition::VECCALC> indexBuf_;
@@ -131,10 +133,16 @@ __aicore__ inline void LIVector<LIT>::InitBuffers(TPipe *pipe)
 
     virTopK = constInfo_.sparseCountFlag ? constInfo_.sparseCount : BASE_TOPK;
 
-    pipe->InitBuffer(outQueue_, 1, outNeedBufSize);                                            // 32.25KB
-    pipe->InitBuffer(tmpBuf_, (groupInner_ * s2BaseSize_ + s2BaseSize_) * 2 * sizeof(float));  // 68KB
-    // pipe->InitBuffer(sortOutBuf_, CeilDiv(s1BaseSize_, 2) * virTopK * 2 * sizeof(float));      // 64KB
-    pipe->InitBuffer(sortOutBuf_, 4 * BASE_TOPK * 2 * sizeof(float));  // 64KB
+    if (constInfo_.directScore) {
+        // Leave the first UB region on each vector core for the cube scores.
+        pipe->InitBuffer(directScoreBuf_, ConstInfo::DIRECT_SCORE_ELEMENTS * sizeof(float));
+        pipe->InitBuffer(directWeightsBuf_, gSize_ * sizeof(float));
+        pipe->InitBuffer(tmpBuf_, 2 * (virTopK + s2BaseSize_) * sizeof(float));
+    } else {
+        pipe->InitBuffer(tmpBuf_, (groupInner_ * s2BaseSize_ + s2BaseSize_) * 2 * sizeof(float));
+    }
+    pipe->InitBuffer(outQueue_, 1, outNeedBufSize);
+    pipe->InitBuffer(sortOutBuf_, CeilDiv(s1BaseSize_, 2) * virTopK * 2 * sizeof(float));
     pipe->InitBuffer(indexBuf_, s2BaseSize_ * sizeof(int32_t));        // 2KB
     pipe->InitBuffer(reduceOutBuf_, s2BaseSize_ * 2 * sizeof(float));  // 4KB
     pipe->InitBuffer(brcBuf_, groupInner_ * 8 * sizeof(float));        // 16 * 32 = 512
@@ -299,6 +307,7 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
     // LD输出S1方向偏移，保证2个Vector输出的内容连续
     uint32_t ldS1Offset = (blockId_ % 2 == 0) ? s1BaseSize_ / 2 - cuS1ProcNumPerAiv : 0;
 
+    bool releasedScoreSlot = false;
     /// ---- main loop ---- ///
     for (int innerS1Idx = 0; innerS1Idx < cuS1ProcNumPerAiv; innerS1Idx++) {
         if (constInfo_.attenMaskFlag) {
@@ -309,38 +318,80 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
         if (cuRealAcSeq > 0 && cuS2Len > 0) {
             int32_t cuS2LenVecAlign = CeilDiv(cuS2Len, s2BaseSize_) * s2BaseSize_;
             int32_t mmUbStride = (cuS2LenVecAlign - info.actualSingleProcessSInnerSizeAlign) / B32_BLOCK_ALIGN_NUM;
-            LocalTensor<float> reduceOutInner = reduceOutBuff[s2BaseSize_];
+            // Full single-token tiles already have the shape of the sort
+            // scores. Reduce into their final buffer without a fill and copy.
+            bool directSortScores = constInfo_.blockLen == 1 && cuS2Len == s2BaseSize_;
+            LocalTensor<float> reduceOutInner = directSortScores ? reduceOutBuff : reduceOutBuff[s2BaseSize_];
             PipeBarrier<PIPE_V>();
             LocalTensor<float> reduceCacheBuf = outQueue_.AllocTensor<float>();
 
             /// ---- 处理gemm结果 ---- ///
             WaitFlag<HardEvent::V_MTE2>(eventIdVToMte2A);
-            for (int outerGidx = 0; outerGidx < outerG; outerGidx++) {
-                int32_t procGnum = outerGidx != outerG - 1 ? groupInner_ : gSize_ - outerGidx * groupInner_;
-                WaitFlag<HardEvent::V_MTE2>(eventIdVToMte2B);
-                int32_t pingpong = outerGidx % 2;
-                LocalTensor<float> dbTmpUb = tmpUb_[pingpong * (groupInner_ * s2BaseSize_ + s2BaseSize_)];
-                LocalTensor<float> weightsInUb = dbTmpUb[procGnum * s2BaseSize_];
-                LIServiceVec::CopyIn(dbTmpUb, weightsInUb, mm1ResGm, weightsGm,
-                                     mmGmOffset + innerS1Idx * gSize_ * info.actualSingleProcessSInnerSizeAlign +
-                                         outerGidx * groupInner_ * info.actualSingleProcessSInnerSizeAlign,
-                                     weightGmOffset + innerS1Idx * gSize_ + outerGidx * groupInner_, procGnum,
-                                     info.actualSingleProcessSInnerSizeAlign, mmUbStride);
+            if (constInfo_.directScore) {
+                LocalTensor<float> scores = directScoreBuf_.Get<float>();
+                LocalTensor<float> weights = directWeightsBuf_.Get<float>();
+                if (info.directScoreTile) {
+                    DataCopy(weights, weightsGm[weightGmOffset], gSize_);
+                    SetFlag<HardEvent::MTE2_V>(eventIdMTE2ToV);
+                    WaitFlag<HardEvent::MTE2_V>(eventIdMTE2ToV);
+                    // Fixpipe dual destination does not support fused ReLU.
+                    AscendC::Relu(scores, scores, ConstInfo::DIRECT_SCORE_ELEMENTS);
+                    PipeBarrier<PIPE_V>();
+                }
+                for (int group = 0; group < outerG; group++) {
+                    LocalTensor<float> slice = scores[group * groupInner_ * s2BaseSize_];
+                    LocalTensor<float> scale = weights[group * groupInner_];
+                    if (!info.directScoreTile) {
+                        LIServiceVec::CopyIn(scores, scale, mm1ResGm, weightsGm,
+                                             mmGmOffset + group * groupInner_ * info.actualSingleProcessSInnerSizeAlign,
+                                             weightGmOffset + group * groupInner_, groupInner_,
+                                             info.actualSingleProcessSInnerSizeAlign, mmUbStride);
+                        slice = scores;
+                        SetFlag<HardEvent::MTE2_V>(eventIdMTE2ToV);
+                        WaitFlag<HardEvent::MTE2_V>(eventIdMTE2ToV);
+                    }
+                    LIServiceVec::DoScale(reduceCacheBuf[REDUCE_BANK_CONFLICT_NUM], slice, scale, brcBuf, groupInner_,
+                                          s2BaseSize_, group);
+                    if (!info.directScoreTile) {
+                        SetFlag<HardEvent::V_MTE2>(eventIdVToMte2B);
+                        WaitFlag<HardEvent::V_MTE2>(eventIdVToMte2B);
+                    }
+                }
+            } else {
+                for (int outerGidx = 0; outerGidx < outerG; outerGidx++) {
+                    int32_t procGnum = outerGidx != outerG - 1 ? groupInner_ : gSize_ - outerGidx * groupInner_;
+                    WaitFlag<HardEvent::V_MTE2>(eventIdVToMte2B);
+                    int32_t pingpong = outerGidx % 2;
+                    LocalTensor<float> dbTmpUb = tmpUb_[pingpong * (groupInner_ * s2BaseSize_ + s2BaseSize_)];
+                    LocalTensor<float> weightsInUb = dbTmpUb[procGnum * s2BaseSize_];
+                    LIServiceVec::CopyIn(dbTmpUb, weightsInUb, mm1ResGm, weightsGm,
+                                         mmGmOffset + innerS1Idx * gSize_ * info.actualSingleProcessSInnerSizeAlign +
+                                             outerGidx * groupInner_ * info.actualSingleProcessSInnerSizeAlign,
+                                         weightGmOffset + innerS1Idx * gSize_ + outerGidx * groupInner_, procGnum,
+                                         info.actualSingleProcessSInnerSizeAlign, mmUbStride);
 
-                SetFlag<HardEvent::MTE2_V>(eventIdMTE2ToV);
-                WaitFlag<HardEvent::MTE2_V>(eventIdMTE2ToV);
-                weightsInUb = dbTmpUb[procGnum * s2BaseSize_];
-                LIServiceVec::DoScale(reduceCacheBuf[REDUCE_BANK_CONFLICT_NUM], dbTmpUb, weightsInUb, brcBuf, procGnum,
-                                      s2BaseSize_, outerGidx);
-                // confused reduceOp in DoScale
-                // neednot use LIServiceVec::doReduce(mmInUb, reduceOutInner, procGnum, (s2BaseSize_+8));
-                SetFlag<HardEvent::V_MTE2>(eventIdVToMte2B);
+                    SetFlag<HardEvent::MTE2_V>(eventIdMTE2ToV);
+                    WaitFlag<HardEvent::MTE2_V>(eventIdMTE2ToV);
+                    weightsInUb = dbTmpUb[procGnum * s2BaseSize_];
+                    LIServiceVec::DoScale(reduceCacheBuf[REDUCE_BANK_CONFLICT_NUM], dbTmpUb, weightsInUb, brcBuf,
+                                          procGnum, s2BaseSize_, outerGidx);
+                    // confused reduceOp in DoScale
+                    // neednot use LIServiceVec::doReduce(mmInUb, reduceOutInner, procGnum, (s2BaseSize_+8));
+                    SetFlag<HardEvent::V_MTE2>(eventIdVToMte2B);
+                }
             }
 
             int32_t gRedCnt = groupInner_ > gSize_ ? gSize_ : groupInner_;
             bool isS2End = cuBaseS2Idx + s2BaseSize_ >= cuRealAcSeq;
             LIServiceVec::DoReduce(reduceCacheBuf[REDUCE_BANK_CONFLICT_NUM], reduceOutInner, gRedCnt, s2BaseSize_);
             outQueue_.FreeTensor(reduceCacheBuf);
+            if (info.directScoreTile) {
+                // The sort reads only reduced scores. Let the cube fill the
+                // raw score slot for the next tile while the vector sorts.
+                PipeBarrier<PIPE_V>();
+                CrossCoreSetFlag<ConstInfo::FIA_SYNC_MODE2, PIPE_V>(constInfo_.syncV1C1);
+                releasedScoreSlot = true;
+            }
 
             /// kv block indexer处理 ///
             int32_t blockS2LenVecAlign = cuS2LenVecAlign / constInfo_.blockLen;
@@ -435,11 +486,13 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
             // }
 
             /// ---- 整理score & indice ---- ///
-            PipeBarrier<PIPE_V>();
-            Duplicate(sortScoreUb.template ReinterpretCast<int32_t>(), LIServiceVec::NEG_INF, blockS2LenVecAlign);
-            PipeBarrier<PIPE_V>();
-            Adds(sortScoreUb, reduceOutInner, 0.0f, blockS2Len);
-            PipeBarrier<PIPE_V>();
+            if (!directSortScores) {
+                PipeBarrier<PIPE_V>();
+                Duplicate(sortScoreUb.template ReinterpretCast<int32_t>(), LIServiceVec::NEG_INF, blockS2LenVecAlign);
+                PipeBarrier<PIPE_V>();
+                Adds(sortScoreUb, reduceOutInner, 0.0f, blockS2Len);
+                PipeBarrier<PIPE_V>();
+            }
 
             LocalTensor<int32_t> sortIndiceUbInt = sortIndiceUb.template ReinterpretCast<int32_t>();
             if (blockS2LenVecAlign != blockS2Len) {
@@ -451,11 +504,43 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
             PipeBarrier<PIPE_V>();
 
             /// ---- 全排序 ---- ///
-            LIServiceVec::SortAll(reduceOutBuff, tmpSortBuf,
-                                  blockS2LenVecAlign);  //  cuS2LenVecAlign <= s2BaseSize_, fill -inf
-            PipeBarrier<PIPE_V>();
-            LIServiceVec::MergeSort(globalTopkUb_[innerS1Idx * virTopK * 2], virTopK, reduceOutBuff, blockS2LenVecAlign,
-                                    tmpUb_);
+            LocalTensor<float> running = globalTopkUb_[innerS1Idx * virTopK * 2];
+            int32_t sortCount = blockS2LenVecAlign;
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+            if (info.directScoreTile && directSortScores &&
+                info.s2Idx - blockS2StartIdx_ >= CeilDiv(virTopK, s2BaseSize_)) {
+                SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+                const float cutoff = running.GetValue((virTopK - 1) * 2);
+                auto mask = tmpUb_.template ReinterpretCast<uint8_t>();
+                auto gatherPattern = tmpUb_.template ReinterpretCast<uint32_t>();
+                auto gatheredIndices = tmpSortBuf[s2BaseSize_].template ReinterpretCast<int32_t>();
+                AscendC::Duplicate(tmpSortBuf.template ReinterpretCast<int32_t>(), LIServiceVec::NEG_INF, s2BaseSize_);
+                AscendC::CompareScalar(mask, sortScoreUb, cutoff, AscendC::CMPMODE::GE, s2BaseSize_);
+                PipeBarrier<PIPE_V>();
+                uint64_t kept = 0;
+                AscendC::GatherMask(tmpSortBuf, sortScoreUb, gatherPattern, true, s2BaseSize_, {1, 1, 0, 0}, kept);
+                if (kept == 0) {
+                    sortCount = 0;
+                } else if (kept <= static_cast<uint64_t>(s2BaseSize_ / 2)) {
+                    sortCount = kept <= 128 ? 128 : (kept <= 256 ? 256 : 512);
+                    AscendC::Duplicate(gatheredIndices, -1, sortCount);
+                    PipeBarrier<PIPE_V>();
+                    uint64_t keptIndices = 0;
+                    AscendC::GatherMask(gatheredIndices, sortIndiceUbInt, gatherPattern, true, s2BaseSize_,
+                                        {1, 1, 0, 0}, keptIndices);
+                    PipeBarrier<PIPE_V>();
+                    AscendC::DataCopy(reduceOutBuff, tmpSortBuf, sortCount);
+                    AscendC::DataCopy(reduceOutBuff[sortCount].template ReinterpretCast<int32_t>(), gatheredIndices,
+                                      sortCount);
+                    PipeBarrier<PIPE_V>();
+                }
+            }
+#endif
+            if (sortCount != 0) {
+                LIServiceVec::SortAll(reduceOutBuff, tmpSortBuf, sortCount);
+                PipeBarrier<PIPE_V>();
+                LIServiceVec::MergeSort(running, virTopK, reduceOutBuff, sortCount, tmpUb_);
+            }
 
             SetFlag<HardEvent::V_MTE2>(eventIdVToMte2A);  // 反向同步，下一轮循环开始位置会用到 tmpUb_
             PipeBarrier<PIPE_V>();
@@ -560,6 +645,11 @@ __aicore__ inline void LIVector<LIT>::ProcessVec(const LICommon::RunInfo &info)
         } else if (cuRealAcSeq <= 0) {
             CleanInvalidOutput(info.indiceOutOffset + cuS1Idx * constInfo_.sparseCount);
         }
+    }
+
+    if (constInfo_.directScore && !releasedScoreSlot) {
+        PipeBarrier<PIPE_V>();
+        CrossCoreSetFlag<ConstInfo::FIA_SYNC_MODE2, PIPE_V>(constInfo_.syncV1C1);
     }
 
     // BNSD场景无效S1 输出-1

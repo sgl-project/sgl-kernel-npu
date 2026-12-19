@@ -333,9 +333,23 @@ __aicore__ inline void LIMatmul<LIT>::LoadQueryToL0a(uint64_t s1gGmOffset, uint6
     loadData3DParams.enTranspose = 0;
     loadData3DParams.fMatrixCtrl = 0;
 
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    // Ascend 950 L0A uses NZ. Set the K-axis stride in 512-byte fractals
+    // even when LoadData3D is used without repeats.
+    AscendC::LoadDataRepeatParamWithStride repeatParams{};
+    repeatParams.repeatTime = 1;
+    repeatParams.repeatStride = 0;
+    repeatParams.repeatMode = 0;
+    repeatParams.dstStride = CeilDiv(s1gL0RealSize, BLOCK_CUBE);
+    AscendC::SetLoadDataRepeatWithStride(repeatParams);
+    AscendC::LoadDataWithStride<Q_T, LOAD3DV2_CONFIG>(
+        queryL0_[(l0BufIdx_ % L0_BUF_NUM) * L0AB_BUFFER_OFFSET],
+        queryL1_[(queryL1Mte1BufIdx_ % QUERY_BUF_NUM) * QUERY_BUFFER_OFFSET], loadData3DParams);
+#else
     LoadData<Q_T, LOAD3DV2_CONFIG>(queryL0_[(l0BufIdx_ % L0_BUF_NUM) * L0AB_BUFFER_OFFSET],
                                    queryL1_[(queryL1Mte1BufIdx_ % QUERY_BUF_NUM) * QUERY_BUFFER_OFFSET],
                                    loadData3DParams);
+#endif
 }
 
 template <typename LIT>
@@ -375,6 +389,25 @@ template <typename LIT>
 __aicore__ inline void LIMatmul<LIT>::Fixp(uint64_t s1gGmOffset, uint64_t s2GmOffset, uint64_t s1gL0RealSize,
                                            uint64_t s2L0RealSize, const LICommon::RunInfo &runInfo)
 {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    if (runInfo.directScoreTile) {
+        const uint32_t byteOffset = s2GmOffset * sizeof(float);
+        LocalTensor<float> score(TPosition::VECCALC, byteOffset, ConstInfo::DIRECT_SCORE_ELEMENTS);
+        static constexpr AscendC::FixpipeConfig config{AscendC::CO2Layout::ROW_MAJOR, true};
+        AscendC::FixpipeParamsC310<AscendC::CO2Layout::ROW_MAJOR> params;
+        params.mSize = s1gL0RealSize;
+        params.nSize = s2L0RealSize;
+        params.srcStride = CeilAlign(s1gL0RealSize, BLOCK_CUBE);
+        params.dstStride = constInfo_.s2BaseSize;
+        params.dualDstCtl = 1;
+        params.unitFlag = 0b11;
+        params.params.ndNum = 1;
+        params.params.srcNdStride = 0;
+        params.params.dstNdStride = 0;
+        AscendC::Fixpipe<float, float, config>(score, cL0_[(l0BufIdx_ % L0_BUF_NUM) * L0C_BUFFER_OFFSET], params);
+        return;
+    }
+#endif
     AscendC::DataCopyCO12DstParams intriParams;
     intriParams.mSize = CeilAlign(s1gL0RealSize, BLOCK_CUBE);
     intriParams.nSize = s2L0RealSize;
