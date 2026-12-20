@@ -141,3 +141,60 @@ def test_quant_lightning_indexer_dsl(shape):
     kwargs["metadata"] = quant_lightning_indexer_metadata_dsl(**meta)
     executor = check_indexer(quant_lightning_indexer_dsl, args, kwargs, shape[1])
     check_performance(executor, enable_perf=shape in perf_shape)
+
+
+def test_quant_lightning_indexer_dma_topk_membership():
+    from sgl_kernel_npu.operators.indexer import (
+        quant_lightning_indexer_dsl,
+        quant_lightning_indexer_metadata_dsl,
+    )
+
+    impl = "cannbot_dsl"
+    require_test_impl(quant_lightning_indexer_dsl, impl)
+    require_test_impl(quant_lightning_indexer_metadata_dsl, impl)
+    args, kwargs, meta = generate_data(4096, 34816)
+    query, keys, weights, *_ = args
+    page_size = 4096
+    blocks_per_page = page_size // keys.shape[1]
+    # E2M1 code 2 encodes 1. With unit scales and one active head,
+    # matching keys tie. Vary the head weight so reused rows have different seeds.
+    query.fill_(0x22)
+    weights.zero_()
+    weights[:, 0] = 1 + torch.arange(weights.shape[0]).remainder(31) / 32
+    keys.zero_()
+    for page in range(7):
+        block_start = page * blocks_per_page
+        keys[block_start + 2 : block_start + 18].fill_(0x22)
+    keys[0, 1].fill_(0x22)
+    # Long, paged, indices-only rows take the DMA selector. With C2,
+    # 34816 compressed keys and 4096 query rows give row 0 a span of 32768.
+    dma_attrs = dict(
+        cmp_ratio=2,
+        cmp_residual_k=torch.zeros(1, dtype=torch.int32),
+        candidate_topk_blocks=-1,
+        candidate_block_size=-1,
+    )
+    meta.update(dma_attrs)
+    kwargs.update(dma_attrs, return_value=False)
+    kwargs["metadata"] = quant_lightning_indexer_metadata_dsl(**meta, impl=impl)
+
+    def read_membership():
+        indices = quant_lightning_indexer_dsl(*args, **kwargs, impl=impl)[0]
+        return indices[:, 0].cpu().sort(dim=-1).values
+
+    first = read_membership()
+    # Each of these rows finds more than 512 tied winners in its first DMA
+    # page. Check page membership against the BF16 keys for K[0] and K[1].
+    witness_count = 32
+    rows = torch.arange(witness_count, device="cpu")
+    visible = 32768 + (rows + 1) // 2
+    page_count = (visible + page_size - 1) // page_size - 2
+    seed0 = 0x8000 ^ visible  # Score at K[0] is zero.
+    seed1 = (0xC300 + 4 * (rows % 31)) % page_count  # Encodes the score at K[1].
+    first_page = ((seed1 - seed0) * 65521 + seed1) % page_count
+    torch.testing.assert_close(
+        (first[:witness_count] // page_size).long(),
+        first_page[:, None].expand_as(first[:witness_count]),
+    )
+    for _ in range(7):
+        torch.testing.assert_close(read_membership(), first, rtol=0, atol=0)
