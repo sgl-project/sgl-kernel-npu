@@ -65,6 +65,33 @@ def test_reserved_row_is_not_a_page(impl):
     torch.testing.assert_close(cache, expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("impl", ["triton", "torch_native"])
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
+@pytest.mark.parametrize(
+    "shape,padded",
+    [((0, 128), False), ((1, 128), False), ((257, 127), True), ((768, 128), True)],
+)
+def test_paired_slots(impl, dtype, shape, padded):
+    from sgl_kernel_npu.operators.mem_cache import store_padded_cache_rows
+
+    data = generate_data(shape, dtype, padded)
+    cache = data["cache"]
+    paired = cache.new_full((2 * cache.shape[0], cache.shape[1]), -5)
+    inputs = data["rows"].cpu()
+    host = cache.cpu().clone()
+    host_pairs = paired.cpu().clone()
+    for slot, value in zip(data["slots"].cpu().tolist(), inputs):
+        if slot <= 0:
+            host[0].zero_()
+            host_pairs[:2].zero_()
+        else:
+            host[slot].copy_(value)
+            host_pairs[2 * slot : 2 * slot + 2].copy_(value)
+    store_padded_cache_rows(**data, paired_cache=paired, impl=impl)
+    torch.testing.assert_close(cache.cpu(), host, rtol=0, atol=0)
+    torch.testing.assert_close(paired.cpu(), host_pairs, rtol=0, atol=0)
+
+
 def test_reject_invalid_inputs():
     from sgl_kernel_npu.operators.mem_cache import store_padded_cache_rows
 
@@ -85,13 +112,27 @@ def test_reject_invalid_inputs():
         store_padded_cache_rows(cache[::2], slots, rows)
     with pytest.raises(ValueError, match="width"):
         store_padded_cache_rows(cache.new_empty(8, 1025), slots, rows)
+    paired = cache.new_full((16, 128), -5)
+    for invalid in (paired[:8], paired[:-1], cache.new_empty(16, 256)[:, ::2]):
+        with pytest.raises(ValueError, match="paired_cache"):
+            store_padded_cache_rows(cache, slots, rows, paired_cache=invalid)
+    with pytest.raises(TypeError, match="paired_cache"):
+        store_padded_cache_rows(cache, slots, rows, paired_cache=paired.float())
+    with pytest.raises(ValueError, match="separate storage"):
+        store_padded_cache_rows(paired[:8], slots, rows, paired_cache=paired)
+    with pytest.raises(ValueError, match="separate storage"):
+        store_padded_cache_rows(cache, slots, paired[1:5], paired_cache=paired)
+    assert (paired == -5).all().item()
 
 
 @pytest.mark.extra_checks
-def test_padded_cache_graph_replay():
+@pytest.mark.parametrize("paired", [False, True])
+def test_padded_cache_graph_replay(paired):
     from sgl_kernel_npu.operators.mem_cache import store_padded_cache_rows
 
     data = generate_data((257, 128), torch.int64, False)
+    if paired:
+        data["paired_cache"] = data["cache"].repeat_interleave(2, dim=0)
     for warmup in range(3):
         store_padded_cache_rows(**data)
     torch.npu.synchronize()
@@ -102,6 +143,8 @@ def test_padded_cache_graph_replay():
         data["slots"][-1] = trailing
         data["rows"].add_(1)
         data["cache"].fill_(-3)
+        if paired:
+            data["paired_cache"].fill_(-3)
         expected = data["cache"].clone()
         store_padded_cache_rows(
             expected, data["slots"], data["rows"], impl="torch_native"
@@ -109,3 +152,10 @@ def test_padded_cache_graph_replay():
         graph.replay()
         torch.npu.synchronize()
         torch.testing.assert_close(data["cache"], expected, rtol=0, atol=0)
+        if paired:
+            torch.testing.assert_close(
+                data["paired_cache"],
+                expected.repeat_interleave(2, dim=0),
+                rtol=0,
+                atol=0,
+            )

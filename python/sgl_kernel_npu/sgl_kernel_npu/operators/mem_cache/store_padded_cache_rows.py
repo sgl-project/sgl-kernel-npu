@@ -11,7 +11,7 @@ _torch_native_fn = None
 
 @register_impl(_OP, "auto")
 @register_impl(_OP, "triton")
-def _triton_impl(cache, slots, rows):
+def _triton_impl(cache, slots, rows, paired_cache):
     global _triton_fn
     if _triton_fn is None:
         from ...implementation.triton.mem_cache.store_padded_cache_rows import (
@@ -19,11 +19,11 @@ def _triton_impl(cache, slots, rows):
         )
 
         _triton_fn = store_padded_cache_rows
-    return _triton_fn(cache, slots, rows)
+    return _triton_fn(cache, slots, rows, paired_cache)
 
 
 @register_impl(_OP, "torch_native")
-def _torch_native_impl(cache, slots, rows):
+def _torch_native_impl(cache, slots, rows, paired_cache):
     global _torch_native_fn
     if _torch_native_fn is None:
         from ...implementation.torch_native.mem_cache.store_padded_cache_rows import (
@@ -31,12 +31,12 @@ def _torch_native_impl(cache, slots, rows):
         )
 
         _torch_native_fn = store_padded_cache_rows
-    return _torch_native_fn(cache, slots, rows)
+    return _torch_native_fn(cache, slots, rows, paired_cache)
 
 
 @register_operator(_OP)
-def store_padded_cache_rows(cache, slots, rows, *, impl="auto"):
-    """Write BF16 rows to a single cache, clearing slot zero only on padding.
+def store_padded_cache_rows(cache, slots, rows, *, paired_cache=None, impl="auto"):
+    """Write BF16 cache rows and optionally maintain two copies per slot.
 
     Args:
         cache (torch.Tensor): Contiguous writable BF16 [capacity, width] with
@@ -46,6 +46,9 @@ def store_padded_cache_rows(cache, slots, rows, *, impl="auto"):
             than capacity. Slot values are not checked on the host.
         rows (torch.Tensor): BF16 [tokens, width] with unit inner stride, on
             the same device as cache and slots. Must not overlap cache.
+        paired_cache (torch.Tensor, optional): Contiguous BF16 [2 * capacity,
+            width] on the same device, in separate storage. For each updated
+            slot s, write the same value at 2*s and 2*s+1, including padding.
         impl (str): "auto" (Triton), "triton" or "torch_native".
 
     Returns:
@@ -65,4 +68,21 @@ def store_padded_cache_rows(cache, slots, rows, *, impl="auto"):
         raise ValueError("slots must be a contiguous vector")
     if rows.shape != (slots.numel(), cache.shape[1]) or rows.stride(1) != 1:
         raise ValueError("rows must have shape [tokens, width] and unit inner stride")
-    return get_impl_by_name(_OP, impl)(cache, slots, rows)
+    if paired_cache is not None:
+        if paired_cache.dtype != cache.dtype:
+            raise TypeError("paired_cache must be bfloat16")
+        if (
+            paired_cache.device != cache.device
+            or paired_cache.shape != (2 * cache.shape[0], cache.shape[1])
+            or not paired_cache.is_contiguous()
+        ):
+            raise ValueError(
+                "paired_cache must be a contiguous [2 * capacity, width] matrix on the cache device"
+            )
+        storage = paired_cache.untyped_storage().data_ptr()
+        if any(
+            source.untyped_storage().data_ptr() == storage
+            for source in (cache, slots, rows)
+        ):
+            raise ValueError("paired_cache must have separate storage")
+    return get_impl_by_name(_OP, impl)(cache, slots, rows, paired_cache)
