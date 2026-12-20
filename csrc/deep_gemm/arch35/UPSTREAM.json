@@ -1,0 +1,251 @@
+{
+  "repository": "https://github.com/deepseek-ai/DeepGEMM-Ascend",
+  "commit": "fd5d22d85e17d6b47bab5587a53cde4a7c3c7cf7",
+  "license": "MIT",
+  "changes": [
+    "Selected arch35 GEMM, einsum, MegaGate and MQA dependencies. Excluded paged sparse MQA and limited the bindings to the APIs used by SGL Kernel NPU.",
+    "Shared common.hpp uses type_traits on device and utility on host. Host formatting helpers live with the ops bindings. Applied repository formatting and adjusted include paths. Local apis/ops.hpp and python_api.cpp replace the upstream entry point."
+  ],
+  "files": {
+    "LICENSE": {
+      "path": "LICENSE",
+      "upstream_sha256": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
+      "local_sha256": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be"
+    },
+    "csrc/apis/attention.hpp": {
+      "path": "apis/attention.hpp",
+      "upstream_sha256": "3661ef9482da418b228943630a01e54e9a82b8a633d7619fbf513b36808c48af",
+      "local_sha256": "5a619a1e35feeece01819474050fd3a598640496fe1c10dfd713aa8087115613"
+    },
+    "csrc/apis/einsum.hpp": {
+      "path": "apis/einsum.hpp",
+      "upstream_sha256": "ed3e8e90130ea68a36fcd6ea0732ed0096ef892f4ee9fe4fbd95d10133f50f0b",
+      "local_sha256": "3ddd666fd016565cbad9a6ff4fd859f5c166837564b9c4a9d13bf388723e9e41"
+    },
+    "csrc/apis/gemm.hpp": {
+      "path": "apis/gemm.hpp",
+      "upstream_sha256": "4ddfe831ec082670cc0d2741e5c0ffbdd436115da2e935862cfbf1c525dd1b3d",
+      "local_sha256": "3522fb2b96aac51d50f678f32bdd0cc8c41b5730a80bfb896dab2e033b1cd558"
+    },
+    "csrc/apis/layout.hpp": {
+      "path": "apis/layout.hpp",
+      "upstream_sha256": "6f0de50e035764fb5a0f4ee3beadf9c423b5d724a0f53c1b0ab897f59b58308d",
+      "local_sha256": "d22648764e7b4685de06788825277fcc0596e8ab0071e0c3d5a928ecd4c224cc"
+    },
+    "csrc/apis/mega_gate.hpp": {
+      "path": "apis/mega_gate.hpp",
+      "upstream_sha256": "f3c8bf6a6b866a747be24b36d2e3e28fcb71136f35be314ddffbb1403110cf13",
+      "local_sha256": "5f7d8f8eddcf4dac6fb644aed93126aa9d57072fde956f84f6dc175d413b3ffc"
+    },
+    "csrc/jit/jit.hpp": {
+      "path": "jit/jit.hpp",
+      "upstream_sha256": "6b6b6bc7061140b31206d7c1654afae3be412d2083c370e87c229cf6539c2bb1",
+      "local_sha256": "3baef1bf2ce0fc28b85021a75e2469a5f66d1ed44af0d9071282a0ae6fd087b8"
+    },
+    "csrc/jit_kernels/bf16_gemm.hpp": {
+      "path": "jit_kernels/bf16_gemm.hpp",
+      "upstream_sha256": "05ec0f0d1b4712c8d6ce3ed7bbac08bc658a1e3fd008e9899598744f8d2cd85d",
+      "local_sha256": "679c18368195afc0e09b8924636b7478768f393938c38b16eb82879cd0bec31e"
+    },
+    "csrc/jit_kernels/epilogue_class.hpp": {
+      "path": "jit_kernels/epilogue_class.hpp",
+      "upstream_sha256": "750ba5dcd42a49d18318dadca45f4f572e20b6366b999c65e7f18ff0eb2ddb58",
+      "local_sha256": "e0abd2151938fab1a014f26f3414e1800c7ead995db5d951b83779d6053800a5"
+    },
+    "csrc/jit_kernels/fp8_dequant_gemm.hpp": {
+      "path": "jit_kernels/fp8_dequant_gemm.hpp",
+      "upstream_sha256": "7be77b030b7cd5e83e9cff4da9590195ac7629f017c0165e6d80b091e0ae4ae2",
+      "local_sha256": "51b6e00d225ecc21be6ba68b4842446f03e9b29475633f90c96cf906afd7cfde"
+    },
+    "csrc/jit_kernels/fp8_gemm.hpp": {
+      "path": "jit_kernels/fp8_gemm.hpp",
+      "upstream_sha256": "c68b77f41a33d058d4e25172bcbd700ea2c89bbfd3b081e4622284737e565ce3",
+      "local_sha256": "e250c939b9fdad085366f4b5716c76ce2774f9bca76848fc51fe6791b2b25cdd"
+    },
+    "csrc/jit_kernels/gemm_config.hpp": {
+      "path": "jit_kernels/gemm_config.hpp",
+      "upstream_sha256": "d369e671b2abd86e7bbc40597aea5d9fec907a1ad64f94c94dee908ffdefed12",
+      "local_sha256": "03c85327ad05d62213d0d905d7588b20f1e8e1259882d60e0f4604115349feba"
+    },
+    "csrc/jit_kernels/heuristic_mega_gate.hpp": {
+      "path": "jit_kernels/heuristic_mega_gate.hpp",
+      "upstream_sha256": "4694b864bdc631042e140d29a52e2a0b66426a469bda4619a9d73ce74f975898",
+      "local_sha256": "e5f020407630a154e4ffd4ad5a50361b4e5bbb783eebe40bb5e02a07c830cc83"
+    },
+    "csrc/jit_kernels/heuristics.hpp": {
+      "path": "jit_kernels/heuristics.hpp",
+      "upstream_sha256": "6b57a4a4d978a437e27196ef9f3a60cba8f0d0e6bc4512a2a2c5f014175da2e4",
+      "local_sha256": "f89f524a23e24b39a5be03d49d74a7e368ff5741c53208a84e13725160640c29"
+    },
+    "csrc/jit_kernels/mega_gate.hpp": {
+      "path": "jit_kernels/mega_gate.hpp",
+      "upstream_sha256": "6024f81bc1fb115a035d1888b12d572b5a31b67ca4eb1fc15b3d589fea1a69f9",
+      "local_sha256": "f0bc03ba8bc10134dbd9419fcadc76dbef56dcbbf3a09cd0b1e4f2c64721f990"
+    },
+    "csrc/jit_kernels/mqa_logits.hpp": {
+      "path": "jit_kernels/mqa_logits.hpp",
+      "upstream_sha256": "7abc05a4616fdff65473c50433ba7f24528974df56f8b4d8c3f676c5ae4138de",
+      "local_sha256": "e404338cd78c63509e321ca8593edce4d3aac9550a69b712053cf32966e03f98"
+    },
+    "csrc/jit_kernels/sparse_mqa_logits.hpp": {
+      "path": "jit_kernels/sparse_mqa_logits.hpp",
+      "upstream_sha256": "98ad43eef9df2d71e899fcfb43b375f1aba1881c12d38288ffd3acf478eccda7",
+      "local_sha256": "c321fbd8c73061e1e6502b57f4a9b501e0741a75ca782efec738fc8e555719e2"
+    },
+    "csrc/jit_kernels/transform_sf.hpp": {
+      "path": "jit_kernels/transform_sf.hpp",
+      "upstream_sha256": "de0049de38af56247b645b83560169ab679b6ffa22ec458840dea2350af31f5f",
+      "local_sha256": "c609b10e28b4230197030a30eba5fd8729eb55ede504639a1466ec0be066bd12"
+    },
+    "csrc/utils/dtype.hpp": {
+      "path": "utils/dtype.hpp",
+      "upstream_sha256": "5690ec567489ad5db3a96fbe1c03b6a45b186afa9ba7c6fc75c7cf9c57d68146",
+      "local_sha256": "d557ceea9e2728860b56daf1b48fa5a7c0b7d3dfccffc94929c1c6a130dfed49"
+    },
+    "csrc/utils/format.hpp": {
+      "path": "utils/format.hpp",
+      "upstream_sha256": "f524a8a206b27f1f6373695ad8f20dd31be796c96c90056a7e189d7b83096e72",
+      "local_sha256": "9689365e50b94e8e1857687b4180ff70a595f4634dd3df37639da2b35e1b6e9c"
+    },
+    "csrc/utils/layout.hpp": {
+      "path": "utils/layout.hpp",
+      "upstream_sha256": "ad9e8d771eb655d3d5aed429275a3a707a0c86001264762637f1e92f37dacec3",
+      "local_sha256": "c1b67d43c1cec2a8e50848bafc388e5dbdfa92bf19d1736e6b2d0d5fb1bfe104"
+    },
+    "csrc/utils/math.hpp": {
+      "path": "utils/math.hpp",
+      "upstream_sha256": "18afc0d426cb44d3a093954c9a899620813ae78cd1ebe6b66bae59d9d1e3f30b",
+      "local_sha256": "807ab21ea76fb1a596ca001effb1a3d3bfe28d8f2256422bf931dd60583d1f9b"
+    },
+    "deep_gemm/include/deep_gemm/ascend.hpp": {
+      "path": "include/deep_gemm/ascend.hpp",
+      "upstream_sha256": "33e5e8727263ed080693be06365e2e72364c8fac6c594728e56e2e4978ce2b07",
+      "local_sha256": "8db49d4fe078347b64d84ca70837005c922e5299f1f0f5365267ec5b2d396ccd"
+    },
+    "deep_gemm/include/deep_gemm/ascend/copy.hpp": {
+      "path": "include/deep_gemm/ascend/copy.hpp",
+      "upstream_sha256": "bc5f91930c0a6a01d1382c63e7aba0592381a7c310155a39545f5225b63a4eb1",
+      "local_sha256": "a6bb400f7ccfd6429aba43028d707c047a5828630377cc7c8b5e0647e081463e"
+    },
+    "deep_gemm/include/deep_gemm/ascend/sync.hpp": {
+      "path": "include/deep_gemm/ascend/sync.hpp",
+      "upstream_sha256": "4076d98cd1f406950c3185cf6a6ce24647b449aa1ed687b0747458e533604c86",
+      "local_sha256": "5eb2a79e7d9cb25df05c1d95c2987c58cf949828969c020a0baad46681a4a007"
+    },
+    "deep_gemm/include/deep_gemm/ascend/tile_ptr.hpp": {
+      "path": "include/deep_gemm/ascend/tile_ptr.hpp",
+      "upstream_sha256": "c161d41dc84356c24f9aad2da77f826d2833245255025389ebf59d2d7a039a4f",
+      "local_sha256": "57e5be0c379b630956354c4416e553e7d0d7d6101f47f7be61b4048c9fb72731"
+    },
+    "deep_gemm/include/deep_gemm/bf16_gemm.hpp": {
+      "path": "include/deep_gemm/bf16_gemm.hpp",
+      "upstream_sha256": "90fc37ac74d023d0f66b6421f09dbc8af2f5028edcd089b5538429daa2fc6d50",
+      "local_sha256": "cf966ef70072df1228bd0b291d110753c6dcb2aaa69eeebadcc45c06b2e6e3a5"
+    },
+    "deep_gemm/include/deep_gemm/common.hpp": {
+      "path": "include/deep_gemm/common.hpp",
+      "upstream_sha256": "efc62f950f8377ac08b204041dd45d30ce16263b4f771013adcc23a0a09a1b98",
+      "local_sha256": "3b2cbd5d8f4a4f509579650acad1ff62a2cbb04afaf556d808b8f9200338b022"
+    },
+    "deep_gemm/include/deep_gemm/epilogue.hpp": {
+      "path": "include/deep_gemm/epilogue.hpp",
+      "upstream_sha256": "11a590647b6aee76effc87a29b43129d6bd85b62d5f9ba69bd50d4ee0618d74e",
+      "local_sha256": "dd8e40e727c097c3be1bcc2fae09afcce27865bd7df1a81d97a0e453196ae141"
+    },
+    "deep_gemm/include/deep_gemm/epilogue/operators.hpp": {
+      "path": "include/deep_gemm/epilogue/operators.hpp",
+      "upstream_sha256": "f8cf02e1b7da035c8f3e8d4bf07f4938fe009873a5feb55ab2df548b02935b30",
+      "local_sha256": "8c6c8a254dbe21174243fa083fa3f15b57d75ee467fd0bc28a9ae1c677768b8c"
+    },
+    "deep_gemm/include/deep_gemm/fp8_dequant_gemm.hpp": {
+      "path": "include/deep_gemm/fp8_dequant_gemm.hpp",
+      "upstream_sha256": "727235988245211bcd0927e9699cb22aea249cebf61b0775ee8becfb0dc599ae",
+      "local_sha256": "fd7806f0ffa5501afc4b6a59e7738044e29f8b338e2619e0ed847e1b92ffd9ca"
+    },
+    "deep_gemm/include/deep_gemm/fp8_gemm.hpp": {
+      "path": "include/deep_gemm/fp8_gemm.hpp",
+      "upstream_sha256": "a72e3607bc0c3681e488014f72f0e45ebad45041111bc1a3efad5224749a35af",
+      "local_sha256": "18439ca38a4e45570b34989a527760f1e8135ab48c0ce5ba9a8c2377af643568"
+    },
+    "deep_gemm/include/deep_gemm/layout/mega_gate.hpp": {
+      "path": "include/deep_gemm/layout/mega_gate.hpp",
+      "upstream_sha256": "56f87ef89b5f91ed5dca8eaced8591235d20d62c84e1b8310d676cb6bc77f04c",
+      "local_sha256": "453766ddbebc02c2c6e4029315d035510567b745997794087503f0d09deb0d58"
+    },
+    "deep_gemm/include/deep_gemm/layout/sparse_mqa_logits.hpp": {
+      "path": "include/deep_gemm/layout/sparse_mqa_logits.hpp",
+      "upstream_sha256": "fa4f8f23250395a33e66bf0f55f49af6be45461787cc2fc930c11824365ce5f5",
+      "local_sha256": "45dccff65c3fae97f37297ed8a952e813141cace21c53404b616955c304272f5"
+    },
+    "deep_gemm/include/deep_gemm/mega_gate.hpp": {
+      "path": "include/deep_gemm/mega_gate.hpp",
+      "upstream_sha256": "b60190af25504401ebb072b049071e025795177e3475d716f72dcf1ac16133d7",
+      "local_sha256": "da1505be245e6e716a4e1831407dc25d0f488fe87858fe7c66a10979a31f4264"
+    },
+    "deep_gemm/include/deep_gemm/mqa_logits.hpp": {
+      "path": "include/deep_gemm/mqa_logits.hpp",
+      "upstream_sha256": "1755b14b7a9c35b45ae6ab4832c279d9026b295ed53a7bbe286893cef04a41c8",
+      "local_sha256": "f7f80cc16389aa4987383ad696b9b978d1384ac0272d6b6866b70a65645e5425"
+    },
+    "deep_gemm/include/deep_gemm/paged_mqa_logits_metadata.hpp": {
+      "path": "include/deep_gemm/paged_mqa_logits_metadata.hpp",
+      "upstream_sha256": "5b54f889504d871ecd34b99c597e65c3ad45c42cc35f53e8a61880446e23384a",
+      "local_sha256": "c781894a7812fd652fedbf5b839f31347101b9e849a441b386e52ac27e11e802"
+    },
+    "deep_gemm/include/deep_gemm/scheduler.hpp": {
+      "path": "include/deep_gemm/scheduler.hpp",
+      "upstream_sha256": "641703344aff7b29e6beda6f949976fd45473b38ef77c88329248b22ed218391",
+      "local_sha256": "2e30dc8dbdbba2a129fea0325946545062f76ae0068c95fafc1de6f492ba563c"
+    },
+    "deep_gemm/include/deep_gemm/scheduler/mega_gate.hpp": {
+      "path": "include/deep_gemm/scheduler/mega_gate.hpp",
+      "upstream_sha256": "81ace49f27ea8a80201b90a2b39939ab566d5c74fe4df0b49f688bcec5044bbf",
+      "local_sha256": "4752ca1ae8618a7093064a6d2b3d422c16e6671b827d78ea2db6283b2fefbc2c"
+    },
+    "deep_gemm/include/deep_gemm/scheduler/mqa_logits.hpp": {
+      "path": "include/deep_gemm/scheduler/mqa_logits.hpp",
+      "upstream_sha256": "a68e3446d0c6b66aed6d794b0f068bc81c8e1e1351e3101bbc3aee7d0b83aedb",
+      "local_sha256": "1810b2f43278bcce4cfe71e36e1cbcf56bcea3332e252ea79bd85e8607886549"
+    },
+    "deep_gemm/include/deep_gemm/scheduler/paged_mqa_logits.hpp": {
+      "path": "include/deep_gemm/scheduler/paged_mqa_logits.hpp",
+      "upstream_sha256": "0a12cef1e8fde7aee4d97a6829105222ab6bee8096b97a7b2b82a1e1b18552f3",
+      "local_sha256": "99506d624825d22f40e2adc16814d7a0cddbb0a29c401da2cbcc819208b92194"
+    },
+    "deep_gemm/include/deep_gemm/scheduler/sparse_mqa_logits.hpp": {
+      "path": "include/deep_gemm/scheduler/sparse_mqa_logits.hpp",
+      "upstream_sha256": "190f5a74ee789c49347b0499a10bf6945ab15d818335239340fc0d477c346695",
+      "local_sha256": "9014d489e78e7944fc6515ddd474444820e9e769a1c1f382c2e8477370b504cc"
+    },
+    "deep_gemm/include/deep_gemm/simd/mega_gate.hpp": {
+      "path": "include/deep_gemm/simd/mega_gate.hpp",
+      "upstream_sha256": "3875e7bc11f47e07ee8e4fa21f6a566a84201920bc61c84ce302eec37cd03064",
+      "local_sha256": "ac3a73884452443aa9ac6adf5b25a06293cc3d1cf0f6c8ee46104b721bd9249a"
+    },
+    "deep_gemm/include/deep_gemm/simd/sparse_mqa_logits.hpp": {
+      "path": "include/deep_gemm/simd/sparse_mqa_logits.hpp",
+      "upstream_sha256": "791498be2cc0fac97699ad0753ef5fd6370b434734507d3b64f95ff633b3f1d2",
+      "local_sha256": "48d37f6d718c0eca29c51725ecf20c8d532b50c14f4f463bc1b8049f9ec801d9"
+    },
+    "deep_gemm/include/deep_gemm/sparse_mqa_logits.hpp": {
+      "path": "include/deep_gemm/sparse_mqa_logits.hpp",
+      "upstream_sha256": "3ade2ec07a6ca3042e86cc6146bcc8bf190d11ebb0bd63b4feceeef77b131cf2",
+      "local_sha256": "c10ac69ad5fd69735afe6ded9b717d4fbfbaf5190e3e489dfe3ed14794bfdcc1"
+    },
+    "deep_gemm/include/deep_gemm/sparse_mqa_logits_metadata.hpp": {
+      "path": "include/deep_gemm/sparse_mqa_logits_metadata.hpp",
+      "upstream_sha256": "f75e95e8a26aabbfca4610e368faeba41b4674abd73a0e68b620b059062a3daa",
+      "local_sha256": "1330b53dbf0d739bddefeabc2921cecadd446d7500fc208ed25384252ac1611d"
+    },
+    "deep_gemm/include/deep_gemm/transform_sf.hpp": {
+      "path": "include/deep_gemm/transform_sf.hpp",
+      "upstream_sha256": "05e4b8754bafad35b48a6819fd4afd85923ed5e36bd5342edfc4ec5bb0e4ae04",
+      "local_sha256": "2d899ccd11bede0f8ba3561a8054561df3c943434982105c69e359ac3b5d7863"
+    },
+    "deep_gemm/include/deep_gemm/utils/simt.hpp": {
+      "path": "include/deep_gemm/utils/simt.hpp",
+      "upstream_sha256": "be798db3866915e9423f7c822d065e76bfcccb5f049021a48c3f4dd48be4fce1",
+      "local_sha256": "4c50d876d39fb16a8cae71210e08b1100a2b22fb2d2da1d771db537fb7aebd8b"
+    }
+  }
+}
