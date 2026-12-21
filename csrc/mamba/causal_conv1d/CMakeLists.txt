@@ -8,5 +8,6 @@ sgl_register_operator(
     INFER_SOURCES op_host/causal_conv1d_infer.cpp
     TILING_SOURCES op_host/causal_conv1d_tiling.cpp
     KERNEL_SOURCES op_kernel/causal_conv1d.cpp
+    KERNEL_COMPILE_OPTIONS "--cce-auto-sync=off"
     TORCH_ADAPTER torch_adapter.cpp
 )
