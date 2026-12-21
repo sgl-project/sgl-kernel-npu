@@ -5,12 +5,11 @@
 | impl | arch22 (A3 test target) | arch35 (A5) |
 | --- | --- | --- |
 | `auto` | `cann_ops_transformer` (bundled provider) | `cann_ops_transformer` (bundled provider) |
-| `ascendc` | Supported (A3 validated) | Unsupported |
 | `cann_ops_transformer` | Supported | Supported |
 
-Registration is restricted to ARCH22 and ARCH35. A5 accuracy and interface tests passed; the vendored ascendc implementation passed an A3 accuracy/performance matrix (`tests/python/operators/moe/test_mega_moe_arch22.py`, run with `-m extra_checks`).
+Registration is restricted to ARCH22 and ARCH35. A5 accuracy and interface tests passed; full provider validation can be run with `scripts/validate_mega_moe_cann_ops_transformer.sh`.
 
-The vendored ascendc path requires CANN 9.1.0 or 9.2.0 with matching PyTorch/torch_npu and no `cann_ops_transformer` install. The `cann_ops_transformer` path requires CANN 9.2.0, matching PyTorch/torch_npu and a provider exporting MegaMoe, including its `ninja` JIT dependency. Registration does not certify every provider version or input mode.
+The `cann_ops_transformer` path uses the bundled `sgl_ops_transformer_megamoe` profile provider and requires CANN 9.2.0/9.3.0, matching PyTorch/torch_npu, and its `ninja` JIT dependency. Registration does not certify every provider version or input mode.
 
 ## Signature
 
@@ -19,7 +18,7 @@ from sgl_kernel_npu.operators.moe import mega_moe
 mega_moe(*args, impl="auto", **kwargs)
 ```
 
-`auto` selects `cann_ops_transformer` on both arch22 and arch35 using the bundled `sgl_ops_transformer_megamoe` profile provider. `impl="ascendc"` remains available on arch22 for the vendored implementation. The first provider call imports the provider and caches its functions. Import and execution failures propagate; an unknown impl fails before provider import.
+`auto` selects `cann_ops_transformer` on both arch22 and arch35 using the bundled `sgl_ops_transformer_megamoe` profile provider. The first provider call imports the provider and caches its functions. Import and execution failures propagate; an unknown impl fails before provider import.
 
 ## Description
 
@@ -33,7 +32,7 @@ Defaults in the parameter table refer to the pinned provider linked below. The p
 
 | Parameter | Default | Type, shape and constraints |
 | --- | --- | --- |
-| `x` | Required | NPU Tensor `[T,H]`; BF16 only on the ascendc path (provider path also accepts FP16). A3 uses buffer capacity T and caller padding; A5 uses actual token length. |
+| `x` | Required | NPU Tensor `[T,H]`; A3 uses buffer capacity T and caller padding; A5 uses actual token length. |
 | `topk_ids` | Required | NPU int32 `[T,K]`, global expert IDs; E must be divisible by EP world size. |
 | `topk_weights` | Required | NPU `[T,K]`; tested FP32 on A3, BF16/FP32 on A5. |
 | `l1_weights`, `l2_weights` | Required | Local expert TensorLists; A3 BF16 `[H,2I]` / `[I,H]` ND and INT8/INT4 NZ (BF16 in NZ fails host tiling; the NZ BF16 signatures are A5-only); see backend notes for quantized/A5 layouts. |
@@ -50,10 +49,6 @@ Defaults in the parameter table refer to the pinned provider linked below. The p
 | --- | --- |
 | `output` | NPU `[T,H]`; BF16 tests preserve x dtype; caller slices active A3 tokens. |
 | `expert_token_nums` | Counts for local experts; count/cumulative format follows provider environment settings. Tests set `MOE_EXPERT_TOKEN_NUMS_TYPE=1`. |
-
-## ascendc backend
-
-`impl="ascendc"` runs on arch22 only. It is a source-faithful vendor of upstream ops-transformer MegaMoE (026e530a, registered as `SglMegaMoe`) and shares the `Mc2MoeContext` buffer ABI with the provider implementation, so symm buffers are interchangeable. Supported there: BF16 `x`, W8A8 / W4A8 / BF16 routed weights, A3 shared experts (including routed INT8 + shared BF16 mixed pairs) and the A3 CompactIndex fast path; see the test matrix for the validated case list. Activations: `swiglu`, `swiglustep`, `swigluoai`, `situglu`. FP8/FP4 weight types and the `scales` argument remain arch35-only. `x` must be bfloat16.
 
 ## cann_ops_transformer backend
 

@@ -4,7 +4,6 @@ from typing import Any
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
-from .mega_moe_arch22 import mega_moe_arch22
 
 _mega_moe_fn = None
 _get_symm_buffer_fn = None
@@ -23,7 +22,6 @@ def _load_backend():
     return _mega_moe_fn, _get_symm_buffer_fn
 
 
-_ARCH22_ONLY = frozenset({Generation.ARCH22})
 _SUPPORTED_GENERATIONS = frozenset({Generation.ARCH22, Generation.ARCH35})
 
 
@@ -36,18 +34,12 @@ def _cann_ops_transformer_impl(*args: Any, **kwargs: Any):
     return mega_moe_fn(*args, **kwargs)
 
 
-@register_impl("moe.mega_moe", "ascendc", supported_generations=_ARCH22_ONLY)
-def _ascendc_impl(*args: Any, **kwargs: Any):
-    return mega_moe_arch22(*args, **kwargs)
-
-
 @register_operator("moe.mega_moe")
 def mega_moe(*args: Any, impl: str = "auto", **kwargs: Any):
     """Dispatch tokens, run expert FFNs, and combine.
 
     On ARCH22 and ARCH35, auto selects cann_ops_transformer, the bundled
-    ops-transformer@e833181ce MegaMoE provider. impl="ascendc" remains
-    available on ARCH22 for the vendored SglMegaMoe implementation.
+    ops-transformer@e833181ce MegaMoE provider.
 
     Forward provider arguments unchanged: x [T,H], topk_ids/topk_weights [T,K],
     per-expert l1_weights/l2_weights and a live sym_buffer. Return
@@ -77,8 +69,7 @@ def get_symm_buffer_for_mega_moe(*args: Any, impl: str = "auto", **kwargs: Any):
     """Create an EP communication buffer.
 
     auto selects cann_ops_transformer, the bundled ops-transformer@e833181ce
-    provider; shared Mc2MoeContext ABI used by both the provider MegaMoe and
-    the vendored SglMegaMoe.
+    provider.
     """
 
     return get_impl_by_name("moe.get_symm_buffer_for_mega_moe", impl)(*args, **kwargs)
