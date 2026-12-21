@@ -4,7 +4,7 @@
 
 | impl | arch22（测试目标 A3） | arch35 (A5) |
 | --- | --- | --- |
-| `auto` | `cann_ops_transformer` (bundled provider, installed fallback) | `cann_ops_transformer` (bundled provider, installed fallback) |
+| `auto` | `cann_ops_transformer` (bundled provider) | `cann_ops_transformer` (bundled provider) |
 | `ascendc` | 支持（A3 已验证） | 不支持 |
 | `cann_ops_transformer` | 支持 | 支持 |
 
@@ -19,7 +19,7 @@ from sgl_kernel_npu.operators.moe import mega_moe
 mega_moe(*args, impl="auto", **kwargs)
 ```
 
-arch22 和 arch35 上 `auto` 都选择 `cann_ops_transformer`：优先导入随 wheel 打包的 `sgl_ops_transformer_megamoe` profile provider，未打包时回退到已安装的 `cann_ops_transformer` provider。`impl="ascendc"` 仍可在 arch22 上显式选择 vendored 实现。首次调用 provider 时导入并缓存其函数；导入和执行异常原样传播；未知 impl 在导入 provider 前失败。
+arch22 和 arch35 上 `auto` 都选择 `cann_ops_transformer`，使用随 wheel 打包的 `sgl_ops_transformer_megamoe` profile provider。`impl="ascendc"` 仍可在 arch22 上显式选择 vendored 实现。首次调用 provider 时导入并缓存其函数；导入和执行异常原样传播；未知 impl 在导入 provider 前失败。
 
 ## 功能描述
 

@@ -4,7 +4,7 @@
 
 | impl | arch22 (A3 test target) | arch35 (A5) |
 | --- | --- | --- |
-| `auto` | `cann_ops_transformer` (bundled provider, installed fallback) | `cann_ops_transformer` (bundled provider, installed fallback) |
+| `auto` | `cann_ops_transformer` (bundled provider) | `cann_ops_transformer` (bundled provider) |
 | `ascendc` | Supported (A3 validated) | Unsupported |
 | `cann_ops_transformer` | Supported | Supported |
 
@@ -19,7 +19,7 @@ from sgl_kernel_npu.operators.moe import mega_moe
 mega_moe(*args, impl="auto", **kwargs)
 ```
 
-`auto` selects `cann_ops_transformer` on both arch22 and arch35: it first imports the bundled `sgl_ops_transformer_megamoe` profile provider and falls back to an installed `cann_ops_transformer` provider when that bundle is unavailable. `impl="ascendc"` remains available on arch22 for the vendored implementation. The first provider call imports the provider and caches its functions. Import and execution failures propagate; an unknown impl fails before provider import.
+`auto` selects `cann_ops_transformer` on both arch22 and arch35 using the bundled `sgl_ops_transformer_megamoe` profile provider. `impl="ascendc"` remains available on arch22 for the vendored implementation. The first provider call imports the provider and caches its functions. Import and execution failures propagate; an unknown impl fails before provider import.
 
 ## Description
 
