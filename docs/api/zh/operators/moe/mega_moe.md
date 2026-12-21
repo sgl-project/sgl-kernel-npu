@@ -4,7 +4,7 @@
 
 | impl | arch22（测试目标 A3） | arch35 (A5) |
 | --- | --- | --- |
-| `auto` | vendored ascendc，不满足时回退 provider（A3 已验证） | 支持 |
+| `auto` | `cann_ops_transformer` (bundled provider, installed fallback) | `cann_ops_transformer` (bundled provider, installed fallback) |
 | `ascendc` | 支持（A3 已验证） | 不支持 |
 | `cann_ops_transformer` | 支持 | 支持 |
 
@@ -19,7 +19,7 @@ from sgl_kernel_npu.operators.moe import mega_moe
 mega_moe(*args, impl="auto", **kwargs)
 ```
 
-arch22 上 `auto` 在调用受支持时选择 vendored ascendc 实现，否则回退 `cann_ops_transformer`；`SGL_MEGA_MOE_ARCH22_IMPL=cann_ops_transformer` 可强制使用 toolkit provider。arch35 上 `auto` 选择 `cann_ops_transformer`。首次调用 provider 时导入并缓存其函数。超出 arch22 ascendc 参数集的关键字参数原样转发给 provider；导入和执行异常原样传播。未知 impl 在导入 provider 前失败。
+arch22 和 arch35 上 `auto` 都选择 `cann_ops_transformer`：优先导入随 wheel 打包的 `sgl_ops_transformer_megamoe` profile provider，未打包时回退到已安装的 `cann_ops_transformer` provider。`impl="ascendc"` 仍可在 arch22 上显式选择 vendored 实现。首次调用 provider 时导入并缓存其函数；导入和执行异常原样传播；未知 impl 在导入 provider 前失败。
 
 ## 功能描述
 
@@ -57,7 +57,7 @@ arch22 上 `auto` 在调用受支持时选择 vendored ascendc 实现，否则�
 
 ## cann_ops_transformer 后端
 
-原始算子文档：[ops-transformer MegaMoE](https://gitcode.com/cann/ops-transformer/blob/be9c0b2766e827b523c4a2b8728e738d470b5a36/mc2/mega_moe/docs/torchapi_mega_moe.md)。该固定版本文档包含 provider 的完整签名、默认值、量化公式与布局约束；实际调用时应使用与安装版本匹配的文档。
+原始算子文档：[ops-transformer MegaMoE](https://gitcode.com/cann/ops-transformer/blob/e833181cec603620c2b167ce05e842e9cadf85b3/mc2/mega_moe/docs/torchapi_mega_moe.md)。该固定版本文档包含 provider 的完整签名、默认值、量化公式与布局约束；实际调用时应使用与安装版本匹配的文档。
 
 A3 覆盖 BF16（ND 权重）、W8A8、W4A8；A5 覆盖 MXFP8 E4M3/E5M2、MXFP4 E2M1 和 MXFP8-W4。A5 使用独立的平台权重布局、ND E8M0 scales；FP4 存储需按 provider 要求打包，A8W4-FP 使用 FRACTAL_NZ_C0_32。不能将 A3 权重直接用于 A5。
 

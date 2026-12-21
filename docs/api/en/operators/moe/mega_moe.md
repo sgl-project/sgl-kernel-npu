@@ -4,7 +4,7 @@
 
 | impl | arch22 (A3 test target) | arch35 (A5) |
 | --- | --- | --- |
-| `auto` | vendored ascendc with provider fallback (A3 validated) | Supported |
+| `auto` | `cann_ops_transformer` (bundled provider, installed fallback) | `cann_ops_transformer` (bundled provider, installed fallback) |
 | `ascendc` | Supported (A3 validated) | Unsupported |
 | `cann_ops_transformer` | Supported | Supported |
 
@@ -19,7 +19,7 @@ from sgl_kernel_npu.operators.moe import mega_moe
 mega_moe(*args, impl="auto", **kwargs)
 ```
 
-`auto` selects the vendored ascendc implementation on arch22 when the call is supported there and falls back to `cann_ops_transformer` otherwise; `SGL_MEGA_MOE_ARCH22_IMPL=cann_ops_transformer` forces the toolkit provider. On arch35, `auto` selects `cann_ops_transformer`. The first provider call imports the provider and caches its functions. Keyword arguments outside the arch22 ascendc set are forwarded to the provider unchanged; import/execution failures propagate; an unknown impl fails before provider import.
+`auto` selects `cann_ops_transformer` on both arch22 and arch35: it first imports the bundled `sgl_ops_transformer_megamoe` profile provider and falls back to an installed `cann_ops_transformer` provider when that bundle is unavailable. `impl="ascendc"` remains available on arch22 for the vendored implementation. The first provider call imports the provider and caches its functions. Import and execution failures propagate; an unknown impl fails before provider import.
 
 ## Description
 
@@ -57,7 +57,7 @@ Defaults in the parameter table refer to the pinned provider linked below. The p
 
 ## cann_ops_transformer backend
 
-Original operator documentation: [ops-transformer MegaMoE](https://gitcode.com/cann/ops-transformer/blob/be9c0b2766e827b523c4a2b8728e738d470b5a36/mc2/mega_moe/docs/torchapi_mega_moe.md). This pinned source describes provider signatures, defaults, quantization formulas and layout restrictions; use the documentation matching the installed provider version.
+Original operator documentation: [ops-transformer MegaMoE](https://gitcode.com/cann/ops-transformer/blob/e833181cec603620c2b167ce05e842e9cadf85b3/mc2/mega_moe/docs/torchapi_mega_moe.md). This pinned source describes provider signatures, defaults, quantization formulas and layout restrictions; use the documentation matching the installed provider version.
 
 A3 coverage includes BF16 (ND weights), W8A8 and W4A8; A5 includes MXFP8 E4M3/E5M2, MXFP4 E2M1 and MXFP8-W4. A5 uses platform-specific weight layouts and ND E8M0 scales. FP4 storage must follow provider packing rules; A8W4-FP uses FRACTAL_NZ_C0_32. A3 weights cannot be reused directly on A5.
 
