@@ -22,7 +22,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         *)
             echo "Unknown option: $1"
-            echo "Usage: $0 --cann-version <9.1.0|9.2.0>"
+            echo "Usage: $0 --cann-version <9.2.0|9.3.0>"
             exit 1
             ;;
     esac
@@ -35,15 +35,15 @@ case "${CANN_VERSION}" in
         TORCHAUDIO_VERSION="2.11.0"
         TORCH_NPU_URL="https://gitcode.com/Ascend/pytorch/releases/download/v26.2.0-pytorch2.13.0/torch_npu-2.13.0-cp312-cp312-manylinux_2_28_${ARCHITECT}.whl"
         ;;
-    "9.1.0")
-        TORCH_VERSION="2.10.0"
-        TORCHVISION_VERSION="0.25.0"
-        TORCHAUDIO_VERSION="2.10.0"
-        TORCH_NPU_URL="https://gitcode.com/Ascend/pytorch/releases/download/v26.1.0-pytorch2.10.0/torch_npu-2.10.0.post4-cp312-cp312-manylinux_2_28_${ARCHITECT}.whl"
+    "9.3.0")
+        TORCH_VERSION="2.15.0"
+        TORCHVISION_VERSION="0.29.2"
+        TORCHAUDIO_VERSION="2.11.1"
+        TORCH_NPU_URL="https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/torch-npu/torch_npu-2.15.0.dev20261120-cp312-cp312-manylinux_2_28_${ARCHITECT}.whl"
         ;;
     *)
         echo "Unsupported CANN version: ${CANN_VERSION}"
-        echo "Supported versions: 9.1.0, 9.2.0"
+        echo "Supported versions: 9.2.0, 9.3.0"
         exit 1
         ;;
 esac

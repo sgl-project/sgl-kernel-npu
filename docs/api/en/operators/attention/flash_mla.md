@@ -13,7 +13,7 @@ Upstream documentation: [Flash MLA Torch API](https://gitcode.com/cann/ops-trans
 
 ## Signature
 
-The default `auto` selects `cann_ops_transformers_cann920` on arch35 with CANN 9.2.0.
+The default `auto` selects `cann_ops_transformers_cann920` on arch35 with CANN 9.2.x or 9.3.x.
 
 ```python
 from sgl_kernel_npu.operators.attention import flash_mla
@@ -95,7 +95,7 @@ The return value is `(out, lse)`. Inputs are not modified.
 
 ## cann_ops_transformers_cann920 backend
 
-Requires CANN 9.2.0 and an sgl-kernel-npu wheel containing Flash MLA. The first call may compile adapter code, so keep a C++ build environment available.
+Requires CANN 9.2.x or 9.3.x and an sgl-kernel-npu wheel containing Flash MLA. The first call may compile adapter code, so keep a C++ build environment available.
 
 Supports the layouts in the parameter table, sink logits and modes 0/3/4. Prepare the cache in the declared layout, with valid page IDs, sequence lengths and matching metadata.
 

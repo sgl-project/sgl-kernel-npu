@@ -2,7 +2,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
     get_test_impls,
@@ -88,6 +88,70 @@ def test_move_cache(shape, kda, transposed):
     # GDN and KDA verification copy layer states; KDA preserves logical V/K strides.
     op = move_intermediate_cache_kda if kda else move_intermediate_cache
     _check_inplace(op, generate_move_data(shape, transposed), shape in perf_shape)
+
+
+@pytest.mark.parametrize(
+    "shape,dtype,first_step",
+    [
+        pytest.param((30, 2, 4, 16, 128, 128, 1), torch.bfloat16, 2, id="one-request"),
+        pytest.param((18, 5, 4, 4, 64, 64, 4), torch.bfloat16, 2, id="small-batch"),
+        pytest.param(
+            (18, 66, 4, 4, 64, 64, 64),
+            torch.bfloat16,
+            None,
+            marks=pytest.mark.extra_checks,
+            id="batch64-bf16",
+        ),
+        pytest.param(
+            (18, 66, 4, 4, 64, 64, 64),
+            torch.float32,
+            None,
+            marks=pytest.mark.extra_checks,
+            id="batch64-fp32",
+        ),
+        pytest.param(
+            (37, 4, 3, 3, 64, 64, 3),
+            torch.float32,
+            -1,
+            marks=pytest.mark.extra_checks,
+            id="uneven-layers-mixed-steps",
+        ),
+        pytest.param(
+            (2, 2, 2, 4, 64, 64, 1),
+            torch.bfloat16,
+            -1,
+            marks=pytest.mark.extra_checks,
+            id="skip-only-request",
+        ),
+        pytest.param(
+            (3, 1, 2, 4, 64, 64, 0),
+            torch.bfloat16,
+            None,
+            marks=pytest.mark.extra_checks,
+            id="empty-batch",
+        ),
+    ],
+)
+def test_layer_parallel_writeback(shape, dtype, first_step):
+    from sgl_kernel_npu.operators.mamba import move_intermediate_cache
+
+    dst, src, dst_idx, src_idx, last = generate_move_data(shape, False, dtype)
+    if first_step is not None:
+        last[0] = first_step
+    executor = check_accuracy(
+        move_intermediate_cache,
+        kwargs={
+            "ssm_states": dst,
+            "intermediate_state_cache": src,
+            "dst_indices_tensor": dst_idx.long(),
+            "src_indices_tensor": src_idx.long(),
+            "last_steps_tensor": last.long(),
+        },
+        mutable_kwargs=("ssm_states",),
+        standard={str(dtype): AccuracyStandard(0, 0)},
+    )
+    assert executor() is dst
+    check_performance(executor, enable_perf=first_step != -1 and shape[-1] > 0)
 
 
 def generate_rollback_data(shape, transposed):

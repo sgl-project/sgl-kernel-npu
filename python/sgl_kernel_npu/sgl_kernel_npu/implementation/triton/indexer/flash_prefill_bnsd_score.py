@@ -116,6 +116,9 @@ def _prefill_bnsd_score_kernel(
     pid_h_base = pid_kh * gqa_group_size
     q_token_raw = q_start + q_block_local * BLOCK_SIZE_Q + qi  # [BSQ*H]
     head_flat = pid_h_base + hh  # actual idx-head index per row
+    # Q is packed across requests. Align each request's last query with its
+    # last KV token, including the prefix already in the cache.
+    query_pos = seq_len - (q_end - q_token_raw)
     # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
     row_valid = (q_token_raw < q_end) & (hh < gqa_group_size)
     if BLOCK_SIZE_Q * BLOCK_SIZE_H < 16:
@@ -166,7 +169,7 @@ def _prefill_bnsd_score_kernel(
             qk = tl.dot(q, k) * sm_scale_log2e  # [BSQ*H, N], 2D dot
 
             # Causal: query token >= key position.
-            causal = q_token_raw[:, None] >= key_pos[None, :]
+            causal = query_pos[:, None] >= key_pos[None, :]
             qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
             sub_max = tl.max(qk, axis=1)  # [BSQ*H]
@@ -221,7 +224,7 @@ def _prefill_bnsd_score_kernel(
 
             qk = tl.dot(q, k) * sm_scale_log2e  # [BSQ*H, BLOCKS_PER_STEP*block_size]
 
-            causal = q_token_raw[:, None] >= key_pos[None, :]
+            causal = query_pos[:, None] >= key_pos[None, :]
             qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
             # Reduce + store one score per logical block.
@@ -248,6 +251,24 @@ def _prefill_bnsd_score_kernel(
                     score_j.to(score_ptr.dtype.element_ty),
                     mask=row_valid & (logical_block_j < chunk_end_block),
                 )
+
+
+def _checked_prefill_max_blocks(
+    cu_seqlens: torch.Tensor, seq_lens: torch.Tensor, page_size: int
+) -> int:
+    """Size the score tensor and reject requests with a negative prefix length."""
+    q_lens = cu_seqlens[1:] - cu_seqlens[:-1]
+    invalid = q_lens > seq_lens
+    # Read the flag with the score width to avoid a second sync on valid inputs.
+    max_len, has_invalid = torch.stack(
+        (seq_lens.max(), invalid.any().to(seq_lens.dtype))
+    ).tolist()
+    if has_invalid:
+        i = invalid.tolist().index(True)
+        raise ValueError(
+            f"request {i}: q_len={q_lens[i].item()} exceeds seq_len={seq_lens[i].item()}"
+        )
+    return (max_len + page_size - 1) // page_size
 
 
 # Copied from indexer/flash_block_score_prefill.py; keep byte-identical.
@@ -325,7 +346,7 @@ def flash_prefill_bnsd_score(
     assert score_type in ("max", "lse"), f"unsupported score_type: {score_type!r}"
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
+    max_seqblock_k = _checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
     max_blocks = max_seqblock_k
     device = q.device
 
@@ -381,6 +402,13 @@ def flash_prefill_bnsd_score(
         "MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP must be one of 1/2/4, "
         f"got {blocks_per_step!r}"
     )
+    # Multi-page gathers need per-element K offsets. A 128 x 128 gather
+    # overflows UB on arch35, so cap it at the next smaller power-of-two
+    # tile. The single-page path uses a scalar page ID and needs no cap.
+    if blocks_per_step > 1:
+        page_elements = triton.next_power_of_2(head_dim) * page_size
+        while blocks_per_step > 1 and blocks_per_step * page_elements > 128 * 64:
+            blocks_per_step //= 2
 
     score = torch.full(
         (num_idx_heads, total_q, max_seqblock_k),

@@ -53,8 +53,8 @@ def move_cache_dynamic_last_kernel_h_block(
     v_offsets = tl.arange(0, BLOCK_V)
     k_offsets = tl.arange(0, BLOCK_K)
 
-    # Process each layer
-    for l in range(num_layers):
+    # Read the layer stride from the grid to avoid specializing on the batch size.
+    for l in range(tl.program_id(1), num_layers, tl.num_programs(1)):
         src_base_addr = (
             src_cache_ptr
             + tl.cast(l, tl.int64) * layer_stride
@@ -124,8 +124,15 @@ def move_intermediate_cache(
         last_steps_tensor
     ), "Source indices lengths must match"
 
-    # Grid: one thread per valid index
-    grid = (len(dst_indices_tensor),)
+    num_requests = len(dst_indices_tensor)
+    if num_requests == 0 or L == 0:
+        return ssm_states
+
+    # Split the layer loop only when spare vector cores can cover another
+    # program for every request. Large batches keep one program per request.
+    _, vector_cores = get_device_properties()
+    layer_splits = min(L, max(1, vector_cores // num_requests))
+    grid = (num_requests, layer_splits)
 
     move_cache_dynamic_last_kernel_h_block[grid](
         dst_cache_ptr=ssm_states,

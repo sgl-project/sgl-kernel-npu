@@ -500,8 +500,10 @@ def _merge_topk_append_local_impl(
             ),
             axis=0,
         )
+        # Once every score is -inf, argmax would select slot 0 again.
         valid = (
-            (selected_index >= 0)
+            (best_score != float("-inf"))
+            & (selected_index >= 0)
             & (selected_index < num_blocks)
             & (selected_index * block_size <= query_pos)
         )
@@ -1499,9 +1501,9 @@ def flash_decode_bnsd_with_topk_idx(
         ``topk_idx`` is ``int32`` with shape ``[QH, B, topk]``, or
         ``[QH, B, topk+1]`` for branch 3 with ``topk>0`` and
         ``fused_append_local=True``.
-        ``-1`` marks an invalid, out-of-range or de-duplicated slot; once the
-        valid candidates are exhausted, block 0 is repeated (the pass-through
-        contract). The order of equally scored blocks is undefined.
+        ``-1`` marks invalid, out-of-range or de-duplicated slots. After
+        exhausting valid candidates, the fused merge pads with ``-1`` and
+        the unfused merge repeats block 0. Tie order is undefined.
     """
     assert score_type in ("max", "lse")
     assert q.dtype in (torch.float16, torch.bfloat16)
