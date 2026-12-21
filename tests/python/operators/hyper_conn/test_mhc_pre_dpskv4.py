@@ -145,3 +145,51 @@ def test_mhc_pre_dpskv4_premix_graph_replay(tokens):
         torch.testing.assert_close(output[0].cpu(), expected[0], atol=2e-4, rtol=8e-3)
         for actual, reference in zip(output[1:], expected[1:], strict=True):
             torch.testing.assert_close(actual.cpu(), reference, atol=2e-4, rtol=2e-4)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
+@pytest.mark.parametrize("premix_case", ["none", "tensor", "return_pre"])
+def test_mhc_pre_dpskv4_detaches_inference_inputs(monkeypatch, mode, premix_case):
+    import importlib
+
+    module = importlib.import_module(
+        "sgl_kernel_npu.operators.hyper_conn.mhc_pre_dpskv4"
+    )
+    seen = {}
+    result = object()
+
+    def get_impl(op_name, impl):
+        seen["impl"] = impl
+
+        def capture(*args, **kwargs):
+            seen["args"] = args
+            seen["kwargs"] = kwargs
+            return result
+
+        return capture
+
+    monkeypatch.setattr(module, "get_impl_by_name", get_impl)
+    x = torch.zeros(2, 4, 8)
+    weights = [
+        torch.nn.Parameter(torch.zeros(shape)) for shape in ((24, 32), (3,), (24,))
+    ]
+    pre_mix = torch.nn.Parameter(torch.zeros(2, 4)) if premix_case == "tensor" else None
+    return_pre = premix_case == "return_pre"
+    with getattr(torch, mode)():
+        out = module.mhc_pre_dpskv4(
+            x, *weights, 4, 20, 1e-6, 1e-6, pre_mix=pre_mix, return_pre=return_pre
+        )
+    assert out is result
+    assert seen["args"][0] is x
+    assert all(not t.requires_grad for t in seen["args"][1:4])
+    if premix_case == "none":
+        assert seen["impl"] == "auto"
+        assert "pre_mix" not in seen["kwargs"]
+    else:
+        assert seen["impl"] == "cann_ops_transformers_cann920_v2"
+        assert seen["kwargs"]["return_pre"] is return_pre
+        if pre_mix is None:
+            assert seen["kwargs"]["pre_mix"] is None
+        else:
+            assert not seen["kwargs"]["pre_mix"].requires_grad

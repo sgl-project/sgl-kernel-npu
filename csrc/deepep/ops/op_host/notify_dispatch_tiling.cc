@@ -130,6 +130,14 @@ static ge::graphStatus GetAttrAndSetTilingData(gert::TilingContext *context, con
         OP_LOGE(nodeName, "numTokenPtr is invalid, only support >= 0, but got numTokenPtr=%d.", *numTokenPtr),
         return ge::GRAPH_FAILED);
 
+    OP_TILING_CHECK(
+        (*localRankSizePtr <= 0) || (*localRankSizePtr > *rankSizePtr),
+        OP_LOGE(nodeName, "localRankSize is invalid, must be in (0, %d], but got %d.", *rankSizePtr, *localRankSizePtr),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((*localRankIdPtr < 0) || (*localRankIdPtr >= *localRankSizePtr),
+                    OP_LOGE(nodeName, "localRankId is invalid, must be in [0, %d), but got %d.", *localRankSizePtr,
+                            *localRankIdPtr),
+                    return ge::GRAPH_FAILED);
     commGroup = std::string(commGroupPtr);
     tilingData.notifyDispatchInfo.rankSize = static_cast<uint32_t>(*rankSizePtr);
     tilingData.notifyDispatchInfo.rankId = static_cast<uint32_t>(*rankIdPtr);

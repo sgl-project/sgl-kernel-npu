@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
+#include <limits>
 #include <vector>
 #include <pybind11/functional.h>
 
@@ -22,7 +23,7 @@ constexpr int64_t MXFP4_SCALES = 4;
 constexpr int64_t PER_TOKEN_FP8_SCALES = 5;
 constexpr int64_t FUSED_DEEP_MOE_ACTIVATION_SWIGLU = 0;
 constexpr int64_t FUSED_DEEP_MOE_ACTIVATION_SITU = 1;
-#if !defined(__DAV_C310__)
+#if !defined(DEEPEP_USE_MX_FUSED_MOE)
 constexpr int FUSED_DEEP_MOE_NO_QUANT = 0;
 constexpr int FUSED_DEEP_MOE_INT8_QUANT = 1;
 #endif
@@ -103,7 +104,13 @@ Buffer::Buffer(int64_t rank, int64_t num_ranks, int64_t num_nvl_bytes, int64_t n
     }
 }
 
-Buffer::~Buffer() noexcept(false) {}
+Buffer::~Buffer() noexcept(false)
+{
+    if (ep_comm != nullptr) {
+        HcclCommDestroy(ep_comm);
+        ep_comm = nullptr;
+    }
+}
 
 bool Buffer::is_available() const
 {
@@ -871,19 +878,24 @@ Buffer::low_latency_dispatch(const at::Tensor &x, const at::Tensor &topk_idx,
     static_cast<void>(use_ue8m0);
     static_cast<void>(use_mxfp4);
 
-    auto num_tokens = static_cast<int>(x.size(0)), hidden = static_cast<int>(x.size(1));
-    auto num_scales = hidden / 128, num_topk = static_cast<int>(topk_idx.size(1));
+    int64_t num_tokens = x.size(0), hidden = x.size(1);
+    int64_t num_scales = hidden / 128, num_topk = topk_idx.size(1);
     EP_HOST_ASSERT(num_ranks > shared_expert_rank_num);
+    EP_HOST_ASSERT(num_topk > 0);
+    EP_HOST_ASSERT(num_max_dispatch_tokens_per_rank > 0);
+    EP_HOST_ASSERT(num_max_dispatch_tokens_per_rank <= std::numeric_limits<int64_t>::max() / num_ranks);
     int32_t num_local_experts = num_experts / (num_ranks - shared_expert_rank_num);
     int64_t global_bs = num_max_dispatch_tokens_per_rank * num_ranks;
-    auto num_max_tokens = 0;
+    int64_t num_max_tokens = 0;
     if (rank < shared_expert_rank_num) {
         num_max_tokens = global_bs / shared_expert_rank_num;
         num_local_experts = 1;
     } else {  // moe expert
-        num_max_tokens = global_bs * std::min(num_topk, num_local_experts);
+        num_max_tokens = global_bs * std::min(num_topk, static_cast<int64_t>(num_local_experts));
     }
-    auto max_size = std::max(num_tokens * num_topk, num_max_tokens * 128);
+    EP_HOST_ASSERT(num_max_tokens <= std::numeric_limits<int64_t>::max() / 128);
+    EP_HOST_ASSERT(num_tokens <= std::numeric_limits<int64_t>::max() / num_topk);
+    int64_t max_size = std::max(num_tokens * num_topk, num_max_tokens * 128);
     const bool is_mxfp8_quant = quant_mode_name == "mx_fp8_e4m3" || quant_mode_name == "mx_fp8_e5m2";
     const bool is_mxfp4_quant = quant_mode_name == "mx_fp4_e2m1";
     const bool is_pertoken_fp8_quant = quant_mode_name == "pertoken_fp8_e4m3";
@@ -1110,7 +1122,7 @@ std::vector<at::Tensor> Buffer::fused_deep_moe(
     EP_HOST_ASSERT(expert_scales_optional.dim() == 2);
     EP_HOST_ASSERT(x.size(0) == expert_ids.size(0));
     EP_HOST_ASSERT(expert_ids.sizes() == expert_scales_optional.sizes());
-#if !defined(__DAV_C310__)
+#if !defined(DEEPEP_USE_MX_FUSED_MOE)
     EP_HOST_ASSERT_S(quant_mode == FUSED_DEEP_MOE_NO_QUANT || quant_mode == FUSED_DEEP_MOE_INT8_QUANT,
                      "fused_deep_moe only supports quant_mode 0 (BF16) or 1 (INT8), got ", quant_mode);
 #endif
@@ -1127,7 +1139,7 @@ std::vector<at::Tensor> Buffer::fused_deep_moe(
                     linear_beta.has_value() ? *linear_beta : 0.0);
     }
     const double linear_beta_value = linear_beta.value_or(0.0);
-#if !defined(__DAV_C310__)
+#if !defined(DEEPEP_USE_MX_FUSED_MOE)
     TORCH_CHECK(activation_type_i64 != FUSED_DEEP_MOE_ACTIVATION_SITU,
                 "SiTU requires the Ascend 950 fused_deep_moe kernel; the current fused_deep_moe kernel only supports "
                 "SwiGLU");
@@ -1144,7 +1156,7 @@ std::vector<at::Tensor> Buffer::fused_deep_moe(
     int64_t h = x_shape[1];
     int64_t bs = expert_ids.size(0);
 
-#if defined(__DAV_C310__)
+#if defined(DEEPEP_USE_MX_FUSED_MOE)
     const int64_t capacity = num_max_dispatch_tokens_per_rank;
     TORCH_CHECK(capacity >= bs,
                 "num_max_dispatch_tokens_per_rank must be greater than or equal to the local token count, got ",

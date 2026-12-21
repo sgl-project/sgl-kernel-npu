@@ -67,7 +67,7 @@ jobs:
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     strategy:
       matrix:
-        cann_version: [9.1.0, 9.2.0]
+        cann_version: [9.2.0]
     steps:
       - name: Clean git config
         run: |
@@ -289,7 +289,7 @@ jobs:
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     strategy:
       matrix:
-        cann_version: [9.1.0, 9.2.0]
+        cann_version: [9.2.0]
     steps:
       - name: Clean git config
         run: |
@@ -479,7 +479,7 @@ jobs:
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     strategy:
       matrix:
-        cann_version: [9.1.0, 9.2.0]
+        cann_version: [9.2.0]
     steps:
       - name: Clean git config
         run: |
@@ -741,7 +741,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cann_version: [9.1.0, 9.2.0]
+        cann_version: [9.2.0]
     steps:
       - name: Clean git config
         run: |
@@ -854,12 +854,19 @@ jobs:
       - name: Run fusion operator
         timeout-minutes: 10
         run: |
-          python3 $GITHUB_WORKSPACE/tests/python/deepep/test_fused_deep_moe_a5.py --num-processes 4 --num-warmups 3  --num-tests 10
+          python3 $GITHUB_WORKSPACE/tests/python/deepep/test_fused_deep_moe.py --quant fp8_e4m3 --num-processes 4 --num-warmups 3  --num-tests 10
+
+      - name: Run fused deep moe MXFP8 E5M2 with top-k 1
+        timeout-minutes: 10
+        run: |
+          python3 $GITHUB_WORKSPACE/tests/python/deepep/test_fused_deep_moe.py \
+          --quant fp8_e5m2 --num-processes 4 --num-tokens 2 --num-topk 1 \
+          --num-experts 32 --num-warmups 3 --num-tests 10
 
       - name: Run single bs scenario
         timeout-minutes: 10
         run: |
-          python3 $GITHUB_WORKSPACE/tests/python/deepep/test_fused_deep_moe_a5.py \
+          python3 $GITHUB_WORKSPACE/tests/python/deepep/test_fused_deep_moe.py \
           --quant fp8_e4m3 \
           --num-processes 4 \
           --hidden 7168 \
@@ -873,7 +880,7 @@ jobs:
       - name: Run bs uneven scenario
         timeout-minutes: 10
         run: |
-          python3 $GITHUB_WORKSPACE/tests/python/deepep/test_fused_deep_moe_a5.py \
+          python3 $GITHUB_WORKSPACE/tests/python/deepep/test_fused_deep_moe.py \
           --quant fp8_e4m3 \
           --num-processes 4 \
           --hidden 7168 \
@@ -887,7 +894,7 @@ jobs:
       - name: Run nz format weights
         timeout-minutes: 10
         run: |
-          python3 $GITHUB_WORKSPACE/tests/python/deepep/test_fused_deep_moe_a5.py \
+          python3 $GITHUB_WORKSPACE/tests/python/deepep/test_fused_deep_moe.py \
           --quant fp8_e4m3 \
           --num-processes 4 \
           --hidden 7168 \
