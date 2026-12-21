@@ -6,6 +6,8 @@ import torch
 from tests.python.utils.common import get_test_impls, make_executor
 from tests.python.utils.performance import check_performance
 
+PERF_SHAPES = {(4, 32768), (32, 65536)}
+
 
 def _check(output, logits, lengths, block_size):
     scores, counts = output
@@ -30,14 +32,22 @@ def _check(output, logits, lengths, block_size):
 @pytest.mark.parametrize("block_size", [8, 16])
 @pytest.mark.parametrize(
     "rows,width",
-    [(0, 17), (1, 0), (1, 7), (16, 16413), (4, 32768), (32, 65536), (128, 131072)],
+    [
+        pytest.param(0, 17, id="empty-batch", marks=pytest.mark.extra_checks),
+        pytest.param(1, 0, id="zero-width", marks=pytest.mark.extra_checks),
+        pytest.param(1, 7, id="partial-first-block"),
+        pytest.param(16, 16413, id="mixed-lengths-across-16k-tile"),
+        pytest.param(4, 32768, id="c1-decode-4x32k"),
+        pytest.param(32, 65536, id="c1-verify-32x64k"),
+        pytest.param(128, 131072, id="large-128x128k", marks=pytest.mark.extra_checks),
+    ],
 )
 def test_candidate_block_max(rows, width, block_size):
     from sgl_kernel_npu.operators.indexer import candidate_block_max
 
     logits = torch.randn(rows, width, dtype=torch.bfloat16).npu()
     lengths = torch.full((rows,), width, dtype=torch.int32, device="npu")
-    if rows == 16:
+    if (rows, width) == (16, 16413):
         visible = [0, 1, 7, 8, 9, 15, 16, 17, 127, 128, 129]
         visible.extend([16383, 16384, 16385, 16412, width])
         lengths.copy_(torch.tensor(visible, dtype=torch.int32))
@@ -48,13 +58,15 @@ def test_candidate_block_max(rows, width, block_size):
     impl, _ = get_test_impls()
     output = candidate_block_max(*args, impl=impl)
     _check(output, *args)
-    if width >= 32768:
+    if (rows, width) in PERF_SHAPES:
         check_performance(
-            make_executor(candidate_block_max, args, accuracy_checked=True)
+            make_executor(candidate_block_max, args, accuracy_checked=True),
+            enable_perf=True,
         )
 
 
 @pytest.mark.parametrize("block_size", [8, 16])
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("impl", ["torch_native", "tilelang"])
 def test_candidate_block_max_replay(block_size, impl):
     from sgl_kernel_npu.operators.indexer import candidate_block_max
@@ -85,6 +97,7 @@ def test_candidate_block_max_replay(block_size, impl):
         _check(output, *args)
 
 
+@pytest.mark.extra_checks
 def test_candidate_block_max_disable_tilelang(monkeypatch):
     from sgl_kernel_npu.operators.indexer import candidate_block_max
 
@@ -96,6 +109,7 @@ def test_candidate_block_max_disable_tilelang(monkeypatch):
         candidate_block_max(logits, lengths, 8, impl="tilelang")
 
 
+@pytest.mark.extra_checks
 def test_candidate_block_max_invalid_inputs():
     from sgl_kernel_npu.operators.indexer import candidate_block_max
 

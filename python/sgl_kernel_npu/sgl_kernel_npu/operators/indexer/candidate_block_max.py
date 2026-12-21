@@ -2,11 +2,14 @@
 
 import torch
 
-from ..utils.generation import Generation, get_hardware
+from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 from ..utils.tilelang_utils import tilelang_available
 
 
+@register_impl(
+    "indexer.candidate_block_max", "auto", supported_generations={Generation.ARCH22}
+)
 @register_impl("indexer.candidate_block_max", "torch_native")
 def _torch_native(logits, lengths, block_size):
     from ...implementation.torch_native.indexer.candidate_block_max import (
@@ -29,9 +32,12 @@ def _tilelang(logits, lengths, block_size):
     return candidate_block_max(logits, lengths, block_size)
 
 
-@register_impl("indexer.candidate_block_max", "auto")
-def _auto(logits, lengths, block_size):
-    if get_hardware().generation is Generation.ARCH35 and tilelang_available():
+@register_impl(
+    "indexer.candidate_block_max", "auto", supported_generations={Generation.ARCH35}
+)
+def _auto_arch35(logits, lengths, block_size):
+    # Availability can change after registration via SGL_NPU_DISABLE_TILELANG.
+    if tilelang_available():
         return _tilelang(logits, lengths, block_size)
     return _torch_native(logits, lengths, block_size)
 
@@ -40,9 +46,18 @@ def _auto(logits, lengths, block_size):
 def candidate_block_max(logits, lengths, block_size, *, impl="auto"):
     """Reduce BF16 logits [R, W] over blocks of 8 or 16 visible tokens.
 
-    lengths is contiguous int32 [R] on the same NPU with values in [0, W].
-    Return BF16 scores with 1024-byte row alignment and int32 block counts.
-    Only scores[r, :counts[r]] are defined. The last visible block gets +inf.
+    The default impl="auto" selects TileLang on arch35 when available and
+    falls back to torch_native otherwise.
+
+    Args:
+        logits: BF16 NPU tensor [R, W] with contiguous columns.
+        lengths: Contiguous int32 tensor [R] on the same NPU, in [0, W].
+        block_size: Number of tokens per block, either 8 or 16.
+        impl: Keyword-only backend ("auto", "tilelang", or "torch_native").
+
+    Returns:
+        BF16 scores with 1024-byte row alignment and int32 block counts.
+        Only scores[r, :counts[r]] are defined. The last visible block gets +inf.
     """
     if not isinstance(block_size, int) or block_size not in (8, 16):
         raise ValueError("block_size must be 8 or 16")

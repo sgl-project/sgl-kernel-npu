@@ -22,9 +22,12 @@ def _candidate_block_max(block_size: int, cores: int):
     logit_stride = T.dynamic("logit_stride")
     block_cols = T.dynamic("block_cols")
     score_stride = T.dynamic("score_stride")
+    # A 16K tile loads 32 KiB of BF16 logits per pipeline stage.
     tokens_per_tile = 16384
     blocks_per_tile = tokens_per_tile // block_size
     tiles_per_row = T.ceildiv(width, tokens_per_tile)
+    # Four stages overlap loads and stores. At block size 8 the UB buffers
+    # use 4 * (32 KiB logits + 4 KiB scores) + 8 KiB FP32 maxima = 152 KiB.
     stages = 4
 
     @T.prim_func
@@ -102,6 +105,7 @@ def candidate_block_max(logits, lengths, block_size):
     """Select over logical blocks. Storage padding is outside each row's end."""
     rows, width = logits.shape
     blocks = (width + block_size - 1) // block_size
+    # DeepSelect TopK requires a row stride divisible by 1024 bytes.
     alignment = 1024 // logits.element_size()
     stride = (blocks + alignment - 1) // alignment * alignment
     scores = logits.new_empty((rows, stride))

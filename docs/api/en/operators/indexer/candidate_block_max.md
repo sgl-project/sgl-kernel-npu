@@ -4,9 +4,10 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `auto` | Torch | TileLang when available, otherwise Torch |
-| `tilelang` | Unsupported | TileLang-Ascend with SimdVF |
+| `tilelang` | Unsupported | Supported |
 | `torch_native` | Supported | Supported |
+
+The default `impl="auto"` uses TileLang-Ascend with SimdVF on arch35 when available. It selects `torch_native` on arch22 or when TileLang is disabled or unavailable.
 
 ## Signature
 
@@ -16,16 +17,21 @@
 
 Reduce each visible block to its maximum for C1 candidate selection. The newest visible block always scores positive infinity, even when it is full. Earlier blocks saturate at the largest finite BF16 value. A row of length zero has no valid scores.
 
-## Parameters and return value
+## Parameters
 
-| Name | Type and shape | Constraints |
-| --- | --- | --- |
-| `logits` | BF16 [R, W] | NPU tensor with contiguous columns. Gaps between rows are allowed. |
-| `lengths` | INT32 [R] | Contiguous on the same NPU. The caller must ensure each length is in [0, W]. |
-| `block_size` | int | 8 or 16 |
-| `impl` | str | Keyword only, defaults to `auto`. |
-| `scores` | BF16 [R, P] | P is ceil(W / block_size) rounded up to a multiple of 512 for 1024-byte row alignment. |
-| `counts` | INT32 [R] | ceil(lengths / block_size) before TopK selection. |
+| Name | Type | Shape | Dtype | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `logits` | torch.Tensor | [R, W] | BF16 | Required | NPU tensor with contiguous columns. Gaps between rows are allowed. |
+| `lengths` | torch.Tensor | [R] | INT32 | Required | Contiguous on the same NPU. The caller must ensure each length is in [0, W]. |
+| `block_size` | int | — | — | Required | 8 or 16 |
+| `impl` | str | — | — | `"auto"` | Keyword only. May also be `tilelang` or `torch_native`. |
+
+## Returns
+
+| Name | Type | Shape | Dtype | Description |
+| --- | --- | --- | --- | --- |
+| `scores` | torch.Tensor | [R, P] | BF16 | P is ceil(W / block_size) rounded up to a multiple of 512 for 1024-byte row alignment. |
+| `counts` | torch.Tensor | [R] | INT32 | ceil(lengths / block_size) before TopK selection. |
 
 Both outputs stay on the input device. Only read `scores[r, :counts[r]]`. Pass `counts` as the exclusive row ends to TopK. The suffix may contain data from an earlier graph replay.
 
