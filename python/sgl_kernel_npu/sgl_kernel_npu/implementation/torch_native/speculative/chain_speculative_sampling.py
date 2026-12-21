@@ -49,11 +49,12 @@ def chain_speculative_sampling_torch(
                 if coin < prefix_prob:
                     accept_prob = prefix_prob
                     if step < num_draft_tokens - 1 and 0.0 < prefix_prob < 1.0:
+                        q = draft_probs[req_idx, step]
+                        # Treat any non-probability q (NaN, +-inf, negative) as 0,
+                        # matching the final residual policy below.
+                        q = torch.where((q >= 0.0) & (q <= 1.0), q, torch.zeros_like(q))
                         residual_mass = float(
-                            (
-                                prefix_prob * target_probs[req_idx, step]
-                                - draft_probs[req_idx, step]
-                            )
+                            (prefix_prob * target_probs[req_idx, step] - q)
                             .clamp_min(0.0)
                             .sum()
                         )

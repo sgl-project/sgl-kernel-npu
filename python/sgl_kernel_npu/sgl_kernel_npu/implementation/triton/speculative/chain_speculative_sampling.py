@@ -102,6 +102,9 @@ def _chain_rejection_accept_kernel(
                                 mask=v_mask,
                                 other=0.0,
                             ).to(tl.float32)
+                            q_next = tl.where(
+                                (q_next >= 0.0) & (q_next <= 1.0), q_next, 0.0
+                            )
                             residual_mass += tl.sum(
                                 tl.maximum(prefix_prob * p_next - q_next, 0.0)
                             )
@@ -153,7 +156,8 @@ def _chain_rejection_accept_kernel(
                     active = 0
 
     tl.store(accept_token_num + req_idx, num_accepted)
-    tl.store(residual_scales + req_idx, residual_scale)
+    if block_verification:
+        tl.store(residual_scales + req_idx, residual_scale)
 
     # metadata = [target row, output slot, all drafts accepted].
     metadata_offset = req_idx * 3
@@ -416,16 +420,17 @@ def chain_speculative_sampling_triton(
         dtype=torch.float32,
         device=target_probs.device,
     )
-    # Scratch for block verification: per-request prefix acceptance
-    # probabilities and the residual scale selected by the backward scan.
-    prefix_probs = torch.empty(
-        (batch_size, num_draft_prob_rows),
-        dtype=torch.float32,
-        device=target_probs.device,
-    )
-    residual_scales = torch.empty(
-        (batch_size,), dtype=torch.float32, device=target_probs.device
-    )
+    prefix_probs = None
+    residual_scales = None
+    if block_verification:
+        prefix_probs = torch.empty(
+            (batch_size, num_draft_prob_rows),
+            dtype=torch.float32,
+            device=target_probs.device,
+        )
+        residual_scales = torch.empty(
+            (batch_size,), dtype=torch.float32, device=target_probs.device
+        )
 
     _chain_rejection_accept_kernel[(batch_size,)](
         predicts,
