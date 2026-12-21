@@ -1,5 +1,6 @@
 name: Build and Release SGL-Kernel-NPU
 
+
 on:
   release:
     types:
