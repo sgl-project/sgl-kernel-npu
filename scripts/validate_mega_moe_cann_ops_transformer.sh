@@ -308,6 +308,11 @@ else
 fi
 
 export HCCL_BUFFSIZE="${HCCL_BUFFSIZE:-4096}"
+# Each test case launches a fresh torchrun/HCCL group on the same NPUs.
+# The default fixed port 16666 is left bound between cases (EI0020); let the
+# OS allocate an ephemeral HCCL socket port unless the caller set a range.
+export HCCL_NPU_SOCKET_PORT_RANGE="${HCCL_NPU_SOCKET_PORT_RANGE:-auto}"
+export HCCL_HOST_SOCKET_PORT_RANGE="${HCCL_HOST_SOCKET_PORT_RANGE:-auto}"
 export MOE_EXPERT_TOKEN_NUMS_TYPE=1
 
 echo "==> [5/5] Run MegaMoE single-operator accuracy and performance tests (${ARCH_LABEL})"
