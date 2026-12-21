@@ -1,5 +1,7 @@
 """Compressed KV fake quantization with independent K and V scales."""
 
+from functools import lru_cache
+
 import torch
 
 from ..utils.generation import Generation
@@ -10,11 +12,29 @@ _PAIR = "quant.fake_quant_compressed_kv_pair"
 _ARCHS = {Generation.ARCH22, Generation.ARCH35}
 
 
+@lru_cache(maxsize=1)
+def _load_triton():
+    from ...implementation.triton.quant.kv_fp4_fake_quant import launch
+
+    return launch
+
+
+@lru_cache(maxsize=1)
+def _load_torch():
+    from ...implementation.torch_native.quant.kv_fp4_fake_quant import round_trip
+
+    return round_trip
+
+
 def _validate(x):
+    if not isinstance(x, torch.Tensor):
+        raise TypeError("Expected a torch.Tensor")
     if x.dtype not in (torch.bfloat16, torch.float16, torch.float32):
         raise ValueError("Expected bfloat16, float16 or float32")
     if not x.ndim or not x.shape[-1] or x.shape[-1] % 16:
         raise ValueError("Last dimension must be a positive multiple of 16")
+    if x.device.type != "npu":
+        raise ValueError("Expected an NPU tensor")
 
 
 @register_impl(_SINGLE, "auto", supported_generations=_ARCHS)
@@ -22,16 +42,13 @@ def _validate(x):
 @register_impl(_PAIR, "auto", supported_generations=_ARCHS)
 @register_impl(_PAIR, "triton", supported_generations=_ARCHS)
 def _triton(k, v=None):
-    from ...implementation.triton.quant.kv_fp4_fake_quant import launch
-
-    return launch(k, v)
+    return _load_triton()(k, v)
 
 
 @register_impl(_SINGLE, "torch_native", supported_generations=_ARCHS)
 @register_impl(_PAIR, "torch_native", supported_generations=_ARCHS)
 def _torch(k, v=None):
-    from ...implementation.torch_native.quant.kv_fp4_fake_quant import round_trip
-
+    round_trip = _load_torch()
     return round_trip(k) if v is None else (round_trip(k), round_trip(v))
 
 

@@ -59,8 +59,7 @@ def _kernel(k, v, ko, vo, nk, nv, BLOCK: tl.constexpr, PAIR: tl.constexpr):
 
 
 def launch(k, v=None):
-    if k.device.type != "npu":
-        raise ValueError("Triton compressed KV quantization requires NPU input")
+    # The single-input specialization never reads v or writes vo.
     pair = v is not None
     k = k.contiguous()
     v = v.contiguous() if pair else k
