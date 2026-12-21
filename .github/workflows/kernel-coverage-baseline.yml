@@ -1,9 +1,11 @@
-name: Kernel Coverage
+name: Kernel Coverage Baseline
 
 # 每日基线：全量采集算子模块（tests/python/operators + tests/python/framework）覆盖率，
-# 生成 test_case_map.json 并发布到 OBS，供 PR 侧精准测试（lb-actions/precision-test）下载。
-# A3 与 A5 各跑一条腿，基线按芯片分开存（precision/{chip}/sgl-kernel-npu/）；
+# 生成 test_case_map.json 并发布到 OBS，供 PR 侧精准测试下载。
+# A3 与 A5 各跑一条腿，基线按芯片分开存（obs://sglang-npu/kernel/coverage/{chip}）；
 # CANN 版本固定，避免跨环境覆盖噪声；新增 CANN 版本时在两处 matrix include 里加条目即可。
+# OBS 发布沿用 obsutil + 静态 AK/SK（OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION）：
+# 未配置这两个 secrets 时只产出 Actions artifact，不写 OBS。
 
 on:
   schedule:
@@ -18,8 +20,8 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - '.github/workflows/kernel-coverage.yml'
-      - 'scripts/collect_python_coverage.py'
+      - '.github/workflows/kernel-coverage-baseline.yml'
+      - 'scripts/ci/precision/collect_python_coverage.py'
 
 permissions:
   contents: read
@@ -131,7 +133,7 @@ jobs:
       - name: Collect per-file coverage
         env:
           HCCL_BUFFSIZE: 4096
-        run: python3 scripts/collect_python_coverage.py --output-dir coverage-out
+        run: python3 scripts/ci/precision/collect_python_coverage.py --output-dir coverage-out
       - name: Build covstub
         run: |
           mkdir -p covstub
@@ -163,7 +165,8 @@ jobs:
               sys.exit(1)
           PY
       - name: Build test case map
-        uses: lb-actions/precision-test@v1.1.5
+        # 固定到个人 fork 的提交（EdwardXuy/precision-test），避免上游 tag 漂移
+        uses: EdwardXuy/precision-test@0bc0b0d0c3add07edb52312fa946e2d96b499268
         with:
           repo: sglang-kernel
           build-map: true
@@ -237,17 +240,54 @@ jobs:
             coverage-out/coverage.xml
           retention-days: 7
           if-no-files-found: error
+      - name: Check OBS configuration
+        id: obs
+        shell: bash
+        env:
+          OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_PRECISION }}
+          OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY_PRECISION }}
+        run: |
+          if [ -n "${OBS_ACCESS_KEY_ID:-}" ] && [ -n "${OBS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION，本次只产出 Actions artifact"
+          fi
       - name: Publish baseline to OBS
-        # 未配置 PRECISION_OBS_ENABLED=true 前只产出 artifact，不写 OBS
-        if: ${{ vars.PRECISION_OBS_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.upload_obs) }}
-        uses: lb-actions/precision-test@v1.1.5
-        with:
-          repo: sglang-kernel
-          coverage-tar-path: ${{ github.workspace }}/coverage.tar.gz
-          obs-bucket-name: ${{ vars.PRECISION_OBS_BUCKET }}
-          oidc-config: ${{ vars.PRECISION_OIDC_CONFIG }}
-          project-name: sgl-kernel-npu
-          chip-type: ${{ matrix.chip }}
+        # 灰度期只在 schedule / 手动 upload_obs 时写 OBS，PR 上只验证采集与建图
+        if: ${{ steps.obs.outputs.enabled == 'true' && (github.event_name == 'schedule' || inputs.upload_obs) }}
+        shell: bash
+        env:
+          OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_PRECISION }}
+          OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY_PRECISION }}
+        run: |
+          set -euo pipefail
+          OBS_ENDPOINT="obs.cn-southwest-2.myhuaweicloud.com"
+          OBS_DEST="obs://sglang-npu/kernel/coverage/${{ matrix.chip }}"
+          FILES=(coverage.tar.gz coverage-out/test_case_map.json)
+          for file in "${FILES[@]}"; do
+            test -s "$file"
+          done
+          if ! command -v obsutil >/dev/null 2>&1; then
+            case "$(uname -m)" in
+              aarch64|arm64) OBS_ARCH=arm64 ;;
+              x86_64|amd64) OBS_ARCH=amd64 ;;
+              *) echo "Unsupported obsutil architecture" >&2; exit 1 ;;
+            esac
+            curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+              "https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/obsutil_linux_${OBS_ARCH}.tar.gz" \
+              -o "$RUNNER_TEMP/obsutil.tar.gz"
+            mkdir -p "$RUNNER_TEMP/obsutil-extract" "$RUNNER_TEMP/obsutil-bin"
+            tar -xzf "$RUNNER_TEMP/obsutil.tar.gz" -C "$RUNNER_TEMP/obsutil-extract"
+            OBSUTIL="$(find "$RUNNER_TEMP/obsutil-extract" -type f -name obsutil -print -quit)"
+            test -n "$OBSUTIL"
+            install -m 0755 "$OBSUTIL" "$RUNNER_TEMP/obsutil-bin/obsutil"
+            export PATH="$RUNNER_TEMP/obsutil-bin:$PATH"
+          fi
+          obsutil config -i="$OBS_ACCESS_KEY_ID" -k="$OBS_SECRET_ACCESS_KEY" -e="$OBS_ENDPOINT"
+          for file in "${FILES[@]}"; do
+            obsutil cp "$file" "$OBS_DEST/${file##*/}" -f -acl=public-read
+          done
       - name: Summary
         if: always()
         run: |

@@ -2,8 +2,8 @@
 """Collect per-test-file Python coverage for the sgl-kernel-npu operator module.
 
 Each test file runs in its own ``coverage run`` process and writes its data into
-``<output-dir>/<repo-relative test path>/covdata/coverage.*`` so that
-``lb-actions/precision-test`` builds exactly one map entry per test file.
+``<output-dir>/<repo-relative test path>/covdata/coverage.*`` so that the
+precision-test action builds exactly one map entry per test file.
 
 Only ``tests/python/operators`` and ``tests/python/framework`` are collected;
 the deepep module is out of scope for precision testing.
@@ -18,7 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+# scripts/ci/precision/collect_python_coverage.py -> 仓库根
+ROOT = Path(__file__).resolve().parents[3]
 TEST_ROOTS = ("tests/python/operators", "tests/python/framework")
 # Measure the installed package only. Framework UT deliberately loads checkout
 # sources (python/sgl_kernel_npu/sgl_kernel_npu) into an isolated namespace, and
