@@ -74,7 +74,11 @@ def _candidate_block_max(block_size: int, cores: int):
                         for vector in T.serial(T.ceildiv(blocks, 64)):
                             first = vector * 64
                             maxima = S.vld(maxima_ub[first])
-                            finite = S.vmins(maxima, T.max_value(T.bfloat16), full)
+                            # TileLang 0.1.15 can lower the BF16 bound to +inf.
+                            # Keep the largest finite BF16 value in FP32 for vmins.
+                            finite = S.vmins(
+                                maxima, T.float32(3.3895313892515355e38), full
+                            )
                             # The newest block is always selectable. Its invalid
                             # suffix is immaterial even when this tile ends mid-block.
                             newest = S.vcmps(S.vci(first, T.int32), last, full, "eq")
