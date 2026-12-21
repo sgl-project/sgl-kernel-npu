@@ -11,7 +11,7 @@ differently. A3 means Ascend910_93 series, A2 means Ascend910B series.
 | `ascendc` | Supported | Unverified | Unsupported |
 | `torch_native` | Supported | Unverified | Supported |
 
-`auto` selects `triton` on both `arch22` and `arch35` (`hc=4, hs=2560`).
+`auto` selects `triton` on both `arch22` and `arch35` (`hc=4, hs=2048/2560`).
 Explicit `impl="ascendc"` uses BF16 `F.linear` projection plus the arch22
 CANN/ACLNN AIV operator `hyper_conn_branch_combine` (`SUPPORTED_ARCHS 2201`);
 arch35 rejects `impl="ascendc"` via `UnsupportedGenerationError` in the registry.
@@ -59,7 +59,7 @@ out[r, c * hs + d] = residual[r, c * hs + d] + gate[r, c] * block[r, d]
 | `normed` | `torch.Tensor` | `[R, hc * hs]`, BF16 | Required | Contiguous on `block.device`. |
 | `weight` | `torch.Tensor` | `[hc, hc * hs]`, BF16 | Required | Contiguous on `block.device`. |
 | `hc` | `int` | — | Required | Power of two in `[1, 8]` (`triton` requires `4`). |
-| `hs` | `int` | — | Required | Multiple of 16 in `[16, 4096]` (`triton` requires `2560`). |
+| `hs` | `int` | — | Required | Multiple of 16 in `[16, 4096]` (`triton` requires `2048` or `2560`). |
 | `out` | `torch.Tensor` or `None` | `[R, hc * hs]`, BF16 | `None` | Optional contiguous NPU buffer not aliasing or overlapping any input. |
 | `impl` | `str` | — | `"auto"` | Keyword-only: `"auto"`, `"triton"`, `"ascendc"`, or `"torch_native"`. |
 

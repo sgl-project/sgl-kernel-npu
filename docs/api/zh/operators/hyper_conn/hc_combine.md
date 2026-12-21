@@ -10,7 +10,7 @@
 | `ascendc` | 支持 | 未验证 | 不支持 |
 | `torch_native` | 支持 | 未验证 | 支持 |
 
-`auto` 在 `arch22` 和 `arch35` 上均默认选择 `triton`（`hc=4, hs=2560`）。
+`auto` 在 `arch22` 和 `arch35` 上均默认选择 `triton`（`hc=4, hs=2048/2560`）。
 显式指定 `impl="ascendc"` 时采用 BF16 `F.linear` 投影加 arch22 CANN/ACLNN AIV
 算子 `hyper_conn_branch_combine`（`SUPPORTED_ARCHS 2201`）；在 arch35 上由注册表直接抛出
 `UnsupportedGenerationError`。
@@ -56,7 +56,7 @@ out[r, c * hs + d] = residual[r, c * hs + d] + gate[r, c] * block[r, d]
 | `normed` | `torch.Tensor` | `[R, hc * hs]`，BF16 | 必填 | 同设备连续归一化残差。 |
 | `weight` | `torch.Tensor` | `[hc, hc * hs]`，BF16 | 必填 | 同设备连续注入权重。 |
 | `hc` | `int` | — | 必填 | `[1, 8]` 内 2 的幂（`triton` 固定为 `4`）。 |
-| `hs` | `int` | — | 必填 | `[16, 4096]` 内 16 的倍数（`triton` 固定为 `2560`）。 |
+| `hs` | `int` | — | 必填 | `[16, 4096]` 内 16 的倍数（`triton` 支持 `2048` 和 `2560`）。 |
 | `out` | `torch.Tensor` 或 `None` | `[R, hc * hs]`，BF16 | `None` | 可选连续预分配输出，不可与任何输入别名或重叠。 |
 | `impl` | `str` | — | `"auto"` | 仅关键字：`auto`、`triton`、`ascendc`、`torch_native`。 |
 

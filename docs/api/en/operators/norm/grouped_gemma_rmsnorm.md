@@ -11,8 +11,8 @@ differently. A3 means Ascend910_93 series, A2 means Ascend910B series.
 | `ascendc` | Supported | Unverified | Unsupported |
 | `torch_native` | Supported | Unverified | Supported |
 
-`auto` selects `triton` on both `arch22` and `arch35` (`x[R, 10240]`,
-`weight[10240]`, `group_size=2560`). The explicit `ascendc` backend uses the
+`auto` selects `triton` on both `arch22` and `arch35` (`x[R, 4*H]`,
+`weight[4*H]`, `group_size=H, H=2048/2560`). The explicit `ascendc` backend uses the
 CANN/ACLNN `hyper_conn_grouped_norm` operator (`SUPPORTED_ARCHS 2201`), which
 compiles for both `ascend910b` (A2) and `ascend910_93` (A3) and rejects arch35
 via `UnsupportedGenerationError` in the operator registry. A2 is marked
@@ -54,8 +54,8 @@ out[g, d] = bf16((x_g[d] * inv) * (1 + weight[(g * group_size + d) % weight.nume
 
 `g` indexes groups and `d` indexes columns within a group (`0 <= d < group_size`).
 
-`triton` (`auto`) targets the Qwen3.8-Flash-Next shape `x[R, 10240]`,
-`weight[10240]`, `group_size=2560`. `ascendc` supports general group widths
+`triton` (`auto`) supports four groups with `x[R, 4*H]`,
+`weight[4*H]`, `group_size=H, H=2048/2560`. `ascendc` supports general group widths
 (multiples of 8 up to 4096), shared (`[group_size]`) or per-branch cycling
 weights, 2-D/3-D contiguous inputs, and zero-copy pre-allocated `out` buffers.
 
@@ -65,7 +65,7 @@ weights, 2-D/3-D contiguous inputs, and zero-copy pre-allocated `out` buffers.
 | --- | --- | --- | --- | --- |
 | `x` | `torch.Tensor` | `[..., N]`, BF16 | Required | Contiguous NPU tensor (`ndim >= 2`); `N` divisible by `group_size`. |
 | `weight` | `torch.Tensor` | `[W]`, BF16 | Required | Contiguous 1-D tensor on `x.device`; `W` is a positive multiple of `group_size` whose period divides the group count. |
-| `group_size` | `int` or `None` | — | `None` | Multiple of 8 in `[8, 4096]` (`None` uses `x.shape[-1]`). `triton` requires `2560`. |
+| `group_size` | `int` or `None` | — | `None` | Multiple of 8 in `[8, 4096]` (`None` uses `x.shape[-1]`). `triton` requires `2048` or `2560`. |
 | `eps` | `float` | — | `1e-6` | Positive finite float32-representable stability term. |
 | `out` | `torch.Tensor` or `None` | `x.shape`, BF16 | `None` | Optional contiguous NPU buffer not aliasing or overlapping `x` or `weight`. |
 | `impl` | `str` | — | `"auto"` | Keyword-only: `"auto"`, `"triton"`, `"ascendc"`, or `"torch_native"`. |
@@ -76,8 +76,8 @@ weights, 2-D/3-D contiguous inputs, and zero-copy pre-allocated `out` buffers.
 
 ## triton backend
 
-Default on arch22 and arch35 for `x[R, 10240]`,
-`weight[10240]`, `group_size=2560`. Graph-capturable.
+Default on arch22 and arch35 for `x[R, 4*H]`,
+`weight[4*H]`, `group_size=H, H=2048/2560`. Graph-capturable.
 
 ## ascendc backend
 

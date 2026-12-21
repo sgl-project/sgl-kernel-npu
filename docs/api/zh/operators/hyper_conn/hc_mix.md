@@ -10,7 +10,7 @@
 | `ascendc` | 支持 | 未验证 | 不支持 |
 | `torch_native` | 支持 | 未验证 | 支持 |
 
-`auto` 在 `arch22` 和 `arch35` 上均默认选择 `triton`（`hc=4, hs=2560, low_rank=320`）。
+`auto` 在 `arch22` 和 `arch35` 上均默认选择 `triton`（`hc=4, (hs, low_rank)=(2048, 256) 或 (2560, 320)`）。
 显式指定 `impl="ascendc"` 时调用 arch22 CANN/ACLNN AIV 算子
 `hyper_conn_scaled_silu` 与 `hyper_conn_branch_mix`（`SUPPORTED_ARCHS 2201`）配合
 BF16 `F.linear` 投影；在 arch35 上由注册表直接抛出 `UnsupportedGenerationError`。
@@ -45,7 +45,7 @@ out = sum_c (g[:, c, :] * x[:, c, :]) / hc
 | `down` | `torch.Tensor` | `[low_rank, hc * hs]`，BF16 | 必填 | 同设备连续权重；`low_rank` 为 `[16, 4096]` 内 16 的倍数。 |
 | `up` | `torch.Tensor` | `[hc * hs, low_rank]`，BF16 | 必填 | 同设备连续权重；`ascendc` 另支持预转换 `FRACTAL_NZ`。 |
 | `hc` | `int` | — | 必填 | `[1, 8]` 内 2 的幂（`triton` 固定为 `4`）。 |
-| `hs` | `int` | — | 必填 | `[16, 4096]` 内 16 的倍数（`triton` 固定为 `2560`）。 |
+| `hs` | `int` | — | 必填 | `[16, 4096]` 内 16 的倍数（`triton` 支持 `2048` 和 `2560`）。 |
 | `impl` | `str` | — | `"auto"` | 仅关键字：`auto`、`triton`、`ascendc`、`torch_native`。 |
 
 | 返回值 | 类型 | 形状 | 数据类型 | 说明 |

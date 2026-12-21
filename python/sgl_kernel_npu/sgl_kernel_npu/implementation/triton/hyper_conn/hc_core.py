@@ -22,35 +22,31 @@ def _grid(tensor, tasks):
 
 
 @triton.jit(do_not_specialize=["ROWS"])
-def _mix(X, G, Y, ROWS, BLOCK: tl.constexpr):
+def _mix(X, G, Y, ROWS, HS: tl.constexpr, BLOCK: tl.constexpr):
     head = tl.arange(0, 4)
-    for task in range(
-        tl.program_id(0), ROWS * tl.cdiv(2560, BLOCK), tl.num_programs(0)
-    ):
-        row = (task // tl.cdiv(2560, BLOCK)).to(tl.int64)
-        col = (task % tl.cdiv(2560, BLOCK)) * BLOCK + tl.arange(0, BLOCK)
-        offset = row * 10240 + head[:, None] * 2560 + col[None, :]
-        x = tl.load(X + offset, col[None, :] < 2560, other=0).to(tl.float32)
-        logits = tl.load(G + offset, col[None, :] < 2560, other=0)
+    for task in range(tl.program_id(0), ROWS * tl.cdiv(HS, BLOCK), tl.num_programs(0)):
+        row = (task // tl.cdiv(HS, BLOCK)).to(tl.int64)
+        col = (task % tl.cdiv(HS, BLOCK)) * BLOCK + tl.arange(0, BLOCK)
+        offset = row * (4 * HS) + head[:, None] * HS + col[None, :]
+        x = tl.load(X + offset, col[None, :] < HS, other=0).to(tl.float32)
+        logits = tl.load(G + offset, col[None, :] < HS, other=0)
         y = tl.sum(x * tl.sigmoid(logits), 0) * 0.25
-        tl.store(Y + row * 2560 + col, y, col < 2560)
+        tl.store(Y + row * HS + col, y, col < HS)
 
 
 @triton.jit(do_not_specialize=["ROWS"])
-def _combine(B, R, G, Y, ROWS, BLOCK: tl.constexpr):
+def _combine(B, R, G, Y, ROWS, HS: tl.constexpr, BLOCK: tl.constexpr):
     head = tl.arange(0, 4)
-    for task in range(
-        tl.program_id(0), ROWS * tl.cdiv(2560, BLOCK), tl.num_programs(0)
-    ):
-        row = (task // tl.cdiv(2560, BLOCK)).to(tl.int64)
-        col = (task % tl.cdiv(2560, BLOCK)) * BLOCK + tl.arange(0, BLOCK)
+    for task in range(tl.program_id(0), ROWS * tl.cdiv(HS, BLOCK), tl.num_programs(0)):
+        row = (task // tl.cdiv(HS, BLOCK)).to(tl.int64)
+        col = (task % tl.cdiv(HS, BLOCK)) * BLOCK + tl.arange(0, BLOCK)
         logits = tl.load(G + row * 4 + head)
         gate = 2.0 * tl.sigmoid(logits * 0.25)
-        block = tl.load(B + row * 2560 + col, col < 2560, other=0).to(tl.float32)
-        offset = row * 10240 + head[:, None] * 2560 + col[None, :]
-        residual = tl.load(R + offset, col[None, :] < 2560, other=0).to(tl.float32)
+        block = tl.load(B + row * HS + col, col < HS, other=0).to(tl.float32)
+        offset = row * (4 * HS) + head[:, None] * HS + col[None, :]
+        residual = tl.load(R + offset, col[None, :] < HS, other=0).to(tl.float32)
         y = tl.fma(block[None, :], gate[:, None], residual)
-        tl.store(Y + offset, y, col[None, :] < 2560)
+        tl.store(Y + offset, y, col[None, :] < HS)
 
 
 # Chunk rows to bound FP32 projection temporaries; the output still grows with R.
@@ -65,8 +61,10 @@ def _mix_project(x, down, up32, out):
     scaled = hidden * 0.25
     activated = fused_sigmoid_mul(scaled, scaled)
     gates = F.linear(activated, up32)
-    _mix[_grid(x, x.shape[0] * 10)](
-        x, gates, out, x.shape[0], 256, enable_fp_fusion=False
+    rows, hs = out.shape
+    tile = 256
+    _mix[_grid(x, rows * triton.cdiv(hs, tile))](
+        x, gates, out, rows, hs, tile, enable_fp_fusion=False
     )
 
 
@@ -87,8 +85,10 @@ def mix_chunked(x, down, up, hc, hs):
 
 def _combine_project(block, residual, normed, weight, out):
     gates = torch.mm(normed, weight.T, out_dtype=torch.float32)
-    _combine[_grid(residual, residual.shape[0] * 5)](
-        block, residual, gates, out, residual.shape[0], 512, enable_fp_fusion=False
+    rows, hs = block.shape
+    tile = 512
+    _combine[_grid(residual, rows * triton.cdiv(hs, tile))](
+        block, residual, gates, out, rows, hs, tile, enable_fp_fusion=False
     )
 
 

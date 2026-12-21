@@ -46,10 +46,10 @@ def _short_conv_torch(conv_input, weight, dilation, *, single_token=False):
 def short_conv(conv_input, weight, dilation, *, single_token=False, impl="auto"):
     """Apply depthwise convolution with dilation 3 to PLE inputs.
 
-    conv_input is contiguous [B,10240,9+W], W=1..8. weight is contiguous
-    [10240,1,4] on the same NPU, with the same BF16 or FP16 dtype.
+    For C=8192 or 10240, conv_input is contiguous [B,C,9+W], W=1..8. weight is contiguous
+    [C,1,4] on the same NPU, with the same BF16 or FP16 dtype.
     Integer dilation must be 3. Boolean single_token defaults to False;
-    True requires W=1. Return [B,W,10240], or [B,10240] when single_token
+    True requires W=1. Return [B,W,C], or [B,C] when single_token
     is True, in the input dtype. Inputs are unchanged. impl defaults to auto,
     selecting Triton.
 

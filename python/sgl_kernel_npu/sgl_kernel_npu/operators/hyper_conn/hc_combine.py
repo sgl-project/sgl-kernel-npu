@@ -178,7 +178,7 @@ def hc_combine(
     """Project per-branch gates and inject ``block`` into ``residual``.
 
     The default ``impl="auto"`` selects the Triton/native FP32-intermediate
-    path (``hc=4, hs=2560``) on both ``arch22`` and ``arch35``. Explicit
+    path (``hc=4, hs=2048 or 2560``) on both ``arch22`` and ``arch35``. Explicit
     ``impl="ascendc"`` selects the arch22 CANN/ACLNN path using BF16
     ``F.linear`` projection and the FP32-internal Ascend C AIV combine kernel
     with optional zero-copy pre-allocated ``out`` buffers. ``torch_native`` is

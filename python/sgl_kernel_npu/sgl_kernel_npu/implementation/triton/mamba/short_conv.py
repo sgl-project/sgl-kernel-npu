@@ -19,9 +19,9 @@ def _vector_cores(device_index):
 
 def _validate(x, weight, dilation, single_token):
     if x.ndim != 3 or weight.ndim != 3:
-        raise ValueError("Expected input [B,10240,T] and weight [10240,1,4]")
-    if x.shape[1] != 10240 or tuple(weight.shape) != (10240, 1, 4):
-        raise ValueError("PLE requires C=10240 and weight [10240,1,4]")
+        raise ValueError("Expected input [B,C,T] and weight [C,1,4]")
+    if x.shape[1] not in (8192, 10240) or tuple(weight.shape) != (x.shape[1], 1, 4):
+        raise ValueError("PLE requires C=8192 or 10240 and weight [C,1,4]")
     if x.device != weight.device or x.device.type != "npu":
         raise ValueError("Input and weight must be on the same NPU")
     if x.dtype not in (torch.bfloat16, torch.float16) or weight.dtype != x.dtype:
@@ -41,11 +41,11 @@ def _validate(x, weight, dilation, single_token):
 def launch_info(x, weight, dilation, *, single_token=False):
     """Validate depthwise convolution inputs and choose the channel tile.
 
-    x is [B,10240,9+W] and weight is [10240,1,4], contiguous on the same
+    For C=8192 or 10240, x is [B,C,9+W] and weight is [C,1,4], contiguous on the same
     NPU with matching BF16 or FP16 dtype. Dilation is 3 and W is 1..8.
     The caller supplies nine history positions followed by W new tokens.
     For example, input [B,10240,13] produces output [B,4,10240].
-    single_token=True requires W=1 and returns [B,10240].
+    single_token=True requires W=1 and returns [B,C].
 
     All supported shapes use the same FP32-accumulating Triton kernel.
     Channel tiles for B=1 and B>1 are 512 and 1024 for W=1, 256 and 512

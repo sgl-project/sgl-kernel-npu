@@ -11,8 +11,7 @@ differently. A3 means Ascend910_93 series, A2 means Ascend910B series.
 | `ascendc` | Supported | Unverified | Unsupported |
 | `torch_native` | Supported | Unverified | Supported |
 
-`auto` selects `triton` on both `arch22` and `arch35` (`hc=4, hs=2560,
-low_rank=320`). Explicit `impl="ascendc"` uses the CANN/ACLNN AIV operators
+`auto` selects `triton` on both `arch22` and `arch35` (`hc=4, (hs, low_rank)=(2048, 256) or (2560, 320)`). Explicit `impl="ascendc"` uses the CANN/ACLNN AIV operators
 `hyper_conn_scaled_silu` and `hyper_conn_branch_mix` (`SUPPORTED_ARCHS 2201`)
 with BF16 `F.linear` projections; arch35 rejects `impl="ascendc"` via
 `UnsupportedGenerationError` in the registry.
@@ -49,7 +48,7 @@ out = sum_c (g[:, c, :] * x[:, c, :]) / hc
 | `down` | `torch.Tensor` | `[low_rank, hc * hs]`, BF16 | Required | Contiguous on `x.device`; `low_rank` multiple of 16 in `[16, 4096]`. |
 | `up` | `torch.Tensor` | `[hc * hs, low_rank]`, BF16 | Required | Contiguous on `x.device`; `ascendc` also accepts pre-converted `FRACTAL_NZ`. |
 | `hc` | `int` | — | Required | Power of two in `[1, 8]` (`triton` requires `4`). |
-| `hs` | `int` | — | Required | Multiple of 16 in `[16, 4096]` (`triton` requires `2560`). |
+| `hs` | `int` | — | Required | Multiple of 16 in `[16, 4096]` (`triton` requires `2048` or `2560`). |
 | `impl` | `str` | — | `"auto"` | Keyword-only: `"auto"`, `"triton"`, `"ascendc"`, or `"torch_native"`. |
 
 | Return | Type | Shape | Dtype | Description |

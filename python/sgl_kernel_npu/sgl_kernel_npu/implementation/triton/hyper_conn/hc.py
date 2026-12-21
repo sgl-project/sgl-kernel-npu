@@ -21,20 +21,24 @@ def _tensors(values):
 
 
 def _dimensions(hc, hs):
-    if type(hc) is not int or type(hs) is not int or (hc, hs) != (4, 2560):
-        raise ValueError("Current model requires HC=4 and H=2560")
+    if type(hc) is not int or type(hs) is not int or hc != 4 or hs not in (2048, 2560):
+        raise ValueError("Expected HC=4 and H=2048 or 2560")
 
 
 def mix(x, down, up, hc, hs):
     _dimensions(hc, hs)
     _tensors((x, down, up))
+    width = hc * hs
+    rank = 256 if hs == 2048 else 320
     if (
         x.ndim != 2
-        or x.shape[1] != 10240
-        or down.shape != (320, 10240)
-        or up.shape != (10240, 320)
+        or x.shape[1] != width
+        or down.shape != (rank, width)
+        or up.shape != (width, rank)
     ):
-        raise ValueError("Expected x[R,10240], down[320,10240], up[10240,320]")
+        raise ValueError(
+            f"Expected x[R,{width}], down[{rank},{width}], up[{width},{rank}]"
+        )
     if x.shape[0] == 0:
         return x.new_empty((0, hs))
     implementation = core.mix if x.shape[0] <= core.DIRECT_ROWS else core.mix_chunked
@@ -44,15 +48,16 @@ def mix(x, down, up, hc, hs):
 def combine(block, residual, normed, weight, hc, hs):
     _dimensions(hc, hs)
     _tensors((block, residual, normed, weight))
+    width = hc * hs
     if (
         residual.ndim != 2
-        or residual.shape[1] != 10240
+        or residual.shape[1] != width
         or normed.shape != residual.shape
         or block.shape != (residual.shape[0], hs)
-        or weight.shape != (4, 10240)
+        or weight.shape != (hc, width)
     ):
         raise ValueError(
-            "Expected block[R,2560], residual/normed[R,10240], weight[4,10240]"
+            f"Expected block[R,{hs}], residual/normed[R,{width}], weight[4,{width}]"
         )
     if residual.shape[0] == 0:
         return torch.empty_like(residual)

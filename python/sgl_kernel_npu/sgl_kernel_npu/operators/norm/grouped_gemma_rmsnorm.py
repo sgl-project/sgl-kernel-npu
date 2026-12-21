@@ -110,10 +110,10 @@ def can_use_grouped_gemma_rmsnorm(x, weight, group_size) -> bool:
         and x.device.type == "npu"
         and weight.device == x.device
         and type(group_size) is int
-        and group_size == 2560
+        and group_size in (2048, 2560)
         and x.ndim == 2
-        and x.shape[1] == 10240
-        and weight.shape == (10240,)
+        and x.shape[1] == 4 * group_size
+        and weight.shape == (4 * group_size,)
         and x.dtype == weight.dtype == torch.bfloat16
         and x.is_contiguous()
         and weight.is_contiguous()
@@ -135,8 +135,8 @@ def _triton_impl(x, weight, group_size, eps, out=None):
     effective_group_size = x.shape[-1] if group_size is None else group_size
     if not can_use_grouped_gemma_rmsnorm(x, weight, effective_group_size):
         raise ValueError(
-            "Expected contiguous BF16 x[R,10240] and weight[10240] "
-            "on the same NPU with group_size=2560"
+            "Expected contiguous BF16 x[R,4*H] and weight[4*H] "
+            "on the same NPU with H=group_size in {2048, 2560}"
         )
     if _triton_fn is None:
         from ...implementation.triton.norm.grouped_gemma_rmsnorm import (
@@ -200,7 +200,7 @@ def grouped_gemma_rmsnorm(
     """RMS-normalize fixed-width groups and scale by ``1 + weight``.
 
     The default ``impl="auto"`` selects Triton on both ``arch22`` and
-    ``arch35`` (fixed ``x[R, 10240], weight[10240], group_size=2560``).
+    ``arch35`` (four groups of 2048 or 2560).
     Explicit ``impl="ascendc"`` selects the arch22 CANN/ACLNN AIV kernel, which
     supports general group widths (multiples of 8 up to 4096), shared or
     per-branch cycling weights, 2-D/3-D contiguous inputs, and zero-copy

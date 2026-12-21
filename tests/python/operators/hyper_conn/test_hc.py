@@ -1,4 +1,4 @@
-"""HC4/H2560/L320 BF16 mix and combine, with FP32 production intermediates.
+"""HC4/H2560/L320 and HC4/H2048/L256 BF16 mix and combine, with FP32 production intermediates.
 
 Independent CPU FP64 reference, BF16 output; atol=.005, rtol=.01.
 Inputs and learned weights must remain unchanged; graph reads updated weights.
@@ -28,7 +28,7 @@ OPERATORS = {"mix": hc_mix, "combine": hc_combine}
 perf_shape = [1, 32, 4096]
 
 
-def _cpu_inputs(op, rows):
+def _cpu_inputs(op, rows, hs=2560, rank=320):
     generator = torch.Generator(device="cpu").manual_seed(73)
 
     def rand(shape, scale=1.0):
@@ -36,15 +36,17 @@ def _cpu_inputs(op, rows):
             torch.bfloat16
         )
 
-    x = rand((rows, 10240))
+    width = 4 * hs
+    x = rand((rows, width))
     if op == "mix":
-        return x, rand((320, 10240), 0.02), rand((10240, 320), 0.02), 4, 2560
-    return rand((rows, 2560)), x, rand((rows, 10240)), rand((4, 10240), 0.02), 4, 2560
+        return x, rand((rank, width), 0.02), rand((width, rank), 0.02), 4, hs
+    return rand((rows, hs)), x, rand((rows, width)), rand((4, width), 0.02), 4, hs
 
 
-def generate_data(op, rows, row_offset=0):
+def generate_data(op, rows, row_offset=0, hs=2560, rank=320):
     args = list(
-        x.to("npu") if isinstance(x, torch.Tensor) else x for x in _cpu_inputs(op, rows)
+        x.to("npu") if isinstance(x, torch.Tensor) else x
+        for x in _cpu_inputs(op, rows, hs, rank)
     )
     # SP rank 1's residual is a contiguous row view with a nonzero offset.
     for index in [0] if op == "mix" else [0, 1, 2]:
@@ -173,3 +175,19 @@ def _check_graph_updates(
         assert [x.data_ptr() for x in inputs] == pointers
         _assert_unchanged(args, saved)
     return graph, output
+
+
+@pytest.mark.parametrize("op", ["mix", "combine"])
+@pytest.mark.parametrize("rows", [1, 33, 512])
+def test_qwen4_hc_accuracy(op, rows):
+    args = generate_data(op, rows, hs=2048, rank=256)
+    executor = check_accuracy(OPERATORS[op], args=args, standard=STANDARD)
+    result = executor()
+    assert result.shape == (rows, 2048 if op == "mix" else 8192)
+    assert result.is_contiguous()
+
+
+def test_qwen4_hc_rejects_mismatched_rank():
+    args = generate_data("mix", 1, hs=2048, rank=320)
+    with pytest.raises(ValueError, match="down"):
+        hc_mix(*args, impl="triton")

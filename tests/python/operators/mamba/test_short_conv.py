@@ -37,11 +37,11 @@ def _skip_wide_window_on_cann_9_1(width):
         pytest.skip("Triton short_conv requires CANN 9.2+ for W=5..8")
 
 
-def generate_data(batch, width, dtype):
+def generate_data(batch, width, dtype, channels=10240):
     torch.manual_seed(42)
     return (
-        torch.randn(batch, 10240, 9 + width, dtype=dtype),
-        torch.randn(10240, 1, 4, dtype=dtype),
+        torch.randn(batch, channels, 9 + width, dtype=dtype),
+        torch.randn(channels, 1, 4, dtype=dtype),
         3,
     )
 
@@ -218,3 +218,14 @@ def _check_graph_updates(
         assert [x.data_ptr() for x in inputs] == pointers
         _assert_unchanged(args, saved)
     return graph, output
+
+
+@pytest.mark.parametrize("batch,width", [(1, 1), (2, 4), (1, 8)])
+def test_qwen4_short_conv(batch, width):
+    _skip_wide_window_on_cann_9_1(width)
+    args = generate_data(batch, width, torch.bfloat16, channels=8192)
+    single = width == 1
+    executor = check_accuracy(
+        short_conv, args=args, kwargs={"single_token": single}, standard=STANDARD
+    )
+    assert executor().shape == ((batch, 8192) if single else (batch, width, 8192))

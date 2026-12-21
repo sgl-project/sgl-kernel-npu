@@ -10,8 +10,8 @@
 | `ascendc` | 支持 | 未验证 | 不支持 |
 | `torch_native` | 支持 | 未验证 | 支持 |
 
-`auto` 在 `arch22` 和 `arch35` 上均默认选择 `triton`（固定形状 `x[R, 10240]`、
-`weight[10240]`、`group_size=2560`）。显式指定 `impl="ascendc"` 时调用 arch22
+`auto` 在 `arch22` 和 `arch35` 上均默认选择 `triton`（固定形状 `x[R, 4*H]`、
+`weight[4*H]`、`group_size=H, H=2048/2560`）。显式指定 `impl="ascendc"` 时调用 arch22
 CANN/ACLNN 算子 `hyper_conn_grouped_norm`（`SUPPORTED_ARCHS 2201`，覆盖
 `ascend910b` 与 `ascend910_93`）；在 arch35 上由注册表直接抛出
 `UnsupportedGenerationError`。A2 因无硬件 CI 覆盖标注为“未验证”。
@@ -50,7 +50,7 @@ out[g, d] = bf16((x_g[d] * inv) * (1 + weight[(g * group_size + d) % weight.nume
 
 其中 `g` 为组索引，`d` 为组内列索引（`0 <= d < group_size`）。
 
-`triton`（`auto`）面向 Qwen3.8-Flash-Next 形状 `x[R, 10240]`、`weight[10240]`、`group_size=2560`。
+`triton`（`auto`）支持四组输入 `x[R, 4*H]`、`weight[4*H]`、`group_size=H, H=2048/2560`。
 `ascendc` 支持通用组宽（8 的倍数，最大 4096）、共享或分 branch 循环权重、2-D/3-D 连续输入以及零拷贝预分配 `out`。
 
 ## 参数与返回值
@@ -59,7 +59,7 @@ out[g, d] = bf16((x_g[d] * inv) * (1 + weight[(g * group_size + d) % weight.nume
 | --- | --- | --- | --- | --- |
 | `x` | `torch.Tensor` | `[..., N]`，BF16 | 必填 | NPU 连续张量（`ndim >= 2`），`N` 需整除 `group_size`。 |
 | `weight` | `torch.Tensor` | `[W]`，BF16 | 必填 | 与 `x` 同设备的 1-D 连续张量，`W` 为 `group_size` 正整数倍且周期整除总组数。 |
-| `group_size` | `int` 或 `None` | — | `None` | `[8, 4096]` 内 8 的倍数（`None` 取 `x.shape[-1]`）；`triton` 固定为 `2560`。 |
+| `group_size` | `int` 或 `None` | — | `None` | `[8, 4096]` 内 8 的倍数（`None` 取 `x.shape[-1]`）；`triton` 支持 `2048` 和 `2560`。 |
 | `eps` | `float` | — | `1e-6` | 正有限 float32 稳定项。 |
 | `out` | `torch.Tensor` 或 `None` | `x.shape`，BF16 | `None` | 可选连续预分配输出，不可与 `x` 或 `weight` 别名或重叠。 |
 | `impl` | `str` | — | `"auto"` | 仅关键字：`auto`、`triton`、`ascendc`、`torch_native`。 |

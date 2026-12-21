@@ -116,7 +116,8 @@ def hc_mix(x, down, up, hc, hs, *, impl="auto"):
     """Compute the low-rank gated average of hyper-connection branches.
 
     The default ``impl="auto"`` selects the Triton/native FP32-intermediate
-    path (``hc=4, hs=2560, low_rank=320``) on both ``arch22`` and ``arch35``.
+    path on arch22 and arch35 with four branches and (hs, low_rank)
+    equal to (2048, 256) or (2560, 320).
     Explicit ``impl="ascendc"`` selects the arch22 CANN/ACLNN path using BF16
     ``F.linear`` projections (including pre-converted ``FRACTAL_NZ`` ``up``
     weights) and FP32-internal Ascend C AIV kernels. ``torch_native`` is an

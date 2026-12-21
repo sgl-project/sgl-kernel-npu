@@ -47,18 +47,19 @@ def generate_data(shape, weight_layout, seed=11042026):
     return x, weight
 
 
-def _generate_2560_data(rows, row_offset=0):
+def _generate_four_group_data(rows, row_offset=0, group_size=2560):
+    width = 4 * group_size
     generator = torch.Generator(device="cpu").manual_seed(73)
-    x = torch.randn(rows + row_offset, 10240, generator=generator, device="cpu").to(
+    x = torch.randn(rows + row_offset, width, generator=generator, device="cpu").to(
         torch.bfloat16
     )
-    weight = (torch.randn(10240, generator=generator, device="cpu") * 0.1).to(
+    weight = (torch.randn(width, generator=generator, device="cpu") * 0.1).to(
         torch.bfloat16
     )
     # Slice after transfer: SP rank 1 keeps a nonzero offset on the device.
     x = x.to("npu")[row_offset:]
-    assert x.is_contiguous() and x.storage_offset() == row_offset * 10240
-    return x, weight.to("npu"), 2560, 1e-6
+    assert x.is_contiguous() and x.storage_offset() == row_offset * width
+    return x, weight.to("npu"), group_size, 1e-6
 
 
 @pytest.mark.parametrize(
@@ -82,7 +83,7 @@ def test_grouped_gemma_rmsnorm_accuracy(rows, row_offset):
         pytest.skip("These model operators target arch22 and arch35")
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
-    args = _generate_2560_data(rows, row_offset)
+    args = _generate_four_group_data(rows, row_offset)
     saved = None if get_skip_acc_check() else [x.clone() for x in args[:2]]
     executor = check_accuracy(grouped_gemma_rmsnorm, args=args, standard=STANDARD)
     if executor.accuracy_checked:
@@ -99,7 +100,7 @@ def test_grouped_gemma_rmsnorm_graph_updates(rows):
         pytest.skip("These model operators target arch22 and arch35")
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
-    args = _generate_2560_data(rows)
+    args = _generate_four_group_data(rows)
     _check_graph_updates(
         grouped_gemma_rmsnorm,
         args,
@@ -159,7 +160,7 @@ def test_grouped_gemma_rmsnorm_ascendc_graph_updates(rows):
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
     require_test_impl(grouped_gemma_rmsnorm, "ascendc")
-    args = _generate_2560_data(rows)
+    args = _generate_four_group_data(rows)
     _check_graph_updates(
         grouped_gemma_rmsnorm,
         args,
@@ -429,7 +430,7 @@ def test_grouped_gemma_rmsnorm_rejects_inputs(case, message):
 def test_grouped_gemma_rmsnorm_rejects_epsilon(eps):
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
-    x, weight, group, _ = _generate_2560_data(0)
+    x, weight, group, _ = _generate_four_group_data(0)
     with pytest.raises(ValueError):
         grouped_gemma_rmsnorm(x, weight, group, eps)
 
@@ -474,3 +475,19 @@ def _check_graph_updates(
             compare(output)
         _assert_unchanged(args, saved)
     return graph, output
+
+
+@pytest.mark.parametrize("rows", [1, 33, 512])
+def test_qwen4_grouped_gemma_rmsnorm(rows):
+    if not _supported_generation():
+        pytest.skip("These model operators target arch22 and arch35")
+    from sgl_kernel_npu.operators.norm import (
+        can_use_grouped_gemma_rmsnorm,
+        grouped_gemma_rmsnorm,
+    )
+
+    args = _generate_four_group_data(rows, group_size=2048)
+    assert can_use_grouped_gemma_rmsnorm(*args[:3])
+    assert not can_use_grouped_gemma_rmsnorm(*args[:2], 2560)
+    executor = check_accuracy(grouped_gemma_rmsnorm, args=args, standard=STANDARD)
+    assert executor().shape == (rows, 8192)
