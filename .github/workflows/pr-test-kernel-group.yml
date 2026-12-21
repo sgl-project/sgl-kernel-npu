@@ -29,8 +29,10 @@ jobs:
     runs-on: ${{ inputs.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
     timeout-minutes: 300
     container:
-      # CANN 9.3.0 先用日构建镜像 tag 9.3.0.P250（与 build_and_release.yml 一致），正式版发布后另提 PR 替换
-      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:kernel-${{ inputs.cann_version == '9.3.0' && '9.3.0.P250' || inputs.cann_version }}-${{ inputs.npu_hardware == '950' && 'a5' || inputs.npu_hardware }}-ubuntu22.04-py3.12
+      # 9.2.0 使用打包镜像 kernel-9.2.0-*（基础 CANN 镜像 + cannbot-dsl + MemFabric）。
+      # 9.3.0 暂无 kernel-* 打包镜像，先用基础 CANN 日构建镜像 9.3.0.P250（与 build_and_release.yml 一致），
+      # cannbot-dsl 与 MemFabric 由下方步骤补装；正式版镜像发布后另提 PR 替换。
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ inputs.cann_version == '9.3.0' && format('9.3.0.P250-{0}', inputs.npu_hardware) || format('kernel-{0}-{1}', inputs.cann_version, inputs.npu_hardware == '950' && 'a5' || inputs.npu_hardware) }}-ubuntu22.04-py3.12
     env:
       CANN_VERSION: ${{ inputs.cann_version }}
       NPU_HARDWARE: ${{ inputs.npu_hardware }}
@@ -65,15 +67,22 @@ jobs:
       - name: Install TileLang (Ascend 950 / arch35)
         if: ${{ inputs.npu_hardware == '950' }}
         run: bash scripts/install_tilelang.sh 0.1.16
+      - name: Install kernel image extras (CANN 9.3.0)
+        if: ${{ inputs.cann_version == '9.3.0' }}
+        shell: bash
+        run: |
+          # 9.3.0 基础镜像不含 kernel-* 打包镜像预装的两个包，按 CANN 9.3.0 配套版本补装：
+          # cannbot-dsl（DSL 算子用例依赖）与 MemFabric（mem_cache 组依赖）
+          if ! python3 -m pip show cannbot-dsl >/dev/null 2>&1; then
+            pip install --no-cache-dir cannbot-dsl==0.8.0
+          fi
+          if ! command -v mfcli >/dev/null 2>&1; then
+            pip install --no-cache-dir "memfabric-hybrid==1.5.0.dev20261220" -i https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/
+          fi
       - name: Install MemFabric kernels
         if: ${{ inputs.group == 'mem_cache' }}
         shell: bash
         run: |
-          if ! command -v mfcli >/dev/null; then
-            # 镜像未预装 MemFabric 时，按 CANN 9.3.0 配套版本从日构建源补装
-            pip install "memfabric-hybrid==1.5.0.dev20261220" -i https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/
-          fi
-
           if ! command -v mfcli >/dev/null; then
             echo "::error::mfcli is missing; install the matching MemFabric Hybrid wheel in the test image."
             exit 1
