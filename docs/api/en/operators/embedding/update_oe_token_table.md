@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `auto` / `ascendc` | Supported implementation | Unsupported |
-| `torch_native` | Independent reference | Unsupported |
+| `auto` / `ascendc` | Supported implementation | Supported implementation |
+| `torch_native` | Independent reference | Independent reference |
 
 See the [build and installation guide](../../../../build.md).
 This table describes implementation scope, not a new hardware validation result.
@@ -74,7 +74,7 @@ repository's Torch adapter, calling `aclnnSglUpdateOeTokenTableGetWorkspaceSize`
 returned by the adapter; its Torch schema marks `oe_token_table` and the return
 value with the same `Tensor(a!)` alias. CANN manages tiling and kernel
 dispatch; the old handwritten tiling cache is no longer used. When building from the repository root,
-`--ops all` includes this operator on arch22. The public wrapper
+`--ops all` includes this operator on arch22 and arch35. The public wrapper
 adds no input normalization or validation.
 
 ## torch_native backend

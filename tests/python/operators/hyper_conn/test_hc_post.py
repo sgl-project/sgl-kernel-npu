@@ -1,5 +1,7 @@
 """Public recipes hc_post smoke tests for both supported input layouts."""
 
+import re
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -32,7 +34,15 @@ def generate_test_data(shape, dtype, weight_dtype):
 @pytest.mark.parametrize("weight_dtype", [torch.float32])
 def test_hc_post(shape, dtype, weight_dtype):
     from sgl_kernel_npu.operators.hyper_conn import hc_post
+    from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 
     inputs = generate_test_data(shape, dtype, weight_dtype)
-    executor = check_accuracy(hc_post, args=inputs)
-    check_performance(executor, enable_perf=False)
+    version = detect_cann_version()
+    if version == "9.1.0":
+        executor = check_accuracy(hc_post, args=inputs)
+        check_performance(executor, enable_perf=False)
+        return
+
+    message = f"hc_post auto supports CANN 9.1.0 only; detected CANN {version}."
+    with pytest.raises(RuntimeError, match=re.escape(message)):
+        hc_post(*inputs)

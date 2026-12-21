@@ -304,8 +304,9 @@ def flash_decode_bnsd_with_topk_idx(
         path. ``topk_idx`` is ``int32`` with shape ``[QH, B, topk]``, or
         ``[QH, B, topk+1]`` for branch 3 with ``topk>0`` and
         ``fused_append_local=True``. ``-1`` marks an invalid, out-of-range or
-        de-duplicated slot; once the valid candidates are exhausted block 0 is
-        repeated. The order of equally scored blocks is undefined.
+        de-duplicated slot. After exhausting valid candidates, the fused merge
+        pads with ``-1`` and the unfused merge repeats block 0. Tie order is
+        undefined.
     """
     impl_fn = get_impl_by_name(OP, impl)
     return impl_fn(

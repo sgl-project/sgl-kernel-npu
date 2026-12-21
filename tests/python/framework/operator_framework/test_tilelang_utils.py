@@ -44,7 +44,9 @@ def test_arch35_probe_checks_all_prerequisites(package_factory, monkeypatch, tmp
     bisheng.parent.mkdir(parents=True)
     asc_simd_h.parent.mkdir(parents=True)
     bisheng.write_text("")
+    bisheng.chmod(0o755)
     ld_lld.write_text("")
+    ld_lld.chmod(0o755)
     asc_simd_h.write_text("")
 
     monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
@@ -73,10 +75,70 @@ def test_arch35_probe_checks_all_prerequisites(package_factory, monkeypatch, tmp
     )
     monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
 
+    # Non-executable compiler/linker candidates must be rejected (matching shutil.which)
+    bisheng.chmod(0o644)
+    tl_utils.clear_tilelang_availability_cache()
+    assert tl_utils.tilelang_available() is False
+    bisheng.chmod(0o755)
+
+    ld_lld.chmod(0o644)
+    tl_utils.clear_tilelang_availability_cache()
+    assert tl_utils.tilelang_available() is False
+    ld_lld.chmod(0o755)
+
     # Removing asc_simd.h (e.g. CANN 9.1) disables arch35 TileLang cleanly
     asc_simd_h.unlink()
     tl_utils.clear_tilelang_availability_cache()
     assert tl_utils.tilelang_available() is False
+
+
+def test_skip_helpers_require_matching_generation(package_factory, monkeypatch):
+    """TileLang skip helpers must skip when a toolchain is installed on the wrong arch."""
+    from tests.python.utils.common import (
+        skip_unless_tilelang_available,
+        skip_unless_tilelang_npuir_available,
+    )
+
+    pkg = package_factory()
+    tl_utils = pkg.import_module("operators.utils.tilelang_utils")
+    generation_mod = pkg.generation
+
+    monkeypatch.setitem(
+        sys.modules, "sgl_kernel_npu.operators.utils.generation", generation_mod
+    )
+    monkeypatch.setitem(
+        sys.modules, "sgl_kernel_npu.operators.utils.tilelang_utils", tl_utils
+    )
+    monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
+    monkeypatch.setattr(tl_utils, "tilelang_available", lambda: True)
+    monkeypatch.setattr(tl_utils, "tilelang_npuir_available", lambda: True)
+
+    # arch22 runner with arch35 package and tools installed: arch35 mark must skip
+    monkeypatch.setattr(
+        generation_mod,
+        "get_hardware",
+        lambda: generation_mod.Hardware(2201, generation_mod.Generation.ARCH22),
+    )
+    assert skip_unless_tilelang_available().args == (True,)
+    assert skip_unless_tilelang_npuir_available().args == (False,)
+
+    # arch35 runner with arch22 NPUIR tools installed: arch22 mark must skip
+    monkeypatch.setattr(
+        generation_mod,
+        "get_hardware",
+        lambda: generation_mod.Hardware(3510, generation_mod.Generation.ARCH35),
+    )
+    assert skip_unless_tilelang_available().args == (False,)
+    assert skip_unless_tilelang_npuir_available().args == (True,)
+
+    # Hardware detection error: both skip helpers skip cleanly
+    monkeypatch.setattr(
+        generation_mod,
+        "get_hardware",
+        lambda: (_ for _ in ()).throw(generation_mod.HardwareDetectionError("no NPU")),
+    )
+    assert skip_unless_tilelang_available().args == (True,)
+    assert skip_unless_tilelang_npuir_available().args == (True,)
 
 
 def test_arch22_npuir_probe_checks_all_prerequisites(

@@ -3,7 +3,7 @@
 <div align="center">
 
 [![Platform](https://img.shields.io/badge/Platform-A2%20%7C%20A3%20%7C%20A5-blue)]()
-[![CANN](https://img.shields.io/badge/CANN-9.0.0%20%7C%209.1.0-green)]()
+[![CANN](https://img.shields.io/badge/CANN-9.1.0%20%7C%209.2.0-green)]()
 [![Python](https://img.shields.io/badge/Python-3.9%2B-yellow)]()
 
 English | [中文](#中文)
@@ -27,12 +27,12 @@ DeepEP-Ascend uses a **strategy-based architecture** that allows flexible select
 
 ### Software and Hardware
 
-Supported Hardware Models: Atlas A2, A3 (support CANN 9.0.0 and 9.1.0), and Atlas A5 (supports CANN 9.0.0 and 9.1.0; current A5 CI covers 9.1.0).
+Supported Hardware Models: Atlas A2, A3, and A5. CI validates CANN 9.1.0 and 9.2.0 on all three platforms. CANN 9.0.0 and earlier are no longer supported.
 
 Platform: aarch64/x86
 
 Supporting Software:
-- Driver Ascend HDK 25.1.RC1.1, CANN Community Edition 9.0.0 or 9.1.0, with firmware and dependencies matching the selected CANN release.
+- Driver (per platform): A2 HDK ≥ 25.3.RC1; A3 HDK > 25.5.1; A5 HDK > 25.6.RC3. CANN Community Edition 9.1.0 or 9.2.0, with firmware and dependencies matching the selected CANN release.
 - Python >= 3.9, Recommendation: Python 3.11
 - PyTorch >= 2.8.0, torch-npu >= 2.8.0
 
@@ -49,7 +49,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 2. Build DeepEP only
 
-The `deepep` target builds only DeepEP, skips unrelated modules such as the attention kernels, and automatically detects whether the current platform is A2, A3, or A5:
+The `deepep` target builds only DeepEP, skips unrelated modules such as the attention kernels, and automatically detects whether the current platform is A2, A3, A5, or A6:
 
 ```bash
 bash build.sh -a deepep
@@ -57,6 +57,7 @@ bash build.sh -a deepep
 
 The following explicit commands remain available when automatic detection is not desired:
 
+- **A6**: `bash build.sh -a deepep Ascend960`
 - **A5**: `bash build.sh -a deepep Ascend950`
 - **A3**: `bash build.sh -a deepep`
 - **A2**: `bash build.sh -a deepep2`
@@ -284,7 +285,7 @@ export DEEPEP_HYBRID_DEPLOYMENT=1
 
 #### A5
 
-- Supports CANN 9.0.0 and 9.1.0; current A5 CI validates 9.1.0.
+- Supports CANN 9.1.0 and 9.2.0; CI validates both.
 - Build with: `bash build.sh -a deepep Ascend950`.
 - Supports scalar FP8 per-token quantization (`quant_mode="pertoken_fp8_e4m3"`), MXFP8 per-block quantization, and MXFP4 per-block quantization in normal dispatch.
 
@@ -305,6 +306,10 @@ python3 tests/python/deepep/test_normal_and_low_latency.py --num-processes=8
 # Manual A2 dual-node test (CI disabled; see CI status below); set primary node IP first
 bash tests/python/deepep/run_test_internode.sh
 ```
+
+The FusedDeepMoe test detects the platform and defaults to INT8 on A3 and `fp8_e4m3` on A5. On A5, `--quant` accepts `fp8_e4m3`, `fp8_e5m2`, and `fp4_e2m1`.
+Set `--num-processes` to the number of NPUs to use and run with `--help` to see the platform options.
+Use `--num-token-jitter` for uneven input lengths and `--dst-ranks` to limit which ranks can receive tokens. On A5, `--single-source-rank` gives one rank a single input token and leaves the other ranks empty.
 
 ### DeepEP-Ascend Performance
 
@@ -332,7 +337,7 @@ We test low-latency kernels on A3 384 SuperPOD, following a typical DeepSeek-V3/
 
 ### CI coverage and A2 multi-node status
 
-- The [PR workflow](../../.github/workflows/pr-test-deepep-npu.yml) validates A2/A3 on CANN 9.0.0 and 9.1.0, and A5 on 9.1.0. The [daily workflow](../../.github/workflows/daily-build-test.yml) covers A2/A3 on 9.0.0 and 9.1.0.
+- The [PR workflow](../../.github/workflows/pr-test-deepep-npu.yml) validates A2/A3/A5 on CANN 9.1.0 and 9.2.0. The [daily workflow](../../.github/workflows/daily-build-test.yml) covers A2/A3 on 9.1.0 and 9.2.0.
 - CANN 8.5.0 runners were retired and its test matrices removed in August 2026. Compatibility with 8.5.0 is no longer verified.
 - **A2 multi-node CI has been disabled since September 2, 2026**. The node pool shrank from four to two nodes, leaving insufficient capacity for CI. The dedicated `a2-internode-test.yml` and daily `multi-node-internode` job were removed.
 - `test_internode_a2.py`, `run_test_internode.sh`, the reusable `internode.yml`, and hierarchical/non-hierarchical communication and HCCL tuning instructions remain available for manual validation and future restoration. They do not imply active A2 multi-node CI coverage.
@@ -371,12 +376,12 @@ DeepEP-Ascend 采用**策略式架构**，通过环境变量灵活选择通信�
 
 ### 软硬件配套说明
 
-硬件型号支持：Atlas A2、A3 系列产品能适配 CANN 9.0.0 和 9.1.0，Atlas A5 适配 CANN 9.0.0 和 9.1.0（当前 A5 CI 验证 9.1.0）。
+硬件型号支持：Atlas A2、A3、A5。CI 在三个平台上均验证 CANN 9.1.0 和 9.2.0。不再支持 CANN 9.0.0 及其以前版本。
 
 平台：aarch64/x86
 
 配套软件：
-- 驱动 Ascend HDK 25.1.RC1.1、CANN 社区版 9.0.0 或 9.1.0，并安装与所选版本配套的固件和依赖。
+- 驱动（按平台）：A2 HDK ≥ 25.3.RC1；A3 HDK > 25.5.1；A5 HDK > 25.6.RC3。CANN 社区版 9.1.0 或 9.2.0，并安装与所选版本配套的固件和依赖。
 - Python >= 3.9，推荐 Python 3.11
 - PyTorch >= 2.8.0, torch-npu >= 2.8.0
 
@@ -394,7 +399,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 2、仅构建 DeepEP
 
-`deepep` target 仅构建 DeepEP，跳过 attentions 等无关模块，并自动识别当前平台是 A2、A3 还是 A5：
+`deepep` target 仅构建 DeepEP，跳过 attentions 等无关模块，并自动识别当前平台是 A2、A3、A5 还是 A6：
 
 ```bash
 bash build.sh -a deepep
@@ -402,6 +407,7 @@ bash build.sh -a deepep
 
 不使用自动识别时，仍可使用以下显式命令：
 
+- **A6**：`bash build.sh -a deepep Ascend960`
 - **A5**：`bash build.sh -a deepep Ascend950`
 - **A3**：`bash build.sh -a deepep Ascend910_9382`
 - **A2**：`bash build.sh -a deepep Ascend910B1`
@@ -460,7 +466,7 @@ DeepEP-Ascend 采用**策略式架构**，通信实现被抽象为可互换的�
 | `DEEP_USE_MODE=alltoall` | `AlltoAllNormalCommStrategy`（torch.distributed alltoallv） | `AllToAllLowLatencyCommStrategy`（torch.distributed alltoall） |
 | `DEEP_USE_MODE=ops` | `DefaultNormalCommStrategy`（deep_ep_cpp 自定义算子） | `OpsLowLatencyCommStrategy`（torch_npu 算子） |
 
-> **注意**：无效配置（如 `DEEP_USE_MODE=error`）会抛出 `ValueError`, A5 + cann9.0.0场景下不支持low-latency模式选择alltoall策略。
+> **注意**：无效配置（如 `DEEP_USE_MODE=error`）会抛出 `ValueError`。
 
 ### API 总览
 
@@ -545,7 +551,7 @@ normal_dispatch 量化模式（通过 `quant_mode` 参数指定）：
 - A5 权重与 scale 均为非空 TensorList，统一采用逐专家或单 Tensor 堆叠布局；scale 均为 ND `torch.float8_e8m0fnu`。调用方准备 CANN 所需的布局和存储格式，不能直接复用 `FUSED_DEEP_MOE` 的权重。
 - `l1_bias` / `l2_bias` 用于 A3 MegaMoe 的 A8W4-INT 补偿。A8W4-FP 的两层 packed FP4 权重均须使用 FRACTAL_NZ_C0_32 格式。
 
-MegaMoe 测试统一使用 `tests/python/deepep/test_mega_moe.py`：原有 A3 W4A8/W8A8 参数保持不变。A5 验收 SiTU 和 `mx_fp8_e4m3`、`mx_fp8_e5m2`、`mx_fp4_e2m1`、`mx_fp8_e4m3_w4`，四种模式分别启动，不要求 top-k=16、专家总数 1024、hidden=8192 的边界用例。DeepEP A5 `FUSED_DEEP_MOE` 的性能仍在 `tests/python/deepep/test_fused_deep_moe_a5.py` 中测量。
+MegaMoe 测试统一使用 `tests/python/deepep/test_mega_moe.py`：原有 A3 W4A8/W8A8 参数保持不变。A5 验收 SiTU 和 `mx_fp8_e4m3`、`mx_fp8_e5m2`、`mx_fp4_e2m1`、`mx_fp8_e4m3_w4`，四种模式分别启动，不要求 top-k=16、专家总数 1024、hidden=8192 的边界用例。
 
 如果要使用 `FuseMode.MEGA_MOE`，需要安装或暴露 `cann_ops_transformer`。缺少该依赖时，
 只有使用该模式的调用会报错，DeepEP 模式不受影响。
@@ -612,7 +618,7 @@ export DEEPEP_HYBRID_DEPLOYMENT=1
 
 #### A5
 
-- 适配 CANN 9.0.0 和 9.1.0（当前 A5 CI 验证 9.1.0）。
+- 适配 CANN 9.1.0 和 9.2.0（CI 均验证）。
 - 构建命令：`bash build.sh -a deepep Ascend950`。
 - 支持 scalar FP8 per-token 量化（`quant_mode="pertoken_fp8_e4m3"`）、MXFP8 per-block 量化和 MXFP4 per-block 量化（normal dispatch）。
 
@@ -634,9 +640,13 @@ python3 tests/python/deepep/test_normal_and_low_latency.py --num-processes=8
 bash tests/python/deepep/run_test_internode.sh
 ```
 
+FusedDeepMoe 测试自动识别平台，A3 默认使用 INT8，A5 默认使用 `fp8_e4m3`。A5 可通过 `--quant` 选择 `fp8_e4m3`、`fp8_e5m2` 或 `fp4_e2m1`。
+`--num-processes` 指定使用的 NPU 数量，`--help` 查看当前平台的参数。
+`--num-token-jitter` 用于测试各 rank 输入长度不一致的场景，`--dst-ranks` 限制可接收 token 的 rank。A5 的 `--single-source-rank` 让指定 rank 有一个输入 token，其余 rank 的输入为空。
+
 ### CI 覆盖范围与 A2 多机状态
 
-- [PR 工作流](../../.github/workflows/pr-test-deepep-npu.yml) 在 A2/A3 上验证 CANN 9.0.0、9.1.0，在 A5 上验证 9.1.0；[每日工作流](../../.github/workflows/daily-build-test.yml) 覆盖 A2/A3 的 9.0.0、9.1.0。
+- [PR 工作流](../../.github/workflows/pr-test-deepep-npu.yml) 在 A2/A3/A5 上验证 CANN 9.1.0、9.2.0；[每日工作流](../../.github/workflows/daily-build-test.yml) 覆盖 A2/A3 的 9.1.0、9.2.0。
 - CANN 8.5.0 runner 已下线，测试矩阵于 2026 年 8 月移除，不再验证 8.5.0 的兼容性。
 - **A2 多机 CI 自 2026-09-02 起停用**。节点池从 4 个缩减为 2 个，资源不足以支撑 CI，已删除独立的 `a2-internode-test.yml` 和每日流水线的 `multi-node-internode` job。
 - 保留 `test_internode_a2.py`、`run_test_internode.sh`、可复用的 `internode.yml`，以及分层/不分层通信、HCCL 调优说明，供手动验证及后续恢复使用；这些资料不代表 A2 多机仍有 CI 覆盖。

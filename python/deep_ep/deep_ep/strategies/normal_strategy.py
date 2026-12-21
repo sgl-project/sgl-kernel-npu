@@ -582,6 +582,10 @@ class AlltoAllNormalCommStrategy(NormalEPCommStrategy):
         """Dispatch using alltoall (for internode and intranode)"""
 
         layout = self._alltoall_layout
+        if layout is None:
+            raise RuntimeError(
+                "alltoall layout is not initialized, call get_dispatch_layout before dispatch."
+            )
         num_local_experts = layout["num_local_experts"]
         input_splits = layout["input_splits"]
         output_splits = layout["output_splits"]

@@ -80,7 +80,13 @@ static ge::graphStatus InferShape(gert::InferShapeContext *context)
     if (isShareExpert) {
         recvCountOutShape->SetDim(0, epRankSize);
     } else {
-        recvCountOutShape->SetDim(0, epRankSize * (moeExpertNum / (epRankSize - sharedExpertRankNum)));
+        int64_t recvCount = static_cast<int64_t>(epRankSize) * (static_cast<int64_t>(moeExpertNum) /
+                                                                static_cast<int64_t>(epRankSize - sharedExpertRankNum));
+        OPS_ERR_IF(recvCount < 0 || recvCount > static_cast<int64_t>(UINT32_MAX),
+                   OPS_LOG_E(nodeName, "recvCount is invalid, must be in [0, %ld], but got %ld.",
+                             static_cast<int64_t>(UINT32_MAX), recvCount),
+                   return ge::GRAPH_FAILED);
+        recvCountOutShape->SetDim(0, recvCount);
     }
 
     return GRAPH_SUCCESS;

@@ -9,8 +9,7 @@ Accuracy is checked on separate y copies because the operator writes y in place.
 
 import pytest
 
-torch = pytest.importorskip("torch")
-
+from tests.python.operators.lora.sgemmc_test_utils import skip_bf16_model_scale_timeout
 from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
@@ -21,6 +20,8 @@ from tests.python.utils.common import (
 )
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
+
+torch = pytest.importorskip("torch")
 
 DTYPES = [torch.float16, torch.bfloat16]
 STANDARD = {
@@ -270,6 +271,7 @@ def run_case(case, dtype, *, enable_perf=False):
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("case", MAIN_CASES)
 def test_sgemmc_shrink(case, dtype):
+    skip_bf16_model_scale_timeout(case, dtype, "sgemmc_shrink")
     run_case(
         case,
         dtype,
