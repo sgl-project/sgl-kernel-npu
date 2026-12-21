@@ -305,8 +305,7 @@ def _direct_window_layout_kernel(
         if HAS_LIVE:
             is_live = tl.load(live_ptr + row64 * LS) != 0
             valid = valid & is_live
-        # Guard modulo against negative positions so C/Python remainder never diverges.
-        seen_mod = tl.where(valid, seen % CAPACITY, 0)
+        seen_mod = tl.maximum(seen, 0) % CAPACITY
         tl.store(
             indices_ptr + row64 * WINDOW + lookback,
             tl.where(valid, seen_mod, -1).to(tl.int32),
