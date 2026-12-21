@@ -9,11 +9,8 @@ from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
-with patch.object(
-    sys,
-    "path",
-    [str(Path(__file__).resolve().parents[3] / ".github/scripts"), *sys.path],
-):
+SCRIPTS = str(Path(__file__).resolve().parents[3] / ".github/scripts")
+with patch.object(sys, "path", [SCRIPTS, *sys.path]):
     import third_party_refresh_targets as planner
 
 OLD, NEW = "a" * 40, "b" * 40
@@ -111,6 +108,8 @@ class RefreshTargetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             planner.affected(ALL, "--help", NEW)
 
+    # site_config imports third_party_activation lazily when active locks are set.
+    @patch.object(sys, "path", [SCRIPTS, *sys.path])
     def test_manual_only_explicitly_enabled_valid_targets(self):
         enabled = {
             "auto_refresh": True,
