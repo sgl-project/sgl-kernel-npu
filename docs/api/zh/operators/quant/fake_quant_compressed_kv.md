@@ -4,8 +4,8 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` / `auto` | 待验证 | 待验证 |
-| `torch_native` | 待验证 | 待验证 |
+| `triton` / `auto` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数原型
 
@@ -50,7 +50,7 @@ y = s * E2M1_RNE(clamp(x / s, -6, 6))
 
 ## torch_native
 
-使用设备上的 PyTorch 运算逐步计算，按 E2M1 各区间的间距舍入，分别处理 K 和 V。
+在 arch35 上，PyTorch 将缩放因子直接转换为 E4M3FN，再转回 FP32。在 arch22 上，使用 FP32 模拟 E4M3FN 舍入。使用设备上的 PyTorch 运算逐步计算，按 E2M1 各区间的间距舍入，分别处理 K 和 V。
 
 ## 调用示例
 

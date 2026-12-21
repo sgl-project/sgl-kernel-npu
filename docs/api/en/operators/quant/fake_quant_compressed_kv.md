@@ -4,8 +4,8 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` / `auto` | Pending verification | Pending verification |
-| `torch_native` | Pending verification | Pending verification |
+| `triton` / `auto` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Signature
 
@@ -50,7 +50,7 @@ Emulate E4M3FN rounding in FP32, compare against scaled E2M1 midpoints and dequa
 
 ## torch_native
 
-Use device-local PyTorch operations and round by the E2M1 interval spacing. K and V are processed separately.
+On arch35, PyTorch casts each scale to E4M3FN and back to FP32. On arch22, it emulates E4M3FN rounding in FP32. Use device-local PyTorch operations and round by the E2M1 interval spacing. K and V are processed separately.
 
 ## Example
 
