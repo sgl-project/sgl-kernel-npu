@@ -31,6 +31,8 @@ def move_intermediate_cache(
 
 Copies each selected speculative snapshot into the persistent SSM cache across all layers. Requests with a negative last step leave their destination untouched. Within each head this interface copies physical contiguous V*K storage; use move_intermediate_cache_kda for a logically transposed destination.
 
+When the batch leaves vector cores available, Triton distributes each request's layers across multiple programs. Each program copies a disjoint set of layers. Larger batches use one program per request.
+
 ## Parameters and return value
 
 All tensors must be on the same NPU device.

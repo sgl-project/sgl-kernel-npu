@@ -24,8 +24,8 @@
   } while (false)
 
 namespace CANNUtils {
-static void cann_mem_create(aclrtDrvMemHandle *alloc_handle, size_t size,
-                            int device) {
+static size_t cann_mem_create(aclrtDrvMemHandle *alloc_handle, size_t size,
+                              int device) {
   aclrtPhysicalMemProp prop = {};
   prop.allocationType = ACL_MEM_ALLOCATION_TYPE_PINNED;
   prop.location.type = ACL_MEM_LOCATION_TYPE_DEVICE;
@@ -33,8 +33,28 @@ static void cann_mem_create(aclrtDrvMemHandle *alloc_handle, size_t size,
   prop.memAttr = ACL_HBM_MEM_HUGE;
   prop.reserve = 0;
   prop.handleType = ACL_MEM_HANDLE_TYPE_NONE;
-  aclError ret = aclrtMallocPhysical(alloc_handle, size, &prop, 0);
+
+  // aclrtMallocPhysical / aclrtReserveMemAddress / aclrtMapMem all require
+  // sizes aligned to the allocation granularity (2 MiB on Ascend HBM).
+  // Small allocations (e.g. 32 B) otherwise fail with
+  // ACL_ERROR_RT_DRV_INTERNAL_ERROR (507899).
+  size_t granularity = 0;
+  aclError gran_ret = aclrtMemGetAllocationGranularity(
+      &prop, ACL_RT_MEM_ALLOC_GRANULARITY_MINIMUM, &granularity);
+  if (gran_ret != ACL_SUCCESS || granularity == 0) {
+    granularity = 2 * 1024 * 1024;
+  }
+  size_t aligned_size = ((size + granularity - 1) / granularity) * granularity;
+
+  aclError ret = aclrtMallocPhysical(alloc_handle, aligned_size, &prop, 0);
+  if (ret != ACL_SUCCESS) {
+    std::cerr << "[torch_memory_saver.cpp] aclrtMallocPhysical failed"
+              << " ret=" << ret << " size=" << size
+              << " aligned_size=" << aligned_size << " device=" << device
+              << " granularity=" << granularity << std::endl;
+  }
   SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtMallocPhysical failed");
+  return aligned_size;
 }
 
 static int cann_ctx_get_device() {

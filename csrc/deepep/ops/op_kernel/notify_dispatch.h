@@ -55,6 +55,9 @@ public:
     __aicore__ inline void Init(KERNELS_ARGS_FUN_ALL2ALL())
     {
         InitSmallFullMesh(KERNELS_ARGS_CALL_ALL2ALL());
+        if (localRankSize <= 0 || localRankSize > rankSize) {
+            localRankSize = rankSize;
+        }
         nodeNum = rankSize / localRankSize;
         localRankId = rank % localRankSize;
         localNodeId = rank / localRankSize;
@@ -316,6 +319,9 @@ private:
         __ubuf__ T *inputUB = (__ubuf__ T *)get_imm(96);
         int32_t copyOffset = blockIdx * rankNumPerCore;
         copyLen = rankSize - copyOffset < rankNumPerCore ? rankSize - copyOffset : rankNumPerCore;
+        if (copyLen > MAX_RANK_PER_CORE) {
+            copyLen = MAX_RANK_PER_CORE;
+        }
         if (copyLen > 0) {
             int checkRank[MAX_RANK_PER_CORE];
             for (int i = copyOffset; i < copyOffset + copyLen; ++i) {
@@ -904,7 +910,7 @@ private:
 template <typename T>
 __aicore__ inline int64_t NotifyDispatch<T>::GetDataCount(const int64_t dataLen, const int64_t useBlockNum)
 {
-    return dataLen / useBlockNum;
+    return useBlockNum > 0 ? dataLen / useBlockNum : 0;
 }
 
 template <typename T>

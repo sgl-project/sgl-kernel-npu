@@ -32,7 +32,7 @@ $$
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | `H > 0`；Triton 要求连续的 NPU tensor，且 `H` 为 2 的幂。 |
+| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | `H > 0`；Triton 要求连续的 NPU tensor。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述 |
@@ -44,7 +44,7 @@ $$
 ## triton 后端
 
 - 使用 `l1_norm_kernel`，按行求和并归一化，写入 FP32 输出。
-- 使用 `tl.arange(0, H)`，需要 2 的幂宽度。
+- 单测覆盖了每个 token 选 10 个或 13 个专家的情况，验证了所选专家数不是 2 的幂时，权重归一化也能正确计算。两组测试在 arch22 和 arch35 上均已通过。
 
 ## torch_native 后端
 

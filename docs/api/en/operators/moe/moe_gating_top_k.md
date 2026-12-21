@@ -19,7 +19,7 @@ def moe_gating_top_k(x, k, *, bias=None, input_ids=None, tid2eid=None, k_group=1
     ...
 ```
 
-`auto` selects the initialized SDK production path: original bindings on CANN 9.1, released bindings on CANN 9.2. Execution failures never trigger another backend.
+`auto` selects `cann_recipes_infer_cann910` on CANN 9.1 and `cann_ops_transformers_cann920` on CANN 9.2 and 9.3. Execution failures never trigger another backend.
 
 ## Description
 
@@ -56,7 +56,7 @@ Score with softmax/sigmoid/sqrt-softplus; bias affects selection but not gathere
 
 ## cann_ops_transformers_cann920
 
-Uses the CANN 9.2 binding and rejects a different initialized SDK. `auto` dispatches by the cached SDK version. A5 KV reader/writer formats are derived from the same version before allocation; each operator requires only its own binding.
+Calls `torch.ops.npu.npu_moe_gating_top_k` on CANN 9.2.x and 9.3.x. Other SDK versions are rejected.
 
 ## cann_recipes_infer_cann910
 

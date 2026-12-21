@@ -33,8 +33,8 @@ def _validate(x, weight, dilation, single_token):
     if not isinstance(single_token, bool):
         raise ValueError("single_token must be a bool")
     width = x.shape[2] - 9
-    if width not in (1, 2, 3, 4) or (single_token and width != 1):
-        raise ValueError("PLE requires W in 1..4; single_token=True requires W=1")
+    if not 1 <= width <= 8 or (single_token and width != 1):
+        raise ValueError("PLE requires W in 1..8 and single_token=True requires W=1")
     return width
 
 
@@ -42,19 +42,27 @@ def launch_info(x, weight, dilation, *, single_token=False):
     """Validate depthwise convolution inputs and choose the channel tile.
 
     x is [B,10240,9+W] and weight is [10240,1,4], contiguous on the same
-    NPU with matching BF16 or FP16 dtype. Dilation is 3 and W is 1..4.
+    NPU with matching BF16 or FP16 dtype. Dilation is 3 and W is 1..8.
     The caller supplies nine history positions followed by W new tokens.
     For example, input [B,10240,13] produces output [B,4,10240].
     single_token=True requires W=1 and returns [B,10240].
 
     All supported shapes use the same FP32-accumulating Triton kernel.
-    W=1 uses 512/1024-channel tiles for B=1/B>1; W=2..4 uses 256/512.
-    Smaller tiles limit temporary storage when computing several tokens.
+    Channel tiles for B=1 and B>1 are 512 and 1024 for W=1, 256 and 512
+    for W=2..4, and 128 and 256 for W=5..8.
     Empty batches launch no kernel. State updates and SiLU stay in the caller.
     """
     width = _validate(x, weight, dilation, single_token)
     b, c, t = x.shape
-    block = (512 if b == 1 else 1024) if width == 1 else (256 if b == 1 else 512)
+    if width == 1:
+        block = 512 if b == 1 else 1024
+    elif width <= 4:
+        block = 256 if b == 1 else 512
+    else:
+        # W=8 needs 17 input positions per channel. Halving the channel
+        # tile keeps the padded input load within the W=4 bound and
+        # limits the number of live accumulators in the unrolled loop.
+        block = 128 if b == 1 else 256
     # Input span plus the padded tile load bounds all relative int32 offsets.
     # Output span B*W*C is smaller; storage offsets are part of the base pointer.
     if b * c * t + triton.next_power_of_2(block * t) >= 2**31:

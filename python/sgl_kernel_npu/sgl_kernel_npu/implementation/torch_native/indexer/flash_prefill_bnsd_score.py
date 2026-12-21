@@ -10,6 +10,15 @@ the same way without importing the legacy module.
 import torch
 
 
+def _checked_prefill_max_blocks(cu, lens, page_size):
+    """Validate each request using the same lengths as the reference loop."""
+    for i, seq_len in enumerate(lens):
+        q_len = cu[i + 1] - cu[i]
+        if q_len > seq_len:
+            raise ValueError(f"request {i}: q_len={q_len} exceeds seq_len={seq_len}")
+    return (max(lens) + page_size - 1) // page_size
+
+
 # Copied from indexer/flash_block_score_prefill.py; keep byte-identical.
 def _build_qblock_mappings(
     cu_seqlens: torch.Tensor,
@@ -98,9 +107,11 @@ def flash_prefill_bnsd_score(
     assert score_type in ("max", "lse"), f"unsupported score_type: {score_type!r}"
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
-    max_blocks = max_seqblock_k
     device = q.device
+    cu = cu_seqlens.to(device=device, dtype=torch.long).tolist()
+    lens = seq_lens.to(device=device, dtype=torch.long).tolist()
+    max_seqblock_k = _checked_prefill_max_blocks(cu, lens, page_size)
+    max_blocks = max_seqblock_k
 
     if qblock_mappings is None:
         (
@@ -142,8 +153,6 @@ def flash_prefill_bnsd_score(
         dtype=torch.float32,
     )
 
-    cu = cu_seqlens.to(device=device, dtype=torch.long).tolist()
-    lens = seq_lens.to(device=device, dtype=torch.long).tolist()
     # Query-block rows of one request are consecutive and start at qb_to_qblock == 0.
     first_row = [i for i, local in enumerate(qb_to_qblock.tolist()) if local == 0]
     active = [r for r in range(len(lens)) if cu[r + 1] > cu[r]]
@@ -157,7 +166,9 @@ def flash_prefill_bnsd_score(
         queries = q_end - q_start
         q_rows = q[q_start:q_end].to(torch.float32)
         q_rows = q_rows.reshape(queries, num_idx_heads, head_dim)
-        q_pos = torch.arange(q_start, q_end, device=device, dtype=torch.long)
+        q_pos = torch.arange(
+            seq_len - queries, seq_len, device=device, dtype=torch.long
+        )
         for b in range(num_blocks):
             keys = k_cache_bnsd[block_table[row, b].to(torch.long)]
             keys = keys.to(torch.float32)  # [page_size, num_kv_heads, head_dim]

@@ -23,6 +23,7 @@ def layer_norm_fwd(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
+    return_stats=True,
     *,
     impl="auto",
 ):
@@ -33,18 +34,23 @@ def layer_norm_fwd(
 
 ## Description
 
-Applies LayerNorm or RMSNorm to each group of each input row, with affine transformation and optional SiLU gating. For input `[M, N]`, the group width is `H = group_size` and the number of groups is `G = N // H`. An omitted group width uses `H = N`.
+Applies LayerNorm or RMSNorm to each group of each input row, with affine transformation and optional sigmoid or SiLU gating. For input `[M, N]`, the group width is `H = group_size` and the number of groups is `G = N // H`. An omitted group width uses `H = N`.
 
-If `z` is provided and `norm_before_gate=False`, first set `u = x * SiLU(z)`; otherwise set `u = x`. Each group then uses the following calculation:
+If `z` is provided and `norm_before_gate=False`, first set `u = x * gate(z)`; otherwise set `u = x`. Each group then uses the following calculation:
 
 | Mode | Statistics and normalization |
 | --- | --- |
 | LayerNorm | `mean = mean(u)`, `rstd = 1 / sqrt(mean((u - mean) ** 2) + eps)`, `normalized = (u - mean) * rstd` |
 | RMSNorm | `rstd = 1 / sqrt(mean(u ** 2) + eps)`, `normalized = u * rstd`; no mean tensor is returned |
 
-The normalized values are multiplied by `weight` and added to the optional `bias`. If `z` is provided and `norm_before_gate=True`, multiply the affine output by `SiLU(z)`. SiLU is `z * sigmoid(z)`.
+The normalized values are multiplied by `weight` and added to the optional `bias`. If `z` is provided and `norm_before_gate=True`, multiply the affine output by `gate(z)`.
 
-`activation` is a compatibility argument that currently does not select an implementation branch. Passing a different string does not change the gate function.
+For `activation="sigmoid"`, the gate is `sigmoid(z)`. The default and `"swish"` use SiLU, which is `z * sigmoid(z)`. With no `z`, the operation only normalizes and applies the affine transform.
+
+With sigmoid gating, both backends round an intermediate value before continuing in FP32:
+
+- `norm_before_gate=False`: round `x * sigmoid(z)` to `x.dtype` before computing the normalization statistics.
+- `norm_before_gate=True`: round the affine output to the output dtype (`out.dtype` if supplied, otherwise `x.dtype`) before multiplying by `sigmoid(z)`.
 
 ## Parameters and return values
 
@@ -59,8 +65,11 @@ The normalized values are multiplied by `weight` and added to the optional `bias
 | `group_size` | `int` or `None` | — | — | `None` | Positive divisor of N. None selects N. Must not exceed `65536 // x.element_size()`. |
 | `norm_before_gate` | `bool` | — | — | `True` | True gates after normalization and affine transformation; False normalizes the gated input. |
 | `is_rms_norm` | `bool` | — | — | `False` | False selects LayerNorm; True selects RMSNorm. |
-| `activation` | `str` or `None` | — | — | `None` | Compatibility argument, currently ignored. Gating always uses SiLU. |
+| `activation` | `str` or `None` | — | — | `None` | Use `"sigmoid"` for sigmoid gating. Other values use SiLU when z is provided. |
+| `return_stats` | `bool` | — | — | `True` | Set to `False` to skip allocating and writing the statistics. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"` or `"torch_native"`. |
+
+When `return_stats=False`, both `mean` and `rstd` are `None`.
 
 Returns `(out, mean, rstd)`:
 
@@ -68,7 +77,7 @@ Returns `(out, mean, rstd)`:
 | --- | --- | --- | --- | --- |
 | `out` | `torch.Tensor` | `[M, N]` | `x.dtype` by default; a supplied buffer uses `out.dtype` | Normalized and optionally gated output on x's device. |
 | `mean` | `torch.Tensor` or `None` | `[G * M]` or — | `torch.float32` or — | Per-group means for LayerNorm; None for RMSNorm. |
-| `rstd` | `torch.Tensor` | `[G * M]` | `torch.float32` | Per-group reciprocal standard deviations or reciprocal root mean squares. |
+| `rstd` | `torch.Tensor` or `None` | `[G * M]` or — | `torch.float32` or — | Per-group reciprocal standard deviations or reciprocal root mean squares. |
 
 Statistics use flattened group-major order: group g, row m is stored at `g * M + m`. Use `stats.view(G, M)` to inspect this layout. The public function performs shape, stride, grouping and group-width checks. It does not make contiguous copies or add dtype or device checks. Callers must provide suitable devices and dtypes. When out is omitted, x, weight, bias and z are read-only.
 
@@ -115,6 +124,14 @@ reference, _, _ = layer_norm_fwd(
     z=z, group_size=32, is_rms_norm=True,
     impl="torch_native",
 )
+
+# Apply sigmoid after RMSNorm and return only the output.
+inference, mean, rstd = layer_norm_fwd(
+    x, weight, None, 1e-5,
+    z=z, group_size=32, is_rms_norm=True,
+    activation="sigmoid", return_stats=False,
+)
+assert mean is None and rstd is None
 
 # Default LayerNorm returns mean and rstd; auto currently selects Triton.
 ln_output, ln_mean, ln_rstd = layer_norm_fwd(x, weight, None, 1e-5)

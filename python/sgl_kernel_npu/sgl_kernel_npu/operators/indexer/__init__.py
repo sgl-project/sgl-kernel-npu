@@ -5,17 +5,26 @@ from .expand_kpool_group_and_tail_to_topk import expand_kpool_group_and_tail_to_
 from .flash_decode_bnsd_with_topk_idx import flash_decode_bnsd_with_topk_idx
 from .flash_prefill_bnsd_indexer import flash_prefill_bnsd_indexer
 from .flash_prefill_bnsd_with_topk_idx import flash_prefill_bnsd_with_topk_idx
+from .fused_indexer_k_norm_rope_hadamard_quant import (
+    fused_indexer_k_norm_rope_hadamard_quant,
+)
+from .fused_indexer_q_rope_hadamard_quant import fused_indexer_q_rope_hadamard_quant
 from .fused_lightning_indexer_manage import fused_lightning_indexer_manage
 from .fused_prepare_lim_metadata import fused_prepare_lim_metadata
+from .fused_quant_lightning_indexer_manage_full_visible import (
+    fused_quant_lightning_indexer_manage_full_visible,
+)
 from .indexer_prologue_k_dsl import indexer_prologue_k_dsl
 from .kpool_indexer_prepare_decode_input import kpool_indexer_prepare_decode_input
 from .lightning_indexer import lightning_indexer
+from .lightning_indexer_ratio4_prefill import lightning_indexer_ratio4_prefill
 from .lightning_indexer_v2 import lightning_indexer_v2
 from .lightning_indexer_v2_metadata import lightning_indexer_v2_metadata
 from .mlp_lightning_indexer import mlp_lightning_indexer
 from .pack_pool_key_indexer_indices import pack_pool_key_indexer_indices
 from .pool_key_indexer import pool_key_indexer
 from .prepare_pool_key_indexer_inputs import prepare_pool_key_indexer_inputs
+from .qsa_compress_group_slots import qsa_compress_group_slots
 from .qsa_expansion import expand_qsa_blocks
 from .qsa_mqa import qsa_mqa_packed, qsa_mqa_paged
 from .qsa_topk import qsa_topk
@@ -34,6 +43,7 @@ from .sparse_lightning_indexer import sparse_lightning_indexer
 
 __all__ = [
     "lightning_indexer",
+    "lightning_indexer_ratio4_prefill",
     "lightning_indexer_v2",
     "lightning_indexer_v2_metadata",
     "sparse_lightning_indexer",
@@ -42,11 +52,14 @@ __all__ = [
     "expand_causal_seqlens",
     "expand_kpool_group_and_tail_to_topk",
     "flash_decode_bnsd_with_topk_idx",
+    "fused_indexer_k_norm_rope_hadamard_quant",
+    "fused_indexer_q_rope_hadamard_quant",
     "indexer_prologue_k_dsl",
     "fused_lightning_indexer_manage",
     "flash_prefill_bnsd_indexer",
     "flash_prefill_bnsd_with_topk_idx",
     "fused_prepare_lim_metadata",
+    "fused_quant_lightning_indexer_manage_full_visible",
     "kpool_indexer_prepare_decode_input",
     "pack_pool_key_indexer_indices",
     "pool_key_indexer",
@@ -59,6 +72,7 @@ __all__ = [
     "quant_lightning_indexer_metadata",
     "get_quant_lightning_indexer_metadata_size",
     "quant_lightning_indexer",
+    "qsa_compress_group_slots",
     "qsa_mqa_packed",
     "qsa_mqa_paged",
     "qsa_topk",
