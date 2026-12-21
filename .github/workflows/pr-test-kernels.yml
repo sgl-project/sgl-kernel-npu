@@ -178,10 +178,10 @@ jobs:
       fail-fast: false
       matrix:
         npu_hardware: [a3, '950']
-        # CANN 版本矩阵：与上游 sglang 保持一致，当前只出 9.2.0 镜像。
-        # 将来发布新镜像（如 9.3.0）时在此追加即可，例如 ['9.2.0', '9.3.0']，
-        # 其余 job 通过 YAML 锚点 *cann_versions 引用同一份列表。
-        cann_version: &cann_versions ['9.2.0']
+        # CANN 版本矩阵：与上游 sglang 保持一致。
+        # 9.3.0 先用日构建镜像（tag 映射见 pr-build-kernel-wheel.yml / pr-test-kernel-group.yml），
+        # 正式版镜像发布后另提 PR 替换；其余 job 通过 YAML 锚点 *cann_versions 引用同一份列表。
+        cann_version: &cann_versions ['9.2.0', '9.3.0']
     uses: ./.github/workflows/pr-build-kernel-wheel.yml
     with:
       cann_version: ${{ matrix.cann_version }}
@@ -203,6 +203,7 @@ jobs:
       timeout_minutes: 240
       skip_tests: |
         9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
+        9.3.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
 
   test-batch-invariant-ops:
     needs: [get-changed-files, build-kernel-wheel]
