@@ -6,7 +6,7 @@ SGLang-Kernel-NPU 为 [SGLang](https://github.com/sgl-project/sglang) 提供 NPU
 
 ## 构建并安装算子 wheel
 
-构建 `sgl-kernel-npu` 使用**仓库根目录的 `setup.py`**。在 Linux 上进入仓库根目录，准备 CANN 开发工具包、支持 C++17 的编译器、CMake 3.20 或更新版本，以及已安装配套 PyTorch 和 `torch_npu` 的 Python 构建环境。下例使用常见的 CANN 安装路径，目标为 **arch 2201**。如果 wheel 用于 **arch 3510**，请将构建参数改为 `--arch-version 3510`。
+构建 `sgl-kernel-npu` 使用**仓库根目录的 `setup.py`**。在 Linux 上进入仓库根目录，准备 CANN 开发工具包、CMake 3.20 或更新版本，以及已安装配套 PyTorch 和 `torch_npu` 的 Python 构建环境。PyTorch 低于 2.14 时，Host 编译器须支持 C++17。PyTorch 2.14 或更新版本需要支持 C++20 的 Host 编译器。下例使用常见的 CANN 安装路径，目标为 **arch 2201**。如果 wheel 用于 **arch 3510**，请将构建参数改为 `--arch-version 3510`。
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh

@@ -1,6 +1,10 @@
 import pytest
 
 torch = pytest.importorskip("torch")
+pytest.importorskip("torch_npu")
+
+# Register the wheel's custom OPP paths before configure_npu initializes CANN.
+import sgl_kernel_npu  # noqa: F401
 
 from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
@@ -58,3 +62,33 @@ def test_mhc_pre_sinkhorn(tokens, hidden, dtype, hc_eps, norm_eps):
         and dtype == torch.bfloat16
         and hc_eps == 1e-6,
     )
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
+def test_mhc_pre_sinkhorn_detaches_inference_inputs(monkeypatch, mode):
+    import importlib
+
+    module = importlib.import_module(
+        "sgl_kernel_npu.operators.hyper_conn.mhc_pre_sinkhorn"
+    )
+    seen = {}
+    result = object()
+
+    def get_impl(op_name, impl):
+        def capture(*args):
+            seen["args"] = args
+            return result
+
+        return capture
+
+    monkeypatch.setattr(module, "get_impl_by_name", get_impl)
+    x = torch.zeros(2, 4, 8)
+    weights = [
+        torch.nn.Parameter(torch.zeros(shape)) for shape in ((24, 32), (3,), (24,))
+    ]
+    with getattr(torch, mode)():
+        out = module.mhc_pre_sinkhorn(x, *weights)
+    assert out is result
+    assert seen["args"][0] is x
+    assert all(not t.requires_grad for t in seen["args"][1:4])
