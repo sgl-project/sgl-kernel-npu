@@ -122,10 +122,25 @@ def test_deepep_refuses_unrecognized_chip():
     assert "Cannot determine the device type" in done.stdout + done.stderr
 
 
-@pytest.mark.parametrize("legacy_target", ["kernels", "attentions"])
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["kernels", "910"], "A2/A3: python3 setup.py --arch-version 2201"),
+        (
+            ["kernels", "Ascend950PR_9599"],
+            "Ascend 950: python3 setup.py --arch-version 3510",
+        ),
+        (["attentions"], "python3 setup.py --arch-version 2201"),
+    ],
+)
 @needs_posix_shell
-def test_removed_legacy_targets_are_rejected(legacy_target):
-    done = resolve_soc(legacy_target, chip="a3")
+def test_removed_targets_print_migration_command(args, expected):
+    done = subprocess.run(
+        ["bash", "build.sh", "-a", *args],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+    )
 
     assert done.returncode != 0
-    assert f"Invalid target '{legacy_target}'" in done.stdout + done.stderr
+    assert expected in done.stderr

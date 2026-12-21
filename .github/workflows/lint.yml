@@ -22,8 +22,7 @@ jobs:
       - name: Linting
         run: pre-commit run --all-files --show-diff-on-failure
 
-      # This suite exercises build.sh SoC dispatch without requiring an NPU.
-      - name: Build-target unit tests
+      - name: Test build targets and wheel contents on CPU
         run: |
-          uv pip install --system pytest
-          pytest -q tests/python/test_build_targets.py
+          uv pip install --system pytest setuptools wheel
+          pytest -q tests/python/test_build_targets.py tests/python/test_wheel_contents.py

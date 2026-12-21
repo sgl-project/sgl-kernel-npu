@@ -132,6 +132,16 @@ function configure_build_target()
         memory-saver )
             BUILD_MEMORY_SAVER_MODULE="ON"
             ;;
+        kernels )
+            die "The 'kernels' target was removed. Run one of these commands from the repository root:
+    A2/A3: python3 setup.py --arch-version 2201
+    Ascend 950: python3 setup.py --arch-version 3510"
+            ;;
+        attentions )
+            die "The 'attentions' operators are now in the main A2/A3 wheel.
+    Build it with: python3 setup.py --arch-version 2201
+    See docs/build.md#migrated-attentions-operators for the new Python APIs."
+            ;;
         * )
             die "Invalid target '$BUILD_TARGET'. Allowed values: all|deepep|deepep2|memory-saver"
             ;;
