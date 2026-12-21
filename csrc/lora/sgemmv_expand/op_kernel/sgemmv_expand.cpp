@@ -33,8 +33,10 @@ public:
     // Mask is used to control the elements that participate in computation in each iteration.
     static constexpr int32_t MASK_COUNT = NUM_BYTES_PER_REPEAT / sizeof(float);
     // Refer to numOutputElementsPerInputTile_ initialization for the constraints on the following constants.
-    static constexpr int32_t W_IN_TILE_NUM_ELEMENTS = 8192;
-    static constexpr int32_t Y_OUT_TILE_NUM_ELEMENTS = 4096;
+    static constexpr int32_t W_IN_TILE_NUM_ELEMENTS =
+        static_cast<int32_t>(optiling::SGEMMV_EXPAND_W_IN_TILE_NUM_ELEMENTS);
+    static constexpr int32_t Y_OUT_TILE_NUM_ELEMENTS =
+        static_cast<int32_t>(optiling::SGEMMV_EXPAND_Y_OUT_TILE_NUM_ELEMENTS);
     static constexpr int32_t BLOCK_REDUCE_NUM_REPEATS = W_IN_TILE_NUM_ELEMENTS / NUM_ELEMENTS_PER_REPEAT;
     // BlockReduceSum would generate(BLOCK_REDUCE_NUM_REPEATS * NUM_BLOCKS_PER_REPEAT)floats.
     // So need to read them all and apply PairReduceSum
@@ -61,7 +63,7 @@ public:
         maxLoRARank_ = maxLoRARank;
         sliceCount_ = sliceOffsetsSize - 1;
         outputFullDim_ = outputFullDim;
-        singleLoRAWeightLen_ = maxLoRARank_ * outputFullDim_;
+        singleLoRAWeightLen_ = optiling::ComputeSingleLoRAWeightLen(maxLoRARank_, outputFullDim_);
 
         xGm_.SetGlobalBuffer(reinterpret_cast<__gm__ X_T *>(x));
         wGm_.SetGlobalBuffer(reinterpret_cast<__gm__ W_T *>(weight));
@@ -101,7 +103,7 @@ public:
         int64_t requestBlock = 0;
         lora_common::BlockIterator blockIterator(seqLenGm_);
         for (int64_t idx = startIdx; idx < endIdx; idx++) {
-            yOffset_ = outputFullDim_ * idx + sliceOffset_;
+            yOffset_ = static_cast<uint64_t>(outputFullDim_) * static_cast<uint64_t>(idx) + sliceOffset_;
 
             requestBlock = blockIterator.GetBlockIdx(idx);
             if (requestBlock < 0) {
@@ -123,7 +125,8 @@ public:
                 reqInternalLoRARank_ = LORA_RANK_16;
             }
 
-            reqLoRAWeightOffset_ = reqLoRAIndex_ * singleLoRAWeightLen_ + sliceOffset_ * maxLoRARank_;
+            reqLoRAWeightOffset_ = optiling::ComputeReqLoRAWeightOffset(
+                static_cast<uint32_t>(reqLoRAIndex_), singleLoRAWeightLen_, sliceOffset_, maxLoRARank_);
 
             // Each compute iteration would generate not one, but several output elements.
             // Therefore, the following variable would determine how many output elements are calculated in each
@@ -185,12 +188,14 @@ private:
     __aicore__ inline void CopyInX(const int64_t idx)
     {
         AscendC::LocalTensor<X_T> xLocal = inQueueX_.AllocTensor<X_T>();
+        const uint64_t xOffset =
+            static_cast<uint64_t>(sliceCount_) * maxLoRARank_ * static_cast<uint64_t>(idx) +
+            static_cast<uint64_t>(static_cast<uint32_t>(reqLoRARank_)) * static_cast<uint32_t>(reqSlice_);
         if constexpr (std::is_same_v<X_T, float>) {
-            DataCopy(xLocal, xGm_[sliceCount_ * maxLoRARank_ * idx + reqLoRARank_ * reqSlice_], reqLoRARank_);
+            DataCopy(xLocal, xGm_[xOffset], reqLoRARank_);
         } else {
             uint16_t blockLen = static_cast<uint16_t>(reqLoRARank_ * sizeof(X_T));
-            DataCopyPad(xLocal, xGm_[sliceCount_ * maxLoRARank_ * idx + reqLoRARank_ * reqSlice_], {1, blockLen, 0, 0},
-                        {});
+            DataCopyPad(xLocal, xGm_[xOffset], {1, blockLen, 0, 0}, {});
         }
         inQueueX_.EnQue(xLocal);
         xLocal = inQueueX_.DeQue<X_T>();
@@ -222,7 +227,9 @@ private:
     __aicore__ inline void CopyInY(int32_t progress, int32_t numElements = Y_OUT_TILE_NUM_ELEMENTS)
     {
         AscendC::LocalTensor<Y_T> yInLocal = inQueueY_.AllocTensor<Y_T>();
-        DataCopy(yInLocal, yInGm_[yOffset_ + progress * Y_OUT_TILE_NUM_ELEMENTS], numElements);
+        DataCopy(yInLocal,
+                 yInGm_[yOffset_ + static_cast<uint64_t>(static_cast<uint32_t>(progress)) * Y_OUT_TILE_NUM_ELEMENTS],
+                 numElements);
         inQueueY_.EnQue(yInLocal);
     }
 
@@ -230,7 +237,8 @@ private:
     {
         AscendC::LocalTensor<W_T> wLocal = inQueueW_.AllocTensor<W_T>();
         DataCopy(wLocal,
-                 wGm_[reqLoRAWeightOffset_ + progress * (W_IN_TILE_NUM_ELEMENTS / reqInternalLoRARank_) * maxLoRARank_],
+                 wGm_[optiling::ComputeWeightTileOffset(reqLoRAWeightOffset_, static_cast<uint32_t>(progress),
+                                                        static_cast<uint32_t>(reqInternalLoRARank_), maxLoRARank_)],
                  {static_cast<uint16_t>(numElements / reqInternalLoRARank_),
                   static_cast<uint16_t>((reqLoRARank_ * sizeof(W_T) + DATA_VECTOR_BLOCK - 1) / DATA_VECTOR_BLOCK),
                   static_cast<uint16_t>((maxLoRARank_ - reqLoRARank_) * sizeof(W_T) / DATA_VECTOR_BLOCK), 0});
@@ -315,7 +323,8 @@ private:
     __aicore__ inline void CopyOut(int32_t progress, int32_t numElements = Y_OUT_TILE_NUM_ELEMENTS)
     {
         AscendC::LocalTensor<Y_T> yOutLocal = outQueueY_.DeQue<Y_T>();
-        DataCopy(yOutGm_[yOffset_ + progress * Y_OUT_TILE_NUM_ELEMENTS], yOutLocal, numElements);
+        DataCopy(yOutGm_[yOffset_ + static_cast<uint64_t>(static_cast<uint32_t>(progress)) * Y_OUT_TILE_NUM_ELEMENTS],
+                 yOutLocal, numElements);
         outQueueY_.FreeTensor(yOutLocal);
     }
 
@@ -340,7 +349,7 @@ private:
     uint32_t outputHiddenDim_;
     uint32_t sliceOffset_;
     uint32_t outputFullDim_;
-    uint32_t singleLoRAWeightLen_;
+    uint64_t singleLoRAWeightLen_;
     int64_t reqLoRAIndex_;
     int32_t reqLoRARank_;
     int32_t reqInternalLoRARank_;
