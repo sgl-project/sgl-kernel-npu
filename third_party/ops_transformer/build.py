@@ -181,10 +181,13 @@ def stage_python(wheel, item, package):
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
     # Upstream's builder still contains absolute imports of the unsuffixed package.
-    # Starting with CANN 9.3, system and bundled ops overlap. Isolate Torch
-    # registrations and JIT caches only where PrivateUse1 collisions can occur.
+    # CANN 9.3+ isolates system and bundled Torch registrations/JIT caches.
+    # Older releases can opt in per profile when a bundled binding may coexist
+    # with a system cann_ops_transformer package in the same process.
     version = tuple(map(int, item["cann_version"].split(".")))
-    isolate_bindings = version >= (9, 3, 0)
+    isolate_bindings = version >= (9, 3, 0) or bool(
+        item.get("isolate_bindings", False)
+    )
     namespaces = {upstream_package, "cann_ops_transformer"}
     alternatives = "|".join(map(re.escape, sorted(namespaces)))
     pattern = r"(?m)^(\s*(?:from|import)\s+)(?:" + alternatives + r")(?=[.\s])"
