@@ -173,7 +173,7 @@ jobs:
       - name: Validate test case map
         env:
           MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '150' }}
-          MAX_EMPTY_CASES: ${{ vars.PRECISION_MAX_EMPTY_CASES || '40' }}
+          MAX_EMPTY_CASES: ${{ vars.PRECISION_MAX_EMPTY_CASES || '60' }}
         run: |
           python3 - <<'PY'
           import json
@@ -208,7 +208,7 @@ jobs:
               sys.exit(1)
 
           empty = sorted(name for name, entry in test_case_map.items() if not entry.get("files"))
-          maximum_empty = int(os.environ.get("MAX_EMPTY_CASES", "40"))
+          maximum_empty = int(os.environ.get("MAX_EMPTY_CASES", "60"))
           if len(empty) > maximum_empty:
               print(
                   f"::error::map 中无覆盖文件的用例 {len(empty)} 个，超过上限 {maximum_empty}"

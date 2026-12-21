@@ -24,9 +24,12 @@ TEST_ROOTS = ("tests/python/operators", "tests/python/framework")
 # sources (python/sgl_kernel_npu/sgl_kernel_npu) into an isolated namespace, and
 # precision-test truncates covered paths after the first "sgl_kernel_npu/", so
 # checkout paths would keep a residual prefix and never resolve against covstub.
-SOURCE_INCLUDES = (
-    "*/site-packages/sgl_kernel_npu/*",
-    "*/dist-packages/sgl_kernel_npu/*",
+# coverage collects nothing when --include is repeated, so keep one comma-joined flag.
+SOURCE_INCLUDE = ",".join(
+    (
+        "*/site-packages/sgl_kernel_npu/*",
+        "*/dist-packages/sgl_kernel_npu/*",
+    )
 )
 
 
@@ -74,7 +77,7 @@ def run_test_file(test_file: Path, output_dir: Path) -> int:
         "run",
         "--branch",
         "--parallel-mode",
-        *[f"--include={pattern}" for pattern in SOURCE_INCLUDES],
+        f"--include={SOURCE_INCLUDE}",
         "-m",
         "pytest",
         str(test_file),
