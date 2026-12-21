@@ -69,9 +69,9 @@ def make_case(batch=1, heads=32, dtype=torch.bfloat16, source_capacity=8320):
     return args, torch.full((batch, capacity), -1, dtype=torch.int32)
 
 
-def make_mtp_case(query_width, length, capacity):
+def make_mtp_case(query_width, length, capacity, dtype=torch.bfloat16):
     source_capacity = (length + 127) // 128 * 128
-    args, _ = make_case(source_capacity=source_capacity)
+    args, _ = make_case(dtype=dtype, source_capacity=source_capacity)
     device = args[1].device
     args[0] = args[0].expand(query_width, -1).contiguous()
     args[1] = args[1].expand(query_width, -1, -1).contiguous()
@@ -143,6 +143,49 @@ def test_q1_includes_partial_page_and_warm_new_token(length):
         fused_lightning_indexer_manage(*args)
         consume_plan(args, resident, visible - 2048)
         args[8].fill_(-1)
+
+
+@pytest.mark.parametrize("query_width", [1, 4], ids=["general", "q4"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+def test_long_source_eviction_protects_kth_hit(query_width, dtype):
+    # For row 0 and length 131200 the scan starts at chunk 198. It reaches
+    # the high-ID hit before wrapping to the low-ID eviction candidates.
+    protected = 1 << 17
+    length = protected + 128
+    incoming = length - query_width
+    capacity = query_width * 2048
+    args = make_mtp_case(query_width, length, capacity, dtype=dtype)
+    keys = args[2].view(-1, 128)
+    keys[:2046, 0] = 2
+    keys[2046, 0] = 0.5
+    keys[protected, 0] = 1
+    keys[incoming, 0] = 2
+
+    # Cold fill excludes the incoming token. Once visible to all routes, it
+    # displaces source 2046 and makes the tagged 1.0 the K-th score.
+    args[5].fill_(incoming)
+    args[6].fill_(incoming)
+    fused_lightning_indexer_manage(*args)
+    assert args[16].item() == capacity
+    protected_slot = args[10][0, protected].item()
+    assert 0 <= protected_slot < capacity
+
+    args[5].fill_(length)
+    args[6].fill_(length)
+    args[8].fill_(-1)
+    fused_lightning_indexer_manage(*args)
+    assert args[13].cpu().tolist() == [1] * query_width
+    assert args[16].item() == 1
+    assert args[14][0, 0].item() == incoming
+    incoming_slot = args[15][0, 0].item()
+    assert 0 <= incoming_slot < capacity
+    assert incoming_slot != protected_slot
+    assert args[10][0, incoming].item() == incoming_slot
+    assert args[10][0, protected].item() == protected_slot
+    ids, slots = args[11].cpu(), args[12].cpu()
+    hit = ids == protected
+    assert hit.sum(dim=1).tolist() == [1] * query_width
+    assert (slots[hit] == protected_slot).all()
 
 
 @pytest.mark.parametrize(
