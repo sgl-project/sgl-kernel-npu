@@ -130,13 +130,14 @@ jobs:
             --include='cache/*.json' \
             --include='*/' \
             --include='*/installed/vendors/***' \
+            --include='*/source/torch_extension/dist/*.whl' \
             --include='*/source/ops/ascendc/torch_ops_extension/dist/*.whl' \
-            --include='*/source/ops/ascendc/torch_extension/dist/*.whl' \
             --include='*/source/LICENSE' \
             --exclude='*' \
             -e "ssh -F $RUNNER_TEMP/cache-ssh/config" \
             build/third_party/ "cache:${remote_dir}/" \
             || echo "WARNING: remote cache upload failed"
+          
       - name: Build Torch-Memory-Saver
         run: |
           env -i PATH="${PATH}" bash --login -c "
