@@ -173,6 +173,7 @@ jobs:
       - name: Validate test case map
         env:
           MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '150' }}
+          MAX_EMPTY_CASES: ${{ vars.PRECISION_MAX_EMPTY_CASES || '40' }}
         run: |
           python3 - <<'PY'
           import json
@@ -207,9 +208,18 @@ jobs:
               sys.exit(1)
 
           empty = sorted(name for name, entry in test_case_map.items() if not entry.get("files"))
-          if empty:
-              print(f"::error::map 中存在无覆盖文件的用例: {empty[:5]}")
+          maximum_empty = int(os.environ.get("MAX_EMPTY_CASES", "40"))
+          if len(empty) > maximum_empty:
+              print(
+                  f"::error::map 中无覆盖文件的用例 {len(empty)} 个，超过上限 {maximum_empty}"
+                  "（采集范围可能失效），不发布基线"
+              )
               sys.exit(1)
+          if empty:
+              print(
+                  f"::warning::map 中有 {len(empty)} 个用例无覆盖文件"
+                  f"（门禁仍会运行它们，推荐阶段需按 always-run 处理）: {empty[:5]}"
+              )
 
           lines = sum(entry.get("line_count", 0) for entry in test_case_map.values())
           print(f"map 用例数: {len(test_case_map)}, 覆盖行合计: {lines}")

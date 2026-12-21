@@ -20,9 +20,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_ROOTS = ("tests/python/operators", "tests/python/framework")
-# Measure the whole sgl_kernel_npu package: besides operators/ and implementation/,
-# tests also import fla/, norm/, activation/, sample/, mamba/, utils/ ...
-SOURCE_INCLUDE = "*/sgl_kernel_npu/*"
+# Measure the installed package only. Framework UT deliberately loads checkout
+# sources (python/sgl_kernel_npu/sgl_kernel_npu) into an isolated namespace, and
+# precision-test truncates covered paths after the first "sgl_kernel_npu/", so
+# checkout paths would keep a residual prefix and never resolve against covstub.
+SOURCE_INCLUDES = (
+    "*/site-packages/sgl_kernel_npu/*",
+    "*/dist-packages/sgl_kernel_npu/*",
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -69,7 +74,7 @@ def run_test_file(test_file: Path, output_dir: Path) -> int:
         "run",
         "--branch",
         "--parallel-mode",
-        f"--include={SOURCE_INCLUDE}",
+        *[f"--include={pattern}" for pattern in SOURCE_INCLUDES],
         "-m",
         "pytest",
         str(test_file),
@@ -85,7 +90,9 @@ def run_test_file(test_file: Path, output_dir: Path) -> int:
 
 def collect(output_dir: Path) -> dict:
     entries = quarantine_entries()
-    prefix = f"{os.environ.get('CANN_VERSION', '')}|{os.environ.get('NPU_HARDWARE', '')}|"
+    prefix = (
+        f"{os.environ.get('CANN_VERSION', '')}|{os.environ.get('NPU_HARDWARE', '')}|"
+    )
 
     skipped: list[str] = []
     returncodes: dict[str, int] = {}
@@ -125,9 +132,7 @@ def merge(output_dir: Path) -> int:
         "skipped_test_files": run_log["skipped_test_files"],
         "test_files_with_coverage": len(cases_with_data),
         "failed_test_files": sorted(
-            relative
-            for relative, code in run_log["returncodes"].items()
-            if code != 0
+            relative for relative, code in run_log["returncodes"].items() if code != 0
         ),
         "data_files": len(data_files),
     }
@@ -153,7 +158,14 @@ def merge(output_dir: Path) -> int:
     if combine.returncode:
         return combine.returncode
     return subprocess.run(
-        [sys.executable, "-m", "coverage", "xml", "-o", str(output_dir / "coverage.xml")],
+        [
+            sys.executable,
+            "-m",
+            "coverage",
+            "xml",
+            "-o",
+            str(output_dir / "coverage.xml"),
+        ],
         cwd=ROOT,
         env=env,
     ).returncode
