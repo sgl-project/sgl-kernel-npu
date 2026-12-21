@@ -432,3 +432,282 @@ def fused_draft_kv_knorm_rope_store(
         k_cache.view(-1, kv_size)[slots] = k_out
         v_cache.view(-1, kv_size)[slots] = v_in
     return True
+
+
+def fused_draft_kv_knorm_rope_store_all_layers(
+    kv_all: torch.Tensor,
+    positions: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    k_weights_stacked: torch.Tensor,
+    k_caches: list[torch.Tensor],
+    v_caches: list[torch.Tensor],
+    cache_loc: torch.Tensor,
+    num_kv_heads: int,
+    head_dim: int,
+    eps: float,
+    commit_lens: Optional[torch.Tensor] = None,
+    block_size: int = 0,
+) -> bool:
+    """Reference fused multi-layer draft KV slice + K-RMSNorm + NeoX RoPE + KV store."""
+    num_layers = len(k_caches)
+    if (
+        num_layers == 0
+        or len(v_caches) != num_layers
+        or k_weights_stacked.ndim != 2
+        or k_weights_stacked.shape[0] != num_layers
+    ):
+        return False
+    kv_size = num_kv_heads * head_dim
+    if kv_all.ndim != 2 or kv_all.shape[1] < num_layers * 2 * kv_size:
+        return False
+    for layer_idx in range(num_layers):
+        ok = fused_draft_kv_knorm_rope_store(
+            kv_all,
+            layer_idx * 2 * kv_size,
+            positions,
+            cos_sin_cache,
+            k_weights_stacked[layer_idx],
+            k_caches[layer_idx],
+            v_caches[layer_idx],
+            cache_loc,
+            num_kv_heads,
+            head_dim,
+            eps,
+            commit_lens=commit_lens,
+            block_size=block_size,
+        )
+        if not ok:
+            return False
+    return True
+
+
+def fused_dflash_selector_walk_and_confidence(
+    *,
+    predecessor_codebook: torch.Tensor,
+    successor_codebook: torch.Tensor,
+    hidden_proj: torch.Tensor,
+    candidate_ids: torch.Tensor,
+    unary_logits: torch.Tensor,
+    anchor_token_ids: torch.Tensor,
+    uniforms: torch.Tensor,
+    temperatures: torch.Tensor,
+    greedy_mask: torch.Tensor,
+    tokens_out: torch.Tensor,
+    candidate_out: torch.Tensor,
+    q_out: torch.Tensor,
+    slope: Optional[torch.Tensor] = None,
+    intercepts: Optional[torch.Tensor] = None,
+    features_out: Optional[torch.Tensor] = None,
+    confidence_out: Optional[torch.Tensor] = None,
+) -> bool:
+    """Reference on-the-fly single-path CandidateSelector walk + acceptance prediction."""
+    if hidden_proj.ndim != 3 or candidate_ids.ndim != 3 or unary_logits.ndim != 3:
+        return False
+    bs, active_gamma, _ = hidden_proj.shape
+    top_k = int(candidate_ids.shape[2])
+    gamma_max = int(candidate_out.shape[1])
+    vocab_size = int(predecessor_codebook.shape[0])
+    if bs == 0 or active_gamma <= 0 or active_gamma > gamma_max:
+        return False
+
+    with_conf = (
+        slope is not None
+        and intercepts is not None
+        and features_out is not None
+        and confidence_out is not None
+    )
+    slope_val = float(slope.reshape(-1)[0].item()) if with_conf else 0.0
+    prev_tok = anchor_token_ids.reshape(bs).long().clamp(0, vocab_size - 1)
+    temps_f = temperatures.reshape(bs).float()
+    greedy_b = greedy_mask.reshape(bs).bool()
+    inv_temps = torch.where(
+        greedy_b,
+        torch.ones_like(temps_f),
+        1.0 / temps_f.clamp_min(1e-5),
+    )
+
+    for e in range(active_gamma):
+        pred_vec = predecessor_codebook[prev_tok].float()
+        h_e = hidden_proj[:, e, :].float()
+        ah = (pred_vec * h_e).to(torch.bfloat16).float()
+        cids_e = candidate_ids[:, e, :].long()
+        succ = successor_codebook[cids_e.clamp(0, vocab_size - 1)].float()
+        dots = (
+            torch.einsum("br,bkr->bk", ah, succ).to(torch.bfloat16).float()
+        )
+        scores = unary_logits[:, e, :].float() + dots
+        sc = scores * inv_temps.unsqueeze(-1)
+        mx, top_idx = sc.max(dim=-1)
+        ex = torch.exp(sc - mx.unsqueeze(-1))
+        probs = ex / ex.sum(dim=-1, keepdim=True)
+
+        if with_conf:
+            mask_top = torch.arange(top_k, device=sc.device).unsqueeze(
+                0
+            ) == top_idx.unsqueeze(1)
+            rest = ex.masked_fill(mask_top, 0.0).sum(dim=-1)
+            feat = torch.where(
+                rest > 0.0,
+                (-torch.log(rest.clamp_min(1e-38))).clamp(-40.0, 40.0),
+                torch.full_like(rest, 40.0),
+            )
+            inter_e = intercepts[e].float()
+            conf = torch.sigmoid(feat * slope_val + inter_e)
+            features_out[:bs, e] = feat
+            confidence_out[:bs, e] = conf
+
+        cdf = torch.cumsum(probs, dim=-1)
+        u_e = uniforms[:bs, e].float().unsqueeze(-1)
+        sampled_idx = (u_e >= cdf).sum(dim=-1).clamp(max=top_k - 1)
+        chosen = torch.where(greedy_b, top_idx, sampled_idx)
+        chosen_tok = cids_e.gather(1, chosen.unsqueeze(-1)).squeeze(-1)
+
+        one_hot = torch.zeros_like(probs)
+        one_hot.scatter_(1, chosen.unsqueeze(-1), 1.0)
+        q_row = torch.where(greedy_b.unsqueeze(-1), one_hot, probs)
+
+        tokens_out[:bs, e] = chosen_tok
+        candidate_out[:bs, e, :top_k] = cids_e
+        q_out[:bs, e, :top_k] = q_row
+        prev_tok = chosen_tok.clamp(0, vocab_size - 1)
+
+    if active_gamma < gamma_max:
+        candidate_out[:bs, active_gamma:gamma_max, :top_k] = 0
+        q_out[:bs, active_gamma:gamma_max, :top_k] = 0.0
+        if with_conf:
+            features_out[:bs, active_gamma:gamma_max] = 0.0
+            confidence_out[:bs, active_gamma:gamma_max] = 0.0
+    return True
+
+
+def fused_bf16_softcap_lse(
+    logits: torch.Tensor,
+    temperatures: torch.Tensor,
+    valid_vocab: int,
+    logit_scale: Optional[float] = None,
+    softcap: Optional[float] = None,
+    row_max: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Reference streaming ``logsumexp(softcap(logits * scale) / temp)`` on BF16."""
+    del row_max
+    rows = logits.shape[0]
+    if rows == 0:
+        return torch.empty((0,), dtype=torch.float32, device=logits.device)
+    scale = 1.0 if logit_scale is None else float(logit_scale)
+    x = logits[:, :valid_vocab].float()
+    if scale != 1.0:
+        x = x * scale
+    if softcap is not None and float(softcap) > 0.0:
+        cap = float(softcap)
+        x = cap * torch.tanh(x / cap)
+    temps = temperatures.reshape(rows).to(device=logits.device, dtype=torch.float32)
+    return torch.logsumexp(x / temps.clamp_min(1e-5).unsqueeze(1), dim=-1).contiguous()
+
+
+def fused_dflash_sparse_chain_accept(
+    *,
+    topk_vals: torch.Tensor,
+    topk_ids: torch.Tensor,
+    full_lse: Optional[torch.Tensor],
+    candidates: torch.Tensor,
+    candidate_ids: torch.Tensor,
+    q_rows: torch.Tensor,
+    temperatures: torch.Tensor,
+    top_ks: torch.Tensor,
+    top_ps: torch.Tensor,
+    min_ps: torch.Tensor,
+    coins: torch.Tensor,
+    coins_final: torch.Tensor,
+    starts: torch.Tensor,
+    vlens: torch.Tensor,
+    compact_mode: bool,
+    need_top_p: bool,
+    need_min_p: bool,
+    logit_scale: Optional[float] = None,
+    softcap: Optional[float] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Reference sparse chain rejection sampling + residual bonus on top-K rows."""
+    bs = int(candidates.shape[0])
+    active_gamma = int(candidate_ids.shape[1])
+    k_ext = int(topk_vals.shape[1])
+    device = topk_vals.device
+    scale = 1.0 if logit_scale is None else float(logit_scale)
+    use_softcap = softcap is not None and float(softcap) > 0.0
+    cap_f = float(softcap) if use_softcap else 1.0
+
+    num_correct = torch.zeros((bs,), dtype=torch.int32, device=device)
+    bonus_out = torch.zeros((bs,), dtype=torch.int64, device=device)
+    cap_trim = torch.zeros((bs,), dtype=torch.int32, device=device)
+
+    def _row_probs(row_idx: int, req_idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        vals = topk_vals[row_idx].float()
+        if scale != 1.0:
+            vals = vals * scale
+        if use_softcap:
+            vals = cap_f * torch.tanh(vals / cap_f)
+        t = float(temperatures.reshape(bs)[req_idx].float().clamp_min(1e-5).item())
+        scaled = vals / t
+        tk = max(1, min(int(top_ks.reshape(bs)[req_idx].item()), k_ext))
+        ranks = torch.arange(k_ext, device=device)
+        scaled = scaled.masked_fill(ranks >= tk, float("-inf"))
+        probs = torch.softmax(scaled, dim=-1)
+        if need_top_p:
+            tk_lse = torch.logsumexp(scaled, dim=-1)
+            f_lse = (
+                full_lse.reshape(-1)[row_idx].float()
+                if full_lse is not None
+                else tk_lse
+            )
+            mass = torch.exp((tk_lse - f_lse).clamp(max=0.0)).clamp(min=1e-30, max=1.0)
+            adj_p = min(float(top_ps.reshape(bs)[req_idx].item()) / float(mass.item()), 1.0)
+            cs = torch.cumsum(probs, dim=-1)
+            probs = probs.masked_fill((cs - probs) > adj_p, 0.0)
+            probs = probs / probs.sum().clamp_min(1e-30)
+        if need_min_p:
+            mp = float(min_ps.reshape(bs)[req_idx].item())
+            if mp > 0.0:
+                thresh = probs.max() * mp
+                probs = probs.masked_fill(probs < thresh, 0.0)
+                probs = probs / probs.sum().clamp_min(1e-30)
+        return probs, topk_ids[row_idx].long()
+
+    for b in range(bs):
+        st = int(starts.reshape(bs)[b].item())
+        vl = int(vlens.reshape(bs)[b].item())
+        limit = min(vl - 1, active_gamma) if compact_mode else active_gamma
+        c_len = 0
+        rejected = False
+        for s in range(max(limit, 0)):
+            probs, tids = _row_probs(st + s, b)
+            dt = int(candidates[b, s + 1].item())
+            p_d = float(probs[tids == dt].sum().item())
+            q_d = float(q_rows[b, s][candidate_ids[b, s] == dt].sum().item())
+            if 0.0 < q_d <= 1.0 and float(coins[b, s].item()) * q_d < p_d:
+                c_len += 1
+            else:
+                rejected = True
+                break
+        if (not compact_mode) and c_len > vl - 1:
+            cap_trim[b] = c_len - (vl - 1)
+            c_len = vl - 1
+            num_correct[b] = c_len
+            bonus_out[b] = candidates[b, c_len + 1]
+            continue
+        num_correct[b] = c_len
+        probs, tids = _row_probs(st + c_len, b)
+        if rejected:
+            q_sel_ids = candidate_ids[b, c_len].long()
+            q_sel_vals = q_rows[b, c_len].float()
+            q_aligned = torch.zeros_like(probs)
+            for j in range(k_ext):
+                q_aligned[j] = q_sel_vals[q_sel_ids == tids[j]].sum()
+            res = (probs - q_aligned).clamp_min(0.0)
+            if float(res.sum().item()) > 0.0:
+                probs = res
+        total = float(probs.sum().item())
+        target_u = float(coins_final.reshape(bs)[b].item()) * total
+        cs = torch.cumsum(probs, dim=-1)
+        idx = int(torch.searchsorted(cs, torch.tensor(target_u, device=device), right=True).clamp(max=k_ext - 1).item())
+        bonus_out[b] = tids[idx]
+
+    return num_correct, bonus_out, cap_trim

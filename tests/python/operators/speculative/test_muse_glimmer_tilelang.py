@@ -198,6 +198,90 @@ def test_torch_native_all_ops_cpu_smoke():
     assert not torch.all(kc3[1] == -5.0).item()
     assert torch.all(kc3[2] == -5.0).item()
 
+    # 5-layer draft KV store reference
+    kv_all5 = torch.ones((2, 5 * 2 * hkv * d), dtype=torch.bfloat16)
+    wk5 = torch.ones((5, d), dtype=torch.bfloat16)
+    k5 = [torch.full((8, hkv, d), -5.0, dtype=torch.bfloat16) for _ in range(5)]
+    v5 = [torch.full_like(k5[0], -5.0) for _ in range(5)]
+    assert native.fused_draft_kv_knorm_rope_store_all_layers(
+        kv_all5,
+        pos[:2],
+        cs,
+        wk5,
+        k5,
+        v5,
+        torch.tensor([1, 2], dtype=torch.int64),
+        hkv,
+        d,
+        1e-6,
+        commit_lens=torch.tensor([1], dtype=torch.int32),
+        block_size=2,
+    )
+    for l in range(5):
+        assert not torch.all(k5[l][1] == -5.0).item()
+        assert torch.all(k5[l][2] == -5.0).item()
+
+    # Selector walk + softcap LSE + sparse chain accept CPU smoke
+    bs_s, g_act, g_max, k_sel, v_s, r_s = 2, 3, 5, 4, 64, 16
+    pred_cb = torch.randn((v_s, r_s), dtype=torch.bfloat16)
+    succ_cb = torch.randn((v_s, r_s), dtype=torch.bfloat16)
+    h_proj = torch.randn((bs_s, g_act, r_s), dtype=torch.bfloat16)
+    cids = torch.arange(k_sel, dtype=torch.int64).view(1, 1, k_sel).expand(bs_s, g_act, k_sel).contiguous()
+    unary = torch.randn((bs_s, g_act, k_sel), dtype=torch.float32)
+    tok_o = torch.empty((bs_s, g_act), dtype=torch.int64)
+    cand_o = torch.full((bs_s, g_max, k_sel), -1, dtype=torch.int64)
+    q_o = torch.full((bs_s, g_max, k_sel), -1.0, dtype=torch.float32)
+    feat_o = torch.full((bs_s, g_max), -1.0, dtype=torch.float32)
+    conf_o = torch.full((bs_s, g_max), -1.0, dtype=torch.float32)
+    assert native.fused_dflash_selector_walk_and_confidence(
+        predecessor_codebook=pred_cb,
+        successor_codebook=succ_cb,
+        hidden_proj=h_proj,
+        candidate_ids=cids,
+        unary_logits=unary,
+        anchor_token_ids=torch.tensor([1, 2], dtype=torch.int64),
+        uniforms=torch.full((bs_s, g_max), 0.3, dtype=torch.float32),
+        temperatures=torch.tensor([1.0, 0.8], dtype=torch.float32),
+        greedy_mask=torch.tensor([True, False], dtype=torch.bool),
+        tokens_out=tok_o,
+        candidate_out=cand_o,
+        q_out=q_o,
+        slope=torch.tensor([0.5], dtype=torch.float32),
+        intercepts=torch.zeros((g_max,), dtype=torch.float32),
+        features_out=feat_o,
+        confidence_out=conf_o,
+    )
+    assert (cand_o[:, g_act:] == 0).all().item()
+    assert (q_o[:, g_act:] == 0).all().item()
+
+    raw_lse = torch.randn((4, 64), dtype=torch.bfloat16)
+    temps_lse = torch.ones((4,), dtype=torch.float32)
+    lse_out = native.fused_bf16_softcap_lse(raw_lse, temps_lse, 64, softcap=30.0)
+    assert lse_out.shape == (4,)
+
+    tk_v, tk_i = torch.topk(raw_lse, 8, dim=-1)
+    nc, bo, ct = native.fused_dflash_sparse_chain_accept(
+        topk_vals=tk_v,
+        topk_ids=tk_i,
+        full_lse=lse_out,
+        candidates=torch.zeros((1, 4), dtype=torch.int64),
+        candidate_ids=torch.zeros((1, 3, 2), dtype=torch.int64),
+        q_rows=torch.full((1, 3, 2), 0.5, dtype=torch.float32),
+        temperatures=torch.ones((1,), dtype=torch.float32),
+        top_ks=torch.tensor([8], dtype=torch.int32),
+        top_ps=torch.tensor([0.95], dtype=torch.float32),
+        min_ps=torch.tensor([0.0], dtype=torch.float32),
+        coins=torch.full((1, 3), 0.5, dtype=torch.float32),
+        coins_final=torch.tensor([0.5], dtype=torch.float32),
+        starts=torch.tensor([0], dtype=torch.int32),
+        vlens=torch.tensor([4], dtype=torch.int32),
+        compact_mode=True,
+        need_top_p=True,
+        need_min_p=False,
+        softcap=30.0,
+    )
+    assert nc.shape == (1,) and bo.shape == (1,) and ct.shape == (1,)
+
 
 # ---------------------------------------------------------------------------
 # Ascend 950 (arch35) TileLang-Ascend operator tests
@@ -206,7 +290,7 @@ def test_torch_native_all_ops_cpu_smoke():
 
 @skip_unless_tilelang_available()
 def test_muse_glimmer_operator_registry():
-    """Verify all 12 operators are registered with auto, tilelang, and torch_native."""
+    """Verify all 16 operators are registered with auto, tilelang, and torch_native."""
     from sgl_kernel_npu.operators.speculative import muse_glimmer as mg
     from sgl_kernel_npu.operators.utils.registry import list_impls
 
@@ -220,10 +304,14 @@ def test_muse_glimmer_operator_registry():
         mg.fused_scale_softcap_to_fp32,
         mg.fused_bf16_argmax,
         mg.fused_bf16_topk16,
+        mg.fused_bf16_softcap_lse,
+        mg.fused_dflash_sparse_chain_accept,
         mg.fused_draft_split_qkv_qknorm_rope,
         mg.fused_draft_split_qkv_qknorm_rope_kvcache,
         mg.fused_dflash_conv_finish_add_rmsnorm,
         mg.fused_draft_kv_knorm_rope_store,
+        mg.fused_draft_kv_knorm_rope_store_all_layers,
+        mg.fused_dflash_selector_walk_and_confidence,
     ]
     for op in ops:
         assert list_impls(op) == ["auto", "tilelang", "torch_native"]
@@ -672,3 +760,162 @@ def test_remaining_muse_glimmer_ops_tilelang_vs_torch_native():
     )
     torch.testing.assert_close(skc_tl.cpu(), skc_ref.cpu(), rtol=2e-2, atol=2e-2)
     torch.testing.assert_close(svc_tl.cpu(), svc_ref.cpu(), rtol=0, atol=0)
+
+
+@skip_unless_tilelang_available()
+def test_wave3_wave4a_ops_tilelang_vs_torch_native():
+    """Verify TileLang vs torch_native parity for 5-layer draft KV store,
+    selector walk + confidence, BF16 softcap LSE, sparse chain accept, and
+    H=6656 MXFP8/conv kernels."""
+    from sgl_kernel_npu.operators.speculative import muse_glimmer as mg
+
+    torch.manual_seed(101)
+    dev = torch.device("npu")
+
+    # 1. H=6656 (NS%64 != 0) post_add_pre_mx & conv_add_norm parity
+    R_h, H = 8, 6656
+    d_in = torch.randn((R_h, H), dtype=torch.bfloat16, device=dev) * 2.0
+    r_in = torch.randn((R_h, H), dtype=torch.bfloat16, device=dev) * 1.5
+    wp = torch.randn((H,), dtype=torch.bfloat16, device=dev)
+    wn = torch.randn((H,), dtype=torch.bfloat16, device=dev)
+    (qx_tl, xs_tl), ro_tl = mg.fused_postnorm_add_prenorm_mxquant(
+        d_in, r_in, wp, wn, 1e-6, 1e-6, impl="tilelang"
+    )
+    (qx_ref, xs_ref), ro_ref = mg.fused_postnorm_add_prenorm_mxquant(
+        d_in, r_in, wp, wn, 1e-6, 1e-6, impl="torch_native"
+    )
+    torch.testing.assert_close(ro_tl.cpu(), ro_ref.cpu(), rtol=1e-2, atol=1e-2)
+    assert xs_tl.shape == xs_ref.shape and qx_tl.shape == qx_ref.shape
+    assert (xs_tl.int() - xs_ref.int()).abs().max().item() <= 1
+
+    # 2. 5-layer fused draft KV store parity (with and without commit_lens)
+    R_kv = 32
+    kv_all = torch.randn((R_kv, 5 * 2 * 1024), dtype=torch.bfloat16, device=dev)
+    pos = torch.arange(R_kv, dtype=torch.int64, device=dev)
+    cs = torch.randn((256, 128), dtype=torch.bfloat16, device=dev)
+    wk_all = torch.randn((5, 128), dtype=torch.bfloat16, device=dev)
+    loc = torch.arange(1, R_kv + 1, dtype=torch.int64, device=dev)
+    cl = torch.tensor([5, 11], dtype=torch.int32, device=dev)
+    for use_cl in (True, False):
+        k_tl = [torch.zeros((128, 1024), dtype=torch.bfloat16, device=dev) for _ in range(5)]
+        v_tl = [torch.zeros((128, 1024), dtype=torch.bfloat16, device=dev) for _ in range(5)]
+        k_ref = [torch.zeros_like(k_tl[0]) for _ in range(5)]
+        v_ref = [torch.zeros_like(v_tl[0]) for _ in range(5)]
+        assert mg.fused_draft_kv_knorm_rope_store_all_layers(
+            kv_all, pos, cs, wk_all, k_tl, v_tl, loc, 8, 128, 1e-5,
+            commit_lens=(cl if use_cl else None), block_size=(16 if use_cl else 0),
+            impl="tilelang",
+        )
+        assert mg.fused_draft_kv_knorm_rope_store_all_layers(
+            kv_all, pos, cs, wk_all, k_ref, v_ref, loc, 8, 128, 1e-5,
+            commit_lens=(cl if use_cl else None), block_size=(16 if use_cl else 0),
+            impl="torch_native",
+        )
+        torch.npu.synchronize()
+        for l in range(5):
+            torch.testing.assert_close(k_tl[l].cpu(), k_ref[l].cpu(), rtol=2e-2, atol=2e-2)
+            torch.testing.assert_close(v_tl[l].cpu(), v_ref[l].cpu(), rtol=0, atol=0)
+
+    # 3. Fused selector walk & confidence parity
+    V_s, rank, top_k, gamma_max = 4096, 256, 16, 15
+    pred_cb = torch.randn((V_s, rank), dtype=torch.bfloat16, device=dev) * 0.25
+    succ_cb = torch.randn((V_s, rank), dtype=torch.bfloat16, device=dev) * 0.25
+    slope = torch.tensor([0.6], dtype=torch.float32, device=dev)
+    intercepts = torch.linspace(-0.2, -1.4, gamma_max, dtype=torch.float32, device=dev)
+    bs_s, active_g = 4, 9
+    h_proj = torch.randn((bs_s, active_g, rank), dtype=torch.bfloat16, device=dev) * 0.2
+    cand_ids = torch.empty((bs_s, active_g, top_k), dtype=torch.int64, device=dev)
+    for b in range(bs_s):
+        for g in range(active_g):
+            cand_ids[b, g] = (torch.arange(top_k, device=dev) * 97 + b * 23 + g * 7) % V_s
+    unary = torch.randn((bs_s, active_g, top_k), dtype=torch.float32, device=dev) * 2.0
+    anchors = torch.randint(0, V_s, (bs_s,), dtype=torch.int64, device=dev)
+    unifs = torch.rand((bs_s, gamma_max), dtype=torch.float32, device=dev)
+    temps = torch.tensor([0.8, 1.0, 0.5, 0.7], dtype=torch.float32, device=dev)
+    greedy = torch.tensor([True, False, True, False], dtype=torch.bool, device=dev)
+
+    tok_tl = torch.empty((bs_s, active_g), dtype=torch.int64, device=dev)
+    cand_tl = torch.full((bs_s, gamma_max, top_k), -1, dtype=torch.int64, device=dev)
+    q_tl = torch.full((bs_s, gamma_max, top_k), -1.0, dtype=torch.float32, device=dev)
+    feat_tl = torch.full((bs_s, gamma_max), -1.0, dtype=torch.float32, device=dev)
+    conf_tl = torch.full((bs_s, gamma_max), -1.0, dtype=torch.float32, device=dev)
+
+    tok_ref = torch.empty_like(tok_tl)
+    cand_ref = torch.full_like(cand_tl, -1)
+    q_ref = torch.full_like(q_tl, -1.0)
+    feat_ref = torch.full_like(feat_tl, -1.0)
+    conf_ref = torch.full_like(conf_tl, -1.0)
+
+    assert mg.fused_dflash_selector_walk_and_confidence(
+        predecessor_codebook=pred_cb, successor_codebook=succ_cb,
+        hidden_proj=h_proj, candidate_ids=cand_ids, unary_logits=unary,
+        anchor_token_ids=anchors, uniforms=unifs, temperatures=temps,
+        greedy_mask=greedy, tokens_out=tok_tl, candidate_out=cand_tl, q_out=q_tl,
+        slope=slope, intercepts=intercepts, features_out=feat_tl, confidence_out=conf_tl,
+        impl="tilelang",
+    )
+    assert mg.fused_dflash_selector_walk_and_confidence(
+        predecessor_codebook=pred_cb, successor_codebook=succ_cb,
+        hidden_proj=h_proj, candidate_ids=cand_ids, unary_logits=unary,
+        anchor_token_ids=anchors, uniforms=unifs, temperatures=temps,
+        greedy_mask=greedy, tokens_out=tok_ref, candidate_out=cand_ref, q_out=q_ref,
+        slope=slope, intercepts=intercepts, features_out=feat_ref, confidence_out=conf_ref,
+        impl="torch_native",
+    )
+    torch.npu.synchronize()
+    torch.testing.assert_close(tok_tl.cpu(), tok_ref.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(cand_tl.cpu(), cand_ref.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(q_tl.cpu(), q_ref.cpu(), rtol=1e-3, atol=1e-3)
+    torch.testing.assert_close(feat_tl.cpu(), feat_ref.cpu(), rtol=2e-3, atol=2e-3)
+    torch.testing.assert_close(conf_tl.cpu(), conf_ref.cpu(), rtol=2e-3, atol=2e-3)
+
+    # 4. BF16 softcap LSE & sparse chain accept parity
+    R_lse, V_lse = 16, 16384
+    x_lse = torch.randn((R_lse, V_lse), dtype=torch.bfloat16, device=dev) * 6.0
+    t_lse = torch.linspace(0.6, 1.4, R_lse, dtype=torch.float32, device=dev)
+    for cap, sc in ((50.0, None), (30.0, 0.85), (None, 1.0)):
+        lse_tl = mg.fused_bf16_softcap_lse(
+            x_lse, t_lse, V_lse, logit_scale=sc, softcap=cap, impl="tilelang"
+        )
+        lse_ref = mg.fused_bf16_softcap_lse(
+            x_lse, t_lse, V_lse, logit_scale=sc, softcap=cap, impl="torch_native"
+        )
+        torch.testing.assert_close(lse_tl.cpu(), lse_ref.cpu(), rtol=2e-3, atol=5e-3)
+
+    bs_c, blk = 2, 8
+    raw_c = torch.randn((bs_c * blk, 2048), dtype=torch.bfloat16, device=dev) * 4.0
+    tk_vals, tk_ids = torch.topk(raw_c, 64, dim=-1, largest=True, sorted=True)
+    t_row = torch.tensor([1.0, 0.8], dtype=torch.float32, device=dev).repeat_interleave(blk)
+    f_lse = mg.fused_bf16_softcap_lse(raw_c, t_row, 2048, softcap=50.0, impl="tilelang")
+    cands = torch.zeros((bs_c, blk), dtype=torch.int64, device=dev)
+    cands[:, 1:] = tk_ids.view(bs_c, blk, 64)[:, :-1, 0]
+    cids_c = tk_ids.view(bs_c, blk, 64)[:, :-1, :16].contiguous()
+    q_c = torch.softmax(tk_vals.view(bs_c, blk, 64)[:, :-1, :16].float(), dim=-1).contiguous()
+    coins = torch.rand((bs_c, blk - 1), dtype=torch.float32, device=dev)
+    coins_f = torch.rand((bs_c,), dtype=torch.float32, device=dev)
+    kwargs_sc = dict(
+        topk_vals=tk_vals.contiguous(),
+        topk_ids=tk_ids.contiguous(),
+        full_lse=f_lse,
+        candidates=cands,
+        candidate_ids=cids_c,
+        q_rows=q_c,
+        temperatures=torch.tensor([1.0, 0.8], dtype=torch.float32, device=dev),
+        top_ks=torch.tensor([1, 64], dtype=torch.int32, device=dev),
+        top_ps=torch.tensor([1.0, 0.95], dtype=torch.float32, device=dev),
+        min_ps=torch.tensor([0.0, 0.02], dtype=torch.float32, device=dev),
+        coins=coins,
+        coins_final=coins_f,
+        starts=torch.tensor([0, blk], dtype=torch.int32, device=dev),
+        vlens=torch.tensor([blk, 6], dtype=torch.int32, device=dev),
+        compact_mode=True,
+        need_top_p=True,
+        need_min_p=True,
+        softcap=50.0,
+    )
+    nc_tl, bo_tl, ct_tl = mg.fused_dflash_sparse_chain_accept(**kwargs_sc, impl="tilelang")
+    nc_ref, bo_ref, ct_ref = mg.fused_dflash_sparse_chain_accept(**kwargs_sc, impl="torch_native")
+    torch.testing.assert_close(nc_tl.cpu(), nc_ref.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(ct_tl.cpu(), ct_ref.cpu(), rtol=0, atol=0)
+    assert int(bo_tl[0].item()) == int(bo_ref[0].item())
+    assert ((bo_tl >= 0) & (bo_tl < 2048)).all().item()

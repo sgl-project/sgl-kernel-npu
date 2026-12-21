@@ -142,6 +142,22 @@ _OP_DRAFT_KV_STORE = _register_muse_op(
     "fused_draft_kv_knorm_rope_store",
     returns_bool=True,
 )
+_OP_DRAFT_KV_STORE_ALL_LAYERS = _register_muse_op(
+    "fused_draft_kv_knorm_rope_store_all_layers",
+    "fused_draft_kv_knorm_rope_store_all_layers",
+    returns_bool=True,
+)
+_OP_DFLASH_SELECTOR_WALK = _register_muse_op(
+    "fused_dflash_selector_walk_and_confidence",
+    "fused_dflash_selector_walk_and_confidence",
+    returns_bool=True,
+)
+_OP_BF16_SOFTCAP_LSE = _register_muse_op(
+    "fused_bf16_softcap_lse", "fused_bf16_softcap_lse"
+)
+_OP_DFLASH_SPARSE_CHAIN_ACCEPT = _register_muse_op(
+    "fused_dflash_sparse_chain_accept", "fused_dflash_sparse_chain_accept"
+)
 
 
 @register_operator(_OP_SPLIT_QKV_KVCACHE)
@@ -422,11 +438,165 @@ def fused_draft_kv_knorm_rope_store(
     )
 
 
+@register_operator(_OP_DRAFT_KV_STORE_ALL_LAYERS)
+def fused_draft_kv_knorm_rope_store_all_layers(
+    kv_all: torch.Tensor,
+    positions: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    k_weights_stacked: torch.Tensor,
+    k_caches: list[torch.Tensor],
+    v_caches: list[torch.Tensor],
+    cache_loc: torch.Tensor,
+    num_kv_heads: int,
+    head_dim: int,
+    eps: float,
+    commit_lens: Optional[torch.Tensor] = None,
+    block_size: int = 0,
+    *,
+    impl: str = "auto",
+) -> bool:
+    """Single-launch fused 5-layer draft KV inject (K-RMSNorm + NeoX RoPE + KV Store)."""
+    return bool(
+        get_impl_by_name(_OP_DRAFT_KV_STORE_ALL_LAYERS, impl)(
+            kv_all,
+            positions,
+            cos_sin_cache,
+            k_weights_stacked,
+            k_caches,
+            v_caches,
+            cache_loc,
+            num_kv_heads,
+            head_dim,
+            eps,
+            commit_lens=commit_lens,
+            block_size=block_size,
+        )
+    )
+
+
+@register_operator(_OP_DFLASH_SELECTOR_WALK)
+def fused_dflash_selector_walk_and_confidence(
+    *,
+    predecessor_codebook: torch.Tensor,
+    successor_codebook: torch.Tensor,
+    hidden_proj: torch.Tensor,
+    candidate_ids: torch.Tensor,
+    unary_logits: torch.Tensor,
+    anchor_token_ids: torch.Tensor,
+    uniforms: torch.Tensor,
+    temperatures: torch.Tensor,
+    greedy_mask: torch.Tensor,
+    tokens_out: torch.Tensor,
+    candidate_out: torch.Tensor,
+    q_out: torch.Tensor,
+    slope: Optional[torch.Tensor] = None,
+    intercepts: Optional[torch.Tensor] = None,
+    features_out: Optional[torch.Tensor] = None,
+    confidence_out: Optional[torch.Tensor] = None,
+    impl: str = "auto",
+) -> bool:
+    """On-the-fly single-path CandidateSelector walk + online acceptance prediction."""
+    return bool(
+        get_impl_by_name(_OP_DFLASH_SELECTOR_WALK, impl)(
+            predecessor_codebook=predecessor_codebook,
+            successor_codebook=successor_codebook,
+            hidden_proj=hidden_proj,
+            candidate_ids=candidate_ids,
+            unary_logits=unary_logits,
+            anchor_token_ids=anchor_token_ids,
+            uniforms=uniforms,
+            temperatures=temperatures,
+            greedy_mask=greedy_mask,
+            tokens_out=tokens_out,
+            candidate_out=candidate_out,
+            q_out=q_out,
+            slope=slope,
+            intercepts=intercepts,
+            features_out=features_out,
+            confidence_out=confidence_out,
+        )
+    )
+
+
+@register_operator(_OP_BF16_SOFTCAP_LSE)
+def fused_bf16_softcap_lse(
+    logits: torch.Tensor,
+    temperatures: torch.Tensor,
+    valid_vocab: int,
+    logit_scale: Optional[float] = None,
+    softcap: Optional[float] = None,
+    row_max: Optional[torch.Tensor] = None,
+    *,
+    impl: str = "auto",
+) -> Optional[torch.Tensor]:
+    """Single-pass streaming ``logsumexp(softcap(logits * scale) / temp)`` on BF16."""
+    return get_impl_by_name(_OP_BF16_SOFTCAP_LSE, impl)(
+        logits,
+        temperatures,
+        valid_vocab,
+        logit_scale=logit_scale,
+        softcap=softcap,
+        row_max=row_max,
+    )
+
+
+@register_operator(_OP_DFLASH_SPARSE_CHAIN_ACCEPT)
+def fused_dflash_sparse_chain_accept(
+    *,
+    topk_vals: torch.Tensor,
+    topk_ids: torch.Tensor,
+    full_lse: Optional[torch.Tensor],
+    candidates: torch.Tensor,
+    candidate_ids: torch.Tensor,
+    q_rows: torch.Tensor,
+    temperatures: torch.Tensor,
+    top_ks: torch.Tensor,
+    top_ps: torch.Tensor,
+    min_ps: torch.Tensor,
+    coins: torch.Tensor,
+    coins_final: torch.Tensor,
+    starts: torch.Tensor,
+    vlens: torch.Tensor,
+    compact_mode: bool,
+    need_top_p: bool,
+    need_min_p: bool,
+    logit_scale: Optional[float] = None,
+    softcap: Optional[float] = None,
+    impl: str = "auto",
+) -> Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+    """Single-launch fused sparse chain rejection sampling + residual bonus."""
+    return get_impl_by_name(_OP_DFLASH_SPARSE_CHAIN_ACCEPT, impl)(
+        topk_vals=topk_vals,
+        topk_ids=topk_ids,
+        full_lse=full_lse,
+        candidates=candidates,
+        candidate_ids=candidate_ids,
+        q_rows=q_rows,
+        temperatures=temperatures,
+        top_ks=top_ks,
+        top_ps=top_ps,
+        min_ps=min_ps,
+        coins=coins,
+        coins_final=coins_final,
+        starts=starts,
+        vlens=vlens,
+        compact_mode=compact_mode,
+        need_top_p=need_top_p,
+        need_min_p=need_min_p,
+        logit_scale=logit_scale,
+        softcap=softcap,
+    )
+
+
 __all__ = [
     "fused_bf16_argmax",
+    "fused_bf16_softcap_lse",
     "fused_bf16_topk16",
     "fused_dflash_conv_finish_add_rmsnorm",
+    "fused_dflash_selector_walk_and_confidence",
+    "fused_dflash_sparse_chain_accept",
     "fused_draft_kv_knorm_rope_store",
+    "fused_draft_kv_knorm_rope_store_all_layers",
     "fused_draft_split_qkv_qknorm_rope",
     "fused_draft_split_qkv_qknorm_rope_kvcache",
     "fused_postnorm_add_prenorm_mxquant",
