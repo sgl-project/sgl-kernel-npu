@@ -63,33 +63,44 @@ def _generate_four_group_data(rows, row_offset=0, group_size=2560):
 
 
 @pytest.mark.parametrize(
-    "rows,row_offset",
+    "rows,row_offset,group_size",
     [
-        pytest.param(1, 0, id="qwen3-8-flash-next-decode-b1-h10240"),
-        pytest.param(8, 0, id="qwen3-8-flash-next-decode-b8-h10240"),
-        pytest.param(4, 0, id="qwen3-8-flash-next-verify-b1-w4-t4-h10240"),
-        pytest.param(32, 0, id="qwen3-8-flash-next-verify-b8-w4-t32-h10240"),
-        pytest.param(4096, 0, id="qwen3-8-flash-next-prefill-t4096-h10240"),
-        pytest.param(
-            512, 512, id="qwen3-8-flash-next-sp8-prefill-local-t512-offset512"
-        ),
-        pytest.param(0, 0, id="edge-empty"),
-        pytest.param(33, 0, id="edge-row-tail-r33"),
-        pytest.param(8193, 0, id="edge-large-row-tail-r8193"),
+        pytest.param(1, 0, 2560, id="r1-offset0-h2560-bf16"),
+        pytest.param(8, 0, 2560, id="r8-offset0-h2560-bf16"),
+        pytest.param(4, 0, 2560, id="r4-offset0-h2560-bf16"),
+        pytest.param(32, 0, 2560, id="r32-offset0-h2560-bf16"),
+        pytest.param(4096, 0, 2560, id="r4096-offset0-h2560-bf16"),
+        pytest.param(512, 512, 2560, id="r512-offset512-h2560-bf16"),
+        pytest.param(0, 0, 2560, id="r0-offset0-h2560-bf16"),
+        pytest.param(33, 0, 2560, id="r33-offset0-h2560-bf16"),
+        pytest.param(8193, 0, 2560, id="r8193-offset0-h2560-bf16"),
+        pytest.param(1, 0, 2048, id="r1-offset0-h2048-bf16"),
+        pytest.param(33, 0, 2048, id="r33-offset0-h2048-bf16"),
+        pytest.param(512, 0, 2048, id="r512-offset0-h2048-bf16"),
     ],
 )
-def test_grouped_gemma_rmsnorm_accuracy(rows, row_offset):
+def test_grouped_gemma_rmsnorm_accuracy(rows, row_offset, group_size):
     if not _supported_generation():
         pytest.skip("These model operators target arch22 and arch35")
-    from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
+    from sgl_kernel_npu.operators.norm import (
+        can_use_grouped_gemma_rmsnorm,
+        grouped_gemma_rmsnorm,
+    )
 
-    args = _generate_four_group_data(rows, row_offset)
+    args = _generate_four_group_data(rows, row_offset, group_size)
+    assert can_use_grouped_gemma_rmsnorm(*args[:3])
+    wrong_group_size = 2560 if group_size == 2048 else 2048
+    assert not can_use_grouped_gemma_rmsnorm(*args[:2], wrong_group_size)
     saved = None if get_skip_acc_check() else [x.clone() for x in args[:2]]
     executor = check_accuracy(grouped_gemma_rmsnorm, args=args, standard=STANDARD)
     if executor.accuracy_checked:
-        assert executor().is_contiguous()
+        result = executor()
+        assert result.shape == (rows, 4 * group_size)
+        assert result.is_contiguous()
         _assert_unchanged(args, saved)
-    check_performance(executor, enable_perf=rows in perf_2560_rows)
+    check_performance(
+        executor, enable_perf=group_size == 2560 and rows in perf_2560_rows
+    )
 
 
 @pytest.mark.parametrize(
@@ -475,19 +486,3 @@ def _check_graph_updates(
             compare(output)
         _assert_unchanged(args, saved)
     return graph, output
-
-
-@pytest.mark.parametrize("rows", [1, 33, 512])
-def test_qwen4_grouped_gemma_rmsnorm(rows):
-    if not _supported_generation():
-        pytest.skip("These model operators target arch22 and arch35")
-    from sgl_kernel_npu.operators.norm import (
-        can_use_grouped_gemma_rmsnorm,
-        grouped_gemma_rmsnorm,
-    )
-
-    args = _generate_four_group_data(rows, group_size=2048)
-    assert can_use_grouped_gemma_rmsnorm(*args[:3])
-    assert not can_use_grouped_gemma_rmsnorm(*args[:2], 2560)
-    executor = check_accuracy(grouped_gemma_rmsnorm, args=args, standard=STANDARD)
-    assert executor().shape == (rows, 8192)

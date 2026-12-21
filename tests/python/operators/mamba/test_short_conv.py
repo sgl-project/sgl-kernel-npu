@@ -47,61 +47,52 @@ def generate_data(batch, width, dtype, channels=10240):
 
 
 @pytest.mark.parametrize(
-    "batch,width,single,dtype",
+    "batch,width,single,dtype,channels",
     [
+        pytest.param(1, 1, True, torch.bfloat16, 10240, id="b1-w1-c10240-flat-bf16"),
+        pytest.param(8, 1, True, torch.bfloat16, 10240, id="b8-w1-c10240-flat-bf16"),
+        pytest.param(1, 4, False, torch.bfloat16, 10240, id="b1-w4-c10240-token-bf16"),
+        pytest.param(8, 4, False, torch.bfloat16, 10240, id="b8-w4-c10240-token-bf16"),
+        pytest.param(3, 1, True, torch.bfloat16, 10240, id="b3-w1-c10240-flat-bf16"),
+        pytest.param(0, 1, True, torch.bfloat16, 10240, id="b0-w1-c10240-flat-bf16"),
+        pytest.param(0, 4, False, torch.bfloat16, 10240, id="b0-w4-c10240-token-bf16"),
+        pytest.param(3, 1, False, torch.bfloat16, 10240, id="b3-w1-c10240-token-bf16"),
+        pytest.param(3, 2, False, torch.bfloat16, 10240, id="b3-w2-c10240-token-bf16"),
+        pytest.param(3, 3, False, torch.bfloat16, 10240, id="b3-w3-c10240-token-bf16"),
         pytest.param(
-            1, 1, True, torch.bfloat16, id="qwen3-8-flash-next-decode-b1-w1-bf16"
+            65, 4, False, torch.bfloat16, 10240, id="b65-w4-c10240-token-bf16"
         ),
-        pytest.param(
-            8, 1, True, torch.bfloat16, id="qwen3-8-flash-next-decode-b8-w1-bf16"
-        ),
-        pytest.param(
-            1, 4, False, torch.bfloat16, id="qwen3-8-flash-next-mtp-b1-w4-bf16"
-        ),
-        pytest.param(
-            8, 4, False, torch.bfloat16, id="qwen3-8-flash-next-mtp-b8-w4-bf16"
-        ),
-        pytest.param(
-            3,
-            1,
-            True,
-            torch.bfloat16,
-            id="qwen3-8-flash-next-attn-dp-uneven-local-b3-w1-bf16",
-        ),
-        pytest.param(0, 1, True, torch.bfloat16, id="edge-empty-flat-output"),
-        pytest.param(0, 4, False, torch.bfloat16, id="edge-empty-token-output"),
-        pytest.param(3, 1, False, torch.bfloat16, id="edge-w1-token-output"),
-        pytest.param(3, 2, False, torch.bfloat16, id="edge-width2-bf16"),
-        pytest.param(3, 3, False, torch.bfloat16, id="edge-width3-bf16"),
-        pytest.param(65, 4, False, torch.bfloat16, id="edge-batch-tail-b65"),
-        pytest.param(1, 5, False, torch.bfloat16, id="edge-first-wide-window"),
-        pytest.param(
-            1, 6, False, torch.bfloat16, id="qwen3-8-flash-next-verify-b1-w6-bf16"
-        ),
-        pytest.param(3, 7, False, torch.float16, id="edge-aligned-history-w7"),
-        pytest.param(1, 8, False, torch.bfloat16, id="edge-max-width-b1"),
-        pytest.param(8, 8, False, torch.bfloat16, id="edge-max-width-b8"),
-        pytest.param(1, 1, True, torch.float16, id="edge-width1-fp16"),
-        pytest.param(3, 2, False, torch.float16, id="edge-width2-fp16"),
-        pytest.param(3, 3, False, torch.float16, id="edge-width3-fp16"),
-        pytest.param(8, 4, False, torch.float16, id="edge-width4-fp16"),
+        pytest.param(1, 5, False, torch.bfloat16, 10240, id="b1-w5-c10240-token-bf16"),
+        pytest.param(1, 6, False, torch.bfloat16, 10240, id="b1-w6-c10240-token-bf16"),
+        pytest.param(3, 7, False, torch.float16, 10240, id="b3-w7-c10240-token-fp16"),
+        pytest.param(1, 8, False, torch.bfloat16, 10240, id="b1-w8-c10240-token-bf16"),
+        pytest.param(8, 8, False, torch.bfloat16, 10240, id="b8-w8-c10240-token-bf16"),
+        pytest.param(1, 1, True, torch.float16, 10240, id="b1-w1-c10240-flat-fp16"),
+        pytest.param(3, 2, False, torch.float16, 10240, id="b3-w2-c10240-token-fp16"),
+        pytest.param(3, 3, False, torch.float16, 10240, id="b3-w3-c10240-token-fp16"),
+        pytest.param(8, 4, False, torch.float16, 10240, id="b8-w4-c10240-token-fp16"),
+        pytest.param(1, 1, True, torch.bfloat16, 8192, id="b1-w1-c8192-flat-bf16"),
+        pytest.param(2, 4, False, torch.bfloat16, 8192, id="b2-w4-c8192-token-bf16"),
+        pytest.param(1, 8, False, torch.bfloat16, 8192, id="b1-w8-c8192-token-bf16"),
     ],
 )
-def test_short_conv_accuracy(batch, width, single, dtype):
+def test_short_conv_accuracy(batch, width, single, dtype, channels):
     _skip_wide_window_on_cann_9_1(width)
     # For W=4, 13 input positions produce four output tokens.
-    args = generate_data(batch, width, dtype)
+    args = generate_data(batch, width, dtype, channels)
     saved = [x.clone() for x in args[:2]]
     executor = check_accuracy(
         short_conv, args=args, kwargs={"single_token": single}, standard=STANDARD
     )
     out = executor()
-    assert out.shape == ((batch, 10240) if single else (batch, width, 10240))
+    assert out.shape == ((batch, channels) if single else (batch, width, channels))
     assert out.is_contiguous()
     _assert_unchanged(args, saved)
     check_performance(
         executor,
-        enable_perf=(batch, width, single) in perf_shape and dtype == torch.bfloat16,
+        enable_perf=channels == 10240
+        and (batch, width, single) in perf_shape
+        and dtype == torch.bfloat16,
     )
 
 
@@ -218,14 +209,3 @@ def _check_graph_updates(
         assert [x.data_ptr() for x in inputs] == pointers
         _assert_unchanged(args, saved)
     return graph, output
-
-
-@pytest.mark.parametrize("batch,width", [(1, 1), (2, 4), (1, 8)])
-def test_qwen4_short_conv(batch, width):
-    _skip_wide_window_on_cann_9_1(width)
-    args = generate_data(batch, width, torch.bfloat16, channels=8192)
-    single = width == 1
-    executor = check_accuracy(
-        short_conv, args=args, kwargs={"single_token": single}, standard=STANDARD
-    )
-    assert executor().shape == ((batch, 8192) if single else (batch, width, 8192))

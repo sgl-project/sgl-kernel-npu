@@ -62,29 +62,32 @@ def generate_data(op, rows, row_offset=0, hs=2560, rank=320):
 
 @pytest.mark.parametrize("op", ["mix", "combine"])
 @pytest.mark.parametrize(
-    "rows,row_offset",
+    "rows,row_offset,hs,rank",
     [
-        pytest.param(1, 0, id="qwen3-8-flash-next-decode-b1-h10240"),
-        pytest.param(8, 0, id="qwen3-8-flash-next-decode-b8-h10240"),
-        pytest.param(4, 0, id="qwen3-8-flash-next-verify-b1-w4-t4-h10240"),
-        pytest.param(32, 0, id="qwen3-8-flash-next-verify-b8-w4-t32-h10240"),
-        pytest.param(4096, 0, id="qwen3-8-flash-next-prefill-t4096-h10240"),
-        pytest.param(
-            512, 512, id="qwen3-8-flash-next-sp8-prefill-local-t512-offset512"
-        ),
-        pytest.param(0, 0, id="edge-empty"),
-        pytest.param(33, 0, id="edge-row-tail-r33"),
-        pytest.param(8193, 0, id="edge-chunk-tail-r8193"),
+        pytest.param(1, 0, 2560, 320, id="r1-offset0-h2560-rank320-bf16"),
+        pytest.param(8, 0, 2560, 320, id="r8-offset0-h2560-rank320-bf16"),
+        pytest.param(4, 0, 2560, 320, id="r4-offset0-h2560-rank320-bf16"),
+        pytest.param(32, 0, 2560, 320, id="r32-offset0-h2560-rank320-bf16"),
+        pytest.param(4096, 0, 2560, 320, id="r4096-offset0-h2560-rank320-bf16"),
+        pytest.param(512, 512, 2560, 320, id="r512-offset512-h2560-rank320-bf16"),
+        pytest.param(0, 0, 2560, 320, id="r0-offset0-h2560-rank320-bf16"),
+        pytest.param(33, 0, 2560, 320, id="r33-offset0-h2560-rank320-bf16"),
+        pytest.param(8193, 0, 2560, 320, id="r8193-offset0-h2560-rank320-bf16"),
+        pytest.param(1, 0, 2048, 256, id="r1-offset0-h2048-rank256-bf16"),
+        pytest.param(33, 0, 2048, 256, id="r33-offset0-h2048-rank256-bf16"),
+        pytest.param(512, 0, 2048, 256, id="r512-offset0-h2048-rank256-bf16"),
     ],
 )
-def test_hc_accuracy(op, rows, row_offset):
+def test_hc_accuracy(op, rows, row_offset, hs, rank):
     # Mix reduces four groups; combine adds a gated block to each residual group.
-    args = generate_data(op, rows, row_offset)
+    args = generate_data(op, rows, row_offset, hs, rank)
     saved = [x.clone() for x in args if isinstance(x, torch.Tensor)]
     executor = check_accuracy(OPERATORS[op], args=args, standard=STANDARD)
-    assert executor().is_contiguous()
+    result = executor()
+    assert result.shape == (rows, hs if op == "mix" else 4 * hs)
+    assert result.is_contiguous()
     _assert_unchanged(args, saved)
-    check_performance(executor, enable_perf=rows in perf_shape)
+    check_performance(executor, enable_perf=hs == 2560 and rows in perf_shape)
 
 
 @pytest.mark.parametrize("op", ["mix", "combine"])
@@ -177,17 +180,8 @@ def _check_graph_updates(
     return graph, output
 
 
-@pytest.mark.parametrize("op", ["mix", "combine"])
-@pytest.mark.parametrize("rows", [1, 33, 512])
-def test_qwen4_hc_accuracy(op, rows):
-    args = generate_data(op, rows, hs=2048, rank=256)
-    executor = check_accuracy(OPERATORS[op], args=args, standard=STANDARD)
-    result = executor()
-    assert result.shape == (rows, 2048 if op == "mix" else 8192)
-    assert result.is_contiguous()
-
-
-def test_qwen4_hc_rejects_mismatched_rank():
+@pytest.mark.extra_checks
+def test_hc_rejects_mismatched_rank():
     args = generate_data("mix", 1, hs=2048, rank=320)
     with pytest.raises(ValueError, match="down"):
         hc_mix(*args, impl="triton")
