@@ -7,9 +7,15 @@
 - hc_mix:
   - R <= 32 (decode / MTP verify) when Cube-aligned (L % 16 == 0, L <= 512):
     fused Cube MixedKernel (down+silu_scaled and up+sigmoid_mix) avoiding
-    intermediate [R, HC*H] logits GM traffic.
-  - Otherwise (prefill or unaligned/large L): CANN F.linear + TileLang AIV
-    SimdVF silu_scaled and mix, chunked at 4096 rows above 8192.
+    intermediate [R, HC*H] logits GM traffic. Intentionally applies scaled SiLU
+    and sigmoid directly to the FP32 GEMM accumulators (c_l0c -> c_ub and
+    g_l0c -> g_ub) before BF16 rounding of act/out: this eliminates extra BF16
+    round-trips and stays closer to the FP64 reference, so decode (R <= 32) and
+    prefill (R > 32) under impl="auto" (or tilelang vs triton on decode shapes)
+    can differ slightly within BF16 tolerance.
+  - Otherwise (prefill or unaligned/large L): CANN BF16 F.linear + TileLang AIV
+    SimdVF silu_scaled and mix, chunked at 4096 rows above 8192 (writing each
+    chunk directly into the output slice without extra D2D copies).
 """
 
 from functools import lru_cache
@@ -677,18 +683,19 @@ def mix(x, down, up, hc, hs):
     out = x.new_empty((rows, hs))
     for start in range(0, rows, CHUNK_ROWS):
         end = min(start + CHUNK_ROWS, rows)
-        out[start:end].copy_(_mix_large(x[start:end], down, up, hc, hs, num_aiv))
+        _mix_large(x[start:end], down, up, hc, hs, num_aiv, out=out[start:end])
     return out
 
 
-def _mix_large(x, down, up, hc, hs, num_aiv):
+def _mix_large(x, down, up, hc, hs, num_aiv, out=None):
     rows = x.shape[0]
     proj = F.linear(x, down)
     act = torch.empty_like(proj)
     k_silu = _compile_silu_scaled_aiv(num_aiv, hc)
     k_silu(proj.view(-1), act.view(-1), proj.numel())
     gates = F.linear(act, up)
-    out = torch.empty((rows, hs), dtype=x.dtype, device=x.device)
+    if out is None:
+        out = torch.empty((rows, hs), dtype=x.dtype, device=x.device)
     k_mix = _compile_mix_aiv(num_aiv, hc, hs)
     k_mix(x, gates, out, rows)
     return out

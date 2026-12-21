@@ -5,7 +5,6 @@ from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _short_conv_triton_fn = None
 _short_conv_torch_fn = None
-SUPPORTS_GENERAL_SHAPES = True
 
 
 @register_impl(
@@ -60,6 +59,3 @@ def short_conv(conv_input, weight, dilation, *, single_token=False, impl="auto")
     return get_impl_by_name("mamba.short_conv", impl)(
         conv_input, weight, dilation, single_token=single_token
     )
-
-
-short_conv.SUPPORTS_GENERAL_SHAPES = True

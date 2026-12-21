@@ -8,6 +8,7 @@ from . import hc_core as core
 
 _VL = 64
 _MAX_TILELANG_HS = 8192
+_MAX_INT32 = 2**31 - 1
 
 
 def _tensors(values):
@@ -62,6 +63,10 @@ def can_run_mix(x, down, up, hc, hs) -> bool:
         and x.shape[1] == width
         and down.shape == (lowrank, width)
         and up.shape == (width, lowrank)
+        and x.numel() <= _MAX_INT32
+        and down.numel() <= _MAX_INT32
+        and up.numel() <= _MAX_INT32
+        and x.shape[0] * lowrank <= _MAX_INT32
     )
 
 
@@ -97,6 +102,8 @@ def can_run_combine(
         or weight.shape != (hc, width)
     ):
         return False
+    if residual.numel() > _MAX_INT32 or weight.numel() > _MAX_INT32:
+        return False
     if norm_weight is not None:
         if norm_weight.shape != (width,):
             return False
@@ -124,6 +131,13 @@ def mix(x, down, up, hc, hs):
         raise ValueError(
             f"Expected x[R,{width}], down[L,{width}], up[{width},L] with positive L"
         )
+    if (
+        x.numel() > _MAX_INT32
+        or down.numel() > _MAX_INT32
+        or up.numel() > _MAX_INT32
+        or x.shape[0] * lowrank > _MAX_INT32
+    ):
+        raise ValueError("TileLang HC mix input exceeds int32 indexing limit")
     if x.shape[0] == 0:
         return x.new_empty((0, hs))
     return core.mix(x, down, up, hc, hs)
@@ -146,6 +160,8 @@ def combine(block, residual, normed, weight, hc, hs, norm_weight=None, norm_eps=
         raise ValueError(
             f"Expected block[R,{hs}], residual/normed[R,{width}], weight[{hc},{width}]"
         )
+    if residual.numel() > _MAX_INT32 or weight.numel() > _MAX_INT32:
+        raise ValueError("TileLang HC combine input exceeds int32 indexing limit")
     if norm_weight is not None:
         if norm_weight.shape != (width,):
             raise ValueError(f"Expected norm_weight[{width}]")

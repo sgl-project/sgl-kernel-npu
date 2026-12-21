@@ -1,4 +1,4 @@
-"""Public hyper-connection gated residual combine with Triton default and Ascend C backend."""
+"""Public hyper-connection gated residual combine with TileLang (arch35), Triton, and Ascend C backends."""
 
 from typing import Optional
 
@@ -7,7 +7,7 @@ import torch.nn.functional as F
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
-from ..utils.tilelang_utils import tilelang_available
+from ..utils.tilelang_utils import tilelang_arch35_api_ready
 
 _hc_combine_tilelang_mod = None
 _hc_combine_triton_fn = None
@@ -131,6 +131,13 @@ def _check_inputs(
             raise ValueError("out must not alias or overlap any input tensor")
 
 
+# Standalone hc_combine (norm_weight is None) re-reads Normed HC times per row
+# in TileLang; above 512 rows Triton's single-read gate+combine is faster on
+# Ascend 950 (e.g. 301 us vs 466 us at R=4096), whereas fused combine+norm stays
+# faster in TileLang across all prefill row counts (565 us vs 631 us at R=4096).
+_TILELANG_STANDALONE_COMBINE_MAX_ROWS = 512
+
+
 @register_impl(
     "hyper_conn.hc_combine",
     "auto",
@@ -148,7 +155,14 @@ def _hc_combine_auto_arch35(
     norm_eps=1e-6,
     precomputed_gates=None,
 ):
-    if precomputed_gates is None and tilelang_available():
+    if (
+        precomputed_gates is None
+        and (
+            norm_weight is not None
+            or residual.shape[0] <= _TILELANG_STANDALONE_COMBINE_MAX_ROWS
+        )
+        and tilelang_arch35_api_ready()
+    ):
         mod = _get_tilelang_mod()
         if mod.can_run_combine(
             block,
@@ -371,15 +385,35 @@ def hc_combine(
     ``torch_native`` is an independent CPU FP64 reference.
 
     Args:
-        block: Contiguous BF16 NPU block output [rows, hs].
-        residual: Contiguous BF16 residual branches [rows, hc * hs].
-        normed: Contiguous BF16 normalized branches [rows, hc * hs].
-        weight: Contiguous BF16 gate projection weight [hc, hc * hs].
-        hc: Branch count, a power of two from 1 to 8.
-        hs: Hidden width per branch, a multiple of 16 from 16 to 4096.
-        out: Optional contiguous BF16 output [rows, hc * hs] on the same NPU
-            as the inputs, with no storage overlap with them.
-        impl: Backend name. All inputs must be on the same NPU.
+        block: Contiguous BF16 NPU block output ``[rows, hs]``.
+        residual: Contiguous BF16 residual branches ``[rows, hc * hs]`` on the
+            same NPU as ``block``.
+        normed: Contiguous BF16 normalized branches ``[rows, hc * hs]`` on the
+            same NPU as ``block``.
+        weight: Contiguous BF16 gate projection weight ``[hc, hc * hs]`` on the
+            same NPU as ``block``.
+        hc: Branch count, a positive integer (``impl="ascendc"`` requires a
+            power of two in ``[1, 8]``).
+        hs: Hidden width per branch, a positive integer (``impl="ascendc"``
+            requires a multiple of 16 in ``[16, 4096]``; ``impl="tilelang"``
+            requires a multiple of 64 in ``[64, 8192]``).
+        out: Optional contiguous BF16 output ``[rows, hc * hs]`` on the same
+            NPU as the inputs, with no storage overlap with them; cannot be
+            combined with ``norm_weight``.
+        norm_weight: Optional keyword-only contiguous BF16 ``[hc * hs]`` weight
+            on the same NPU to fuse next-layer Grouped Gemma RMSNorm
+            (``tilelang``, ``triton``, ``torch_native``).
+        norm_eps: Keyword-only finite positive epsilon used when
+            ``norm_weight`` is provided (default ``1e-6``).
+        precomputed_gates: Optional keyword-only ``[rows, hc]`` BF16/FP32
+            precomputed gate logits (``triton`` / ``torch_native`` only) to
+            skip ``normed @ weight.T``.
+        impl: Keyword-only backend name (``"auto"``, ``"tilelang"``,
+            ``"triton"``, ``"ascendc"``, or ``"torch_native"``).
+
+    Returns:
+        Contiguous BF16 ``[rows, hc * hs]`` tensor (returning ``out`` when
+        supplied), or ``(out, out_normed)`` when ``norm_weight`` is provided.
     """
     impl_fn = get_impl_by_name("hyper_conn.hc_combine", impl)
     _check_inputs(

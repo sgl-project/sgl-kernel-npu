@@ -13,6 +13,7 @@ from ...utils.device_utils import device_index_of, get_npu_core_counts
 _VL = 64
 # Each AIV holds x_ub, w_ub, y_ub of length D in BF16 (6 * D bytes); cap at 16384 (~96 KB << 256 KB UB).
 _MAX_TILELANG_GROUP_SIZE = 16384
+_MAX_INT32 = 2**31 - 1
 
 
 def can_run_grouped_gemma_rmsnorm(x, weight, group_size, eps) -> bool:
@@ -36,6 +37,8 @@ def can_run_grouped_gemma_rmsnorm(x, weight, group_size, eps) -> bool:
     if x.ndim != 2 or x.shape[1] <= 0 or x.shape[1] % group_size != 0:
         return False
     if weight.shape != (x.shape[1],):
+        return False
+    if x.numel() > _MAX_INT32:
         return False
     if type(eps) not in (int, float) or not math.isfinite(eps) or eps <= 0:
         return False
@@ -126,6 +129,10 @@ def grouped_gemma_rmsnorm(x, weight, group_size, eps):
     width = x.shape[1]
     if weight.shape != (width,):
         raise ValueError(f"Expected weight[{width}]")
+    if x.numel() > _MAX_INT32:
+        raise ValueError(
+            "TileLang grouped_gemma_rmsnorm input exceeds int32 indexing limit"
+        )
     if type(eps) not in (int, float) or not math.isfinite(eps) or eps <= 0:
         raise ValueError("Expected finite positive epsilon")
 

@@ -1,4 +1,4 @@
-"""Public grouped Gemma RMSNorm with Triton default and explicit Ascend C backend."""
+"""Public grouped Gemma RMSNorm with TileLang (arch35), Triton, and Ascend C backends."""
 
 import math
 from typing import Optional
@@ -7,7 +7,7 @@ import torch
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
-from ..utils.tilelang_utils import tilelang_available
+from ..utils.tilelang_utils import tilelang_arch35_api_ready
 
 _grouped_gemma_rmsnorm_tilelang_mod = None
 _triton_fn = None
@@ -135,7 +135,7 @@ def can_use_grouped_gemma_rmsnorm(x, weight, group_size) -> bool:
 )
 def _grouped_gemma_rmsnorm_auto_arch35(x, weight, group_size, eps, out=None):
     effective_group_size = x.shape[-1] if group_size is None else group_size
-    if out is None and tilelang_available():
+    if out is None and tilelang_arch35_api_ready():
         mod = _get_tilelang_mod()
         if mod.can_run_grouped_gemma_rmsnorm(x, weight, effective_group_size, eps):
             return mod.grouped_gemma_rmsnorm(x, weight, effective_group_size, eps)

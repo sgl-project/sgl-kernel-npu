@@ -107,6 +107,7 @@ def test_invalid_inputs(x_shape, gate_shape, message):
     "shape",
     [
         pytest.param((0, 2048), id="empty-d2048"),
+        pytest.param((4, 0), id="empty-dim-d0"),
         pytest.param((1, 2048), id="decode-b1-d2048"),
         pytest.param((32, 2048), id="decode-b32-d2048"),
         pytest.param((128, 2048), id="verify-b128-d2048"),
@@ -122,24 +123,146 @@ def test_fused_gate_sigmoid_mul_add(shape, dtype):
     h = torch.randn((rows, width), dtype=dtype, device="npu") * 0.1
     w = torch.randn((width,), dtype=dtype, device="npu") * 0.1
     s = torch.randn((rows, width), dtype=dtype, device="npu")
-    r_tr = torch.randn((rows, width), dtype=dtype, device="npu")
-    r_ref = r_tr.clone()
+    r = torch.randn((rows, width), dtype=dtype, device="npu")
 
-    fused_gate_sigmoid_mul_add(h, w, s, r_tr, impl="triton")
-    fused_gate_sigmoid_mul_add(h, w, s, r_ref, impl="torch_native")
-    if get_skip_acc_check() is not True and rows > 0:
-        assert_accuracy(r_tr, r_ref, STANDARD)
+    check_accuracy(
+        fused_gate_sigmoid_mul_add,
+        args=(h, w, s),
+        kwargs={"final_hidden_states": r},
+        mutable_kwargs=("final_hidden_states",),
+        standard=STANDARD,
+    )
+
+
+@pytest.mark.parametrize("weight_layout", ["1d", "row_2d", "col_2d"])
+@pytest.mark.parametrize("noncontig", [False, True], ids=["contig", "noncontig"])
+def test_fused_gate_sigmoid_mul_add_layouts(weight_layout, noncontig):
+    """Cover non-contiguous copy-back on final_hidden_states and [1, D]/[D, 1] weights."""
+    from sgl_kernel_npu.operators.activation import fused_gate_sigmoid_mul_add
+
+    rows, width = 17, 192
+    dtype = torch.bfloat16
+    torch.npu.manual_seed(101 + int(noncontig))
+    if noncontig:
+        h = (torch.randn((width, rows), dtype=dtype, device="npu") * 0.1).T
+        s = torch.randn((width, rows), dtype=dtype, device="npu").T
+        r = torch.randn((width, rows), dtype=dtype, device="npu").T
+        assert not h.is_contiguous()
+        assert not s.is_contiguous()
+        assert not r.is_contiguous()
+    else:
+        h = torch.randn((rows, width), dtype=dtype, device="npu") * 0.1
+        s = torch.randn((rows, width), dtype=dtype, device="npu")
+        r = torch.randn((rows, width), dtype=dtype, device="npu")
+
+    w_base = torch.randn((width,), dtype=dtype, device="npu") * 0.1
+    if weight_layout == "1d":
+        w = w_base
+    elif weight_layout == "row_2d":
+        w = w_base.reshape(1, width)
+    else:
+        w = w_base.reshape(width, 1)
+
+    orig_ptr = r.data_ptr()
+    check_accuracy(
+        fused_gate_sigmoid_mul_add,
+        args=(h, w, s),
+        kwargs={"final_hidden_states": r},
+        mutable_kwargs=("final_hidden_states",),
+        standard=STANDARD,
+    )
+    assert r.data_ptr() == orig_ptr
+    assert (not r.is_contiguous()) is noncontig
+
+
+@pytest.mark.parametrize(
+    "h_dtype,w_dtype,s_dtype,r_dtype",
+    [
+        pytest.param(
+            torch.bfloat16,
+            torch.float32,
+            torch.float16,
+            torch.bfloat16,
+            id="h_bf16-w_fp32-s_fp16-r_bf16",
+        ),
+        pytest.param(
+            torch.float16,
+            torch.bfloat16,
+            torch.float32,
+            torch.float16,
+            id="h_fp16-w_bf16-s_fp32-r_fp16",
+        ),
+        pytest.param(
+            torch.bfloat16,
+            torch.float16,
+            torch.bfloat16,
+            torch.float32,
+            id="h_bf16-w_fp16-s_bf16-r_fp32",
+        ),
+    ],
+)
+def test_fused_gate_sigmoid_mul_add_mixed_dtypes(h_dtype, w_dtype, s_dtype, r_dtype):
+    """Independent {fp32, fp16, bf16} inputs are accepted and accumulated in FP32."""
+    from sgl_kernel_npu.operators.activation import fused_gate_sigmoid_mul_add
+
+    rows, width = 16, 128
+    torch.npu.manual_seed(202)
+    h = torch.randn((rows, width), dtype=h_dtype, device="npu") * 0.1
+    w = torch.randn((width,), dtype=w_dtype, device="npu") * 0.1
+    s = torch.randn((rows, width), dtype=s_dtype, device="npu")
+    r = torch.randn((rows, width), dtype=r_dtype, device="npu")
+
+    check_accuracy(
+        fused_gate_sigmoid_mul_add,
+        args=(h, w, s),
+        kwargs={"final_hidden_states": r},
+        mutable_kwargs=("final_hidden_states",),
+        standard=STANDARD,
+    )
 
 
 @pytest.mark.extra_checks
-def test_fused_gate_sigmoid_mul_add_invalid_inputs():
+@pytest.mark.parametrize(
+    "case,message",
+    [
+        pytest.param("ndim", "2-D", id="rejects-3d-hidden"),
+        pytest.param("shared_shape", "matching shapes", id="rejects-shared-shape"),
+        pytest.param("final_shape", "matching shapes", id="rejects-final-shape"),
+        pytest.param("weight_numel", "gate_weight numel", id="rejects-weight-numel"),
+        pytest.param("bad_dtype_h", "Unsupported", id="rejects-int32-hidden"),
+        pytest.param("bad_dtype_w", "Unsupported", id="rejects-int32-weight"),
+        pytest.param("bad_dtype_s", "Unsupported", id="rejects-int32-shared"),
+        pytest.param("bad_dtype_r", "Unsupported", id="rejects-int32-final"),
+        pytest.param("cpu_device", "must be on an NPU", id="rejects-cpu-tensors"),
+        pytest.param("cross_device", "same NPU device", id="rejects-cross-device"),
+    ],
+)
+def test_fused_gate_sigmoid_mul_add_invalid_inputs(case, message):
     from sgl_kernel_npu.operators.activation import fused_gate_sigmoid_mul_add
 
-    h = torch.empty((4, 16))
-    w = torch.empty((16,))
-    s = torch.empty((4, 16))
-    r = torch.empty((4, 16))
-    with pytest.raises(ValueError, match="matching shapes"):
-        fused_gate_sigmoid_mul_add(h, w, torch.empty((3, 16)), r)
-    with pytest.raises(ValueError, match="gate_weight numel"):
-        fused_gate_sigmoid_mul_add(h, torch.empty((8,)), s, r)
+    h = torch.empty((4, 16), dtype=torch.float32, device="npu")
+    w = torch.empty((16,), dtype=torch.float32, device="npu")
+    s = torch.empty((4, 16), dtype=torch.float32, device="npu")
+    r = torch.empty((4, 16), dtype=torch.float32, device="npu")
+    if case == "ndim":
+        h = torch.empty((2, 2, 16), dtype=torch.float32, device="npu")
+    elif case == "shared_shape":
+        s = torch.empty((3, 16), dtype=torch.float32, device="npu")
+    elif case == "final_shape":
+        r = torch.empty((3, 16), dtype=torch.float32, device="npu")
+    elif case == "weight_numel":
+        w = torch.empty((8,), dtype=torch.float32, device="npu")
+    elif case == "bad_dtype_h":
+        h = torch.empty((4, 16), dtype=torch.int32, device="npu")
+    elif case == "bad_dtype_w":
+        w = torch.empty((16,), dtype=torch.int32, device="npu")
+    elif case == "bad_dtype_s":
+        s = torch.empty((4, 16), dtype=torch.int32, device="npu")
+    elif case == "bad_dtype_r":
+        r = torch.empty((4, 16), dtype=torch.int32, device="npu")
+    elif case == "cpu_device":
+        h, w, s, r = h.cpu(), w.cpu(), s.cpu(), r.cpu()
+    elif case == "cross_device":
+        w = w.cpu()
+    with pytest.raises(ValueError, match=message):
+        fused_gate_sigmoid_mul_add(h, w, s, r)

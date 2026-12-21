@@ -55,11 +55,11 @@ out = sum_c (g[:, c, :] * x[:, c, :]) / hc
 
 ## tilelang 后端
 
-在 `arch35` 且安装 TileLang-Ascend（CANN 9.2+）时可用，要求 `return_extra_rows == 0` 且 `hs` 为 `[64, 8192]` 内的 64 倍数。小 batch（`R <= 32`）且 `low_rank <= 512` 为 16 倍数时走融合 Cube MixedKernel，其余走 `F.linear` 搭配 TileLang SimdVF 核。显式指定 `impl="tilelang"` 时对不支持的形状抛出 `ValueError`。
+在 `arch35` 且安装 TileLang-Ascend（CANN 9.2+）时可用，要求 `return_extra_rows == 0` 且 `hs` 为 `[64, 8192]` 内的 64 倍数。小 batch（`R <= 32`）且 `low_rank <= 512` 为 16 倍数时走融合 Cube MixedKernel（直接对 FP32 GEMM 累加器执行缩放 SiLU 与 sigmoid 后再舍入为 BF16），其余走 BF16 `F.linear` 搭配 TileLang SimdVF 核（阶段间舍入为 BF16）。显式指定 `impl="tilelang"` 时对不支持的形状抛出 `ValueError`。
 
 ## triton 后端
 
-使用 BF16 `F.linear` 执行上下投影，并在融合 Triton 核中以 FP32 计算缩放 SiLU 与多分支加权平均，最终写回 BF16。启动前检查输入元数据，支持任意正整数 `(hc, hs, low_rank)`、可选 `return_extra_rows`、graph capture 以及原地更新输入后的 replay。
+使用 BF16 `F.linear` 执行上下投影，并在融合 Triton 核中以 FP32 计算缩放 SiLU 与多分支加权平均。各阶段边界处 `proj = F.linear(x, down)`、缩放 SiLU 输出 `activated` 与 `gates = F.linear(activated, up)` 均会舍入为 BF16，仅缩放 SiLU 内部计算和最终加权求和保持 FP32 并在输出时舍入为 BF16。启动前检查输入元数据，支持任意正整数 `(hc, hs, low_rank)`、可选 `return_extra_rows`、graph capture 以及原地更新输入后的 replay。
 
 ## ascendc 后端
 

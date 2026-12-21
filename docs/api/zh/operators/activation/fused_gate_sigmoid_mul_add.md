@@ -40,10 +40,10 @@ $$
 
 | 参数 | 类型 | 形状 | 数据类型 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `hidden_states` | `torch.Tensor` | `[N, D]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | NPU 输入隐状态，`N = 0` 时直接返回。 |
-| `gate_weight` | `torch.Tensor` | `[D]` 或 `[1, D]` | 与 `hidden_states` 一致 | 必填 | 共享专家门控投影向量（`numel == D`）。 |
-| `shared_output` | `torch.Tensor` | `[N, D]` | 与 `hidden_states` 一致 | 必填 | 未加门控的共享专家 MLP 输出。 |
-| `final_hidden_states` | `torch.Tensor` | `[N, D]` | 与 `hidden_states` 一致 | 必填 | 路由专家输出张量，原地累加更新。 |
+| `hidden_states` | `torch.Tensor` | `[N, D]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | NPU 输入隐状态，`N = 0` 或 `D = 0` 时直接返回，支持非连续输入。 |
+| `gate_weight` | `torch.Tensor` | `[D]`、`[1, D]` 或任意满足 `numel == D` 的形状 | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | 同设备共享专家门控投影向量（`numel == D`），独立校验数据类型（支持混合精度）。 |
+| `shared_output` | `torch.Tensor` | `[N, D]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | 同设备未加门控的共享专家 MLP 输出，独立校验数据类型（支持混合精度），支持非连续输入。 |
+| `final_hidden_states` | `torch.Tensor` | `[N, D]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | 同设备路由专家输出张量，原地累加更新（支持非连续输入并原地写回）。 |
 | `impl` | `str` | — | — | `"auto"` | 仅关键字参数，支持 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 返回 `None`（结果原地写入 `final_hidden_states`）。

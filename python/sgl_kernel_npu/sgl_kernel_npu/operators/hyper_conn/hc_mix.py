@@ -1,4 +1,4 @@
-"""Public hyper-connection gated branch mix with Triton default and Ascend C backend."""
+"""Public hyper-connection gated branch mix with TileLang (arch35), Triton, and Ascend C backends."""
 
 import torch
 import torch.nn.functional as F
@@ -6,7 +6,7 @@ import torch_npu
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
-from ..utils.tilelang_utils import tilelang_available
+from ..utils.tilelang_utils import tilelang_arch35_api_ready
 
 _hc_mix_tilelang_mod = None
 _hc_mix_triton_fn = None
@@ -97,7 +97,7 @@ def _check_inputs(
     supported_generations={Generation.ARCH35},
 )
 def _hc_mix_auto_arch35(x, down, up, hc, hs, return_extra_rows=0):
-    if return_extra_rows == 0 and tilelang_available():
+    if return_extra_rows == 0 and tilelang_arch35_api_ready():
         mod = _get_tilelang_mod()
         if mod.can_run_mix(x, down, up, hc, hs):
             return mod.mix(x, down, up, hc, hs)
@@ -179,14 +179,30 @@ def hc_mix(x, down, up, hc, hs, *, return_extra_rows=0, impl="auto"):
     independent CPU FP64 reference.
 
     Args:
-        x: Contiguous BF16 NPU input [rows, hc * hs].
-        down: Contiguous BF16 down-projection weight [low_rank, hc * hs].
-        up: Contiguous BF16 up-projection weight [hc * hs, low_rank].
-            Use ND except for the pre-converted FRACTAL_NZ Ascend C path.
-        hc: Branch count, a power of two from 1 to 8.
-        hs: Hidden width per branch, a multiple of 16 from 16 to 4096.
-        impl: Backend name. Weights must be on the same NPU as x, and
-            low_rank must be a multiple of 16 from 16 to 4096.
+        x: Contiguous BF16 NPU input ``[rows, hc * hs]``.
+        down: Contiguous BF16 down-projection weight ``[low_rank, hc * hs]``
+            (or ``[>= low_rank + return_extra_rows, hc * hs]`` when
+            ``return_extra_rows > 0``) on the same NPU as ``x``. ``low_rank``
+            is a positive integer (``impl="ascendc"`` requires a multiple of 16
+            in ``[16, 4096]``).
+        up: Contiguous BF16 up-projection weight ``[hc * hs, low_rank]`` on the
+            same NPU as ``x``. Use ND except for the pre-converted
+            ``FRACTAL_NZ`` Ascend C path.
+        hc: Branch count, a positive integer (``impl="ascendc"`` requires a
+            power of two in ``[1, 8]``).
+        hs: Hidden width per branch, a positive integer (``impl="ascendc"``
+            requires a multiple of 16 in ``[16, 4096]``; ``impl="tilelang"``
+            requires a multiple of 64 in ``[64, 8192]``).
+        return_extra_rows: Optional keyword-only non-negative integer
+            (``triton`` / ``torch_native`` only). When positive, also returns
+            ``extra = x @ down[low_rank : low_rank + return_extra_rows].T``.
+        impl: Keyword-only backend name (``"auto"``, ``"tilelang"``,
+            ``"triton"``, ``"ascendc"``, or ``"torch_native"``).
+
+    Returns:
+        Contiguous BF16 ``[rows, hs]`` tensor, or ``(out, extra)`` of shapes
+        ``([rows, hs], [rows, return_extra_rows])`` when
+        ``return_extra_rows > 0``.
     """
     impl_fn = get_impl_by_name("hyper_conn.hc_mix", impl)
     _check_inputs(

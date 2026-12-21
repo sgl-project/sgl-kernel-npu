@@ -44,7 +44,7 @@ def qsa_sparse_attention(q, k, v, slots, softmax_scale=None, *, impl="auto"):
 
 ## tilelang
 
-在 `arch35` 且安装 TileLang-Ascend（CANN 9.2+）时可用。通过预扫描 SimdVF 与双级流水 Cube+Vector MixedKernel 加速，要求头维度 `D` 为 64 的倍数且 `64 <= D <= 256`、GQA 分组可分解为 `<= 16` 的子组且 KV 元素数 `<= 2^31 - 1`。显式指定 `impl="tilelang"` 时对不支持的形状直接抛出 `ValueError` 而非回退。
+在 `arch35` 且安装 TileLang-Ascend（CANN 9.2+）时可用。通过预扫描 SimdVF 与双级流水 Cube+Vector MixedKernel 加速，要求头维度 `D` 为 64 的倍数且 `64 <= D <= 256`、GQA 分组可分解为 `<= 16` 的子组且 `q`/`k`/`v`/`slots` 元素数 `<= 2^31 - 1`。显式指定 `impl="tilelang"` 时对不支持的形状直接抛出 `ValueError` 而非回退。
 
 ## triton
 

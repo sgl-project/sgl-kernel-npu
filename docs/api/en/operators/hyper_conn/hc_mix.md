@@ -66,13 +66,18 @@ operator returns `(out, extra)` where `extra = x @ down[low_rank : low_rank + re
 
 Available on `arch35` when TileLang-Ascend (CANN 9.2+) is installed, `return_extra_rows == 0`,
 and `hs` is a multiple of 64 in `[64, 8192]`. Small batches (`R <= 32`) with 16-aligned
-`low_rank <= 512` use fused Cube MixedKernels; larger batches combine `F.linear` with
-TileLang SimdVF kernels. Explicit `impl="tilelang"` raises `ValueError` on unsupported shapes.
+`low_rank <= 512` use fused Cube MixedKernels that apply scaled-SiLU and sigmoid directly
+to the FP32 GEMM accumulators before BF16 rounding; larger batches combine BF16 `F.linear`
+with TileLang SimdVF kernels (rounding between stages). Explicit `impl="tilelang"` raises
+`ValueError` on unsupported shapes.
 
 ## triton backend
 
 Runs BF16 `F.linear` down/up projections with fused FP32-internal scaled-SiLU and
-weighted-sum reduction kernels, rounding the final output to BF16. Checks input
+weighted-sum reduction kernels. Between stages, `proj = F.linear(x, down)`, the
+scaled-SiLU output `activated`, and `gates = F.linear(activated, up)` are each
+rounded to BF16; only the internal scaled-SiLU evaluation and final weighted-sum
+reduction stay in FP32 before rounding the final output to BF16. Checks input
 metadata before launch. Supports arbitrary positive `(hc, hs, low_rank)`, optional
 `return_extra_rows`, graph capture, and replay after in-place input updates.
 

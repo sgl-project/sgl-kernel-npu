@@ -44,7 +44,9 @@ def test_arch35_probe_checks_all_prerequisites(package_factory, monkeypatch, tmp
     bisheng.parent.mkdir(parents=True)
     asc_simd_h.parent.mkdir(parents=True)
     bisheng.write_text("")
+    bisheng.chmod(0o755)
     ld_lld.write_text("")
+    ld_lld.chmod(0o755)
     asc_simd_h.write_text("")
 
     monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
@@ -73,10 +75,155 @@ def test_arch35_probe_checks_all_prerequisites(package_factory, monkeypatch, tmp
     )
     monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
 
+    # Non-executable compiler/linker candidates must be rejected (matching shutil.which)
+    bisheng.chmod(0o644)
+    tl_utils.clear_tilelang_availability_cache()
+    assert tl_utils.tilelang_available() is False
+    bisheng.chmod(0o755)
+
+    ld_lld.chmod(0o644)
+    tl_utils.clear_tilelang_availability_cache()
+    assert tl_utils.tilelang_available() is False
+    ld_lld.chmod(0o755)
+
     # Removing asc_simd.h (e.g. CANN 9.1) disables arch35 TileLang cleanly
     asc_simd_h.unlink()
     tl_utils.clear_tilelang_availability_cache()
     assert tl_utils.tilelang_available() is False
+
+
+def test_arch35_api_ready_checks_required_symbols(package_factory, monkeypatch):
+    """arch35 runtime API probe rejects older tilelang builds lacking required symbols."""
+    import types
+
+    pkg = package_factory()
+    tl_utils = pkg.import_module("operators.utils.tilelang_utils")
+    tl_utils.clear_tilelang_availability_cache()
+
+    def _make_fake_modules(*, missing=None, gemm_clear_accum=True):
+        tl_mod = types.ModuleType("tilelang")
+        asc_mod = types.ModuleType("tilelang.ascend")
+        lang_mod = types.ModuleType("tilelang.ascend.language")
+        simd_mod = types.ModuleType("tilelang.ascend.language.simd")
+
+        def _gemm_with_clear(a, b, c, transpose_B=False, clear_accum=False):
+            return None
+
+        def _gemm_without_clear(a, b, c, transpose_B=False):
+            return None
+
+        lang_attrs = {
+            "MixedKernel": object(),
+            "dual_copy": object(),
+            "alloc_l1": object(),
+            "alloc_l0c": object(),
+            "SimdVF": object(),
+            "gemm": _gemm_with_clear if gemm_clear_accum else _gemm_without_clear,
+        }
+        for name, val in lang_attrs.items():
+            if name != missing:
+                setattr(lang_mod, name, val)
+        if missing != "vcvt":
+            simd_mod.vcvt = object()
+        lang_mod.simd = simd_mod
+        asc_mod.language = lang_mod
+        tl_mod.ascend = asc_mod
+        return {
+            "tilelang": tl_mod,
+            "tilelang.ascend": asc_mod,
+            "tilelang.ascend.language": lang_mod,
+            "tilelang.ascend.language.simd": simd_mod,
+        }
+
+    from functools import lru_cache
+
+    @lru_cache(maxsize=1)
+    def _always_ready() -> bool:
+        return True
+
+    monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
+    monkeypatch.setattr(tl_utils, "_tilelang_arch35_toolchain_ready", _always_ready)
+
+    for name, mod in _make_fake_modules().items():
+        monkeypatch.setitem(sys.modules, name, mod)
+    tl_utils.clear_tilelang_availability_cache()
+    assert tl_utils.tilelang_arch35_api_ready() is True
+
+    # Kill-switch disables auto dispatch dynamically even with a warm API cache
+    monkeypatch.setenv("SGL_NPU_DISABLE_TILELANG", "1")
+    assert tl_utils.tilelang_arch35_api_ready() is False
+    monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
+    assert tl_utils.tilelang_arch35_api_ready() is True
+
+    # Missing any required symbol falls back cleanly instead of raising
+    for missing in (
+        "MixedKernel",
+        "dual_copy",
+        "alloc_l1",
+        "alloc_l0c",
+        "SimdVF",
+        "gemm",
+        "vcvt",
+    ):
+        for name, mod in _make_fake_modules(missing=missing).items():
+            monkeypatch.setitem(sys.modules, name, mod)
+        tl_utils.clear_tilelang_availability_cache()
+        assert tl_utils.tilelang_arch35_api_ready() is False
+
+    # Missing clear_accum keyword argument on gemm falls back cleanly
+    for name, mod in _make_fake_modules(gemm_clear_accum=False).items():
+        monkeypatch.setitem(sys.modules, name, mod)
+    tl_utils.clear_tilelang_availability_cache()
+    assert tl_utils.tilelang_arch35_api_ready() is False
+
+
+def test_skip_helpers_require_matching_generation(package_factory, monkeypatch):
+    """TileLang skip helpers must skip when a toolchain is installed on the wrong arch."""
+    from tests.python.utils.common import (
+        skip_unless_tilelang_available,
+        skip_unless_tilelang_npuir_available,
+    )
+
+    pkg = package_factory()
+    tl_utils = pkg.import_module("operators.utils.tilelang_utils")
+    generation_mod = pkg.generation
+
+    monkeypatch.setitem(
+        sys.modules, "sgl_kernel_npu.operators.utils.generation", generation_mod
+    )
+    monkeypatch.setitem(
+        sys.modules, "sgl_kernel_npu.operators.utils.tilelang_utils", tl_utils
+    )
+    monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
+    monkeypatch.setattr(tl_utils, "tilelang_available", lambda: True)
+    monkeypatch.setattr(tl_utils, "tilelang_npuir_available", lambda: True)
+
+    # arch22 runner with arch35 package and tools installed: arch35 mark must skip
+    monkeypatch.setattr(
+        generation_mod,
+        "get_hardware",
+        lambda: generation_mod.Hardware(2201, generation_mod.Generation.ARCH22),
+    )
+    assert skip_unless_tilelang_available().args == (True,)
+    assert skip_unless_tilelang_npuir_available().args == (False,)
+
+    # arch35 runner with arch22 NPUIR tools installed: arch22 mark must skip
+    monkeypatch.setattr(
+        generation_mod,
+        "get_hardware",
+        lambda: generation_mod.Hardware(3510, generation_mod.Generation.ARCH35),
+    )
+    assert skip_unless_tilelang_available().args == (False,)
+    assert skip_unless_tilelang_npuir_available().args == (True,)
+
+    # Hardware detection error: both skip helpers skip cleanly
+    monkeypatch.setattr(
+        generation_mod,
+        "get_hardware",
+        lambda: (_ for _ in ()).throw(generation_mod.HardwareDetectionError("no NPU")),
+    )
+    assert skip_unless_tilelang_available().args == (True,)
+    assert skip_unless_tilelang_npuir_available().args == (True,)
 
 
 def test_arch22_npuir_probe_checks_all_prerequisites(

@@ -1,17 +1,15 @@
-"""PLE convolution: [B,10240,9+W] -> [B,W,10240], W=1..8, dilation=3.
+"""General dilated depthwise 1D short convolution: [B, C, (K-1)*D + W] -> [B, W, C].
 
 Reference: native NPU F.conv1d outside capture. BF16 atol=rtol=.02;
 FP16 atol=rtol=.003. State writes and SiLU belong to framework tests.
-Qwen3.8-Flash-Next uses BF16, decode W1 and variable-width MTP verification.
-B1/B8 follow the serving setup; inputs are synthetic, not captured tensors.
-SGLang qwen4_exp.py uses local batches under attention DP; TP/EP do not
-split the 10240 channels. Prefill uses a different convolution path.
+Covers Qwen3.8-Flash-Next PLE shapes ([B, 10240, 9+W], K=4, D=3, W=1..8) as
+well as general (C, K, D, W) shapes via both the packed (W <= 4, T <= 16) and
+runtime-(T, W) tiled kernels. Inputs are synthetic, not captured tensors.
 """
 
 import pytest
 import torch
 from sgl_kernel_npu.operators.mamba import short_conv
-from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
@@ -28,13 +26,6 @@ STANDARD = {
     "torch.float16": AccuracyStandard(atol=0.003, rtol=0.003),
 }
 perf_shape = [(1, 1, True), (8, 1, True), (8, 4, False), (1, 6, False)]
-
-
-def _skip_wide_window_on_cann_9_1(width):
-    # W=5..8 share the wide-window kernel configuration. On arch35,
-    # compiling W=6 with CANN 9.1.0 exceeds the vector stack limit.
-    if 5 <= width <= 8 and detect_cann_version().startswith("9.1."):
-        pytest.skip("Triton short_conv requires CANN 9.2+ for W=5..8")
 
 
 def generate_data(batch, width, dtype):
@@ -88,7 +79,6 @@ def generate_data(batch, width, dtype):
     ],
 )
 def test_short_conv_accuracy(batch, width, single, dtype):
-    _skip_wide_window_on_cann_9_1(width)
     # For W=4, 13 input positions produce four output tokens.
     args = generate_data(batch, width, dtype)
     saved = [x.clone() for x in args[:2]]
@@ -127,7 +117,6 @@ def test_short_conv_accuracy(batch, width, single, dtype):
     ],
 )
 def test_short_conv_graph_updates(batch, width, single, dtype):
-    _skip_wide_window_on_cann_9_1(width)
     args = generate_data(batch, width, dtype)
     _check_graph_updates(
         short_conv,
@@ -146,6 +135,8 @@ def test_short_conv_graph_updates(batch, width, single, dtype):
         pytest.param(2, 3000, 4, 3, 3, False, id="general-non-aligned-c3000"),
         pytest.param(3, 123, 3, 2, 2, False, id="general-odd-c123-k3-d2"),
         pytest.param(2, 4096, 5, 1, 6, False, id="general-k5-d1-w6"),
+        pytest.param(2, 256, 4, 3, 40, False, id="tiled-multi-w-tile-k4-d3-w40"),
+        pytest.param(2, 256, 16, 1, 4, False, id="tiled-long-history-k16-d1-w4"),
     ],
 )
 def test_short_conv_general_shapes(
@@ -170,7 +161,17 @@ def test_short_conv_general_shapes(
 
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(
-    "bad", ["dtype", "channels", "dilation", "width", "layout", "single"]
+    "bad",
+    [
+        "dtype",
+        "channels",
+        "weight_mid_dim",
+        "dilation",
+        "bool_dilation",
+        "width",
+        "layout",
+        "single",
+    ],
 )
 def test_short_conv_rejects_metadata(bad):
     x, weight, dilation = generate_data(1, 4, torch.bfloat16)
@@ -179,8 +180,12 @@ def test_short_conv_rejects_metadata(bad):
         weight = weight.float()
     elif bad == "channels":
         x = x[:, :-1].contiguous()
+    elif bad == "weight_mid_dim":
+        weight = torch.randn(10240, 2, 4, dtype=weight.dtype, device=weight.device)
     elif bad == "dilation":
         dilation = 0
+    elif bad == "bool_dilation":
+        dilation = True
     elif bad == "width":
         x = x[:, :, :9].contiguous()
     elif bad == "layout":

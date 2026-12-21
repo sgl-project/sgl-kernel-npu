@@ -522,6 +522,42 @@ class suppress_stdout_stderr:
         self.errnull_file.close()
 
 
+def _capture_npu_profile(fn, wait, active, suppress_kineto_output, *, sync_at_end=True):
+    suppress = suppress_stdout_stderr if suppress_kineto_output else empty_suppress
+    with suppress():
+        schedule = torch_npu.profiler.schedule(
+            wait=wait, warmup=0, active=active, repeat=1
+        )
+        with torch_npu.profiler.profile(
+            activities=[torch_npu.profiler.ProfilerActivity.NPU], schedule=schedule
+        ) as prof:
+            for _ in range(wait + active):
+                fn()
+                prof.step()
+            if sync_at_end:
+                torch.npu.synchronize()
+    return prof
+
+
+def _profile_kineto_batches(
+    fn, num_tests, suppress_kineto_output, barrier_comm_profiling
+):
+    def run_batch():
+        if barrier_comm_profiling:
+            # Reduce skew from uneven host launches across ranks.
+            lhs = torch.randn((8192, 8192), dtype=torch.float, device="npu")
+            rhs = torch.randn((8192, 8192), dtype=torch.float, device="npu")
+            lhs @ rhs
+            dist.all_reduce(torch.ones(1, dtype=torch.float, device="npu"))
+        for _ in range(num_tests):
+            fn()
+        torch.npu.synchronize()
+
+    return _capture_npu_profile(
+        run_batch, 1, 1, suppress_kineto_output, sync_at_end=False
+    )
+
+
 def bench_kineto(
     fn,
     kernel_names: Union[str, tuple],
@@ -594,6 +630,13 @@ def bench_kineto(
     return kernel_durations if is_tuple else kernel_durations[0]
 
 
+def kineto_event_durations(events, kernel_name):
+    matches = [event for event in events if kernel_name in event["name"]]
+    return [
+        event["dur"] / 1e6 for event in sorted(matches, key=lambda event: event["ts"])
+    ]
+
+
 def _load_chrome_trace_events(trace_path: Union[str, Path]):
     profile_data = json.loads(Path(trace_path).read_text())
     if isinstance(profile_data, dict):
@@ -631,25 +674,34 @@ def profile_npu_event_sequences(
     suppress_kineto_output: bool = False,
     trace_path: Optional[str] = None,
     allow_no_match: bool = False,
+    *,
+    barrier_comm_profiling: bool = False,
+    extra_mean_event: Optional[str] = None,
 ):
+    """Time ordered stages, optionally capturing one measured batch after a warmup batch.
+
+    The batched schedule requires exactly one complete stage sequence per call.
+    An extra event's global mean can contribute to totals outside the ordered stages.
+    """
     if num_warmups < 0:
         raise ValueError("num_warmups must be non-negative")
     if num_tests <= 0:
         raise ValueError("num_tests must be positive")
 
     total_iters = num_warmups + num_tests
-    suppress = suppress_stdout_stderr if suppress_kineto_output else empty_suppress
-    with suppress():
-        schedule = torch_npu.profiler.schedule(
-            wait=0, warmup=0, active=total_iters, repeat=1
+    if barrier_comm_profiling:
+        if num_warmups:
+            raise ValueError(
+                "Batched communication profiling already runs a full warmup batch"
+            )
+        prof = _profile_kineto_batches(fn, num_tests, suppress_kineto_output, True)
+    else:
+        prof = _capture_npu_profile(
+            fn,
+            wait=0,
+            active=total_iters,
+            suppress_kineto_output=suppress_kineto_output,
         )
-        with torch_npu.profiler.profile(
-            activities=[torch_npu.profiler.ProfilerActivity.NPU], schedule=schedule
-        ) as prof:
-            for _ in range(total_iters):
-                fn()
-                prof.step()
-            torch.npu.synchronize()
 
     temp_path = Path(tempfile.gettempdir()) / f"trace_{uuid.uuid4().hex}.json"
     prof.export_chrome_trace(temp_path)
@@ -663,42 +715,34 @@ def profile_npu_event_sequences(
 
     ordered_event_patterns = _normalize_event_patterns(ordered_event_patterns)
     discovered_names = sorted({event["name"] for event in events})
-    events = sorted(events, key=lambda event: event["ts"])
-
-    iteration_durations = []
-    iteration_event_names = []
-    iteration_step_durations = []
-    current_duration = 0.0
-    current_event_names = []
-    current_step_durations = []
-    current_pattern_idx = 0
-    expected_patterns = len(ordered_event_patterns)
-
-    for event in events:
-        name = event["name"]
-        if current_pattern_idx >= expected_patterns:
-            current_pattern_idx = 0
-            current_duration = 0.0
-            current_event_names = []
-            current_step_durations = []
-
-        candidates = ordered_event_patterns[current_pattern_idx]
-        if any(candidate in name for candidate in candidates):
-            event_duration = event["dur"] / 1e6
-            current_duration += event_duration
-            current_event_names.append(name)
-            current_step_durations.append(event_duration)
-            current_pattern_idx += 1
-            if current_pattern_idx == expected_patterns:
-                iteration_durations.append(current_duration)
-                iteration_event_names.append(tuple(current_event_names))
-                iteration_step_durations.append(tuple(current_step_durations))
-                current_duration = 0.0
-                current_event_names = []
-                current_step_durations = []
-                current_pattern_idx = 0
-
+    iteration_event_names, iteration_step_durations = match_npu_event_sequences(
+        events, ordered_event_patterns
+    )
     os.unlink(temp_path)
+    if barrier_comm_profiling:
+        stage_names = {name for pattern in ordered_event_patterns for name in pattern}
+        stage_count = sum(
+            any(name in event["name"] for name in stage_names) for event in events
+        )
+        expected_stage_count = num_tests * len(ordered_event_patterns)
+        if (
+            len(iteration_step_durations) != num_tests
+            or stage_count != expected_stage_count
+        ):
+            raise AssertionError(
+                f"Matched {len(iteration_step_durations)}/{num_tests} complete NPU sequences "
+                f"and {stage_count}/{expected_stage_count} stage events. "
+                f"Patterns={ordered_event_patterns}. Discovered events={discovered_names}"
+            )
+
+    extra_duration = 0.0
+    if extra_mean_event is not None:
+        matches = kineto_event_durations(events, extra_mean_event)
+        assert matches, f"Kernel '{extra_mean_event}' not found in trace"
+        extra_duration = sum(matches) / len(matches)
+    iteration_durations = [
+        sum(steps) + extra_duration for steps in iteration_step_durations
+    ]
 
     if len(iteration_durations) == 0 and not allow_no_match:
         raise AssertionError(
@@ -735,6 +779,26 @@ def profile_npu_event_sequences(
         step_durations,
         debug_info,
     )
+
+
+def match_npu_event_sequences(events, ordered_event_patterns):
+    """Match ordered stages in a captured trace and return event names and seconds."""
+    patterns = _normalize_event_patterns(ordered_event_patterns)
+    iteration_event_names = []
+    iteration_step_durations = []
+    names = []
+    durations = []
+    for event in sorted(events, key=lambda event: event["ts"]):
+        name = event["name"]
+        if any(candidate in name for candidate in patterns[len(names)]):
+            names.append(name)
+            durations.append(event["dur"] / 1e6)
+            if len(names) == len(patterns):
+                iteration_event_names.append(tuple(names))
+                iteration_step_durations.append(tuple(durations))
+                names = []
+                durations = []
+    return iteration_event_names, iteration_step_durations
 
 
 def hash_tensor(t: torch.Tensor):

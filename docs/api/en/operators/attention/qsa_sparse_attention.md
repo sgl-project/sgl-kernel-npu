@@ -44,7 +44,7 @@ For each query head, select its GQA key/value head and the keys named by `slots`
 
 ## tilelang
 
-Available on `arch35` when TileLang-Ascend (CANN 9.2+) is installed. Uses a pre-scan SimdVF kernel plus a pipelined Cube+Vector MixedKernel for 64-aligned head dimensions `64 <= D <= 256` and GQA groups factorizable into sub-groups `<= 16` (with KV element count `<= 2^31 - 1`). Explicit `impl="tilelang"` raises `ValueError` on unsupported shapes instead of falling back.
+Available on `arch35` when TileLang-Ascend (CANN 9.2+) is installed. Uses a pre-scan SimdVF kernel plus a pipelined Cube+Vector MixedKernel for 64-aligned head dimensions `64 <= D <= 256` and GQA groups factorizable into sub-groups `<= 16` (with `q`/`k`/`v`/`slots` element counts `<= 2^31 - 1`). Explicit `impl="tilelang"` raises `ValueError` on unsupported shapes instead of falling back.
 
 ## triton
 

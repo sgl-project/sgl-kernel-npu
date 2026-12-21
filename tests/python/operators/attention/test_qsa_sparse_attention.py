@@ -14,9 +14,14 @@ import pytest
 import torch
 from sgl_kernel_npu.operators.attention import qsa_sparse_attention
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+from sgl_kernel_npu.operators.utils.registry import UnsupportedGenerationError
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
-from tests.python.utils.common import get_test_impls
+from tests.python.utils.common import (
+    get_test_impls,
+    require_test_impl,
+    skip_unless_tilelang_available,
+)
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -214,28 +219,7 @@ def test_qsa_sparse_attention_scale(scale):
     )
 
 
-@pytest.mark.parametrize(
-    "rows,heads,kv_heads,dim,width",
-    [
-        pytest.param(2, 16, 2, 256, 2051, id="qwen4-35b-a3b-decode-q16-kv2-d256"),
-        pytest.param(4, 16, 2, 256, 2054, id="qwen4-35b-a3b-mtp-q16-kv2-d256"),
-        pytest.param(3, 8, 2, 128, 150, id="general-q8-kv2-d128-s150"),
-        pytest.param(2, 32, 1, 128, 300, id="general-group32-d128-s300"),
-        pytest.param(2, 24, 1, 64, 45, id="general-group24-d64-small-s45"),
-        pytest.param(2, 4, 2, 192, 100, id="general-nonpow2-d192-s100"),
-        pytest.param(2, 17, 1, 128, 90, id="general-prime-group17-d128"),
-        pytest.param(2, 4, 2, 512, 130, id="general-large-d512-s130"),
-        pytest.param(2, 8, 2, 128, 0, id="general-empty-slots-s0"),
-    ],
-)
-def test_qsa_sparse_attention_general_shapes(rows, heads, kv_heads, dim, width):
-    impl, _ = get_test_impls()
-    group = heads // kv_heads
-    tl_group_ok = group <= 16 or any(group % d == 0 for d in range(16, 1, -1))
-    if impl == "tilelang" and (dim % 64 != 0 or dim > 256 or not tl_group_ok):
-        pytest.skip(
-            "Shape routes to Triton fallback outside TileLang L0B/GQA constraints"
-        )
+def _generate_general_data(rows, heads, kv_heads, dim, width):
     g = torch.Generator(device="cpu").manual_seed(173 + rows + heads + dim)
     pool_rows = max(64, width + 8)
     q = (
@@ -262,12 +246,169 @@ def test_qsa_sparse_attention_general_shapes(rows, heads, kv_heads, dim, width):
             slots[rr, :valid_cnt] = torch.randint(
                 0, pool_rows, (valid_cnt,), generator=g, dtype=torch.int32, device="cpu"
             ).to("npu")
-    args = (q, k, v, slots)
+    return q, k, v, slots
+
+
+@pytest.mark.parametrize(
+    "rows,heads,kv_heads,dim,width",
+    [
+        pytest.param(2, 16, 2, 256, 2051, id="qwen4-35b-a3b-decode-q16-kv2-d256"),
+        pytest.param(4, 16, 2, 256, 2054, id="qwen4-35b-a3b-mtp-q16-kv2-d256"),
+        pytest.param(3, 8, 2, 128, 150, id="general-q8-kv2-d128-s150"),
+        pytest.param(2, 32, 1, 128, 300, id="general-group32-d128-s300"),
+        pytest.param(2, 24, 1, 64, 45, id="general-group24-d64-small-s45"),
+        pytest.param(2, 4, 2, 192, 100, id="general-nonpow2-d192-s100"),
+        pytest.param(2, 17, 1, 128, 90, id="general-prime-group17-d128"),
+        pytest.param(2, 4, 2, 512, 130, id="general-large-d512-s130"),
+        pytest.param(2, 8, 2, 128, 0, id="general-empty-slots-s0"),
+    ],
+)
+def test_qsa_sparse_attention_general_shapes(rows, heads, kv_heads, dim, width):
+    impl, _ = get_test_impls()
+    args = _generate_general_data(rows, heads, kv_heads, dim, width)
+    if impl == "tilelang":
+        require_test_impl(qsa_sparse_attention, "tilelang")
+        from sgl_kernel_npu.implementation.tilelang.attention.qsa_sparse_attention import (
+            can_run_sparse_attention,
+        )
+
+        if not can_run_sparse_attention(*args):
+            pytest.skip(
+                "Shape routes to Triton fallback outside TileLang L0B/GQA constraints"
+            )
     saved = [x.clone() for x in args]
     executor = check_accuracy(qsa_sparse_attention, args=args, standard=STANDARD)
     out = executor()
-    assert out.shape == q.shape and out.is_contiguous()
+    assert out.shape == args[0].shape and out.is_contiguous()
     _assert_unchanged(args, saved)
+
+
+@pytest.mark.parametrize(
+    "rows,heads,kv_heads,dim,width",
+    [
+        pytest.param(1, 12, 1, 256, 2051, id="triton-cube-gqa-decode-g12-d256"),
+        pytest.param(4, 16, 2, 256, 2054, id="triton-cube-gqa-qwen4-g8-d256"),
+        pytest.param(3, 6, 1, 128, 150, id="triton-cube-gqa-g6-d128"),
+        pytest.param(4, 3, 1, 256, 2051, id="triton-vector-g3-d256"),
+    ],
+)
+def test_qsa_sparse_attention_triton_explicit(rows, heads, kv_heads, dim, width):
+    """Explicit impl='triton' ensures arch35 Cube GQA and vector fallback run in CI."""
+    args = _generate_general_data(rows, heads, kv_heads, dim, width)
+    saved = [x.clone() for x in args]
+    executor = check_accuracy(
+        qsa_sparse_attention,
+        args=args,
+        impl="triton",
+        impl_ref="torch_native",
+        standard=STANDARD,
+    )
+    out = executor()
+    assert out.shape == args[0].shape and out.is_contiguous()
+    _assert_unchanged(args, saved)
+
+
+@skip_unless_tilelang_available()
+@pytest.mark.parametrize(
+    "rows,heads,kv_heads,dim,width",
+    [
+        pytest.param(1, 3, 1, 256, 2051, id="tilelang-splitk-g3-d256"),
+        pytest.param(4, 16, 2, 256, 2054, id="tilelang-splitk-g8-d256"),
+        pytest.param(2, 32, 1, 128, 300, id="tilelang-subgroup-g32-d128"),
+        pytest.param(33, 3, 1, 256, 150, id="tilelang-direct-r33-d256"),
+    ],
+)
+def test_qsa_sparse_attention_tilelang_explicit(rows, heads, kv_heads, dim, width):
+    """Explicit impl='tilelang' verifies direct, split-K, and sub-group paths on arch35."""
+    args = _generate_general_data(rows, heads, kv_heads, dim, width)
+    saved = [x.clone() for x in args]
+    executor = check_accuracy(
+        qsa_sparse_attention,
+        args=args,
+        impl="tilelang",
+        impl_ref="torch_native",
+        standard=STANDARD,
+    )
+    out = executor()
+    assert out.shape == args[0].shape and out.is_contiguous()
+    _assert_unchanged(args, saved)
+
+
+@skip_unless_tilelang_available()
+@pytest.mark.parametrize(
+    "rows,heads,kv_heads,dim,width",
+    [
+        pytest.param(2, 4, 2, 160, 100, id="unaligned-d160"),
+        pytest.param(2, 4, 2, 512, 130, id="too-wide-d512"),
+        pytest.param(2, 17, 1, 128, 90, id="prime-group17"),
+    ],
+)
+def test_qsa_sparse_attention_tilelang_rejects_unsupported_shapes(
+    rows, heads, kv_heads, dim, width
+):
+    """Explicit impl='tilelang' must raise ValueError on shapes outside TileLang limits."""
+    args = _generate_general_data(rows, heads, kv_heads, dim, width)
+    with pytest.raises(ValueError):
+        qsa_sparse_attention(*args, impl="tilelang")
+
+
+def test_qsa_sparse_attention_tilelang_unsupported_on_arch22():
+    """Explicit impl='tilelang' must raise UnsupportedGenerationError on arch22."""
+    if get_hardware().generation is not Generation.ARCH22:
+        pytest.skip("arch22-only unsupported-generation check")
+    args = _generate_general_data(1, 3, 1, 256, 64)
+    with pytest.raises(UnsupportedGenerationError):
+        qsa_sparse_attention(*args, impl="tilelang")
+
+
+@skip_unless_tilelang_available()
+def test_qsa_sparse_attention_disable_tilelang_env_fallback(monkeypatch):
+    """SGL_NPU_DISABLE_TILELANG=1 forces impl='auto' to Triton while explicit tilelang still runs."""
+    import importlib
+
+    qsa_op = importlib.import_module(
+        "sgl_kernel_npu.operators.attention.qsa_sparse_attention"
+    )
+    from sgl_kernel_npu.operators.utils.tilelang_utils import tilelang_available
+
+    args = _generate_general_data(1, 12, 1, 256, 150)
+    monkeypatch.setenv("SGL_NPU_DISABLE_TILELANG", "1")
+    assert not tilelang_available()
+
+    orig_triton = qsa_op._qsa_sparse_attention_triton
+    triton_calls = []
+
+    def _spy_triton(*a, **kw):
+        triton_calls.append(True)
+        return orig_triton(*a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(qsa_op, "_qsa_sparse_attention_triton", _spy_triton)
+        m.setattr(
+            qsa_op,
+            "_get_tilelang_mod",
+            lambda: (_ for _ in ()).throw(
+                AssertionError("auto must not call TileLang when disabled")
+            ),
+        )
+        executor = check_accuracy(
+            qsa_sparse_attention,
+            args=args,
+            impl="auto",
+            impl_ref="torch_native",
+            standard=STANDARD,
+        )
+        if not executor.accuracy_checked:
+            executor()
+    assert triton_calls
+
+    check_accuracy(
+        qsa_sparse_attention,
+        args=args,
+        impl="tilelang",
+        impl_ref="torch_native",
+        standard=STANDARD,
+    )
 
 
 @pytest.mark.extra_checks

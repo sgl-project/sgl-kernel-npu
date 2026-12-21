@@ -2,12 +2,11 @@
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
-from ..utils.tilelang_utils import tilelang_available
+from ..utils.tilelang_utils import tilelang_arch35_api_ready
 
 _qsa_sparse_attention_tilelang_mod = None
 _qsa_sparse_attention_triton_fn = None
 _qsa_sparse_attention_torch_fn = None
-SUPPORTS_GENERAL_SHAPES = True
 
 
 def _get_tilelang_mod():
@@ -25,7 +24,7 @@ def _get_tilelang_mod():
     supported_generations={Generation.ARCH35},
 )
 def _qsa_sparse_attention_auto_arch35(q, k, v, slots, softmax_scale=None):
-    if tilelang_available():
+    if tilelang_arch35_api_ready():
         mod = _get_tilelang_mod()
         if mod.can_run_sparse_attention(q, k, v, slots):
             return mod.sparse_attention(q, k, v, slots, softmax_scale)
@@ -96,6 +95,3 @@ def qsa_sparse_attention(q, k, v, slots, softmax_scale=None, *, impl="auto"):
     return get_impl_by_name("attention.qsa_sparse_attention", impl)(
         q, k, v, slots, softmax_scale
     )
-
-
-qsa_sparse_attention.SUPPORTS_GENERAL_SHAPES = True

@@ -6,7 +6,6 @@ import torch
 import triton
 import triton.language as tl
 
-_MAX_TILE_ELEMS = 8192
 _TILED_BLOCK_W = 16
 
 

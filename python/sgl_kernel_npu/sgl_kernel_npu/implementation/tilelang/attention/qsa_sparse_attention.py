@@ -7,7 +7,7 @@ Architecture:
 - Attention core (MixedKernel Cube + Vector):
   - Direct GM->L1 Q load (zero UB round-trip).
   - Supports arbitrary (Hq, Hkv) GQA ratios (partitioning group > 16 into uniform
-    sub-groups <= 16), 64-aligned head dimensions up to 512, and arbitrary slot widths.
+    sub-groups <= 16), 64-aligned head dimensions up to 256, and arbitrary slot widths.
   - Loop 1 (leading contiguous 64-slot tiles): 2-stage software-pipelined Cube QK
     and Cube PV with direct L0C->UB and UB->L1 paths and single-pass SimdVF softmax.
   - Loop 2 (sparse 4-slot QSA bursts, non-leading contiguous, or partial tail):
@@ -72,6 +72,7 @@ def can_run_sparse_attention(q, k, v, slots) -> bool:
     if (
         k.shape[0] > 2**31 - 1
         or slots.shape[1] > 2**31 - 1
+        or q.numel() > 2**31 - 1
         or k.numel() > 2**31 - 1
         or v.numel() > 2**31 - 1
         or slots.numel() > 2**31 - 1
@@ -389,7 +390,7 @@ def _compile_qsa_cube(
                                 S.vsts(alpha_ub[r], corr, m_one, "ONEPT_B32")
                                 S.vsts(
                                     p_ub[r, 0],
-                                    S.vcvt(w, "bfloat16", m32),
+                                    S.vcvt(w, "bfloat16", m32, sat=False),
                                     m32,
                                     "PK_B32",
                                 )
@@ -554,7 +555,7 @@ def _compile_qsa_cube(
                                     S.vsts(alpha_ub[r], corr, m_one, "ONEPT_B32")
                                     S.vsts(
                                         p_ub[r, 0],
-                                        S.vcvt(w, "bfloat16", m32),
+                                        S.vcvt(w, "bfloat16", m32, sat=False),
                                         m32,
                                         "PK_B32",
                                     )
@@ -598,7 +599,7 @@ def _compile_qsa_cube(
                                     yv = S.vdiv(S.vld(o_ub[r, c], "NORM"), safe_d, m32)
                                     S.vsts(
                                         o_out_ub[r, c],
-                                        S.vcvt(yv, "bfloat16", m32),
+                                        S.vcvt(yv, "bfloat16", m32, sat=False),
                                         m32,
                                         "PK_B32",
                                     )
@@ -673,7 +674,7 @@ def _compile_merge(dim: int, num_blocks: int):
                             yv = S.vdiv(acc[c], safe_d, m32)
                             S.vsts(
                                 out_ub[c * VL],
-                                S.vcvt(yv, "bfloat16", m32),
+                                S.vcvt(yv, "bfloat16", m32, sat=False),
                                 m32,
                                 "PK_B32",
                             )
@@ -694,15 +695,6 @@ def _choose_splits(units: int, num_tiles: int, num_aic: int) -> int:
     else:
         return 1
     return max(1, min(splits, _MAX_SPLITS, num_tiles))
-
-
-@lru_cache(None)
-def _get_dummy_tensors(device_index: int, dim: int):
-    dev = torch.device("npu", device_index)
-    return (
-        torch.empty((1, dim), dtype=torch.float32, device=dev),
-        torch.empty((1,), dtype=torch.float32, device=dev),
-    )
 
 
 def sparse_attention(q, k, v, slots, softmax_scale=None):
@@ -742,7 +734,10 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
     k_scan(slots_c, active_tiles, contig_tiles, tile_base, rows, width, num_tiles)
 
     if splits == 1:
-        dummy_p, dummy_m = _get_dummy_tensors(dev_idx, dim)
+        # Allocate tiny per-call dummy buffers (never written when splits == 1)
+        # instead of process-caching NPU tensors, keeping NPUGraph capture safe.
+        dummy_p = torch.empty((1, dim), dtype=torch.float32, device=q.device)
+        dummy_m = torch.empty((1,), dtype=torch.float32, device=q.device)
         k_qsa = _compile_qsa_cube(sub_group, q_splits, kv_heads, dim, False, num_aic)
         k_qsa(
             q_c,

@@ -7,9 +7,6 @@
 | `triton` / `auto` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-使用 `triton` 或 `auto` 时，CANN 9.1 支持 `W=1..4`。`W=5..8` 请使用 CANN 9.2 或更高版本。
-例如，在 arch35 上，CANN 9.1.0 编译 `B=1, W=6` 的 BF16 用例时会超出向量栈上限。
-
 ## 签名
 
 `auto` → `triton`。
