@@ -11,7 +11,7 @@ from .attention_utils import cann_9_1_dspark_kv_indices_to_physical_slots
 def _packed_kv_width(scale_itemsize, row_alignment):
     # DeepSeek-V4's 512-dimensional KV has 448 FP8 NoPE values, 64 BF16
     # RoPE values, and one scale for each group of 64 NoPE values (7 scales).
-    # CANN 9.2 BF16 scales: 448 + 64*2 + 7*2 = 590 bytes;
+    # CANN 9.2/9.3 BF16 scales: 448 + 64*2 + 7*2 = 590 bytes;
     # align the row to 32 bytes -> 608 bytes.
     # CANN 9.1 E8M0 scales: 448 + 64*2 + 7*1 = 583 bytes;
     # align the row to 128 bytes -> 640 bytes.
@@ -37,19 +37,13 @@ _torch_native_fn = None
 def _auto_mixed_quant_sparse_flash_mla(q, **kwargs):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = (
-            "ascendc"
-            if _uses_native_sparse_inputs(kwargs)
-            else "ops_transformers_cann910"
-        )
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
-        )
-    return get_impl_by_name("attention.mixed_quant_sparse_flash_mla", backend)(
-        q, **kwargs
+        if _uses_native_sparse_inputs(kwargs):
+            return _cann_9_1_mixed_quant_sparse_flash_mla(q, **kwargs)
+        return _ops_transformers_cann910(q, **kwargs)
+    if cann_version.startswith(("9.2.", "9.3.")):
+        return _cann_mixed_quant_sparse_flash_mla(q, **kwargs)
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 
@@ -61,9 +55,9 @@ def _auto_mixed_quant_sparse_flash_mla(q, **kwargs):
 def _cann_mixed_quant_sparse_flash_mla(q, **kwargs):
     global _cann_920_fn
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
         from ..._third_party.sgl_ops_transformer_dsv4 import ops
@@ -121,7 +115,7 @@ def _ascendc(q, **kwargs):
 
 
 def _cann_9_1_mixed_quant_sparse_flash_mla(q, **kwargs):
-    """Adapt the public KV arguments to the legacy A5 attention bindings."""
+    """Adapt the public KV arguments to the legacy arch35 attention bindings."""
     global _cann_910_fn
     indices = kwargs.get("ori_sparse_indices")
     cann_version = detect_cann_version()
@@ -234,7 +228,7 @@ def mixed_quant_sparse_flash_mla(
     impl="auto",
     **kwargs,
 ):
-    """Compute A5 mixed-quant sparse attention; return output and LSE.
+    """Compute arch35 mixed-quant sparse attention; return output and LSE.
 
     impl: auto (SDK-selected), ops_transformers_cann910, ascendc, cann_ops_transformers_cann920, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.

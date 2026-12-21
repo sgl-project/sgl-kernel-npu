@@ -68,13 +68,13 @@ def _chain_rejection_accept_kernel(
     tl.store(metadata + metadata_offset + 2, active)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["batch_size"])
 def _chain_rejection_block_sum_kernel(
     target_probs,
     draft_probs,
     metadata,
     block_sums,
-    batch_size: tl.constexpr,
+    batch_size,
     num_draft_tokens: tl.constexpr,
     num_draft_prob_rows: tl.constexpr,
     vocab_size: tl.constexpr,

@@ -7,7 +7,7 @@ sgl_collect_host_sources(host_sources host_adapters host_definitions
 # Keep Torch registrations in the final extension, so static linking cannot
 # discard their initializers. Only the implementations belong in this archive.
 add_library(sgl_host_operators STATIC ${host_sources})
-target_compile_features(sgl_host_operators PRIVATE cxx_std_17)
+sgl_target_torch_standard(sgl_host_operators "${torch_version}")
 target_compile_options(sgl_host_operators PRIVATE ${torch_flags})
 target_compile_definitions(sgl_host_operators PRIVATE ${host_definitions})
 # Match the legacy Release defaults without changing the parent CANN configuration.

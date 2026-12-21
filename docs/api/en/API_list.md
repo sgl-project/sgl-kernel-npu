@@ -6,6 +6,7 @@
 | [geglu](operators/activation/geglu.md) | `ops-nn`, `torch_native` |
 | [swiglu](operators/activation/swiglu.md) | `ops-nn`, `torch_native` |
 | [attention_update](operators/attention/attention_update.md) | `ops-transformer`, `torch_native` |
+| [build_ngram_attention_mask](operators/attention/build_ngram_attention_mask.md) | `triton`, `torch_native` |
 | [flash_attention_qlens](operators/attention/flash_attention_qlens.md) | `ascend-transformer-boost`, `torch_native` |
 | [fused_infer_attention_score](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |
 | [fused_infer_attention_score_out](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |
@@ -30,6 +31,8 @@
 | [kv_rmsnorm_rope_cache](operators/mem_cache/kv_rmsnorm_rope_cache.md) | `ops-transformer`, `torch_native` |
 | [reshape_and_cache](operators/mem_cache/reshape_and_cache.md) | `ascend-transformer-boost`, `torch_native` |
 | [copy_rows_metadata](operators/mem_cache/copy_rows_metadata.md) | `triton`, `torch_native` |
+| [move_kv_cache_rows](operators/mem_cache/move_kv_cache_rows.md) | `triton`, `torch_native` |
+| [move_mla_kv_cache](operators/mem_cache/move_mla_kv_cache.md) | `triton`, `torch_native` |
 | [scatter_nd_update_](operators/mem_cache/scatter_nd_update_.md) | `ops-nn`, `ascendc`, `torch_native` |
 | [scatter_pa_kv_cache](operators/mem_cache/scatter_pa_kv_cache.md) | `ops-transformer`, `torch_native` |
 | [add_rms_norm](operators/norm/add_rms_norm.md) | `ops-nn`, `torch_native` |
@@ -82,11 +85,15 @@
 | [sparse_lightning_indexer](operators/indexer/sparse_lightning_indexer.md) | `cann_ops_transformers_cann920`, `torch_native` |
 | [flash_mla](operators/attention/flash_mla.md) | `cann_ops_transformers_cann920`, `torch_native` |
 | [flash_mla_metadata](operators/attention/flash_mla_metadata.md) | `cann_ops_transformers_cann920` |
+| [generic_block_sparse_attention](operators/attention/generic_block_sparse_attention.md) | `cann_ops_transformer`, `torch_native` |
+| [generic_block_sparse_attention_metadata](operators/attention/generic_block_sparse_attention_metadata.md) | `cann_ops_transformer` |
 | [quant_flash_attn](operators/attention/quant_flash_attn.md) | `cann_ops_transformer`, `torch_native` |
 | [quant_flash_attn_metadata](operators/attention/quant_flash_attn_metadata.md) | `cann_ops_transformer` |
 | [mixed_quant_sparse_flash_mla_dsl](operators/attention/mixed_quant_sparse_flash_mla_dsl.md) | `cannbot_dsl`, `torch_native` |
 | [mixed_quant_sparse_flash_mla_metadata_dsl](operators/attention/mixed_quant_sparse_flash_mla_metadata_dsl.md) | `cannbot_dsl` |
 | [batch_matmul_transpose](operators/matmul/batch_matmul_transpose.md) | `ascendc`, `torch_native` |
+| [softfp8_w8a16_matmul](operators/matmul/softfp8_w8a16_matmul.md) | `ascendc` (ARCH22), `torch_native` |
+| [softfp8_w8a16_grouped_matmul](operators/matmul/softfp8_w8a16_grouped_matmul.md) | `ascendc` (ARCH22), `torch_native` |
 | [chunk_gated_delta_rule](operators/attention/gdn/chunk_gated_delta_rule.md) | `ascendc`, `torch_native` |
 | [chunk_gated_delta_rule_npu](operators/attention/gdn/chunk_gated_delta_rule_npu.md) | `triton`, `torch_native` |
 | [recurrent_gated_delta_rule](operators/attention/gdn/recurrent_gated_delta_rule.md) | `ascendc`, `torch_native` |
@@ -98,8 +105,10 @@
 | [prepare_copy_sfa_metadata](operators/attention/prepare_copy_sfa_metadata.md) | `triton`, `torch_native` |
 | [kv_quant_sparse_flash_attention](operators/attention/kv_quant_sparse_flash_attention.md) | `ascendc`, `torch_native` |
 | [fused_quant_scatter_copy_sparse_flash_attention_v2](operators/attention/fused_quant_scatter_copy_sparse_flash_attention_v2.md) | `ascendc`, `torch_native` |
+| [validate_fused_fp8_kv_layout](operators/attention/fused_quant_scatter_copy_sparse_flash_attention_v2.md#validate_fused_fp8_kv_layout) | — |
 | [sparse_attn_sharedkv](operators/attention/sparse_attn_sharedkv.md) | `ascendc`, `torch_native` |
 | [sparse_flash_attention](operators/attention/sparse_flash_attention.md) | `ascendc`, `cce`, `torch_native` |
+| [looplm_dual_bank_sparse_attention](operators/attention/looplm_dual_bank_sparse_attention.md) | `cce`, `torch_native` |
 | [sparse_block_estimate](operators/attention/sparse_block_estimate.md) | `ascendc` (ARCH22), `torch_native` |
 | [mlaprolog_v4](operators/attention/mlaprolog_v4.md) | `cann`, `torch_native` |
 | [flash_decode_bnsd_with_gqa_share_sparse](operators/attention/flash_decode_bnsd_with_gqa_share_sparse.md) | `triton`, `ascendc`, `torch_native` |
@@ -140,11 +149,14 @@
 | [tree_speculative_sampling_target_only](operators/speculative/tree_speculative_sampling_target_only.md) | `triton`, `torch_native` |
 | [verify_tree_greedy](operators/speculative/verify_tree_greedy.md) | `triton`, `torch_native` |
 | [build_ragged_verify_window_triton](operators/speculative/build_ragged_verify_window_triton.md) | `triton`, `torch_native` |
+| [reconstruct_indices_from_tree_mask](operators/speculative/reconstruct_indices_from_tree_mask.md) | `triton`, `torch_native` |
+| [verify_ngram_tree_greedy](operators/speculative/verify_ngram_tree_greedy.md) | `triton`, `torch_native` |
 | [markov_greedy_step_triton](operators/sample/markov_greedy_step_triton.md) | `triton`, `torch_native` |
 | [build_out_tokens_triton](operators/sample/build_out_tokens_triton.md) | `triton`, `torch_native` |
 | [schedule_verify_lens_topk_triton](operators/sample/schedule_verify_lens_topk_triton.md) | `triton`, `torch_native` |
 | [markov_sample_step_triton](operators/sample/markov_sample_step_triton.md) | `triton`, `torch_native` |
 | [pool_key_indexer](operators/indexer/pool_key_indexer.md) | `cann_ops_transformer`, `torch_native` |
+| [lightning_indexer_ratio4_prefill](operators/indexer/lightning_indexer_ratio4_prefill.md) | `ops-transformer`, `torch_native` |
 | [prepare_pool_key_indexer_inputs](operators/indexer/prepare_pool_key_indexer_inputs.md) | `triton`, `torch_native` |
 | [pack_pool_key_indexer_indices](operators/indexer/pack_pool_key_indexer_indices.md) | `triton`, `torch_native` |
 | [indexer_prologue_k_dsl](operators/indexer/indexer_prologue_k_dsl.md) | `cannbot_dsl`, `torch_native` |
@@ -182,12 +194,14 @@
 | [sgemmc_shrink](operators/lora/sgemmc_shrink.md) | `ascendc`, `torch_native` |
 | [flatten_patches](operators/multimodal/flatten_patches.md) | `torch_native` |
 | [flash_decode_bnsd_with_topk_idx](operators/indexer/flash_decode_bnsd_with_topk_idx.md) | `triton`, `torch_native` |
-| [mega_moe](operators/moe/mega_moe.md) | `cann_ops_transformer` |
+| [mega_moe](operators/moe/mega_moe.md) | `ascendc` (ARCH22), `cann_ops_transformer` |
 | [get_symm_buffer_for_mega_moe](operators/moe/get_symm_buffer_for_mega_moe.md) | `cann_ops_transformer` |
 | [append_local_block_to_topk_idx](operators/indexer/append_local_block_to_topk_idx.md) | `triton`, `torch_native` |
 | [flash_prefill_bnsd_indexer](operators/indexer/flash_prefill_bnsd_indexer.md) | `triton`, `torch_native` |
 | [flash_prefill_bnsd_with_topk_idx](operators/indexer/flash_prefill_bnsd_with_topk_idx.md) | `triton`, `torch_native` |
 | [swiglu_oai_quant](operators/activation/swiglu_oai_quant.md) | `triton`, `torch_native` |
+| [fused_indexer_q_rope_hadamard_quant](operators/indexer/fused_indexer_q_rope_hadamard_quant.md) | `triton`, `torch_native` |
+| [fused_indexer_k_norm_rope_hadamard_quant](operators/indexer/fused_indexer_k_norm_rope_hadamard_quant.md) | `triton`, `torch_native` |
 
 ## Batch-invariant operators
 
@@ -220,9 +234,15 @@ installation steps; see
 | [qsa_topk](operators/indexer/qsa_topk.md) | `triton`, `torch_native` |
 | [expand_qsa_blocks](operators/indexer/expand_qsa_blocks.md) | `triton`, `torch_native` |
 | [qsa_sparse_attention](operators/attention/qsa_sparse_attention.md) | `triton`, `torch_native` |
-| [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `triton`, `torch_native` |
-| [hc_mix](operators/hyper_conn/hc_mix.md) | `triton`, `torch_native` |
-| [hc_combine](operators/hyper_conn/hc_combine.md) | `triton`, `torch_native` |
+| [qsa_rmsnorm_mrope](operators/norm/qsa_rmsnorm_mrope.md) | `triton`, `torch_native` |
+| [qsa_compress_group_slots](operators/indexer/qsa_compress_group_slots.md) | `triton`, `torch_native` |
+| [qsa_store_cache_rows](operators/mem_cache/qsa_store_cache_rows.md) | `triton`, `torch_native` |
+| [build_qsa_fia_mask](operators/attention/build_qsa_fia_mask.md) | `triton`, `torch_native` |
+| [copy_qsa_fia_output](operators/attention/copy_qsa_fia_output.md) | `triton`, `torch_native` |
+| [qsa_sort_count_groups](operators/attention/qsa_sort_count_groups.md) | `triton`, `torch_native` |
+| [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
+| [hc_mix](operators/hyper_conn/hc_mix.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
+| [hc_combine](operators/hyper_conn/hc_combine.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
 | [situ](operators/activation/situ.md) | `triton`, `torch_native` |
 | [swiglu_quant](operators/activation/swiglu_quant.md) | `triton`, `torch_native` |
 | [swiglu_oai](operators/activation/swiglu_oai.md) | `triton`, `torch_native` |
