@@ -90,6 +90,8 @@ struct ChunkKdaFwdTilingData {
     int64_t mixedChunksPerSequence;
     int64_t mixedBatches;
     int64_t mixedVSplits;
+    int64_t mixedBaseOwners;
+    int64_t mixedTailVSplits;
     int64_t mixedGatePrefixOffset;
 };
 #pragma pack(pop)

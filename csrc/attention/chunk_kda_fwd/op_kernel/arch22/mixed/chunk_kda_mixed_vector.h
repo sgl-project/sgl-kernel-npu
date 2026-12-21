@@ -188,22 +188,31 @@ public:
             }
             PipeBarrier<PIPE_ALL>();
         } else {
-            for (int i = 0; i < Chunk; ++i) {
-                if (first + i < stop) {
-                    LoadSlab<1>(g, 0, first + i, head, heads, queryHeads);
-                    PipeBarrier<PIPE_ALL>();
-                    ComputeSlab<1>(g, 0, first + i, head, heads, i, false);
-                } else {
-                    Duplicate(qOut_[0], static_cast<IO>(0), Dim);
-                    Duplicate(kPlusOut_[0], static_cast<IO>(0), Dim);
-                    Duplicate(bkOut_[0], static_cast<IO>(0), Dim);
-                    Duplicate(kmOut_[0], static_cast<IO>(0), Dim);
-                    Duplicate(bvOut_[0], static_cast<IO>(0), Dim);
-                    Duplicate(km32_[i * Dim], 0.0f, Dim);
-                    Duplicate(logPrefix_[i * Dim], 0.0f, Dim);
-                }
+            const int valid = stop > first ? (stop - first < Chunk ? stop - first : Chunk) : 0;
+            for (int i = 0; i < valid; ++i) {
+                LoadSlab<1>(g, 0, first + i, head, heads, queryHeads);
+                PipeBarrier<PIPE_ALL>();
+                ComputeSlab<1>(g, 0, first + i, head, heads, i, false);
                 PipeBarrier<PIPE_ALL>();
                 StoreSlab(g, 0, row + i, 1);
+                PipeBarrier<PIPE_ALL>();
+            }
+            if (valid < Chunk) {
+                const int padRows = Chunk - valid;
+                const int zeroSlabRows = padRows < Slab ? padRows : Slab;
+                const int zeroSlabElems = zeroSlabRows * Dim;
+                Duplicate(qOut_[0], static_cast<IO>(0), zeroSlabElems);
+                Duplicate(kPlusOut_[0], static_cast<IO>(0), zeroSlabElems);
+                Duplicate(bkOut_[0], static_cast<IO>(0), zeroSlabElems);
+                Duplicate(kmOut_[0], static_cast<IO>(0), zeroSlabElems);
+                Duplicate(bvOut_[0], static_cast<IO>(0), zeroSlabElems);
+                Duplicate(km32_[valid * Dim], 0.0f, padRows * Dim);
+                Duplicate(logPrefix_[valid * Dim], 0.0f, padRows * Dim);
+                Sync<HardEvent::V_MTE3>();
+                for (int i = valid; i < Chunk; i += Slab) {
+                    const int rows = Chunk - i < Slab ? Chunk - i : Slab;
+                    StoreSlab(g, 0, row + i, rows);
+                }
                 PipeBarrier<PIPE_ALL>();
             }
         }

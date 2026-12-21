@@ -321,7 +321,7 @@ __aicore__ inline void RunMixedChunkKda(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR
     if (shape.compactGroups) {
         if ASCEND_IS_AIV {
             if (GetBlockIdx() == 0) {
-                BuildChunkPrefix(shape, offsets, workspace.chunkPrefix);
+                BuildChunkPrefix(shape, offsets, workspace.chunkPrefix, workspace.seqOrder);
             }
         }
         SyncAll<false>();

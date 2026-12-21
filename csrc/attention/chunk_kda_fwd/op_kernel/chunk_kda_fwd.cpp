@@ -114,6 +114,11 @@ __aicore__ inline KdaMixedArch22::MixedChunkKdaShape MakeMixedShape(const Tiling
         static_cast<int>(tiling.kHeadDim),
         static_cast<int>(tiling.vHeadDim),
         static_cast<int>(tiling.mixedVSplits > 0 ? tiling.mixedVSplits : 1),
+        static_cast<int>(tiling.mixedBaseOwners > 0
+                             ? tiling.mixedBaseOwners
+                             : (tiling.isVarLen ? tiling.seqNum : tiling.batch) * tiling.vHeadNum),
+        static_cast<int>(tiling.mixedTailVSplits > 0 ? tiling.mixedTailVSplits
+                                                     : (tiling.mixedVSplits > 0 ? tiling.mixedVSplits : 1)),
         tiling.scale,
         layout,
         tiling.hasInitialState,

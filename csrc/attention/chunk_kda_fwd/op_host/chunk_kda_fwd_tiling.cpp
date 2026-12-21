@@ -238,7 +238,10 @@ static ge::graphStatus TilingChunkKdaFwd(gert::TilingContext *context)
         td.mixedBf16Beta = (betaDataType != 0);
         td.mixedChunksPerSequence = isVarLen ? *total_chunks : static_cast<int64_t>(maxChunks);
         td.mixedBatches = KdaMixedGeometry::BatchCount(static_cast<int>(waves));
-        td.mixedVSplits = KdaMixedGeometry::SelectVSplits(fwdHTaskCount, blockDim, *v_dim);
+        const auto vPlan = KdaMixedGeometry::SelectMixedVPlan(fwdHTaskCount, blockDim, *v_dim);
+        td.mixedVSplits = vPlan.baseVSplits;
+        td.mixedBaseOwners = vPlan.baseOwners;
+        td.mixedTailVSplits = vPlan.tailVSplits;
         uint64_t mixedWs = AlignWorkspace(
             KdaMixedGeometry::WorkspaceBytes(chunkHeadTasks, fwdHTaskCount, blockDim, static_cast<uint64_t>(*seq_num)));
         if (precomputeGate && !(*store_gk)) {

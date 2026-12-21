@@ -16,6 +16,7 @@ struct MixedChunkKdaShape {
     int tokens, heads, sequences, chunks, blocks;
     int groups, batches, wavesPerBatch;
     int queryHeads, keyWidth, valueWidth, vSplits;
+    int baseOwners, tailVSplits;
     float scale;
     MixedInputLayout layout;
     bool hasInitial, writeFinal, betaHeadMajor, precomputedGate, bf16Beta;
@@ -37,7 +38,7 @@ struct MixedWorkspace {
     MixedVectorWorkspace<IO> g;
     GlobalTensor<IO> w, u, error, projectedInverse;
     GlobalTensor<float> correction, stateAttention, localAttention;
-    GlobalTensor<int32_t> chunkPrefix;
+    GlobalTensor<int32_t> chunkPrefix, seqOrder;
 
     __aicore__ inline void Init(GM_ADDR workspace, const MixedChunkKdaShape &shape)
     {
@@ -72,7 +73,9 @@ struct MixedWorkspace {
         Bind(stateAttention, next, seqHeads * Chunk * Dim);
         Bind(localAttention, next, seqHeads * Chunk * Dim);
         // Keep metadata after the Cube tiles so its size cannot shift their alignment.
-        Bind(chunkPrefix, next, ((shape.sequences + 8) / 8) * 8);
+        const int64_t metaWords = ((shape.sequences + 8) / 8) * 8;
+        Bind(chunkPrefix, next, metaWords);
+        Bind(seqOrder, next, metaWords);
     }
 
 private:
@@ -105,24 +108,94 @@ __aicore__ inline int64_t HeadMajorRowCube(const MixedChunkKdaShape &shape, int 
 }
 
 __aicore__ inline void BuildChunkPrefix(const MixedChunkKdaShape &shape, const GlobalTensor<int64_t> &cu,
-                                        const GlobalTensor<int32_t> &prefix)
+                                        const GlobalTensor<int32_t> &prefix, const GlobalTensor<int32_t> &seqOrder)
 {
     LocalMemAllocator<Hardware::UB> ub;
     const int words = ((shape.sequences + 8) / 8) * 8;
     const auto storage = ub.Alloc<TPosition::VECCALC, int32_t>(words);
+    const auto order = ub.Alloc<TPosition::VECCALC, int32_t>(words);
+    const auto lens = ub.Alloc<TPosition::VECCALC, int32_t>(words);
     Duplicate(storage, 0, words);
+    Duplicate(order, 0, words);
+    Duplicate(lens, 0, words);
     Sync<HardEvent::V_S>();
     int count = 0;
     int last = SequenceStart(shape, cu, 0);
     for (int sequence = 0; sequence < shape.sequences; ++sequence) {
         const int end = SequenceStart(shape, cu, sequence + 1);
-        count += (end - last + Chunk - 1) / Chunk;
+        const int seqChunks = (end - last + Chunk - 1) / Chunk;
+        count += seqChunks;
         storage.SetValue(sequence + 1, count);
+        order.SetValue(sequence, sequence);
+        lens.SetValue(sequence, seqChunks);
         last = end;
+    }
+    // Sort sequences descending by chunk count so the longest fill Wave 0 (s=1)
+    // and the shortest land in the split tail wave (tailVSplits > 1).
+    const int owners = shape.sequences * shape.heads;
+    const bool needSort = shape.baseOwners < owners && shape.vSplits != shape.tailVSplits &&
+                          ((owners - shape.baseOwners) % shape.heads == 0) && shape.sequences > 1 &&
+                          shape.sequences <= 64;
+    if (needSort) {
+        for (int i = 1; i < shape.sequences; ++i) {
+            const int keySeq = order.GetValue(i);
+            const int keyLen = lens.GetValue(keySeq);
+            int j = i - 1;
+            while (j >= 0 && lens.GetValue(order.GetValue(j)) < keyLen) {
+                order.SetValue(j + 1, order.GetValue(j));
+                --j;
+            }
+            order.SetValue(j + 1, keySeq);
+        }
     }
     Sync<HardEvent::S_MTE3>();
     DataCopy(prefix, storage, words);
+    DataCopy(seqOrder, order, words);
     PipeBarrier<PIPE_ALL>();
+}
+
+__aicore__ inline int TotalRecurrentTasks(const MixedChunkKdaShape &shape, int owners)
+{
+    if (shape.baseOwners >= owners || shape.baseOwners <= 0 || shape.vSplits == shape.tailVSplits) {
+        return owners * shape.vSplits;
+    }
+    return shape.baseOwners * shape.vSplits + (owners - shape.baseOwners) * shape.tailVSplits;
+}
+
+__aicore__ inline void DecodeRecurrentTask(const MixedChunkKdaShape &shape, int owners, int task, int &logicalSh,
+                                           int &vSplitIdx, int &vSplits)
+{
+    if (shape.baseOwners >= owners || shape.baseOwners <= 0 || shape.vSplits == shape.tailVSplits) {
+        logicalSh = task / shape.vSplits;
+        vSplitIdx = task % shape.vSplits;
+        vSplits = shape.vSplits;
+        return;
+    }
+    const int baseTasks = shape.baseOwners * shape.vSplits;
+    if (task < baseTasks) {
+        logicalSh = task / shape.vSplits;
+        vSplitIdx = task % shape.vSplits;
+        vSplits = shape.vSplits;
+    } else {
+        const int tail = task - baseTasks;
+        logicalSh = shape.baseOwners + tail / shape.tailVSplits;
+        vSplitIdx = tail % shape.tailVSplits;
+        vSplits = shape.tailVSplits;
+    }
+}
+
+__aicore__ inline int MapRecurrentOwner(const MixedChunkKdaShape &shape, const GlobalTensor<int32_t> &seqOrder,
+                                        int owners, int logicalSh)
+{
+    const bool useOrder = shape.compactGroups && shape.baseOwners < owners && shape.baseOwners > 0 &&
+                          shape.vSplits != shape.tailVSplits && ((owners - shape.baseOwners) % shape.heads == 0) &&
+                          shape.sequences > 1 && shape.sequences <= 64;
+    if (!useOrder) {
+        return logicalSh;
+    }
+    const int logicalSeq = logicalSh / shape.heads;
+    const int head = logicalSh % shape.heads;
+    return seqOrder.GetValue(logicalSeq) * shape.heads + head;
 }
 
 __aicore__ inline int FirstGroup(const MixedChunkKdaShape &shape, const GlobalTensor<int32_t> &prefix, int owner)
@@ -167,32 +240,50 @@ __aicore__ inline MixedTile Decode(const MixedChunkKdaShape &shape, const Global
             SequenceStart(shape, cu, first + 1)};
 }
 
-template <int VSlice, bool FusedOut, typename IO>
-__aicore__ inline void RunCubeRecurrentVSlice(MixedCube<IO> &cube, const MixedWorkspace<IO> &workspace,
+template <bool FusedOut, typename IO>
+__aicore__ inline void RunCubeRecurrentHybrid(MixedCube<IO> &cube, const MixedWorkspace<IO> &workspace,
                                               GlobalTensor<int64_t> cu, const MixedChunkKdaShape &shape, int block,
-                                              int owners, int vSplits)
+                                              int owners)
 {
     const auto &g = workspace.g;
-    const int totalTasks = owners * vSplits;
+    const int totalTasks = TotalRecurrentTasks(shape, owners);
     for (int task = block; task < totalTasks; task += shape.blocks) {
-        const int sh = task / vSplits;
-        const int vSplitIdx = task % vSplits;
-        const int vCol0 = vSplitIdx * VSlice;
+        int logicalSh = 0;
+        int vSplitIdx = 0;
+        int vSplits = 1;
+        DecodeRecurrentTask(shape, owners, task, logicalSh, vSplitIdx, vSplits);
+        const int sh = MapRecurrentOwner(shape, workspace.seqOrder, owners, logicalSh);
         const int seq = sh / shape.heads;
         const int head = sh % shape.heads;
         const int begin = SequenceStart(shape, cu, seq);
         const int end = SequenceStart(shape, cu, seq + 1);
         const int64_t group = FirstGroup(shape, workspace.chunkPrefix, sh);
         const int64_t row = group * Chunk;
+        const int vSlice = Dim / vSplits;
+        const int vCol0 = vSplitIdx * vSlice;
         const int64_t stateOffset =
-            static_cast<int64_t>(sh) * Dim * Dim + static_cast<int64_t>(vSplitIdx) * Dim * VSlice;
+            static_cast<int64_t>(sh) * Dim * Dim + static_cast<int64_t>(vSplitIdx) * Dim * vSlice;
         const int64_t scratchOffset =
-            static_cast<int64_t>(sh) * Chunk * Dim + static_cast<int64_t>(vSplitIdx) * Chunk * VSlice;
-        cube.template SequenceVSlice<VSlice, FusedOut>(
-            g.qPlus[row * Dim], g.kEnd[row * Dim], g.a[row * Chunk], workspace.w[row * Dim], workspace.u[row * Dim],
-            g.state[stateOffset], workspace.error[scratchOffset], workspace.correction[stateOffset],
-            workspace.stateAttention[scratchOffset], workspace.localAttention[scratchOffset], g.attn, begin, end, head,
-            shape.heads, shape.valueWidth, vCol0, shape.writeFinal);
+            static_cast<int64_t>(sh) * Chunk * Dim + static_cast<int64_t>(vSplitIdx) * Chunk * vSlice;
+        if (vSplits == 4) {
+            cube.template SequenceVSlice<32, FusedOut>(
+                g.qPlus[row * Dim], g.kEnd[row * Dim], g.a[row * Chunk], workspace.w[row * Dim], workspace.u[row * Dim],
+                g.state[stateOffset], workspace.error[scratchOffset], workspace.correction[stateOffset],
+                workspace.stateAttention[scratchOffset], workspace.localAttention[scratchOffset], g.attn, begin, end,
+                head, shape.heads, shape.valueWidth, vCol0, shape.writeFinal);
+        } else if (vSplits == 2) {
+            cube.template SequenceVSlice<64, FusedOut>(
+                g.qPlus[row * Dim], g.kEnd[row * Dim], g.a[row * Chunk], workspace.w[row * Dim], workspace.u[row * Dim],
+                g.state[stateOffset], workspace.error[scratchOffset], workspace.correction[stateOffset],
+                workspace.stateAttention[scratchOffset], workspace.localAttention[scratchOffset], g.attn, begin, end,
+                head, shape.heads, shape.valueWidth, vCol0, shape.writeFinal);
+        } else {
+            cube.template SequenceVSlice<128, FusedOut>(
+                g.qPlus[row * Dim], g.kEnd[row * Dim], g.a[row * Chunk], workspace.w[row * Dim], workspace.u[row * Dim],
+                g.state[stateOffset], workspace.error[scratchOffset], workspace.correction[stateOffset],
+                workspace.stateAttention[scratchOffset], workspace.localAttention[scratchOffset], g.attn, begin, end,
+                head, shape.heads, shape.valueWidth, vCol0, shape.writeFinal);
+        }
     }
 }
 
@@ -261,34 +352,32 @@ __aicore__ inline void RunMixedCube(const MixedWorkspace<IO> &workspace, GlobalT
     PipeBarrier<PIPE_ALL>();
 
     constexpr bool FusedOut = !Extended;
-    if (shape.vSplits == 4) {
-        RunCubeRecurrentVSlice<32, FusedOut>(cube, workspace, cu, shape, block, owners, 4);
-    } else if (shape.vSplits == 2) {
-        RunCubeRecurrentVSlice<64, FusedOut>(cube, workspace, cu, shape, block, owners, 2);
-    } else {
-        RunCubeRecurrentVSlice<128, FusedOut>(cube, workspace, cu, shape, block, owners, 1);
-    }
+    RunCubeRecurrentHybrid<FusedOut>(cube, workspace, cu, shape, block, owners);
 }
 
-template <int VSlice, typename IO, bool Extended>
-__aicore__ inline void RunVectorRecurrentVSlice(MixedVector<IO, Extended> &vector, const MixedWorkspace<IO> &workspace,
+template <typename IO, bool Extended>
+__aicore__ inline void RunVectorRecurrentHybrid(MixedVector<IO, Extended> &vector, const MixedWorkspace<IO> &workspace,
                                                 GlobalTensor<int64_t> cu, const MixedChunkKdaShape &shape, int block,
-                                                int lane, int owners, int vSplits)
+                                                int lane, int owners)
 {
     const auto &g = workspace.g;
-    const int totalTasks = owners * vSplits;
+    const int totalTasks = TotalRecurrentTasks(shape, owners);
     for (int task = block; task < totalTasks; task += shape.blocks) {
-        const int sh = task / vSplits;
-        const int vSplitIdx = task % vSplits;
-        const int vCol0 = vSplitIdx * VSlice;
+        int logicalSh = 0;
+        int vSplitIdx = 0;
+        int vSplits = 1;
+        DecodeRecurrentTask(shape, owners, task, logicalSh, vSplitIdx, vSplits);
+        const int sh = MapRecurrentOwner(shape, workspace.seqOrder, owners, logicalSh);
         const int seq = sh / shape.heads;
         const int head = sh % shape.heads;
         const int begin = SequenceStart(shape, cu, seq);
         const int end = SequenceStart(shape, cu, seq + 1);
+        const int vSlice = Dim / vSplits;
+        const int vCol0 = vSplitIdx * vSlice;
         const int64_t stateOffset =
-            static_cast<int64_t>(sh) * Dim * Dim + static_cast<int64_t>(vSplitIdx) * Dim * VSlice;
+            static_cast<int64_t>(sh) * Dim * Dim + static_cast<int64_t>(vSplitIdx) * Dim * vSlice;
         const int64_t scratchOffset =
-            static_cast<int64_t>(sh) * Chunk * Dim + static_cast<int64_t>(vSplitIdx) * Chunk * VSlice;
+            static_cast<int64_t>(sh) * Chunk * Dim + static_cast<int64_t>(vSplitIdx) * Chunk * vSlice;
         int chunk = 0;
         const bool saveH = Extended && g.outH.GetPhyAddr() != nullptr;
         int64_t chunkHeadBase = 0;
@@ -304,24 +393,68 @@ __aicore__ inline void RunVectorRecurrentVSlice(MixedVector<IO, Extended> &vecto
         }
         const int64_t firstGroup = FirstGroup(shape, workspace.chunkPrefix, sh);
         for (int token = begin; token < end; token += Chunk, ++chunk) {
-            if (saveH) {
-                vector.template ExportSnapshotSlice<VSlice>(g, sh, vSplitIdx, chunkHeadBase + chunk, lane, vCol0);
-            }
-            vector.template UpdateStateSlice<VSlice>(g, workspace.correction[stateOffset], sh, vSplitIdx,
+            if (vSplits == 4) {
+                if (saveH) {
+                    vector.template ExportSnapshotSlice<32>(g, sh, vSplitIdx, chunkHeadBase + chunk, lane, vCol0);
+                }
+                vector.template UpdateStateSlice<32>(g, workspace.correction[stateOffset], sh, vSplitIdx,
                                                      static_cast<int>(firstGroup) + chunk, lane, vCol0, chunk == 0,
                                                      token + Chunk < end);
-            if constexpr (!Extended) {
-                if (token + Chunk > end) {
-                    vector.template AttentionFusedTailSlice<VSlice>(g, workspace.stateAttention[scratchOffset], token,
+                if constexpr (!Extended) {
+                    if (token + Chunk > end) {
+                        vector.template AttentionFusedTailSlice<32>(g, workspace.stateAttention[scratchOffset], token,
                                                                     end, lane, head, shape.heads, vCol0);
-                }
-            } else {
-                vector.template AttentionSplitSlice<VSlice>(g, workspace.stateAttention[scratchOffset],
+                    }
+                } else {
+                    vector.template AttentionSplitSlice<32>(g, workspace.stateAttention[scratchOffset],
                                                             workspace.localAttention[scratchOffset], token, end, lane,
                                                             head, shape.heads, shape.scale, vCol0);
-                if (g.outVNew.GetPhyAddr() != nullptr) {
-                    vector.template ExportResidualSlice<VSlice>(g, workspace.error[scratchOffset], lane, head, token,
+                    if (g.outVNew.GetPhyAddr() != nullptr) {
+                        vector.template ExportResidualSlice<32>(g, workspace.error[scratchOffset], lane, head, token,
                                                                 end, shape.heads, vCol0);
+                    }
+                }
+            } else if (vSplits == 2) {
+                if (saveH) {
+                    vector.template ExportSnapshotSlice<64>(g, sh, vSplitIdx, chunkHeadBase + chunk, lane, vCol0);
+                }
+                vector.template UpdateStateSlice<64>(g, workspace.correction[stateOffset], sh, vSplitIdx,
+                                                     static_cast<int>(firstGroup) + chunk, lane, vCol0, chunk == 0,
+                                                     token + Chunk < end);
+                if constexpr (!Extended) {
+                    if (token + Chunk > end) {
+                        vector.template AttentionFusedTailSlice<64>(g, workspace.stateAttention[scratchOffset], token,
+                                                                    end, lane, head, shape.heads, vCol0);
+                    }
+                } else {
+                    vector.template AttentionSplitSlice<64>(g, workspace.stateAttention[scratchOffset],
+                                                            workspace.localAttention[scratchOffset], token, end, lane,
+                                                            head, shape.heads, shape.scale, vCol0);
+                    if (g.outVNew.GetPhyAddr() != nullptr) {
+                        vector.template ExportResidualSlice<64>(g, workspace.error[scratchOffset], lane, head, token,
+                                                                end, shape.heads, vCol0);
+                    }
+                }
+            } else {
+                if (saveH) {
+                    vector.template ExportSnapshotSlice<128>(g, sh, vSplitIdx, chunkHeadBase + chunk, lane, vCol0);
+                }
+                vector.template UpdateStateSlice<128>(g, workspace.correction[stateOffset], sh, vSplitIdx,
+                                                      static_cast<int>(firstGroup) + chunk, lane, vCol0, chunk == 0,
+                                                      token + Chunk < end);
+                if constexpr (!Extended) {
+                    if (token + Chunk > end) {
+                        vector.template AttentionFusedTailSlice<128>(g, workspace.stateAttention[scratchOffset], token,
+                                                                     end, lane, head, shape.heads, vCol0);
+                    }
+                } else {
+                    vector.template AttentionSplitSlice<128>(g, workspace.stateAttention[scratchOffset],
+                                                             workspace.localAttention[scratchOffset], token, end, lane,
+                                                             head, shape.heads, shape.scale, vCol0);
+                    if (g.outVNew.GetPhyAddr() != nullptr) {
+                        vector.template ExportResidualSlice<128>(g, workspace.error[scratchOffset], lane, head, token,
+                                                                 end, shape.heads, vCol0);
+                    }
                 }
             }
             CrossCoreSetFlag<1, PIPE_MTE3>(10);
@@ -342,8 +475,7 @@ __aicore__ inline void RunMixedVector(const MixedWorkspace<IO> &workspace, Globa
     const int block = GetBlockIdx() / 2;
     const int lane = GetSubBlockIdx();
     const int owners = shape.sequences * shape.heads;
-    const int vSplits = shape.vSplits;
-    const int totalTasks = owners * vSplits;
+    const int totalTasks = TotalRecurrentTasks(shape, owners);
     for (int batch = 0; batch < shape.batches; ++batch) {
         for (int i = 0; i < shape.wavesPerBatch; ++i) {
             const int job = (batch * shape.wavesPerBatch + i) * shape.blocks * 2 + block * 2 + lane;
@@ -365,13 +497,16 @@ __aicore__ inline void RunMixedVector(const MixedWorkspace<IO> &workspace, Globa
 
         if (batch == 0) {
             for (int task = block * 2 + lane; task < totalTasks; task += shape.blocks * 2) {
-                const int sh = task / vSplits;
-                const int vSplitIdx = task % vSplits;
+                int logicalSh = 0;
+                int vSplitIdx = 0;
+                int taskVSplits = 1;
+                DecodeRecurrentTask(shape, owners, task, logicalSh, vSplitIdx, taskVSplits);
+                const int sh = MapRecurrentOwner(shape, workspace.seqOrder, owners, logicalSh);
                 const int seq = sh / shape.heads;
                 if (SequenceStart(shape, cu, seq) < SequenceStart(shape, cu, seq + 1)) {
-                    if (vSplits == 4) {
+                    if (taskVSplits == 4) {
                         vector.template InitialSlice<32>(g, sh, vSplitIdx, vSplitIdx * 32);
-                    } else if (vSplits == 2) {
+                    } else if (taskVSplits == 2) {
                         vector.template InitialSlice<64>(g, sh, vSplitIdx, vSplitIdx * 64);
                     } else {
                         vector.template InitialSlice<128>(g, sh, vSplitIdx, 0);
@@ -401,13 +536,7 @@ __aicore__ inline void RunMixedVector(const MixedWorkspace<IO> &workspace, Globa
     }
 
     CrossCoreWaitFlag<2, PIPE_MTE2>(4);
-    if (vSplits == 4) {
-        RunVectorRecurrentVSlice<32>(vector, workspace, cu, shape, block, lane, owners, 4);
-    } else if (vSplits == 2) {
-        RunVectorRecurrentVSlice<64>(vector, workspace, cu, shape, block, lane, owners, 2);
-    } else {
-        RunVectorRecurrentVSlice<128>(vector, workspace, cu, shape, block, lane, owners, 1);
-    }
+    RunVectorRecurrentHybrid(vector, workspace, cu, shape, block, lane, owners);
 
     for (int sh = block; sh < owners; sh += shape.blocks) {
         const int seq = sh / shape.heads;
