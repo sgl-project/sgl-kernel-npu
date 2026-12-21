@@ -31,12 +31,21 @@ def commit_request_window_rows(
     src: torch.Tensor,
     dst: torch.Tensor,
     tags: torch.Tensor,
-    src_loc: torch.Tensor,
-    dst_loc: torch.Tensor,
-    commit_tags: torch.Tensor,
+    write_loc: torch.Tensor,
+    req: torch.Tensor,
+    pos: torch.Tensor,
+    commit_mask: torch.Tensor,
+    *,
+    capacity: int,
 ) -> None:
-    """Reference workspace-to-state copy and tag update."""
-    if src_loc.numel() == 0:
+    """Reference workspace-to-ring copy and tag update."""
+    if write_loc.numel() == 0:
         return
+    keep = commit_mask.to(torch.bool)
+    if not keep.any():
+        return
+    src_loc = write_loc[keep]
+    pos_k = pos[keep].to(torch.int64)
+    dst_loc = req[keep].to(torch.int64) * int(capacity) + pos_k % int(capacity)
     copy_request_window_rows(src, dst, src_loc, dst_loc)
-    tags.index_copy_(0, dst_loc.to(torch.int64), commit_tags.to(tags.dtype))
+    tags.index_copy_(0, dst_loc, pos_k.to(tags.dtype))

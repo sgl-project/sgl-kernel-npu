@@ -133,16 +133,20 @@ def test_copy_request_window_rows(case):
     "case",
     [
         pytest.param(
-            dict(num_rows=128, row_dim=576, dtype=torch.bfloat16, with_sink=True),
-            id="a3-bf16-with-sink",
+            dict(num_rows=128, row_dim=576, dtype=torch.bfloat16, skip_ratio=4),
+            id="a3-bf16-masked",
         ),
         pytest.param(
-            dict(num_rows=512, row_dim=656, dtype=torch.uint8, with_sink=False),
+            dict(num_rows=512, row_dim=656, dtype=torch.uint8, skip_ratio=0),
             id="a5-packed-656",
         ),
         pytest.param(
-            dict(num_rows=32, row_dim=131, dtype=torch.uint8, with_sink=False),
+            dict(num_rows=32, row_dim=131, dtype=torch.uint8, skip_ratio=2),
             id="unaligned-131B",
+        ),
+        pytest.param(
+            dict(num_rows=32, row_dim=656, dtype=torch.uint8, skip_ratio=1),
+            id="all-skipped",
         ),
     ],
 )
@@ -150,20 +154,25 @@ def test_commit_request_window_rows(case):
     num_rows = case["num_rows"]
     row_dim = case["row_dim"]
     dtype = case["dtype"]
+    capacity = 256
+    num_slots = max(4, (num_rows + 31) // 32)
     ws_rows = num_rows + 32
-    state_rows = num_rows + 64
-    sink_row = state_rows - 1
+    state_rows = num_slots * capacity + 16
 
     workspace = _make_buffer(ws_rows, row_dim, dtype, seed=31)
     state_init = _make_buffer(state_rows, row_dim, dtype, seed=41)
     tags_init = torch.full((state_rows,), -1, dtype=torch.int64, device="npu")
 
-    src_loc = torch.arange(num_rows, dtype=torch.int64, device="npu") + 4
-    dst_loc = torch.randperm(state_rows - 1, device="npu")[:num_rows].to(torch.int64)
-    commit_tags = torch.arange(num_rows, dtype=torch.int64, device="npu") + 100
-    if case["with_sink"]:
-        dead = (torch.arange(num_rows, device="npu") % 4) == 0
-        dst_loc = torch.where(dead, sink_row, dst_loc)
+    write_loc = torch.arange(num_rows, dtype=torch.int32, device="npu") + 4
+    req = (torch.arange(num_rows, dtype=torch.int64, device="npu") // 32) % num_slots
+    pos = torch.arange(num_rows, dtype=torch.int64, device="npu") + 100
+    skip_ratio = case["skip_ratio"]
+    if skip_ratio == 0:
+        commit_mask = torch.ones(num_rows, dtype=torch.bool, device="npu")
+    elif skip_ratio == 1:
+        commit_mask = torch.zeros(num_rows, dtype=torch.bool, device="npu")
+    else:
+        commit_mask = (torch.arange(num_rows, device="npu") % skip_ratio) != 0
 
     impl, impl_ref = get_test_impls()
     check_acc = get_skip_acc_check() is not True
@@ -176,31 +185,43 @@ def test_commit_request_window_rows(case):
         actual_state, actual_tags = state_init.clone(), tags_init.clone()
         ref_state, ref_tags = state_init.clone(), tags_init.clone()
         commit_request_window_rows(
-            workspace, ref_state, ref_tags, src_loc, dst_loc, commit_tags, impl=impl_ref
+            workspace,
+            ref_state,
+            ref_tags,
+            write_loc,
+            req,
+            pos,
+            commit_mask,
+            capacity=capacity,
+            impl=impl_ref,
         )
         commit_request_window_rows(
             workspace,
             actual_state,
             actual_tags,
-            src_loc,
-            dst_loc,
-            commit_tags,
+            write_loc,
+            req,
+            pos,
+            commit_mask,
+            capacity=capacity,
             impl=impl,
         )
-        # Sink row receives arbitrary dead rows; compare all non-sink rows exactly.
-        limit = sink_row if case["with_sink"] else state_rows
-        assert_accuracy(
-            actual_state[:limit], ref_state[:limit], EXACT_STANDARD, path="state"
-        )
-        assert_accuracy(
-            actual_tags[:limit], ref_tags[:limit], EXACT_STANDARD, path="tags"
-        )
+        assert_accuracy(actual_state, ref_state, EXACT_STANDARD, path="state")
+        assert_accuracy(actual_tags, ref_tags, EXACT_STANDARD, path="tags")
 
     state_perf, tags_perf = state_init.clone(), tags_init.clone()
 
     def executor():
         return commit_request_window_rows(
-            workspace, state_perf, tags_perf, src_loc, dst_loc, commit_tags, impl=impl
+            workspace,
+            state_perf,
+            tags_perf,
+            write_loc,
+            req,
+            pos,
+            commit_mask,
+            capacity=capacity,
+            impl=impl,
         )
 
     executor.func = commit_request_window_rows
@@ -211,20 +232,30 @@ def test_commit_request_window_rows(case):
 
 
 def test_commit_request_window_rows_graph_replay():
+    capacity = 64
     workspace = _make_buffer(64, 656, torch.uint8, seed=51)
-    state = _make_buffer(128, 656, torch.uint8, seed=61)
-    tags = torch.full((128,), -1, dtype=torch.int64, device="npu")
-    src_loc = torch.arange(32, dtype=torch.int64, device="npu")
-    dst_loc = torch.arange(32, dtype=torch.int64, device="npu") + 10
-    commit_tags = torch.arange(32, dtype=torch.int64, device="npu") + 50
+    state = _make_buffer(4 * capacity + 16, 656, torch.uint8, seed=61)
+    tags = torch.full((4 * capacity + 16,), -1, dtype=torch.int64, device="npu")
+    write_loc = torch.arange(32, dtype=torch.int32, device="npu")
+    req = torch.arange(32, dtype=torch.int64, device="npu") // 8
+    pos = torch.arange(32, dtype=torch.int64, device="npu") + 50
+    commit_mask = (torch.arange(32, device="npu") % 3) != 0
 
     graph = _capture(
         lambda: commit_request_window_rows(
-            workspace, state, tags, src_loc, dst_loc, commit_tags, impl="triton"
+            workspace,
+            state,
+            tags,
+            write_loc,
+            req,
+            pos,
+            commit_mask,
+            capacity=capacity,
+            impl="triton",
         )
     )
-    dst_loc.add_(40)
-    commit_tags.add_(100)
+    pos.add_(20)
+    commit_mask.logical_not_()
     ref_state, ref_tags = state.clone(), tags.clone()
     graph.replay()
     torch.npu.synchronize()
@@ -233,9 +264,11 @@ def test_commit_request_window_rows_graph_replay():
         workspace,
         ref_state,
         ref_tags,
-        src_loc,
-        dst_loc,
-        commit_tags,
+        write_loc,
+        req,
+        pos,
+        commit_mask,
+        capacity=capacity,
         impl="torch_native",
     )
     assert_accuracy(state, ref_state, EXACT_STANDARD, path="state")

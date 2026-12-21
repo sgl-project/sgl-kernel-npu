@@ -107,17 +107,30 @@ def commit_request_window_rows(
     src: torch.Tensor,
     dst: torch.Tensor,
     tags: torch.Tensor,
-    src_loc: torch.Tensor,
-    dst_loc: torch.Tensor,
-    commit_tags: torch.Tensor,
+    write_loc: torch.Tensor,
+    req: torch.Tensor,
+    pos: torch.Tensor,
+    commit_mask: torch.Tensor,
     *,
+    capacity: int,
     impl: str = "auto",
 ) -> None:
-    """Copy workspace rows into state[layer] and update tags[layer] in one kernel."""
+    """Copy kept workspace rows into per-request rings and update tags in one kernel."""
     _validate_row_buffers(src, dst)
-    _validate_index_vectors(src.device, src_loc, dst_loc, commit_tags)
+    _validate_index_vectors(src.device, write_loc, req, pos)
+    if (
+        commit_mask.ndim != 1
+        or commit_mask.numel() != write_loc.numel()
+        or commit_mask.dtype not in (torch.bool, torch.uint8)
+        or commit_mask.device != src.device
+    ):
+        raise ValueError(
+            "commit_mask must be a 1D bool/uint8 tensor matching write_loc"
+        )
+    if capacity <= 0:
+        raise ValueError("capacity must be positive")
     if tags.ndim != 1 or tags.device != src.device or not tags.is_contiguous():
         raise ValueError("tags must be a contiguous 1D tensor on src's device")
     return get_impl_by_name(_COMMIT_OP, impl)(
-        src, dst, tags, src_loc, dst_loc, commit_tags
+        src, dst, tags, write_loc, req, pos, commit_mask, capacity=capacity
     )
