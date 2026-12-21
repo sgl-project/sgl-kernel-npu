@@ -344,12 +344,24 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
         };
         static auto *workspace_mutex = new std::mutex();
         static auto *workspace_cache = new std::unordered_map<StreamWorkspaceKey, at::Tensor, StreamWorkspaceHash>();
-        std::lock_guard<std::mutex> lock(*workspace_mutex);
-        auto &cached = (*workspace_cache)[{x.device().index(), stream}];
-        if (!cached.defined() || static_cast<uint64_t>(cached.numel()) < workspace_size) {
-            cached = at::empty({static_cast<int64_t>(workspace_size)}, x.options().dtype(at::kByte));
+        const StreamWorkspaceKey key{x.device().index(), stream};
+        {
+            std::lock_guard<std::mutex> lock(*workspace_mutex);
+            auto it = workspace_cache->find(key);
+            if (it != workspace_cache->end() && it->second.defined() &&
+                static_cast<uint64_t>(it->second.numel()) >= workspace_size) {
+                workspace = it->second;
+            }
         }
-        workspace = cached;
+        if (!workspace.defined()) {
+            auto candidate = at::empty({static_cast<int64_t>(workspace_size)}, x.options().dtype(at::kByte));
+            std::lock_guard<std::mutex> lock(*workspace_mutex);
+            auto &cached = (*workspace_cache)[key];
+            if (!cached.defined() || static_cast<uint64_t>(cached.numel()) < workspace_size) {
+                cached = std::move(candidate);
+            }
+            workspace = cached;
+        }
     }
     auto inputs = std::make_tuple(context, x, topk_ids, topk_weights, weight1, weight2, weight_scales1, weight_scales2,
                                   bias1, bias2, x_active_mask, shared_weight1, shared_weight2, shared_weight_scales1,
