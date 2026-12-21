@@ -137,21 +137,31 @@ def _isolate_python_bindings(source, namespaces, name, vendor_name, *, op_builde
 
 
 def _isolate_cpp_bindings(destination, alternatives, name):
-    cpp_namespace = re.compile(
+    """Isolate Torch namespaces and make pybind11 classes module-local."""
+    cpp_binding = re.compile(
         r"(\bTORCH_LIBRARY(?:_IMPL|_FRAGMENT)?\s*\(\s*)(?:"
         + alternatives
         + r")(?=\s*,)"
+        r"|(\b(?:py|pybind11)::(?:class_|enum_)\s*<\s*[^;{}]*?>\s*"
+        r"\(\s*[A-Za-z_]\w*\s*,\s*\"(?:[^\"\\]|\\.)*\")"
+        r"(?!\s*,\s*(?:py|pybind11)::module_local\b)"
         r"""|//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
     )
+
+    def rewrite(match):
+        if match[1] is not None:
+            return match[1] + name
+        if match[2] is not None:
+            return match[2] + ", pybind11::module_local()"
+        return match[0]
+
     for path in destination.rglob("*"):
         if (
             path.suffix in {".cpp", ".h"}
             and "csrc" in path.relative_to(destination).parts
         ):
             source = path.read_text()
-            rewritten = cpp_namespace.sub(
-                lambda m: m[1] + name if m[1] else m[0], source
-            )
+            rewritten = cpp_binding.sub(rewrite, source)
             if rewritten != source:
                 path.write_text(rewritten)
 
