@@ -9,7 +9,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v6
         with:
           python-version: '3.10'
 
@@ -28,11 +28,19 @@ jobs:
       # require real hardware.
       - name: Build-target unit tests
         run: |
-          uv pip install --system pytest setuptools
+          uv pip install --system pytest setuptools pyyaml
           pytest -q \
             tests/python/sgl_kernel_npu/test_build_targets.py \
             tests/python/sgl_kernel_npu/test_gemma_rmsnorm_provider.py \
             tests/python/sgl_kernel_npu/test_target_provider.py
 
-      - name: Third-party build cache unit tests
-        run: python -B tests/python/sgl_kernel_npu/test_third_party_ci_cache.py -v
+      - name: Third-party cache and packaging schedule tests
+        run: |
+          python -B tests/python/sgl_kernel_npu/test_third_party_ci_cache.py -v
+          python -B tests/python/sgl_kernel_npu/test_package_schedule.py -v
+          python -B tests/python/sgl_kernel_npu/test_third_party_refresh_targets.py -v
+          python -B tests/python/sgl_kernel_npu/test_third_party_refresh.py -v
+          python -B tests/python/sgl_kernel_npu/test_third_party_activation.py -v
+          python -B tests/python/sgl_kernel_npu/test_third_party_pilot.py -v
+          python -B tests/python/sgl_kernel_npu/test_third_party_safeguards.py -v
+          python -B tests/python/sgl_kernel_npu/test_third_party_wheel_smoke.py -v

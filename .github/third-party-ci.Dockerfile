@@ -6,6 +6,8 @@ FROM ${BASE_IMAGE}
 ARG BASE_IMAGE
 ARG CANN_VERSION
 ARG NPU_HARDWARE
+# Release only installs the publishing job dependencies, without PR test packages.
+ARG CACHE_PROFILE=pr
 
 RUN --mount=type=bind,source=scripts,target=/tmp/sgl-ci/scripts \
     --mount=type=bind,source=.github/scripts,target=/tmp/sgl-ci/.github/scripts \
@@ -15,8 +17,10 @@ RUN --mount=type=bind,source=scripts,target=/tmp/sgl-ci/scripts \
       cd /tmp/sgl-ci; \
       pip install uv; \
       bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"; \
-      config="$(mktemp)"; \
-      GIT_CONFIG_GLOBAL="$config" GITHUB_WORKSPACE="$PWD" bash scripts/prepare_kernel_tests.sh --dependencies-only; \
-      rm -f -- "$config"; \
+      if [[ "$CACHE_PROFILE" == pr ]]; then \
+        config="$(mktemp)"; \
+        GIT_CONFIG_GLOBAL="$config" GITHUB_WORKSPACE="$PWD" bash scripts/prepare_kernel_tests.sh --dependencies-only; \
+        rm -f -- "$config"; \
+      fi; \
       EXPECTED_HOST="$(uname -m)" TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
         python3 .github/scripts/third_party_cache_workflow.py record-preparation'

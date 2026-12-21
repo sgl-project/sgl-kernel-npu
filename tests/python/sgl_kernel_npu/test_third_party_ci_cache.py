@@ -1,7 +1,9 @@
 """Exercise the opt-in cache CLI without a CANN compiler, device or external store."""
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -190,10 +192,13 @@ class ThirdPartyCICacheTest(unittest.TestCase):
 
     def seed_and_lock(self, *names, arch="2201", jobs=16):
         self.native(self.producer, "seed", *names, arch=arch, jobs=jobs)
+        self.make_lock(self.producer, *names, arch=arch, jobs=jobs)
+
+    def make_lock(self, checkout, *names, arch, jobs):
         self.lock = self.base / f"lock-{len(list(self.base.glob('lock-*')))}.json"
         select = [s for name in names for s in ("--unit", name)]
         summary = self.run_python(
-            self.producer,
+            checkout,
             str(SCRIPT),
             "lock",
             "--arch-version",
@@ -208,16 +213,16 @@ class ThirdPartyCICacheTest(unittest.TestCase):
         )
         self.assertEqual(summary["dependency_lock_id"], self.lock_id())
 
-    def test_keys_follow_inputs_across_four_configurations_and_two_workspaces(self):
+    def test_keys_follow_inputs_across_profiles_and_two_workspaces(self):
         all_keys = set()
-        for sdk, arch in product(("9.1.0", "9.2.0"), ("2201", "3510")):
+        for sdk, arch in product(("9.1.0", "9.2.0", "9.3.0"), ("2201", "3510")):
             write(self.sdk / "version.cfg", f"version={sdk}\n")
             with self.subTest(sdk=sdk, arch=arch):
                 self.seed_and_lock(arch=arch)
                 left = self.cli(self.producer, "keys", arch=arch)
-                right = self.cli(self.consumer, "keys", arch=arch)
+                right = self.cli(self.consumer, "keys", arch=arch, jobs=32)
                 self.assertEqual(set(left), set(right))
-                count = 4 if (sdk, arch) == ("9.2.0", "3510") else 3
+                count = 4 if sdk != "9.1.0" and arch == "3510" else 3
                 self.assertEqual(len(left), count)
                 for name, unit in left.items():
                     self.assertEqual(unit["key"], right[name]["key"])
@@ -226,9 +231,9 @@ class ThirdPartyCICacheTest(unittest.TestCase):
                     )
                     self.assertNotIn(unit["key"], all_keys)
                     all_keys.add(unit["key"])
-        for change in ({"jobs": 32}, {"image": OTHER}):
+        for change in ({"arch": "2201"}, {"arch": "3510", "image": OTHER}):
             with self.subTest(change=change):
-                seen = self.cli(self.consumer, "keys", arch="3510", **change)[REGULAR]
+                seen = self.cli(self.consumer, "keys", jobs=32, **change)[REGULAR]
                 self.assertEqual(seen["status"], "miss")
                 self.assertNotIn("key", seen)
         adapter = self.consumer / "third_party/ops_transformer/build.py"
@@ -236,6 +241,115 @@ class ThirdPartyCICacheTest(unittest.TestCase):
             stream.write("\n# changed adapter content\n")
         seen = self.cli(self.consumer, "keys", arch="3510")[REGULAR]
         self.assertEqual(seen["status"], "miss")
+
+    def test_job_counts_share_approved_objects_but_keep_local_records_exact(self):
+        write(self.sdk / "version.cfg", "version=9.2.0\n")
+        for source_jobs, dest_jobs in ((16, 32), (32, 16)):
+            with self.subTest(source_jobs=source_jobs, dest_jobs=dest_jobs):
+                source = dict(arch="3510", jobs=source_jobs)
+                dest = dict(arch="3510", jobs=dest_jobs)
+                self.seed_and_lock(**source)
+                lock_id = self.lock_id()
+                expected = json.loads(self.lock.read_text())["build_environment_sha256"]
+                self.store = self.base / f"seed-{source_jobs}"
+                exported = self.cli(self.producer, "export", **source)
+                consumer = self.checkout(f"consumer-{dest_jobs}")
+                restored = self.cli(consumer, "restore", **dest)
+                self.assertEqual(len(restored), 4)
+                for name, unit in restored.items():
+                    self.assertEqual(unit["status"], "restored")
+                    self.assertEqual(unit["key"], exported[name]["key"])
+                    self.assertEqual(unit["build_environment_sha256"], expected)
+                self.assertTrue(all(self.native(consumer, "read", **dest).values()))
+                self.assertFalse(any(self.native(consumer, "read", **source).values()))
+
+                # A refresh may combine old approved records with newly built units.
+                self.make_lock(consumer, **dest)
+                self.assertEqual(self.lock_id(), lock_id)
+                original = self.store
+                self.store = self.base / f"reexport-{dest_jobs}"
+                for name, unit in self.cli(consumer, "export", **dest).items():
+                    self.assertEqual(unit["status"], "exported")
+                    self.assertEqual(unit["key"], exported[name]["key"])
+                    path = Path(unit["key"]) / "producer.json"
+                    self.assertEqual(
+                        (original / path).read_bytes(), (self.store / path).read_bytes()
+                    )
+
+    def test_non_scheduling_arguments_still_change_the_key(self):
+        write(self.sdk / "version.cfg", "version=9.2.0\n")
+        self.seed_and_lock(arch="3510")
+        profiles = self.consumer / "third_party/profiles/cann-9.2.0"
+        path = profiles / "ops_transformer.json"
+        cfg = json.loads(path.read_text())
+        cfg["commands"][0].insert(3, "--experimental")
+        cfg["additional_builds"][0]["commands"][1].append("-j32")
+        write(path, json.dumps(cfg))
+        path = profiles / "cann_recipes_infer.json"
+        cfg = json.loads(path.read_text())
+        cfg["commands"][1][-1] = "16"  # Does not match this consumer's MAX_JOBS.
+        write(path, json.dumps(cfg))
+        units = self.cli(self.consumer, "keys", arch="3510", jobs=32)
+        for name in (REGULAR, EXPERIMENTAL, "sgl_cann_recipes_infer"):
+            self.assertEqual(units[name]["status"], "miss")
+            self.assertIn("recipe", units[name]["reason"])
+        self.assertEqual(units["sgl_ops_transformer_dsv4"]["status"], "key")
+
+    def test_foreign_host_and_pre_normalization_lock_are_misses(self):
+        self.seed_and_lock(REGULAR)
+        lock = json.loads(self.lock.read_text())
+        (entry,) = lock["units"]
+        with mock.patch.dict(entry, machine="other-cpu"):
+            write(self.lock, json.dumps(lock))
+        seen = self.cli(self.consumer, "keys", jobs=32)[REGULAR]
+        self.assertIn("host CPU", seen["reason"])
+
+        # Even matching unit selectors cannot make a legacy lock safe to refresh.
+        del lock["build_environment_sha256"]
+        write(self.lock, json.dumps(lock))
+        for jobs in (16, 32):
+            seen = self.cli(self.consumer, "restore", jobs=jobs)[REGULAR]
+            self.assertEqual(seen["status"], "miss")
+            self.assertNotIn("key", seen)
+            self.assertIn("manual seed", seen["reason"])
+
+    def test_release_cache_diagnoses_environment_and_single_recipe_changes(self):
+        write(self.sdk / "version.cfg", "version=9.2.0\n")
+        target = dict(arch="3510", jobs=32)
+        self.seed_and_lock(**target)
+        expected_env = json.loads(self.lock.read_text())["build_environment_sha256"]
+        units = self.cli(self.consumer, "keys", **target, image=OTHER)
+        self.assertEqual(len(units), 4)
+        for unit in units.values():
+            self.assertEqual(unit["status"], "miss")
+            self.assertIn("installed packages", unit["reason"])
+            self.assertNotEqual(unit["build_environment_sha256"], expected_env)
+
+        path = (
+            self.consumer / "third_party/profiles/cann-9.2.0/ops_transformer_dsv4.json"
+        )
+        config = json.loads(path.read_text())
+        config["commit"] = "a" * 40
+        write(path, json.dumps(config))
+        units = self.cli(self.consumer, "keys", **target)
+        self.assertEqual(sum(u["status"] == "key" for u in units.values()), 3)
+        self.assertIn("recipe", units[config["name"]]["reason"])
+        self.assertEqual(
+            {u["build_environment_sha256"] for u in units.values()}, {expected_env}
+        )
+        with mock.patch.dict(self.environment, CXXFLAGS="-DTEST_ENV_DRIFT=1"):
+            changed = self.cli(self.consumer, "keys", **target)
+            self.assertNotEqual(
+                changed[config["name"]]["build_environment_sha256"], expected_env
+            )
+            self.assertTrue(all(u["status"] == "miss" for u in changed.values()))
+        self.cli(self.producer, "export", **target)
+        restored = self.cli(self.consumer, "restore", **target)
+        expected = {name: name != config["name"] for name in units}
+        self.assertEqual(
+            {n: u["status"] == "restored" for n, u in restored.items()}, expected
+        )
+        self.assertEqual(self.native(self.consumer, "read", **target), expected)
 
     def test_minimal_objects_local_hits_and_per_unit_fallback(self):
         names = (REGULAR, EXPERIMENTAL)
@@ -447,11 +561,87 @@ class BundleRejectionTests(unittest.TestCase):
 
 
 class PreparedImageTests(unittest.TestCase):
-    def test_dependency_receipt_requires_matching_inputs_and_tools(self):
+    def setUp(self):
         path = PROJECT / ".github/scripts/third_party_cache_workflow.py"
         spec = importlib.util.spec_from_file_location("ci_workflow", path)
-        workflow = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(workflow)
+        self.workflow = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.workflow)
+
+    def test_all_release_targets_require_individual_image_and_lock(self):
+        versions = ("9.2.0", "9.3.0")
+        matrix = list(product(versions, ("a3", "950"), ("x86_64", "aarch64")))
+        targets = {
+            "-".join(row): {"image": f"registry/ci-{i}@" + IMAGE, "lock": OTHER}
+            for i, row in enumerate(matrix)
+        }
+        result = {}
+        with (
+            mock.patch.dict(os.environ, {"SITE_CONFIG": json.dumps(targets)}),
+            mock.patch.object(self.workflow, "output", side_effect=result.__setitem__),
+        ):
+            self.workflow.release_targets()
+            self.assertEqual(json.loads(result["targets"]), targets)
+            for sdk, hardware, host in matrix:
+                name = f"{sdk}-{hardware}-{host}"
+                for operation in ("seed", "consume"):
+                    result.clear()
+                    os.environ.update(
+                        CANN_VERSION=sdk,
+                        NPU_HARDWARE=hardware,
+                        RELEASE_ARCH=host,
+                        REQUESTED_OPERATION=operation,
+                    )
+                    self.workflow.configure()
+                    self.assertEqual(result["image"], targets[name]["image"])
+                    self.assertEqual(result["host"], host)
+                    self.assertEqual(result["profile"], "release")
+                    self.assertEqual(
+                        result["arch"], "2201" if hardware == "a3" else "3510"
+                    )
+                    self.assertIn(
+                        "X64" if host == "x86_64" else "ARM64",
+                        json.loads(result["runner"]),
+                    )
+            del targets[name]["lock"]
+            targets["9.2.0-a3"] = {"image": "registry/ci@" + IMAGE}
+            os.environ["SITE_CONFIG"] = json.dumps(targets)
+            self.workflow.release_targets()
+            self.assertEqual(len(json.loads(result["targets"])), 7)
+            with self.assertRaises(SystemExit):
+                self.workflow.configure()
+            os.environ.update(
+                CANN_VERSION="9.2.0",
+                NPU_HARDWARE="a3",
+                RELEASE_ARCH="",
+                REQUESTED_OPERATION="",
+            )
+            result.clear()
+            self.workflow.configure()
+            self.assertEqual(result, {})
+
+    def test_manual_consume_requires_exact_setup_hits(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(os.environ, APPROVED_LOCK=IMAGE),
+            mock.patch.object(
+                self.workflow,
+                "cli",
+                return_value=[
+                    {"name": n, "status": "key"} for n in ("first", "second")
+                ],
+            ),
+        ):
+            path = Path(tmp) / "build.log"
+            hits = "Third-party cache hit: second\nThird-party cache hit: first\n"
+            write(path, hits)
+            self.workflow.check_hits(path)
+            for bad in ("", hits + hits, hits.replace("hit", "miss", 1)):
+                write(path, bad)
+                with self.assertRaisesRegex(ValueError, "Expected full"):
+                    self.workflow.check_hits(path)
+
+    def test_dependency_receipt_requires_matching_inputs_and_tools(self):
+        workflow = self.workflow
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sdk = root / "sdk"
@@ -514,11 +704,14 @@ class PreparedImageTests(unittest.TestCase):
                     ("EXPECTED_HOST", "aarch64"),
                     ("NPU_HARDWARE", "a3"),
                     ("TRITON_ASCEND_WHL", "custom.whl"),
+                    ("TILELANG_ASCEND_WHL", "custom.whl"),
                 ):
                     with mock.patch.dict(os.environ, {field: value}):
                         self.assertFalse(workflow.prepared())
                 inventory["dpkg"] = ["compiler-13"]
-                self.assertFalse(workflow.prepared())
+                with contextlib.redirect_stdout(io.StringIO()) as log:
+                    self.assertFalse(workflow.prepared())
+                self.assertIn("changed fields: dpkg", log.getvalue())
                 inventory["dpkg"] = ["compiler-12"]
                 inventory["torch_cxx11_abi"] = True
                 self.assertFalse(workflow.prepared())
@@ -529,6 +722,13 @@ class PreparedImageTests(unittest.TestCase):
                 self.assertTrue(workflow.prepared())
                 with mock.patch.object(Path, "read_text", side_effect=PermissionError):
                     self.assertFalse(workflow.prepared())
+                with mock.patch.dict(
+                    os.environ, CACHE_PROFILE="release", NPU_HARDWARE="a3"
+                ):
+                    self.assertFalse(workflow.prepared())
+                    inventory["python_packages"].remove(("triton-ascend", "1"))
+                    workflow.record_preparation()
+                    self.assertTrue(workflow.prepared())
                 workflow.PREPARED_RECEIPT.write_text("{")
                 self.assertFalse(workflow.prepared())
 

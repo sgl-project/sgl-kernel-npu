@@ -158,7 +158,17 @@ def main(argv=None):
         build_cann, args.arch_version, args.native_operators, jobs=args.jobs
     )
     native_build = None
+    output = PROJECT_ROOT / "output"
+    extension = "whl" if args.artifact == "wheel" else "run"
+
+    def prepare_output():
+        output.mkdir(exist_ok=True)
+        for path in output.glob(f"sgl_kernel_npu-*.{extension}"):
+            path.unlink()
+
     if plan and (args.third_party_workers > 1 or args.overlap_native):
+        # A native build may now fail before all dependencies have finished.
+        prepare_output()
         dependencies, native_build = concurrent_components(
             plan,
             args.third_party_workers,
@@ -167,12 +177,8 @@ def main(argv=None):
         )
     else:
         dependencies = build_dependencies(plan) if plan else []
+        prepare_output()
 
-    output = PROJECT_ROOT / "output"
-    output.mkdir(exist_ok=True)
-    extension = "whl" if args.artifact == "wheel" else "run"
-    for path in output.glob(f"sgl_kernel_npu-*.{extension}"):
-        path.unlink()
     if native_build is None:
         native_build = native()
     if args.artifact == "run":

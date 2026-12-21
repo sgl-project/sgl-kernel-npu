@@ -46,8 +46,48 @@ def identity(value):
     return "sha256:" + text
 
 
-def script_inputs(details, builder):
-    """Replace only the checkout prefix on the three known v1 script paths."""
+def portable_recipe(config):
+    """Mask only known job counts in a copy. Real command arguments are strings."""
+    commands = list(config["commands"])
+    require(
+        all(
+            isinstance(cmd, list) and all(isinstance(arg, str) for arg in cmd)
+            for cmd in commands
+        ),
+        "invalid recipe command",
+    )
+    if config["builder"] == "ops_transformer" and commands:
+        package = commands[0]
+        if (
+            package[:3] == ["bash", "build.sh", "--pkg"]
+            and re.fullmatch(r"-j[1-9][0-9]*", package[-1])
+            and all(
+                arg == "--experimental"
+                or arg.startswith(("--soc=", "--vendor_name=", "--ops="))
+                for arg in package[3:-1]
+            )
+        ):
+            commands[0] = [*package[:-1], None]
+            return dict(config, commands=commands)
+    if config["builder"] == "cann_recipes_infer" and len(commands) >= 2:
+        # Recipes uses the same count for MAX_JOBS and cmake --parallel.
+        jobs = config["jobs"]
+        build = [
+            "cmake",
+            "--build",
+            "ops/ascendc/build",
+            "--target",
+            "package",
+            "--parallel",
+        ]
+        if type(jobs) is int and jobs > 0 and commands[1] == [*build, str(jobs)]:
+            commands[1] = [*build, None]
+            return dict(config, commands=commands, jobs=None)
+    return config
+
+
+def portable_inputs(details, builder):
+    """Keep local v1 inputs intact while matching shared recipes across checkouts."""
     names = (
         "python/sgl_kernel_npu/build_tools/third_party.py",
         "python/sgl_kernel_npu/build_tools/cann.py",
@@ -67,7 +107,7 @@ def script_inputs(details, builder):
         roots.add(path[: -len(name)])
         normalized[name] = scripts[path]
     require(len(roots) == 1, "producer scripts span multiple checkouts")
-    return dict(details, scripts=normalized)
+    return dict(details, scripts=normalized, config=portable_recipe(details["config"]))
 
 
 def file_mode(path):
@@ -185,7 +225,7 @@ def check_record(record, item, key_inputs):
         "invalid producer v1 fingerprint",
     )
     require(
-        script_inputs(record["inputs"], item["builder"]) == key_inputs,
+        portable_inputs(record["inputs"], item["builder"]) == key_inputs,
         "producer inputs differ from this build",
     )
     return layout(record, item)
@@ -204,7 +244,24 @@ def selection(unit, normalized, environment_id, abi):
         name=unit["name"],
         environment_id=environment_id,
         portable_inputs_sha256=digest(dict(inputs=normalized, abi=abi)),
-        recipe_sha256=digest(dict(config=unit, scripts=normalized["scripts"])),
+        recipe_sha256=digest(
+            dict(config=normalized["config"], scripts=normalized["scripts"])
+        ),
+    )
+
+
+def build_environment(unit, normalized, environment_id, abi):
+    """Detect environment drift even when the recipe also changed."""
+    return digest(
+        dict(
+            cann_version=unit["cann_version"],
+            arch_version=unit["arch_version"],
+            environment_id=environment_id,
+            abi=abi,
+            inputs={
+                k: v for k, v in normalized.items() if k not in ("config", "scripts")
+            },
+        )
     )
 
 
@@ -462,7 +519,33 @@ def locked_entries(path, expected):
         k = digest(selector)
         require(k not in index, "duplicate artifact lock selector")
         index[k] = entry
-    return index
+    return index, lock.get("build_environment_sha256")
+
+
+def miss_reason(trusted, selector):
+    """Explain an exact-key miss without relaxing the matching rules."""
+    candidates = list(trusted.values())
+    for fields, reason in (
+        (("name",), "unit absent from approved lock"),
+        (
+            ("cann_version", "arch_version", "machine"),
+            "CANN, target or host CPU changed",
+        ),
+        (("environment_id",), "image, installed packages or Torch ABI changed"),
+        (("recipe_sha256",), "recipe, build arguments or scripts changed"),
+        (
+            ("portable_inputs_sha256",),
+            "SDK, toolchain, platform, ABI or environment changed",
+        ),
+    ):
+        candidates = [
+            entry
+            for entry in candidates
+            if all(entry[k] == selector[k] for k in fields)
+        ]
+        if not candidates:
+            return reason
+    return "no exact match in approved lock"
 
 
 def main():
@@ -510,20 +593,26 @@ def main():
             not (store.is_relative_to(local) or local.is_relative_to(store)),
             "shared and local cache trees must be separate",
         )
-    trusted = (
+    trusted, approved_environment = (
         locked_entries(a.artifact_lock, a.dependency_lock_id)
         if a.action != "lock"
-        else {}
+        else ({}, None)
     )
     require(plan, "no selected units for requested SDK/architecture")
     abi = dict(
         python_soabi=sysconfig.get_config_var("SOABI"), libc=list(platform.libc_ver())
     )
     rows, seeds = [], []
+    environment = None
     for item in plan:
         fp, details = tp.build_fingerprint(item)
-        normalized = script_inputs(details, item["builder"])
+        normalized = portable_inputs(details, item["builder"])
         selector = selection(item, normalized, a.environment_id, abi)
+        current = build_environment(item, normalized, a.environment_id, abi)
+        require(
+            environment in (None, current), "build environment changed between units"
+        )
+        environment = current
         if a.action == "lock":
             record, files, source_path = source_record(local, item, fp, normalized)
             verify(source_path, record, local, item)
@@ -531,14 +620,22 @@ def main():
                 dict(selector, content_sha256=content_id(local, record, files))
             )
             continue
-        entry = trusted.get(digest(selector))
+        entry = (
+            trusted.get(digest(selector))
+            if environment == approved_environment
+            else None
+        )
         identity_fields = dict(
             format=SCHEMA, environment=a.environment_id, locked_unit=entry, **abi
         )
         key = (
             digest(dict(identity=identity_fields, inputs=normalized)) if entry else None
         )
-        row = dict(name=item["name"], local_fingerprint=fp)
+        row = dict(
+            name=item["name"],
+            local_fingerprint=fp,
+            build_environment_sha256=environment,
+        )
         if key is not None:
             row.update(key=key)
         try:
@@ -565,20 +662,22 @@ def main():
                     )
                 )
         except ERRORS as exc:
-            row.update(status="miss", reason=str(exc))
+            reason = miss_reason(trusted, selector) if entry is None else str(exc)
+            if approved_environment is None:
+                reason = "legacy recipe lock lacks build_environment_sha256; run a manual seed"
+            row.update(status="miss", reason=reason)
         rows.append(row)
     if a.action == "lock":
         # Link the finished regular file without replacing an operator's previous trust anchor.
         with tempfile.TemporaryDirectory(dir=a.artifact_lock.parent) as tmp:
             scratch = Path(tmp) / "seed.json"
-            write_json(scratch, dict(schema=SCHEMA, units=seeds))
+            lock = dict(
+                schema=SCHEMA, build_environment_sha256=environment, units=seeds
+            )
+            write_json(scratch, lock)
             lock_id = "sha256:" + hashlib.sha256(scratch.read_bytes()).hexdigest()
             os.link(scratch, a.artifact_lock)
-        print(
-            json.dumps(
-                dict(schema=SCHEMA, units=seeds, dependency_lock_id=lock_id), indent=2
-            )
-        )
+        print(json.dumps(dict(lock, dependency_lock_id=lock_id), indent=2))
         return
     print(json.dumps(dict(schema=SCHEMA, units=rows), sort_keys=True, indent=2))
 

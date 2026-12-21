@@ -108,6 +108,30 @@ class PackageScheduleTest(unittest.TestCase):
         )
         self.wheel.assert_called_once()
 
+    def test_overlap_only_runs_one_dependency_at_a_time(self):
+        barrier = threading.Barrier(2)
+        entered = []
+
+        def dependency(plan):
+            (item,) = plan
+            entered.append(item)
+            if len(entered) == 1:
+                barrier.wait(timeout=5)
+                self.assertEqual(len(entered), 1)
+            return [item]
+
+        def native(*args, **kwargs):
+            barrier.wait(timeout=5)
+            return self.native_result
+
+        self.deps.side_effect = dependency
+        self.native.side_effect = native
+        entry.main(BASE + ["--overlap-native"])
+        self.assertEqual(entered, self.plan)
+        self.torch.assert_called_once_with(
+            self.native_result, "3510", jobs=32, dependencies=self.plan
+        )
+
     def test_units_only_wait_for_all_before_native(self):
         self.deps.side_effect = lambda plan: plan
 
@@ -124,6 +148,9 @@ class PackageScheduleTest(unittest.TestCase):
     def test_failed_unit_or_native_cannot_start_assembly(self):
         for fault in ("unit", "native"):
             with self.subTest(fault=fault):
+                output = self.root / "output"
+                output.mkdir(exist_ok=True)
+                (output / "sgl_kernel_npu-stale.whl").write_bytes(b"old wheel")
                 self.deps.reset_mock()
                 self.native.reset_mock()
                 self.deps.side_effect = (
@@ -165,7 +192,7 @@ class PackageScheduleTest(unittest.TestCase):
             return json.loads(out.getvalue())
 
         for sdk, arch, jobs in product(
-            ("9.1.0", "9.2.0"), ("2201", "3510"), ("16", "32")
+            ("9.1.0", "9.2.0", "9.3.0"), ("2201", "3510"), ("16", "32")
         ):
             with self.subTest(sdk=sdk, arch=arch, jobs=jobs):
                 args = [

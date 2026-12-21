@@ -12,9 +12,12 @@ on:
 
 jobs:
   cache-pilot:
-    # Example allowlist: 9.1.0-a3,9.2.0-950. Empty keeps the existing build.
+    # Example allowlist: 9.2.0-a3,9.2.0-950. Empty keeps the existing build.
     cache-mode: read
-    if: contains(format(',{0},', vars.KERNEL_THIRD_PARTY_CI_PR_TARGETS), format(',{0}-{1},', inputs.cann_version, inputs.npu_hardware))
+    if: >-
+      github.event_name == 'pull_request' &&
+      vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' &&
+      contains(format(',{0},', vars.KERNEL_THIRD_PARTY_CI_PR_TARGETS), format(',{0}-{1},', inputs.cann_version, inputs.npu_hardware))
     uses: ./.github/workflows/third-party-cache.yml
     with:
       cann_version: ${{ inputs.cann_version }}
@@ -22,9 +25,11 @@ jobs:
 
   build-kernel-wheel:
     needs: cache-pilot
+    # A tolerated pilot failure can report success without producing a wheel.
     if: >-
-      !cancelled() && (needs.cache-pilot.result == 'skipped' ||
-      (needs.cache-pilot.result == 'success' && needs.cache-pilot.outputs.wheel_artifact == ''))
+      !cancelled() && needs.cache-pilot.result != 'cancelled' &&
+      (needs.cache-pilot.result != 'success' ||
+      needs.cache-pilot.outputs.wheel_artifact != format('kernel-wheel-{0}-{1}-{2}', inputs.cann_version, inputs.npu_hardware, github.sha))
     name: Build wheel (CANN ${{ inputs.cann_version }}, ${{ inputs.npu_hardware }})
     runs-on: ${{ inputs.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
     timeout-minutes: 180
@@ -35,6 +40,9 @@ jobs:
       NPU_HARDWARE: ${{ inputs.npu_hardware }}
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     steps:
+      - name: Report the fallback
+        if: needs.cache-pilot.result != 'skipped'
+        run: echo "::warning::The cache pilot did not deliver the expected wheel. Running the standard build."
       - name: Clean git config
         run: |
           CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'

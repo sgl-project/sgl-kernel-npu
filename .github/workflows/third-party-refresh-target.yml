@@ -1,0 +1,181 @@
+name: Refresh one third-party cache
+
+on:
+  workflow_call:
+    secrets:
+      KERNEL_THIRD_PARTY_PROMOTION_TOKEN:
+        required: true
+    inputs:
+      target:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  configure:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.select.outputs.image }}
+      lock: ${{ steps.select.outputs.lock }}
+      runner: ${{ steps.select.outputs.runner }}
+      arch: ${{ steps.select.outputs.arch }}
+      host: ${{ steps.select.outputs.host }}
+      profile: ${{ steps.select.outputs.profile }}
+      cann: ${{ steps.select.outputs.cann }}
+      device: ${{ steps.select.outputs.device }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: select
+        env:
+          TARGET: ${{ inputs.target }}
+          SITE_CONFIG: ${{ vars.KERNEL_THIRD_PARTY_CI }}
+          ACTIVE_LOCKS: ${{ vars.KERNEL_THIRD_PARTY_ACTIVE_LOCKS }}
+        run: python3 .github/scripts/third_party_activation.py select
+
+  build:
+    needs: configure
+    cache-mode: write
+    runs-on: ${{ fromJSON(needs.configure.outputs.runner) }}
+    container:
+      image: ${{ needs.configure.outputs.image }}
+    timeout-minutes: 360
+    outputs:
+      lock: ${{ steps.increment.outputs.lock }}
+    env: &target-environment
+      PINNED_IMAGE: ${{ needs.configure.outputs.image }}
+      ARCH_VERSION: ${{ needs.configure.outputs.arch }}
+      EXPECTED_HOST: ${{ needs.configure.outputs.host }}
+      CACHE_PROFILE: ${{ needs.configure.outputs.profile }}
+      BUILD_JOBS: ${{ needs.configure.outputs.profile == 'release' && vars.KERNEL_RELEASE_SERIAL != 'true' && '32' || '16' }}
+      CANN_VERSION: ${{ needs.configure.outputs.cann }}
+      NPU_HARDWARE: ${{ needs.configure.outputs.device }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          clean: true
+      - &identity
+        id: identity
+        name: Require a prepared image and an empty local cache
+        shell: bash
+        env:
+          TORCH_DEVICE_BACKEND_AUTOLOAD: '0'
+        run: |
+          test ! -e build/third_party && test ! -L build/third_party || exit 1
+          python3 .github/scripts/third_party_cache_workflow.py prepared
+          python3 .github/scripts/third_party_cache_workflow.py environment
+      - name: Import verified units from the previous lock
+        uses: ./.github/actions/restore-third-party
+        env:
+          APPROVED_LOCK: ${{ needs.configure.outputs.lock }}
+          BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
+      - id: increment
+        name: Build missing dependencies and export only new objects
+        shell: bash
+        env:
+          APPROVED_LOCK: ${{ needs.configure.outputs.lock }}
+          BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
+          UV_SYSTEM_PYTHON: 'true'
+          UV_NO_CACHE: '1'
+        run: python3 .github/scripts/third_party_cache_workflow.py refresh
+      - if: steps.increment.outputs.key1 != ''
+        uses: ./.github/actions/publish-cache-entry
+        with:
+          key: sgl-ci-tp-bundle-v2-${{ steps.increment.outputs.key1 }}
+          path: .third-party-ci/bundles/${{ steps.increment.outputs.key1 }}.zip
+      - if: steps.increment.outputs.key2 != ''
+        uses: ./.github/actions/publish-cache-entry
+        with:
+          key: sgl-ci-tp-bundle-v2-${{ steps.increment.outputs.key2 }}
+          path: .third-party-ci/bundles/${{ steps.increment.outputs.key2 }}.zip
+      - if: steps.increment.outputs.key3 != ''
+        uses: ./.github/actions/publish-cache-entry
+        with:
+          key: sgl-ci-tp-bundle-v2-${{ steps.increment.outputs.key3 }}
+          path: .third-party-ci/bundles/${{ steps.increment.outputs.key3 }}.zip
+      - if: steps.increment.outputs.key4 != ''
+        uses: ./.github/actions/publish-cache-entry
+        with:
+          key: sgl-ci-tp-bundle-v2-${{ steps.increment.outputs.key4 }}
+          path: .third-party-ci/bundles/${{ steps.increment.outputs.key4 }}.zip
+      - if: steps.increment.outputs.lock != '' && steps.increment.outputs.lock != needs.configure.outputs.lock
+        uses: ./.github/actions/publish-cache-entry
+        with:
+          key: sgl-ci-tp-lock-v1-${{ steps.increment.outputs.lock }}
+          path: .third-party-ci/artifacts.json
+
+  verify:
+    needs: [configure, build]
+    if: needs.build.outputs.lock != ''
+    cache-mode: read
+    runs-on: ${{ fromJSON(needs.configure.outputs.runner) }}
+    container:
+      image: ${{ needs.configure.outputs.image }}
+    timeout-minutes: 360
+    outputs:
+      verified: ${{ steps.smoke.outputs.verified }}
+    env: *target-environment
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          clean: true
+          submodules: recursive
+      - *identity
+      - name: Download the entire candidate in a new job
+        uses: ./.github/actions/restore-third-party
+        env:
+          APPROVED_LOCK: ${{ needs.build.outputs.lock }}
+          BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
+      - name: Require all units to pass the local reader without compiling
+        shell: bash
+        env:
+          APPROVED_LOCK: ${{ needs.build.outputs.lock }}
+          BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
+        run: python3 .github/scripts/third_party_cache_workflow.py verify-restored
+      - name: Assemble, install and load the wheel using only the restored units
+        id: smoke
+        env:
+          APPROVED_LOCK: ${{ needs.build.outputs.lock }}
+          BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
+          UV_SYSTEM_PYTHON: 'true'
+          UV_NO_CACHE: '1'
+        run: python3 .github/scripts/third_party_cache_workflow.py verify-wheel
+
+  promote:
+    needs: [configure, build, verify]
+    if: >-
+      vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' &&
+      needs.verify.result == 'success' && needs.build.outputs.lock != '' &&
+      needs.verify.outputs.verified == needs.build.outputs.lock &&
+      needs.build.outputs.lock != needs.configure.outputs.lock
+    runs-on: ubuntu-latest
+    environment: third-party-cache-promotion
+    concurrency:
+      group: third-party-cache-promotion
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Activate only the verified target if the inputs are still current
+        env:
+          GH_TOKEN: ${{ secrets.KERNEL_THIRD_PARTY_PROMOTION_TOKEN }}
+          TARGET: ${{ inputs.target }}
+          PINNED_IMAGE: ${{ needs.configure.outputs.image }}
+          PREVIOUS_LOCK: ${{ needs.configure.outputs.lock }}
+          CANDIDATE_LOCK: ${{ needs.build.outputs.lock }}
+        run: |
+          test -n "$GH_TOKEN" || { echo "::error::Missing promotion environment token"; exit 1; }
+          python3 .github/scripts/third_party_activation.py promote

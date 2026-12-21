@@ -10,12 +10,17 @@ on:
         default: consume
       cann_version:
         type: choice
-        options: ['9.1.0', '9.2.0']
+        options: ['9.2.0', '9.3.0']
         required: true
       npu_hardware:
         type: choice
         options: [a3, '950']
         required: true
+      release_arch:
+        description: Select a Release CPU target or the PR test profile (CANN 9.2 only)
+        type: choice
+        options: [pr, x86_64, aarch64]
+        default: pr
   workflow_call:
     inputs:
       cann_version:
@@ -26,7 +31,7 @@ on:
         type: string
     outputs:
       wheel_artifact:
-        description: Standard wheel artifact name, or empty if the pilot image is not configured
+        description: Standard wheel artifact name, or empty if the pilot did not upload a wheel
         value: ${{ jobs.build.outputs.wheel_artifact }}
 
 permissions:
@@ -38,15 +43,19 @@ env:
 
 jobs:
   configure:
+    # Only the PR caller has a mandatory fallback. Manual checks must fail visibly.
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     outputs:
-      image: ${{ steps.select.outputs.image }}
+      image: ${{ steps.select.outcome == 'success' && steps.select.outputs.image || '' }}
       lock: ${{ steps.select.outputs.lock }}
       arch: ${{ steps.select.outputs.arch }}
       host: ${{ steps.select.outputs.host }}
+      runner: ${{ steps.select.outputs.runner }}
+      profile: ${{ steps.select.outputs.profile }}
     steps:
       - name: Restrict seeds to a dispatch on the default branch
-        if: inputs.operation == 'seed' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        if: inputs.operation == 'seed' && (github.event_name != 'workflow_dispatch' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch))
         run: |
           echo "::error::Seed the approved cache from the default branch."
           exit 1
@@ -60,14 +69,16 @@ jobs:
       - id: select
         if: github.event.repository.default_branch != ''
         env:
+          ACTIVE_LOCKS: ${{ vars.KERNEL_THIRD_PARTY_ACTIVE_LOCKS }}
           SITE_CONFIG: ${{ vars.KERNEL_THIRD_PARTY_CI }}
+          RELEASE_ARCH: ${{ inputs.release_arch }}
           REQUESTED_OPERATION: ${{ inputs.operation }}
         shell: bash
         run: |
           helper=.github/scripts/third_party_cache_workflow.py
           if [[ ! -f "$helper" ]]; then
-            if [[ "$REQUESTED_OPERATION" == seed ]]; then
-              echo "::error::Publish the pilot configuration helper on the default branch before seeding."
+            if [[ -n "$REQUESTED_OPERATION" ]]; then
+              echo "::error::Publish the pilot configuration helper on the default branch before running a cache check."
               exit 1
             fi
             echo "::notice::Pilot helper not installed on the default branch; skipping the pilot."
@@ -77,9 +88,12 @@ jobs:
 
   build:
     needs: configure
-    if: needs.configure.outputs.image != '' && (inputs.operation != '' || needs.configure.outputs.lock != '')
-    runs-on: ${{ inputs.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
-    timeout-minutes: 180
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    if: >-
+      (github.event_name != 'pull_request' || vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true') &&
+      needs.configure.outputs.image != '' && (inputs.operation == 'seed' || needs.configure.outputs.lock != '')
+    runs-on: ${{ fromJSON(needs.configure.outputs.runner) }}
+    timeout-minutes: ${{ needs.configure.outputs.profile == 'release' && 360 || 180 }}
     container:
       image: ${{ needs.configure.outputs.image }}
     outputs:
@@ -89,154 +103,103 @@ jobs:
       APPROVED_LOCK: ${{ needs.configure.outputs.lock }}
       ARCH_VERSION: ${{ needs.configure.outputs.arch }}
       EXPECTED_HOST: ${{ needs.configure.outputs.host }}
-      SOURCE: ${{ inputs.operation == 'seed' && 'producer' || 'consumer' }}
+      CACHE_PROFILE: ${{ needs.configure.outputs.profile }}
+      BUILD_JOBS: ${{ needs.configure.outputs.profile == 'release' && vars.KERNEL_RELEASE_SERIAL != 'true' && '32' || '16' }}
       TRUSTED_SEED: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'seed' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     steps:
       - name: Checkout the commit being built
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
-          path: ${{ env.SOURCE }}
           clean: true
           submodules: recursive
           persist-credentials: false
-      - name: Prepare a fresh staging directory in this workspace
-        run: |
-          rm -rf --one-file-system .third-party-ci
-          mkdir -p .third-party-ci/bundles
-      - name: Prepare build dependencies
-        working-directory: ${{ env.SOURCE }}
-        shell: bash
-        run: |
-          if TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 .github/scripts/third_party_cache_workflow.py prepared; then
-            # Git reads the appended entry only in later steps of this job.
-            index=${GIT_CONFIG_COUNT:-0}
-            {
-              printf 'GIT_CONFIG_KEY_%s=safe.directory\n' "$index"
-              printf 'GIT_CONFIG_VALUE_%s=%s\n' "$index" "$PWD"
-              printf 'GIT_CONFIG_COUNT=%d\n' "$((index + 1))"
-            } >> "$GITHUB_ENV"
-          else
-            pip install uv
-            bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
-            GITHUB_WORKSPACE="$PWD" bash scripts/prepare_kernel_tests.sh --dependencies-only
-          fi
-      - name: Check the active SDK and host CPU
-        working-directory: ${{ env.SOURCE }}
-        run: python3 .github/scripts/third_party_cache_workflow.py verify-target
-      - name: Identify the installed build environment
+      - name: Verify preinstalled dependencies and identify the build environment
         id: identity
-        continue-on-error: true
-        working-directory: ${{ env.SOURCE }}
+        shell: bash
         env:
           TORCH_DEVICE_BACKEND_AUTOLOAD: '0'
-        run: python3 .github/scripts/third_party_cache_workflow.py environment
-      - name: Restore the approved lock
-        if: env.TRUSTED_SEED != 'true' && env.APPROVED_LOCK != '' && steps.identity.outputs.id != ''
-        continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        env:
-          TAR_OPTIONS: --no-same-owner
-        with:
-          path: .third-party-ci/artifacts.json
-          key: sgl-ci-tp-lock-v1-${{ env.APPROVED_LOCK }}
-      - name: Select eligible unit keys
-        id: plan
-        if: env.TRUSTED_SEED != 'true' && env.APPROVED_LOCK != '' && steps.identity.outputs.id != ''
-        continue-on-error: true
-        working-directory: ${{ env.SOURCE }}
-        env:
-          BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
-        run: python3 .github/scripts/third_party_cache_workflow.py plan
-      - name: Restore unit 1
-        if: steps.plan.outputs.key1 != ''
-        continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        env:
-          TAR_OPTIONS: --no-same-owner
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.plan.outputs.key1 }}
-          path: .third-party-ci/bundles/${{ steps.plan.outputs.key1 }}.zip
-      - name: Restore unit 2
-        if: steps.plan.outputs.key2 != ''
-        continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        env:
-          TAR_OPTIONS: --no-same-owner
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.plan.outputs.key2 }}
-          path: .third-party-ci/bundles/${{ steps.plan.outputs.key2 }}.zip
-      - name: Restore unit 3
-        if: steps.plan.outputs.key3 != ''
-        continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        env:
-          TAR_OPTIONS: --no-same-owner
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.plan.outputs.key3 }}
-          path: .third-party-ci/bundles/${{ steps.plan.outputs.key3 }}.zip
-      - name: Restore unit 4
-        if: steps.plan.outputs.key4 != ''
-        continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        env:
-          TAR_OPTIONS: --no-same-owner
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.plan.outputs.key4 }}
-          path: .third-party-ci/bundles/${{ steps.plan.outputs.key4 }}.zip
-      - name: Verify units and populate this checkout
-        if: steps.plan.outputs.ready == 'true'
-        continue-on-error: true
-        working-directory: ${{ env.SOURCE }}
+          REQUESTED_OPERATION: ${{ inputs.operation }}
+        run: |
+          helper=.github/scripts/third_party_cache_workflow.py
+          if ! python3 "$helper" prepared; then
+            if [[ -n "$REQUESTED_OPERATION" ]]; then
+              echo "::error::A manual cache run requires a matching prepared image."
+              exit 1
+            fi
+            echo "::notice::Falling back to the standard PR wheel job."
+            exit 0
+          fi
+          python3 "$helper" environment
+          if [[ "$TRUSTED_SEED" == true ]]; then
+            rm -rf --one-file-system .third-party-ci
+            mkdir -p .third-party-ci/bundles
+          fi
+      - name: Restore compatible units
+        if: env.TRUSTED_SEED != 'true' && steps.identity.outputs.id != ''
+        uses: ./.github/actions/restore-third-party
         env:
           BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
-        run: python3 .github/scripts/third_party_cache_workflow.py restore
       - name: Build the wheel
-        working-directory: ${{ env.SOURCE }}
+        if: steps.identity.outputs.id != ''
         shell: bash
         env:
           UV_SYSTEM_PYTHON: 'true'
           UV_NO_CACHE: '1'
+          REQUESTED_OPERATION: ${{ inputs.operation }}
+          BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
         run: |
-          export GITHUB_WORKSPACE="$PWD"
-          time -p python3 setup.py --arch-version "$ARCH_VERSION" --artifact wheel --ops all --jobs 16
-      - name: Install the wheel produced by this build
-        working-directory: ${{ env.SOURCE }}
+          command=(python3 setup.py --arch-version "$ARCH_VERSION" --artifact wheel --ops all --jobs "$BUILD_JOBS")
+          if [[ "$CACHE_PROFILE" == release ]]; then
+            if [[ "$TRUSTED_SEED" != true && "$BUILD_JOBS" == 32 ]]; then
+              command+=(--third-party-workers 2 --overlap-native)
+            fi
+            command=(bash .github/scripts/release_kernel.sh "${command[@]}")
+          fi
+          if [[ "$REQUESTED_OPERATION" == consume ]]; then
+            set -o pipefail
+            log="$RUNNER_TEMP/third-party-consume.log"
+            time -p "${command[@]}" | tee "$log"
+            python3 .github/scripts/third_party_cache_workflow.py check-hits "$log"
+          else
+            time -p "${command[@]}"
+          fi
+      - name: Install the wheel produced by this PR build
+        if: steps.identity.outputs.id != '' && env.CACHE_PROFILE == 'pr'
         shell: bash
         run: python3 -m pip install output/sgl_kernel_npu-*.whl --no-cache-dir --force-reinstall --no-deps
       - name: Generate the candidate lock and export these exact build outputs
         id: seed
         if: env.TRUSTED_SEED == 'true'
-        working-directory: ${{ env.SOURCE }}
         env:
           BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
         run: python3 .github/scripts/third_party_cache_workflow.py seed
       - name: Save candidate unit 1
         if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.key1 != ''
-        uses: ./producer/.github/actions/publish-cache-entry
+        uses: ./.github/actions/publish-cache-entry
         with:
           key: sgl-ci-tp-bundle-v2-${{ steps.seed.outputs.key1 }}
           path: .third-party-ci/bundles/${{ steps.seed.outputs.key1 }}.zip
       - name: Save candidate unit 2
         if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.key2 != ''
-        uses: ./producer/.github/actions/publish-cache-entry
+        uses: ./.github/actions/publish-cache-entry
         with:
           key: sgl-ci-tp-bundle-v2-${{ steps.seed.outputs.key2 }}
           path: .third-party-ci/bundles/${{ steps.seed.outputs.key2 }}.zip
       - name: Save candidate unit 3
         if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.key3 != ''
-        uses: ./producer/.github/actions/publish-cache-entry
+        uses: ./.github/actions/publish-cache-entry
         with:
           key: sgl-ci-tp-bundle-v2-${{ steps.seed.outputs.key3 }}
           path: .third-party-ci/bundles/${{ steps.seed.outputs.key3 }}.zip
       - name: Save candidate unit 4
         if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.key4 != ''
-        uses: ./producer/.github/actions/publish-cache-entry
+        uses: ./.github/actions/publish-cache-entry
         with:
           key: sgl-ci-tp-bundle-v2-${{ steps.seed.outputs.key4 }}
           path: .third-party-ci/bundles/${{ steps.seed.outputs.key4 }}.zip
       - name: Save the candidate lock for later exact restore
         if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.lock != ''
-        uses: ./producer/.github/actions/publish-cache-entry
+        uses: ./.github/actions/publish-cache-entry
         with:
           path: .third-party-ci/artifacts.json
           key: sgl-ci-tp-lock-v1-${{ steps.seed.outputs.lock }}
@@ -257,15 +220,25 @@ jobs:
           echo "Candidate lock for $CANN_VERSION / $ARCH_VERSION: \`$CANDIDATE\`." >> "$GITHUB_STEP_SUMMARY"
           echo "All selected units passed local validation. GitHub reported exact cache keys for all units and the lock. Review the candidate before enabling consumers." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the kernel wheel
+        id: upload
+        if: steps.identity.outputs.id != ''
         uses: actions/upload-artifact@v4
         with:
           name: kernel-wheel-${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ github.sha }}
-          path: ${{ env.SOURCE }}/output/sgl_kernel_npu-*.whl
+          path: output/sgl_kernel_npu-*.whl
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
           overwrite: true
       - id: result
+        shell: bash
+        if: steps.identity.outputs.id != ''
         env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           ARTIFACT_NAME: kernel-wheel-${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ github.sha }}
-        run: echo "name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::The wheel upload did not return a valid artifact ID."
+            exit 1
+          fi
+          echo "name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"

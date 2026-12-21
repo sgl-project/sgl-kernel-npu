@@ -10,8 +10,6 @@ on:
       - "python/sgl_kernel_npu/**"
       - "tests/python/operators/**"
       - "tests/python/framework/**"
-      - "tests/python/sgl_kernel_npu/test_third_party_ci_cache.py"
-      - "tests/python/sgl_kernel_npu/test_package_schedule.py"
       - "tests/python/conftest.py"
       - "tests/python/__init__.py"
       - "tests/python/utils/**"
@@ -46,7 +44,9 @@ on:
       - ".github/third-party-ci.Dockerfile"
       - ".github/scripts/third_party_cache_bundle.py"
       - ".github/scripts/third_party_cache_workflow.py"
+      - ".github/scripts/third_party_activation.py"
       - ".github/actions/publish-cache-entry/action.yml"
+      - ".github/actions/restore-third-party/action.yml"
   workflow_dispatch:
 
 concurrency:
@@ -130,10 +130,6 @@ jobs:
               if any(path.is_file() for path in Path(directory).rglob("test_*.py"))
           }
 
-          packaging_tests = {
-              "tests/python/sgl_kernel_npu/test_third_party_ci_cache.py",
-              "tests/python/sgl_kernel_npu/test_package_schedule.py",
-          }
           selected = set()
           if os.environ["EVENT_NAME"] == "workflow_dispatch":
               selected = active
@@ -146,9 +142,7 @@ jobs:
                   if not raw_path:
                       continue
                   path = os.fsdecode(raw_path)
-                  if path not in packaging_tests and path.startswith(
-                      ("csrc/deepep/", "tests/python/sgl_kernel_npu/")
-                  ):
+                  if path.startswith(("csrc/deepep/", "tests/python/sgl_kernel_npu/")):
                       continue
                   group = next(
                       (group for group, directory in directories.items()
