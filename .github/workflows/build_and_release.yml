@@ -99,7 +99,7 @@ jobs:
           chmod 600 "$cfg/config"
 
       - name: Restore third-party cache
-        if: ${{ github.event_name == 'release' && vars.CACHE_HOST != '' }}
+        if: ${{ vars.CACHE_HOST != '' }}
         shell: bash
         env:
           CACHE_ROOT: ${{ vars.CACHE_ROOT }}
@@ -127,7 +127,7 @@ jobs:
           "
 
       - name: Save third-party cache
-        if: ${{ github.event_name == 'release' && vars.CACHE_HOST != '' }}
+        if: ${{ vars.CACHE_HOST != '' }}
         shell: bash
         env:
           CACHE_ROOT: ${{ vars.CACHE_ROOT }}
@@ -194,7 +194,7 @@ jobs:
           files: ./output/*.zip
 
       - name: Remove cache SSH files
-        if: ${{ always() && github.event_name == 'release' && vars.CACHE_HOST != '' }}
+        if: ${{ vars.CACHE_HOST != '' }}
         shell: bash
         run: |
           rm -f "$RUNNER_TEMP/cache-ssh/id_ed25519" \
