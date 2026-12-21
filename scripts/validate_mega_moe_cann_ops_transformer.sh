@@ -271,6 +271,38 @@ if commit != expected:
     raise SystemExit(
         f"ERROR: bundled MegaMoE provider commit {commit!r} != pinned profile commit {expected!r}"
     )
+bundle_root = package_root / "_third_party" / "sgl_ops_transformer_megamoe"
+pybind_classes = {
+    "csrc/mc2/comm_context.cpp": (
+        'py::class_<CommContextManager>(m, "CommContextManager", pybind11::module_local())',
+    ),
+    "csrc/mc2/comm_channel_builder_manager.cpp": (
+        'py::class_<CommChannelBuilderManager>(m, "CommChannelBuilderManager", pybind11::module_local())',
+    ),
+    "csrc/mc2/elastic_buffer.cpp": (
+        'pybind11::class_<OpApi::HostPinnedCounter>(m, "HostPinnedCounter", pybind11::module_local())',
+        'pybind11::class_<Mc2Api::ElasticBuffer>(m, "ElasticBuffer", pybind11::module_local())',
+    ),
+}
+for relative, needles in pybind_classes.items():
+    path = bundle_root / relative
+    if not path.is_file():
+        raise SystemExit(f"ERROR: installed wheel is missing bundled provider source: {path}")
+    text = path.read_text()
+    for needle in needles:
+        if needle not in text:
+            raise SystemExit(
+                f"ERROR: installed wheel lacks pybind11 isolation in {path}; "
+                "the system cann_ops_transformer provider would collide with the "
+                "bundled one. Rebuild without --skip-build."
+            )
+builder_path = bundle_root / "op_builder" / "builder.py"
+builder_text = builder_path.read_text() if builder_path.is_file() else ""
+if "sgl_ops_transformer_megamoe_" not in builder_text:
+    raise SystemExit(
+        f"ERROR: installed wheel lacks JIT extension isolation in {builder_path}; "
+        "rebuild without --skip-build."
+    )
 module = importlib.import_module("sgl_kernel_npu.operators.moe.mega_moe")
 mega_moe_fn, get_buffer_fn = module._load_backend()
 for name, fn in (("mega_moe", mega_moe_fn), ("get_symm_buffer_for_mega_moe", get_buffer_fn)):
