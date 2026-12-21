@@ -172,6 +172,7 @@ jobs:
           cd output/
           zip -v "${PACKAGE_NAME}" ./*.whl
           ls -al
+
       - name: Upload Release Artifacts
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
