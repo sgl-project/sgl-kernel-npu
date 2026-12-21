@@ -3,6 +3,7 @@ from .alloc_extend_indices import alloc_extend_indices
 from .assign_cache_op import assign_cache_op
 from .cache_locations import cache_loc_assign, cache_loc_update
 from .checksum import adler32_strided_checksum
+from .clear_mamba_slots import clear_mamba_slots
 from .copy_rows_metadata import copy_rows_metadata
 from .get_npu_kv_quant_path import NPU_KV_QUANT_PATH, get_npu_kv_quant_path
 from .indexer_quant_cache import indexer_quant_cache
@@ -22,8 +23,11 @@ from .memfabric.kv_transfer import (
     transfer_kv_per_layer_kv_split,
     transfer_kv_per_layer_kv_split_pf_lf,
 )
+from .move_kv_cache_rows import move_kv_cache_rows
+from .move_mla_kv_cache import move_mla_kv_cache
 from .prefill_plan import prefill_plan
 from .prepare_sparse_kv_offload_rows import prepare_sparse_kv_offload_rows
+from .qsa_store_cache_rows import qsa_store_cache_rows
 from .reshape_and_cache import reshape_and_cache
 from .scatter_kpool_tail_updates import scatter_kpool_tail_updates
 from .scatter_nd_update import scatter_nd_update_
@@ -41,6 +45,7 @@ __all__ = [
     "assign_cache_op",
     "cache_loc_assign",
     "cache_loc_update",
+    "clear_mamba_slots",
     "copy_rows_metadata",
     "create_shm_tensor",
     "free_shm",
@@ -52,8 +57,11 @@ __all__ = [
     "kv_compress_epilog",
     "kv_compress_epilog_v2",
     "kv_rmsnorm_rope_cache",
-    "prepare_sparse_kv_offload_rows",
+    "move_kv_cache_rows",
+    "move_mla_kv_cache",
     "prefill_plan",
+    "prepare_sparse_kv_offload_rows",
+    "qsa_store_cache_rows",
     "reshape_and_cache",
     "scatter_kpool_tail_updates",
     "scatter_nd_update_",

@@ -50,8 +50,8 @@ y[t,d] = u[t,d]                              activation_mode == 0
 | `weight` | `[K,D]` | 连续，dtype 与 `x` 相同；`K` 为 2、3 或 4。 |
 | `conv_states` | `[slots,S,D]` | 连续，dtype 与 `x` 相同；原地回写状态。 |
 | `bias` | `[D]` 或 `None` | 可选通道偏置，dtype 与 `x` 相同，默认 `None`。 |
-| `query_start_loc` | `[B+1]` 或 `None` | 拼接序列边界，转换为 int64。2D 输入必填；3D 输入忽略。 |
-| `cache_indices` | `[B]` 或 `None` | 序列到缓存槽的映射，转换为 int64；默认序列 `b` 使用槽 `b`。 |
+| `query_start_loc` | `[B+1]` 或 `None` | 拼接序列边界。2D 输入必填；3D 输入忽略。 |
+| `cache_indices` | `[B]` 或 `None` | 序列到缓存槽的映射；默认序列 `b` 使用槽 `b`。 |
 | `has_initial_state` | `[B]` 或 `None` | 转为 int64 后非零时 prefill 读取历史；默认不读取。update 忽略。 |
 | `num_accepted_tokens` | `[B]` 或 `None` | 转为 int32，仅在 update 且 `K == 4` 时选择推测更新的历史起点。 |
 | `activation_mode` | `int`，默认 `0` | 任意非零值应用 SiLU。 |
@@ -66,6 +66,9 @@ y[t,d] = u[t,d]                              activation_mode == 0
 空的可选 Tensor 按缺省处理；2D 输入仍必须提供有效序列边界。索引、边界和缓存容量
 必须有效，使用的槽至少容纳 `K-1` 行历史；不同序列应使用独立缓存槽。
 pad 序列不修改状态，输出行未初始化；默认槽映射不检查 `pad_slot_id`。
+
+对于拼接输入的更新路径，当两个索引张量都是连续的一维 int32 张量时，
+Ascend C 后端会直接读取。其他输入沿用 int64 转换。
 
 ## 状态更新
 

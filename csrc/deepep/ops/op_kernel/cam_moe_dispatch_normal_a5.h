@@ -523,12 +523,15 @@ __aicore__ inline void CamMoeDispatchNormalA5<CamTypeFunc>::InputToShare()
 
     DataCopyExtParams xCopyParams = {1U, static_cast<uint32_t>(h * sizeof(XType)), 0U, 0U, 0U};
     for (int32_t tokenIndex = startTokenId; tokenIndex < endTokenId; ++tokenIndex) {
-        uint32_t dstExpertId = expertIdsTensor(tokenIndex - startTokenId);
-        if (dstExpertId < 0 || dstExpertId >= moeExpertNum) {
+        int32_t dstExpertId = expertIdsTensor(tokenIndex - startTokenId);
+        if (dstExpertId < 0 || static_cast<uint32_t>(dstExpertId) >= moeExpertNum) {
             continue;
         }
         int32_t curExpertCnt = sendTokenIdxTensor(tokenIndex - startTokenId);
         int32_t dstExpertOffset = sendOffsetTensor(dstExpertId);
+        if (curExpertCnt < 0 || dstExpertOffset < 0 || dstExpertOffset > 2147483647 - curExpertCnt) {
+            continue;
+        }
         GM_ADDR rankGM = (__gm__ uint8_t *)(shareGM + hOutGMAlignSize * (dstExpertOffset + curExpertCnt));
         dstGT.SetGlobalBuffer((__gm__ ExpandXOutType *)rankGM);
 
@@ -829,7 +832,8 @@ __aicore__ inline void CamMoeDispatchNormalA5<CamTypeFunc>::ShareToOutputLongSeq
 
         fromRank = i % epRankSize;
         local_e = i / epRankSize;
-        count = recvCountTensor(i) - preCount;
+        uint32_t curCount = recvCountTensor(i);
+        count = (curCount >= preCount) ? (curCount - preCount) : 0U;
         recvOffset = recvOffsetTensor(i);
 
         // 目标地址 = 专家全局起始 + B[es_idx]（源rank在专家内偏移） + r_in_srcrank_offset[c_idx]（轮次在源rank内偏移）

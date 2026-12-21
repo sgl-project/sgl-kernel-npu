@@ -20,18 +20,14 @@ _torch_native_standard_fn = None
 def _auto_sparse_flash_mla(q, **kwargs):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = (
-            "ascendc"
-            if _uses_native_sparse_inputs(kwargs)
-            else "ops_transformers_cann910"
-        )
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
-        )
-    return get_impl_by_name("attention.sparse_flash_mla", backend)(q, **kwargs)
+        if _uses_native_sparse_inputs(kwargs):
+            return _cann_9_1_sparse_flash_mla(q, **kwargs)
+        return _ops_transformers_cann910(q, **kwargs)
+    if cann_version.startswith(("9.2.", "9.3.")):
+        return _cann_sparse_flash_mla(q, **kwargs)
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
+    )
 
 
 @register_impl(
@@ -42,9 +38,9 @@ def _auto_sparse_flash_mla(q, **kwargs):
 def _cann_sparse_flash_mla(q, **kwargs):
     global _cann_920_fn
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
         from ..._third_party.sgl_ops_transformer import ops
@@ -167,7 +163,7 @@ def _torch_sparse_flash_mla(q, **kwargs):
 
     # DSpark and migrated tests carry independently built reference descriptors.
     # The upstream reference additionally covers BSND/SWA/CSA/HCA inputs with
-    # opaque production metadata and the CANN 9.2 LSE layout.
+    # opaque production metadata and the bundled CANN 9.2/9.3 LSE layout.
     if (
         isinstance(kwargs.get("metadata"), _reference_metadata_type)
         or kwargs.get("ori_sparse_indices") is not None
