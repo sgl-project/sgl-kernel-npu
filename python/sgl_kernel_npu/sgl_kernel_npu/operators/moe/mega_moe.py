@@ -13,12 +13,12 @@ def _load_backend():
     global _mega_moe_fn, _get_symm_buffer_fn
     if _mega_moe_fn is None or _get_symm_buffer_fn is None:
         from ..._third_party.sgl_ops_transformer_megamoe.ops import (
-            get_symm_buffer_for_mega_moe,
-            mega_moe,
+            get_symm_buffer_for_sgl_mega_moe,
+            sgl_mega_moe,
         )
 
-        _mega_moe_fn = mega_moe
-        _get_symm_buffer_fn = get_symm_buffer_for_mega_moe
+        _mega_moe_fn = sgl_mega_moe
+        _get_symm_buffer_fn = get_symm_buffer_for_sgl_mega_moe
     return _mega_moe_fn, _get_symm_buffer_fn
 
 

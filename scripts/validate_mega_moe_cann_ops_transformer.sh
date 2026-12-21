@@ -31,7 +31,8 @@ ARCH_ARG="${MEGA_MOE_ARCH:-auto}"
 SKIP_BUILD="${MEGA_MOE_SKIP_BUILD:-0}"
 # A minimal dual-arch host-only operator is selected solely because the wheel
 # build requires at least one native operator; the only ops-transformer
-# operator compiled here is mega_moe from the ops_transformer_megamoe profile.
+# operator compiled here is sgl_mega_moe (isolated MegaMoE) from the
+# ops_transformer_megamoe profile.
 PACKAGING_ANCHOR="transfer_kv_dim_exchange"
 PROFILE_NAME="ops_transformer_megamoe"
 
@@ -302,6 +303,12 @@ if "sgl_ops_transformer_megamoe_" not in builder_text:
     raise SystemExit(
         f"ERROR: installed wheel lacks JIT extension isolation in {builder_path}; "
         "rebuild without --skip-build."
+    )
+if not (bundle_root / "ops" / "mc2" / "sgl_mega_moe" / "__init__.py").is_file():
+    raise SystemExit(
+        "ERROR: installed wheel still contains the non-isolated MegaMoE provider; "
+        "the system cann_ops_transformer MegaMoE would share its ACLNN symbols and "
+        "OPP type. Rebuild without --skip-build."
     )
 module = importlib.import_module("sgl_kernel_npu.operators.moe.mega_moe")
 mega_moe_fn, get_buffer_fn = module._load_backend()

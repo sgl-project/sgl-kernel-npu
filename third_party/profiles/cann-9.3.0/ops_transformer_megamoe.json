@@ -2,8 +2,8 @@
   "_comment": "MegaMoE-only ops-transformer snapshot for both A3 (arch22) and A5 (arch35), newer than the vendored arch22 tree. Other ops-transformer operators stay on ops_transformer.json and ops_transformer_dsv4.json.",
   "name": "sgl_ops_transformer_megamoe",
   "ops": {
-    "arch22": ["mega_moe"],
-    "arch35": ["mega_moe"]
+    "arch22": ["sgl_mega_moe"],
+    "arch35": ["sgl_mega_moe"]
   },
   "repository": "https://gitcode.com/cann/ops-transformer.git",
   "commit": "e833181cec603620c2b167ce05e842e9cadf85b3",

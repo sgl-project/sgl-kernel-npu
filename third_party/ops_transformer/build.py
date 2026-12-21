@@ -319,9 +319,46 @@ def _isolate_mhc_pre_sinkhorn(source):
     op.rename(source / "experimental/mhc/mhc_pre_sinkhorn_v2")
 
 
+def _isolate_megamoe(source):
+    """Give the bundled MegaMoE its own OPP type and ACLNN symbols."""
+    op = source / "mc2/mega_moe"
+
+    def rename(text):
+        changes = (
+            (r"(?<!aclnn_)(?<!sgl_)mega_moe", "sgl_mega_moe"),
+            (r"(?<!aclnn)(?<!Sgl)MegaMoe", "SglMegaMoe"),
+            (r"aclnn_mega_moe", "aclnn_sgl_mega_moe"),
+            (r"aclnnMegaMoe", "aclnnSglMegaMoe"),
+        )
+        for original, private in changes:
+            text = re.sub(original, private, text)
+        return text
+
+    for path in sorted(op.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+        if path.is_file() and (
+            path.suffix in (".cpp", ".h", ".py", ".json", ".ini")
+            or path.name == "CMakeLists.txt"
+        ):
+            path.write_text(rename(path.read_text(encoding="utf-8")), encoding="utf-8")
+        name = rename(path.name)
+        if name != path.name:
+            path.rename(path.with_name(name))
+    op.rename(source / "mc2/sgl_mega_moe")
+
+    dump_header = source / "mc2/common/utils/mc2_exception_dump.h"
+    if dump_header.is_file():
+        text = dump_header.read_text(encoding="utf-8")
+        old = '{"MegaMoe", "Mc2MoeContext"}'
+        new = '{"MegaMoe", "Mc2MoeContext"}, {"SglMegaMoe", "Mc2MoeContext"}'
+        if old in text and '"SglMegaMoe"' not in text:
+            dump_header.write_text(text.replace(old, new), encoding="utf-8")
+
+
 def build(item, source, directory):
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
+    if "sgl_mega_moe" in item["ops"]:
+        _isolate_megamoe(source)
     for index, command in enumerate(item["commands"]):
         run(command, directory / ("build-{}.log".format(index)), cwd=source)
     # The pinned 9.1 build.sh has no --torch_extension option.
