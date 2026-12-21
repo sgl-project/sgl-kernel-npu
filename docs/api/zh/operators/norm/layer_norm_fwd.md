@@ -23,6 +23,7 @@ def layer_norm_fwd(
     norm_before_gate=True,
     is_rms_norm=False,
     activation=None,
+    return_stats=True,
     *,
     impl="auto",
 ):
@@ -33,18 +34,23 @@ def layer_norm_fwd(
 
 ## 功能说明
 
-对二维输入逐行、逐组执行 LayerNorm 或 RMSNorm，并支持仿射变换及 SiLU 门控。设输入为 `[M, N]`，组宽 `H = group_size`，组数 `G = N // H`；未指定组宽时 `H = N`。
+对二维输入逐行、逐组执行 LayerNorm 或 RMSNorm，并支持仿射变换及 sigmoid 或 SiLU 门控。设输入为 `[M, N]`，组宽 `H = group_size`，组数 `G = N // H`；未指定组宽时 `H = N`。
 
-存在 `z` 且 `norm_before_gate=False` 时，先令 `u = x * SiLU(z)`；其余情况令 `u = x`。每组按以下规则计算：
+存在 `z` 且 `norm_before_gate=False` 时，先令 `u = x * gate(z)`；其余情况令 `u = x`。每组按以下规则计算：
 
 | 模式 | 统计量与归一化 |
 | --- | --- |
 | LayerNorm | `mean = mean(u)`，`rstd = 1 / sqrt(mean((u - mean) ** 2) + eps)`，`normalized = (u - mean) * rstd` |
 | RMSNorm | `rstd = 1 / sqrt(mean(u ** 2) + eps)`，`normalized = u * rstd`，不返回 mean tensor |
 
-随后乘 `weight`、加可选 `bias`。存在 `z` 且 `norm_before_gate=True` 时，在仿射之后乘 `SiLU(z)`。SiLU 为 `z * sigmoid(z)`。
+随后乘 `weight`、加可选 `bias`。存在 `z` 且 `norm_before_gate=True` 时，在仿射之后乘 `gate(z)`。
 
-`activation` 是保留的兼容参数，当前不参与实现分支；传入不同字符串不会改变门控函数。
+设置 `activation="sigmoid"` 时，门控为 `sigmoid(z)`。默认值和 `"swish"` 使用 SiLU，即 `z * sigmoid(z)`。省略 `z` 时只执行归一化和仿射变换。
+
+使用 sigmoid 门控时，两个后端都会先将中间值转为指定类型，再转回 FP32 继续计算。
+
+- `norm_before_gate=False`：先将 `x * sigmoid(z)` 转为 `x.dtype`，再计算归一化统计量。
+- `norm_before_gate=True`：先将仿射结果转为输出类型（传入 `out` 时为 `out.dtype`，否则为 `x.dtype`），再乘 `sigmoid(z)`。
 
 ## 参数与返回值
 
@@ -59,8 +65,11 @@ def layer_norm_fwd(
 | `group_size` | `int` 或 `None` | — | — | `None` | 正整数，必须整除 N；None 表示 N。组宽不能超过 `65536 // x.element_size()`。 |
 | `norm_before_gate` | `bool` | — | — | `True` | True：归一化、仿射后门控；False：对门控后的输入归一化。 |
 | `is_rms_norm` | `bool` | — | — | `False` | False 使用 LayerNorm，True 使用 RMSNorm。 |
-| `activation` | `str` 或 `None` | — | — | `None` | 兼容参数，当前被忽略；门控始终为 SiLU。 |
+| `activation` | `str` 或 `None` | — | — | `None` | 有 z 时，传入 `"sigmoid"` 使用 sigmoid 门控，其余值使用 SiLU。 |
+| `return_stats` | `bool` | — | — | `True` | 设为 `False` 可跳过统计量的分配和写回。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
+
+当 `return_stats=False` 时，`mean` 和 `rstd` 均为 `None`。
 
 返回 `(out, mean, rstd)`：
 
@@ -68,7 +77,7 @@ def layer_norm_fwd(
 | --- | --- | --- | --- | --- |
 | `out` | `torch.Tensor` | `[M, N]` | 默认 `x.dtype`；提供缓冲区时为 `out.dtype` | 归一化及可选门控结果；与 x 同设备。 |
 | `mean` | `torch.Tensor` 或 `None` | `[G * M]` 或 — | `torch.float32` 或 — | LayerNorm 的逐组均值；RMSNorm 返回 None。 |
-| `rstd` | `torch.Tensor` | `[G * M]` | `torch.float32` | 每组的倒数标准差或倒数均方根。 |
+| `rstd` | `torch.Tensor` 或 `None` | `[G * M]` 或 — | `torch.float32` 或 — | 每组的倒数标准差或倒数均方根。 |
 
 统计量按 group-major 展平：第 g 组、第 m 行的值位于 `g * M + m`，可用 `stats.view(G, M)` 查看。公共函数执行 shape、stride、分组及组宽检查，不自动连续化，也不增加 dtype 或设备检查。调用方仍需保证设备和 dtype 合适；未提供 out 时，x、weight、bias、z 均只读。
 
@@ -115,6 +124,14 @@ reference, _, _ = layer_norm_fwd(
     z=z, group_size=32, is_rms_norm=True,
     impl="torch_native",
 )
+
+# 在 RMSNorm 之后乘 sigmoid，只返回输出。
+inference, mean, rstd = layer_norm_fwd(
+    x, weight, None, 1e-5,
+    z=z, group_size=32, is_rms_norm=True,
+    activation="sigmoid", return_stats=False,
+)
+assert mean is None and rstd is None
 
 # 默认 LayerNorm，保留 mean 和 rstd，默认 auto 对应 Triton。
 ln_output, ln_mean, ln_rstd = layer_norm_fwd(x, weight, None, 1e-5)

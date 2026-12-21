@@ -2,7 +2,7 @@
 
 ## Hardware support
 
-| Implementation | ARCH22 / A3 | ARCH35 / A5 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | supported | supported |
 | `torch_native` | supported | supported |
@@ -17,7 +17,7 @@ def quant_lightning_indexer_metadata(num_heads_q, num_heads_k, head_dim, topk, q
     ...
 ```
 
-`auto` selects the initialized SDK production path: original bindings on CANN 9.1, released bindings on CANN 9.2. Execution failures never trigger another backend.
+`auto` uses the original bindings on CANN 9.1 and the bundled `cann_ops_transformers_cann920` on CANN 9.2.x and 9.3.x. Execution failures propagate to the caller.
 
 ## Description
 
@@ -34,7 +34,7 @@ Prepare indexer scheduling from head geometry, Top-K, quantization mode and per-
 | head_dim | int | required | Head width D |
 | topk | int | required | Requested number of logical compressed keys |
 | quant_mode | int / str | required | Indexer 1=FP8, 2=INT8; packed KV None selects SDK format |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. |
 
 ### Keyword arguments
 
@@ -57,7 +57,7 @@ Prepare indexer scheduling from head geometry, Top-K, quantization mode and per-
 
 ## cann_ops_transformers_cann920
 
-Calls only the released CANN 9.2 binding. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
+On CANN 9.2.x and 9.3.x, the bundled DSV4 binding returns 1024 int32 entries. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
 
 ## ops_transformers_cann910
 

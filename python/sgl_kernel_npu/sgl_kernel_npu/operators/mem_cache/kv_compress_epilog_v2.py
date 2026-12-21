@@ -19,9 +19,9 @@ from ..utils.registry import get_impl_by_name, register_impl, register_operator
 )
 def _cann_kv_compress_epilog_v2(cache, x, slot_mapping, **kwargs):
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     op = getattr(torch.ops.sgl_cann_recipes_infer, "kv_compress_epilog_v2", None)
     if op is None:
@@ -58,7 +58,7 @@ def kv_compress_epilog_v2(
     Signature, in-place mutation and the empty return value match the released
     ``custom.kv_compress_epilog_v2`` binding, which also owns input validation.
 
-    auto selects the bundled CANN 9.2.0 recipes kernel on Ascend 950. x is
+    auto selects the bundled CANN 9.2.0 and 9.3.0 recipes kernel on Ascend 950. x is
     contiguous BF16 [T, D]; slot_mapping is int32/int64 [T] and rows with -1
     (or out-of-range) slots are skipped. cache is uint8/FP8 [N, C] (layout 1)
     or [B, S, 1, C] (layout 2); written rows hold [values | uint16 scales].

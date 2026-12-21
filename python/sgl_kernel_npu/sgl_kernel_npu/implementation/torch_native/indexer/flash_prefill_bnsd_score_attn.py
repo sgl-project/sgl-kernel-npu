@@ -9,6 +9,8 @@ the same way without importing the legacy module.
 
 import torch
 
+from .flash_prefill_bnsd_score import _checked_prefill_max_blocks
+
 
 # Copied from indexer/flash_block_score_prefill.py; keep byte-identical.
 def _build_qblock_mappings(
@@ -62,9 +64,8 @@ def _build_qblock_mappings(
     )
 
 
-def _block_score(qk, score_type):
+def _block_score(qk, best, score_type):
     """Reduce one block's masked log2-domain logits to one score per query row."""
-    best = qk.max(dim=-1).values
     if score_type == "max":
         return best
     # A fully masked block gives -inf - -inf = nan; the kernel rewrites that to -inf.
@@ -88,10 +89,8 @@ def flash_prefill_bnsd_score_attn(
 ):
     """Score every (query, KV block) pair and run causal index-head attention.
 
-    Mirrors the kernel's mask rule: the causal comparison uses the packed global
-    query-row index against the request-local KV position, so only a request
-    whose ``cu_seqlens[r] == 0`` is truly causal. That is the legacy behavior and
-    is intentionally reproduced.
+    The queries for each request cover the final q_len positions of its KV
+    sequence, regardless of the preceding requests in the packed batch.
     """
     total_q, num_idx_heads, head_dim = q.shape
     num_kv_heads = k_cache_bnsd.shape[2]
@@ -99,9 +98,11 @@ def flash_prefill_bnsd_score_attn(
     assert score_type in ("max", "lse"), f"unsupported score_type: {score_type!r}"
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
-    max_blocks = max_seqblock_k
     device = q.device
+    cu = cu_seqlens.to(device=device, dtype=torch.long).tolist()
+    lens = seq_lens.to(device=device, dtype=torch.long).tolist()
+    max_seqblock_k = _checked_prefill_max_blocks(cu, lens, page_size)
+    max_blocks = max_seqblock_k
 
     if qblock_mappings is None:
         (
@@ -144,8 +145,6 @@ def flash_prefill_bnsd_score_attn(
     if all_seqblock_q == 0:
         return score, idx_o
 
-    cu = cu_seqlens.to(device=device, dtype=torch.long).tolist()
-    lens = seq_lens.to(device=device, dtype=torch.long).tolist()
     # Query-block rows of one active request are consecutive and start at
     # qb_to_qblock == 0.
     first_row = [i for i, local in enumerate(qb_to_qblock.tolist()) if local == 0]
@@ -160,8 +159,7 @@ def flash_prefill_bnsd_score_attn(
         num_blocks = (seq_len + page_size - 1) // page_size
         q_rows = q[q_start:q_end].to(torch.float32)
         q_rows = q_rows.reshape(q_len, num_idx_heads, head_dim)
-        # Global packed row index: this reproduces the kernel's causal mask.
-        q_pos = torch.arange(q_start, q_end, device=device, dtype=torch.long)
+        q_pos = torch.arange(seq_len - q_len, seq_len, device=device, dtype=torch.long)
 
         for kv_head in range(num_kv_heads):
             heads = slice(kv_head * gqa_group_size, (kv_head + 1) * gqa_group_size)
@@ -196,12 +194,13 @@ def flash_prefill_bnsd_score_attn(
                 )
                 qk = (qk * scale).masked_fill(~col_mask, float("-inf"))
 
-                val = _block_score(qk, score_type)
+                block_max = qk.max(dim=-1).values
+                val = _block_score(qk, block_max, score_type)
                 score[heads, q_start:q_end, b] = val.permute(1, 0)
 
-                # Online softmax in the same block order as the kernel. The p
-                # cast mirrors ``p.to(v.dtype)`` before the V dot.
-                m_new = torch.maximum(m_i, val)
+                # LSE ranks blocks only. Using it as the softmax shift changes
+                # how the weights round when cast to V's dtype before the dot.
+                m_new = torch.maximum(m_i, block_max)
                 p = torch.exp2(qk - m_new.unsqueeze(-1))
                 pv = torch.einsum(
                     "qgp,pd->qgd",
