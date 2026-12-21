@@ -110,3 +110,56 @@ def build_request_window_layout(
         commit_mask=commit_mask,
         size=history_rows + padded,
     )
+
+
+def build_direct_request_window_layout(
+    slots: torch.Tensor,
+    row_req: torch.Tensor,
+    pos: torch.Tensor,
+    *,
+    window: int = 128,
+    capacity: int = 256,
+    page_size: int = 128,
+    num_slots: int,
+    sink_row: int,
+    floor: Optional[torch.Tensor] = None,
+    live: Optional[torch.Tensor] = None,
+    live_req: Optional[torch.Tensor] = None,
+) -> dict:
+    """Reference implementation matching the Triton-Ascend direct layout kernel."""
+    device = pos.device
+    slots = slots.to(torch.int64)
+    row_req = row_req.to(torch.int64)
+    pos = pos.to(torch.int64)
+    lookback = torch.arange(window, dtype=torch.int64, device=device)
+    seen_pos = pos[:, None] - lookback[None, :]
+    valid = seen_pos >= 0
+    if floor is not None:
+        valid &= seen_pos >= floor.to(torch.int64)[:, None]
+    if live is not None:
+        live_b = live.to(torch.bool)
+        valid &= live_b[:, None]
+    indices = torch.where(valid, seen_pos % capacity, -1).to(torch.int32)
+    lengths = valid.sum(-1).to(torch.int32)
+
+    safe_row_req = row_req.clamp(0, num_slots - 1)
+    write_loc = safe_row_req * capacity + (pos % capacity)
+    if live is not None:
+        write_loc = torch.where(live_b, write_loc, int(sink_row))
+
+    ring_pages = capacity // page_size
+    pattern = torch.arange(ring_pages, dtype=torch.int32, device=device)
+    safe_slots = (
+        torch.where(live_req.to(torch.bool), slots, 0)
+        if live_req is not None
+        else slots
+    ).clamp(0, num_slots - 1)
+    ring_page_table = (
+        safe_slots.to(torch.int32)[:, None] * ring_pages + pattern[None, :]
+    )
+    return dict(
+        write_loc=write_loc.to(torch.int32),
+        indices=indices,
+        lengths=lengths,
+        ring_page_table=ring_page_table,
+    )

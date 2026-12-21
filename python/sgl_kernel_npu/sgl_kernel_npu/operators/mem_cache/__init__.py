@@ -9,7 +9,10 @@ from .dsv4_request_window_copy import (
     commit_request_window_rows,
     copy_request_window_rows,
 )
-from .dsv4_request_window_layout import build_request_window_layout
+from .dsv4_request_window_layout import (
+    build_direct_request_window_layout,
+    build_request_window_layout,
+)
 from .get_npu_kv_quant_path import NPU_KV_QUANT_PATH, get_npu_kv_quant_path
 from .indexer_quant_cache import indexer_quant_cache
 from .kpool_assemble_softmax_rotate_write_cache import (
@@ -48,6 +51,7 @@ __all__ = [
     "alloc_extend",
     "alloc_extend_indices",
     "assign_cache_op",
+    "build_direct_request_window_layout",
     "build_request_window_layout",
     "cache_loc_assign",
     "cache_loc_update",

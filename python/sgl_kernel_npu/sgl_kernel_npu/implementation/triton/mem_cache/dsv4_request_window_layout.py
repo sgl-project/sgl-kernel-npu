@@ -253,3 +253,168 @@ def build_request_window_layout(
         commit_mask=commit,
         size=history_rows + padded,
     )
+
+
+@triton.jit(do_not_specialize=["rows", "bs", "num_slots", "sink_row"])
+def _direct_window_layout_kernel(
+    slots_ptr,
+    row_req_ptr,
+    pos_ptr,
+    floor_ptr,
+    live_ptr,
+    live_req_ptr,
+    write_ptr,
+    indices_ptr,
+    lengths_ptr,
+    ring_pt_ptr,
+    rows,
+    bs,
+    num_slots,
+    sink_row,
+    WINDOW: tl.constexpr,
+    CAPACITY: tl.constexpr,
+    RING_PAGES: tl.constexpr,
+    SS: tl.constexpr,
+    RS: tl.constexpr,
+    PS: tl.constexpr,
+    FS: tl.constexpr,
+    LS: tl.constexpr,
+    LRS: tl.constexpr,
+    HAS_FLOOR: tl.constexpr,
+    HAS_LIVE: tl.constexpr,
+    HAS_LIVE_REQ: tl.constexpr,
+    W: tl.constexpr,
+    P_BLOCK: tl.constexpr,
+    NUM_CORES: tl.constexpr,
+):
+    """Fill direct-ring write slots, sparse indices, lengths, and page table."""
+    pid = tl.program_id(0)
+    lookback = tl.arange(0, W).to(tl.int64)
+    in_win = lookback < WINDOW
+    max_slot = num_slots.to(tl.int64) - 1
+
+    for row in range(pid, rows, NUM_CORES):
+        row64 = row.to(tl.int64)
+        pos_v = tl.load(pos_ptr + row64 * PS).to(tl.int64)
+        req_v = tl.load(row_req_ptr + row64 * RS).to(tl.int64)
+        seen = pos_v - lookback
+        valid = in_win & (seen >= 0)
+        if HAS_FLOOR:
+            floor_v = tl.load(floor_ptr + row64 * FS).to(tl.int64)
+            valid = valid & (seen >= floor_v)
+        if HAS_LIVE:
+            is_live = tl.load(live_ptr + row64 * LS) != 0
+            valid = valid & is_live
+        # Guard modulo against negative positions so C/Python remainder never diverges.
+        seen_mod = tl.where(valid, seen % CAPACITY, 0)
+        tl.store(
+            indices_ptr + row64 * WINDOW + lookback,
+            tl.where(valid, seen_mod, -1).to(tl.int32),
+            mask=in_win,
+        )
+        tl.store(lengths_ptr + row64, tl.sum(valid.to(tl.int32), axis=0))
+
+        safe_req = tl.minimum(tl.maximum(req_v, 0), max_slot)
+        rem = pos_v % CAPACITY
+        pos_mod = tl.where(rem < 0, rem + CAPACITY, rem)
+        wloc = safe_req * CAPACITY + pos_mod
+        if HAS_LIVE:
+            wloc = tl.where(is_live, wloc, sink_row.to(tl.int64))
+        tl.store(write_ptr + row64, wloc.to(tl.int32))
+
+    p_offsets = tl.arange(0, P_BLOCK).to(tl.int64)
+    for req_idx in range(pid, bs, NUM_CORES):
+        req_idx64 = req_idx.to(tl.int64)
+        slot_v = tl.load(slots_ptr + req_idx64 * SS).to(tl.int64)
+        if HAS_LIVE_REQ:
+            req_live = tl.load(live_req_ptr + req_idx64 * LRS) != 0
+            slot_v = tl.where(req_live, slot_v, 0)
+        safe_slot = tl.minimum(tl.maximum(slot_v, 0), max_slot).to(tl.int32)
+        base_page = safe_slot * RING_PAGES
+        for col_start in range(0, RING_PAGES, P_BLOCK):
+            cols = col_start + p_offsets
+            p_mask = cols < RING_PAGES
+            tl.store(
+                ring_pt_ptr + req_idx64 * RING_PAGES + cols,
+                base_page + cols.to(tl.int32),
+                mask=p_mask,
+            )
+
+
+def build_direct_request_window_layout(
+    slots: torch.Tensor,
+    row_req: torch.Tensor,
+    pos: torch.Tensor,
+    *,
+    window: int = 128,
+    capacity: int = 256,
+    page_size: int = 128,
+    num_slots: int,
+    sink_row: int,
+    floor: Optional[torch.Tensor] = None,
+    live: Optional[torch.Tensor] = None,
+    live_req: Optional[torch.Tensor] = None,
+) -> dict:
+    """Build direct-ring request-window layout fields in one Triton-Ascend kernel."""
+    rows = pos.numel()
+    bs = slots.numel()
+    ring_pages = capacity // page_size
+    device = pos.device
+
+    write_loc = torch.empty((rows,), dtype=torch.int32, device=device)
+    indices = torch.empty((rows, window), dtype=torch.int32, device=device)
+    lengths = torch.empty((rows,), dtype=torch.int32, device=device)
+    ring_page_table = torch.empty((bs, ring_pages), dtype=torch.int32, device=device)
+
+    floor_arg = floor if floor is not None else pos
+    live_u8 = (
+        live.view(torch.uint8)
+        if (live is not None and live.dtype == torch.bool)
+        else (live if live is not None else pos)
+    )
+    live_req_u8 = (
+        live_req.view(torch.uint8)
+        if (live_req is not None and live_req.dtype == torch.bool)
+        else (live_req if live_req is not None else slots)
+    )
+    num_vector_cores = get_device_properties()[1]
+    programs = max(1, min(max(rows, bs), num_vector_cores))
+    p_block = min(max(16, triton.next_power_of_2(ring_pages)), 128)
+
+    _direct_window_layout_kernel[(programs,)](
+        slots,
+        row_req,
+        pos,
+        floor_arg,
+        live_u8,
+        live_req_u8,
+        write_loc,
+        indices,
+        lengths,
+        ring_page_table,
+        rows,
+        bs,
+        num_slots,
+        sink_row,
+        WINDOW=window,
+        CAPACITY=capacity,
+        RING_PAGES=ring_pages,
+        SS=slots.stride(0),
+        RS=row_req.stride(0),
+        PS=pos.stride(0),
+        FS=floor_arg.stride(0),
+        LS=live_u8.stride(0),
+        LRS=live_req_u8.stride(0),
+        HAS_FLOOR=floor is not None,
+        HAS_LIVE=live is not None,
+        HAS_LIVE_REQ=live_req is not None,
+        W=max(16, triton.next_power_of_2(window)),
+        P_BLOCK=p_block,
+        NUM_CORES=programs,
+    )
+    return dict(
+        write_loc=write_loc,
+        indices=indices,
+        lengths=lengths,
+        ring_page_table=ring_page_table,
+    )
