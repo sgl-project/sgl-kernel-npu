@@ -146,6 +146,7 @@
 | [build_tree](operators/speculative/build_tree.md) | `ascendc`, `torch_native` |
 | [causal_conv1d](operators/mamba/causal_conv1d.md) | `ascendc`, `cce`, `torch_native` |
 | [chain_speculative_sampling](operators/speculative/chain_speculative_sampling.md) | `triton`, `torch_native` |
+| [dspark_commit_kv](operators/speculative/dspark_commit_kv.md) | `triton`, `torch_native` |
 | [tree_speculative_sampling_target_only](operators/speculative/tree_speculative_sampling_target_only.md) | `triton`, `torch_native` |
 | [verify_tree_greedy](operators/speculative/verify_tree_greedy.md) | `triton`, `torch_native` |
 | [build_ragged_verify_window_triton](operators/speculative/build_ragged_verify_window_triton.md) | `triton`, `torch_native` |
