@@ -85,19 +85,22 @@ def _paged_mla_fwd_kernel(
     offset_q = (
         cur_batch * stride_qbs + offset_h[:, None] * stride_qh + offset_qk_nope[None, :]
     )
-    q = tl.load(Q + offset_q, mask=(mask_h[:, None]) & (mask_qk_nope[None, :]))
+    q = tl.load(
+        Q + offset_q, mask=(mask_h[:, None]) & (mask_qk_nope[None, :]), other=0.0
+    )
 
     # Step 2: Load Q_rope (positional part)
     offset_qk_rope = tl.arange(0, BLOCK_DROPE)
     mask_qk_rope = offset_qk_rope < Lrope
 
-    # RoPE part starts after nope part in Q
-    offset_qrope = BLOCK_DNOPE + offset_qk_rope
-    mask_qrope = offset_qrope < (Lkv + Lrope)
+    # RoPE follows the logical content width, not the padded tile width.
+    offset_qrope = Lkv + offset_qk_rope
     offset_qpe = (
         cur_batch * stride_qbs + offset_h[:, None] * stride_qh + offset_qrope[None, :]
     )
-    q_pe = tl.load(Q + offset_qpe, mask=(mask_h[:, None]) & (mask_qrope[None, :]))
+    q_pe = tl.load(
+        Q + offset_qpe, mask=(mask_h[:, None]) & (mask_qk_rope[None, :]), other=0.0
+    )
 
     # Step 3: Iterate over physical blocks using PagedAttention
     cur_seq_len = tl.load(kv_seq_lens + cur_batch)
@@ -118,7 +121,9 @@ def _paged_mla_fwd_kernel(
         )
         mask_page = (page_id * BLOCK_N + offset_page) < cur_seq_len
         k = tl.load(
-            K_NOPE_Buffer + offset_k, mask=(mask_page[:, None] & mask_qk_nope[None, :])
+            K_NOPE_Buffer + offset_k,
+            mask=(mask_page[:, None] & mask_qk_nope[None, :]),
+            other=0.0,
         )
         v = k  # In MLA, V shares same buffer as K_nope
 
@@ -135,6 +140,7 @@ def _paged_mla_fwd_kernel(
         k_pe = tl.load(
             K_ROPE_Buffer + offset_krope,
             mask=(mask_page[:, None] & mask_qk_rope[None, :]),
+            other=0.0,
         )
         k_pe = tl.trans(k_pe, (1, 0))
         # Combine both parts

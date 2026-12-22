@@ -249,6 +249,7 @@ if __name__ == "__main__":
                 test_gqa(B, S, H_Q, H_KV, D, D_V, dtype)
 
     mla_configs = [
+        (1, 16, 1, 160, 96),  # RoPE starts at 96, before the end of the 128-wide tile.
         (16, 8, 1, 576, 512),
         (16, 32, 1, 576, 512),
         (16, 64, 1, 576, 512),
