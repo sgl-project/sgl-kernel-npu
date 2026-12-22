@@ -47,6 +47,7 @@ perf_shape = [
     (8, 6, 5, 129280),
     (1, 7, 6, 129280),
     (12, 7, 6, 129280),
+    (2, 4, 3, 151552),
 ]
 
 
@@ -154,8 +155,12 @@ def generate_test_data(shape, acceptance, case="model"):
                 "uniform_samples_for_final_sampling": final_uniforms,
                 "target_probs": target_probs,
                 "draft_probs": draft_probs,
+                "block_verification": True,
             }
-        return {name: value.npu() for name, value in inputs.items()}
+        return {
+            name: value.npu() if isinstance(value, torch.Tensor) else value
+            for name, value in inputs.items()
+        }
 
     if case.startswith("legacy"):
         large_vocab = case == "legacy-large"
@@ -344,7 +349,6 @@ def test_chain_speculative_sampling(shape, acceptance, case):
 
     inputs = generate_test_data(shape, acceptance, case)
     candidates = inputs["candidates"]
-    inputs["block_verification"] = case.startswith("block-verification")
     outputs = {
         "predicts": torch.full((candidates.numel(),), -1, dtype=torch.int32),
         "accept_index": torch.full_like(candidates, -1, dtype=torch.int32),
