@@ -11,27 +11,37 @@ from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
+perf_shape = [(32, 512), (128, 512)]
 
-def generate_data(rows, pair):
+
+def generate_data(shape, pair):
     # QSA compressed KV, with a separate allocation for each input.
     return tuple(
-        torch.randn(rows, 512, dtype=torch.bfloat16, device="npu")
+        torch.randn(shape, dtype=torch.bfloat16, device="npu")
         for _ in range(2 if pair else 1)
     )
 
 
-@pytest.mark.parametrize("rows", [32, 128])
-@pytest.mark.parametrize("pair", [False, True])
-def test_compressed_kv(rows, pair):
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param((32, 512), id="32x512-bf16"),
+        pytest.param((128, 512), id="128x512-bf16"),
+    ],
+)
+@pytest.mark.parametrize(
+    "pair", [pytest.param(False, id="single"), pytest.param(True, id="pair")]
+)
+def test_compressed_kv(shape, pair):
     op = fake_quant_compressed_kv_pair if pair else fake_quant_compressed_kv
-    args = generate_data(rows, pair)
+    args = generate_data(shape, pair)
     saved = tuple(x.clone() for x in args)
     executor = check_accuracy(
         op, args=args, standard={"torch.bfloat16": AccuracyStandard(atol=0, rtol=0)}
     )
     for x, original in zip(args, saved):
         assert torch.equal(x, original)
-    check_performance(executor, enable_perf=False)
+    check_performance(executor, enable_perf=shape in perf_shape)
 
 
 def _gold(x):
@@ -46,8 +56,22 @@ def _gold(x):
     return y.reshape(x.shape).to(x.dtype)
 
 
-@pytest.mark.parametrize("impl", ["auto", "triton", "torch_native"])
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@pytest.mark.parametrize(
+    "impl",
+    [
+        pytest.param("triton", id="triton"),
+        pytest.param("auto", id="auto", marks=pytest.mark.extra_checks),
+        pytest.param("torch_native", id="torch-native", marks=pytest.mark.extra_checks),
+    ],
+)
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pytest.param(torch.bfloat16, id="bf16"),
+        pytest.param(torch.float16, id="fp16", marks=pytest.mark.extra_checks),
+        pytest.param(torch.float32, id="fp32", marks=pytest.mark.extra_checks),
+    ],
+)
 def test_boundaries(impl, dtype):
     row = torch.tensor(
         [
@@ -78,8 +102,23 @@ def test_boundaries(impl, dtype):
     torch.testing.assert_close(out.cpu(), _gold(x), rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("rows", [0, 1, 17, 257])
-@pytest.mark.parametrize("impl", ["triton", "torch_native"])
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param(0, id="edge-empty"),
+        pytest.param(1, id="edge-single-row"),
+        pytest.param(17, id="edge-tail-r17"),
+        pytest.param(257, id="edge-tail-r257"),
+    ],
+)
+@pytest.mark.parametrize(
+    "impl",
+    [
+        pytest.param("triton", id="triton"),
+        pytest.param("torch_native", id="torch-native"),
+    ],
+)
 def test_pair(rows, impl):
     data = torch.randn(rows, 336, dtype=torch.bfloat16, device="cpu")
     k, v = data.npu().split([256, 80], dim=-1)
@@ -89,6 +128,7 @@ def test_pair(rows, impl):
         torch.testing.assert_close(actual.cpu(), _gold(src), rtol=0, atol=0)
 
 
+@pytest.mark.extra_checks
 def test_invalid_inputs():
     with pytest.raises(ValueError, match="multiple of 16"):
         fake_quant_compressed_kv(torch.empty(2, 24))

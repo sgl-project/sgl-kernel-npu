@@ -44,11 +44,11 @@ y = s * E2M1_RNE(clamp(x / s, -6, 6))
 | `out` | Tensor | 与 x 的形状、类型和设备相同。 |
 | `(ko, vo)` | tuple[Tensor, Tensor] | 分别与 k、v 的形状、类型和设备相同。 |
 
-## triton
+## triton 后端
 
 使用 FP32 模拟 E4M3FN 缩放因子舍入，按缩放后的 E2M1 分界点选择量化值并反量化。非空的连续 K、V 共用一次核函数启动。非连续输入会先复制为连续布局。
 
-## torch_native
+## torch_native 后端
 
 在 arch35 上，PyTorch 将缩放因子直接转换为 E4M3FN，再转回 FP32。在 arch22 上，使用 FP32 模拟 E4M3FN 舍入。使用设备上的 PyTorch 运算逐步计算，按 E2M1 各区间的间距舍入，分别处理 K 和 V。
 

@@ -54,14 +54,46 @@ def _torch(k, v=None):
 
 @register_operator(_SINGLE)
 def fake_quant_compressed_kv(x, *, impl="auto"):
-    """Return a fake-quantized tensor with the input shape and dtype."""
+    """Apply FP4 fake quantization to compressed KV data.
+
+    Each group of 16 consecutive values along the last dimension uses its own
+    E4M3FN scale. Values are rounded to E2M1 and dequantized. Both conversions
+    round to nearest with ties to even.
+
+    Args:
+        x (torch.Tensor): Finite FP16, BF16 or FP32 NPU tensor of shape
+            [..., D], where D is a positive multiple of 16.
+        impl (str): Backend name. The default "auto" selects "triton".
+            Use "torch_native" for the unfused PyTorch implementation.
+
+    Returns:
+        torch.Tensor: Output with the shape, dtype and device of x.
+    """
     _validate(x)
     return get_impl_by_name(_SINGLE, impl)(x)
 
 
 @register_operator(_PAIR)
 def fake_quant_compressed_kv_pair(k, v, *, impl="auto"):
-    """Process K and V independently in one Triton launch. Widths may differ."""
+    """Apply FP4 fake quantization independently to compressed keys and values.
+
+    Each group of 16 values along the last dimension has its own E4M3FN
+    scale. Both tensors use the same E2M1 rounding and dequantization rules
+    as fake_quant_compressed_kv.
+
+    Args:
+        k (torch.Tensor): Finite FP16, BF16 or FP32 NPU tensor of shape
+            [..., Dk], where Dk is a positive multiple of 16.
+        v (torch.Tensor): Finite tensor of shape [..., Dv] on the same device
+            and with the same dtype as k. Dv must be a positive multiple of
+            16. The two input shapes may differ.
+        impl (str): Backend name. The default "auto" selects "triton".
+            "torch_native" processes the two inputs separately.
+
+    Returns:
+        tuple[torch.Tensor, torch.Tensor]: Each output preserves the shape,
+        dtype and device of its corresponding input.
+    """
     _validate(k)
     _validate(v)
     if k.device != v.device or k.dtype != v.dtype:

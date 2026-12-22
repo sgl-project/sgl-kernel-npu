@@ -44,11 +44,11 @@ Both conversions round to nearest with ties to even. Zero groups remain zero. Ou
 | `out` | Tensor | Same shape, dtype and device as x. |
 | `(ko, vo)` | tuple[Tensor, Tensor] | Each output matches its input in shape, dtype and device. |
 
-## triton
+## triton backend
 
 Emulate E4M3FN rounding in FP32, compare against scaled E2M1 midpoints and dequantize. Nonempty contiguous K and V share one kernel launch. Noncontiguous inputs are copied to contiguous buffers first.
 
-## torch_native
+## torch_native backend
 
 On arch35, PyTorch casts each scale to E4M3FN and back to FP32. On arch22, it emulates E4M3FN rounding in FP32. Use device-local PyTorch operations and round by the E2M1 interval spacing. K and V are processed separately.
 
