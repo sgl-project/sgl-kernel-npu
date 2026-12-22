@@ -1,0 +1,619 @@
+#include "fused_gdn_decode.h"
+
+#include <acl/acl.h>
+#include <cstdint>
+#include <kernel_operator.h>
+
+using namespace AscendC;
+
+namespace {
+
+inline uint32_t get_aiv_core_num()
+{
+    static uint32_t cached = 0;
+    if (cached == 0) {
+        int32_t dev_id = 0;
+        int64_t val = 0;
+        if (aclrtGetDevice(&dev_id) == ACL_SUCCESS &&
+            aclrtGetDeviceInfo(static_cast<uint32_t>(dev_id), ACL_DEV_ATTR_VECTOR_CORE_NUM, &val) == ACL_SUCCESS &&
+            val > 0) {
+            cached = static_cast<uint32_t>(val);
+        } else {
+            cached = 48u;
+        }
+    }
+    return cached;
+}
+
+inline uint32_t aiv_to_grid_arch22(int64_t tasks, uint32_t max_aiv)
+{
+    const int64_t aiv = tasks < static_cast<int64_t>(max_aiv) ? tasks : static_cast<int64_t>(max_aiv);
+    return static_cast<uint32_t>((aiv + 1) / 2);  // dav-2201 dispatches 2 AIV cores per AIC block
+}
+
+constexpr int32_t kHeadDim = 128;
+constexpr int32_t kStripRows = 32;                    // 32 rows per vectorized strip
+constexpr int32_t kStripElems = kStripRows * kHeadDim;  // 4096 elems = 8 KB BF16 / 16 KB FP32
+
+__aicore__ inline float bf16_bits_to_f32(uint16_t raw)
+{
+    uint32_t bits = static_cast<uint32_t>(raw) << 16;
+    return *reinterpret_cast<float *>(&bits);
+}
+
+__aicore__ inline float scalar_expf(float x)
+{
+    if (x < -87.3f) {
+        return 0.0f;
+    }
+    if (x > 88.0f) {
+        x = 88.0f;
+    }
+    constexpr float kInvLn2 = 1.4426950408889634f;
+    constexpr float kLn2Hi = 0.693145751953125f;
+    constexpr float kLn2Lo = 1.4286068203094172e-6f;
+    float kf = x * kInvLn2;
+    int32_t k = static_cast<int32_t>(kf >= 0.0f ? (kf + 0.5f) : (kf - 0.5f));
+    float r = (x - static_cast<float>(k) * kLn2Hi) - static_cast<float>(k) * kLn2Lo;
+    float p = 1.0f + r * (1.0f + r * (0.5f + r * (1.66666667e-1f + r * (4.16666667e-2f +
+              r * (8.33333333e-3f + r * (1.38888889e-3f + r * 1.98412698e-4f))))));
+    uint32_t pow2_bits = static_cast<uint32_t>(k + 127) << 23;
+    float pow2 = *reinterpret_cast<float *>(&pow2_bits);
+    return p * pow2;
+}
+
+__aicore__ inline float scalar_logf(float x)
+{
+    uint32_t bits = *reinterpret_cast<uint32_t *>(&x);
+    int32_t e = static_cast<int32_t>((bits >> 23) & 0xFFu) - 127;
+    uint32_t m_bits = (bits & 0x007FFFFFu) | 0x3F800000u;
+    float m = *reinterpret_cast<float *>(&m_bits);
+    if (m > 1.4142135623730951f) {
+        m *= 0.5f;
+        e += 1;
+    }
+    float y = (m - 1.0f) / (m + 1.0f);
+    float y2 = y * y;
+    float poly = 1.0f + y2 * (0.333333333f + y2 * (0.2f + y2 * (0.142857143f +
+                 y2 * (0.111111111f + y2 * 0.090909091f))));
+    return 2.0f * y * poly + static_cast<float>(e) * 0.6931471805599453f;
+}
+
+// 4-tap causal conv1d + SiLU + BF16 round-trip (+ optional L2Norm * scale)
+template <bool DoL2Norm>
+__aicore__ inline void conv1d_silu_arch22(
+    const LocalTensor<bfloat16_t> &sBf,   // [4 * 128]
+    const LocalTensor<bfloat16_t> &wBf,   // [4 * 128]
+    const LocalTensor<float> &biasF,      // [128] already cast to FP32 if has_bias
+    const LocalTensor<float> &dstF,       // [128] FP32 output
+    const LocalTensor<float> &tmpA,       // [128] scratch
+    const LocalTensor<float> &tmpB,       // [128] scratch
+    const LocalTensor<bfloat16_t> &tmpBf, // [128] scratch
+    const LocalTensor<float> &redF,       // [128] scratch
+    const LocalTensor<float> &scalF,      // [8] scratch
+    const LocalTensor<float> &scaleVec,   // [8] holding `scale`
+    bool has_bias,
+    float scale)
+{
+    Cast(tmpA, sBf[0], RoundMode::CAST_NONE, kHeadDim);
+    Cast(tmpB, wBf[0], RoundMode::CAST_NONE, kHeadDim);
+    Mul(dstF, tmpA, tmpB, kHeadDim);
+
+    for (int32_t tap = 1; tap < 4; ++tap) {
+        Cast(tmpA, sBf[tap * kHeadDim], RoundMode::CAST_NONE, kHeadDim);
+        Cast(tmpB, wBf[tap * kHeadDim], RoundMode::CAST_NONE, kHeadDim);
+        Mul(tmpA, tmpA, tmpB, kHeadDim);
+        Add(dstF, dstF, tmpA, kHeadDim);
+    }
+
+    if (has_bias) {
+        Add(dstF, dstF, biasF, kHeadDim);
+    }
+
+    // SiLU(x) = x * reciprocal(1 + exp(-x))
+    Muls(tmpA, dstF, -1.0f, kHeadDim);
+    Exp(tmpA, tmpA, kHeadDim);
+    Adds(tmpA, tmpA, 1.0f, kHeadDim);
+    Reciprocal(tmpA, tmpA, kHeadDim);
+    Mul(dstF, dstF, tmpA, kHeadDim);
+
+    // Match unfused BF16 causal_conv1d intermediate rounding
+    Cast(tmpBf, dstF, RoundMode::CAST_RINT, kHeadDim);
+    Cast(dstF, tmpBf, RoundMode::CAST_NONE, kHeadDim);
+
+    if constexpr (DoL2Norm) {
+        Mul(tmpA, dstF, dstF, kHeadDim);
+        ReduceSum<float>(scalF, tmpA, redF, kHeadDim);
+        Sqrt(scalF, scalF, 8);
+        Adds(scalF, scalF, 1e-6f, 8);
+        Reciprocal(scalF, scalF, 8);
+        Muls(scalF, scalF, scale, 8);
+        SetFlag<HardEvent::V_S>(EVENT_ID0);
+        WaitFlag<HardEvent::V_S>(EVENT_ID0);
+        const float inv = scalF.GetValue(0);
+        Muls(dstF, dstF, inv, kHeadDim);
+    }
+    (void)scaleVec;
+}
+
+__aicore__ inline void load_conv_channel_arch22(
+    const LocalTensor<bfloat16_t> &convS,
+    const LocalTensor<bfloat16_t> &convW,
+    const LocalTensor<bfloat16_t> &biasBf,
+    const LocalTensor<float> &biasF,
+    const GlobalTensor<bfloat16_t> &gConvS,
+    const GlobalTensor<bfloat16_t> &gConvW,
+    const GlobalTensor<bfloat16_t> &gQkvz,
+    GM_ADDR conv_bias_gm,
+    bool has_bias,
+    int32_t bias_is_fp32,
+    int64_t cs_base,
+    int64_t qkvz_row,
+    int64_t qkv_dim,
+    int64_t ch)
+{
+    for (int32_t tap = 0; tap < 3; ++tap) {
+        DataCopy(convS[tap * kHeadDim], gConvS[cs_base + tap * qkv_dim + ch], kHeadDim);
+        DataCopy(convW[tap * kHeadDim], gConvW[tap * qkv_dim + ch], kHeadDim);
+    }
+    DataCopy(convS[3 * kHeadDim], gQkvz[qkvz_row + ch], kHeadDim);
+    DataCopy(convW[3 * kHeadDim], gConvW[3 * qkv_dim + ch], kHeadDim);
+    if (has_bias) {
+        if (bias_is_fp32) {
+            GlobalTensor<float> gB;
+            gB.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(conv_bias_gm));
+            DataCopy(biasF, gB[ch], kHeadDim);
+        } else {
+            GlobalTensor<bfloat16_t> gB;
+            gB.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(conv_bias_gm));
+            DataCopy(biasBf, gB[ch], kHeadDim);
+        }
+    }
+    SetFlag<HardEvent::MTE2_V>(EVENT_ID1);
+    SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID1);
+    WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID1);
+    for (int32_t tap = 0; tap < 3; ++tap) {
+        DataCopy(gConvS[cs_base + tap * qkv_dim + ch], convS[(tap + 1) * kHeadDim], kHeadDim);
+    }
+    WaitFlag<HardEvent::MTE2_V>(EVENT_ID1);
+    if (has_bias && !bias_is_fp32) {
+        Cast(biasF, biasBf, RoundMode::CAST_NONE, kHeadDim);
+    }
+}
+
+template <typename SsmT, bool SsmIsFp32>
+__aicore__ inline void run_gdn_decode_arch22(
+    GM_ADDR qkvz_gm,
+    GM_ADDR ba_gm,
+    GM_ADDR conv_w_gm,
+    GM_ADDR conv_bias_gm,
+    int32_t bias_is_fp32,
+    GM_ADDR conv_states_gm,
+    GM_ADDR ssm_states_gm,
+    GM_ADDR cache_idx_gm,
+    int32_t idx_is_i64,
+    GM_ADDR a_log_gm,
+    int32_t alog_is_bf16,
+    GM_ADDR dt_bias_gm,
+    int32_t dt_is_bf16,
+    GM_ADDR norm_w_gm,
+    int32_t nw_is_fp32,
+    int32_t nw_per_head,
+    int32_t gate_is_sigmoid,
+    GM_ADDR out_gm,
+    int32_t batch,
+    int32_t nk,
+    int32_t nv,
+    int32_t conv_win,
+    float scale,
+    float norm_eps)
+{
+    const int32_t cid = GetBlockIdx();
+    const int32_t ncores = GetBlockNum() * GetTaskRation();
+    const int32_t g_ratio = nv / nk;
+    const int32_t total_tasks = batch * nk;
+    const int64_t qkv_dim = static_cast<int64_t>(2 * nk + nv) * kHeadDim;
+    const int64_t qkvz_dim = qkv_dim + static_cast<int64_t>(nv) * kHeadDim;
+    const bool has_bias = (conv_bias_gm != nullptr);
+    const bool has_norm = (norm_w_gm != nullptr);
+    constexpr int32_t kStripSsmBytes = kStripElems * sizeof(SsmT);  // 8 KB BF16 / 16 KB FP32
+
+    TPipe pipe;
+    TQue<TPosition::VECIN, 2> ssmInQue;
+    TQue<TPosition::VECOUT, 2> ssmOutQue;
+    TBuf<TPosition::VECCALC> bSF, bProdF, bDelta8, bDelta64;
+    TBuf<TPosition::VECCALC> bConvS, bConvW, bBiasBf, bBiasF;
+    TBuf<TPosition::VECCALC> bQF, bKF, bVF, bOF, bZF, bZBf, bNwBf, bNwF, bOutBf;
+    TBuf<TPosition::VECCALC> bTmpA, bTmpB, bTmpBf, bRed, bHalf64, bRow32, bDelta32, bScal, bScaleQ, bScaleOne;
+
+    pipe.InitBuffer(ssmInQue, 2, kStripSsmBytes);
+    pipe.InitBuffer(ssmOutQue, 2, kStripSsmBytes);
+    pipe.InitBuffer(bSF, kStripElems * 4);       // 16 KB
+    pipe.InitBuffer(bProdF, kStripElems * 4);    // 16 KB
+    pipe.InitBuffer(bDelta8, kStripRows * 8 * 4);   // 1 KB ([32, 8])
+    pipe.InitBuffer(bDelta64, kStripRows * 64 * 4); // 8 KB ([32, 64])
+    pipe.InitBuffer(bConvS, 4 * kHeadDim * 2);   // 1 KB
+    pipe.InitBuffer(bConvW, 4 * kHeadDim * 2);   // 1 KB
+    pipe.InitBuffer(bBiasBf, kHeadDim * 2);      // 256 B
+    pipe.InitBuffer(bBiasF, kHeadDim * 4);       // 512 B
+    pipe.InitBuffer(bQF, kHeadDim * 4);
+    pipe.InitBuffer(bKF, kHeadDim * 4);
+    pipe.InitBuffer(bVF, kHeadDim * 4);
+    pipe.InitBuffer(bOF, kHeadDim * 4);
+    pipe.InitBuffer(bZF, kHeadDim * 4);
+    pipe.InitBuffer(bZBf, kHeadDim * 2);
+    pipe.InitBuffer(bNwBf, kHeadDim * 2);
+    pipe.InitBuffer(bNwF, kHeadDim * 4);
+    pipe.InitBuffer(bOutBf, kHeadDim * 2);
+    pipe.InitBuffer(bTmpA, kHeadDim * 4);
+    pipe.InitBuffer(bTmpB, kHeadDim * 4);
+    pipe.InitBuffer(bTmpBf, kHeadDim * 2);
+    pipe.InitBuffer(bRed, kHeadDim * 4);
+    pipe.InitBuffer(bHalf64, 64 * 4);            // 256 B
+    pipe.InitBuffer(bRow32, 64 * 4);             // 256 B
+    pipe.InitBuffer(bDelta32, 64 * 4);           // 256 B
+    pipe.InitBuffer(bScal, 64);
+    pipe.InitBuffer(bScaleQ, 64);
+    pipe.InitBuffer(bScaleOne, 64);
+    // Total UB: BF16 SSM = 32KB(queues) + 41KB(tiles) + 9KB(head/conv) = 82 KB << 192 KB!
+    //           FP32 SSM = 64KB(queues) + 41KB(tiles) + 9KB(head/conv) = 114 KB << 192 KB!
+
+    LocalTensor<float> sF = bSF.Get<float>();
+    LocalTensor<float> prodF = bProdF.Get<float>();
+    LocalTensor<float> delta8 = bDelta8.Get<float>();
+    LocalTensor<float> delta64 = bDelta64.Get<float>();
+    LocalTensor<bfloat16_t> convS = bConvS.Get<bfloat16_t>();
+    LocalTensor<bfloat16_t> convW = bConvW.Get<bfloat16_t>();
+    LocalTensor<bfloat16_t> biasBf = bBiasBf.Get<bfloat16_t>();
+    LocalTensor<float> biasF = bBiasF.Get<float>();
+    LocalTensor<float> qF = bQF.Get<float>();
+    LocalTensor<float> kF = bKF.Get<float>();
+    LocalTensor<float> vF = bVF.Get<float>();
+    LocalTensor<float> oF = bOF.Get<float>();
+    LocalTensor<float> zF = bZF.Get<float>();
+    LocalTensor<bfloat16_t> zBf = bZBf.Get<bfloat16_t>();
+    LocalTensor<bfloat16_t> nwBf = bNwBf.Get<bfloat16_t>();
+    LocalTensor<float> nwF = bNwF.Get<float>();
+    LocalTensor<bfloat16_t> outBf = bOutBf.Get<bfloat16_t>();
+    LocalTensor<float> tmpA = bTmpA.Get<float>();
+    LocalTensor<float> tmpB = bTmpB.Get<float>();
+    LocalTensor<bfloat16_t> tmpBf = bTmpBf.Get<bfloat16_t>();
+    LocalTensor<float> redF = bRed.Get<float>();
+    LocalTensor<float> half64 = bHalf64.Get<float>();
+    LocalTensor<float> row32 = bRow32.Get<float>();
+    LocalTensor<float> delta32 = bDelta32.Get<float>();
+    LocalTensor<float> scalF = bScal.Get<float>();
+    LocalTensor<float> scaleQ = bScaleQ.Get<float>();
+    LocalTensor<float> scaleOne = bScaleOne.Get<float>();
+
+    Duplicate(scaleQ, scale, 8);
+    Duplicate(scaleOne, 1.0f, 8);
+
+    GlobalTensor<bfloat16_t> gQkvz, gConvW, gConvS, gOut;
+    GlobalTensor<SsmT> gSsm;
+    gQkvz.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(qkvz_gm));
+    gConvW.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(conv_w_gm));
+    gConvS.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(conv_states_gm));
+    gOut.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(out_gm));
+    gSsm.SetGlobalBuffer(reinterpret_cast<__gm__ SsmT *>(ssm_states_gm));
+
+    // Preload shared norm_weight once if not per-head
+    if (has_norm && !nw_per_head) {
+        if (nw_is_fp32) {
+            GlobalTensor<float> gNw;
+            gNw.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(norm_w_gm));
+            DataCopy(nwF, gNw[0], kHeadDim);
+            SetFlag<HardEvent::MTE2_V>(EVENT_ID7);
+            WaitFlag<HardEvent::MTE2_V>(EVENT_ID7);
+        } else {
+            GlobalTensor<bfloat16_t> gNw;
+            gNw.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(norm_w_gm));
+            DataCopy(nwBf, gNw[0], kHeadDim);
+            SetFlag<HardEvent::MTE2_V>(EVENT_ID7);
+            WaitFlag<HardEvent::MTE2_V>(EVENT_ID7);
+            Cast(nwF, nwBf, RoundMode::CAST_NONE, kHeadDim);
+        }
+    }
+
+    for (int32_t tid = cid; tid < total_tasks; tid += ncores) {
+        const int32_t b = tid / nk;
+        const int32_t hk = tid % nk;
+        const int64_t slot = idx_is_i64
+            ? reinterpret_cast<__gm__ const int64_t *>(cache_idx_gm)[b]
+            : static_cast<int64_t>(reinterpret_cast<__gm__ const int32_t *>(cache_idx_gm)[b]);
+
+        if (slot < 0) {
+            Duplicate(tmpA, 0.0f, kHeadDim);
+            Cast(outBf, tmpA, RoundMode::CAST_RINT, kHeadDim);
+            SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
+            WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
+            for (int32_t g = 0; g < g_ratio; ++g) {
+                const int32_t hv = hk * g_ratio + g;
+                DataCopy(gOut[(static_cast<int64_t>(b) * nv + hv) * kHeadDim], outBf, kHeadDim);
+            }
+            SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
+            WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
+            continue;
+        }
+
+        const int64_t cs_base = slot * conv_win * qkv_dim;
+        const int64_t qkvz_row = static_cast<int64_t>(b) * qkvz_dim;
+        const int64_t q_ch = static_cast<int64_t>(hk) * kHeadDim;
+        const int64_t k_ch = static_cast<int64_t>(nk + hk) * kHeadDim;
+
+        // 1. Q conv1d + SiLU + L2Norm * scale
+        load_conv_channel_arch22(
+            convS, convW, biasBf, biasF, gConvS, gConvW, gQkvz,
+            conv_bias_gm, has_bias, bias_is_fp32, cs_base, qkvz_row, qkv_dim, q_ch);
+        conv1d_silu_arch22<true>(
+            convS, convW, biasF, qF, tmpA, tmpB, tmpBf, redF, scalF, scaleQ, has_bias, scale);
+        SetFlag<HardEvent::V_MTE2>(EVENT_ID1);
+        SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+        WaitFlag<HardEvent::V_MTE2>(EVENT_ID1);
+        WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+
+        // 2. K conv1d + SiLU + L2Norm
+        load_conv_channel_arch22(
+            convS, convW, biasBf, biasF, gConvS, gConvW, gQkvz,
+            conv_bias_gm, has_bias, bias_is_fp32, cs_base, qkvz_row, qkv_dim, k_ch);
+        conv1d_silu_arch22<true>(
+            convS, convW, biasF, kF, tmpA, tmpB, tmpBf, redF, scalF, scaleOne, has_bias, 1.0f);
+        SetFlag<HardEvent::V_MTE2>(EVENT_ID1);
+        SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+        WaitFlag<HardEvent::V_MTE2>(EVENT_ID1);
+        WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+
+        // Hardware BinaryRepeatParams broadcasts kF/qF across all 32 rows (zero tile copy!)
+        const BinaryRepeatParams bcast128(1, 1, 1, 16, 16, 0);
+        const BinaryRepeatParams bcastDelta(1, 1, 1, 16, 8, 0);
+
+        // 3. Process each V-head sharing this (Q, K)
+        for (int32_t g = 0; g < g_ratio; ++g) {
+            const int32_t hv = hk * g_ratio + g;
+            const int64_t v_ch = static_cast<int64_t>(2 * nk + hv) * kHeadDim;
+            const int64_t z_ch = qkv_dim + static_cast<int64_t>(hv) * kHeadDim;
+            const int64_t ssm_head_off = (slot * nv + hv) * kHeadDim * kHeadDim;
+
+            load_conv_channel_arch22(
+                convS, convW, biasBf, biasF, gConvS, gConvW, gQkvz,
+                conv_bias_gm, has_bias, bias_is_fp32, cs_base, qkvz_row, qkv_dim, v_ch);
+            conv1d_silu_arch22<false>(
+                convS, convW, biasF, vF, tmpA, tmpB, tmpBf, redF, scalF, scaleOne, has_bias, 1.0f);
+            SetFlag<HardEvent::V_MTE2>(EVENT_ID1);
+            SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+            WaitFlag<HardEvent::V_MTE2>(EVENT_ID1);
+            WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+
+            // Load Z and per-head norm_weight
+            if (has_norm) {
+                DataCopy(zBf, gQkvz[qkvz_row + z_ch], kHeadDim);
+                if (nw_per_head) {
+                    if (nw_is_fp32) {
+                        GlobalTensor<float> gNw;
+                        gNw.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(norm_w_gm));
+                        DataCopy(nwF, gNw[static_cast<int64_t>(hv) * kHeadDim], kHeadDim);
+                    } else {
+                        GlobalTensor<bfloat16_t> gNw;
+                        gNw.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(norm_w_gm));
+                        DataCopy(nwBf, gNw[static_cast<int64_t>(hv) * kHeadDim], kHeadDim);
+                    }
+                }
+                SetFlag<HardEvent::MTE2_V>(EVENT_ID2);
+            }
+
+            // Scalar gating (g_exp, beta)
+            const auto *ba_ptr = reinterpret_cast<__gm__ const uint16_t *>(ba_gm);
+            const float b_val = bf16_bits_to_f32(ba_ptr[static_cast<int64_t>(b) * 2 * nv + hv]);
+            const float a_val = bf16_bits_to_f32(ba_ptr[static_cast<int64_t>(b) * 2 * nv + nv + hv]);
+            const float a_log = alog_is_bf16
+                ? bf16_bits_to_f32(reinterpret_cast<__gm__ const uint16_t *>(a_log_gm)[hv])
+                : reinterpret_cast<__gm__ const float *>(a_log_gm)[hv];
+            const float dt_b = dt_is_bf16
+                ? bf16_bits_to_f32(reinterpret_cast<__gm__ const uint16_t *>(dt_bias_gm)[hv])
+                : reinterpret_cast<__gm__ const float *>(dt_bias_gm)[hv];
+            const float x_sp = a_val + dt_b;
+            const float sp = (x_sp > 20.0f) ? x_sp : scalar_logf(1.0f + scalar_expf(x_sp));
+            const float g_exp = scalar_expf(-scalar_expf(a_log) * sp);
+            const float beta = 1.0f / (1.0f + scalar_expf(-b_val));
+
+            // 4 vectorized 32-row strips with ping-pong MTE2 / V / MTE3
+            // Prologue: issue strip 0 MTE2 load immediately
+            LocalTensor<SsmT> sIn0 = ssmInQue.AllocTensor<SsmT>();
+            DataCopy(sIn0, gSsm[ssm_head_off], kStripElems);
+            ssmInQue.EnQue(sIn0);
+
+            for (int32_t st = 0; st < 4; ++st) {
+                const int32_t r0 = st * kStripRows;
+                // Prefetch next strip into ping-pong slot BEFORE computing current strip!
+                if (st + 1 < 4) {
+                    LocalTensor<SsmT> sNext = ssmInQue.AllocTensor<SsmT>();
+                    DataCopy(sNext, gSsm[ssm_head_off + static_cast<int64_t>(st + 1) * kStripElems], kStripElems);
+                    ssmInQue.EnQue(sNext);
+                }
+
+                LocalTensor<SsmT> sIn = ssmInQue.DeQue<SsmT>();
+                if constexpr (SsmIsFp32) {
+                    Muls(sF, sIn, g_exp, kStripElems);
+                } else {
+                    Cast(sF, sIn, RoundMode::CAST_NONE, kStripElems);
+                    Muls(sF, sF, g_exp, kStripElems);
+                }
+                ssmInQue.FreeTensor(sIn);
+
+                // kv_mem[0..31] = sum_j S[r, j] * k[j] via hardware broadcast Mul + 2-op reduce!
+                Mul(prodF[0], sF[0], kF[0], 64, kStripRows, bcast128);
+                Mul(prodF[64], sF[64], kF[64], 64, kStripRows, bcast128);
+                ReduceRepeat<ReduceType::SUM>(
+                    half64, prodF, /*mask=*/64, /*repeatTime=*/64,
+                    /*dstRepStride=*/1, /*srcBlkStride=*/1, /*srcRepStride=*/8);
+                ReducePairElem<ReduceType::SUM>(
+                    row32, half64, /*mask=*/64, /*repeatTime=*/1,
+                    /*dstRepStride=*/1, /*srcBlkStride=*/1, /*srcRepStride=*/8);
+
+                // delta[0..31] = (v[r0..r0+31] - kv_mem[0..31]) * beta
+                Sub(delta32, vF[r0], row32, kStripRows);
+                Muls(delta32, delta32, beta, kStripRows);
+
+                // Pure-vector 2-stage Brcb broadcast + hardware-broadcast rank-1 update (ZERO V_S stalls!)
+                Brcb(delta8, delta32, /*repeatTimes=*/4, BrcbRepeatParams(1, 8));
+                Brcb(delta64, delta8, /*repeatTimes=*/kStripRows, BrcbRepeatParams(1, 8));
+                Mul(prodF[0], delta64[0], kF[0], 64, kStripRows, bcastDelta);
+                Mul(prodF[64], delta64[0], kF[64], 64, kStripRows, bcastDelta);
+                Add(sF, sF, prodF, kStripElems);
+
+                // Enqueue updated S strip for MTE3 writeback
+                LocalTensor<SsmT> sOut = ssmOutQue.AllocTensor<SsmT>();
+                if constexpr (SsmIsFp32) {
+                    Adds(sOut, sF, 0.0f, kStripElems);
+                } else {
+                    Cast(sOut, sF, RoundMode::CAST_RINT, kStripElems);
+                }
+                ssmOutQue.EnQue(sOut);
+
+                // o[r0..r0+31] = sum_j S[r, j] * q[j] via hardware broadcast Mul + 2-op reduce!
+                Mul(prodF[0], sF[0], qF[0], 64, kStripRows, bcast128);
+                Mul(prodF[64], sF[64], qF[64], 64, kStripRows, bcast128);
+                ReduceRepeat<ReduceType::SUM>(
+                    half64, prodF, /*mask=*/64, /*repeatTime=*/64,
+                    /*dstRepStride=*/1, /*srcBlkStride=*/1, /*srcRepStride=*/8);
+                ReducePairElem<ReduceType::SUM>(
+                    oF[r0], half64, /*mask=*/64, /*repeatTime=*/1,
+                    /*dstRepStride=*/1, /*srcBlkStride=*/1, /*srcRepStride=*/8);
+
+                // Issue MTE3 store of updated S strip
+                sOut = ssmOutQue.DeQue<SsmT>();
+                DataCopy(gSsm[ssm_head_off + static_cast<int64_t>(st) * kStripElems], sOut, kStripElems);
+                ssmOutQue.FreeTensor(sOut);
+            }
+
+            // 4. Gated RMSNorm epilogue on oF[0..127]
+            if (has_norm) {
+                WaitFlag<HardEvent::MTE2_V>(EVENT_ID2);
+                Cast(zF, zBf, RoundMode::CAST_NONE, kHeadDim);
+                if (nw_per_head && !nw_is_fp32) {
+                    Cast(nwF, nwBf, RoundMode::CAST_NONE, kHeadDim);
+                }
+                SetFlag<HardEvent::V_MTE2>(EVENT_ID2);
+                WaitFlag<HardEvent::V_MTE2>(EVENT_ID2);
+                // RMSNorm(o) = o * rsqrt(mean(o^2) + eps) * nw
+                Mul(tmpA, oF, oF, kHeadDim);
+                ReduceSum<float>(scalF, tmpA, redF, kHeadDim);
+                Muls(scalF, scalF, 1.0f / static_cast<float>(kHeadDim), 8);
+                Adds(scalF, scalF, norm_eps, 8);
+                Rsqrt(scalF, scalF, 8);
+                SetFlag<HardEvent::V_S>(EVENT_ID4);
+                WaitFlag<HardEvent::V_S>(EVENT_ID4);
+                const float rstd = scalF.GetValue(0);
+                Muls(oF, oF, rstd, kHeadDim);
+                Mul(oF, oF, nwF, kHeadDim);
+
+                // Gate(z): sigmoid(z) or silu(z) via Reciprocal
+                Muls(tmpA, zF, -1.0f, kHeadDim);
+                Exp(tmpA, tmpA, kHeadDim);
+                Adds(tmpA, tmpA, 1.0f, kHeadDim);
+                Reciprocal(tmpA, tmpA, kHeadDim);
+                if (!gate_is_sigmoid) {
+                    Mul(tmpA, zF, tmpA, kHeadDim);
+                }
+                Mul(oF, oF, tmpA, kHeadDim);
+            }
+
+            Cast(outBf, oF, RoundMode::CAST_RINT, kHeadDim);
+            SetFlag<HardEvent::V_MTE3>(EVENT_ID5);
+            WaitFlag<HardEvent::V_MTE3>(EVENT_ID5);
+            DataCopy(gOut[(static_cast<int64_t>(b) * nv + hv) * kHeadDim], outBf, kHeadDim);
+            SetFlag<HardEvent::MTE3_V>(EVENT_ID5);
+            WaitFlag<HardEvent::MTE3_V>(EVENT_ID5);
+        }
+    }
+}
+
+}  // namespace
+
+extern "C" __global__ __aicore__ void fused_gdn_decode_bf16_arch22_kernel(
+    GM_ADDR qkvz, GM_ADDR ba, GM_ADDR conv_w, GM_ADDR conv_bias, int32_t bias_is_fp32,
+    GM_ADDR conv_states, GM_ADDR ssm_states, GM_ADDR cache_idx, int32_t idx_is_i64,
+    GM_ADDR a_log, int32_t alog_is_bf16, GM_ADDR dt_bias, int32_t dt_is_bf16,
+    GM_ADDR norm_w, int32_t nw_is_fp32, int32_t nw_per_head, int32_t gate_is_sigmoid,
+    GM_ADDR out, int32_t batch, int32_t nk, int32_t nv, int32_t conv_win, float scale, float norm_eps)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    run_gdn_decode_arch22<bfloat16_t, false>(
+        qkvz, ba, conv_w, conv_bias, bias_is_fp32, conv_states, ssm_states, cache_idx, idx_is_i64,
+        a_log, alog_is_bf16, dt_bias, dt_is_bf16, norm_w, nw_is_fp32, nw_per_head, gate_is_sigmoid,
+        out, batch, nk, nv, conv_win, scale, norm_eps);
+}
+
+extern "C" __global__ __aicore__ void fused_gdn_decode_fp32_arch22_kernel(
+    GM_ADDR qkvz, GM_ADDR ba, GM_ADDR conv_w, GM_ADDR conv_bias, int32_t bias_is_fp32,
+    GM_ADDR conv_states, GM_ADDR ssm_states, GM_ADDR cache_idx, int32_t idx_is_i64,
+    GM_ADDR a_log, int32_t alog_is_bf16, GM_ADDR dt_bias, int32_t dt_is_bf16,
+    GM_ADDR norm_w, int32_t nw_is_fp32, int32_t nw_per_head, int32_t gate_is_sigmoid,
+    GM_ADDR out, int32_t batch, int32_t nk, int32_t nv, int32_t conv_win, float scale, float norm_eps)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    run_gdn_decode_arch22<float, true>(
+        qkvz, ba, conv_w, conv_bias, bias_is_fp32, conv_states, ssm_states, cache_idx, idx_is_i64,
+        a_log, alog_is_bf16, dt_bias, dt_is_bf16, norm_w, nw_is_fp32, nw_per_head, gate_is_sigmoid,
+        out, batch, nk, nv, conv_win, scale, norm_eps);
+}
+
+extern "C" aclError cce_launch_fused_gdn_decode_rmsnorm(
+    const void *qkvz,
+    const void *ba,
+    const void *conv_weights_t,
+    const void *conv_bias,
+    int bias_is_fp32,
+    void *conv_states,
+    void *ssm_states,
+    int ssm_is_fp32,
+    const void *cache_indices,
+    int idx_is_i64,
+    const void *a_log,
+    int alog_is_bf16,
+    const void *dt_bias,
+    int dt_is_bf16,
+    const void *norm_weight,
+    int nw_is_fp32,
+    int nw_per_head,
+    int gate_is_sigmoid,
+    void *out,
+    int batch,
+    int nk,
+    int nv,
+    int conv_win,
+    float scale,
+    float norm_eps,
+    aclrtStream stream)
+{
+    const int64_t total_tasks = static_cast<int64_t>(batch) * nk;
+    if (total_tasks <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_cores = get_aiv_core_num();
+    const uint32_t grid = aiv_to_grid_arch22(total_tasks, max_cores);
+    auto *p_qkvz = reinterpret_cast<uint8_t *>(const_cast<void *>(qkvz));
+    auto *p_ba = reinterpret_cast<uint8_t *>(const_cast<void *>(ba));
+    auto *p_cw = reinterpret_cast<uint8_t *>(const_cast<void *>(conv_weights_t));
+    auto *p_cb = reinterpret_cast<uint8_t *>(const_cast<void *>(conv_bias));
+    auto *p_cs = reinterpret_cast<uint8_t *>(conv_states);
+    auto *p_ssm = reinterpret_cast<uint8_t *>(ssm_states);
+    auto *p_idx = reinterpret_cast<uint8_t *>(const_cast<void *>(cache_indices));
+    auto *p_al = reinterpret_cast<uint8_t *>(const_cast<void *>(a_log));
+    auto *p_dt = reinterpret_cast<uint8_t *>(const_cast<void *>(dt_bias));
+    auto *p_nw = reinterpret_cast<uint8_t *>(const_cast<void *>(norm_weight));
+    auto *p_out = reinterpret_cast<uint8_t *>(out);
+
+    if (ssm_is_fp32) {
+        fused_gdn_decode_fp32_arch22_kernel<<<grid, nullptr, stream>>>(
+            p_qkvz, p_ba, p_cw, p_cb, bias_is_fp32, p_cs, p_ssm, p_idx, idx_is_i64,
+            p_al, alog_is_bf16, p_dt, dt_is_bf16, p_nw, nw_is_fp32, nw_per_head, gate_is_sigmoid,
+            p_out, batch, nk, nv, conv_win, scale, norm_eps);
+    } else {
+        fused_gdn_decode_bf16_arch22_kernel<<<grid, nullptr, stream>>>(
+            p_qkvz, p_ba, p_cw, p_cb, bias_is_fp32, p_cs, p_ssm, p_idx, idx_is_i64,
+            p_al, alog_is_bf16, p_dt, dt_is_bf16, p_nw, nw_is_fp32, nw_per_head, gate_is_sigmoid,
+            p_out, batch, nk, nv, conv_win, scale, norm_eps);
+    }
+    return ACL_SUCCESS;
+}

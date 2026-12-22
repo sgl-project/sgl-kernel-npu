@@ -82,12 +82,12 @@ def _cce_gate_add_available() -> bool:
 @register_impl(
     "activation.fused_gate_sigmoid_mul_add",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 @register_impl(
     "activation.fused_gate_sigmoid_mul_add",
     "auto",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _gate_add_cce_impl(
     hidden_states, gate_weight, shared_output, final_hidden_states
@@ -111,11 +111,6 @@ def _gate_add_cce_impl(
     )
 
 
-@register_impl(
-    "activation.fused_gate_sigmoid_mul_add",
-    "auto",
-    supported_generations={Generation.ARCH22},
-)
 @register_impl("activation.fused_gate_sigmoid_mul_add", "triton")
 def _gate_add_triton_impl(
     hidden_states, gate_weight, shared_output, final_hidden_states

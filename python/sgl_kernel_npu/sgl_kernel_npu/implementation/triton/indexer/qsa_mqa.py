@@ -32,14 +32,24 @@ __all__ = ["packed", "paged"]
 
 
 @lru_cache(maxsize=None)
-def _compute_cores(device_index):
-    # Query a capability, not a device-name or generation string. Warmup caches
-    # this host-side property before graph capture; tensor values stay on device.
+def _device_caps(device_index):
+    # Query hardware capabilities once during warmup before graph capture.
     properties = triton.runtime.driver.active.utils.get_device_properties(device_index)
     cores = properties["num_aicore"]
     if cores <= 0:
         raise RuntimeError("Invalid NPU compute-core count")
-    return cores
+    ub_size = properties.get("ub_size", 0)
+    # Ascend 910B/910C (dav-c220) has 192 KB UB (<= 196608 B) and 24 AIC;
+    # Ascend 950 has 248 KB UB. BN=256 overflows 192 KB UB (~210 KB needed).
+    if ub_size > 0:
+        max_bn = 256 if ub_size >= 220 * 1024 else 128
+    else:
+        max_bn = 256 if cores >= 28 else 128
+    return cores, max_bn
+
+
+def _compute_cores(device_index):
+    return _device_caps(device_index)[0]
 
 
 @triton.jit
@@ -160,10 +170,11 @@ def packed(q, k, starts, ends):
     # Short K[48,1,128] or K[257,1,128] keeps 16x128 tiles to avoid wasting
     # a wide key tile and splitting an already small query workload.
     # This changes tile geometry only; packed ranges and output stay identical.
-    bq_limit, bn = (8, 256) if width >= 1024 else (16, 128)
+    cores, max_bn = _device_caps(q.device.index)
+    bq_limit, bn = (8, max_bn) if width >= 1024 else (16, 128)
     bq = min(bq_limit, max(4, triton.next_power_of_2(rows)))
     programs = min(
-        _compute_cores(q.device.index), triton.cdiv(rows, bq) * triton.cdiv(width, bn)
+        cores, triton.cdiv(rows, bq) * triton.cdiv(width, bn)
     )
     _score[(programs,)](
         q,
@@ -198,8 +209,9 @@ def paged(q, cache, table, lengths, width):
     # A 256-key tile joins 16 logical pages through masked cache loads. Pad
     # four heads to 16 only inside the matrix tile; the API still requires H4.
     # R=129 uses this same scoring strategy; the bounded grid loops over rows.
-    bn = 256
-    programs = min(_compute_cores(q.device.index), rows * triton.cdiv(width, bn))
+    cores, max_bn = _device_caps(q.device.index)
+    bn = max_bn
+    programs = min(cores, rows * triton.cdiv(width, bn))
     _score[(programs,)](
         q,
         cache,

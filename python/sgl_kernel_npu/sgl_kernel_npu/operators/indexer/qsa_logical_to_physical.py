@@ -19,12 +19,12 @@ def _cce_l2p_available() -> bool:
 @register_impl(
     "indexer.qsa_logical_to_physical",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 @register_impl(
     "indexer.qsa_logical_to_physical",
     "auto",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _l2p_cce(
     logical_indices,
@@ -67,11 +67,6 @@ def _l2p_cce(
     )
 
 
-@register_impl(
-    "indexer.qsa_logical_to_physical",
-    "auto",
-    supported_generations={Generation.ARCH22},
-)
 @register_impl(
     "indexer.qsa_logical_to_physical",
     "torch_native",

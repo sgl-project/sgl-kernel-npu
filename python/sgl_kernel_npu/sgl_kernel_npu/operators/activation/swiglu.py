@@ -14,7 +14,7 @@ def _cce_swiglu_available() -> bool:
     return hasattr(torch.ops, "cce") and hasattr(torch.ops.cce, "swiglu_bf16")
 
 
-@register_impl(_OP_NAME, "cce", supported_generations={Generation.ARCH35})
+@register_impl(_OP_NAME, "cce", supported_generations={Generation.ARCH22, Generation.ARCH35})
 @register_impl(_OP_NAME, "auto", supported_generations={Generation.ARCH35})
 def _cce_impl(input, dim=-1):
     if (

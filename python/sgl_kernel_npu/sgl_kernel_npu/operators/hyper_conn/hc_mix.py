@@ -160,7 +160,7 @@ def _hc_mix_auto_arch35(x, down, up, hc, hs, return_extra_rows=0):
 @register_impl(
     "hyper_conn.hc_mix",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _hc_mix_cce(x, down, up, hc, hs, return_extra_rows=0):
     if not _cce_mix_available():
@@ -208,6 +208,12 @@ def _hc_mix_tilelang(x, down, up, hc, hs, return_extra_rows=0):
     "auto",
     supported_generations={Generation.ARCH22},
 )
+def _hc_mix_auto_arch22(x, down, up, hc, hs, return_extra_rows=0):
+    # On Ascend 910C (arch22, 24 AIC Cube cores @ 376 TFLOPS), Cube-backed
+    # F.linear + Triton epilogue (~14-16 us ACLGraph) outperforms AIV GEMV.
+    return _hc_mix_triton(x, down, up, hc, hs, return_extra_rows=return_extra_rows)
+
+
 @register_impl(
     "hyper_conn.hc_mix",
     "triton",

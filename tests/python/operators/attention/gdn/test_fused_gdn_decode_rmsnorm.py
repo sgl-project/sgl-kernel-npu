@@ -16,7 +16,7 @@ _HAS_CCE = hasattr(torch.ops, "cce") and hasattr(
 
 
 @pytest.mark.skipif(
-    not (_IS_ARCH35 and _HAS_CCE), reason="Requires Ascend 950 (arch35) CCE build"
+    not _HAS_CCE, reason="Requires CCE fused_gdn_decode_rmsnorm build"
 )
 @pytest.mark.parametrize("batch", [1, 4, 8])
 @pytest.mark.parametrize("ssm_dtype", [torch.bfloat16, torch.float32])

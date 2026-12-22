@@ -14,7 +14,7 @@ _HAS_CCE = hasattr(torch.ops, "cce") and hasattr(torch.ops.cce, "kv_fp4_fake_qua
 
 
 @pytest.mark.skipif(
-    not (_IS_ARCH35 and _HAS_CCE), reason="Requires Ascend 950 (arch35) CCE build"
+    not _HAS_CCE, reason="Requires CCE kv_fp4_fake_quant build"
 )
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("shape", [(1, 512), (4, 512), (8, 512), (64, 512), (2048, 512)])
@@ -34,7 +34,7 @@ def test_fake_quant_compressed_kv_bit_exact(dtype, shape):
 
 
 @pytest.mark.skipif(
-    not (_IS_ARCH35 and _HAS_CCE), reason="Requires Ascend 950 (arch35) CCE build"
+    not _HAS_CCE, reason="Requires CCE kv_fp4_fake_quant build"
 )
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("rows", [0, 1, 4, 64, 2048])

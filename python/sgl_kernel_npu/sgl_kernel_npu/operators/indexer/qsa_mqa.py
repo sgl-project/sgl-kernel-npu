@@ -94,7 +94,7 @@ def _qsa_mqa_paged_torch(q, cache, table, lengths, width):
 
 
 @register_operator("indexer.qsa_mqa_paged")
-def qsa_mqa_paged(q, cache, table, lengths, width, *, impl="auto"):
+def qsa_mqa_paged(q, cache, table, lengths, width, *, min_scored_len=0, impl="auto"):
     """Compute QSA scores using a physical key-cache page table.
 
     q is BF16 [R,4,128], cache is BF16 [P,16,1,128], table is int32 [R,L],
@@ -107,6 +107,7 @@ def qsa_mqa_paged(q, cache, table, lengths, width, *, impl="auto"):
     torch_native is an independent accuracy reference for use outside graph
     capture; it is never selected automatically after a failure.
     """
+    _ = min_scored_len
     return get_impl_by_name("indexer.qsa_mqa_paged", impl)(
         q, cache, table, lengths, width
     )

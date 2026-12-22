@@ -1,0 +1,332 @@
+#include "moe_epilogue.h"
+
+#include <acl/acl.h>
+#include <cstdint>
+#include <kernel_operator.h>
+
+using namespace AscendC;
+
+namespace {
+
+inline uint32_t get_aiv_core_num()
+{
+    static uint32_t cached = 0;
+    if (cached == 0) {
+        int32_t dev_id = 0;
+        int64_t val = 0;
+        if (aclrtGetDevice(&dev_id) == ACL_SUCCESS &&
+            aclrtGetDeviceInfo(static_cast<uint32_t>(dev_id), ACL_DEV_ATTR_VECTOR_CORE_NUM, &val) == ACL_SUCCESS &&
+            val > 0) {
+            cached = static_cast<uint32_t>(val);
+        } else {
+            cached = 48u;
+        }
+    }
+    return cached;
+}
+
+inline uint32_t aiv_to_grid_arch22(int64_t tasks, uint32_t max_aiv)
+{
+    const int64_t aiv = tasks < static_cast<int64_t>(max_aiv) ? tasks : static_cast<int64_t>(max_aiv);
+    return static_cast<uint32_t>((aiv + 1) / 2);  // dav-2201 dispatches 2 AIV cores per AIC block
+}
+
+constexpr int32_t kSwigluTile = 1024;  // 2 KB BF16, 4 KB FP32
+constexpr int32_t kGateChunk = 2048;   // 4 KB BF16, 8 KB FP32
+
+}  // namespace
+
+extern "C" __global__ __aicore__ void cce_swiglu_bf16_arch22_kernel(
+    GM_ADDR input_gm,
+    GM_ADDR output_gm,
+    int64_t rows,
+    int32_t half_dim,
+    int32_t tile_cols)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    const int32_t cid = GetBlockIdx();
+    const int32_t ncores = GetBlockNum() * GetTaskRation();
+    const int32_t tiles_per_row = (half_dim + tile_cols - 1) / tile_cols;
+    const int64_t total_tiles = rows * static_cast<int64_t>(tiles_per_row);
+    const int32_t row_stride = half_dim * 2;
+    const int32_t max_tile = tile_cols;
+
+    TPipe pipe;
+    TQue<TPosition::VECIN, 2> gateQue, upQue;
+    TQue<TPosition::VECOUT, 2> outQue;
+    TBuf<TPosition::VECCALC> bG, bU, bTmp;
+    pipe.InitBuffer(gateQue, 2, max_tile * 2);
+    pipe.InitBuffer(upQue, 2, max_tile * 2);
+    pipe.InitBuffer(outQue, 2, max_tile * 2);
+    pipe.InitBuffer(bG, max_tile * 4);
+    pipe.InitBuffer(bU, max_tile * 4);
+    pipe.InitBuffer(bTmp, max_tile * 4);
+    // Total UB for max_tile=1024: 12 KB (queues) + 12 KB (fp32) = 24 KB << 192 KB
+
+    LocalTensor<float> gF = bG.Get<float>();
+    LocalTensor<float> uF = bU.Get<float>();
+    LocalTensor<float> tmpF = bTmp.Get<float>();
+
+    GlobalTensor<bfloat16_t> gIn, gOut;
+    gIn.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(input_gm));
+    gOut.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(output_gm));
+
+    for (int64_t t = cid; t < total_tiles; t += ncores) {
+        const int64_t r = t / tiles_per_row;
+        const int32_t c = static_cast<int32_t>(t % tiles_per_row) * tile_cols;
+        const int32_t len = (c + tile_cols <= half_dim) ? tile_cols : (half_dim - c);
+        const uint64_t in_base = static_cast<uint64_t>(r) * row_stride + c;
+        const uint64_t out_base = static_cast<uint64_t>(r) * half_dim + c;
+
+        LocalTensor<bfloat16_t> gTile = gateQue.AllocTensor<bfloat16_t>();
+        DataCopy(gTile, gIn[in_base], len);
+        gateQue.EnQue(gTile);
+
+        LocalTensor<bfloat16_t> uTile = upQue.AllocTensor<bfloat16_t>();
+        DataCopy(uTile, gIn[in_base + half_dim], len);
+        upQue.EnQue(uTile);
+
+        gTile = gateQue.DeQue<bfloat16_t>();
+        Cast(gF, gTile, RoundMode::CAST_NONE, len);
+        gateQue.FreeTensor(gTile);
+
+        uTile = upQue.DeQue<bfloat16_t>();
+        Cast(uF, uTile, RoundMode::CAST_NONE, len);
+        upQue.FreeTensor(uTile);
+
+        // SiLU(g) * u = (g * reciprocal(1 + exp(-g))) * u
+        Muls(tmpF, gF, -1.0f, len);
+        Exp(tmpF, tmpF, len);
+        Adds(tmpF, tmpF, 1.0f, len);
+        Reciprocal(tmpF, tmpF, len);
+        Mul(gF, gF, tmpF, len);
+        Mul(gF, gF, uF, len);
+
+        LocalTensor<bfloat16_t> oTile = outQue.AllocTensor<bfloat16_t>();
+        Cast(oTile, gF, RoundMode::CAST_RINT, len);
+        outQue.EnQue(oTile);
+
+        oTile = outQue.DeQue<bfloat16_t>();
+        DataCopy(gOut[out_base], oTile, len);
+        outQue.FreeTensor(oTile);
+    }
+}
+
+extern "C" __global__ __aicore__ void cce_fused_gate_sigmoid_mul_add_bf16_arch22_kernel(
+    GM_ADDR hidden_gm,
+    GM_ADDR weight_gm,
+    GM_ADDR shared_gm,
+    GM_ADDR final_gm,
+    int64_t rows,
+    int32_t hidden_dim)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    const int32_t cid = GetBlockIdx();
+    const int32_t ncores = GetBlockNum() * GetTaskRation();
+    const int32_t chunk = hidden_dim < kGateChunk ? hidden_dim : kGateChunk;
+
+    TPipe pipe;
+    TQue<TPosition::VECIN, 2> hQue, wQue, sQue, rQue;
+    TQue<TPosition::VECOUT, 2> outQue;
+    TBuf<TPosition::VECCALC> bWf, bH, bS, bR, bAcc, bRed, bScal;
+    const bool weight_fits = (hidden_dim <= kGateChunk);
+
+    pipe.InitBuffer(hQue, 2, chunk * 2);
+    pipe.InitBuffer(wQue, 2, chunk * 2);
+    pipe.InitBuffer(sQue, 2, chunk * 2);
+    pipe.InitBuffer(rQue, 2, chunk * 2);
+    pipe.InitBuffer(outQue, 2, chunk * 2);
+    pipe.InitBuffer(bWf, chunk * 4);
+    pipe.InitBuffer(bH, chunk * 4);
+    pipe.InitBuffer(bS, chunk * 4);
+    pipe.InitBuffer(bR, chunk * 4);
+    pipe.InitBuffer(bAcc, chunk * 4);
+    pipe.InitBuffer(bRed, chunk * 4);
+    pipe.InitBuffer(bScal, 64);
+    // Total UB for chunk=2048: 40 KB (queues) + 48 KB (fp32) = 88 KB << 192 KB
+
+    LocalTensor<float> wF = bWf.Get<float>();
+    LocalTensor<float> hF = bH.Get<float>();
+    LocalTensor<float> sF = bS.Get<float>();
+    LocalTensor<float> rF = bR.Get<float>();
+    LocalTensor<float> accF = bAcc.Get<float>();
+    LocalTensor<float> redF = bRed.Get<float>();
+    LocalTensor<float> scalF = bScal.Get<float>();
+
+    GlobalTensor<bfloat16_t> gH, gW, gS, gR;
+    gH.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(hidden_gm));
+    gW.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(weight_gm));
+    gS.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(shared_gm));
+    gR.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(final_gm));
+
+    bool w_loaded = false;
+
+    for (int64_t r = cid; r < rows; r += ncores) {
+        const uint64_t row_off = static_cast<uint64_t>(r) * hidden_dim;
+        float dot_sum = 0.0f;
+
+        if (weight_fits) {
+            // Issue ALL 3-4 MTE2 loads up front in 1 overlapped burst!
+            LocalTensor<bfloat16_t> hTile = hQue.AllocTensor<bfloat16_t>();
+            DataCopy(hTile, gH[row_off], hidden_dim);
+            hQue.EnQue(hTile);
+            if (!w_loaded) {
+                LocalTensor<bfloat16_t> wTile = wQue.AllocTensor<bfloat16_t>();
+                DataCopy(wTile, gW[0], hidden_dim);
+                wQue.EnQue(wTile);
+            }
+            LocalTensor<bfloat16_t> sTile = sQue.AllocTensor<bfloat16_t>();
+            DataCopy(sTile, gS[row_off], hidden_dim);
+            sQue.EnQue(sTile);
+            LocalTensor<bfloat16_t> rTile = rQue.AllocTensor<bfloat16_t>();
+            DataCopy(rTile, gR[row_off], hidden_dim);
+            rQue.EnQue(rTile);
+
+            hTile = hQue.DeQue<bfloat16_t>();
+            Cast(hF, hTile, RoundMode::CAST_NONE, hidden_dim);
+            hQue.FreeTensor(hTile);
+            if (!w_loaded) {
+                LocalTensor<bfloat16_t> wTile = wQue.DeQue<bfloat16_t>();
+                Cast(wF, wTile, RoundMode::CAST_NONE, hidden_dim);
+                wQue.FreeTensor(wTile);
+                w_loaded = true;
+            }
+
+            Mul(accF, hF, wF, hidden_dim);
+            ReduceSum<float>(scalF, accF, redF, hidden_dim);
+            Muls(scalF, scalF, -1.0f, 8);
+            Exp(scalF, scalF, 8);
+            Adds(scalF, scalF, 1.0f, 8);
+            Reciprocal(scalF, scalF, 8);
+            SetFlag<HardEvent::V_S>(EVENT_ID0);
+            WaitFlag<HardEvent::V_S>(EVENT_ID0);
+            const float gate = scalF.GetValue(0);
+
+            sTile = sQue.DeQue<bfloat16_t>();
+            Cast(sF, sTile, RoundMode::CAST_NONE, hidden_dim);
+            sQue.FreeTensor(sTile);
+            rTile = rQue.DeQue<bfloat16_t>();
+            Cast(rF, rTile, RoundMode::CAST_NONE, hidden_dim);
+            rQue.FreeTensor(rTile);
+
+            Axpy(rF, sF, gate, hidden_dim);
+
+            LocalTensor<bfloat16_t> oTile = outQue.AllocTensor<bfloat16_t>();
+            Cast(oTile, rF, RoundMode::CAST_RINT, hidden_dim);
+            outQue.EnQue(oTile);
+            oTile = outQue.DeQue<bfloat16_t>();
+            DataCopy(gR[row_off], oTile, hidden_dim);
+            outQue.FreeTensor(oTile);
+        } else {
+            for (int32_t c = 0; c < hidden_dim; c += chunk) {
+                const int32_t len = (c + chunk <= hidden_dim) ? chunk : (hidden_dim - c);
+                LocalTensor<bfloat16_t> wTile = wQue.AllocTensor<bfloat16_t>();
+                DataCopy(wTile, gW[c], len);
+                wQue.EnQue(wTile);
+                LocalTensor<bfloat16_t> hTile = hQue.AllocTensor<bfloat16_t>();
+                DataCopy(hTile, gH[row_off + c], len);
+                hQue.EnQue(hTile);
+
+                wTile = wQue.DeQue<bfloat16_t>();
+                Cast(wF, wTile, RoundMode::CAST_NONE, len);
+                wQue.FreeTensor(wTile);
+                hTile = hQue.DeQue<bfloat16_t>();
+                Cast(hF, hTile, RoundMode::CAST_NONE, len);
+                hQue.FreeTensor(hTile);
+
+                Mul(accF, hF, wF, len);
+                ReduceSum<float>(scalF, accF, redF, len);
+                SetFlag<HardEvent::V_S>(EVENT_ID0);
+                WaitFlag<HardEvent::V_S>(EVENT_ID0);
+                dot_sum += scalF.GetValue(0);
+            }
+            scalF.SetValue(0, -dot_sum);
+            SetFlag<HardEvent::S_V>(EVENT_ID0);
+            WaitFlag<HardEvent::S_V>(EVENT_ID0);
+            Exp(scalF, scalF, 8);
+            Adds(scalF, scalF, 1.0f, 8);
+            Reciprocal(scalF, scalF, 8);
+            SetFlag<HardEvent::V_S>(EVENT_ID0);
+            WaitFlag<HardEvent::V_S>(EVENT_ID0);
+            const float gate = scalF.GetValue(0);
+
+            for (int32_t c = 0; c < hidden_dim; c += chunk) {
+                const int32_t len = (c + chunk <= hidden_dim) ? chunk : (hidden_dim - c);
+                LocalTensor<bfloat16_t> sTile = sQue.AllocTensor<bfloat16_t>();
+                DataCopy(sTile, gS[row_off + c], len);
+                sQue.EnQue(sTile);
+                LocalTensor<bfloat16_t> rTile = rQue.AllocTensor<bfloat16_t>();
+                DataCopy(rTile, gR[row_off + c], len);
+                rQue.EnQue(rTile);
+
+                sTile = sQue.DeQue<bfloat16_t>();
+                Cast(sF, sTile, RoundMode::CAST_NONE, len);
+                sQue.FreeTensor(sTile);
+                rTile = rQue.DeQue<bfloat16_t>();
+                Cast(rF, rTile, RoundMode::CAST_NONE, len);
+                rQue.FreeTensor(rTile);
+
+                Axpy(rF, sF, gate, len);
+
+                LocalTensor<bfloat16_t> oTile = outQue.AllocTensor<bfloat16_t>();
+                Cast(oTile, rF, RoundMode::CAST_RINT, len);
+                outQue.EnQue(oTile);
+                oTile = outQue.DeQue<bfloat16_t>();
+                DataCopy(gR[row_off + c], oTile, len);
+                outQue.FreeTensor(oTile);
+            }
+        }
+    }
+}
+
+extern "C" aclError cce_launch_swiglu_bf16(
+    const void *input,
+    void *output,
+    int64_t rows,
+    int half_dim,
+    aclrtStream stream)
+{
+    if (rows <= 0 || half_dim <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_cores = get_aiv_core_num();
+    int32_t tile_cols = kSwigluTile;
+    if (half_dim < tile_cols) {
+        tile_cols = half_dim;
+    }
+    // Split columns finer when rows is small so all 48 AIV cores engage in 1 wave
+    while (tile_cols > 64 &&
+           (rows * ((half_dim + tile_cols - 1) / tile_cols)) < static_cast<int64_t>(max_cores)) {
+        tile_cols /= 2;
+    }
+    const int64_t total_tiles = rows * ((half_dim + tile_cols - 1) / tile_cols);
+    const uint32_t grid = aiv_to_grid_arch22(total_tiles, max_cores);
+    cce_swiglu_bf16_arch22_kernel<<<grid, nullptr, stream>>>(
+        reinterpret_cast<uint8_t *>(const_cast<void *>(input)),
+        reinterpret_cast<uint8_t *>(output),
+        rows, half_dim, tile_cols);
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_fused_gate_sigmoid_mul_add_bf16(
+    const void *hidden_states,
+    const void *gate_weight,
+    const void *shared_output,
+    void *final_hidden_states,
+    int64_t rows,
+    int hidden_dim,
+    aclrtStream stream)
+{
+    if (rows <= 0 || hidden_dim <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_cores = get_aiv_core_num();
+    const uint32_t grid = aiv_to_grid_arch22(rows, max_cores);
+    cce_fused_gate_sigmoid_mul_add_bf16_arch22_kernel<<<grid, nullptr, stream>>>(
+        reinterpret_cast<uint8_t *>(const_cast<void *>(hidden_states)),
+        reinterpret_cast<uint8_t *>(const_cast<void *>(gate_weight)),
+        reinterpret_cast<uint8_t *>(const_cast<void *>(shared_output)),
+        reinterpret_cast<uint8_t *>(final_hidden_states),
+        rows, hidden_dim);
+    return ACL_SUCCESS;
+}

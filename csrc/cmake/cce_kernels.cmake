@@ -43,7 +43,28 @@ function(sgl_add_cce_kernels target)
         else()
             find_program(cce_compiler NAMES bisheng REQUIRED)
         endif()
-        if(NOT SGL_ARCH_VERSION STREQUAL "3510")
+        if(SGL_ARCH_VERSION STREQUAL "3510")
+            set(cce_npu_arch "dav-3510")
+            set(cce_extra_includes)
+        elseif(SGL_ARCH_VERSION STREQUAL "2201")
+            set(cce_npu_arch "dav-2201")
+            set(cce_extra_includes)
+            file(GLOB cce_arch_roots LIST_DIRECTORIES true "${ASCEND_CANN_PACKAGE_PATH}/*-linux")
+            foreach(arch_root IN LISTS cce_arch_roots)
+                foreach(sub IN ITEMS
+                    ascendc/include/basic_api/interface
+                    ascendc/include/basic_api/impl
+                    ascendc/include/basic_api/inner_interface
+                    ascendc/include/highlevel_api
+                    tikcpp/tikcfw
+                    tikcpp/tikcfw/interface
+                    tikcpp/tikcfw/impl)
+                    if(IS_DIRECTORY "${arch_root}/${sub}")
+                        list(APPEND cce_extra_includes -isystem "${arch_root}/${sub}")
+                    endif()
+                endforeach()
+            endforeach()
+        else()
             message(FATAL_ERROR "No CCE architecture mapping for ${SGL_ARCH_VERSION}")
         endif()
         set(cce_dir "${CMAKE_CURRENT_BINARY_DIR}/cce")
@@ -56,8 +77,13 @@ function(sgl_add_cce_kernels target)
             list(GET fields 3 definitions)
             string(REPLACE "," ";" definitions "${definitions}")
             list(TRANSFORM definitions PREPEND "-D")
-            set(flags -std=c++17 --npu-arch=dav-3510 -O2 -Werror -fPIC -c
-                "-I${ASCEND_CANN_PACKAGE_PATH}/include" ${definitions})
+            set(cce_extra_defs)
+            if(SGL_ARCH_VERSION STREQUAL "2201")
+                string(MAKE_C_IDENTIFIER "sgl_cce_tk_${id}_${variant}" cce_tk_sym)
+                list(APPEND cce_extra_defs --cce-auto-sync=on "-Dg_tilingKey=${cce_tk_sym}")
+            endif()
+            set(flags -std=c++17 "--npu-arch=${cce_npu_arch}" -O2 -Werror -fPIC -c
+                "-I${ASCEND_CANN_PACKAGE_PATH}/include" ${cce_extra_includes} ${cce_extra_defs} ${definitions})
             set(object "${cce_dir}/${id}-${variant}.o")
             # Track project headers conservatively without relying on mixed-mode depfile support.
             get_filename_component(op_root "${source}" DIRECTORY)

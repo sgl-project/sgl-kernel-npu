@@ -317,7 +317,7 @@ def _hc_combine_auto_arch35(
 @register_impl(
     "hyper_conn.hc_combine",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _hc_combine_cce(
     block,
@@ -401,6 +401,58 @@ def _hc_combine_tilelang(
     "auto",
     supported_generations={Generation.ARCH22},
 )
+def _hc_combine_auto_arch22(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    out=None,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
+    if (
+        (precomputed_gates is not None or residual.shape[0] <= 512)
+        and _can_run_cce_combine(
+            block,
+            residual,
+            normed,
+            weight,
+            hc,
+            hs,
+            norm_weight=norm_weight,
+            norm_eps=norm_eps,
+            precomputed_gates=precomputed_gates,
+        )
+    ):
+        return _hc_combine_cce(
+            block,
+            residual,
+            normed,
+            weight,
+            hc,
+            hs,
+            out=out,
+            norm_weight=norm_weight,
+            norm_eps=norm_eps,
+            precomputed_gates=precomputed_gates,
+        )
+    return _hc_combine_triton(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        out=out,
+        norm_weight=norm_weight,
+        norm_eps=norm_eps,
+        precomputed_gates=precomputed_gates,
+    )
+
+
 @register_impl(
     "hyper_conn.hc_combine",
     "triton",

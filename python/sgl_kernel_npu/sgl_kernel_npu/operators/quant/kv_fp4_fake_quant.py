@@ -16,7 +16,7 @@ def _cce_available() -> bool:
 @register_impl(
     "quant.fake_quant_compressed_kv",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _cce_single(x: torch.Tensor) -> torch.Tensor:
     return torch.ops.cce.kv_fp4_fake_quant(x)
@@ -25,9 +25,9 @@ def _cce_single(x: torch.Tensor) -> torch.Tensor:
 @register_impl(
     "quant.fake_quant_compressed_kv",
     "auto",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
-def _auto_arch35_single(x: torch.Tensor) -> torch.Tensor:
+def _auto_single(x: torch.Tensor) -> torch.Tensor:
     if (
         _cce_available()
         and x.device.type == "npu"
@@ -39,11 +39,6 @@ def _auto_arch35_single(x: torch.Tensor) -> torch.Tensor:
     return _torch_single(x)
 
 
-@register_impl(
-    "quant.fake_quant_compressed_kv",
-    "auto",
-    supported_generations={Generation.ARCH22},
-)
 @register_impl(
     "quant.fake_quant_compressed_kv",
     "torch_native",
@@ -69,7 +64,7 @@ def fake_quant_compressed_kv(x: torch.Tensor, *, impl: str = "auto") -> torch.Te
 @register_impl(
     "quant.fake_quant_compressed_kv_pair",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _cce_pair(k: torch.Tensor, v: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.ops.cce.kv_fp4_fake_quant_pair(k, v)
@@ -78,9 +73,9 @@ def _cce_pair(k: torch.Tensor, v: torch.Tensor) -> tuple[torch.Tensor, torch.Ten
 @register_impl(
     "quant.fake_quant_compressed_kv_pair",
     "auto",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
-def _auto_arch35_pair(
+def _auto_pair(
     k: torch.Tensor, v: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if (
@@ -98,11 +93,6 @@ def _auto_arch35_pair(
     return _torch_pair(k, v)
 
 
-@register_impl(
-    "quant.fake_quant_compressed_kv_pair",
-    "auto",
-    supported_generations={Generation.ARCH22},
-)
 @register_impl(
     "quant.fake_quant_compressed_kv_pair",
     "torch_native",

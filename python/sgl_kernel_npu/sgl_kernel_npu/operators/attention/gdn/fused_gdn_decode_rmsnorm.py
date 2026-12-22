@@ -117,7 +117,7 @@ def can_run_fused_gdn_decode_rmsnorm(
 @register_impl(
     "attention.gdn.fused_gdn_decode_rmsnorm",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _cce_impl(
     qkvz,
@@ -163,7 +163,7 @@ def _cce_impl(
 @register_impl(
     "attention.gdn.fused_gdn_decode_rmsnorm",
     "auto",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _auto_arch35_impl(
     qkvz,
@@ -234,11 +234,6 @@ def _auto_arch35_impl(
     )
 
 
-@register_impl(
-    "attention.gdn.fused_gdn_decode_rmsnorm",
-    "auto",
-    supported_generations={Generation.ARCH22},
-)
 @register_impl(
     "attention.gdn.fused_gdn_decode_rmsnorm",
     "torch_native",

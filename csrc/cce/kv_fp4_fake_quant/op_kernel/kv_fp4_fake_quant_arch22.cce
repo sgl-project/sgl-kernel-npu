@@ -1,0 +1,344 @@
+#include "kv_fp4_fake_quant.h"
+
+#include <acl/acl.h>
+#include <cstdint>
+#include <kernel_operator.h>
+
+using namespace AscendC;
+
+namespace {
+
+inline uint32_t get_aiv_core_num()
+{
+    static uint32_t cached = 0;
+    if (cached == 0) {
+        int32_t dev_id = 0;
+        int64_t val = 0;
+        if (aclrtGetDevice(&dev_id) == ACL_SUCCESS &&
+            aclrtGetDeviceInfo(static_cast<uint32_t>(dev_id), ACL_DEV_ATTR_VECTOR_CORE_NUM, &val) == ACL_SUCCESS &&
+            val > 0) {
+            cached = static_cast<uint32_t>(val);
+        } else {
+            cached = 48u;
+        }
+    }
+    return cached;
+}
+
+inline uint32_t aiv_to_grid_arch22(int64_t tasks, uint32_t max_aiv)
+{
+    const int64_t aiv = tasks < static_cast<int64_t>(max_aiv) ? tasks : static_cast<int64_t>(max_aiv);
+    return static_cast<uint32_t>((aiv + 1) / 2);  // dav-2201 dispatches 2 AIV cores per AIC block
+}
+
+constexpr int32_t kBlockElems = 16;
+constexpr int32_t kTileBlocks = 128;
+constexpr int32_t kTileElems = kTileBlocks * kBlockElems;  // 2048 elems = 4 KB bf16/fp16, 8 KB fp32
+constexpr int32_t kTileBytes = kTileElems * 2;             // 4096 B
+constexpr int32_t kTileF32Bytes = kTileElems * 4;          // 8192 B
+constexpr int32_t kMaskBytes = kTileElems / 8;             // 256 B (32B aligned)
+
+__aicore__ inline float quantize_e4m3fn_scale(float amax_val)
+{
+    float sc = amax_val * (1.0f / 6.0f);
+    if (sc < (1.0f / 512.0f)) {
+        sc = 1.0f / 512.0f;
+    }
+    if (sc > 448.0f) {
+        sc = 448.0f;
+    }
+    if (sc < (1.0f / 64.0f)) {
+        // Subnormal E4M3FN: round-to-nearest-even to multiples of 2^-9
+        float scaled = sc * 512.0f;
+        int32_t si = static_cast<int32_t>(scaled);
+        float frac = scaled - static_cast<float>(si);
+        if (frac > 0.5f || (frac == 0.5f && (si & 1))) {
+            si += 1;
+        }
+        return static_cast<float>(si) * (1.0f / 512.0f);
+    }
+    // Normal E4M3FN: round FP32 23-bit mantissa to top 3 bits (ties to even)
+    uint32_t u = *reinterpret_cast<uint32_t *>(&sc);
+    uint32_t lsb = (u >> 20) & 1u;
+    u = (u + 0x7FFFFu + lsb) & 0xFFF00000u;
+    float norm_f = *reinterpret_cast<float *>(&u);
+    return norm_f > 448.0f ? 448.0f : norm_f;
+}
+
+template <typename ElemT, bool IsFp16>
+__aicore__ inline void process_range_arch22(
+    __gm__ ElemT *src_gm,
+    __gm__ ElemT *dst_gm,
+    int64_t total_blocks,
+    int32_t cid,
+    int32_t ncores,
+    TQue<TPosition::VECIN, 2> &inQue,
+    TQue<TPosition::VECOUT, 2> &outQue,
+    const LocalTensor<float> &xF,
+    const LocalTensor<float> &axF,
+    const LocalTensor<float> &amaxF,
+    const LocalTensor<float> &scPairF,
+    const LocalTensor<float> &scBcastF,
+    const LocalTensor<float> &scaledF,
+    const LocalTensor<float> &magF,
+    const LocalTensor<float> &stepF,
+    const LocalTensor<float> &invStepF,
+    const LocalTensor<float> &qF,
+    const LocalTensor<int32_t> &qiBuf,
+    const LocalTensor<float> &c05,
+    const LocalTensor<float> &c1,
+    const LocalTensor<float> &c2,
+    const LocalTensor<uint8_t> &maskLt2,
+    const LocalTensor<uint8_t> &maskLt4,
+    const LocalTensor<uint8_t> &maskNeg)
+{
+    if (total_blocks <= 0) {
+        return;
+    }
+    const int64_t bpc = (total_blocks + ncores - 1) / ncores;
+    const int64_t start_blk = static_cast<int64_t>(cid) * bpc;
+    int64_t end_blk = start_blk + bpc;
+    if (end_blk > total_blocks) {
+        end_blk = total_blocks;
+    }
+    if (start_blk >= end_blk) {
+        return;
+    }
+
+    GlobalTensor<ElemT> gSrc, gDst;
+    gSrc.SetGlobalBuffer(src_gm);
+    gDst.SetGlobalBuffer(dst_gm);
+
+    for (int64_t blk = start_blk; blk < end_blk; blk += kTileBlocks) {
+        const int32_t cur_blocks =
+            static_cast<int32_t>((end_blk - blk) < kTileBlocks ? (end_blk - blk) : kTileBlocks);
+        const int32_t cur_elems = cur_blocks * kBlockElems;
+        const int32_t aligned64 = ((cur_elems + 63) / 64) * 64;
+        const uint64_t elem_off = static_cast<uint64_t>(blk) * kBlockElems;
+
+        // MTE2 load (16 elements = 32B aligned always)
+        LocalTensor<ElemT> inTile = inQue.AllocTensor<ElemT>();
+        DataCopy(inTile, gSrc[elem_off], cur_elems);
+        inQue.EnQue(inTile);
+
+        inTile = inQue.DeQue<ElemT>();
+        Cast(xF, inTile, RoundMode::CAST_NONE, cur_elems);
+        inQue.FreeTensor(inTile);
+
+        // Per-block amax over 16 elements using hardware ReduceRepeat
+        Abs(axF, xF, cur_elems);
+        ReduceRepeat<ReduceType::MAX>(
+            amaxF, axF, /*mask=*/16, /*repeatTime=*/cur_blocks,
+            /*dstRepStride=*/1, /*srcBlkStride=*/1, /*srcRepStride=*/2,
+            ReduceOrder::ORDER_ONLY_VALUE);
+
+        SetFlag<HardEvent::V_S>(EVENT_ID0);
+        WaitFlag<HardEvent::V_S>(EVENT_ID0);
+        for (int32_t b = 0; b < cur_blocks; ++b) {
+            const float sc = quantize_e4m3fn_scale(amaxF.GetValue(b));
+            scPairF.SetValue(2 * b, sc);
+            scPairF.SetValue(2 * b + 1, sc);
+        }
+        SetFlag<HardEvent::S_V>(EVENT_ID0);
+        WaitFlag<HardEvent::S_V>(EVENT_ID0);
+
+        // Broadcast each block's scale to 16 contiguous elements (2 x 8-float UB blocks)
+        const uint8_t brcb_reps = static_cast<uint8_t>((2 * cur_blocks + 7) / 8);
+        Brcb(scBcastF, scPairF, brcb_reps, BrcbRepeatParams(1, 8));
+
+        // Scale and clamp to [-6, 6]
+        Div(scaledF, xF, scBcastF, cur_elems);
+        Maxs(scaledF, scaledF, -6.0f, cur_elems);
+        Mins(scaledF, scaledF, 6.0f, cur_elems);
+
+        // Exact FP4 E2M1 quantization: step in {0.5, 1.0, 2.0}
+        Abs(magF, scaledF, cur_elems);
+        CompareScalar(maskLt2, magF, 2.0f, CMPMODE::LT, aligned64);
+        CompareScalar(maskLt4, magF, 4.0f, CMPMODE::LT, aligned64);
+        Select(stepF, maskLt4, c1, 2.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE, aligned64);
+        Select(stepF, maskLt2, c05, stepF, SELMODE::VSEL_TENSOR_TENSOR_MODE, aligned64);
+        Select(invStepF, maskLt4, c1, 0.5f, SELMODE::VSEL_TENSOR_SCALAR_MODE, aligned64);
+        Select(invStepF, maskLt2, c2, invStepF, SELMODE::VSEL_TENSOR_TENSOR_MODE, aligned64);
+
+        Mul(qF, magF, invStepF, cur_elems);
+        Cast(qiBuf, qF, RoundMode::CAST_RINT, cur_elems);
+        Cast(qF, qiBuf, RoundMode::CAST_NONE, cur_elems);
+        Mul(qF, qF, stepF, cur_elems);
+
+        // Restore sign bit from scaledF
+        Muls(axF, qF, -1.0f, cur_elems);
+        CompareScalar(maskNeg, scaledF, 0.0f, CMPMODE::LT, aligned64);
+        Select(qF, maskNeg, axF, qF, SELMODE::VSEL_TENSOR_TENSOR_MODE, aligned64);
+
+        // Dequantize and round back to BF16/FP16
+        Mul(qF, qF, scBcastF, cur_elems);
+        LocalTensor<ElemT> outTile = outQue.AllocTensor<ElemT>();
+        if constexpr (IsFp16) {
+            Cast(outTile, qF, RoundMode::CAST_NONE, cur_elems);
+        } else {
+            Cast(outTile, qF, RoundMode::CAST_RINT, cur_elems);
+        }
+        outQue.EnQue(outTile);
+
+        outTile = outQue.DeQue<ElemT>();
+        DataCopy(gDst[elem_off], outTile, cur_elems);
+        outQue.FreeTensor(outTile);
+    }
+}
+
+template <typename ElemT, bool IsFp16>
+__aicore__ inline void run_pair_arch22(
+    GM_ADDR k_gm,
+    GM_ADDR v_gm,
+    GM_ADDR out_k_gm,
+    GM_ADDR out_v_gm,
+    int64_t num_blocks_k,
+    int64_t num_blocks_v)
+{
+    const int32_t cid = GetBlockIdx();
+    const int32_t ncores = GetBlockNum() * GetTaskRation();
+
+    TPipe pipe;
+    TQue<TPosition::VECIN, 2> inQue;
+    TQue<TPosition::VECOUT, 2> outQue;
+    TBuf<TPosition::VECCALC> bX, bAx, bAmax, bScPair, bScBcast;
+    TBuf<TPosition::VECCALC> bScaled, bMag, bStep, bInvStep, bQ, bQi;
+    TBuf<TPosition::VECCALC> bC05, bC1, bC2, bMLt2, bMLt4, bMNeg;
+
+    pipe.InitBuffer(inQue, 2, kTileBytes);
+    pipe.InitBuffer(outQue, 2, kTileBytes);
+    pipe.InitBuffer(bX, kTileF32Bytes);
+    pipe.InitBuffer(bAx, kTileF32Bytes);
+    pipe.InitBuffer(bAmax, kTileBlocks * 4 + 64);
+    pipe.InitBuffer(bScPair, kTileBlocks * 8 + 64);
+    pipe.InitBuffer(bScBcast, kTileF32Bytes);
+    pipe.InitBuffer(bScaled, kTileF32Bytes);
+    pipe.InitBuffer(bMag, kTileF32Bytes);
+    pipe.InitBuffer(bStep, kTileF32Bytes);
+    pipe.InitBuffer(bInvStep, kTileF32Bytes);
+    pipe.InitBuffer(bQ, kTileF32Bytes);
+    pipe.InitBuffer(bQi, kTileF32Bytes);
+    pipe.InitBuffer(bC05, kTileF32Bytes);
+    pipe.InitBuffer(bC1, kTileF32Bytes);
+    pipe.InitBuffer(bC2, kTileF32Bytes);
+    pipe.InitBuffer(bMLt2, kMaskBytes);
+    pipe.InitBuffer(bMLt4, kMaskBytes);
+    pipe.InitBuffer(bMNeg, kMaskBytes);
+    // Total UB: 16 KB (queues) + 12 * 8 KB (fp32) + ~2.5 KB (small) = ~114.5 KB << 192 KB
+
+    LocalTensor<float> xF = bX.Get<float>();
+    LocalTensor<float> axF = bAx.Get<float>();
+    LocalTensor<float> amaxF = bAmax.Get<float>();
+    LocalTensor<float> scPairF = bScPair.Get<float>();
+    LocalTensor<float> scBcastF = bScBcast.Get<float>();
+    LocalTensor<float> scaledF = bScaled.Get<float>();
+    LocalTensor<float> magF = bMag.Get<float>();
+    LocalTensor<float> stepF = bStep.Get<float>();
+    LocalTensor<float> invStepF = bInvStep.Get<float>();
+    LocalTensor<float> qF = bQ.Get<float>();
+    LocalTensor<int32_t> qiBuf = bQi.Get<int32_t>();
+    LocalTensor<float> c05 = bC05.Get<float>();
+    LocalTensor<float> c1 = bC1.Get<float>();
+    LocalTensor<float> c2 = bC2.Get<float>();
+    LocalTensor<uint8_t> maskLt2 = bMLt2.Get<uint8_t>();
+    LocalTensor<uint8_t> maskLt4 = bMLt4.Get<uint8_t>();
+    LocalTensor<uint8_t> maskNeg = bMNeg.Get<uint8_t>();
+
+    Duplicate(c05, 0.5f, kTileElems);
+    Duplicate(c1, 1.0f, kTileElems);
+    Duplicate(c2, 2.0f, kTileElems);
+
+    process_range_arch22<ElemT, IsFp16>(
+        reinterpret_cast<__gm__ ElemT *>(k_gm),
+        reinterpret_cast<__gm__ ElemT *>(out_k_gm),
+        num_blocks_k, cid, ncores, inQue, outQue,
+        xF, axF, amaxF, scPairF, scBcastF, scaledF, magF,
+        stepF, invStepF, qF, qiBuf, c05, c1, c2, maskLt2, maskLt4, maskNeg);
+
+    if (num_blocks_v > 0 && v_gm != nullptr && out_v_gm != nullptr) {
+        process_range_arch22<ElemT, IsFp16>(
+            reinterpret_cast<__gm__ ElemT *>(v_gm),
+            reinterpret_cast<__gm__ ElemT *>(out_v_gm),
+            num_blocks_v, cid, ncores, inQue, outQue,
+            xF, axF, amaxF, scPairF, scBcastF, scaledF, magF,
+            stepF, invStepF, qF, qiBuf, c05, c1, c2, maskLt2, maskLt4, maskNeg);
+    }
+}
+
+}  // namespace
+
+extern "C" __global__ __aicore__ void kv_fp4_fake_quant_bf16_arch22_kernel(
+    GM_ADDR k_gm, GM_ADDR v_gm, GM_ADDR out_k_gm, GM_ADDR out_v_gm,
+    int64_t num_blocks_k, int64_t num_blocks_v)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    run_pair_arch22<bfloat16_t, false>(k_gm, v_gm, out_k_gm, out_v_gm, num_blocks_k, num_blocks_v);
+}
+
+extern "C" __global__ __aicore__ void kv_fp4_fake_quant_fp16_arch22_kernel(
+    GM_ADDR k_gm, GM_ADDR v_gm, GM_ADDR out_k_gm, GM_ADDR out_v_gm,
+    int64_t num_blocks_k, int64_t num_blocks_v)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    run_pair_arch22<half, true>(k_gm, v_gm, out_k_gm, out_v_gm, num_blocks_k, num_blocks_v);
+}
+
+extern "C" aclError cce_launch_kv_fp4_fake_quant(
+    const void *x,
+    void *out,
+    int64_t num_blocks,
+    int is_fp16,
+    aclrtStream stream)
+{
+    if (num_blocks <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_cores = get_aiv_core_num();
+    const uint32_t grid = aiv_to_grid_arch22(num_blocks, max_cores);
+    if (is_fp16) {
+        kv_fp4_fake_quant_fp16_arch22_kernel<<<grid, nullptr, stream>>>(
+            reinterpret_cast<uint8_t *>(const_cast<void *>(x)), nullptr,
+            reinterpret_cast<uint8_t *>(out), nullptr,
+            num_blocks, 0);
+    } else {
+        kv_fp4_fake_quant_bf16_arch22_kernel<<<grid, nullptr, stream>>>(
+            reinterpret_cast<uint8_t *>(const_cast<void *>(x)), nullptr,
+            reinterpret_cast<uint8_t *>(out), nullptr,
+            num_blocks, 0);
+    }
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_kv_fp4_fake_quant_pair(
+    const void *k,
+    const void *v,
+    void *out_k,
+    void *out_v,
+    int64_t num_blocks_k,
+    int64_t num_blocks_v,
+    int is_fp16,
+    aclrtStream stream)
+{
+    const int64_t max_blocks = num_blocks_k > num_blocks_v ? num_blocks_k : num_blocks_v;
+    if (max_blocks <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_cores = get_aiv_core_num();
+    const uint32_t grid = aiv_to_grid_arch22(max_blocks, max_cores);
+    if (is_fp16) {
+        kv_fp4_fake_quant_fp16_arch22_kernel<<<grid, nullptr, stream>>>(
+            reinterpret_cast<uint8_t *>(const_cast<void *>(k)),
+            reinterpret_cast<uint8_t *>(const_cast<void *>(v)),
+            reinterpret_cast<uint8_t *>(out_k),
+            reinterpret_cast<uint8_t *>(out_v),
+            num_blocks_k, num_blocks_v);
+    } else {
+        kv_fp4_fake_quant_bf16_arch22_kernel<<<grid, nullptr, stream>>>(
+            reinterpret_cast<uint8_t *>(const_cast<void *>(k)),
+            reinterpret_cast<uint8_t *>(const_cast<void *>(v)),
+            reinterpret_cast<uint8_t *>(out_k),
+            reinterpret_cast<uint8_t *>(out_v),
+            num_blocks_k, num_blocks_v);
+    }
+    return ACL_SUCCESS;
+}

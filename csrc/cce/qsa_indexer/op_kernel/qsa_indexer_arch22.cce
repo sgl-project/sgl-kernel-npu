@@ -1,0 +1,789 @@
+#include "qsa_indexer.h"
+
+#include <acl/acl.h>
+#include <cstdint>
+#include <kernel_operator.h>
+
+using namespace AscendC;
+
+namespace {
+
+inline uint32_t get_aiv_core_num()
+{
+    static uint32_t cached = 0;
+    if (cached == 0) {
+        int32_t dev_id = 0;
+        int64_t val = 0;
+        if (aclrtGetDevice(&dev_id) == ACL_SUCCESS &&
+            aclrtGetDeviceInfo(static_cast<uint32_t>(dev_id), ACL_DEV_ATTR_VECTOR_CORE_NUM, &val) == ACL_SUCCESS &&
+            val > 0) {
+            cached = static_cast<uint32_t>(val);
+        } else {
+            cached = 48u;
+        }
+    }
+    return cached;
+}
+
+inline uint32_t aiv_to_grid_arch22(int64_t tasks, uint32_t max_aiv)
+{
+    const int64_t aiv = tasks < static_cast<int64_t>(max_aiv) ? tasks : static_cast<int64_t>(max_aiv);
+    return static_cast<uint32_t>((aiv + 1) / 2);  // dav-2201 dispatches 2 AIV cores per AIC block
+}
+
+__aicore__ inline float bf16_to_f32(uint16_t raw)
+{
+    uint32_t bits = static_cast<uint32_t>(raw) << 16;
+    return *reinterpret_cast<float *>(&bits);
+}
+
+__aicore__ inline uint16_t f32_to_bf16_rn(float x)
+{
+    uint32_t bits = *reinterpret_cast<uint32_t *>(&x);
+    uint32_t lsb = (bits >> 16) & 1u;
+    bits += 0x7FFFu + lsb;
+    return static_cast<uint16_t>(bits >> 16);
+}
+
+__aicore__ inline int64_t read_idx(__gm__ const void *ptr, int32_t is_i64, int64_t offset)
+{
+    return is_i64 ? reinterpret_cast<__gm__ const int64_t *>(ptr)[offset]
+                  : static_cast<int64_t>(reinterpret_cast<__gm__ const int32_t *>(ptr)[offset]);
+}
+
+__aicore__ inline float read_cs_f32(__gm__ const void *cs_gm, int32_t is_fp32, int64_t idx)
+{
+    if (is_fp32) {
+        return reinterpret_cast<__gm__ const float *>(cs_gm)[idx];
+    }
+    return bf16_to_f32(reinterpret_cast<__gm__ const uint16_t *>(cs_gm)[idx]);
+}
+
+// ============================================================================
+// Kernel 1: qsa_index_q_norm_rope_store_arch22_kernel
+// Fuses:
+//   - Raw K scatter store into key_state_buffer[cache_loc[t]]
+//   - Single-writer (cid == 0) MTE3 24B DataCopyPad of [pos0, pos1, pos2] into
+//     rope_position_buffer[cache_loc[t]] (avoids cross-core 32B clobber & D-cache)
+//   - GemmaRMSNorm + MRoPE on Q[t, h, :] + zero-padding for h in [num_q_heads, q_heads_padded)
+// ============================================================================
+
+extern "C" __global__ __aicore__ void qsa_index_q_norm_rope_store_arch22_kernel(
+    GM_ADDR qk_gm,
+    GM_ADDR q_out_gm,
+    GM_ADDR weight_gm,
+    GM_ADDR cos_sin_gm,
+    int32_t cos_sin_is_fp32,
+    GM_ADDR axis_map_gm,
+    GM_ADDR positions_gm,
+    int32_t pos_is_i64,
+    int64_t pos_stride0,
+    int32_t num_axes,
+    GM_ADDR cache_loc_gm,
+    int32_t loc_is_i64,
+    GM_ADDR key_state_gm,
+    GM_ADDR rope_pos_gm,
+    int32_t tokens,
+    int32_t num_q_heads,
+    int32_t q_heads_padded,
+    int32_t head_dim,
+    int32_t rotary_dim,
+    float eps,
+    int32_t is_neox)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    const int32_t cid = GetBlockIdx();
+    const int32_t ncores = GetBlockNum() * GetTaskRation();
+    const int32_t qk_heads = num_q_heads + 1;
+    const int32_t half_rot = rotary_dim >> 1;
+    const float inv_d = 1.0f / static_cast<float>(head_dim);
+
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> bX, bW, bOut, bXF, bWF, bSqF, bRedF, bCos, bSin, bScal, bOne, bPos, bAx;
+    // head_dim <= 256 -> max 512 B BF16 / 1024 B FP32 -> total UB ~10 KB << 192 KB
+    pipe.InitBuffer(bX, 512);
+    pipe.InitBuffer(bW, 512);
+    pipe.InitBuffer(bOut, 512);
+    pipe.InitBuffer(bXF, 1024);
+    pipe.InitBuffer(bWF, 1024);
+    pipe.InitBuffer(bSqF, 1024);
+    pipe.InitBuffer(bRedF, 1024);
+    pipe.InitBuffer(bCos, 512);   // up to 128 floats
+    pipe.InitBuffer(bSin, 512);
+    pipe.InitBuffer(bScal, 64);
+    pipe.InitBuffer(bOne, 64);
+    pipe.InitBuffer(bPos, 64);    // 3 int64 = 24B (32B aligned)
+    pipe.InitBuffer(bAx, 512);    // up to 128 int32
+
+    LocalTensor<bfloat16_t> xBf = bX.Get<bfloat16_t>();
+    LocalTensor<bfloat16_t> wBf = bW.Get<bfloat16_t>();
+    LocalTensor<bfloat16_t> outBf = bOut.Get<bfloat16_t>();
+    LocalTensor<float> xF = bXF.Get<float>();
+    LocalTensor<float> wF = bWF.Get<float>();
+    LocalTensor<float> sqF = bSqF.Get<float>();
+    LocalTensor<float> redF = bRedF.Get<float>();
+    LocalTensor<float> cosF = bCos.Get<float>();
+    LocalTensor<float> sinF = bSin.Get<float>();
+    LocalTensor<float> scalF = bScal.Get<float>();
+    LocalTensor<float> oneF = bOne.Get<float>();
+    LocalTensor<int64_t> posUb = bPos.Get<int64_t>();
+    LocalTensor<int32_t> axUb = bAx.Get<int32_t>();
+    Duplicate(oneF, 1.0f, 8);
+
+    GlobalTensor<bfloat16_t> gQk, gQOut, gW, gKeyState;
+    GlobalTensor<int64_t> gRopePos;
+    gQk.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(qk_gm));
+    gQOut.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(q_out_gm));
+    gW.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(weight_gm));
+    gKeyState.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(key_state_gm));
+    gRopePos.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(rope_pos_gm));
+
+    // Preload GemmaRMSNorm weight (1 + w) and axis_map once per core
+    DataCopy(wBf, gW[0], head_dim);
+    SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+    WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+    Cast(wF, wBf, RoundMode::CAST_NONE, head_dim);
+    Adds(wF, wF, 1.0f, head_dim);
+
+    const auto *ax_gm = reinterpret_cast<__gm__ const int32_t *>(axis_map_gm);
+    for (int32_t i = 0; i < half_rot; ++i) {
+        axUb.SetValue(i, ax_gm[i]);
+    }
+
+    // 1) Single-writer (cid == 0) 24-byte MTE3 DataCopyPad for rope_position_buffer
+    //    (prevents both cross-core 32B cacheline clobber and scalar D-cache incoherence!)
+    if (cid == 0) {
+        const DataCopyExtParams posCopy{1, 24u, 0, 0, 0};
+        for (int32_t t = 0; t < tokens; ++t) {
+            const int64_t loc = read_idx(cache_loc_gm, loc_is_i64, t);
+            if (loc < 0) {
+                continue;
+            }
+            const int64_t p0 = read_idx(positions_gm, pos_is_i64, t);
+            const int64_t p1 = (num_axes >= 3) ? read_idx(positions_gm, pos_is_i64, pos_stride0 + t) : p0;
+            const int64_t p2 = (num_axes >= 3) ? read_idx(positions_gm, pos_is_i64, 2 * pos_stride0 + t) : p0;
+            posUb.SetValue(0, p0);
+            posUb.SetValue(1, p1);
+            posUb.SetValue(2, p2);
+            SetFlag<HardEvent::S_MTE3>(EVENT_ID1);
+            WaitFlag<HardEvent::S_MTE3>(EVENT_ID1);
+            DataCopyPad(gRopePos[loc * 3], posUb, posCopy);
+            SetFlag<HardEvent::MTE3_S>(EVENT_ID1);
+            WaitFlag<HardEvent::MTE3_S>(EVENT_ID1);
+        }
+    }
+
+    // 2) Parallelize across tokens * (q_heads_padded + 1) tasks:
+    //    slot h == q_heads_padded -> raw K store into key_state_buffer[cache_loc[t]]
+    //    slot h in [0, num_q_heads) -> GemmaRMSNorm + MRoPE -> q_out[t, h]
+    //    slot h in [num_q_heads, q_heads_padded) -> zero fill q_out[t, h]
+    const int32_t slots_per_tok = q_heads_padded + 1;
+    const int32_t total_tasks = tokens * slots_per_tok;
+
+    for (int32_t task = cid; task < total_tasks; task += ncores) {
+        const int32_t t = task / slots_per_tok;
+        const int32_t h = task % slots_per_tok;
+
+        if (h == q_heads_padded) {
+            const int64_t loc = read_idx(cache_loc_gm, loc_is_i64, t);
+            if (loc >= 0) {
+                const uint64_t k_src = (static_cast<uint64_t>(t) * qk_heads + num_q_heads) * head_dim;
+                DataCopy(xBf, gQk[k_src], head_dim);
+                SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID2);
+                WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID2);
+                DataCopy(gKeyState[static_cast<uint64_t>(loc) * head_dim], xBf, head_dim);
+                SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID2);
+                WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID2);
+            }
+            continue;
+        }
+
+        const uint64_t q_dst = (static_cast<uint64_t>(t) * q_heads_padded + h) * head_dim;
+        if (h >= num_q_heads) {
+            Duplicate(xF, 0.0f, head_dim);
+            Cast(outBf, xF, RoundMode::CAST_RINT, head_dim);
+            SetFlag<HardEvent::V_MTE3>(EVENT_ID3);
+            WaitFlag<HardEvent::V_MTE3>(EVENT_ID3);
+            DataCopy(gQOut[q_dst], outBf, head_dim);
+            SetFlag<HardEvent::MTE3_V>(EVENT_ID3);
+            WaitFlag<HardEvent::MTE3_V>(EVENT_ID3);
+            continue;
+        }
+
+        // Load Q[t, h, 0..head_dim-1]
+        const uint64_t q_src = (static_cast<uint64_t>(t) * qk_heads + h) * head_dim;
+        DataCopy(xBf, gQk[q_src], head_dim);
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID2);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID2);
+
+        // GemmaRMSNorm: y = rint(x * rsqrt(mean(x^2) + eps) * (1 + w))
+        Cast(xF, xBf, RoundMode::CAST_NONE, head_dim);
+        SetFlag<HardEvent::V_MTE2>(EVENT_ID2);
+        WaitFlag<HardEvent::V_MTE2>(EVENT_ID2);
+        Mul(sqF, xF, xF, head_dim);
+        ReduceSum<float>(scalF, sqF, redF, head_dim);
+        Muls(scalF, scalF, inv_d, 8);
+        Adds(scalF, scalF, eps, 8);
+        Sqrt(scalF, scalF, 8);
+        Div(scalF, oneF, scalF, 8);
+        SetFlag<HardEvent::V_S>(EVENT_ID2);
+        WaitFlag<HardEvent::V_S>(EVENT_ID2);
+        const float rstd = scalF.GetValue(0);
+
+        Muls(xF, xF, rstd, head_dim);
+        Mul(xF, xF, wF, head_dim);
+        Cast(outBf, xF, RoundMode::CAST_RINT, head_dim);
+        // Re-read BF16-rounded norm output into xF to match exact PyTorch GemmaRMSNorm -> MRoPE rounding
+        Cast(xF, outBf, RoundMode::CAST_NONE, head_dim);
+        SetFlag<HardEvent::V_S>(EVENT_ID3);
+        WaitFlag<HardEvent::V_S>(EVENT_ID3);
+
+        // Gather MRoPE cos/sin for token t's 3-axis positions and apply rotary embedding
+        const int64_t pos_arr[3] = {
+            read_idx(positions_gm, pos_is_i64, t),
+            (num_axes >= 3) ? read_idx(positions_gm, pos_is_i64, pos_stride0 + t)
+                            : read_idx(positions_gm, pos_is_i64, t),
+            (num_axes >= 3) ? read_idx(positions_gm, pos_is_i64, 2 * pos_stride0 + t)
+                            : read_idx(positions_gm, pos_is_i64, t),
+        };
+
+        LocalTensor<uint16_t> outU16 = outBf.ReinterpretCast<uint16_t>();
+        for (int32_t i = 0; i < half_rot; ++i) {
+            const int32_t ax = axUb.GetValue(i);
+            const int64_t p = pos_arr[(ax >= 0 && ax < 3) ? ax : 0];
+            const int64_t row_base = p * rotary_dim;
+            // Match PyTorch: cos_sin_cache[p].to(bf16).float()
+            const float c_val = bf16_to_f32(f32_to_bf16_rn(read_cs_f32(cos_sin_gm, cos_sin_is_fp32, row_base + i)));
+            const float s_val = bf16_to_f32(f32_to_bf16_rn(read_cs_f32(cos_sin_gm, cos_sin_is_fp32, row_base + half_rot + i)));
+            if (is_neox) {
+                const float x0 = xF.GetValue(i);
+                const float x1 = xF.GetValue(half_rot + i);
+                outU16.SetValue(i, f32_to_bf16_rn(x0 * c_val - x1 * s_val));
+                outU16.SetValue(half_rot + i, f32_to_bf16_rn(x1 * c_val + x0 * s_val));
+            } else {
+                const float x0 = xF.GetValue(2 * i);
+                const float x1 = xF.GetValue(2 * i + 1);
+                outU16.SetValue(2 * i, f32_to_bf16_rn(x0 * c_val - x1 * s_val));
+                outU16.SetValue(2 * i + 1, f32_to_bf16_rn(x1 * c_val + x0 * s_val));
+            }
+        }
+        SetFlag<HardEvent::S_MTE3>(EVENT_ID3);
+        WaitFlag<HardEvent::S_MTE3>(EVENT_ID3);
+        DataCopy(gQOut[q_dst], outBf, head_dim);
+        SetFlag<HardEvent::MTE3_V>(EVENT_ID3);
+        SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID3);
+        WaitFlag<HardEvent::MTE3_V>(EVENT_ID3);
+        WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID3);
+    }
+}
+
+// ============================================================================
+// Kernel 2: qsa_index_k_compress_store_arch22_kernel
+// Fuses: gather compress_ratio keys -> FP32 mean pool -> BF16 round ->
+//        GemmaRMSNorm -> MRoPE (from rope_position_buffer[group_locs[g, 0]]) ->
+//        scatter write to compressed_k_buffer[write_locs[g]]
+// ============================================================================
+
+extern "C" __global__ __aicore__ void qsa_index_k_compress_store_arch22_kernel(
+    GM_ADDR key_state_gm,
+    GM_ADDR group_locs_gm,
+    int32_t gloc_is_i64,
+    GM_ADDR rope_pos_gm,
+    GM_ADDR cos_sin_gm,
+    int32_t cos_sin_is_fp32,
+    GM_ADDR axis_map_gm,
+    GM_ADDR weight_gm,
+    GM_ADDR write_locs_gm,
+    int32_t wloc_is_i64,
+    GM_ADDR comp_k_gm,
+    int32_t num_groups,
+    int32_t compress_ratio,
+    int32_t head_dim,
+    int32_t rotary_dim,
+    float eps,
+    int32_t is_neox)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    const int32_t cid = GetBlockIdx();
+    const int32_t ncores = GetBlockNum() * GetTaskRation();
+    const int32_t half_rot = rotary_dim >> 1;
+    const float inv_ratio = 1.0f / static_cast<float>(compress_ratio);
+    const float inv_d = 1.0f / static_cast<float>(head_dim);
+
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> bK, bW, bOut, bAccF, bKF, bWF, bSqF, bRedF, bScal, bOne, bAx;
+    pipe.InitBuffer(bK, 512);
+    pipe.InitBuffer(bW, 512);
+    pipe.InitBuffer(bOut, 512);
+    pipe.InitBuffer(bAccF, 1024);
+    pipe.InitBuffer(bKF, 1024);
+    pipe.InitBuffer(bWF, 1024);
+    pipe.InitBuffer(bSqF, 1024);
+    pipe.InitBuffer(bRedF, 1024);
+    pipe.InitBuffer(bScal, 64);
+    pipe.InitBuffer(bOne, 64);
+    pipe.InitBuffer(bAx, 512);
+
+    LocalTensor<bfloat16_t> kBf = bK.Get<bfloat16_t>();
+    LocalTensor<bfloat16_t> wBf = bW.Get<bfloat16_t>();
+    LocalTensor<bfloat16_t> outBf = bOut.Get<bfloat16_t>();
+    LocalTensor<float> accF = bAccF.Get<float>();
+    LocalTensor<float> kF = bKF.Get<float>();
+    LocalTensor<float> wF = bWF.Get<float>();
+    LocalTensor<float> sqF = bSqF.Get<float>();
+    LocalTensor<float> redF = bRedF.Get<float>();
+    LocalTensor<float> scalF = bScal.Get<float>();
+    LocalTensor<float> oneF = bOne.Get<float>();
+    LocalTensor<int32_t> axUb = bAx.Get<int32_t>();
+    Duplicate(oneF, 1.0f, 8);
+
+    GlobalTensor<bfloat16_t> gKeyState, gW, gCompK;
+    gKeyState.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(key_state_gm));
+    gW.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(weight_gm));
+    gCompK.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(comp_k_gm));
+
+    DataCopy(wBf, gW[0], head_dim);
+    SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+    WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+    Cast(wF, wBf, RoundMode::CAST_NONE, head_dim);
+    Adds(wF, wF, 1.0f, head_dim);
+
+    const auto *ax_gm = reinterpret_cast<__gm__ const int32_t *>(axis_map_gm);
+    for (int32_t i = 0; i < half_rot; ++i) {
+        axUb.SetValue(i, ax_gm[i]);
+    }
+    const auto *rp_gm = reinterpret_cast<__gm__ const int64_t *>(rope_pos_gm);
+
+    for (int32_t g = cid; g < num_groups; g += ncores) {
+        const int64_t wloc = read_idx(write_locs_gm, wloc_is_i64, g);
+        if (wloc < 0) {
+            continue;
+        }
+        const int64_t g_base = static_cast<int64_t>(g) * compress_ratio;
+        const int64_t loc0 = read_idx(group_locs_gm, gloc_is_i64, g_base);
+
+        // Mean pool over compress_ratio keys in FP32
+        for (int32_t r = 0; r < compress_ratio; ++r) {
+            const int64_t loc = read_idx(group_locs_gm, gloc_is_i64, g_base + r);
+            DataCopy(kBf, gKeyState[static_cast<uint64_t>(loc) * head_dim], head_dim);
+            SetFlag<HardEvent::MTE2_V>(EVENT_ID1);
+            WaitFlag<HardEvent::MTE2_V>(EVENT_ID1);
+            if (r == 0) {
+                Cast(accF, kBf, RoundMode::CAST_NONE, head_dim);
+            } else {
+                Cast(kF, kBf, RoundMode::CAST_NONE, head_dim);
+                Add(accF, accF, kF, head_dim);
+            }
+            SetFlag<HardEvent::V_MTE2>(EVENT_ID1);
+            WaitFlag<HardEvent::V_MTE2>(EVENT_ID1);
+        }
+        Muls(accF, accF, inv_ratio, head_dim);
+        // Match pooled BF16 rounding before GemmaRMSNorm
+        Cast(outBf, accF, RoundMode::CAST_RINT, head_dim);
+        Cast(accF, outBf, RoundMode::CAST_NONE, head_dim);
+
+        // GemmaRMSNorm
+        Mul(sqF, accF, accF, head_dim);
+        ReduceSum<float>(scalF, sqF, redF, head_dim);
+        Muls(scalF, scalF, inv_d, 8);
+        Adds(scalF, scalF, eps, 8);
+        Sqrt(scalF, scalF, 8);
+        Div(scalF, oneF, scalF, 8);
+        SetFlag<HardEvent::V_S>(EVENT_ID2);
+        WaitFlag<HardEvent::V_S>(EVENT_ID2);
+        const float rstd = scalF.GetValue(0);
+
+        Muls(accF, accF, rstd, head_dim);
+        Mul(accF, accF, wF, head_dim);
+        Cast(outBf, accF, RoundMode::CAST_RINT, head_dim);
+        Cast(accF, outBf, RoundMode::CAST_NONE, head_dim);
+        SetFlag<HardEvent::V_S>(EVENT_ID2);
+        WaitFlag<HardEvent::V_S>(EVENT_ID2);
+
+        // MRoPE from rope_position_buffer[loc0]
+        const int64_t pos_arr[3] = {rp_gm[loc0 * 3 + 0], rp_gm[loc0 * 3 + 1], rp_gm[loc0 * 3 + 2]};
+        LocalTensor<uint16_t> outU16 = outBf.ReinterpretCast<uint16_t>();
+        for (int32_t i = 0; i < half_rot; ++i) {
+            const int32_t ax = axUb.GetValue(i);
+            const int64_t p = pos_arr[(ax >= 0 && ax < 3) ? ax : 0];
+            const int64_t row_base = p * rotary_dim;
+            const float c_val = bf16_to_f32(f32_to_bf16_rn(read_cs_f32(cos_sin_gm, cos_sin_is_fp32, row_base + i)));
+            const float s_val = bf16_to_f32(f32_to_bf16_rn(read_cs_f32(cos_sin_gm, cos_sin_is_fp32, row_base + half_rot + i)));
+            if (is_neox) {
+                const float x0 = accF.GetValue(i);
+                const float x1 = accF.GetValue(half_rot + i);
+                outU16.SetValue(i, f32_to_bf16_rn(x0 * c_val - x1 * s_val));
+                outU16.SetValue(half_rot + i, f32_to_bf16_rn(x1 * c_val + x0 * s_val));
+            } else {
+                const float x0 = accF.GetValue(2 * i);
+                const float x1 = accF.GetValue(2 * i + 1);
+                outU16.SetValue(2 * i, f32_to_bf16_rn(x0 * c_val - x1 * s_val));
+                outU16.SetValue(2 * i + 1, f32_to_bf16_rn(x1 * c_val + x0 * s_val));
+            }
+        }
+        SetFlag<HardEvent::S_MTE3>(EVENT_ID3);
+        WaitFlag<HardEvent::S_MTE3>(EVENT_ID3);
+        DataCopy(gCompK[static_cast<uint64_t>(wloc) * head_dim], outBf, head_dim);
+        SetFlag<HardEvent::MTE3_V>(EVENT_ID3);
+        WaitFlag<HardEvent::MTE3_V>(EVENT_ID3);
+    }
+}
+
+// ============================================================================
+// Kernel 3: qsa_logical_to_physical_arch22_kernel
+// Fuses block expansion + dense-prefix shortcut + page-table gather + masking
+// ============================================================================
+
+constexpr int32_t kL2PTileCols = 256;  // 1024 B per output tile
+
+extern "C" __global__ __aicore__ void qsa_logical_to_physical_arch22_kernel(
+    GM_ADDR logical_indices_gm,
+    int32_t idx_is_i64,
+    int64_t idx_stride0,
+    GM_ADDR token_to_batch_gm,
+    int32_t t2b_is_i64,
+    GM_ADDR seq_lens_gm,
+    int32_t seqlen_is_i64,
+    GM_ADDR table_gm,
+    int32_t table_is_i64,
+    int64_t table_stride0,
+    int32_t table_cols,
+    GM_ADDR req_pool_gm,
+    int32_t req_is_i64,
+    GM_ADDR qpos_gm,
+    int32_t qpos_is_i64,
+    GM_ADDR out_slots_gm,
+    int32_t rows,
+    int32_t in_cols,
+    int32_t out_cols,
+    int32_t dense_prefix_limit,
+    int32_t ratio)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    const int32_t cid = GetBlockIdx();
+    const int32_t ncores = GetBlockNum() * GetTaskRation();
+    const int32_t c_tiles = (out_cols + kL2PTileCols - 1) / kL2PTileCols;
+    const int32_t total_tasks = rows * c_tiles;
+
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> bOut, bBlk, bIn;
+    pipe.InitBuffer(bOut, kL2PTileCols * 4 + 32);    // 1056 B
+    pipe.InitBuffer(bBlk, 2048 * 4 + 32);            // 8224 B
+    pipe.InitBuffer(bIn, kL2PTileCols * 8 + 32);     // 2080 B
+
+    LocalTensor<int32_t> outUb = bOut.Get<int32_t>();
+    LocalTensor<int32_t> blkUb = bBlk.Get<int32_t>();
+    LocalTensor<int32_t> in32Ub = bIn.Get<int32_t>();
+    LocalTensor<int64_t> in64Ub = bIn.Get<int64_t>();
+
+    GlobalTensor<int32_t> gOut, gTable32, gIdx32;
+    GlobalTensor<int64_t> gTable64, gIdx64;
+    gOut.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(out_slots_gm));
+    gTable32.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(table_gm));
+    gTable64.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(table_gm));
+    gIdx32.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(logical_indices_gm));
+    gIdx64.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(logical_indices_gm));
+
+    const DataCopyPadExtParams<int32_t> pad32{false, 0, 0, 0};
+    const DataCopyPadExtParams<int64_t> pad64{false, 0, 0, 0};
+
+    for (int32_t tid = cid; tid < total_tasks; tid += ncores) {
+        const int32_t r = tid / c_tiles;
+        const int32_t ct = tid % c_tiles;
+        const int32_t c0 = ct * kL2PTileCols;
+        const int32_t cur = (out_cols - c0) < kL2PTileCols ? (out_cols - c0) : kL2PTileCols;
+
+        const int64_t seq_id = read_idx(token_to_batch_gm, t2b_is_i64, r);
+        const int64_t seq_len = read_idx(seq_lens_gm, seqlen_is_i64, seq_id);
+        const int64_t table_row_id = (req_pool_gm != nullptr)
+            ? read_idx(req_pool_gm, req_is_i64, seq_id)
+            : seq_id;
+        const int64_t table_row_off = table_row_id * table_stride0;
+
+        // Dense-prefix shortcut when seq_len <= dense_prefix_limit
+        if (dense_prefix_limit > 0 && qpos_gm != nullptr && seq_len <= dense_prefix_limit) {
+            const int64_t qpos = read_idx(qpos_gm, qpos_is_i64, r);
+            int64_t limit = qpos + 1;
+            if (seq_len < limit) limit = seq_len;
+            if (table_cols < limit) limit = table_cols;
+            if (limit < 0) limit = 0;
+
+            const int32_t valid_in_tile = (c0 < limit)
+                ? static_cast<int32_t>((limit - c0) < cur ? (limit - c0) : cur)
+                : 0;
+
+            if (valid_in_tile > 0) {
+                if (!table_is_i64) {
+                    DataCopyExtParams cp{1, static_cast<uint32_t>(valid_in_tile * 4), 0, 0, 0};
+                    DataCopyPad(outUb, gTable32[table_row_off + c0], cp, pad32);
+                    SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+                    WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+                } else {
+                    DataCopyExtParams cp{1, static_cast<uint32_t>(valid_in_tile * 8), 0, 0, 0};
+                    DataCopyPad(in64Ub, gTable64[table_row_off + c0], cp, pad64);
+                    SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+                    WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+                    for (int32_t j = 0; j < valid_in_tile; ++j) {
+                        outUb.SetValue(j, static_cast<int32_t>(in64Ub.GetValue(j)));
+                    }
+                }
+            }
+            for (int32_t j = valid_in_tile; j < cur; ++j) {
+                outUb.SetValue(j, -1);
+            }
+        } else if (ratio > 1) {
+            if (!idx_is_i64) {
+                DataCopyExtParams cp{1, static_cast<uint32_t>(in_cols * 4), 0, 0, 0};
+                DataCopyPad(blkUb, gIdx32[static_cast<int64_t>(r) * idx_stride0], cp, pad32);
+                SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+                WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+            } else {
+                for (int32_t k = 0; k < in_cols; ++k) {
+                    blkUb.SetValue(k, static_cast<int32_t>(
+                        read_idx(logical_indices_gm, 1, static_cast<int64_t>(r) * idx_stride0 + k)));
+                }
+            }
+            int32_t lo = 0, hi = in_cols;
+            while (lo < hi) {
+                int32_t mid = (lo + hi) >> 1;
+                if (blkUb.GetValue(mid) >= 0) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            const int32_t valid_tokens = lo * ratio;
+            const int64_t visible = (qpos_gm != nullptr)
+                ? (read_idx(qpos_gm, qpos_is_i64, r) + 1)
+                : seq_len;
+            const int64_t tail_start = (visible / ratio) * ratio;
+            int64_t tail_count = visible - tail_start;
+            int64_t rem_len = seq_len - tail_start;
+            if (rem_len < 0) rem_len = 0;
+            if (rem_len < tail_count) tail_count = rem_len;
+            if (tail_count < 0) tail_count = 0;
+            if (tail_count > ratio - 1) tail_count = ratio - 1;
+
+            const int64_t max_valid = (seq_len < table_cols) ? seq_len : table_cols;
+            if (ratio == 4 && !table_is_i64 && (c0 & 3) == 0) {
+                const auto *trow = reinterpret_cast<__gm__ const int32_t *>(table_gm) + table_row_off;
+                int32_t j = 0;
+                const int32_t blk_end = (valid_tokens - c0) < cur ? (valid_tokens - c0) : cur;
+                for (; j + 3 < blk_end; j += 4) {
+                    const int32_t b_id = blkUb.GetValue((c0 + j) >> 2);
+                    const int64_t base_lpos = static_cast<int64_t>(b_id) << 2;
+                    if (b_id >= 0 && base_lpos + 3 < max_valid) {
+                        const auto *tp = trow + base_lpos;
+                        outUb.SetValue(j + 0, tp[0]);
+                        outUb.SetValue(j + 1, tp[1]);
+                        outUb.SetValue(j + 2, tp[2]);
+                        outUb.SetValue(j + 3, tp[3]);
+                    } else {
+                        for (int32_t k = 0; k < 4; ++k) {
+                            const int64_t lp = base_lpos + k;
+                            outUb.SetValue(j + k, (b_id >= 0 && lp >= 0 && lp < max_valid) ? trow[lp] : -1);
+                        }
+                    }
+                }
+                for (; j < cur; ++j) {
+                    const int32_t col = c0 + j;
+                    int64_t lpos = -1;
+                    if (col < valid_tokens) {
+                        const int32_t b_id = blkUb.GetValue(col >> 2);
+                        if (b_id >= 0) lpos = (static_cast<int64_t>(b_id) << 2) + (col & 3);
+                    } else {
+                        const int32_t toff = col - valid_tokens;
+                        if (toff >= 0 && toff < tail_count) lpos = tail_start + toff;
+                    }
+                    outUb.SetValue(j, (lpos >= 0 && lpos < max_valid) ? trow[lpos] : -1);
+                }
+            } else {
+                for (int32_t j = 0; j < cur; ++j) {
+                    const int32_t col = c0 + j;
+                    int64_t lpos = -1;
+                    if (col < valid_tokens) {
+                        const int32_t b_idx = col / ratio;
+                        const int32_t b_id = blkUb.GetValue(b_idx);
+                        if (b_id >= 0) lpos = static_cast<int64_t>(b_id) * ratio + (col - b_idx * ratio);
+                    } else {
+                        const int32_t toff = col - valid_tokens;
+                        if (toff >= 0 && toff < tail_count) lpos = tail_start + toff;
+                    }
+                    if (lpos >= 0 && lpos < max_valid) {
+                        outUb.SetValue(j, static_cast<int32_t>(read_idx(table_gm, table_is_i64, table_row_off + lpos)));
+                    } else {
+                        outUb.SetValue(j, -1);
+                    }
+                }
+            }
+        } else {
+            // ratio == 1 direct lookup
+            if (!idx_is_i64) {
+                DataCopyExtParams cp{1, static_cast<uint32_t>(cur * 4), 0, 0, 0};
+                DataCopyPad(in32Ub, gIdx32[static_cast<int64_t>(r) * idx_stride0 + c0], cp, pad32);
+            } else {
+                DataCopyExtParams cp{1, static_cast<uint32_t>(cur * 8), 0, 0, 0};
+                DataCopyPad(in64Ub, gIdx64[static_cast<int64_t>(r) * idx_stride0 + c0], cp, pad64);
+            }
+            SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+            WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+            const int64_t max_valid = (seq_len < table_cols) ? seq_len : table_cols;
+            for (int32_t j = 0; j < cur; ++j) {
+                const int64_t lpos = idx_is_i64 ? in64Ub.GetValue(j) : static_cast<int64_t>(in32Ub.GetValue(j));
+                if (lpos >= 0 && lpos < max_valid) {
+                    outUb.SetValue(j, static_cast<int32_t>(read_idx(table_gm, table_is_i64, table_row_off + lpos)));
+                } else {
+                    outUb.SetValue(j, -1);
+                }
+            }
+        }
+
+        SetFlag<HardEvent::S_MTE3>(EVENT_ID1);
+        WaitFlag<HardEvent::S_MTE3>(EVENT_ID1);
+        DataCopyExtParams ocp{1, static_cast<uint32_t>(cur * 4), 0, 0, 0};
+        DataCopyPad(gOut[static_cast<int64_t>(r) * out_cols + c0], outUb, ocp);
+        SetFlag<HardEvent::MTE3_S>(EVENT_ID1);
+        SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+        WaitFlag<HardEvent::MTE3_S>(EVENT_ID1);
+        WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+    }
+}
+
+}  // namespace
+
+extern "C" aclError cce_launch_qsa_index_q_norm_rope_store(
+    const void *qk,
+    void *q_out,
+    const void *weight,
+    const void *cos_sin_cache,
+    int cos_sin_is_fp32,
+    const int32_t *axis_map,
+    const void *positions,
+    int pos_is_i64,
+    int64_t pos_stride0,
+    int num_axes,
+    const void *cache_loc,
+    int loc_is_i64,
+    void *key_state_buffer,
+    int64_t *rope_position_buffer,
+    int tokens,
+    int num_q_heads,
+    int q_heads_padded,
+    int head_dim,
+    int rotary_dim,
+    float eps,
+    int is_neox,
+    aclrtStream stream)
+{
+    const int32_t total = tokens * (q_heads_padded + 1);
+    if (total <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_cores = get_aiv_core_num();
+    const uint32_t grid = aiv_to_grid_arch22(total, max_cores);
+    qsa_index_q_norm_rope_store_arch22_kernel<<<grid, nullptr, stream>>>(
+        reinterpret_cast<uint8_t *>(const_cast<void *>(qk)),
+        reinterpret_cast<uint8_t *>(q_out),
+        reinterpret_cast<uint8_t *>(const_cast<void *>(weight)),
+        reinterpret_cast<uint8_t *>(const_cast<void *>(cos_sin_cache)),
+        cos_sin_is_fp32,
+        reinterpret_cast<uint8_t *>(const_cast<int32_t *>(axis_map)),
+        reinterpret_cast<uint8_t *>(const_cast<void *>(positions)),
+        pos_is_i64, pos_stride0, num_axes,
+        reinterpret_cast<uint8_t *>(const_cast<void *>(cache_loc)),
+        loc_is_i64,
+        reinterpret_cast<uint8_t *>(key_state_buffer),
+        reinterpret_cast<uint8_t *>(rope_position_buffer),
+        tokens, num_q_heads, q_heads_padded, head_dim, rotary_dim, eps, is_neox);
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_qsa_index_k_compress_store(
+    const void *key_state_buffer,
+    const void *group_locs,
+    int gloc_is_i64,
+    const int64_t *rope_position_buffer,
+    const void *cos_sin_cache,
+    int cos_sin_is_fp32,
+    const int32_t *axis_map,
+    const void *weight,
+    const void *write_locs,
+    int wloc_is_i64,
+    void *compressed_k_buffer,
+    int num_groups,
+    int compress_ratio,
+    int head_dim,
+    int rotary_dim,
+    float eps,
+    int is_neox,
+    aclrtStream stream)
+{
+    if (num_groups <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_cores = get_aiv_core_num();
+    const uint32_t grid = aiv_to_grid_arch22(num_groups, max_cores);
+    qsa_index_k_compress_store_arch22_kernel<<<grid, nullptr, stream>>>(
+        reinterpret_cast<uint8_t *>(const_cast<void *>(key_state_buffer)),
+        reinterpret_cast<uint8_t *>(const_cast<void *>(group_locs)),
+        gloc_is_i64,
+        reinterpret_cast<uint8_t *>(const_cast<int64_t *>(rope_position_buffer)),
+        reinterpret_cast<uint8_t *>(const_cast<void *>(cos_sin_cache)),
+        cos_sin_is_fp32,
+        reinterpret_cast<uint8_t *>(const_cast<int32_t *>(axis_map)),
+        reinterpret_cast<uint8_t *>(const_cast<void *>(weight)),
+        reinterpret_cast<uint8_t *>(const_cast<void *>(write_locs)),
+        wloc_is_i64,
+        reinterpret_cast<uint8_t *>(compressed_k_buffer),
+        num_groups, compress_ratio, head_dim, rotary_dim, eps, is_neox);
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_qsa_logical_to_physical(
+    const void *logical_indices,
+    int idx_is_i64,
+    int64_t idx_stride0,
+    const void *token_to_batch_idx,
+    int t2b_is_i64,
+    const void *sequence_lengths,
+    int seqlen_is_i64,
+    const void *table,
+    int table_is_i64,
+    int64_t table_stride0,
+    int table_cols,
+    const void *row_req_pool_indices,
+    int req_is_i64,
+    const void *query_positions,
+    int qpos_is_i64,
+    int32_t *out_slots,
+    int rows,
+    int in_cols,
+    int out_cols,
+    int dense_prefix_limit,
+    int block_compress_ratio,
+    aclrtStream stream)
+{
+    if (rows <= 0 || out_cols <= 0) {
+        return ACL_SUCCESS;
+    }
+    const int32_t c_tiles = (out_cols + kL2PTileCols - 1) / kL2PTileCols;
+    const int64_t total = static_cast<int64_t>(rows) * c_tiles;
+    const uint32_t max_cores = get_aiv_core_num();
+    const uint32_t grid = aiv_to_grid_arch22(total, max_cores);
+    qsa_logical_to_physical_arch22_kernel<<<grid, nullptr, stream>>>(
+        reinterpret_cast<uint8_t *>(const_cast<void *>(logical_indices)),
+        idx_is_i64, idx_stride0,
+        reinterpret_cast<uint8_t *>(const_cast<void *>(token_to_batch_idx)),
+        t2b_is_i64,
+        reinterpret_cast<uint8_t *>(const_cast<void *>(sequence_lengths)),
+        seqlen_is_i64,
+        reinterpret_cast<uint8_t *>(const_cast<void *>(table)),
+        table_is_i64, table_stride0, table_cols,
+        reinterpret_cast<uint8_t *>(const_cast<void *>(row_req_pool_indices)),
+        req_is_i64,
+        reinterpret_cast<uint8_t *>(const_cast<void *>(query_positions)),
+        qpos_is_i64,
+        reinterpret_cast<uint8_t *>(out_slots),
+        rows, in_cols, out_cols, dense_prefix_limit, block_compress_ratio);
+    return ACL_SUCCESS;
+}

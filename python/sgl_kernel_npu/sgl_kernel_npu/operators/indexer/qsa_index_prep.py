@@ -63,12 +63,12 @@ def _apply_mrope_torch(
 @register_impl(
     "indexer.qsa_index_q_norm_rope_store",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 @register_impl(
     "indexer.qsa_index_q_norm_rope_store",
     "auto",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _q_norm_rope_store_cce(
     qk,
@@ -136,11 +136,6 @@ def _q_norm_rope_store_cce(
     )
 
 
-@register_impl(
-    "indexer.qsa_index_q_norm_rope_store",
-    "auto",
-    supported_generations={Generation.ARCH22},
-)
 @register_impl(
     "indexer.qsa_index_q_norm_rope_store",
     "torch_native",
@@ -229,12 +224,12 @@ def qsa_index_q_norm_rope_store(
 @register_impl(
     "indexer.qsa_index_k_compress_store",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 @register_impl(
     "indexer.qsa_index_k_compress_store",
     "auto",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _k_compress_store_cce(
     key_state_buffer,
@@ -294,11 +289,6 @@ def _k_compress_store_cce(
     )
 
 
-@register_impl(
-    "indexer.qsa_index_k_compress_store",
-    "auto",
-    supported_generations={Generation.ARCH22},
-)
 @register_impl(
     "indexer.qsa_index_k_compress_store",
     "torch_native",

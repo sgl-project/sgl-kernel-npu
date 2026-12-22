@@ -165,7 +165,7 @@ def _grouped_gemma_rmsnorm_auto_arch35(x, weight, group_size, eps, out=None):
 @register_impl(
     "norm.grouped_gemma_rmsnorm",
     "cce",
-    supported_generations={Generation.ARCH35},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _grouped_gemma_rmsnorm_cce(x, weight, group_size, eps, out=None):
     if not _cce_rmsnorm_available():
@@ -212,6 +212,14 @@ def _grouped_gemma_rmsnorm_tilelang(x, weight, group_size, eps, out=None):
     "auto",
     supported_generations={Generation.ARCH22},
 )
+def _grouped_gemma_rmsnorm_auto_arch22(x, weight, group_size, eps, out=None):
+    effective_group_size = x.shape[-1] if group_size is None else group_size
+    num_groups = x.numel() // effective_group_size if effective_group_size > 0 else 0
+    if num_groups <= 8 and _can_run_cce_rmsnorm(effective_group_size):
+        return _grouped_gemma_rmsnorm_cce(x, weight, group_size, eps, out=out)
+    return _triton_impl(x, weight, group_size, eps, out=out)
+
+
 @register_impl(
     "norm.grouped_gemma_rmsnorm",
     "triton",
