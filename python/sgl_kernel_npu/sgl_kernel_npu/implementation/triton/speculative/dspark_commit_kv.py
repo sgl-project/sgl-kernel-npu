@@ -70,13 +70,14 @@ def _commit_kv_quant_kernel(
     base = (row * 3 + stage) * 512
     group = tl.arange(0, 8)
     channel = tl.arange(0, 64)
-    offset = group[:, None] * 64 + channel[None, :]
-    valid = active[:, None, None] & (group[None, :, None] < 7)
-    x = tl.load(Kv + base[:, None, None] + offset[None, :, :], valid, 0.0).to(
-        tl.float32
-    )
-    g = tl.load(Gamma + stage * 512 + offset, group[:, None] < 7, 0.0).to(tl.float32)
-    norm = (x * inv[:, None, None] * g[None, :, :]).to(tl.bfloat16).to(tl.float32)
+    # Keep slot-dependent NoPE memory masks two-dimensional on Ascend 950.
+    # Reshape only the normalized values for the per-group reduction.
+    dim = tl.arange(0, 512)
+    valid = active[:, None] & (dim[None, :] < 448)
+    x = tl.load(Kv + base[:, None] + dim[None, :], valid, 0.0).to(tl.float32)
+    g = tl.load(Gamma + stage * 512 + dim, dim < 448, 0.0).to(tl.float32)
+    norm = (x * inv[:, None] * g[None, :]).to(tl.bfloat16).to(tl.float32)
+    norm = tl.reshape(norm, (BLOCK, 8, 64))
     # The V4 epilog uses the smallest power of two covering amax/448,
     # with a 2^-22 floor even for empty groups.
     amax = tl.max(tl.abs(norm), axis=2)
@@ -86,8 +87,8 @@ def _commit_kv_quant_kernel(
     # Preserve the trailing 18 padding bytes and all unrelated ring rows.
     dst = slot * 608
     tl.store(
-        ring + dst[:, None, None] + 128 + offset[None, :, :],
-        fp8.to(tl.uint8, bitcast=True),
+        ring + dst[:, None] + 128 + dim[None, :],
+        tl.reshape(fp8, (BLOCK, 512)).to(tl.uint8, bitcast=True),
         valid,
     )
     bf = ring.to(tl.pointer_type(tl.bfloat16))
@@ -142,8 +143,8 @@ def dspark_commit_kv(x, weight, weight_scale, gamma, cos, sin, slots, caches, ep
         ).view(rows, 3, 512)
         # RSTD is independent of gamma. Each stage applies its own gamma below.
         _, rstd = torch_npu.npu_rms_norm(kv, gamma[0], eps)
-        # A single row avoids rank-3 mask layout failures in the Ascend 950 compiler.
-        block = 1
+        # Keep the live quantization tile bounded at 4 x 8 x 64 values.
+        block = 4
         _commit_kv_quant_kernel[(3 * triton.cdiv(rows, block),)](
             kv,
             rstd,
