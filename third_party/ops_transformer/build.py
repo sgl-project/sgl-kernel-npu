@@ -336,7 +336,7 @@ def _isolate_megamoe(source):
 
     for path in sorted(op.rglob("*"), key=lambda path: len(path.parts), reverse=True):
         if path.is_file() and (
-            path.suffix in (".cpp", ".h", ".py", ".json", ".ini")
+            path.suffix in (".cpp", ".h", ".hpp", ".py", ".json", ".ini")
             or path.name == "CMakeLists.txt"
         ):
             path.write_text(rename(path.read_text(encoding="utf-8")), encoding="utf-8")
