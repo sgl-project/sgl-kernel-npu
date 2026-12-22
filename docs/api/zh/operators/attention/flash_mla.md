@@ -13,7 +13,7 @@
 
 ## 函数原型
 
-默认 `auto` 在 CANN 9.2.0、arch35 上选择 `cann_ops_transformers_cann920`。
+默认 `auto` 在 arch35 的 CANN 9.2.x 或 9.3.x 上选择 `cann_ops_transformers_cann920`。
 
 ```python
 from sgl_kernel_npu.operators.attention import flash_mla
@@ -95,7 +95,7 @@ $$
 
 ## cann_ops_transformers_cann920 后端
 
-需要 CANN 9.2.0，并安装包含 Flash MLA 算子的 sgl-kernel-npu wheel。首次调用可能编译适配代码，请保留 C++ 编译环境。
+需要 CANN 9.2.x 或 9.3.x，并安装包含 Flash MLA 算子的 sgl-kernel-npu wheel。首次调用可能编译适配代码，请保留 C++ 编译环境。
 
 支持参数表中的布局、sink logit 和模式 0/3/4。调用前应准备好符合布局要求的缓存，以及有效的页表、序列长度和 metadata。
 

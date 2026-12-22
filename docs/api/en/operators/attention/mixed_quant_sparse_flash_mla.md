@@ -2,7 +2,7 @@
 
 ## Hardware support
 
-| Implementation | ARCH22 / A3 | ARCH35 / A5 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | unsupported | supported |
 | `ops_transformers_cann910` | unsupported | supported |
@@ -18,11 +18,11 @@ def mixed_quant_sparse_flash_mla(q, *, quant_mode=1, rope_head_dim=64, cmp_ratio
     ...
 ```
 
-`auto` selects the initialized SDK production path: original bindings on CANN 9.1, released bindings on CANN 9.2. Execution failures never trigger another backend.
+`auto` uses the original bindings on CANN 9.1 and the bundled `cann_ops_transformers_cann920` on CANN 9.2.x and 9.3.x. Execution failures propagate to the caller.
 
 ## Description
 
-A5 only. The migrated layout has 448 NoPE and 64 RoPE features. Reader and writer must use the same SDK-selected packing.
+arch35 only. The migrated layout has 448 NoPE and 64 RoPE features. Reader and writer must use the same SDK-selected packing.
 
 Dequantize each 64-value NoPE group as `K = payload × scale`, concatenate the unquantized RoPE tail, then apply sparse attention. CANN 9.1 rows are 640 bytes with E8M0 scales; released rows are 608 bytes with BF16 scales.
 
@@ -35,7 +35,7 @@ Dequantize each 64-value NoPE group as `K = payload × scale`, concatenate the u
 | rope_head_dim | int | 64 | 64 RoPE features in the migrated mixed-quant layout |
 | cmp_ratio | int | 1 | Compression ratio for compressed-KV visibility |
 | softmax_scale | float | 1.0 | Multiplier on QK logits before softmax |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. |
 
 ### Keyword arguments
 
@@ -65,7 +65,7 @@ Dequantize each 64-value NoPE group as `K = payload × scale`, concatenate the u
 
 ## cann_ops_transformers_cann920
 
-Uses the CANN 9.2 binding and rejects a different initialized SDK. `auto` dispatches by the cached SDK version. A5 KV reader/writer formats are derived from the same version before allocation; each operator requires only its own binding.
+CANN 9.2.x and 9.3.x use the same bundled DSV4 binding and 608-byte packed KV format on arch35.
 
 ## ops_transformers_cann910
 
@@ -92,7 +92,7 @@ kw = dict(cu_seqlens_q=i32([0, 1]), seqused_ori_kv=i32([1]),
           ori_block_table=i32([[0]]), layout_q="TND", layout_kv="PA_BBND",
           ori_mask_mode=4, cmp_mask_mode=3, cmp_ratio=1)
 from sgl_kernel_npu.operators.mem_cache import get_npu_kv_quant_path, kv_compress_epilog
-path = get_npu_kv_quant_path()  # A5 only.
+path = get_npu_kv_quant_path()  # arch35 only.
 cache = torch.empty(1, 128, 1, path.packed_dim(448, 64), device="npu", dtype=torch.uint8)
 kv_compress_epilog(cache, q[:, 0], i32([0]), impl="auto")
 kw.update(quant_mode=1, rope_head_dim=64)

@@ -12,7 +12,7 @@
 
 ## 函数原型
 
-默认 `auto` 在 CANN 9.2.0、arch35 上选择 `cann_ops_transformers_cann920`。
+在 arch35 上，CANN 9.2.x 和 9.3.x 的 `auto` 均选择随包提供的 `cann_ops_transformers_cann920`。
 
 ```python
 from sgl_kernel_npu.operators.attention import flash_mla_metadata
@@ -70,7 +70,7 @@ def flash_mla_metadata(
 
 ## cann_ops_transformers_cann920 后端
 
-需要 CANN 9.2.0，并安装包含 Flash MLA 和 metadata 算子的 sgl-kernel-npu wheel。首次调用可能编译适配代码，请保留 C++ 编译环境。
+需要 CANN 9.2.x 或 9.3.x，并安装包含 Flash MLA 和 metadata 算子的 sgl-kernel-npu wheel。首次调用可能编译适配代码，请保留 C++ 编译环境。
 
 ## 调用示例
 

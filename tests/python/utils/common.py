@@ -129,3 +129,44 @@ def triton_at_least(major, minor):
 def skip_unless_triton_at_least(major, minor, reason):
     """Pytest skip mark for cases that need a newer Triton-Ascend."""
     return pytest.mark.skipif(not triton_at_least(major, minor), reason=reason)
+
+
+def _tilelang_ready_for_active_generation(expected_generation):
+    """Return True when the active NPU matches ``expected_generation`` and its TileLang backend is ready."""
+    from sgl_kernel_npu.operators.utils.generation import get_hardware
+    from sgl_kernel_npu.operators.utils.tilelang_utils import (
+        tilelang_available_for_generation,
+    )
+
+    try:
+        active_generation = get_hardware().generation
+    except Exception:
+        return False
+    return (
+        active_generation is expected_generation
+        and tilelang_available_for_generation(expected_generation)
+    )
+
+
+def skip_unless_tilelang_available(
+    reason="Requires Ascend 950 (arch35) TileLang-Ascend with CANN 9.2+ toolchain",
+):
+    """Pytest skip mark for cases requiring the arch35 TileLang-Ascend backend."""
+    from sgl_kernel_npu.operators.utils.generation import Generation
+
+    return pytest.mark.skipif(
+        not _tilelang_ready_for_active_generation(Generation.ARCH35),
+        reason=reason,
+    )
+
+
+def skip_unless_tilelang_npuir_available(
+    reason='Requires Ascend 910B/A2/A3 (arch22) tilelang-mlir-ascend (target="npuir")',
+):
+    """Pytest skip mark for cases requiring the arch22 TileLang NPUIR backend."""
+    from sgl_kernel_npu.operators.utils.generation import Generation
+
+    return pytest.mark.skipif(
+        not _tilelang_ready_for_active_generation(Generation.ARCH22),
+        reason=reason,
+    )

@@ -47,7 +47,7 @@ from cannbotdsl.ops.arch import (
     is_aiv,
 )
 from cannbotdsl.ops.matmul import matmul as dsl_matmul
-from cannbotdsl.ops.memcpy import copy_options, mem_copy, relu
+from cannbotdsl.ops.memcpy import copy_options, mem_copy
 from cannbotdsl.ops.sync import (
     PIPE,
     cube_sync_all,
@@ -63,13 +63,30 @@ from cannbotdsl.ops.sync import (
     vec_sync_wait,
 )
 from cannbotdsl.ring_buffer import RingBuffer, make_ring_buffer
-from cannbotdsl.tensor import (
-    make_layout,
-    make_pointer,
-    make_tensor,
-    reinterpret,
-    tile_slice,
-)
+from cannbotdsl.tensor import make_layout, make_pointer, make_tensor, tile_slice
+
+try:
+    from cannbotdsl.ops.memcpy import relu
+except ImportError:
+    relu = Tensor.relu
+
+try:
+    from cannbotdsl.tensor import from_tensor as reinterpret
+except ImportError:
+    from cannbotdsl.tensor import reinterpret
+
+if hasattr(rr, "vstore_unalign_begin"):
+    _squeeze_store_begin = rr.vstore_unalign_begin
+
+    def _squeeze_store(tensor, offset, src, cursor, *, mask):
+        squeezed = rr.vsqueeze_and_storeunalign_init(src, mask=mask)
+        rr.vsqueeze_and_storeunalign(tensor, offset, squeezed, cursor)
+
+else:
+    _squeeze_store_begin = rr.vsqueeze_and_storeunalign_init
+    _squeeze_store = rr.vsqueeze_and_storeunalign
+
+_vunsqueeze = getattr(rr, "vunsqueeze", None) or rr.vsqueeze
 
 # Group six N1=32 query rows into an M192 tile; N1=64 uses four rows.
 QUERY_TILE_ROWS = 6
@@ -683,27 +700,21 @@ class QliRawTopKSelector:
 
     @jit
     def _collect_threshold_indices_vf(self, sort_key, valid_len, tmp_idx, kth):
-        ureg = rr.vstore_unalign_begin(tmp_idx)
+        ureg = _squeeze_store_begin(tmp_idx)
         valid_chunk_count = (valid_len + 127) // 128
         for chunk in dsl_range(valid_chunk_count, unroll=1):
             valid_count = valid_len - chunk * 128
             mask16 = rr.update_mask(valid_count, elem_bits=16)[0]
             keys = rr.vload(sort_key, chunk * 128)
             idx = rr.varange(chunk * 128, dtypes.uint16)
-            sq = rr.vsqueeze_and_storeunalign_init(
-                idx, mask=rr.vgt(keys, kth, mask=mask16)
-            )
-            rr.vsqueeze_and_storeunalign(tmp_idx, 0, sq, ureg)
+            _squeeze_store(tmp_idx, 0, idx, ureg, mask=rr.vgt(keys, kth, mask=mask16))
         for chunk in dsl_range(valid_chunk_count, unroll=1):
             valid_count = valid_len - chunk * 128
             mask16 = rr.update_mask(valid_count, elem_bits=16)[0]
             keys = rr.vload(sort_key, chunk * 128)
             idx = rr.varange(chunk * 128, dtypes.uint16)
-            sq = rr.vsqueeze_and_storeunalign_init(
-                idx, mask=rr.veq(keys, kth, mask=mask16)
-            )
-            rr.vsqueeze_and_storeunalign(tmp_idx, 0, sq, ureg)
-        rr.vstore_unalign_post(tmp_idx, 0, ureg)
+            _squeeze_store(tmp_idx, 0, idx, ureg, mask=rr.veq(keys, kth, mask=mask16))
+        rr.vsqueeze_and_storeunalign_finalize(tmp_idx, 0, ureg)
 
     @jit
     def _emit_indices_only_vf(self, tmp, out, output_valid_count, index_base):
@@ -1833,16 +1844,13 @@ class QliRawTopKSelector:
     @jit
     def _byte_compact(self, sort_key, valid_len, output, kth):
         with vf(mode="simd"):
-            cursor = rr.vstore_unalign_begin(output)
+            cursor = _squeeze_store_begin(output)
             for chunk in dsl_range((valid_len + 127) // 128):
                 m = rr.update_mask(valid_len - chunk * 128, elem_bits=16)[0]
                 idx = rr.varange(chunk * 128, dtypes.uint16)
                 keys = rr.vload_unpack(sort_key, chunk * 128, unpack_mode="unpack2")
-                selected = rr.vsqueeze_and_storeunalign_init(
-                    idx, mask=rr.vges(keys, kth, mask=m)
-                )
-                rr.vsqueeze_and_storeunalign(output, 0, selected, cursor)
-            rr.vstore_unalign_post(output, 0, cursor)
+                _squeeze_store(output, 0, idx, cursor, mask=rr.vges(keys, kth, mask=m))
+            rr.vsqueeze_and_storeunalign_finalize(output, 0, cursor)
             rr.vmem_bar("vst_vld")
 
     @jit
@@ -1857,28 +1865,26 @@ class QliRawTopKSelector:
         else:
             self._byte_compact(sort_key, valid_len, candidates, kth)
             with vf(mode="simd"):
-                cursor = rr.vstore_unalign_begin(tmp_idx)
+                cursor = _squeeze_store_begin(tmp_idx)
                 for chunk in dsl_range((retained + 127) // 128):
                     m = rr.update_mask(retained - chunk * 128, elem_bits=16)[0]
                     idx = rr.vload(candidates, chunk * 128)
                     keys = rr.vreinterpret_lanes(
                         rr.vgather(sort_key, idx, mask=m), dtypes.uint16
                     )
-                    selected = rr.vsqueeze_and_storeunalign_init(
-                        idx, mask=rr.vgts(keys, kth, mask=m)
+                    _squeeze_store(
+                        tmp_idx, 0, idx, cursor, mask=rr.vgts(keys, kth, mask=m)
                     )
-                    rr.vsqueeze_and_storeunalign(tmp_idx, 0, selected, cursor)
                 for chunk in dsl_range((retained + 127) // 128):
                     m = rr.update_mask(retained - chunk * 128, elem_bits=16)[0]
                     idx = rr.vload(candidates, chunk * 128)
                     keys = rr.vreinterpret_lanes(
                         rr.vgather(sort_key, idx, mask=m), dtypes.uint16
                     )
-                    selected = rr.vsqueeze_and_storeunalign_init(
-                        idx, mask=rr.veqs(keys, kth, mask=m)
+                    _squeeze_store(
+                        tmp_idx, 0, idx, cursor, mask=rr.veqs(keys, kth, mask=m)
                     )
-                    rr.vsqueeze_and_storeunalign(tmp_idx, 0, selected, cursor)
-                rr.vstore_unalign_post(tmp_idx, 0, cursor)
+                rr.vsqueeze_and_storeunalign_finalize(tmp_idx, 0, cursor)
                 rr.vmem_bar("vst_vld")
 
     @jit
@@ -1921,7 +1927,7 @@ class QliRawTopKSelector:
                             rr.vgather(cached, idx, mask=m16), dtypes.uint16
                         )
                         over = rr.veqs(code, 255, mask=m16)
-                        prefix = rr.vsqueeze(over, dtypes.uint16)
+                        prefix = _vunsqueeze(over, dtypes.uint16)
                         position = rr.vadd(prefix, offset, mask=m16)
                         exact = rr.vgather(overflow_cache, position, mask=over)
                         keys16 = rr.vselect(
@@ -3314,7 +3320,7 @@ class QliVector:
         )
         byte_mask = rr.update_mask(valid_count, elem_bits=16)[0]
         byte_over = rr.veqs(key_high, 255, mask=byte_mask)
-        byte_prefix = rr.vsqueeze(byte_over, dtypes.uint16)
+        byte_prefix = _vunsqueeze(byte_over, dtypes.uint16)
         byte_pos = rr.vadd(byte_used, byte_prefix, mask=mask16)
         byte_keep = rr.mask_and(
             byte_over, rr.vlts(byte_pos, 512, mask=mask16), exec_mask=mask16
@@ -4405,16 +4411,17 @@ class TopKSelectPreprocessor:
     # 在当前 VF 内过滤一组输入并压缩相对位置；调用方保留分组和同步边界。
     @jit
     def _filter_group_vf(self, source, start, count, threshold, position_base):
-        cursor = rr.vstore_unalign_begin(self.hits_positions)
+        cursor = _squeeze_store_begin(self.hits_positions)
         for chunk in dsl_range((count + 127) // 128, unroll=1):
             mask = rr.update_mask(count - chunk * 128, elem_bits=16)[0]
             keep = rr.vgt(rr.vload(source, start + chunk * 128), threshold, mask=mask)
             positions = rr.varange(chunk * 128, dtypes.uint16)
-            packed = rr.vsqueeze_and_storeunalign_init(positions, mask=keep)
-            rr.vsqueeze_and_storeunalign(
-                self.hits_positions, position_base, packed, cursor
+            _squeeze_store(
+                self.hits_positions, position_base, positions, cursor, mask=keep
             )
-        rr.vstore_unalign_post(self.hits_positions, position_base, cursor)
+        rr.vsqueeze_and_storeunalign_finalize(
+            self.hits_positions, position_base, cursor
+        )
 
     # 从 GM 加载当前 trunk 到预处理缓冲区。
     @jit
@@ -5342,18 +5349,21 @@ class StreamingLdTopK:
                 with vf(mode="simd"):
                     mask = rr.update_mask(128, elem_bits=16)[0]
                     threshold = rr.vdup(rr.vload(self.thresholds, row * 16), mask=mask)
-                    cursor = rr.vstore_unalign_begin(self.packed)
+                    cursor = _squeeze_store_begin(self.packed)
                     for c in dsl_range(32, unroll=1):
                         keep = rr.vgt(
                             rr.vload(source, row * STREAM_PAGE_TOKENS + c * 128),
                             threshold,
                             mask=mask,
                         )
-                        packed = rr.vsqueeze_and_storeunalign_init(
-                            rr.varange(c * 128, dtypes.uint16), mask=keep
+                        _squeeze_store(
+                            self.packed,
+                            0,
+                            rr.varange(c * 128, dtypes.uint16),
+                            cursor,
+                            mask=keep,
                         )
-                        rr.vsqueeze_and_storeunalign(self.packed, 0, packed, cursor)
-                    rr.vstore_unalign_post(self.packed, 0, cursor)
+                    rr.vsqueeze_and_storeunalign_finalize(self.packed, 0, cursor)
                     rr.vmem_bar("vst_vld")
                 vec_sync_notify(PIPE.V, PIPE.S, 6)
                 vec_sync_wait(PIPE.V, PIPE.S, 6)

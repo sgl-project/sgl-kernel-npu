@@ -1,4 +1,4 @@
-"""CANN 9.2.0 LightningIndexerV2Metadata interface."""
+"""Bundled LightningIndexerV2Metadata interface."""
 
 from ..utils.cann import detect_cann_version
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
@@ -18,8 +18,8 @@ def _binding():
 @register_impl("indexer.lightning_indexer_v2_metadata", "auto")
 @register_impl("indexer.lightning_indexer_v2_metadata", "cann_ops_transformers_cann920")
 def _cann_impl(*args, **kwargs):
-    if detect_cann_version() != "9.2.0":
-        raise RuntimeError("lightning_indexer_v2_metadata requires CANN 9.2.0")
+    if not detect_cann_version().startswith(("9.2.", "9.3.")):
+        raise RuntimeError("lightning_indexer_v2_metadata requires CANN 9.2.x or 9.3.x")
     return _binding()(*args, **kwargs)
 
 
@@ -46,7 +46,7 @@ def lightning_indexer_v2_metadata(
 ):
     """Build a 1D int32 schedule for lightning_indexer_v2.
 
-    The default auto implementation uses bundled CANN 9.2.0 operators.
+    On CANN 9.2.x and 9.3.x, auto uses the bundled ops-transformer binding.
     The main operator requires this schedule on arch35. On arch22 it is
     optional and enables the fast path for eligible non-candidate calls.
 
