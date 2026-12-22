@@ -195,9 +195,7 @@ def stage_python(wheel, item, package):
     # Older releases can opt in per profile when a bundled binding may coexist
     # with a system cann_ops_transformer package in the same process.
     version = tuple(map(int, item["cann_version"].split(".")))
-    isolate_bindings = version >= (9, 3, 0) or bool(
-        item.get("isolate_bindings", False)
-    )
+    isolate_bindings = version >= (9, 3, 0) or bool(item.get("isolate_bindings", False))
     namespaces = {upstream_package, "cann_ops_transformer"}
     alternatives = "|".join(map(re.escape, sorted(namespaces)))
     pattern = r"(?m)^(\s*(?:from|import)\s+)(?:" + alternatives + r")(?=[.\s])"
