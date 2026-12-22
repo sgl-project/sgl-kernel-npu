@@ -11,7 +11,9 @@ from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
-# Per-rank K and V each have width 256 with TP8 or TP16 and attention DP2.
+# Width 256 matches the per-rank K/V width reported for Qwen4-35B-A3B
+# with TP8 or TP16 and attention DP2. Width 512 is a synthetic operator
+# test case with no assumed TP configuration.
 perf_shape = [(32, 256), (128, 256), (32, 512), (128, 512)]
 
 
@@ -26,10 +28,10 @@ def generate_data(shape, pair):
 @pytest.mark.parametrize(
     "shape",
     [
-        pytest.param((32, 256), id="32x256-bf16"),
-        pytest.param((128, 256), id="128x256-bf16"),
-        pytest.param((32, 512), id="32x512-bf16"),
-        pytest.param((128, 512), id="128x512-bf16"),
+        pytest.param((32, 256), id="qwen4-35b-a3b-tp8-or-tp16-attndp2-32x256-bf16"),
+        pytest.param((128, 256), id="qwen4-35b-a3b-tp8-or-tp16-attndp2-128x256-bf16"),
+        pytest.param((32, 512), id="qwen4-compressed-kv-32x512-bf16"),
+        pytest.param((128, 512), id="qwen4-compressed-kv-128x512-bf16"),
     ],
 )
 @pytest.mark.parametrize(
