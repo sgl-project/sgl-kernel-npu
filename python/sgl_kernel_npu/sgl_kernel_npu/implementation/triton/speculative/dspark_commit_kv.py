@@ -142,8 +142,8 @@ def dspark_commit_kv(x, weight, weight_scale, gamma, cos, sin, slots, caches, ep
         ).view(rows, 3, 512)
         # RSTD is independent of gamma. Each stage applies its own gamma below.
         _, rstd = torch_npu.npu_rms_norm(kv, gamma[0], eps)
-        # Keep the live quantization tile bounded at 4 x 8 x 64 values.
-        block = 4
+        # A single row avoids rank-3 mask layout failures in the Ascend 950 compiler.
+        block = 1
         _commit_kv_quant_kernel[(3 * triton.cdiv(rows, block),)](
             kv,
             rstd,
