@@ -21,7 +21,6 @@ on:
       - "scripts/run_kernel_tests.sh"
       - "scripts/install_tilelang.sh"
       - "scripts/smoke_test_tilelang_add.py"
-      - "third_party/pto-isa/**"
       - "third_party/catlass/**"
       - ".gitmodules"
       - ".github/workflows/pr-test-kernels.yml"
@@ -122,7 +121,7 @@ jobs:
                   if not raw_path:
                       continue
                   path = os.fsdecode(raw_path)
-                  if path.startswith(("csrc/deepep/", "tests/python/sgl_kernel_npu/")):
+                  if path.startswith("csrc/deepep/"):
                       continue
                   group = next(
                       (group for group, directory in directories.items()

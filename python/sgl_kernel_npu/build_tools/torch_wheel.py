@@ -24,13 +24,6 @@ def stage_runtime(vendor, package, source_root=PROJECT_ROOT, arch_version="2201"
             "lib", "_cann", "__pycache__", "*.pyc", "*.so", "*.egg-info"
         ),
     )
-    from build_tools.target_provider import stage_target_providers
-
-    stage_target_providers(
-        source_root / "python/sgl_kernel_npu",
-        package.parent,
-        architecture(arch_version, source_root)["provider"],
-    )
     shutil.copy2(source_root / "config.ini", package / "config.ini")
     # This is the expanded vendor, not the installer and not SDK libraries.
     if vendor is not None:
