@@ -13,11 +13,25 @@ _hc_mix_triton_fn = None
 _hc_mix_torch_fn = None
 SUPPORTS_GENERAL_SHAPES = True
 
-CCE_DECODE_MAX_ROWS = 0
+CCE_DECODE_MAX_ROWS = 1
+CCE_DECODE_MAX_ROWS_64AIV = 4
 CCE_MAX_LOWRANK = 512
 CCE_MIN_HS = 64
 CCE_MAX_HS = 8192
 CCE_HS_ALIGNMENT = 64
+
+
+def _cce_decode_max_rows(x: torch.Tensor) -> int:
+    try:
+        from ...implementation.utils.device_utils import (
+            device_index_of,
+            get_npu_core_counts,
+        )
+
+        _, aiv = get_npu_core_counts(device_index_of(x))
+        return CCE_DECODE_MAX_ROWS_64AIV if aiv >= 64 else CCE_DECODE_MAX_ROWS
+    except Exception:
+        return CCE_DECODE_MAX_ROWS
 
 
 def _cce_mix_available() -> bool:
@@ -36,7 +50,7 @@ def _can_run_cce_mix_decode(x, down, up, hc, hs, return_extra_rows: int = 0) -> 
     width = hc * hs
     lowrank = up.shape[1]
     return (
-        rows <= CCE_DECODE_MAX_ROWS
+        rows <= _cce_decode_max_rows(x)
         and (width % 128) == 0
         and (hs % 32) == 0
         and (lowrank % 64) == 0

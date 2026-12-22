@@ -23,7 +23,8 @@ inline uint32_t get_aiv_core_num()
 }
 
 constexpr int kHeadDim = 128;
-constexpr int kStripRows = 32;  // 4 strips per [128, 128] state
+constexpr int kStripRowsFp32 = 64;   // 2 half-head 32 KB strips for FP32 SSM state
+constexpr int kStripRowsBf16 = 128;  // 1 full-head 32 KB transfer for BF16 SSM state
 
 // ============================================================================
 // Pure FP32 scalar helpers (zero libm dependency, < 1e-7 relative error)
@@ -197,10 +198,10 @@ __simd_vf__ inline void conv1d_silu_vf(
     vsts(acc1, dst_ub + 64, 0, __cce_simd::NORM_B32, m);
 }
 
-template <bool SsmIsFp32>
+template <bool SsmIsFp32, int NumRows>
 __simd_vf__ inline void delta_strip_vf(
-    __ubuf__ void *s_in_ub,    // [kStripRows, 128] BF16 or FP32
-    __ubuf__ void *s_out_ub,   // [kStripRows, 128] BF16 or FP32
+    __ubuf__ void *s_in_ub,    // [NumRows, 128] BF16 or FP32
+    __ubuf__ void *s_out_ub,   // [NumRows, 128] BF16 or FP32
     __ubuf__ float *q_ub,      // [128] FP32 (already l2norm * scale)
     __ubuf__ float *k_ub,      // [128] FP32 (already l2norm)
     __ubuf__ float *v_ub,      // [128] FP32
@@ -219,7 +220,7 @@ __simd_vf__ inline void delta_strip_vf(
     vbr(beta_v, beta);
 
 #pragma unroll 1
-    for (int r = 0; r < kStripRows; r += 2) {
+    for (int r = 0; r < NumRows; r += 2) {
         const int off0 = r * kHeadDim;
         const int off1 = (r + 1) * kHeadDim;
         vector_f32 s00, s01, s10, s11;
@@ -400,6 +401,64 @@ __simd_vf__ inline void zero_out_bf16_vf(__ubuf__ bfloat16_t *out_ub)
     vsts(zb, out_ub + 64, 0, __cce_simd::PK_B32, m);
 }
 
+[aicore] inline void issue_v_conv_load_helper(
+    __ubuf__ bfloat16_t *conv_s_dst,
+    __ubuf__ bfloat16_t *conv_w_dst,
+    __ubuf__ void *conv_b_dst,
+    __ubuf__ bfloat16_t *z_dst,
+    __ubuf__ void *nw_dst,
+    __gm__ bfloat16_t *conv_states_gm,
+    __gm__ bfloat16_t *conv_w_gm,
+    __gm__ bfloat16_t *qkvz_gm,
+    __gm__ void *conv_bias_gm,
+    __gm__ void *norm_w_gm,
+    int64_t cs_base,
+    int64_t qkvz_row,
+    int64_t qkv_dim,
+    int nk,
+    int hv,
+    bool has_bias,
+    int bias_is_fp32,
+    uint32_t bias_bytes,
+    bool has_norm,
+    int nw_per_head,
+    uint32_t nw_bytes)
+{
+    constexpr uint32_t kHeadBf16Bytes = kHeadDim * 2;
+    const int64_t v_ch = static_cast<int64_t>(2 * nk + hv) * kHeadDim;
+    const int64_t z_ch = qkv_dim + static_cast<int64_t>(hv) * kHeadDim;
+    for (int tap = 0; tap < 3; ++tap) {
+        copy_gm_to_ubuf_align_v2(
+            conv_s_dst + tap * kHeadDim, conv_states_gm + cs_base + tap * qkv_dim + v_ch,
+            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            conv_w_dst + tap * kHeadDim, conv_w_gm + tap * qkv_dim + v_ch,
+            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+    }
+    copy_gm_to_ubuf_align_v2(
+        conv_s_dst + 3 * kHeadDim, qkvz_gm + qkvz_row + v_ch,
+        0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+    copy_gm_to_ubuf_align_v2(
+        conv_w_dst + 3 * kHeadDim, conv_w_gm + 3 * qkv_dim + v_ch,
+        0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+    if (has_bias) {
+        copy_gm_to_ubuf_align_v2(
+            reinterpret_cast<__ubuf__ uint8_t *>(conv_b_dst),
+            reinterpret_cast<__gm__ uint8_t *>(conv_bias_gm) + v_ch * (bias_is_fp32 ? 4 : 2),
+            0, 1, bias_bytes, 0, 0, false, 0, 0, 0);
+    }
+    if (has_norm) {
+        copy_gm_to_ubuf_align_v2(
+            z_dst, qkvz_gm + qkvz_row + z_ch, 0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        if (nw_per_head) {
+            copy_gm_to_ubuf_align_v2(
+                reinterpret_cast<__ubuf__ uint8_t *>(nw_dst),
+                reinterpret_cast<__gm__ uint8_t *>(norm_w_gm) + static_cast<int64_t>(hv) * nw_bytes,
+                0, 1, nw_bytes, 0, 0, false, 0, 0, 0);
+        }
+    }
+}
+
 template <bool SsmIsFp32>
 [aicore] inline void run_gdn_decode_body(
     __gm__ bfloat16_t *qkvz_gm,
@@ -436,52 +495,72 @@ template <bool SsmIsFp32>
     const bool has_bias = (conv_bias_gm != nullptr);
     const bool has_norm = (norm_w_gm != nullptr);
 
-    // UB allocation (total ~72 KB << 248 KB):
-    //   conv_s_ub:   1024 B (4 * 128 BF16)
-    //   conv_w_ub:   1024 B (4 * 128 BF16)
-    //   conv_b_ub:    512 B (128 FP32 or BF16)
-    //   q_ub:         512 B (128 FP32)
-    //   k_ub:         512 B (128 FP32)
-    //   v_ub:         512 B (128 FP32)
-    //   o_ub:         512 B (128 FP32)
-    //   nw_ub:        512 B (128 FP32 or BF16)
-    //   z_ub:         256 B (128 BF16)
-    //   out_ub:       256 B (128 BF16)
-    //   s_in_ub[2]:  32 KB (2 * 32 * 128 * 4B max)
-    //   s_out_ub[2]: 32 KB (2 * 32 * 128 * 4B max)
-    __ubuf__ bfloat16_t *conv_s_ub = (__ubuf__ bfloat16_t *)get_imm(0);
-    __ubuf__ bfloat16_t *conv_w_ub = (__ubuf__ bfloat16_t *)get_imm(1024);
-    __ubuf__ void *conv_b_ub = (__ubuf__ void *)get_imm(2048);
-    __ubuf__ float *q_ub = (__ubuf__ float *)get_imm(2560);
-    __ubuf__ float *k_ub = (__ubuf__ float *)get_imm(3072);
-    __ubuf__ float *v_ub = (__ubuf__ float *)get_imm(3584);
-    __ubuf__ float *o_ub = (__ubuf__ float *)get_imm(4096);
-    __ubuf__ void *nw_ub = (__ubuf__ void *)get_imm(4608);
-    __ubuf__ bfloat16_t *z_ub = (__ubuf__ bfloat16_t *)get_imm(5120);
-    __ubuf__ bfloat16_t *out_ub = (__ubuf__ bfloat16_t *)get_imm(5376);
-    constexpr uint32_t kStripMaxBytes = kStripRows * kHeadDim * 4;  // 16 KB
+    // UB allocation (total 144 KB << 248 KB):
+    //   Batched Q + K + ping-pong V[2] conv taps/weights/bias + Z[2] + NW[2]: 16 KB
+    //   s_in_ub[2]:  2 * 32 KB = 64 KB (FULL [128,128] BF16 head or 64-row FP32 half-head!)
+    //   s_out_ub[2]: 2 * 32 KB = 64 KB
+    __ubuf__ bfloat16_t *conv_s_q = (__ubuf__ bfloat16_t *)get_imm(0);
+    __ubuf__ bfloat16_t *conv_w_q = (__ubuf__ bfloat16_t *)get_imm(1024);
+    __ubuf__ void *conv_b_q = (__ubuf__ void *)get_imm(2048);
+    __ubuf__ bfloat16_t *conv_s_k = (__ubuf__ bfloat16_t *)get_imm(2560);
+    __ubuf__ bfloat16_t *conv_w_k = (__ubuf__ bfloat16_t *)get_imm(3584);
+    __ubuf__ void *conv_b_k = (__ubuf__ void *)get_imm(4608);
+    __ubuf__ bfloat16_t *conv_s_v[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(5120),
+        (__ubuf__ bfloat16_t *)get_imm(6144),
+    };
+    __ubuf__ bfloat16_t *conv_w_v[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(7168),
+        (__ubuf__ bfloat16_t *)get_imm(8192),
+    };
+    __ubuf__ void *conv_b_v[2] = {
+        (__ubuf__ void *)get_imm(9216),
+        (__ubuf__ void *)get_imm(9728),
+    };
+    __ubuf__ bfloat16_t *z_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(10240),
+        (__ubuf__ bfloat16_t *)get_imm(10496),
+    };
+    __ubuf__ void *nw_ub[2] = {
+        (__ubuf__ void *)get_imm(10752),
+        (__ubuf__ void *)get_imm(11264),
+    };
+    __ubuf__ float *q_ub = (__ubuf__ float *)get_imm(11776);
+    __ubuf__ float *k_ub = (__ubuf__ float *)get_imm(12288);
+    __ubuf__ float *v_ub[2] = {
+        (__ubuf__ float *)get_imm(12800),
+        (__ubuf__ float *)get_imm(13312),
+    };
+    __ubuf__ float *o_ub[2] = {
+        (__ubuf__ float *)get_imm(13824),
+        (__ubuf__ float *)get_imm(14336),
+    };
+    __ubuf__ bfloat16_t *out_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(14848),
+        (__ubuf__ bfloat16_t *)get_imm(15104),
+    };
+    constexpr uint32_t kSsmSlotBytes = 32768u;  // 32 KB per ping-pong slot
     __ubuf__ void *s_in_ub[2] = {
-        (__ubuf__ void *)get_imm(6144),
-        (__ubuf__ void *)get_imm(6144 + kStripMaxBytes),
+        (__ubuf__ void *)get_imm(16384),
+        (__ubuf__ void *)get_imm(16384 + kSsmSlotBytes),
     };
     __ubuf__ void *s_out_ub[2] = {
-        (__ubuf__ void *)get_imm(6144 + 2 * kStripMaxBytes),
-        (__ubuf__ void *)get_imm(6144 + 3 * kStripMaxBytes),
+        (__ubuf__ void *)get_imm(16384 + 2 * kSsmSlotBytes),
+        (__ubuf__ void *)get_imm(16384 + 3 * kSsmSlotBytes),
     };
 
     constexpr uint32_t kHeadBf16Bytes = kHeadDim * 2;  // 256 B
     const uint32_t bias_bytes = bias_is_fp32 ? (kHeadDim * 4u) : kHeadBf16Bytes;
     const uint32_t nw_bytes = nw_is_fp32 ? (kHeadDim * 4u) : kHeadBf16Bytes;
-    constexpr uint32_t kStripBytes = kStripRows * kHeadDim * (SsmIsFp32 ? 4u : 2u);
-    constexpr int kNumStrips = kHeadDim / kStripRows;  // 4
 
     // Preload shared norm_weight once if shared across heads
     if (has_norm && !nw_per_head) {
         copy_gm_to_ubuf_align_v2(
-            reinterpret_cast<__ubuf__ uint8_t *>(nw_ub),
+            reinterpret_cast<__ubuf__ uint8_t *>(nw_ub[0]),
             reinterpret_cast<__gm__ uint8_t *>(norm_w_gm),
             0, 1, nw_bytes, 0, 0, false, 0, 0, 0);
-        pipe_barrier(PIPE_ALL);
+        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID7);
+        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID7);
     }
 
     for (int tid = cid; tid < total_tasks; tid += ncores) {
@@ -492,211 +571,311 @@ template <bool SsmIsFp32>
             : static_cast<int64_t>(reinterpret_cast<__gm__ int32_t *>(cache_idx_gm)[b]);
 
         if (slot < 0) {
-            zero_out_bf16_vf(out_ub);
+            zero_out_bf16_vf(out_ub[0]);
             set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
             wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
             for (int g = 0; g < g_ratio; ++g) {
                 const int hv = hk * g_ratio + g;
                 copy_ubuf_to_gm_align_v2(
                     out_gm + (static_cast<int64_t>(b) * nv + hv) * kHeadDim,
-                    out_ub, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+                    out_ub[0], 0, 1, kHeadBf16Bytes, 0, 0, 0);
             }
-            pipe_barrier(PIPE_ALL);
+            if (tid + ncores < total_tasks) {
+                pipe_barrier(PIPE_ALL);
+            }
             continue;
         }
 
         const int64_t cs_base = slot * conv_win * qkv_dim;
         const int64_t qkvz_row = static_cast<int64_t>(b) * qkvz_dim;
+        const int64_t q_ch = static_cast<int64_t>(hk) * kHeadDim;
+        const int64_t k_ch = static_cast<int64_t>(nk + hk) * kHeadDim;
 
         // --------------------------------------------------------------------
-        // Stage A: Q Conv1D + SiLU + L2Norm*scale (once per (b, hk))
+        // Batched MTE2 prologue: issue Q + K conv taps + V[0] conv taps first
         // --------------------------------------------------------------------
-        const int64_t q_ch = static_cast<int64_t>(hk) * kHeadDim;
         for (int tap = 0; tap < 3; ++tap) {
             copy_gm_to_ubuf_align_v2(
-                conv_s_ub + tap * kHeadDim, conv_states_gm + cs_base + tap * qkv_dim + q_ch,
+                conv_s_q + tap * kHeadDim, conv_states_gm + cs_base + tap * qkv_dim + q_ch,
                 0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
             copy_gm_to_ubuf_align_v2(
-                conv_w_ub + tap * kHeadDim, conv_w_gm + tap * qkv_dim + q_ch,
+                conv_w_q + tap * kHeadDim, conv_w_gm + tap * qkv_dim + q_ch,
+                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+            copy_gm_to_ubuf_align_v2(
+                conv_s_k + tap * kHeadDim, conv_states_gm + cs_base + tap * qkv_dim + k_ch,
+                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+            copy_gm_to_ubuf_align_v2(
+                conv_w_k + tap * kHeadDim, conv_w_gm + tap * qkv_dim + k_ch,
                 0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
         }
         copy_gm_to_ubuf_align_v2(
-            conv_s_ub + 3 * kHeadDim, qkvz_gm + qkvz_row + q_ch,
+            conv_s_q + 3 * kHeadDim, qkvz_gm + qkvz_row + q_ch,
             0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
         copy_gm_to_ubuf_align_v2(
-            conv_w_ub + 3 * kHeadDim, conv_w_gm + 3 * qkv_dim + q_ch,
+            conv_w_q + 3 * kHeadDim, conv_w_gm + 3 * qkv_dim + q_ch,
+            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            conv_s_k + 3 * kHeadDim, qkvz_gm + qkvz_row + k_ch,
+            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            conv_w_k + 3 * kHeadDim, conv_w_gm + 3 * qkv_dim + k_ch,
             0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
         if (has_bias) {
             copy_gm_to_ubuf_align_v2(
-                reinterpret_cast<__ubuf__ uint8_t *>(conv_b_ub),
+                reinterpret_cast<__ubuf__ uint8_t *>(conv_b_q),
                 reinterpret_cast<__gm__ uint8_t *>(conv_bias_gm) + q_ch * (bias_is_fp32 ? 4 : 2),
                 0, 1, bias_bytes, 0, 0, false, 0, 0, 0);
-        }
-        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-        set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
-        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-        wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
-
-        // Shift Q conv_states in GM concurrently with Vector conv1d+L2Norm
-        for (int tap = 0; tap < 3; ++tap) {
-            copy_ubuf_to_gm_align_v2(
-                conv_states_gm + cs_base + tap * qkv_dim + q_ch,
-                conv_s_ub + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
-        }
-        conv1d_silu_vf<true>(conv_s_ub, conv_w_ub, conv_b_ub, q_ub, has_bias ? 1 : 0, bias_is_fp32, scale);
-        pipe_barrier(PIPE_ALL);
-
-        // --------------------------------------------------------------------
-        // Stage B: K Conv1D + SiLU + L2Norm (once per (b, hk))
-        // --------------------------------------------------------------------
-        const int64_t k_ch = static_cast<int64_t>(nk + hk) * kHeadDim;
-        for (int tap = 0; tap < 3; ++tap) {
             copy_gm_to_ubuf_align_v2(
-                conv_s_ub + tap * kHeadDim, conv_states_gm + cs_base + tap * qkv_dim + k_ch,
-                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
-            copy_gm_to_ubuf_align_v2(
-                conv_w_ub + tap * kHeadDim, conv_w_gm + tap * qkv_dim + k_ch,
-                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
-        }
-        copy_gm_to_ubuf_align_v2(
-            conv_s_ub + 3 * kHeadDim, qkvz_gm + qkvz_row + k_ch,
-            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
-        copy_gm_to_ubuf_align_v2(
-            conv_w_ub + 3 * kHeadDim, conv_w_gm + 3 * qkv_dim + k_ch,
-            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
-        if (has_bias) {
-            copy_gm_to_ubuf_align_v2(
-                reinterpret_cast<__ubuf__ uint8_t *>(conv_b_ub),
+                reinterpret_cast<__ubuf__ uint8_t *>(conv_b_k),
                 reinterpret_cast<__gm__ uint8_t *>(conv_bias_gm) + k_ch * (bias_is_fp32 ? 4 : 2),
                 0, 1, bias_bytes, 0, 0, false, 0, 0, 0);
         }
         set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-        set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
-        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-        wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+        set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
 
-        for (int tap = 0; tap < 3; ++tap) {
-            copy_ubuf_to_gm_align_v2(
-                conv_states_gm + cs_base + tap * qkv_dim + k_ch,
-                conv_s_ub + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
-        }
-        conv1d_silu_vf<true>(conv_s_ub, conv_w_ub, conv_b_ub, k_ub, has_bias ? 1 : 0, bias_is_fp32, 1.0f);
-        pipe_barrier(PIPE_ALL);
-
-        // --------------------------------------------------------------------
-        // Stage C: Value heads hv = hk*g_ratio .. (hk+1)*g_ratio - 1
-        // --------------------------------------------------------------------
-        for (int g = 0; g < g_ratio; ++g) {
-            const int hv = hk * g_ratio + g;
-            const int64_t v_ch = static_cast<int64_t>(2 * nk + hv) * kHeadDim;
-            const int64_t z_ch = qkv_dim + static_cast<int64_t>(hv) * kHeadDim;
-
-            // Load V conv taps, V weights, optional bias, Z, and per-head norm_weight
-            for (int tap = 0; tap < 3; ++tap) {
-                copy_gm_to_ubuf_align_v2(
-                    conv_s_ub + tap * kHeadDim, conv_states_gm + cs_base + tap * qkv_dim + v_ch,
-                    0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
-                copy_gm_to_ubuf_align_v2(
-                    conv_w_ub + tap * kHeadDim, conv_w_gm + tap * qkv_dim + v_ch,
-                    0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
-            }
-            copy_gm_to_ubuf_align_v2(
-                conv_s_ub + 3 * kHeadDim, qkvz_gm + qkvz_row + v_ch,
-                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
-            copy_gm_to_ubuf_align_v2(
-                conv_w_ub + 3 * kHeadDim, conv_w_gm + 3 * qkv_dim + v_ch,
-                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
-            if (has_bias) {
-                copy_gm_to_ubuf_align_v2(
-                    reinterpret_cast<__ubuf__ uint8_t *>(conv_b_ub),
-                    reinterpret_cast<__gm__ uint8_t *>(conv_bias_gm) + v_ch * (bias_is_fp32 ? 4 : 2),
-                    0, 1, bias_bytes, 0, 0, false, 0, 0, 0);
-            }
-            if (has_norm) {
-                copy_gm_to_ubuf_align_v2(
-                    z_ub, qkvz_gm + qkvz_row + z_ch, 0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
-                if (nw_per_head) {
-                    copy_gm_to_ubuf_align_v2(
-                        reinterpret_cast<__ubuf__ uint8_t *>(nw_ub),
-                        reinterpret_cast<__gm__ uint8_t *>(norm_w_gm) + static_cast<int64_t>(hv) * nw_bytes,
-                        0, 1, nw_bytes, 0, 0, false, 0, 0, 0);
-                }
-            }
-            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        if constexpr (!SsmIsFp32) {
+            // ================================================================
+            // BF16 Full-Head 32 KB Ping-Pong Fast Path (zero PIPE_ALL in task!)
+            // ================================================================
+            const int hv0 = hk * g_ratio;
+            issue_v_conv_load_helper(
+                conv_s_v[0], conv_w_v[0], conv_b_v[0], z_ub[0], nw_ub[0],
+                conv_states_gm, conv_w_gm, qkvz_gm, conv_bias_gm, norm_w_gm,
+                cs_base, qkvz_row, qkv_dim, nk, hv0, has_bias, bias_is_fp32, bias_bytes,
+                has_norm, nw_per_head, nw_bytes);
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
             set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
-            wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-            wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
 
+            // IMMEDIATELY start 32 KB full-head SSM DMA for hv0 while conv1d runs!
+            const int64_t ssm0_off = (slot * nv + hv0) * kHeadDim * kHeadDim;
+            copy_gm_to_ubuf_align_v2(
+                reinterpret_cast<__ubuf__ uint8_t *>(s_in_ub[0]),
+                reinterpret_cast<__gm__ uint8_t *>(ssm_states_gm) + ssm0_off * 2,
+                0, 1, kSsmSlotBytes, 0, 0, false, 0, 0, 0);
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID3);
+
+            // Also queue hv1 conv taps + full 32 KB SSM DMA right behind hv0!
+            if (g_ratio > 1) {
+                const int hv1 = hk * g_ratio + 1;
+                issue_v_conv_load_helper(
+                    conv_s_v[1], conv_w_v[1], conv_b_v[1], z_ub[1], nw_ub[1],
+                    conv_states_gm, conv_w_gm, qkvz_gm, conv_bias_gm, norm_w_gm,
+                    cs_base, qkvz_row, qkv_dim, nk, hv1, has_bias, bias_is_fp32, bias_bytes,
+                    has_norm, nw_per_head, nw_bytes);
+                set_flag(PIPE_MTE2, PIPE_V, EVENT_ID2);
+                set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID2);
+                const int64_t ssm1_off = (slot * nv + hv1) * kHeadDim * kHeadDim;
+                copy_gm_to_ubuf_align_v2(
+                    reinterpret_cast<__ubuf__ uint8_t *>(s_in_ub[1]),
+                    reinterpret_cast<__gm__ uint8_t *>(ssm_states_gm) + ssm1_off * 2,
+                    0, 1, kSsmSlotBytes, 0, 0, false, 0, 0, 0);
+                set_flag(PIPE_MTE2, PIPE_V, EVENT_ID4);
+            }
+
+            // Compute Q & K conv1d + shift writeback (100% overlapped with SSM MTE2!)
+            wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+            wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
             for (int tap = 0; tap < 3; ++tap) {
                 copy_ubuf_to_gm_align_v2(
-                    conv_states_gm + cs_base + tap * qkv_dim + v_ch,
-                    conv_s_ub + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
-            }
-            conv1d_silu_vf<false>(conv_s_ub, conv_w_ub, conv_b_ub, v_ub, has_bias ? 1 : 0, bias_is_fp32, 1.0f);
-
-            // Scalar gating: g_exp = exp(-exp(A_log) * softplus(a + dt_bias)), beta = sigmoid(b)
-            const float b_val = bf16_bits_to_f32(ba_gm[static_cast<int64_t>(b) * 2 * nv + hv]);
-            const float a_val = bf16_bits_to_f32(ba_gm[static_cast<int64_t>(b) * 2 * nv + nv + hv]);
-            const float a_log = alog_is_bf16
-                ? bf16_bits_to_f32(reinterpret_cast<__gm__ uint16_t *>(a_log_gm)[hv])
-                : reinterpret_cast<__gm__ float *>(a_log_gm)[hv];
-            const float dt_b = dt_is_bf16
-                ? bf16_bits_to_f32(reinterpret_cast<__gm__ uint16_t *>(dt_bias_gm)[hv])
-                : reinterpret_cast<__gm__ float *>(dt_bias_gm)[hv];
-            const float x_sp = a_val + dt_b;
-            const float sp = (x_sp > 20.0f) ? x_sp : scalar_logf(1.0f + scalar_expf(x_sp));
-            const float g_exp = scalar_expf(-scalar_expf(a_log) * sp);
-            const float beta = 1.0f / (1.0f + scalar_expf(-b_val));
-            pipe_barrier(PIPE_ALL);
-
-            // Delta-rule [128, 128] state update in 4 ping-pong strips of 32 rows
-            const int64_t ssm_head_off = (slot * nv + hv) * kHeadDim * kHeadDim;
-            __gm__ uint8_t *ssm_base = reinterpret_cast<__gm__ uint8_t *>(ssm_states_gm)
-                                       + ssm_head_off * (SsmIsFp32 ? 4 : 2);
-            for (int st = 0; st < kNumStrips; ++st) {
-                const int s = st & 1;
-                const uint32_t byte_off = static_cast<uint32_t>(st) * kStripBytes;
-
-                if (st >= 2) {
-                    wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
-                }
-                copy_gm_to_ubuf_align_v2(
-                    reinterpret_cast<__ubuf__ uint8_t *>(s_in_ub[s]),
-                    ssm_base + byte_off, 0, 1, kStripBytes, 0, 0, false, 0, 0, 0);
-                set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
-                wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
-
-                if (st >= 2) {
-                    wait_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID3 : EVENT_ID2);
-                }
-                delta_strip_vf<SsmIsFp32>(
-                    s_in_ub[s], s_out_ub[s], q_ub, k_ub, v_ub, o_ub, st * kStripRows, g_exp, beta);
-                if (st + 2 < kNumStrips) {
-                    set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
-                }
-
-                set_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
-                wait_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
+                    conv_states_gm + cs_base + tap * qkv_dim + q_ch,
+                    conv_s_q + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
                 copy_ubuf_to_gm_align_v2(
-                    ssm_base + byte_off,
-                    reinterpret_cast<__ubuf__ uint8_t *>(s_out_ub[s]),
-                    0, 1, kStripBytes, 0, 0, 0);
-                if (st + 2 < kNumStrips) {
-                    set_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID3 : EVENT_ID2);
+                    conv_states_gm + cs_base + tap * qkv_dim + k_ch,
+                    conv_s_k + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+            }
+            conv1d_silu_vf<true>(conv_s_q, conv_w_q, conv_b_q, q_ub, has_bias ? 1 : 0, bias_is_fp32, scale);
+            conv1d_silu_vf<true>(conv_s_k, conv_w_k, conv_b_k, k_ub, has_bias ? 1 : 0, bias_is_fp32, 1.0f);
+
+            for (int g = 0; g < g_ratio; ++g) {
+                const int s = g & 1;
+                const int hv = hk * g_ratio + g;
+                const int64_t v_ch = static_cast<int64_t>(2 * nk + hv) * kHeadDim;
+                const int64_t ssm_off = (slot * nv + hv) * kHeadDim * kHeadDim;
+                __gm__ uint8_t *ssm_base = reinterpret_cast<__gm__ uint8_t *>(ssm_states_gm) + ssm_off * 2;
+
+                // Prefetch g+2 into slot s once slot s is free (for g_ratio > 2)
+                if (g >= 2) {
+                    wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID1 : EVENT_ID0);
+                    wait_flag(PIPE_MTE3, PIPE_MTE2, s ? EVENT_ID1 : EVENT_ID0);
+                    issue_v_conv_load_helper(
+                        conv_s_v[s], conv_w_v[s], conv_b_v[s], z_ub[s], nw_ub[s],
+                        conv_states_gm, conv_w_gm, qkvz_gm, conv_bias_gm, norm_w_gm,
+                        cs_base, qkvz_row, qkv_dim, nk, hv, has_bias, bias_is_fp32, bias_bytes,
+                        has_norm, nw_per_head, nw_bytes);
+                    set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID2 : EVENT_ID1);
+                    set_flag(PIPE_MTE2, PIPE_MTE3, s ? EVENT_ID2 : EVENT_ID1);
+                    copy_gm_to_ubuf_align_v2(
+                        reinterpret_cast<__ubuf__ uint8_t *>(s_in_ub[s]),
+                        ssm_base, 0, 1, kSsmSlotBytes, 0, 0, false, 0, 0, 0);
+                    set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID4 : EVENT_ID3);
+                }
+
+                // Wait for V[g] conv taps (already arrived before SSM DMA!)
+                wait_flag(PIPE_MTE2, PIPE_MTE3, s ? EVENT_ID2 : EVENT_ID1);
+                wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID2 : EVENT_ID1);
+                for (int tap = 0; tap < 3; ++tap) {
+                    copy_ubuf_to_gm_align_v2(
+                        conv_states_gm + cs_base + tap * qkv_dim + v_ch,
+                        conv_s_v[s] + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+                }
+                if (g + 2 < g_ratio) {
+                    set_flag(PIPE_MTE3, PIPE_MTE2, s ? EVENT_ID1 : EVENT_ID0);
+                }
+                conv1d_silu_vf<false>(conv_s_v[s], conv_w_v[s], conv_b_v[s], v_ub[s], has_bias ? 1 : 0, bias_is_fp32, 1.0f);
+
+                // Scalar gating runs concurrently with V[g] conv1d on PIPE_V
+                const float b_val = bf16_bits_to_f32(ba_gm[static_cast<int64_t>(b) * 2 * nv + hv]);
+                const float a_val = bf16_bits_to_f32(ba_gm[static_cast<int64_t>(b) * 2 * nv + nv + hv]);
+                const float a_log = alog_is_bf16
+                    ? bf16_bits_to_f32(reinterpret_cast<__gm__ uint16_t *>(a_log_gm)[hv])
+                    : reinterpret_cast<__gm__ float *>(a_log_gm)[hv];
+                const float dt_b = dt_is_bf16
+                    ? bf16_bits_to_f32(reinterpret_cast<__gm__ uint16_t *>(dt_bias_gm)[hv])
+                    : reinterpret_cast<__gm__ float *>(dt_bias_gm)[hv];
+                const float x_sp = a_val + dt_b;
+                const float sp = (x_sp > 20.0f) ? x_sp : scalar_logf(1.0f + scalar_expf(x_sp));
+                const float g_exp = scalar_expf(-scalar_expf(a_log) * sp);
+                const float beta = 1.0f / (1.0f + scalar_expf(-b_val));
+
+                // Drain PIPE_V -> PIPE_S so q_ub, k_ub, v_ub[s] are visible (no MTE2/MTE3 stall!)
+                set_flag(PIPE_V, PIPE_S, EVENT_ID7);
+                wait_flag(PIPE_V, PIPE_S, EVENT_ID7);
+
+                if (g >= 2) {
+                    wait_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+                }
+                wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID4 : EVENT_ID3);
+
+                // Full-head [128, 128] delta-rule in ONE VF call!
+                delta_strip_vf<false, kStripRowsBf16>(
+                    s_in_ub[s], s_out_ub[s], q_ub, k_ub, v_ub[s], o_ub[s], 0, g_exp, beta);
+
+                // Drain PIPE_V -> PIPE_S so o_ub[s] ONEPT_B32 stores are visible
+                set_flag(PIPE_V, PIPE_S, EVENT_ID7);
+                wait_flag(PIPE_V, PIPE_S, EVENT_ID7);
+
+                __ubuf__ void *nw_ptr = nw_per_head ? nw_ub[s] : nw_ub[0];
+                gated_rmsnorm_epilogue_vf(
+                    o_ub[s], z_ub[s], nw_ptr, out_ub[s], has_norm ? 1 : 0, nw_is_fp32, gate_is_sigmoid, norm_eps);
+
+                if (g + 2 < g_ratio) {
+                    set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID1 : EVENT_ID0);
+                }
+                set_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID1 : EVENT_ID0);
+                wait_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID1 : EVENT_ID0);
+                copy_ubuf_to_gm_align_v2(
+                    ssm_base, reinterpret_cast<__ubuf__ uint8_t *>(s_out_ub[s]),
+                    0, 1, kSsmSlotBytes, 0, 0, 0);
+                copy_ubuf_to_gm_align_v2(
+                    out_gm + (static_cast<int64_t>(b) * nv + hv) * kHeadDim,
+                    out_ub[s], 0, 1, kHeadBf16Bytes, 0, 0, 0);
+                if (g + 2 < g_ratio) {
+                    set_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
                 }
             }
+        } else {
+            // ================================================================
+            // FP32 Half-Head 32 KB (64-row) Ping-Pong Path
+            // ================================================================
+            wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+            wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+            for (int tap = 0; tap < 3; ++tap) {
+                copy_ubuf_to_gm_align_v2(
+                    conv_states_gm + cs_base + tap * qkv_dim + q_ch,
+                    conv_s_q + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+                copy_ubuf_to_gm_align_v2(
+                    conv_states_gm + cs_base + tap * qkv_dim + k_ch,
+                    conv_s_k + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+            }
+            conv1d_silu_vf<true>(conv_s_q, conv_w_q, conv_b_q, q_ub, has_bias ? 1 : 0, bias_is_fp32, scale);
+            conv1d_silu_vf<true>(conv_s_k, conv_w_k, conv_b_k, k_ub, has_bias ? 1 : 0, bias_is_fp32, 1.0f);
 
-            // Stage D: Optional Gated RMSNorm epilogue -> write out_gm[b, hv]
-            pipe_barrier(PIPE_ALL);
-            gated_rmsnorm_epilogue_vf(o_ub, z_ub, nw_ub, out_ub, has_norm ? 1 : 0, nw_is_fp32, gate_is_sigmoid, norm_eps);
-            set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
-            wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
-            copy_ubuf_to_gm_align_v2(
-                out_gm + (static_cast<int64_t>(b) * nv + hv) * kHeadDim,
-                out_ub, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+            for (int g = 0; g < g_ratio; ++g) {
+                const int hv = hk * g_ratio + g;
+                const int64_t v_ch = static_cast<int64_t>(2 * nk + hv) * kHeadDim;
+                const int64_t ssm_off = (slot * nv + hv) * kHeadDim * kHeadDim;
+                __gm__ uint8_t *ssm_base = reinterpret_cast<__gm__ uint8_t *>(ssm_states_gm) + ssm_off * 4;
+
+                issue_v_conv_load_helper(
+                    conv_s_v[0], conv_w_v[0], conv_b_v[0], z_ub[0], nw_ub[0],
+                    conv_states_gm, conv_w_gm, qkvz_gm, conv_bias_gm, norm_w_gm,
+                    cs_base, qkvz_row, qkv_dim, nk, hv, has_bias, bias_is_fp32, bias_bytes,
+                    has_norm, nw_per_head, nw_bytes);
+                set_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
+                set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+                // Immediately start both 32 KB FP32 half-head DMAs!
+                copy_gm_to_ubuf_align_v2(
+                    reinterpret_cast<__ubuf__ uint8_t *>(s_in_ub[0]),
+                    ssm_base, 0, 1, kSsmSlotBytes, 0, 0, false, 0, 0, 0);
+                set_flag(PIPE_MTE2, PIPE_V, EVENT_ID3);
+                copy_gm_to_ubuf_align_v2(
+                    reinterpret_cast<__ubuf__ uint8_t *>(s_in_ub[1]),
+                    ssm_base + kSsmSlotBytes, 0, 1, kSsmSlotBytes, 0, 0, false, 0, 0, 0);
+                set_flag(PIPE_MTE2, PIPE_V, EVENT_ID4);
+
+                wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+                wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
+                for (int tap = 0; tap < 3; ++tap) {
+                    copy_ubuf_to_gm_align_v2(
+                        conv_states_gm + cs_base + tap * qkv_dim + v_ch,
+                        conv_s_v[0] + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+                }
+                conv1d_silu_vf<false>(conv_s_v[0], conv_w_v[0], conv_b_v[0], v_ub[0], has_bias ? 1 : 0, bias_is_fp32, 1.0f);
+
+                const float b_val = bf16_bits_to_f32(ba_gm[static_cast<int64_t>(b) * 2 * nv + hv]);
+                const float a_val = bf16_bits_to_f32(ba_gm[static_cast<int64_t>(b) * 2 * nv + nv + hv]);
+                const float a_log = alog_is_bf16
+                    ? bf16_bits_to_f32(reinterpret_cast<__gm__ uint16_t *>(a_log_gm)[hv])
+                    : reinterpret_cast<__gm__ float *>(a_log_gm)[hv];
+                const float dt_b = dt_is_bf16
+                    ? bf16_bits_to_f32(reinterpret_cast<__gm__ uint16_t *>(dt_bias_gm)[hv])
+                    : reinterpret_cast<__gm__ float *>(dt_bias_gm)[hv];
+                const float x_sp = a_val + dt_b;
+                const float sp = (x_sp > 20.0f) ? x_sp : scalar_logf(1.0f + scalar_expf(x_sp));
+                const float g_exp = scalar_expf(-scalar_expf(a_log) * sp);
+                const float beta = 1.0f / (1.0f + scalar_expf(-b_val));
+
+                set_flag(PIPE_V, PIPE_S, EVENT_ID7);
+                wait_flag(PIPE_V, PIPE_S, EVENT_ID7);
+
+                // Half 0 (rows 0..63)
+                wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID3);
+                delta_strip_vf<true, kStripRowsFp32>(
+                    s_in_ub[0], s_out_ub[0], q_ub, k_ub, v_ub[0], o_ub[0], 0, g_exp, beta);
+                set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+                wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+                copy_ubuf_to_gm_align_v2(
+                    ssm_base, reinterpret_cast<__ubuf__ uint8_t *>(s_out_ub[0]),
+                    0, 1, kSsmSlotBytes, 0, 0, 0);
+
+                // Half 1 (rows 64..127) overlapped with MTE3 of half 0!
+                wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID4);
+                delta_strip_vf<true, kStripRowsFp32>(
+                    s_in_ub[1], s_out_ub[1], q_ub, k_ub, v_ub[0], o_ub[0], 64, g_exp, beta);
+                set_flag(PIPE_V, PIPE_S, EVENT_ID7);
+                wait_flag(PIPE_V, PIPE_S, EVENT_ID7);
+                __ubuf__ void *nw_ptr = nw_per_head ? nw_ub[0] : nw_ub[0];
+                gated_rmsnorm_epilogue_vf(
+                    o_ub[0], z_ub[0], nw_ptr, out_ub[0], has_norm ? 1 : 0, nw_is_fp32, gate_is_sigmoid, norm_eps);
+                set_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+                wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+                copy_ubuf_to_gm_align_v2(
+                    ssm_base + kSsmSlotBytes, reinterpret_cast<__ubuf__ uint8_t *>(s_out_ub[1]),
+                    0, 1, kSsmSlotBytes, 0, 0, 0);
+                copy_ubuf_to_gm_align_v2(
+                    out_gm + (static_cast<int64_t>(b) * nv + hv) * kHeadDim,
+                    out_ub[0], 0, 1, kHeadBf16Bytes, 0, 0, 0);
+                if (g + 1 < g_ratio) {
+                    pipe_barrier(PIPE_ALL);
+                }
+            }
+        }
+
+        if (tid + ncores < total_tasks) {
             pipe_barrier(PIPE_ALL);
         }
     }
+    pipe_barrier(PIPE_ALL);
 }
 
 }  // namespace

@@ -286,17 +286,15 @@ __simd_vf__ inline void hc_down_accum_vf(
     int clear_acc)
 {
     vector_bool m = pset_b32(__cce_simd::PAT_ALL);
-    const int r_pair_end = (rows / 2) * 2;
+    if (rows == 1) {
+        // 2-l blocking: share each x_ub load & vcvt across two output rows (l, l+1)
+        const int l_pair_end = (tl / 2) * 2;
 #pragma unroll 1
-    for (int l = 0; l < tl; ++l) {
-        __ubuf__ bfloat16_t *wl = w_ub + l * chunk_stride;
-        // Process 2 rows at a time sharing each w_ub load/vcvt!
-#pragma unroll 1
-        for (int r = 0; r < r_pair_end; r += 2) {
-            __ubuf__ bfloat16_t *xr0 = x_ub + r * chunk_stride;
-            __ubuf__ bfloat16_t *xr1 = x_ub + (r + 1) * chunk_stride;
-            __ubuf__ float *ac0 = acc_ub + (r * kDownTL + l) * 64;
-            __ubuf__ float *ac1 = acc_ub + ((r + 1) * kDownTL + l) * 64;
+        for (int l = 0; l < l_pair_end; l += 2) {
+            __ubuf__ bfloat16_t *wl0 = w_ub + l * chunk_stride;
+            __ubuf__ bfloat16_t *wl1 = w_ub + (l + 1) * chunk_stride;
+            __ubuf__ float *ac0 = acc_ub + l * 64;
+            __ubuf__ float *ac1 = acc_ub + (l + 1) * 64;
             vector_f32 a00, a01, a10, a11;
             if (clear_acc) {
                 vbr(a00, 0.0f);
@@ -309,58 +307,230 @@ __simd_vf__ inline void hc_down_accum_vf(
             vbr(a11, 0.0f);
 #pragma unroll 1
             for (int c = 0; c < chunk_len; c += 128) {
-                vector_bf16 wb0, wb1, xb00, xb01, xb10, xb11;
-                vector_f32 wf0, wf1, xf00, xf01, xf10, xf11;
-                vlds(wb0, wl + c, 0, __cce_simd::UNPK_B16);
-                vlds(wb1, wl + c + 64, 0, __cce_simd::UNPK_B16);
-                vcvt(wf0, wb0, m, __cce_simd::PART_EVEN);
-                vcvt(wf1, wb1, m, __cce_simd::PART_EVEN);
-                vlds(xb00, xr0 + c, 0, __cce_simd::UNPK_B16);
-                vlds(xb01, xr0 + c + 64, 0, __cce_simd::UNPK_B16);
-                vcvt(xf00, xb00, m, __cce_simd::PART_EVEN);
-                vcvt(xf01, xb01, m, __cce_simd::PART_EVEN);
-                vmula(a00, xf00, wf0, m);
-                vmula(a01, xf01, wf1, m);
-                vlds(xb10, xr1 + c, 0, __cce_simd::UNPK_B16);
-                vlds(xb11, xr1 + c + 64, 0, __cce_simd::UNPK_B16);
-                vcvt(xf10, xb10, m, __cce_simd::PART_EVEN);
-                vcvt(xf11, xb11, m, __cce_simd::PART_EVEN);
-                vmula(a10, xf10, wf0, m);
-                vmula(a11, xf11, wf1, m);
+                vector_bf16 xb0, xb1, wb00, wb01, wb10, wb11;
+                vector_f32 xf0, xf1, wf00, wf01, wf10, wf11;
+                vlds(xb0, x_ub + c, 0, __cce_simd::UNPK_B16);
+                vlds(xb1, x_ub + c + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(xf0, xb0, m, __cce_simd::PART_EVEN);
+                vcvt(xf1, xb1, m, __cce_simd::PART_EVEN);
+                vlds(wb00, wl0 + c, 0, __cce_simd::UNPK_B16);
+                vlds(wb01, wl0 + c + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(wf00, wb00, m, __cce_simd::PART_EVEN);
+                vcvt(wf01, wb01, m, __cce_simd::PART_EVEN);
+                vmula(a00, xf0, wf00, m);
+                vmula(a01, xf1, wf01, m);
+                vlds(wb10, wl1 + c, 0, __cce_simd::UNPK_B16);
+                vlds(wb11, wl1 + c + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(wf10, wb10, m, __cce_simd::PART_EVEN);
+                vcvt(wf11, wb11, m, __cce_simd::PART_EVEN);
+                vmula(a10, xf0, wf10, m);
+                vmula(a11, xf1, wf11, m);
             }
             vadd(a00, a00, a01, m);
             vadd(a10, a10, a11, m);
             vsts(a00, ac0, 0, __cce_simd::NORM_B32, m);
             vsts(a10, ac1, 0, __cce_simd::NORM_B32, m);
         }
-        if (rows > r_pair_end) {
-            const int r = r_pair_end;
-            __ubuf__ bfloat16_t *xr = x_ub + r * chunk_stride;
-            __ubuf__ float *ac = acc_ub + (r * kDownTL + l) * 64;
-            vector_f32 a0, a1;
+        return;
+    }
+
+    const int r_quad_end = (rows / 4) * 4;
+    const int r_pair_end = (rows / 2) * 2;
+    const int l_pair_end = (tl / 2) * 2;
+    const int l_quad_end = (tl / 4) * 4;
+
+    // 2-l x 4-r register blocking: share x[0..3] across 2 output rows (l, l+1)
+    // AND share w[l], w[l+1] across 4 batch rows -> cuts x vlds/vcvt in HALF!
+    // Uses 8 acc + 4 xf + 2 wf + 2 tmp = 16 regs (zero spills!).
+#pragma unroll 1
+    for (int r = 0; r < r_quad_end; r += 4) {
+        __ubuf__ bfloat16_t *xr0 = x_ub + (r + 0) * chunk_stride;
+        __ubuf__ bfloat16_t *xr1 = x_ub + (r + 1) * chunk_stride;
+        __ubuf__ bfloat16_t *xr2 = x_ub + (r + 2) * chunk_stride;
+        __ubuf__ bfloat16_t *xr3 = x_ub + (r + 3) * chunk_stride;
+#pragma unroll 1
+        for (int l = 0; l < l_pair_end; l += 2) {
+            __ubuf__ bfloat16_t *wl0 = w_ub + (l + 0) * chunk_stride;
+            __ubuf__ bfloat16_t *wl1 = w_ub + (l + 1) * chunk_stride;
+            __ubuf__ float *ac00 = acc_ub + ((r + 0) * kDownTL + l + 0) * 64;
+            __ubuf__ float *ac01 = acc_ub + ((r + 1) * kDownTL + l + 0) * 64;
+            __ubuf__ float *ac02 = acc_ub + ((r + 2) * kDownTL + l + 0) * 64;
+            __ubuf__ float *ac03 = acc_ub + ((r + 3) * kDownTL + l + 0) * 64;
+            __ubuf__ float *ac10 = acc_ub + ((r + 0) * kDownTL + l + 1) * 64;
+            __ubuf__ float *ac11 = acc_ub + ((r + 1) * kDownTL + l + 1) * 64;
+            __ubuf__ float *ac12 = acc_ub + ((r + 2) * kDownTL + l + 1) * 64;
+            __ubuf__ float *ac13 = acc_ub + ((r + 3) * kDownTL + l + 1) * 64;
+            vector_f32 a00, a01, a02, a03, a10, a11, a12, a13;
             if (clear_acc) {
-                vbr(a0, 0.0f);
+                vbr(a00, 0.0f); vbr(a01, 0.0f); vbr(a02, 0.0f); vbr(a03, 0.0f);
+                vbr(a10, 0.0f); vbr(a11, 0.0f); vbr(a12, 0.0f); vbr(a13, 0.0f);
             } else {
-                vlds(a0, ac, 0, __cce_simd::NORM);
+                vlds(a00, ac00, 0, __cce_simd::NORM);
+                vlds(a01, ac01, 0, __cce_simd::NORM);
+                vlds(a02, ac02, 0, __cce_simd::NORM);
+                vlds(a03, ac03, 0, __cce_simd::NORM);
+                vlds(a10, ac10, 0, __cce_simd::NORM);
+                vlds(a11, ac11, 0, __cce_simd::NORM);
+                vlds(a12, ac12, 0, __cce_simd::NORM);
+                vlds(a13, ac13, 0, __cce_simd::NORM);
             }
-            vbr(a1, 0.0f);
+#pragma unroll 1
+            for (int c = 0; c < chunk_len; c += 64) {
+                vector_bf16 xb, wb;
+                vector_f32 xf0, xf1, xf2, xf3, wf;
+                vlds(xb, xr0 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(xf0, xb, m, __cce_simd::PART_EVEN);
+                vlds(xb, xr1 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(xf1, xb, m, __cce_simd::PART_EVEN);
+                vlds(xb, xr2 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(xf2, xb, m, __cce_simd::PART_EVEN);
+                vlds(xb, xr3 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(xf3, xb, m, __cce_simd::PART_EVEN);
+
+                vlds(wb, wl0 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(wf, wb, m, __cce_simd::PART_EVEN);
+                vmula(a00, xf0, wf, m);
+                vmula(a01, xf1, wf, m);
+                vmula(a02, xf2, wf, m);
+                vmula(a03, xf3, wf, m);
+
+                vlds(wb, wl1 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(wf, wb, m, __cce_simd::PART_EVEN);
+                vmula(a10, xf0, wf, m);
+                vmula(a11, xf1, wf, m);
+                vmula(a12, xf2, wf, m);
+                vmula(a13, xf3, wf, m);
+            }
+            vsts(a00, ac00, 0, __cce_simd::NORM_B32, m);
+            vsts(a01, ac01, 0, __cce_simd::NORM_B32, m);
+            vsts(a02, ac02, 0, __cce_simd::NORM_B32, m);
+            vsts(a03, ac03, 0, __cce_simd::NORM_B32, m);
+            vsts(a10, ac10, 0, __cce_simd::NORM_B32, m);
+            vsts(a11, ac11, 0, __cce_simd::NORM_B32, m);
+            vsts(a12, ac12, 0, __cce_simd::NORM_B32, m);
+            vsts(a13, ac13, 0, __cce_simd::NORM_B32, m);
+        }
+    }
+
+    // 4-l x 2-r register blocking for remaining 2-row pair (R == 2 fast path!):
+    // Share x[0], x[1] across 4 output rows (l..l+3) -> 4x fewer x loads/vcvt!
+    // Uses 8 acc + 2 xf + 1 wf + 1 tmp = 12 regs (zero spills!).
+    if (r_pair_end > r_quad_end) {
+        const int r = r_quad_end;
+        __ubuf__ bfloat16_t *xr0 = x_ub + (r + 0) * chunk_stride;
+        __ubuf__ bfloat16_t *xr1 = x_ub + (r + 1) * chunk_stride;
+#pragma unroll 1
+        for (int l = 0; l < l_quad_end; l += 4) {
+            __ubuf__ bfloat16_t *wl0 = w_ub + (l + 0) * chunk_stride;
+            __ubuf__ bfloat16_t *wl1 = w_ub + (l + 1) * chunk_stride;
+            __ubuf__ bfloat16_t *wl2 = w_ub + (l + 2) * chunk_stride;
+            __ubuf__ bfloat16_t *wl3 = w_ub + (l + 3) * chunk_stride;
+            __ubuf__ float *ac00 = acc_ub + ((r + 0) * kDownTL + l + 0) * 64;
+            __ubuf__ float *ac10 = acc_ub + ((r + 1) * kDownTL + l + 0) * 64;
+            __ubuf__ float *ac01 = acc_ub + ((r + 0) * kDownTL + l + 1) * 64;
+            __ubuf__ float *ac11 = acc_ub + ((r + 1) * kDownTL + l + 1) * 64;
+            __ubuf__ float *ac02 = acc_ub + ((r + 0) * kDownTL + l + 2) * 64;
+            __ubuf__ float *ac12 = acc_ub + ((r + 1) * kDownTL + l + 2) * 64;
+            __ubuf__ float *ac03 = acc_ub + ((r + 0) * kDownTL + l + 3) * 64;
+            __ubuf__ float *ac13 = acc_ub + ((r + 1) * kDownTL + l + 3) * 64;
+            vector_f32 a00, a10, a01, a11, a02, a12, a03, a13;
+            if (clear_acc) {
+                vbr(a00, 0.0f); vbr(a10, 0.0f); vbr(a01, 0.0f); vbr(a11, 0.0f);
+                vbr(a02, 0.0f); vbr(a12, 0.0f); vbr(a03, 0.0f); vbr(a13, 0.0f);
+            } else {
+                vlds(a00, ac00, 0, __cce_simd::NORM);
+                vlds(a10, ac10, 0, __cce_simd::NORM);
+                vlds(a01, ac01, 0, __cce_simd::NORM);
+                vlds(a11, ac11, 0, __cce_simd::NORM);
+                vlds(a02, ac02, 0, __cce_simd::NORM);
+                vlds(a12, ac12, 0, __cce_simd::NORM);
+                vlds(a03, ac03, 0, __cce_simd::NORM);
+                vlds(a13, ac13, 0, __cce_simd::NORM);
+            }
+#pragma unroll 1
+            for (int c = 0; c < chunk_len; c += 64) {
+                vector_bf16 xb, wb;
+                vector_f32 xf0, xf1, wf;
+                vlds(xb, xr0 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(xf0, xb, m, __cce_simd::PART_EVEN);
+                vlds(xb, xr1 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(xf1, xb, m, __cce_simd::PART_EVEN);
+
+                vlds(wb, wl0 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(wf, wb, m, __cce_simd::PART_EVEN);
+                vmula(a00, xf0, wf, m);
+                vmula(a10, xf1, wf, m);
+
+                vlds(wb, wl1 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(wf, wb, m, __cce_simd::PART_EVEN);
+                vmula(a01, xf0, wf, m);
+                vmula(a11, xf1, wf, m);
+
+                vlds(wb, wl2 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(wf, wb, m, __cce_simd::PART_EVEN);
+                vmula(a02, xf0, wf, m);
+                vmula(a12, xf1, wf, m);
+
+                vlds(wb, wl3 + c, 0, __cce_simd::UNPK_B16);
+                vcvt(wf, wb, m, __cce_simd::PART_EVEN);
+                vmula(a03, xf0, wf, m);
+                vmula(a13, xf1, wf, m);
+            }
+            vsts(a00, ac00, 0, __cce_simd::NORM_B32, m);
+            vsts(a10, ac10, 0, __cce_simd::NORM_B32, m);
+            vsts(a01, ac01, 0, __cce_simd::NORM_B32, m);
+            vsts(a11, ac11, 0, __cce_simd::NORM_B32, m);
+            vsts(a02, ac02, 0, __cce_simd::NORM_B32, m);
+            vsts(a12, ac12, 0, __cce_simd::NORM_B32, m);
+            vsts(a03, ac03, 0, __cce_simd::NORM_B32, m);
+            vsts(a13, ac13, 0, __cce_simd::NORM_B32, m);
+        }
+    }
+
+    if (rows > r_pair_end) {
+        const int r = r_pair_end;
+        __ubuf__ bfloat16_t *xr = x_ub + r * chunk_stride;
+#pragma unroll 1
+        for (int l = 0; l < l_pair_end; l += 2) {
+            __ubuf__ bfloat16_t *wl0 = w_ub + l * chunk_stride;
+            __ubuf__ bfloat16_t *wl1 = w_ub + (l + 1) * chunk_stride;
+            __ubuf__ float *ac0 = acc_ub + (r * kDownTL + l) * 64;
+            __ubuf__ float *ac1 = acc_ub + (r * kDownTL + l + 1) * 64;
+            vector_f32 a00, a01, a10, a11;
+            if (clear_acc) {
+                vbr(a00, 0.0f);
+                vbr(a10, 0.0f);
+            } else {
+                vlds(a00, ac0, 0, __cce_simd::NORM);
+                vlds(a10, ac1, 0, __cce_simd::NORM);
+            }
+            vbr(a01, 0.0f);
+            vbr(a11, 0.0f);
 #pragma unroll 1
             for (int c = 0; c < chunk_len; c += 128) {
-                vector_bf16 xb0, wb0, xb1, wb1;
-                vector_f32 xf0, wf0, xf1, wf1;
+                vector_bf16 xb0, xb1, wb00, wb01, wb10, wb11;
+                vector_f32 xf0, xf1, wf00, wf01, wf10, wf11;
                 vlds(xb0, xr + c, 0, __cce_simd::UNPK_B16);
-                vlds(wb0, wl + c, 0, __cce_simd::UNPK_B16);
                 vlds(xb1, xr + c + 64, 0, __cce_simd::UNPK_B16);
-                vlds(wb1, wl + c + 64, 0, __cce_simd::UNPK_B16);
                 vcvt(xf0, xb0, m, __cce_simd::PART_EVEN);
-                vcvt(wf0, wb0, m, __cce_simd::PART_EVEN);
                 vcvt(xf1, xb1, m, __cce_simd::PART_EVEN);
-                vcvt(wf1, wb1, m, __cce_simd::PART_EVEN);
-                vmula(a0, xf0, wf0, m);
-                vmula(a1, xf1, wf1, m);
+                vlds(wb00, wl0 + c, 0, __cce_simd::UNPK_B16);
+                vlds(wb01, wl0 + c + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(wf00, wb00, m, __cce_simd::PART_EVEN);
+                vcvt(wf01, wb01, m, __cce_simd::PART_EVEN);
+                vmula(a00, xf0, wf00, m);
+                vmula(a01, xf1, wf01, m);
+                vlds(wb10, wl1 + c, 0, __cce_simd::UNPK_B16);
+                vlds(wb11, wl1 + c + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(wf10, wb10, m, __cce_simd::PART_EVEN);
+                vcvt(wf11, wb11, m, __cce_simd::PART_EVEN);
+                vmula(a10, xf0, wf10, m);
+                vmula(a11, xf1, wf11, m);
             }
-            vadd(a0, a0, a1, m);
-            vsts(a0, ac, 0, __cce_simd::NORM_B32, m);
+            vadd(a00, a00, a01, m);
+            vadd(a10, a10, a11, m);
+            vsts(a00, ac0, 0, __cce_simd::NORM_B32, m);
+            vsts(a10, ac1, 0, __cce_simd::NORM_B32, m);
         }
     }
 }
@@ -435,40 +605,191 @@ __simd_vf__ inline void hc_up_logits_vf(
 {
     vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
     if (lowrank == 256) {
-        // Outer loop over c: load up_ub[c, 0..255] ONCE and reuse across all rows!
+        // Pin act rows in FP32 vector registers ONCE outside the c=0..31 loop!
+        const int r_quad_end = (rows / 4) * 4;
+        const int r_pair_end = (rows / 2) * 2;
 #pragma unroll 1
-        for (int c = 0; c < kUpTC; ++c) {
-            __ubuf__ bfloat16_t *uc = up_ub + c * 256;
-            vector_bf16 ub0, ub1, ub2, ub3;
-            vector_f32 u0, u1, u2, u3;
-            vlds(ub0, uc + 0, 0, __cce_simd::UNPK_B16);
-            vlds(ub1, uc + 64, 0, __cce_simd::UNPK_B16);
-            vlds(ub2, uc + 128, 0, __cce_simd::UNPK_B16);
-            vlds(ub3, uc + 192, 0, __cce_simd::UNPK_B16);
-            vcvt(u0, ub0, m64, __cce_simd::PART_EVEN);
-            vcvt(u1, ub1, m64, __cce_simd::PART_EVEN);
-            vcvt(u2, ub2, m64, __cce_simd::PART_EVEN);
-            vcvt(u3, ub3, m64, __cce_simd::PART_EVEN);
+        for (int r0 = 0; r0 < r_quad_end; r0 += 4) {
+            vector_bf16 ab0, ab1, ab2, ab3;
+            vector_f32 a00, a01, a02, a03;
+            vector_f32 a10, a11, a12, a13;
+            vector_f32 a20, a21, a22, a23;
+            vector_f32 a30, a31, a32, a33;
+            __ubuf__ bfloat16_t *ar0 = act_ub + (r0 + 0) * 256;
+            __ubuf__ bfloat16_t *ar1 = act_ub + (r0 + 1) * 256;
+            __ubuf__ bfloat16_t *ar2 = act_ub + (r0 + 2) * 256;
+            __ubuf__ bfloat16_t *ar3 = act_ub + (r0 + 3) * 256;
+            vlds(ab0, ar0 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(ab1, ar0 + 64, 0, __cce_simd::UNPK_B16);
+            vlds(ab2, ar0 + 128, 0, __cce_simd::UNPK_B16);
+            vlds(ab3, ar0 + 192, 0, __cce_simd::UNPK_B16);
+            vcvt(a00, ab0, m64, __cce_simd::PART_EVEN);
+            vcvt(a01, ab1, m64, __cce_simd::PART_EVEN);
+            vcvt(a02, ab2, m64, __cce_simd::PART_EVEN);
+            vcvt(a03, ab3, m64, __cce_simd::PART_EVEN);
+            vlds(ab0, ar1 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(ab1, ar1 + 64, 0, __cce_simd::UNPK_B16);
+            vlds(ab2, ar1 + 128, 0, __cce_simd::UNPK_B16);
+            vlds(ab3, ar1 + 192, 0, __cce_simd::UNPK_B16);
+            vcvt(a10, ab0, m64, __cce_simd::PART_EVEN);
+            vcvt(a11, ab1, m64, __cce_simd::PART_EVEN);
+            vcvt(a12, ab2, m64, __cce_simd::PART_EVEN);
+            vcvt(a13, ab3, m64, __cce_simd::PART_EVEN);
+            vlds(ab0, ar2 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(ab1, ar2 + 64, 0, __cce_simd::UNPK_B16);
+            vlds(ab2, ar2 + 128, 0, __cce_simd::UNPK_B16);
+            vlds(ab3, ar2 + 192, 0, __cce_simd::UNPK_B16);
+            vcvt(a20, ab0, m64, __cce_simd::PART_EVEN);
+            vcvt(a21, ab1, m64, __cce_simd::PART_EVEN);
+            vcvt(a22, ab2, m64, __cce_simd::PART_EVEN);
+            vcvt(a23, ab3, m64, __cce_simd::PART_EVEN);
+            vlds(ab0, ar3 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(ab1, ar3 + 64, 0, __cce_simd::UNPK_B16);
+            vlds(ab2, ar3 + 128, 0, __cce_simd::UNPK_B16);
+            vlds(ab3, ar3 + 192, 0, __cce_simd::UNPK_B16);
+            vcvt(a30, ab0, m64, __cce_simd::PART_EVEN);
+            vcvt(a31, ab1, m64, __cce_simd::PART_EVEN);
+            vcvt(a32, ab2, m64, __cce_simd::PART_EVEN);
+            vcvt(a33, ab3, m64, __cce_simd::PART_EVEN);
+
 #pragma unroll 1
-            for (int r = 0; r < rows; ++r) {
-                __ubuf__ bfloat16_t *ar = act_ub + r * 256;
-                vector_bf16 ab0, ab1, ab2, ab3;
-                vector_f32 a0, a1, a2, a3, s0, s1;
-                vlds(ab0, ar + 0, 0, __cce_simd::UNPK_B16);
-                vlds(ab1, ar + 64, 0, __cce_simd::UNPK_B16);
-                vlds(ab2, ar + 128, 0, __cce_simd::UNPK_B16);
-                vlds(ab3, ar + 192, 0, __cce_simd::UNPK_B16);
-                vcvt(a0, ab0, m64, __cce_simd::PART_EVEN);
-                vcvt(a1, ab1, m64, __cce_simd::PART_EVEN);
-                vcvt(a2, ab2, m64, __cce_simd::PART_EVEN);
-                vcvt(a3, ab3, m64, __cce_simd::PART_EVEN);
+            for (int c = 0; c < kUpTC; ++c) {
+                __ubuf__ bfloat16_t *uc = up_ub + c * 256;
+                vector_bf16 ub0, ub1;
+                vector_f32 u0, u1, s0, s1, s2, s3;
+                vlds(ub0, uc + 0, 0, __cce_simd::UNPK_B16);
+                vlds(ub1, uc + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(u0, ub0, m64, __cce_simd::PART_EVEN);
+                vcvt(u1, ub1, m64, __cce_simd::PART_EVEN);
+                vmul(s0, a00, u0, m64);
+                vmul(s1, a10, u0, m64);
+                vmul(s2, a20, u0, m64);
+                vmul(s3, a30, u0, m64);
+                vmula(s0, a01, u1, m64);
+                vmula(s1, a11, u1, m64);
+                vmula(s2, a21, u1, m64);
+                vmula(s3, a31, u1, m64);
+                vlds(ub0, uc + 128, 0, __cce_simd::UNPK_B16);
+                vlds(ub1, uc + 192, 0, __cce_simd::UNPK_B16);
+                vcvt(u0, ub0, m64, __cce_simd::PART_EVEN);
+                vcvt(u1, ub1, m64, __cce_simd::PART_EVEN);
+                vmula(s0, a02, u0, m64);
+                vmula(s1, a12, u0, m64);
+                vmula(s2, a22, u0, m64);
+                vmula(s3, a32, u0, m64);
+                vmula(s0, a03, u1, m64);
+                vmula(s1, a13, u1, m64);
+                vmula(s2, a23, u1, m64);
+                vmula(s3, a33, u1, m64);
+                vcadd(s0, s0, m64);
+                vcadd(s1, s1, m64);
+                vcadd(s2, s2, m64);
+                vcadd(s3, s3, m64);
+                vsts(s0, logit_ub + (r0 + 0) * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+                vsts(s1, logit_ub + (r0 + 1) * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+                vsts(s2, logit_ub + (r0 + 2) * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+                vsts(s3, logit_ub + (r0 + 3) * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+            }
+        }
+        if (r_pair_end > r_quad_end) {
+            const int r0 = r_quad_end;
+            vector_bf16 ab0, ab1, ab2, ab3;
+            vector_f32 a00, a01, a02, a03, a10, a11, a12, a13;
+            __ubuf__ bfloat16_t *ar0 = act_ub + (r0 + 0) * 256;
+            __ubuf__ bfloat16_t *ar1 = act_ub + (r0 + 1) * 256;
+            vlds(ab0, ar0 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(ab1, ar0 + 64, 0, __cce_simd::UNPK_B16);
+            vlds(ab2, ar0 + 128, 0, __cce_simd::UNPK_B16);
+            vlds(ab3, ar0 + 192, 0, __cce_simd::UNPK_B16);
+            vcvt(a00, ab0, m64, __cce_simd::PART_EVEN);
+            vcvt(a01, ab1, m64, __cce_simd::PART_EVEN);
+            vcvt(a02, ab2, m64, __cce_simd::PART_EVEN);
+            vcvt(a03, ab3, m64, __cce_simd::PART_EVEN);
+            vlds(ab0, ar1 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(ab1, ar1 + 64, 0, __cce_simd::UNPK_B16);
+            vlds(ab2, ar1 + 128, 0, __cce_simd::UNPK_B16);
+            vlds(ab3, ar1 + 192, 0, __cce_simd::UNPK_B16);
+            vcvt(a10, ab0, m64, __cce_simd::PART_EVEN);
+            vcvt(a11, ab1, m64, __cce_simd::PART_EVEN);
+            vcvt(a12, ab2, m64, __cce_simd::PART_EVEN);
+            vcvt(a13, ab3, m64, __cce_simd::PART_EVEN);
+#pragma unroll 1
+            for (int c = 0; c < kUpTC; ++c) {
+                __ubuf__ bfloat16_t *uc = up_ub + c * 256;
+                vector_bf16 ub0, ub1;
+                vector_f32 u0, u1, s0, t0;
+                vlds(ub0, uc + 0, 0, __cce_simd::UNPK_B16);
+                vlds(ub1, uc + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(u0, ub0, m64, __cce_simd::PART_EVEN);
+                vcvt(u1, ub1, m64, __cce_simd::PART_EVEN);
+                vmul(s0, a00, u0, m64);
+                vmul(t0, a10, u0, m64);
+                vmula(s0, a01, u1, m64);
+                vmula(t0, a11, u1, m64);
+                vlds(ub0, uc + 128, 0, __cce_simd::UNPK_B16);
+                vlds(ub1, uc + 192, 0, __cce_simd::UNPK_B16);
+                vcvt(u0, ub0, m64, __cce_simd::PART_EVEN);
+                vcvt(u1, ub1, m64, __cce_simd::PART_EVEN);
+                vmula(s0, a02, u0, m64);
+                vmula(t0, a12, u0, m64);
+                vmula(s0, a03, u1, m64);
+                vmula(t0, a13, u1, m64);
+                vcadd(s0, s0, m64);
+                vcadd(t0, t0, m64);
+                vsts(s0, logit_ub + (r0 + 0) * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+                vsts(t0, logit_ub + (r0 + 1) * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+            }
+        }
+        if (rows > r_pair_end) {
+            const int r0 = r_pair_end;
+            vector_bf16 ab0, ab1, ab2, ab3;
+            vector_f32 a0, a1, a2, a3;
+            __ubuf__ bfloat16_t *ar = act_ub + r0 * 256;
+            vlds(ab0, ar + 0, 0, __cce_simd::UNPK_B16);
+            vlds(ab1, ar + 64, 0, __cce_simd::UNPK_B16);
+            vlds(ab2, ar + 128, 0, __cce_simd::UNPK_B16);
+            vlds(ab3, ar + 192, 0, __cce_simd::UNPK_B16);
+            vcvt(a0, ab0, m64, __cce_simd::PART_EVEN);
+            vcvt(a1, ab1, m64, __cce_simd::PART_EVEN);
+            vcvt(a2, ab2, m64, __cce_simd::PART_EVEN);
+            vcvt(a3, ab3, m64, __cce_simd::PART_EVEN);
+            // Interleave 2 columns (c, c+1) to hide vcadd latency!
+#pragma unroll 1
+            for (int c = 0; c < kUpTC; c += 2) {
+                __ubuf__ bfloat16_t *uc0 = up_ub + c * 256;
+                __ubuf__ bfloat16_t *uc1 = up_ub + (c + 1) * 256;
+                vector_bf16 ub0, ub1, ub2, ub3;
+                vector_f32 u0, u1, u2, u3, s0, s1, t0, t1;
+                vlds(ub0, uc0 + 0, 0, __cce_simd::UNPK_B16);
+                vlds(ub1, uc0 + 64, 0, __cce_simd::UNPK_B16);
+                vlds(ub2, uc0 + 128, 0, __cce_simd::UNPK_B16);
+                vlds(ub3, uc0 + 192, 0, __cce_simd::UNPK_B16);
+                vcvt(u0, ub0, m64, __cce_simd::PART_EVEN);
+                vcvt(u1, ub1, m64, __cce_simd::PART_EVEN);
+                vcvt(u2, ub2, m64, __cce_simd::PART_EVEN);
+                vcvt(u3, ub3, m64, __cce_simd::PART_EVEN);
                 vmul(s0, a0, u0, m64);
                 vmul(s1, a1, u1, m64);
                 vmula(s0, a2, u2, m64);
                 vmula(s1, a3, u3, m64);
+                vlds(ub0, uc1 + 0, 0, __cce_simd::UNPK_B16);
+                vlds(ub1, uc1 + 64, 0, __cce_simd::UNPK_B16);
+                vlds(ub2, uc1 + 128, 0, __cce_simd::UNPK_B16);
+                vlds(ub3, uc1 + 192, 0, __cce_simd::UNPK_B16);
+                vcvt(u0, ub0, m64, __cce_simd::PART_EVEN);
+                vcvt(u1, ub1, m64, __cce_simd::PART_EVEN);
+                vcvt(u2, ub2, m64, __cce_simd::PART_EVEN);
+                vcvt(u3, ub3, m64, __cce_simd::PART_EVEN);
+                vmul(t0, a0, u0, m64);
+                vmul(t1, a1, u1, m64);
+                vmula(t0, a2, u2, m64);
+                vmula(t1, a3, u3, m64);
                 vadd(s0, s0, s1, m64);
+                vadd(t0, t0, t1, m64);
                 vcadd(s0, s0, m64);
-                vsts(s0, logit_ub + r * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+                vcadd(t0, t0, m64);
+                vsts(s0, logit_ub + r0 * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+                vsts(t0, logit_ub + r0 * 64 + c + 1, 0, __cce_simd::ONEPT_B32, m64);
             }
         }
     } else {
@@ -897,8 +1218,10 @@ extern "C" __global__ [aicore] __vector__ void hc_mix_down_splitk_kernel(
                 out_ub + r * kDownTL,
                 0, 1, kDownTL * 4, 0, 0, 0);
         }
-        set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
-        wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+        if (tid + ncores < total_tasks) {
+            set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+            wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+        }
     }
     pipe_barrier(PIPE_ALL);
 }
@@ -960,35 +1283,68 @@ extern "C" __global__ [aicore] __vector__ void hc_mix_up_fold_kernel(
 
     // Prologue: load tiny [split_k, R, L] partials from L2 once, fold & compute act_ub[R, L]
     const uint32_t part_bytes = static_cast<uint32_t>(split_k * rows * lowrank * 4);
-    copy_gm_to_ubuf_align_v2(part_ub, partial_gm, 0, 1, part_bytes, 0, 0, false, 0, 0, 0);
-    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID6);
-    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID6);
-    hc_fold_silu_vf(part_ub, act_ub, split_k, rows, lowrank, inv_hc);
-    pipe_barrier(PIPE_ALL);
-
     const uint32_t up_tile_bytes = static_cast<uint32_t>(kUpTC * lowrank * 2);
     const uint32_t x_row_bytes = static_cast<uint32_t>(kUpTC * 2);
 
+    copy_gm_to_ubuf_align_v2(part_ub, partial_gm, 0, 1, part_bytes, 0, 0, false, 0, 0, 0);
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID6);
+    // Overlap first tile's h=0 up_ub/x_ub DMA with hc_fold_silu_vf!
+    const bool has_first = (cid < c_tiles);
+    if (has_first) {
+        const int c0_first = cid * kUpTC;
+        copy_gm_to_ubuf_align_v2(
+            up_ub[0], up_gm + static_cast<int64_t>(c0_first) * lowrank,
+            0, 1, up_tile_bytes, 0, 0, false, 0, 0, 0);
+        for (int r = 0; r < rows; ++r) {
+            copy_gm_to_ubuf_align_v2(
+                x_ub[0] + r * kUpTC, x_gm + static_cast<int64_t>(r) * width + c0_first,
+                0, 1, x_row_bytes, 0, 0, false, 0, 0, 0);
+        }
+        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    }
+    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID6);
+    hc_fold_silu_vf(part_ub, act_ub, split_k, rows, lowrank, inv_hc);
+    // Drain PIPE_V -> PIPE_S so act_ub stores are visible without stalling MTE2!
+    set_flag(PIPE_V, PIPE_S, EVENT_ID7);
+    wait_flag(PIPE_V, PIPE_S, EVENT_ID7);
+
     for (int tid = cid; tid < c_tiles; tid += ncores) {
         const int c0 = tid * kUpTC;
-        for (int h = 0; h < hc; ++h) {
-            const int s = h & 1;
-            if (h >= 2) {
-                wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
-            }
+        if (tid > cid) {
             copy_gm_to_ubuf_align_v2(
-                up_ub[s], up_gm + (static_cast<int64_t>(h) * hs + c0) * lowrank,
+                up_ub[0], up_gm + static_cast<int64_t>(c0) * lowrank,
                 0, 1, up_tile_bytes, 0, 0, false, 0, 0, 0);
             for (int r = 0; r < rows; ++r) {
                 copy_gm_to_ubuf_align_v2(
-                    x_ub[s] + r * kUpTC, x_gm + static_cast<int64_t>(r) * width + h * hs + c0,
+                    x_ub[0] + r * kUpTC, x_gm + static_cast<int64_t>(r) * width + c0,
                     0, 1, x_row_bytes, 0, 0, false, 0, 0, 0);
             }
-            set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        }
+        for (int h = 0; h < hc; ++h) {
+            const int s = h & 1;
+            // Prefetch next branch h+1 on MTE2 BEFORE PIPE_V runs branch h!
+            if (h + 1 < hc) {
+                const int sn = (h + 1) & 1;
+                if (h + 1 >= 2) {
+                    wait_flag(PIPE_V, PIPE_MTE2, sn ? EVENT_ID3 : EVENT_ID2);
+                }
+                copy_gm_to_ubuf_align_v2(
+                    up_ub[sn], up_gm + (static_cast<int64_t>(h + 1) * hs + c0) * lowrank,
+                    0, 1, up_tile_bytes, 0, 0, false, 0, 0, 0);
+                for (int r = 0; r < rows; ++r) {
+                    copy_gm_to_ubuf_align_v2(
+                        x_ub[sn] + r * kUpTC, x_gm + static_cast<int64_t>(r) * width + (h + 1) * hs + c0,
+                        0, 1, x_row_bytes, 0, 0, false, 0, 0, 0);
+                }
+                set_flag(PIPE_MTE2, PIPE_V, sn ? EVENT_ID1 : EVENT_ID0);
+            }
             wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
 
             hc_up_logits_vf(act_ub, up_ub[s], logit_ub, rows, lowrank);
-            pipe_barrier(PIPE_ALL);
+            // Drain PIPE_V -> PIPE_S (flushes ONEPT_B32 UB stores without stalling MTE2!)
+            set_flag(PIPE_V, PIPE_S, EVENT_ID7);
+            wait_flag(PIPE_V, PIPE_S, EVENT_ID7);
             hc_up_mix_vf(logit_ub, x_ub[s], acc_ub, rows, h == 0 ? 1 : 0);
             if (h + 2 < hc) {
                 set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
@@ -1002,8 +1358,10 @@ extern "C" __global__ [aicore] __vector__ void hc_mix_up_fold_kernel(
                 out_gm + static_cast<int64_t>(r) * hs + c0, out_ub + r * kUpTC,
                 0, 1, x_row_bytes, 0, 0, 0);
         }
-        set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
-        wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+        if (tid + ncores < c_tiles) {
+            set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+            wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+        }
     }
     pipe_barrier(PIPE_ALL);
 }
@@ -1137,6 +1495,11 @@ extern "C" __global__ [aicore] __vector__ void hc_branch_mix_kernel(
 // ============================================================================
 // C Launchers
 // ============================================================================
+
+extern "C" uint32_t cce_hyper_conn_aiv_cores()
+{
+    return get_aiv_core_num();
+}
 
 extern "C" aclError cce_launch_grouped_gemma_rmsnorm(
     const void *x,

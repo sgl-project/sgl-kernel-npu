@@ -106,10 +106,14 @@ at::Tensor hc_mix_decode(
     if (rows == 0) {
         return out;
     }
-    // Choose split_k in {4, 2, 1} so (width / split_k) % 128 == 0 and total_tasks saturates 56 AIVs
+    // Choose split_k in {2, 4, 1} to saturate live AIV cores (56 on 950PR, 64 on 950DT) in 1 wave
+    const int max_cores = static_cast<int>(cce_hyper_conn_aiv_cores());
+    const int n_tiles = static_cast<int>(lowrank / 8);
     int split_k = 1;
-    if ((lowrank / 8) < 56) {
-        if ((width % (4 * 128) == 0) && (lowrank / 8) * 4 <= 128) {
+    if (n_tiles < max_cores) {
+        if ((width % (2 * 128) == 0) && n_tiles * 2 >= max_cores) {
+            split_k = 2;
+        } else if ((width % (4 * 128) == 0) && n_tiles * 4 <= 128) {
             split_k = 4;
         } else if (width % (2 * 128) == 0) {
             split_k = 2;

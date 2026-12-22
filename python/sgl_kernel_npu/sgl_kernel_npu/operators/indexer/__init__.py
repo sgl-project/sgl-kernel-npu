@@ -27,6 +27,11 @@ from .pool_key_indexer import pool_key_indexer
 from .prepare_pool_key_indexer_inputs import prepare_pool_key_indexer_inputs
 from .qsa_compress_group_slots import qsa_compress_group_slots
 from .qsa_expansion import expand_qsa_blocks
+from .qsa_index_prep import (
+    qsa_index_k_compress_store,
+    qsa_index_q_norm_rope_store,
+)
+from .qsa_logical_to_physical import qsa_logical_to_physical
 from .qsa_mqa import qsa_mqa_packed, qsa_mqa_paged
 from .qsa_topk import qsa_topk
 from .quant_lightning_indexer import quant_lightning_indexer
@@ -79,4 +84,7 @@ __all__ = [
     "qsa_mqa_paged",
     "qsa_topk",
     "expand_qsa_blocks",
+    "qsa_index_q_norm_rope_store",
+    "qsa_index_k_compress_store",
+    "qsa_logical_to_physical",
 ]

@@ -2,6 +2,8 @@
 #include <acl/acl.h>
 #include <stdint.h>
 
+extern "C" uint32_t cce_hyper_conn_aiv_cores();
+
 extern "C" aclError cce_launch_grouped_gemma_rmsnorm(
     const void *x,
     const void *weight,

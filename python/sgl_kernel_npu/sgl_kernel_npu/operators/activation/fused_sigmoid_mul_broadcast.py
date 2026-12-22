@@ -1,5 +1,8 @@
 """Public row-wise sigmoid gating operator."""
 
+import torch
+
+from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
@@ -70,7 +73,49 @@ _gate_add_triton_fn = None
 _gate_add_torch_native_fn = None
 
 
-@register_impl("activation.fused_gate_sigmoid_mul_add", "auto")
+def _cce_gate_add_available() -> bool:
+    return hasattr(torch.ops, "cce") and hasattr(
+        torch.ops.cce, "fused_gate_sigmoid_mul_add_bf16"
+    )
+
+
+@register_impl(
+    "activation.fused_gate_sigmoid_mul_add",
+    "cce",
+    supported_generations={Generation.ARCH35},
+)
+@register_impl(
+    "activation.fused_gate_sigmoid_mul_add",
+    "auto",
+    supported_generations={Generation.ARCH35},
+)
+def _gate_add_cce_impl(
+    hidden_states, gate_weight, shared_output, final_hidden_states
+):
+    if (
+        _cce_gate_add_available()
+        and hidden_states.device.type == "npu"
+        and hidden_states.dtype == torch.bfloat16
+        and gate_weight.dtype == torch.bfloat16
+        and shared_output.dtype == torch.bfloat16
+        and final_hidden_states.dtype == torch.bfloat16
+        and 64 <= hidden_states.shape[1] <= 8192
+        and (hidden_states.shape[1] % 64) == 0
+    ):
+        torch.ops.cce.fused_gate_sigmoid_mul_add_bf16(
+            hidden_states, gate_weight, shared_output, final_hidden_states
+        )
+        return
+    _gate_add_triton_impl(
+        hidden_states, gate_weight, shared_output, final_hidden_states
+    )
+
+
+@register_impl(
+    "activation.fused_gate_sigmoid_mul_add",
+    "auto",
+    supported_generations={Generation.ARCH22},
+)
 @register_impl("activation.fused_gate_sigmoid_mul_add", "triton")
 def _gate_add_triton_impl(
     hidden_states, gate_weight, shared_output, final_hidden_states
