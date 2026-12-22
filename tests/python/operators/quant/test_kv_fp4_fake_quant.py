@@ -11,7 +11,8 @@ from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
-perf_shape = [(32, 512), (128, 512)]
+# Per-rank K and V each have width 256 with TP8 or TP16 and attention DP2.
+perf_shape = [(32, 256), (128, 256), (32, 512), (128, 512)]
 
 
 def generate_data(shape, pair):
@@ -25,6 +26,8 @@ def generate_data(shape, pair):
 @pytest.mark.parametrize(
     "shape",
     [
+        pytest.param((32, 256), id="32x256-bf16"),
+        pytest.param((128, 256), id="128x256-bf16"),
         pytest.param((32, 512), id="32x512-bf16"),
         pytest.param((128, 512), id="128x512-bf16"),
     ],
