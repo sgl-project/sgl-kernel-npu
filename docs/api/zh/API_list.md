@@ -1,4 +1,4 @@
-﻿# API 索引
+# API 索引
 
 | 接口名称 | 支持的后端 |
 | --- | --- |
@@ -7,6 +7,8 @@
 | [swiglu](operators/activation/swiglu.md) | `ops-nn`, `torch_native` |
 | [attention_update](operators/attention/attention_update.md) | `ops-transformer`, `torch_native` |
 | [build_ngram_attention_mask](operators/attention/build_ngram_attention_mask.md) | `triton`、`torch_native` |
+| [flash_attn](operators/attention/flash_attn.md) | `cann_ops_transformer` |
+| [flash_attn_metadata](operators/attention/flash_attn_metadata.md) | `cann_ops_transformer` |
 | [flash_attention_qlens](operators/attention/flash_attention_qlens.md) | `ascend-transformer-boost`, `torch_native` |
 | [fused_infer_attention_score](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |
 | [fused_infer_attention_score_out](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |

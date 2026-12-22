@@ -15,6 +15,8 @@ from .flash_decode_bnsd_with_gqa_share_sparse import (
 )
 from .flash_mla import flash_mla, flash_mla_metadata
 from .flash_prefill_bnsd_blockq_sparse_fia import flash_prefill_bnsd_blockq_sparse_fia
+from .flash_attn import flash_attn
+from .flash_attn_metadata import flash_attn_metadata
 from .fused_infer_attention_score import (
     fused_infer_attention_score,
     fused_infer_attention_score_get_max_workspace,
@@ -92,6 +94,8 @@ __all__ = [
     "compressor_v2",
     "copy_qsa_fia_output",
     "fia_prep",
+    "flash_attn",
+    "flash_attn_metadata",
     "flash_attention_qlens",
     "flash_decode_bnsd_with_gqa_share_sparse",
     "flash_mla",
