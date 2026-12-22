@@ -58,31 +58,96 @@ def generate_data(batch, width, dtype, channels=10240):
 @pytest.mark.parametrize(
     "batch,width,single,dtype,channels",
     [
-        pytest.param(1, 1, True, torch.bfloat16, 10240, id="b1-w1-c10240-flat-bf16"),
-        pytest.param(8, 1, True, torch.bfloat16, 10240, id="b8-w1-c10240-flat-bf16"),
-        pytest.param(1, 4, False, torch.bfloat16, 10240, id="b1-w4-c10240-token-bf16"),
-        pytest.param(8, 4, False, torch.bfloat16, 10240, id="b8-w4-c10240-token-bf16"),
-        pytest.param(3, 1, True, torch.bfloat16, 10240, id="b3-w1-c10240-flat-bf16"),
-        pytest.param(0, 1, True, torch.bfloat16, 10240, id="b0-w1-c10240-flat-bf16"),
-        pytest.param(0, 4, False, torch.bfloat16, 10240, id="b0-w4-c10240-token-bf16"),
-        pytest.param(3, 1, False, torch.bfloat16, 10240, id="b3-w1-c10240-token-bf16"),
-        pytest.param(3, 2, False, torch.bfloat16, 10240, id="b3-w2-c10240-token-bf16"),
-        pytest.param(3, 3, False, torch.bfloat16, 10240, id="b3-w3-c10240-token-bf16"),
         pytest.param(
-            65, 4, False, torch.bfloat16, 10240, id="b65-w4-c10240-token-bf16"
+            1,
+            1,
+            True,
+            torch.bfloat16,
+            10240,
+            id="qwen3-8-flash-next-decode-b1-w1-c10240-bf16",
         ),
-        pytest.param(1, 5, False, torch.bfloat16, 10240, id="b1-w5-c10240-token-bf16"),
-        pytest.param(1, 6, False, torch.bfloat16, 10240, id="b1-w6-c10240-token-bf16"),
-        pytest.param(3, 7, False, torch.float16, 10240, id="b3-w7-c10240-token-fp16"),
-        pytest.param(1, 8, False, torch.bfloat16, 10240, id="b1-w8-c10240-token-bf16"),
-        pytest.param(8, 8, False, torch.bfloat16, 10240, id="b8-w8-c10240-token-bf16"),
-        pytest.param(1, 1, True, torch.float16, 10240, id="b1-w1-c10240-flat-fp16"),
-        pytest.param(3, 2, False, torch.float16, 10240, id="b3-w2-c10240-token-fp16"),
-        pytest.param(3, 3, False, torch.float16, 10240, id="b3-w3-c10240-token-fp16"),
-        pytest.param(8, 4, False, torch.float16, 10240, id="b8-w4-c10240-token-fp16"),
-        pytest.param(1, 1, True, torch.bfloat16, 8192, id="b1-w1-c8192-flat-bf16"),
-        pytest.param(2, 4, False, torch.bfloat16, 8192, id="b2-w4-c8192-token-bf16"),
-        pytest.param(1, 8, False, torch.bfloat16, 8192, id="b1-w8-c8192-token-bf16"),
+        pytest.param(
+            8,
+            1,
+            True,
+            torch.bfloat16,
+            10240,
+            id="qwen3-8-flash-next-decode-b8-w1-c10240-bf16",
+        ),
+        pytest.param(
+            1,
+            4,
+            False,
+            torch.bfloat16,
+            10240,
+            id="qwen3-8-flash-next-mtp-b1-w4-c10240-bf16",
+        ),
+        pytest.param(
+            8,
+            4,
+            False,
+            torch.bfloat16,
+            10240,
+            id="qwen3-8-flash-next-mtp-b8-w4-c10240-bf16",
+        ),
+        pytest.param(
+            3,
+            1,
+            True,
+            torch.bfloat16,
+            10240,
+            id="qwen3-8-flash-next-attn-dp-uneven-local-b3-w1-c10240-bf16",
+        ),
+        pytest.param(
+            0, 1, True, torch.bfloat16, 10240, id="edge-empty-flat-output-c10240-bf16"
+        ),
+        pytest.param(
+            0, 4, False, torch.bfloat16, 10240, id="edge-empty-token-output-c10240-bf16"
+        ),
+        pytest.param(
+            3, 1, False, torch.bfloat16, 10240, id="edge-w1-token-output-c10240-bf16"
+        ),
+        pytest.param(3, 2, False, torch.bfloat16, 10240, id="edge-width2-c10240-bf16"),
+        pytest.param(3, 3, False, torch.bfloat16, 10240, id="edge-width3-c10240-bf16"),
+        pytest.param(
+            65, 4, False, torch.bfloat16, 10240, id="edge-batch-tail-b65-c10240-bf16"
+        ),
+        pytest.param(
+            1, 5, False, torch.bfloat16, 10240, id="edge-first-wide-window-c10240-bf16"
+        ),
+        pytest.param(
+            1,
+            6,
+            False,
+            torch.bfloat16,
+            10240,
+            id="qwen3-8-flash-next-verify-b1-w6-c10240-bf16",
+        ),
+        pytest.param(
+            3, 7, False, torch.float16, 10240, id="edge-aligned-history-w7-c10240-fp16"
+        ),
+        pytest.param(
+            1, 8, False, torch.bfloat16, 10240, id="edge-max-width-b1-c10240-bf16"
+        ),
+        pytest.param(
+            8, 8, False, torch.bfloat16, 10240, id="edge-max-width-b8-c10240-bf16"
+        ),
+        pytest.param(1, 1, True, torch.float16, 10240, id="edge-width1-c10240-fp16"),
+        pytest.param(3, 2, False, torch.float16, 10240, id="edge-width2-c10240-fp16"),
+        pytest.param(3, 3, False, torch.float16, 10240, id="edge-width3-c10240-fp16"),
+        pytest.param(8, 4, False, torch.float16, 10240, id="edge-width4-c10240-fp16"),
+        pytest.param(
+            1, 1, True, torch.bfloat16, 8192, id="qwen4-decode-b1-w1-c8192-bf16"
+        ),
+        pytest.param(2, 4, False, torch.bfloat16, 8192, id="qwen4-b2-w4-c8192-bf16"),
+        pytest.param(
+            1,
+            8,
+            False,
+            torch.bfloat16,
+            8192,
+            id="edge-qwen4-max-width-b1-w8-c8192-bf16",
+        ),
     ],
 )
 def test_short_conv_accuracy(batch, width, single, dtype, channels):

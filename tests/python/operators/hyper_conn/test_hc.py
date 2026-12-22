@@ -64,18 +64,44 @@ def generate_data(op, rows, row_offset=0, hs=2560, rank=320):
 @pytest.mark.parametrize(
     "rows,row_offset,hs,rank",
     [
-        pytest.param(1, 0, 2560, 320, id="r1-offset0-h2560-rank320-bf16"),
-        pytest.param(8, 0, 2560, 320, id="r8-offset0-h2560-rank320-bf16"),
-        pytest.param(4, 0, 2560, 320, id="r4-offset0-h2560-rank320-bf16"),
-        pytest.param(32, 0, 2560, 320, id="r32-offset0-h2560-rank320-bf16"),
-        pytest.param(4096, 0, 2560, 320, id="r4096-offset0-h2560-rank320-bf16"),
-        pytest.param(512, 512, 2560, 320, id="r512-offset512-h2560-rank320-bf16"),
-        pytest.param(0, 0, 2560, 320, id="r0-offset0-h2560-rank320-bf16"),
-        pytest.param(33, 0, 2560, 320, id="r33-offset0-h2560-rank320-bf16"),
-        pytest.param(8193, 0, 2560, 320, id="r8193-offset0-h2560-rank320-bf16"),
-        pytest.param(1, 0, 2048, 256, id="r1-offset0-h2048-rank256-bf16"),
-        pytest.param(33, 0, 2048, 256, id="r33-offset0-h2048-rank256-bf16"),
-        pytest.param(512, 0, 2048, 256, id="r512-offset0-h2048-rank256-bf16"),
+        pytest.param(
+            1, 0, 2560, 320, id="qwen3-8-flash-next-decode-b1-h10240-rank320-bf16"
+        ),
+        pytest.param(
+            8, 0, 2560, 320, id="qwen3-8-flash-next-decode-b8-h10240-rank320-bf16"
+        ),
+        pytest.param(
+            4, 0, 2560, 320, id="qwen3-8-flash-next-verify-b1-w4-t4-h10240-rank320-bf16"
+        ),
+        pytest.param(
+            32,
+            0,
+            2560,
+            320,
+            id="qwen3-8-flash-next-verify-b8-w4-t32-h10240-rank320-bf16",
+        ),
+        pytest.param(
+            4096,
+            0,
+            2560,
+            320,
+            id="qwen3-8-flash-next-prefill-t4096-h10240-rank320-bf16",
+        ),
+        pytest.param(
+            512,
+            512,
+            2560,
+            320,
+            id="qwen3-8-flash-next-sp8-prefill-local-t512-offset512-h10240-rank320-bf16",
+        ),
+        pytest.param(0, 0, 2560, 320, id="edge-empty-h10240-rank320-bf16"),
+        pytest.param(33, 0, 2560, 320, id="edge-row-tail-r33-h10240-rank320-bf16"),
+        pytest.param(
+            8193, 0, 2560, 320, id="edge-chunk-tail-r8193-h10240-rank320-bf16"
+        ),
+        pytest.param(1, 0, 2048, 256, id="qwen4-decode-r1-h8192-rank256-bf16"),
+        pytest.param(33, 0, 2048, 256, id="edge-qwen4-row-tail-r33-h8192-rank256-bf16"),
+        pytest.param(512, 0, 2048, 256, id="qwen4-r512-h8192-rank256-bf16"),
     ],
 )
 def test_hc_accuracy(op, rows, row_offset, hs, rank):
