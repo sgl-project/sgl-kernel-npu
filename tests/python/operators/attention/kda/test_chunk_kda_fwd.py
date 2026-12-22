@@ -117,7 +117,11 @@ def generate_data(
 
 @pytest.mark.parametrize(
     "lengths,output_h",
-    [([65, 63], True), ([128, 64, 64], False), ([64, 64, 64, 64], True)],
+    [
+        pytest.param([65, 63], True, id="two-seq-tail-with-h"),
+        pytest.param([128, 64, 64], False, id="three-seq-aligned-no-h"),
+        pytest.param([64, 64, 64, 64], True, id="four-seq-aligned-with-h"),
+    ],
 )
 def test_chunk_kda_fwd_prepared(lengths, output_h):
     from sgl_kernel_npu.operators.attention.kda import chunk_kda_fwd
@@ -150,6 +154,17 @@ def test_chunk_kda_fwd_prepared(lengths, output_h):
             torch.testing.assert_close(got, expected[index], rtol=0, atol=0)
         data["initial_state"] = actual[1]
 
+
+@pytest.mark.extra_checks
+def test_chunk_kda_fwd_prepared_rejections():
+    lengths = [65, 63]
+    boundaries = [0, 65, 128]
+    data = generate_data(
+        (1, sum(lengths), 4, 4, 128, 128, 64),
+        boundaries=boundaries,
+        outputs=False,
+        device="npu",
+    )
     with pytest.raises(RuntimeError, match="nonnegative"):
         torch.classes.npu.KdaPrefillPlan(data["q"], [-1, 65])
     bad_plan = torch.classes.npu.KdaPrefillPlan(data["q"], [1, 1])
@@ -163,7 +178,7 @@ def test_chunk_kda_fwd_prepared(lengths, output_h):
             data["initial_state"],
             bad_plan,
             data["scale"],
-            output_h,
+            False,
         )
 
 

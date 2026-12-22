@@ -74,6 +74,21 @@ Supports ARCH22 and ARCH35. Q/K/V use BF16; g and beta independently accept FP32
 
 A device-preserving PyTorch implementation accepting the same arguments and output flags. It uses FP32 calculations with the BF16 intermediate/output boundaries and returns tensors on the input device.
 
+## Native Prepared Entry (`chunk_kda_fwd_prepared`)
+
+An intentional native-only Torch binding (no Python dispatcher wrapper or `torch_native` implementation) for multi-layer packed prefill callers that want to validate sequence lengths once and reuse device offsets across layers without per-layer `cu_seqlens` D2H syncs.
+
+```python
+plan = torch.classes.npu.KdaPrefillPlan(device_ref, lengths)
+attn_out, final_state, h = torch.ops.npu.chunk_kda_fwd_prepared(
+    q, k, v, g, beta, initial_state, plan, scale, output_h
+)
+```
+
+- **`KdaPrefillPlan(device_ref, lengths)`**: builds a validated plan anchored to `device_ref`'s NPU device. `lengths` must contain `1` to `1024` nonnegative integers with a positive `int32`-representable total token count.
+- **Fixed contract**: packed `BSND` (`B=1`), `chunk_size=64`, external gates (`use_gate_in_kernel=False`, `safe_gate=False`, `lower_bound=-5.0`, no `a_log`/`dt_bias`), `state_v_first=True`, `output_final_state=True`, and `q.device == plan.offsets.device` with total tokens matching the plan.
+- **Returns**: 3-tuple `(attn_out, final_state, h)` corresponding to slots `(0, 1, 10)` of `chunk_kda_fwd` (`h` is `None` unless `output_h=True`).
+
 ## Example
 
 ```python
