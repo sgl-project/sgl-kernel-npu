@@ -12,6 +12,7 @@
 #include "aclnn_sgl_chunk_kda_fwd.h"
 #include <array>
 #include <limits>
+#include <torch/custom_class.h>
 #include <torch/library.h>
 #include <tuple>
 #include <vector>
@@ -79,23 +80,38 @@ bool HasShape(const at::Tensor &tensor, std::initializer_list<int64_t> expected)
     return true;
 }
 
-int64_t CountChunks(const c10::optional<at::Tensor> &cuSeqlens, int64_t seqlen, int64_t chunkSize)
-{
-    if (!cuSeqlens.has_value()) {
-        return (seqlen + chunkSize - 1) / chunkSize;
-    }
-    const at::Tensor cu = cuSeqlens->cpu().contiguous();
-    const int64_t *cuPtr = reinterpret_cast<const int64_t *>(cu.data_ptr());
-    const int64_t n = cu.numel();
+// Keep the checked shape and its device offsets inseparable. A user-supplied
+// chunk count paired with unrelated device offsets could undersize hOutInternal.
+struct KdaPrefillPlan : torch::CustomClassHolder {
+    static constexpr int64_t CHUNK_SIZE = 64;
+    at::Tensor offsets;
+    int64_t tokens = 0;
     int64_t chunks = 0;
-    for (int64_t idx = 0; idx + 1 < n; ++idx) {
-        chunks += (cuPtr[idx + 1] - cuPtr[idx] + chunkSize - 1) / chunkSize;
+
+    KdaPrefillPlan(const at::Tensor &deviceRef, const std::vector<int64_t> &lengths)
+    {
+        TORCH_CHECK(deviceRef.device().type() == at::kPrivateUse1, "KDA plan requires an NPU device");
+        TORCH_CHECK(!lengths.empty() && lengths.size() <= MAX_KDA_VARLEN_SEQUENCES,
+                    "KDA plan requires 1 to 1024 sequence lengths");
+        auto host = at::empty({static_cast<int64_t>(lengths.size()) + 1},
+                              at::TensorOptions().device(at::kCPU).dtype(at::kLong).pinned_memory(true));
+        auto *ptr = host.data_ptr<int64_t>();
+        ptr[0] = 0;
+        for (size_t i = 0; i < lengths.size(); ++i) {
+            const int64_t length = lengths[i];
+            TORCH_CHECK(length >= 0 && length <= std::numeric_limits<int32_t>::max() - tokens,
+                        "KDA plan requires nonnegative lengths and an int32 token count");
+            tokens += length;
+            chunks += (length + CHUNK_SIZE - 1) / CHUNK_SIZE;
+            ptr[i + 1] = tokens;
+        }
+        TORCH_CHECK(tokens > 0, "KDA plan cannot be empty");
+        offsets = host.to(deviceRef.device(), at::kLong, /*non_blocking=*/true);
     }
-    return chunks;
-}
+};
 
 void ResolveShapeInfo(const at::Tensor &q, const at::Tensor &v, const c10::optional<at::Tensor> &beta,
-                      const c10::optional<at::Tensor> &g, KdaFwdLayout layout, int64_t chunkSize,
+                      const c10::optional<at::Tensor> &g, KdaFwdLayout layout,
                       const c10::optional<at::Tensor> &cuSeqlens, KdaShapeInfo &info)
 {
     info.isRank3 = layout == KdaFwdLayout::TND || layout == KdaFwdLayout::NTD;
@@ -152,18 +168,19 @@ void ResolveShapeInfo(const at::Tensor &q, const at::Tensor &v, const c10::optio
     }
 
     info.seqNum = cuSeqlens.has_value() ? cuSeqlens->numel() - 1 : info.batch;
-    info.totalChunks = CountChunks(cuSeqlens, info.seqlen, chunkSize);
 }
 
 std::tuple<at::Tensor, c10::optional<at::Tensor>, c10::optional<at::Tensor>, at::Tensor, at::Tensor,
            c10::optional<at::Tensor>, c10::optional<at::Tensor>, c10::optional<at::Tensor>, c10::optional<at::Tensor>,
            c10::optional<at::Tensor>, c10::optional<at::Tensor>>
-chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, const at::Tensor &g,
-              const at::Tensor &beta, const c10::optional<at::Tensor> &aLog, const c10::optional<at::Tensor> &dtBias,
-              const c10::optional<at::Tensor> &initialState, const c10::optional<at::Tensor> &cuSeqlens,
-              const c10::optional<at::Tensor> &chunkIndices, const std::string &layout, double scale, int64_t chunkSize,
-              bool safeGate, double lowerBound, bool useGateInKernel, bool stateVFirst, bool outputFinalState,
-              bool outputGk, bool outputW, bool outputU, bool outputQG, bool outputKg, bool outputVNew, bool outputH)
+chunk_kda_fwd_impl(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, const at::Tensor &g,
+                   const at::Tensor &beta, const c10::optional<at::Tensor> &aLog,
+                   const c10::optional<at::Tensor> &dtBias, const c10::optional<at::Tensor> &initialState,
+                   const c10::optional<at::Tensor> &cuSeqlens, const c10::optional<at::Tensor> &chunkIndices,
+                   const std::string &layout, double scale, int64_t chunkSize, bool safeGate, double lowerBound,
+                   bool useGateInKernel, bool stateVFirst, bool outputFinalState, bool outputGk, bool outputW,
+                   bool outputU, bool outputQG, bool outputKg, bool outputVNew, bool outputH,
+                   const KdaPrefillPlan *plan)
 {
     TORCH_CHECK(q.defined() && k.defined() && v.defined() && g.defined() && beta.defined(),
                 "chunk_kda_fwd: q, k, v, g and beta must be defined");
@@ -200,7 +217,7 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
     }
 
     KdaShapeInfo info;
-    ResolveShapeInfo(q, v, beta, g, parsedLayout, chunkSize, cuSeqlens, info);
+    ResolveShapeInfo(q, v, beta, g, parsedLayout, cuSeqlens, info);
 
     TORCH_CHECK(info.hNum > 0 && info.hvNum >= info.hNum && info.hvNum % info.hNum == 0,
                 "chunk_kda_fwd: H and HV must be positive, HV must be a multiple of H");
@@ -210,8 +227,11 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
                     info.vDim <= 256 && info.vDim % 16 == 0,
                 "chunk_kda_fwd: K/V must be multiples of 16, K <= 256 and V <= 256");
     TORCH_CHECK(SameShape(q, k) && q.dim() == k.dim(), "chunk_kda_fwd: q and k must have identical shape");
-    TORCH_CHECK(info.seqlen > 0 && info.totalChunks > 0, "chunk_kda_fwd: invalid sequence length");
-    if (cuSeqlens.has_value() && cuSeqlens->defined()) {
+    if (plan != nullptr) {
+        TORCH_CHECK(info.batch == 1 && info.seqlen == plan->tokens && q.device() == plan->offsets.device(),
+                    "KDA plan does not match the packed batch or device");
+        info.totalChunks = plan->chunks;
+    } else if (cuSeqlens.has_value() && cuSeqlens->defined()) {
         TORCH_CHECK(cuSeqlens->scalar_type() == at::kLong, "chunk_kda_fwd: cu_seqlens must be int64");
         TORCH_CHECK(cuSeqlens->numel() >= 2, "chunk_kda_fwd: cu_seqlens must contain at least [0, T]");
         TORCH_CHECK(!isRank3 || info.batch == 1, "chunk_kda_fwd: rank4 varlen requires B=1");
@@ -223,8 +243,12 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
                     "chunk_kda_fwd: cu_seqlens last element must equal the sequence length");
         for (int64_t idx = 0; idx + 1 < cuCpu.numel(); ++idx) {
             TORCH_CHECK(cuPtr[idx] <= cuPtr[idx + 1], "chunk_kda_fwd: cu_seqlens must be nondecreasing");
+            info.totalChunks += (cuPtr[idx + 1] - cuPtr[idx] + chunkSize - 1) / chunkSize;
         }
+    } else {
+        info.totalChunks = (info.seqlen + chunkSize - 1) / chunkSize;
     }
+    TORCH_CHECK(info.seqlen > 0 && info.totalChunks > 0, "chunk_kda_fwd: invalid sequence length");
     if (chunkIndices.has_value() && chunkIndices->defined()) {
         TORCH_CHECK(cuSeqlens.has_value() && cuSeqlens->defined(), "chunk_kda_fwd: chunk_indices requires cu_seqlens");
         TORCH_CHECK(chunkIndices->scalar_type() == at::kLong, "chunk_kda_fwd: chunk_indices must be int64");
@@ -494,10 +518,36 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
     return std::make_tuple(attn, finalState, gk, aqk, akk, w, u, qg, kg, vNew, h);
 }
 
+// Eager packed BSND prefill, with external gates and V-first state.
+auto chunk_kda_fwd_prepared(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, const at::Tensor &g,
+                            const at::Tensor &beta, const at::Tensor &initialState,
+                            const c10::intrusive_ptr<KdaPrefillPlan> &plan, double scale, bool outputH)
+{
+    auto result = chunk_kda_fwd_impl(q, k, v, g, beta, c10::nullopt, c10::nullopt, initialState, plan->offsets,
+                                     c10::nullopt, "BSND", scale, KdaPrefillPlan::CHUNK_SIZE, false, -5.0, false, true,
+                                     true, false, false, false, false, false, false, outputH, plan.get());
+    return std::make_tuple(std::get<0>(result), std::get<1>(result).value(), std::get<10>(result));
+}
+
+auto chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, const at::Tensor &g,
+                   const at::Tensor &beta, const c10::optional<at::Tensor> &aLog,
+                   const c10::optional<at::Tensor> &dtBias, const c10::optional<at::Tensor> &initialState,
+                   const c10::optional<at::Tensor> &cuSeqlens, const c10::optional<at::Tensor> &chunkIndices,
+                   const std::string &layout, double scale, int64_t chunkSize, bool safeGate, double lowerBound,
+                   bool useGateInKernel, bool stateVFirst, bool outputFinalState, bool outputGk, bool outputW,
+                   bool outputU, bool outputQG, bool outputKg, bool outputVNew, bool outputH)
+{
+    return chunk_kda_fwd_impl(q, k, v, g, beta, aLog, dtBias, initialState, cuSeqlens, chunkIndices, layout, scale,
+                              chunkSize, safeGate, lowerBound, useGateInKernel, stateVFirst, outputFinalState, outputGk,
+                              outputW, outputU, outputQG, outputKg, outputVNew, outputH, nullptr);
+}
+
 }  // namespace
 
 TORCH_LIBRARY_FRAGMENT(npu, m)
 {
+    m.class_<KdaPrefillPlan>("KdaPrefillPlan").def(torch::init<at::Tensor, std::vector<int64_t>>());
+    m.def("chunk_kda_fwd_prepared", TORCH_FN(chunk_kda_fwd_prepared));
     m.def(
         "chunk_kda_fwd(Tensor q, Tensor k, Tensor v, Tensor g, Tensor beta, "
         "Tensor? a_log=None, Tensor? dt_bias=None, Tensor? initial_state=None, "
