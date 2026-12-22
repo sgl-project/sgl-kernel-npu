@@ -2,10 +2,7 @@
 
 import pytest
 import torch
-from sgl_kernel_npu.operators.quant import (
-    fake_quant_compressed_kv,
-    fake_quant_compressed_kv_pair,
-)
+from sgl_kernel_npu.operators.quant import fake_quant_compressed_kv
 
 from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
@@ -38,11 +35,12 @@ def generate_data(shape, pair):
     "pair", [pytest.param(False, id="single"), pytest.param(True, id="pair")]
 )
 def test_compressed_kv(shape, pair):
-    op = fake_quant_compressed_kv_pair if pair else fake_quant_compressed_kv
     args = generate_data(shape, pair)
     saved = tuple(x.clone() for x in args)
     executor = check_accuracy(
-        op, args=args, standard={"torch.bfloat16": AccuracyStandard(atol=0, rtol=0)}
+        fake_quant_compressed_kv,
+        args=args,
+        standard={"torch.bfloat16": AccuracyStandard(atol=0, rtol=0)},
     )
     for x, original in zip(args, saved):
         assert torch.equal(x, original)
@@ -127,7 +125,7 @@ def test_boundaries(impl, dtype):
 def test_pair(rows, impl):
     data = torch.randn(rows, 336, dtype=torch.bfloat16, device="cpu")
     k, v = data.npu().split([256, 80], dim=-1)
-    outputs = fake_quant_compressed_kv_pair(k, v, impl=impl)
+    outputs = fake_quant_compressed_kv(k, v, impl=impl)
     assert isinstance(outputs, tuple) and len(outputs) == 2
     for actual, src in zip(outputs, data.split([256, 80], dim=-1)):
         torch.testing.assert_close(actual.cpu(), _gold(src), rtol=0, atol=0)
@@ -138,7 +136,7 @@ def test_invalid_inputs():
     with pytest.raises(ValueError, match="multiple of 16"):
         fake_quant_compressed_kv(torch.empty(2, 24))
     with pytest.raises(ValueError, match="same device and dtype"):
-        fake_quant_compressed_kv_pair(
+        fake_quant_compressed_kv(
             torch.empty(16, device="npu"), torch.empty(16, device="npu").half()
         )
     with pytest.raises(ValueError, match="NPU"):

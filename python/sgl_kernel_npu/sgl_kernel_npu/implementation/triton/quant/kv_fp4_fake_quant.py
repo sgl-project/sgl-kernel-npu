@@ -71,7 +71,7 @@ def _kernel(k, v, ko, vo, nk, nv, BLOCK: tl.constexpr, PAIR: tl.constexpr):
         _round_trip(k, ko, pid, nk, BLOCK)
 
 
-def launch(k, v=None):
+def fake_quant_compressed_kv_triton(k, v=None):
     # The single-input specialization never reads v or writes vo.
     pair = v is not None
     k = k.contiguous()

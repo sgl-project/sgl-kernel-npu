@@ -1,10 +1,10 @@
-# fake_quant_compressed_kv / fake_quant_compressed_kv_pair
+# fake_quant_compressed_kv
 
 ## 芯片支持
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` / `auto` | 支持 | 支持 |
+| `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
 ## 函数原型
@@ -12,18 +12,14 @@
 `auto` 选择 `triton`。
 
 ```python
-from sgl_kernel_npu.operators.quant import (
-    fake_quant_compressed_kv,
-    fake_quant_compressed_kv_pair,
-)
+from sgl_kernel_npu.operators.quant import fake_quant_compressed_kv
 
-def fake_quant_compressed_kv(x, *, impl="auto"): ...
-def fake_quant_compressed_kv_pair(k, v, *, impl="auto"): ...
+def fake_quant_compressed_kv(k, v=None, *, impl="auto"): ...
 ```
 
 ## 功能说明
 
-对 Qwen4 压缩 KV 进行 FP4 伪量化。沿最后一维每 16 个相邻元素一组，K 和 V 各自计算缩放因子。对每组计算
+对 Qwen4 压缩 KV 进行 FP4 伪量化。沿最后一维每 16 个相邻元素一组，K 和 V 各自计算缩放因子。对每组 `x` 计算
 
 ```text
 s = E4M3FN_RNE(clamp(max(abs(x)) * (1/6), 2^-9, 448))
@@ -36,13 +32,14 @@ y = s * E2M1_RNE(clamp(x / s, -6, 6))
 
 | 参数 | 类型 | 默认值 | 约束 |
 | --- | --- | --- | --- |
-| `x`, `k`, `v` | Tensor | 必填 | NPU，形状 `[..., D]`，D 为 16 的正整数倍。输入为有限 FP16、BF16 或 FP32 数值，可不连续。K、V 可有不同形状，须同设备、同类型。 |
+| `k` | Tensor | 必填 | 单个输入或键张量。NPU 上形状为 `[..., D]` 的有限 FP16、BF16 或 FP32 张量，D 为 16 的正整数倍，可不连续。 |
+| `v` | Tensor 或 None | `None` | 可选的值张量，需满足与 `k` 相同的约束，且设备和数据类型相同。形状可以不同。 |
 | `impl` | str | `"auto"` | `auto`, `triton`, `torch_native` |
 
 | 返回值 | 类型 | 说明 |
 | --- | --- | --- |
-| `out` | Tensor | 与 x 的形状、类型和设备相同。 |
-| `(ko, vo)` | tuple[Tensor, Tensor] | 分别与 k、v 的形状、类型和设备相同。 |
+| `out` | Tensor | 当 `v` 为 `None` 时，输出与 `k` 的形状、类型和设备相同。 |
+| `(ko, vo)` | tuple[Tensor, Tensor] | 传入值张量时，两个输出分别与 k、v 的形状、类型和设备相同。 |
 
 ## triton 后端
 
@@ -57,13 +54,10 @@ y = s * E2M1_RNE(clamp(x / s, -6, 6))
 ```python
 import torch
 import torch_npu
-from sgl_kernel_npu.operators.quant import (
-    fake_quant_compressed_kv,
-    fake_quant_compressed_kv_pair,
-)
+from sgl_kernel_npu.operators.quant import fake_quant_compressed_kv
 
 k = torch.randn(32, 512, device="npu", dtype=torch.bfloat16)
 v = torch.randn_like(k)
 out = fake_quant_compressed_kv(k, impl="torch_native")
-ko, vo = fake_quant_compressed_kv_pair(k, v, impl="triton")
+ko, vo = fake_quant_compressed_kv(k, v, impl="triton")
 ```
