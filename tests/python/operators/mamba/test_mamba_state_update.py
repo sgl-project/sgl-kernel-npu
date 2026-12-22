@@ -70,6 +70,7 @@ def _check_inplace(operator, args, monitor, *, kwargs=None, exact_output=False):
 @pytest.mark.parametrize(
     "shape,kda,transposed",
     [
+        pytest.param((24, 2, 4, 32, 128, 128, 1), False, False, id="gdn-split-slot"),
         pytest.param((5, 4, 3, 3, 65, 128, 2), False, True, id="gdn-physical-tail"),
         pytest.param((20, 2, 4, 8, 128, 128, 1), True, True, id="kda-single-request"),
         pytest.param((5, 4, 3, 5, 65, 64, 2), True, True, id="kda-uneven-heads"),
@@ -254,6 +255,15 @@ def test_different_pool_extents(vdim, physical):
     )
 
 
+def test_kda_partial_tiles():
+    from sgl_kernel_npu.operators.mamba import move_intermediate_cache_kda
+
+    args = generate_move_data(
+        (5, 4, 3, 5, 129, 96, 2), transposed=True, dtype=torch.float32
+    )
+    _check_inplace(move_intermediate_cache_kda, args, False, exact_output=True)
+
+
 # Kimi K3.1: 69 layers, TP=16 (6 heads of dim 128), 4 draft tokens.
 @pytest.mark.parametrize("batch", [1, 8, 32], ids=["batch-1", "batch-8", "batch-32"])
 def test_kimi_k31_move_cache(batch):
@@ -262,7 +272,7 @@ def test_kimi_k31_move_cache(batch):
     args = generate_move_data(
         (69, batch + 3, 4, 6, 128, 128, batch), transposed=True, dtype=torch.float32
     )
-    _check_inplace(move_intermediate_cache_kda, args, False)
+    _check_inplace(move_intermediate_cache_kda, args, False, exact_output=True)
 
 
 @pytest.mark.parametrize("batch", [1, 8, 32], ids=["batch-1", "batch-8", "batch-32"])

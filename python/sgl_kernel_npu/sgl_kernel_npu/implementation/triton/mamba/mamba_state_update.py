@@ -59,7 +59,9 @@ def move_cache_dynamic_last_kernel_h_block(
         )
         src_addr = src_base_addr + tl.cast(last_step_val, tl.int64) * draft_stride
 
-        for start in range(0, elements, BLOCK_SIZE):
+        for start in range(
+            tl.program_id(2) * BLOCK_SIZE, elements, tl.num_programs(2) * BLOCK_SIZE
+        ):
             offsets = start + tl.arange(0, BLOCK_SIZE)
             if ALIGNED:
                 tl.store(dst_base_addr + offsets, tl.load(src_addr + offsets))
@@ -114,12 +116,17 @@ def move_intermediate_cache(
     # program for every request. Large batches keep one program per request.
     _, vector_cores = get_device_properties()
     layer_splits = min(L, max(1, vector_cores // num_requests))
-    grid = (num_requests, layer_splits)
 
     # GDN copies physical slot order even for a transposed destination view.
     # Keep each contiguous tile within 64 KiB for FP32.
     elements = H * V * K
     block_size = min(16384, triton.next_power_of_2(h_block_size * V * K))
+    # Share large slots across idle cores. Keep at least 16 tiles per split
+    # to amortize loading the request indices.
+    slot_splits = max(
+        1, min(vector_cores // (num_requests * L), elements // (16 * block_size))
+    )
+    grid = (num_requests, layer_splits, slot_splits)
     move_cache_dynamic_last_kernel_h_block[grid](
         dst_cache_ptr=ssm_states,
         src_cache_ptr=intermediate_state_cache,
@@ -161,13 +168,14 @@ def move_cache_dynamic_last_kernel_h_block_kda(
     H_BLOCK_SIZE: tl.constexpr,
     BLOCK_V: tl.constexpr,
     BLOCK_K: tl.constexpr,
+    K_TILES: tl.constexpr,
 ):
     """KDA-specific mover that respects non-contiguous destination strides.
 
     On NPU the temporal state (dst) is transposed (-1, -2), so its
     (H, V, K) layout differs from the source. This kernel indexes the
-    destination through its real per-element strides and splits dim_v
-    into BLOCK_V-sized chunks to keep the on-chip tile within budget.
+    destination through its real per-element strides and splits
+    dim_v and dim_k into tiles to keep the on-chip tile within budget.
     """
     valid_id = tl.program_id(0)
     pid_layer = tl.program_id(1)
@@ -178,7 +186,7 @@ def move_cache_dynamic_last_kernel_h_block_kda(
     if last_step_val < 0:
         return
     h_offsets = tl.arange(0, H_BLOCK_SIZE)
-    k_offsets = tl.arange(0, BLOCK_K)
+    k_range = tl.arange(0, BLOCK_K)
 
     src_base_addr = (
         src_cache_ptr
@@ -197,9 +205,11 @@ def move_cache_dynamic_last_kernel_h_block_kda(
     ):
         h_real = h_start + h_offsets
         h_mask = h_real < h_dim
-        k_mask = k_offsets < dim_k
 
-        for v_start in range(0, dim_v, BLOCK_V):
+        for tile in range(tl.cdiv(dim_v, BLOCK_V) * K_TILES):
+            v_start = tile // K_TILES * BLOCK_V
+            k_offsets = (tile % K_TILES) * BLOCK_K + k_range
+            k_mask = k_offsets < dim_k
             v_offsets = v_start + tl.arange(0, BLOCK_V)
             v_mask = v_offsets < dim_v
 
@@ -233,8 +243,8 @@ def move_intermediate_cache_kda(
     """Move intermediate cache to SSM states (KDA-transposed-dst aware).
 
     Compared with ``move_intermediate_cache``, this variant preserves the
-    destination (H, V, K) per-element strides and tiles dim_v in 64-wide
-    chunks. Required when the SSM temporal state is not contiguous in the
+    destination (H, V, K) per-element strides and tiles the V/K plane.
+    Required when the SSM temporal state is not contiguous in the
     (V, K) plane -- e.g. Kimi-K3 on Ascend where the cache is transposed
     (-1, -2).
     """
@@ -264,10 +274,19 @@ def move_intermediate_cache_kda(
     if num_requests == 0 or L == 0 or H == 0:
         return ssm_states
 
-    # Keep single-tile heads together to amortize the index loads.
+    # Cover the contiguous destination axis first for transposed states.
+    # Limit a single-head tile to 32 KiB by splitting K for FP32.
+    block_k = triton.next_power_of_2(K)
     block_v = 64
+    if dst_v_stride == 1 and V >= 128 and h_block_size == 1 and block_k <= 128:
+        block_v = 128
+        block_k = min(
+            block_k, 32768 // (block_v * intermediate_state_cache.element_size())
+        )
+
+    # Keep small heads together to amortize the index loads.
     head_splits = 1
-    if V > block_v:
+    if V > 64:
         _, vector_cores = get_device_properties()
         head_splits = min(
             triton.cdiv(H, h_block_size), max(1, vector_cores // (num_requests * L))
@@ -293,7 +312,8 @@ def move_intermediate_cache_kda(
         dim_k=K,
         H_BLOCK_SIZE=h_block_size,
         BLOCK_V=block_v,
-        BLOCK_K=triton.next_power_of_2(K),
+        BLOCK_K=block_k,
+        K_TILES=triton.cdiv(K, block_k),
     )
 
     return ssm_states
