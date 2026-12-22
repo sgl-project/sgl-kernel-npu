@@ -49,7 +49,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 2. Build DeepEP only
 
-The `deepep` target builds only DeepEP, skips unrelated modules, and automatically detects whether the current platform is A2, A3, or A5:
+The `deepep` target builds only DeepEP, skips unrelated modules, and automatically detects whether the current platform is A2, A3, A5, or A6:
 
 ```bash
 bash build.sh -a deepep
@@ -57,6 +57,7 @@ bash build.sh -a deepep
 
 The following explicit commands remain available when automatic detection is not desired:
 
+- **A6**: `bash build.sh -a deepep Ascend960`
 - **A5**: `bash build.sh -a deepep Ascend950`
 - **A3**: `bash build.sh -a deepep`
 - **A2**: `bash build.sh -a deepep2`
@@ -306,6 +307,10 @@ python3 tests/python/deepep/test_normal_and_low_latency.py --num-processes=8
 bash tests/python/deepep/run_test_internode.sh
 ```
 
+The FusedDeepMoe test detects the platform and defaults to INT8 on A3 and `fp8_e4m3` on A5. On A5, `--quant` accepts `fp8_e4m3`, `fp8_e5m2`, and `fp4_e2m1`.
+Set `--num-processes` to the number of NPUs to use and run with `--help` to see the platform options.
+Use `--num-token-jitter` for uneven input lengths and `--dst-ranks` to limit which ranks can receive tokens. On A5, `--single-source-rank` gives one rank a single input token and leaves the other ranks empty.
+
 ### DeepEP-Ascend Performance
 
 #### Normal Kernels with Pure HCCS
@@ -394,7 +399,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 2、仅构建 DeepEP
 
-`deepep` target 仅构建 DeepEP，跳过其他无关模块，并自动识别当前平台是 A2、A3 还是 A5：
+`deepep` target 仅构建 DeepEP，跳过其他无关模块，并自动识别当前平台是 A2、A3、A5 还是 A6：
 
 ```bash
 bash build.sh -a deepep
@@ -402,6 +407,7 @@ bash build.sh -a deepep
 
 不使用自动识别时，仍可使用以下显式命令：
 
+- **A6**：`bash build.sh -a deepep Ascend960`
 - **A5**：`bash build.sh -a deepep Ascend950`
 - **A3**：`bash build.sh -a deepep Ascend910_9382`
 - **A2**：`bash build.sh -a deepep Ascend910B1`
@@ -544,7 +550,7 @@ normal_dispatch 量化模式（通过 `quant_mode` 参数指定）：
 - A5 权重与 scale 均为非空 TensorList，统一采用逐专家或单 Tensor 堆叠布局；scale 均为 ND `torch.float8_e8m0fnu`。调用方准备 CANN 所需的布局和存储格式，不能直接复用 `FUSED_DEEP_MOE` 的权重。
 - `l1_bias` / `l2_bias` 用于 A3 MegaMoe 的 A8W4-INT 补偿。A8W4-FP 的两层 packed FP4 权重均须使用 FRACTAL_NZ_C0_32 格式。
 
-MegaMoe 测试统一使用 `tests/python/deepep/test_mega_moe.py`：原有 A3 W4A8/W8A8 参数保持不变。A5 验收 SiTU 和 `mx_fp8_e4m3`、`mx_fp8_e5m2`、`mx_fp4_e2m1`、`mx_fp8_e4m3_w4`，四种模式分别启动，不要求 top-k=16、专家总数 1024、hidden=8192 的边界用例。DeepEP A5 `FUSED_DEEP_MOE` 的性能仍在 `tests/python/deepep/test_fused_deep_moe_a5.py` 中测量。
+MegaMoe 测试统一使用 `tests/python/deepep/test_mega_moe.py`：原有 A3 W4A8/W8A8 参数保持不变。A5 验收 SiTU 和 `mx_fp8_e4m3`、`mx_fp8_e5m2`、`mx_fp4_e2m1`、`mx_fp8_e4m3_w4`，四种模式分别启动，不要求 top-k=16、专家总数 1024、hidden=8192 的边界用例。
 
 如果要使用 `FuseMode.MEGA_MOE`，需要安装或暴露 `cann_ops_transformer`。缺少该依赖时，
 只有使用该模式的调用会报错，DeepEP 模式不受影响。
@@ -632,6 +638,10 @@ python3 tests/python/deepep/test_normal_and_low_latency.py --num-processes=8
 # A2 双机手动测试（CI 已停用，见 CI 状态说明；需先设置主节点 IP）
 bash tests/python/deepep/run_test_internode.sh
 ```
+
+FusedDeepMoe 测试自动识别平台，A3 默认使用 INT8，A5 默认使用 `fp8_e4m3`。A5 可通过 `--quant` 选择 `fp8_e4m3`、`fp8_e5m2` 或 `fp4_e2m1`。
+`--num-processes` 指定使用的 NPU 数量，`--help` 查看当前平台的参数。
+`--num-token-jitter` 用于测试各 rank 输入长度不一致的场景，`--dst-ranks` 限制可接收 token 的 rank。A5 的 `--single-source-rank` 让指定 rank 有一个输入 token，其余 rank 的输入为空。
 
 ### CI 覆盖范围与 A2 多机状态
 

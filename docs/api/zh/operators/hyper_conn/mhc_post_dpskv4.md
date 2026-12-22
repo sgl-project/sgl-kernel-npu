@@ -1,10 +1,13 @@
 # mHC 后置混合
 
+**自动求导：** 此算子仅用于推理。需要梯度的输入在后端调用前会被 detach，即使启用了梯度记录也不会通过这些输入传播梯度。
+
 ## 硬件支持
 
 | 实现 | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
+| `cann_ops_transformers_cann930` | 支持 | 支持 |
 | `cann_recipes_infer_cann910` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
@@ -17,7 +20,7 @@ def mhc_post_dpskv4(x, residual, post, comb, *, impl='auto'):
     ...
 ```
 
-`auto` 根据初始化的 CANN SDK 选择生产路径：9.1 使用旧绑定，9.2 使用正式绑定；不在执行失败后重试其他后端。
+`auto` 在 CANN 9.1 使用 Recipes，在 9.2 使用随包提供的 DSV4 绑定，在 9.3 使用系统包的 `mhc_post`。执行失败时不会重试其他后端。
 
 ## 说明
 
@@ -43,7 +46,11 @@ def mhc_post_dpskv4(x, residual, post, comb, *, impl='auto'):
 
 ## cann_ops_transformers_cann920
 
-使用 CANN 9.2 绑定，并拒绝不匹配的 SDK。auto 按缓存的 SDK 版本选择实现；A5 KV 格式也由同一版本确定。每个算子仅查找自身绑定。
+仅支持 CANN 9.2.x，使用随包提供的 `sgl_ops_transformer_dsv4.ops.mhc_post`。
+
+## cann_ops_transformers_cann930
+
+在 CANN 9.3.x 上，封装层调整参数顺序后调用系统包的 `cann_ops_transformer.ops.mhc_post(residual, comb, x, post)`。
 
 ## cann_recipes_infer_cann910
 

@@ -8,7 +8,7 @@
 
 ## 构建 wheel
 
-在 Linux 上进入仓库根目录，加载本机安装的 CANN 开发工具包。以下命令使用一种常见的安装路径，请按实际位置调整。构建需要 CMake 3.20 或更高版本，以及支持 C++17 的编译器。构建 wheel 时，当前 Python 环境还需要配套的 PyTorch、`torch_npu`、Python 开发头文件、`setuptools` 和 `wheel`。项目使用的镜像与依赖安装步骤见[发布工作流](../.github/workflows/build_and_release.yml)。
+在 Linux 上进入仓库根目录，加载本机安装的 CANN 开发工具包。以下命令使用一种常见的安装路径，请按实际位置调整。构建需要 CMake 3.20 或更高版本。PyTorch 低于 2.14 时，Host 编译器须支持 C++17。PyTorch 2.14 或更新版本需要支持 C++20 的 Host 编译器。构建 wheel 时，当前 Python 环境还需要配套的 PyTorch、`torch_npu`、Python 开发头文件、`setuptools` 和 `wheel`。项目使用的镜像与依赖安装步骤见[发布工作流](../.github/workflows/build_and_release.yml)。
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -51,6 +51,18 @@ python3 -m pytest tests/python/operators/sampler/test_apply_token_bitmask.py \
 ```
 
 wheel 文件名的构建标签包括架构、`all` 或 `custom`、实际原生算子集合的哈希；捆绑第三方库时还会加上依赖指纹。各个 wheel 的发行包名称相同，安装新的子集会替换之前的子集。更换后重新启动 Python，加载新包里的动态库。各算子支持的 `impl` 名称见 [API 索引](api/zh/API_list.md)。
+
+## 可选 TileLang 后端（`arch35` 与 `arch22`）
+
+`sgl_kernel_npu/implementation/tilelang/` 下的 TileLang 算子为**纯 Python 运行时 JIT 可选后端**，不向 `setup.py` 引入硬依赖，也不改动 CMake/C++ 构建流程。算子发现阶段通过 `sgl_kernel_npu.operators.utils.tilelang_utils` 做无 `import` 副作用的环境探测；当环境未安装 TileLang 或工具链不满足时，自动回退到 `triton` 或 `torch_native`：
+
+| 架构 | TileLang 后端 | 上游仓库 | 运行时工具链要求 | 探测函数 |
+| --- | --- | --- | --- | --- |
+| `arch35`（Ascend 950） | `SimdVF` / `MixedKernel`（`ascendc`） | [`tile-ai/tilelang-ascend`](https://github.com/tile-ai/tilelang-ascend)（CANN 9.2+，如 `tilelang 0.1.16`） | `tilelang/ascend/language/simd.py`、`bisheng`、`ld.lld`、`c_api/asc_simd.h` | `tilelang_available()` |
+| `arch22`（Ascend 910B / A2 / A3） | `NPUIR`（`target="npuir"`） | [`tile-ai/tilelang-mlir-ascend`](https://github.com/tile-ai/tilelang-mlir-ascend)（AscendNPU IR） | `tilelang/language/customize_npuir.py`、`bishengir-compile` | `tilelang_npuir_available()` |
+
+- 运行时设置 `SGL_NPU_DISABLE_TILELANG=1` 可全局关闭所有 TileLang 后端调度。
+- CI 或本地测试可通过环境变量 `TILELANG_ASCEND_WHL=/path/or/url/to/tilelang.whl` 传给 `scripts/prepare_kernel_tests.sh` 安装（或在已预装 TileLang 的 runner 镜像中自动识别）。
 
 ## 生成原生安装包
 
