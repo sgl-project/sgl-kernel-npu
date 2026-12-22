@@ -39,7 +39,7 @@ from cannbotdsl.lang.vf import vf
 from cannbotdsl.ops import reg as rr
 from cannbotdsl.ops.arch import get_block_idx, get_subblock_id
 from cannbotdsl.ops.matmul import matmul as dsl_matmul
-from cannbotdsl.ops.memcpy import copy_options, mem_copy, pad
+from cannbotdsl.ops.memcpy import copy_options, mem_copy
 from cannbotdsl.ops.sync import (
     PIPE,
     cube_sync_intra_arrive,
@@ -51,8 +51,29 @@ from cannbotdsl.ops.sync import (
     vec_sync_wait,
 )
 from cannbotdsl.ring_buffer import RingBuffer
-from cannbotdsl.tensor import make_layout, make_pointer, make_tensor, reinterpret
+from cannbotdsl.tensor import make_layout, make_pointer, make_tensor
 from cannbotdsl.tensor import tile_slice as tile_view
+
+try:
+    from cannbotdsl.ops.memcpy import pad
+except ImportError:
+    pad = Tensor.pad
+
+try:
+    from cannbotdsl.tensor import from_tensor as reinterpret
+except ImportError:
+    from cannbotdsl.tensor import reinterpret
+
+if hasattr(rr, "vstore_unalign_begin"):
+    _squeeze_store_begin = rr.vstore_unalign_begin
+
+    def _squeeze_store(tensor, offset, src, cursor, *, mask):
+        squeezed = rr.vsqueeze_and_storeunalign_init(src, mask=mask)
+        rr.vsqueeze_and_storeunalign(tensor, offset, squeezed, cursor)
+
+else:
+    _squeeze_store_begin = rr.vsqueeze_and_storeunalign_init
+    _squeeze_store = rr.vsqueeze_and_storeunalign
 
 TILE_M = 32
 TILE_N = 512
@@ -362,27 +383,25 @@ class QsliRawTopKSelector:
                 low_target,
                 mask=full16,
             )
-            ureg = rr.vstore_unalign_begin(tmp_idx)
+            ureg = _squeeze_store_begin(tmp_idx)
             valid_chunk_count = (valid_len + 127) // 128
             for chunk in dsl_range(valid_chunk_count, unroll=1):
                 valid_count = valid_len - chunk * 128
                 mask16 = rr.update_mask(valid_count, elem_bits=16)[0]
                 keys = rr.vload(sort_key, chunk * 128)
                 idx = rr.varange(chunk * 128, dtypes.uint16)
-                sq = rr.vsqueeze_and_storeunalign_init(
-                    idx, mask=rr.vgt(keys, kth, mask=mask16)
+                _squeeze_store(
+                    tmp_idx, 0, idx, ureg, mask=rr.vgt(keys, kth, mask=mask16)
                 )
-                rr.vsqueeze_and_storeunalign(tmp_idx, 0, sq, ureg)
             for chunk in dsl_range(valid_chunk_count, unroll=1):
                 valid_count = valid_len - chunk * 128
                 mask16 = rr.update_mask(valid_count, elem_bits=16)[0]
                 keys = rr.vload(sort_key, chunk * 128)
                 idx = rr.varange(chunk * 128, dtypes.uint16)
-                sq = rr.vsqueeze_and_storeunalign_init(
-                    idx, mask=rr.veq(keys, kth, mask=mask16)
+                _squeeze_store(
+                    tmp_idx, 0, idx, ureg, mask=rr.veq(keys, kth, mask=mask16)
                 )
-                rr.vsqueeze_and_storeunalign(tmp_idx, 0, sq, ureg)
-            rr.vstore_unalign_post(tmp_idx, 0, ureg)
+            rr.vsqueeze_and_storeunalign_finalize(tmp_idx, 0, ureg)
             rr.vmem_bar("vst_vld")
 
 
@@ -1209,8 +1228,10 @@ class QsliVector0:
                 if key.shape[0] * self.page_divisor <= MAX_PACKED_ADDRESS32_BYTES:
                     physical = dtypes.int64(self.physical_blocks[0, first + i])
                 else:
-                    physical = self.physical_blocks.reinterpret(
-                        dtypes.int64, make_layout((1, CANDIDATE_CAPACITY // 2))
+                    physical = reinterpret(
+                        self.physical_blocks,
+                        dtypes.int64,
+                        make_layout((1, CANDIDATE_CAPACITY // 2)),
                     )[0, first + i]
                 page = physical // self.page_divisor
                 block = physical % self.page_divisor
@@ -1441,8 +1462,10 @@ class QsliVector0:
                 _copy_pa_row(packed_ub, block_idx, key, self.key_address, address)
         else:
             for pair in range(CANDIDATE_BLOCKS_PER_AIV // 2):
-                packed_pair = self.physical_blocks.reinterpret(
-                    dtypes.uint64, make_layout((1, CANDIDATE_CAPACITY // 2))
+                packed_pair = reinterpret(
+                    self.physical_blocks,
+                    dtypes.uint64,
+                    make_layout((1, CANDIDATE_CAPACITY // 2)),
                 )[0, first_candidate // 2 + pair]
                 first = dtypes.int64(dtypes.uint32(packed_pair))
                 second = dtypes.int64(packed_pair // 4294967296)
@@ -1486,17 +1509,23 @@ class QsliVector0:
         if self.batch_consistency != 0:
             for block_idx in range(CANDIDATE_BLOCKS_PER_AIV):
                 pos = first_candidate + block_idx
-                address = self.physical_blocks.reinterpret(
-                    dtypes.int64, make_layout((1, CANDIDATE_CAPACITY // 2))
+                address = reinterpret(
+                    self.physical_blocks,
+                    dtypes.int64,
+                    make_layout((1, CANDIDATE_CAPACITY // 2)),
                 )[0, pos]
                 _copy_pa_row(packed_ub, block_idx, key, self.key_address, address)
         else:
             for pair in range(CANDIDATE_BLOCKS_PER_AIV // 2):
-                first = self.physical_blocks.reinterpret(
-                    dtypes.int64, make_layout((1, CANDIDATE_CAPACITY // 2))
+                first = reinterpret(
+                    self.physical_blocks,
+                    dtypes.int64,
+                    make_layout((1, CANDIDATE_CAPACITY // 2)),
                 )[0, first_candidate + pair * 2]
-                second = self.physical_blocks.reinterpret(
-                    dtypes.int64, make_layout((1, CANDIDATE_CAPACITY // 2))
+                second = reinterpret(
+                    self.physical_blocks,
+                    dtypes.int64,
+                    make_layout((1, CANDIDATE_CAPACITY // 2)),
                 )[0, first_candidate + pair * 2 + 1]
                 _copy_pa_pair(packed_ub, pair, key, self.key_address, first, second)
         vec_sync_notify(PIPE.MTE2, PIPE.MTE3, 2)
