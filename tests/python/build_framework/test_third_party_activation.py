@@ -1,6 +1,7 @@
-"""Exercise cache target activation without repository credentials or a runner."""
+"""Check trusted manifest selection and target planning without network access."""
 
 import importlib
+import io
 import json
 import os
 import subprocess
@@ -16,209 +17,175 @@ with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     planner = importlib.import_module("third_party_refresh_targets")
 
 TARGET = "9.2.0-950-x86_64"
-PR = "9.2.0-950"
-SEED = "sha256:" + "1" * 64
-LOCK = "sha256:" + "2" * 64
-OTHER = "sha256:" + "3" * 64
-IMAGE = "registry/name@" + "sha256:" + "a" * 64
+BEFORE = "a" * 40
 SOURCE = "b" * 40
 
 
 class ActivationTest(unittest.TestCase):
     def setUp(self):
-        self.targets = {
-            name: dict(image=IMAGE, lock=SEED, auto_refresh=True)
-            for name in (TARGET, PR)
+        self.source = dict(
+            id=2,
+            repository_id=1,
+            head_repository_id=1,
+            head_branch="main",
+            head_sha=SOURCE,
+        )
+        self.artifact = dict(
+            id=20,
+            name="sgl-ci-tp-verified-v3-" + TARGET,
+            expired=False,
+            workflow_run=self.source,
+        )
+        self.artifacts = [self.artifact]
+        self.responses = {
+            f"actions/artifacts?name={self.artifact['name']}&per_page=100": {
+                "artifacts": self.artifacts
+            },
+            "actions/runs/2": dict(
+                self.source,
+                path=".github/workflows/third-party-refresh.yml",
+                event="push",
+            ),
+            "branches/main": {"commit": {"sha": SOURCE}},
         }
-        self.active = activation.updated_map(
-            self.targets, {}, TARGET, IMAGE, SEED, LOCK, SOURCE
-        )
+        env = patch.dict(os.environ, TARGET=TARGET, GITHUB_REPOSITORY_ID="1")
+        env.start()
+        self.addCleanup(env.stop)
+        api = patch.object(activation, "api", side_effect=self.responses.__getitem__)
+        api.start()
+        self.addCleanup(api.stop)
 
-    def test_manual_control_and_stale_overrides(self):
-        for change in (
-            dict(auto_refresh=False),
-            dict(auto_refresh="true"),
-            dict(image="other@" + SEED),
-            dict(lock=OTHER),
-            dict(lock=""),
-        ):
-            changed = {TARGET: dict(self.targets[TARGET], **change)}
-            self.assertEqual(
-                activation.active_targets(changed, json.dumps(self.active)), changed
-            )
-        for invalid in (
-            "bad",
-            "null",
-            "[]",
-            json.dumps({TARGET: {"image": IMAGE, "seed": SEED, "lock": "bad"}}),
-        ):
-            self.assertEqual(
-                activation.active_targets(self.targets, invalid), self.targets
-            )
-        current = activation.active_targets(self.targets, json.dumps(self.active))
-        self.assertEqual(current[TARGET]["lock"], LOCK)
-        self.assertEqual(current[PR]["lock"], SEED)
-        self.assertEqual(self.targets[TARGET]["lock"], SEED)
-
-    def test_stale_run_cannot_replace_a_new_lock(self):
-        for image, previous, candidate in (
-            (IMAGE, SEED, OTHER),
-            ("other@" + SEED, LOCK, OTHER),
-            (IMAGE, LOCK, "invalid"),
-        ):
-            with self.assertRaises(ValueError):
-                activation.updated_map(
-                    self.targets,
-                    self.active,
-                    TARGET,
-                    image,
-                    previous,
-                    candidate,
-                    SOURCE,
-                )
-        result = activation.updated_map(
-            self.targets, self.active, PR, IMAGE, SEED, OTHER, SOURCE
-        )
-        self.assertEqual(result[TARGET], self.active[TARGET])
-        self.assertEqual(result[PR]["previous"], SEED)
-
-    def invoke(self, script, action, **env):
+    def test_newest_run_then_newest_artifact_within_that_run(self):
+        older = dict(self.artifact, id=90, workflow_run=dict(self.source, id=1))
+        latest = dict(self.artifact, id=21)
+        self.artifacts.extend([older, latest])
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "output"
-            path.touch()
-            result = subprocess.run(
-                [sys.executable, "-B", str(SCRIPTS / script), action],
-                text=True,
-                capture_output=True,
-                env=dict(
-                    os.environ,
-                    GITHUB_OUTPUT=str(path),
-                    SITE_CONFIG=json.dumps(self.targets),
-                    ACTIVE_LOCKS=json.dumps(self.active),
-                    **env,
-                ),
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return dict(line.split("=", 1) for line in path.read_text().splitlines())
+            path = Path(tmp) / "outputs"
+            with patch.dict(os.environ, GITHUB_OUTPUT=str(path)):
+                activation.main()
+            self.assertEqual(path.read_text(), "run_id=2\nartifact_id=21\n")
+
+    def test_missing_expired_or_untrusted_artifacts(self):
+        for invalid in (
+            [],
+            [dict(self.artifact, expired=True)],
+            [dict(self.artifact, name=self.artifact["name"] + "-extra")],
+            [dict(self.artifact, workflow_run=None)],
+            [dict(self.artifact, workflow_run=dict(self.source, head_repository_id=8))],
+            [dict(self.artifact, workflow_run=dict(self.source, repository_id=8))],
+            [dict(self.artifact, workflow_run=dict(self.source, head_branch="other"))],
+        ):
+            with self.subTest(invalid=invalid):
+                self.artifacts[:] = invalid
+                self.assertIsNone(activation.latest(TARGET))
+
+    def test_reject_untrusted_workflow_run(self):
+        run = self.responses["actions/runs/2"]
+        for change in (
+            dict(event="pull_request"),
+            dict(event="pull_request_target"),
+            dict(path=".github/workflows/other.yml"),
+            dict(head_branch="topic"),
+            dict(head_sha="d" * 40),
+            dict(id=3),
+        ):
+            with self.subTest(change=change), patch.dict(run, change):
+                self.assertIsNone(activation.latest(TARGET))
+
+    def test_dispatch_must_have_a_revision_on_main(self):
+        self.responses["actions/runs/2"]["event"] = "workflow_dispatch"
+        head = "c" * 40
+        self.responses["branches/main"]["commit"]["sha"] = head
+        compare = f"compare/{SOURCE}...{head}?per_page=1&page=2"
+        self.responses[compare] = {"merge_base_commit": {"sha": "e" * 40}}
+        self.assertIsNone(activation.latest(TARGET))
+        self.responses[compare] = {"merge_base_commit": {"sha": SOURCE}}
+        self.assertEqual(activation.latest(TARGET), (2, 20))
+
+
+class RefreshTest(unittest.TestCase):
+    matrix = {
+        "arch": ["x86_64", "aarch64"],
+        "npu_hardware": ["a3", "950"],
+        "cann_version": ["9.3.0", "9.2.0"],
+        "include": [
+            dict(cann_version="9.3.0", image_version="9.3.0.P250"),
+            dict(cann_version="9.2.0", image_version="9.2.0"),
+            dict(arch="x86_64", runner_arch="X64"),
+            dict(arch="aarch64", runner_arch="ARM64"),
+        ],
+    }
+
+    def setUp(self):
+        self.targets = planner.targets(self.matrix)
+
+    def test_release_targets_use_their_versioned_image(self):
+        self.assertEqual(len(self.targets), 8)
+        for target, row in self.targets.items():
+            image = "9.3.0.P250" if row["cann"] == "9.3.0" else "9.2.0"
+            self.assertEqual(row["image_version"], image)
+            self.assertEqual(target, row["target"])
+            self.assertEqual(target, f"{row['cann']}-{row['device']}-{row['host']}")
+
+    def plan(self, missing=()):
+        outputs = {}
+        with (
+            patch.dict(os.environ, EVENT_BEFORE=BEFORE, EVENT_AFTER=SOURCE),
+            patch.object(sys, "stdin", io.StringIO(json.dumps(self.matrix))),
+            patch.object(
+                planner, "needs_repair", side_effect=lambda name: name in missing
+            ),
+            patch.object(planner, "output", side_effect=outputs.__setitem__),
+        ):
+            planner.main()
+        rows = json.loads(outputs["matrix"])["include"]
+        self.assertEqual(outputs["has_targets"], "true" if rows else "false")
+        return [row["target"] for row in rows]
+
+    def test_manifest_can_outlive_cached_bundles(self):
+        data = io.BytesIO()
+        with planner.ZipFile(data, "w") as archive:
+            archive.writestr("artifacts.json", json.dumps({"bundle_keys": ["a", "b"]}))
+        with (
+            patch.object(planner, "latest", return_value=(2, 20)) as latest,
+            patch.object(planner, "api", return_value=data.getvalue()),
+            patch.object(planner, "available_bundles", return_value={"a"}) as keys,
+        ):
+            self.assertTrue(planner.needs_repair(TARGET))
+            keys.return_value = {"a", "b"}
+            self.assertFalse(planner.needs_repair(TARGET))
+            latest.return_value = None
+            self.assertTrue(planner.needs_repair(TARGET))
+
+    def test_unrelated_push_bootstraps_only_missing_targets(self):
+        with patch.object(planner, "git", return_value=b"README.md\0"):
+            self.assertCountEqual(self.plan(self.targets), self.targets)
+            self.assertEqual(self.plan({TARGET}), [TARGET])
+            self.assertEqual(self.plan(), [])
 
     def test_profile_change_selects_both_consumers_of_the_affected_target(self):
         path = b"third_party/profiles/cann-9.2.0/ops_transformer_dsv4.json"
-        before = "a" * 40
-        targets = [PR, TARGET, "9.2.0-a3", "9.3.0-950-x86_64"]
 
         def snapshot(command, *args):
             if command in ("diff", "ls-tree"):
                 return path + b"\0"
             if command == "cat-file" and args[0] == "blob":
-                ops = ["old"] if args[1].startswith(before) else ["new"]
+                ops = ["old"] if args[1].startswith(BEFORE) else ["new"]
                 return json.dumps(
                     {"ops": {"arch22": ["unchanged"], "arch35": ops}}
                 ).encode()
-            self.assertEqual((command, *args), ("cat-file", "-e", before + "^{commit}"))
+            self.assertEqual((command, *args), ("cat-file", "-e", BEFORE + "^{commit}"))
 
         with patch.object(planner, "git", side_effect=snapshot):
-            self.assertEqual(planner.affected(targets, before, SOURCE), [PR, TARGET])
+            self.assertCountEqual(self.plan(), ["9.2.0-950-aarch64", TARGET])
 
-    def test_pr_and_release_use_their_own_active_locks(self):
-        config = self.invoke("third_party_activation.py", "select", TARGET=TARGET)
-        self.assertEqual(config["lock"], LOCK)
-        self.assertEqual(config["profile"], "release")
-        self.assertEqual(config["device"], "950")
-        self.assertEqual(config["cann"], "9.2.0")
-        self.assertEqual(config["arch"], "3510")
-        release = self.invoke("third_party_cache_workflow.py", "release-targets")
-        self.assertEqual(
-            json.loads(release["targets"]), {TARGET: {"image": IMAGE, "lock": LOCK}}
-        )
-        self.active = activation.updated_map(
-            self.targets, self.active, PR, IMAGE, SEED, OTHER, SOURCE
-        )
-        pr = self.invoke(
-            "third_party_cache_workflow.py",
-            "configure",
-            CANN_VERSION="9.2.0",
-            NPU_HARDWARE="950",
-            RELEASE_ARCH="pr",
-            REQUESTED_OPERATION="",
-        )
-        self.assertEqual(pr["lock"], OTHER)
-        self.assertEqual(pr["profile"], "pr")
-
-    def test_publisher_needs_current_main_and_current_settings(self):
-        env = dict(
-            GITHUB_REF="refs/heads/main",
-            GITHUB_SHA=SOURCE,
-            PINNED_IMAGE=IMAGE,
-            PREVIOUS_LOCK=LOCK,
-            CANDIDATE_LOCK=OTHER,
-        )
-        store = {activation.CONFIG: self.targets, activation.ACTIVE: self.active}
-        writes = []
-
-        def variable(name, data=None):
-            if data is not None:
-                writes.append(name)
-                store[name] = data
-            return store[name]
-
-        with (
-            patch.dict(os.environ, env),
-            patch.object(planner, "git", return_value=SOURCE.encode()),
-            patch.object(planner, "affected", return_value=[TARGET]) as affected,
-            patch.object(activation, "variable", side_effect=variable),
-            patch.object(activation, "cache_disabled", return_value=True) as disabled,
-        ):
-            with self.assertRaisesRegex(ValueError, "changed on main"):
-                activation.promote(TARGET)
-            affected.return_value = []
-            with patch.dict(os.environ, GITHUB_REF="refs/pull/1/merge"):
-                with self.assertRaisesRegex(ValueError, "Only main"):
-                    activation.promote(TARGET)
-            with patch.dict(os.environ, PREVIOUS_LOCK=SEED):
-                with self.assertRaisesRegex(ValueError, "stale"):
-                    activation.promote(TARGET)
-            activation.promote(TARGET)
-            disabled.assert_called_once()
-            self.assertEqual(writes, [])
-            disabled.return_value = False
-            activation.promote(TARGET)
-            self.assertEqual(writes, [activation.ACTIVE])
-            self.assertEqual(store[activation.ACTIVE][TARGET]["lock"], OTHER)
-            self.assertEqual(store[activation.CONFIG][TARGET]["lock"], SEED)
-
-    def test_final_stop_switch_and_unavailable_api(self):
-        with (
-            patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo"),
-            patch.object(subprocess, "check_output") as read,
-        ):
-            for value, expected in [("", False), ("false", False), ("TRUE\n", True)]:
-                read.return_value = value
-                self.assertEqual(activation.cache_disabled(), expected)
-            self.assertIn("--paginate", read.call_args.args[0])
-            read.side_effect = subprocess.CalledProcessError(1, "gh")
-            with self.assertRaises(subprocess.CalledProcessError):
-                activation.cache_disabled()
-
-    def test_api_updates_only_named_variable_using_stdin(self):
-        with (
-            patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo"),
-            patch.object(subprocess, "run") as run,
-        ):
-            activation.variable(activation.ACTIVE, self.active)
-            self.assertEqual(
-                run.call_args.args[0],
-                [
-                    "gh",
-                    "api",
-                    "repos/owner/repo/actions/variables/" + activation.ACTIVE,
-                    "--method",
-                    "PATCH",
-                    "--input",
-                    "-",
-                ],
-            )
-            payload = json.loads(run.call_args.kwargs["input"])
-            self.assertEqual(json.loads(payload["value"]), self.active)
+    def test_missing_history_checks_all_but_invalid_revisions_are_rejected(self):
+        names = sorted(self.targets)
+        error = subprocess.CalledProcessError(1, "git")
+        with patch.object(planner, "git", side_effect=error), patch("builtins.print"):
+            self.assertEqual(planner.affected(names, BEFORE, SOURCE), names)
+            with self.assertRaises(ValueError):
+                planner.affected(names, "--invalid", SOURCE)
 
 
 if __name__ == "__main__":

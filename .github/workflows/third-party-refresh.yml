@@ -1,24 +1,19 @@
-name: Refresh affected third-party caches
+name: Refresh third-party caches
 
 on:
   push:
     branches: [main]
-    paths:
-      - 'third_party/profiles/**'
-      - 'third_party/*/build.py'
-      - 'python/sgl_kernel_npu/build_tools/third_party.py'
-      - 'python/sgl_kernel_npu/build_tools/cann.py'
-      - 'scripts/third_party_ci_cache.py'
-      - '.github/scripts/third_party_cache_workflow.py'
-      - '.github/scripts/release_kernel.sh'
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' && vars.KERNEL_THIRD_PARTY_CI != ''
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
@@ -30,11 +25,12 @@ jobs:
           persist-credentials: false
       - id: targets
         env:
-          SITE_CONFIG: ${{ vars.KERNEL_THIRD_PARTY_CI }}
-          ACTIVE_LOCKS: ${{ vars.KERNEL_THIRD_PARTY_ACTIVE_LOCKS }}
+          GITHUB_TOKEN: ${{ github.token }}
           EVENT_BEFORE: ${{ github.event.before }}
           EVENT_AFTER: ${{ github.sha }}
-        run: python3 .github/scripts/third_party_refresh_targets.py
+        run: |
+          yq -o=json '.jobs.build-and-release.strategy.matrix' .github/workflows/build_and_release.yml |
+            python3 .github/scripts/third_party_refresh_targets.py
 
   refresh:
     needs: plan
@@ -50,3 +46,7 @@ jobs:
     uses: ./.github/workflows/third-party-refresh-target.yml
     with:
       target: ${{ matrix.target }}
+      cann: ${{ matrix.cann }}
+      device: ${{ matrix.device }}
+      host: ${{ matrix.host }}
+      image_version: ${{ matrix.image_version }}

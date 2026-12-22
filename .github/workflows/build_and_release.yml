@@ -21,36 +21,14 @@ on:
       - scripts/npu_ci_install_dependency.sh
 
 jobs:
-  # Only default-branch seeds approved in KERNEL_THIRD_PARTY_CI are eligible.
-  # Example key: 9.2.0-950-x86_64. Each value contains an image digest and lock.
-  release-cache:
-    if: github.event_name == 'release' && vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' && vars.KERNEL_THIRD_PARTY_CI != ''
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    continue-on-error: true
-    outputs:
-      targets: ${{ steps.select.outputs.targets }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          sparse-checkout: .github/scripts
-          persist-credentials: false
-      - id: select
-        env:
-          ACTIVE_LOCKS: ${{ vars.KERNEL_THIRD_PARTY_ACTIVE_LOCKS }}
-          SITE_CONFIG: ${{ vars.KERNEL_THIRD_PARTY_CI }}
-        run: python3 .github/scripts/third_party_cache_workflow.py release-targets
-
   build-and-release:
-    needs: release-cache
-    if: ${{ !cancelled() }}
     cache-mode: read
     defaults:
       run:
         shell: bash
     permissions:
       contents: write
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -75,12 +53,8 @@ jobs:
       - ${{ matrix.runner_arch }}
       - cpu
     container:
-      image: >-
-        ${{ vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' && fromJSON(needs.release-cache.outputs.targets || '{}')[format('{0}-{1}-{2}', matrix.cann_version, matrix.npu_hardware, matrix.arch)].image ||
-            format('swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:{0}-{1}-ubuntu22.04-py3.12', matrix.image_version, matrix.npu_hardware) }}
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ matrix.image_version }}-${{ matrix.npu_hardware }}-ubuntu22.04-py3.12
     env:
-      PINNED_IMAGE: ${{ vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' && fromJSON(needs.release-cache.outputs.targets || '{}')[format('{0}-{1}-{2}', matrix.cann_version, matrix.npu_hardware, matrix.arch)].image || '' }}
-      APPROVED_LOCK: ${{ vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' && fromJSON(needs.release-cache.outputs.targets || '{}')[format('{0}-{1}-{2}', matrix.cann_version, matrix.npu_hardware, matrix.arch)].lock || '' }}
       CACHE_PROFILE: release
       # ARM64 arch 3510 keeps the previous schedule even on a partial cache hit.
       BUILD_JOBS: >-
@@ -97,31 +71,14 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Check the prepared Release image
-        if: env.PINNED_IMAGE != '' && env.APPROVED_LOCK != ''
-        id: identity
-        env:
-          TORCH_DEVICE_BACKEND_AUTOLOAD: '0'
-        run: |
-          helper=.github/scripts/third_party_cache_workflow.py
-          python3 "$helper" verify-target
-          if python3 "$helper" prepared; then
-            python3 "$helper" environment || echo "::warning::Cache identity unavailable."
-          else
-            echo "::warning::Prepared image out of date. Installing dependencies for a cold build."
-          fi
-
       - name: Install dependency
-        if: steps.identity.outputs.id == ''
         run: |
           bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
 
       - name: Restore verified third-party units
-        if: steps.identity.outputs.id != ''
+        if: github.event_name == 'release' && vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true'
         uses: ./.github/actions/restore-third-party
         continue-on-error: true
-        env:
-          BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
 
       - name: Build SGL-Kernel-NPU for ${{ matrix.npu_hardware }}
         run: |
@@ -130,7 +87,6 @@ jobs:
             options=(--third-party-workers 2 --overlap-native)
           fi
           echo "Kernel build: --jobs $BUILD_JOBS ${options[*]}"
-          echo "Release image: ${PINNED_IMAGE:-stock}, shared lock: ${APPROVED_LOCK:-none}"
           # Preserve the build's output and exit code. The monitor sees EOF when the build ends.
           {
             meter=.github/scripts/release_build_resources.py

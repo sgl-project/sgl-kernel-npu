@@ -14,6 +14,12 @@ on:
       - 'scripts/third_party_ci_cache.py'
       - '.github/scripts/third_party_*.py'
       - '.github/workflows/pr-test-build-framework.yml'
+      - '.github/workflows/third-party-refresh*.yml'
+      - '.github/actions/*third-party*/action.yml'
+      - '.github/actions/publish-cache-entry/action.yml'
+      - '.github/workflows/build_and_release.yml'
+      - '.github/workflows/pr-build-kernel-wheel.yml'
+      - 'scripts/prepare_kernel_tests.sh'
   workflow_dispatch:
 
 permissions:

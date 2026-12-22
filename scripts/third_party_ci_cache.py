@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Transfer verified third-party units between trusted CI jobs (opt-in).
+"""Transfer verified third-party units between CI jobs.
 
 The publisher must attest the build's actual environment and dependency snapshot.
 An ID supplied after the fact does not measure or lock dependencies. Only trusted
@@ -46,8 +46,8 @@ def identity(value):
     return "sha256:" + text
 
 
-def portable_recipe(config):
-    """Mask only known job counts in a copy. Real command arguments are strings."""
+def portable_recipe(config, *, producer=False):
+    """Normalize only known scheduling and interpreter arguments."""
     commands = list(config["commands"])
     require(
         all(
@@ -82,11 +82,25 @@ def portable_recipe(config):
         ]
         if type(jobs) is int and jobs > 0 and commands[1] == [*build, str(jobs)]:
             commands[1] = [*build, None]
+            # Recipes expands sys.executable in two places. Only the producer
+            # record can have a different Python path from the current runner.
+            if len(commands) == 3 and commands[2]:
+                python = commands[2][0]
+                if (
+                    (producer or python == sys.executable)
+                    and PurePosixPath(python).is_absolute()
+                    and commands[0][:1] == ["cmake"]
+                    and commands[0][-1] == "-DPython3_EXECUTABLE=" + python
+                    and commands[2][1:3]
+                    == ["ops/ascendc/torch_ops_extension/sgl_setup.py", "bdist_wheel"]
+                ):
+                    commands[0] = [*commands[0][:-1], "-DPython3_EXECUTABLE={python}"]
+                    commands[2] = ["{python}", *commands[2][1:]]
             return dict(config, commands=commands, jobs=None)
     return config
 
 
-def portable_inputs(details, builder):
+def portable_inputs(details, builder, *, producer=False):
     """Keep local v1 inputs intact while matching shared recipes across checkouts."""
     names = (
         "python/sgl_kernel_npu/build_tools/third_party.py",
@@ -107,7 +121,26 @@ def portable_inputs(details, builder):
         roots.add(path[: -len(name)])
         normalized[name] = scripts[path]
     require(len(roots) == 1, "producer scripts span multiple checkouts")
-    return dict(details, scripts=normalized, config=portable_recipe(details["config"]))
+    # Keep the SDK's build metadata, selected tool versions and compiler flags.
+    # CI supplies the actual toolchain and runtime libraries. selection() adds
+    # Python SOABI and libc. Local v1 records still use exact input values.
+    env = details["environment"]
+    sdk = PurePosixPath(env["ASCEND_HOME_PATH"])
+    return dict(
+        schema=details["schema"],
+        config=portable_recipe(details["config"], producer=producer),
+        scripts=normalized,
+        machine=details["machine"],
+        sdk={
+            str(PurePosixPath(k).relative_to(sdk)): v for k, v in details["sdk"].items()
+        },
+        packages={k: details["packages"][k] for k in ("torch", "torch_npu")},
+        tools={
+            "cmake": details["tools"]["cmake"],
+            "cxx": details["tools"][env["CXX"] or "c++"],
+        },
+        flags={k: env[k] for k in ("CFLAGS", "CXXFLAGS", "LDFLAGS")},
+    )
 
 
 def file_mode(path):
@@ -224,10 +257,8 @@ def check_record(record, item, key_inputs):
         isinstance(record, dict) and digest(record["inputs"]) == record["fingerprint"],
         "invalid producer v1 fingerprint",
     )
-    require(
-        portable_inputs(record["inputs"], item["builder"]) == key_inputs,
-        "producer inputs differ from this build",
-    )
+    producer = portable_inputs(record["inputs"], item["builder"], producer=True)
+    require(producer == key_inputs, "producer inputs differ from this build")
     return layout(record, item)
 
 
@@ -330,32 +361,12 @@ def envelope(path, identity_fields, unit, normalized):
 
 
 def read_local(local, fp, item, normalized):
-    path = local / "cache" / (fp + ".json")
+    path = directories(local, ("cache",)) / (fp + ".json")
     record = read_record(path)
     require(record["fingerprint"] == fp, "wrong v1 record filename")
     files = check_record(record, item, normalized)
     inspect_tree(local, files)
     return record, files, path
-
-
-def source_record(local, item, fp, normalized):
-    index = directories(local, ("cache",))
-    candidate = index / (fp + ".json")
-    if not os.path.lexists(candidate):
-        # Preserved v1 records can carry a producer checkout's absolute script paths.
-        found = []
-        for p in index.glob("*.json"):
-            if re.fullmatch(r"[0-9a-f]{64}", p.stem):
-                try:
-                    r = read_record(p)
-                    if r["fingerprint"] == p.stem:
-                        check_record(r, item, normalized)
-                        found.append(p)
-                except ERRORS:
-                    continue
-        require(len(found) == 1, "expected exactly one matching local v1 record")
-        candidate = found[0]
-    return read_local(local, candidate.stem, item, normalized)
 
 
 def export_unit(store, local, item, fp, identity_fields, key, normalized, lock_id):
@@ -375,7 +386,7 @@ def export_unit(store, local, item, fp, identity_fields, key, normalized, lock_i
     directories(store, create=True)
     if os.path.lexists(target):
         return existing()
-    local_record, local_files, source_path = source_record(local, item, fp, normalized)
+    local_record, local_files, source_path = read_local(local, fp, item, normalized)
     verify(source_path, local_record, local, item)
     validate_content(local, local_record, local_files, identity_fields)
     origin = local_record.get("ci_cache")
@@ -531,7 +542,7 @@ def miss_reason(trusted, selector):
             ("cann_version", "arch_version", "machine"),
             "CANN, target or host CPU changed",
         ),
-        (("environment_id",), "image, installed packages or Torch ABI changed"),
+        (("environment_id",), "toolchain, runtime libraries or Torch ABI changed"),
         (("recipe_sha256",), "recipe, build arguments or scripts changed"),
         (
             ("portable_inputs_sha256",),
@@ -602,7 +613,7 @@ def main():
     abi = dict(
         python_soabi=sysconfig.get_config_var("SOABI"), libc=list(platform.libc_ver())
     )
-    rows, seeds = [], []
+    rows, seeds, bundle_keys = [], [], []
     environment = None
     for item in plan:
         fp, details = tp.build_fingerprint(item)
@@ -614,23 +625,30 @@ def main():
         )
         environment = current
         if a.action == "lock":
-            record, files, source_path = source_record(local, item, fp, normalized)
+            record, files, source_path = read_local(local, fp, item, normalized)
             verify(source_path, record, local, item)
-            seeds.append(
-                dict(selector, content_sha256=content_id(local, record, files))
+            entry = dict(selector, content_sha256=content_id(local, record, files))
+        else:
+            entry = (
+                trusted.get(digest(selector))
+                if environment == approved_environment
+                else None
             )
-            continue
-        entry = (
-            trusted.get(digest(selector))
-            if environment == approved_environment
-            else None
-        )
         identity_fields = dict(
             format=SCHEMA, environment=a.environment_id, locked_unit=entry, **abi
         )
         key = (
             digest(dict(identity=identity_fields, inputs=normalized)) if entry else None
         )
+        if a.action == "lock":
+            if "ci_cache" in record:
+                require(
+                    record["ci_cache"]["key"] == key,
+                    "refusing to relabel a restored dependency or environment",
+                )
+            seeds.append(entry)
+            bundle_keys.append(key)
+            continue
         row = dict(
             name=item["name"],
             local_fingerprint=fp,
@@ -664,7 +682,7 @@ def main():
         except ERRORS as exc:
             reason = miss_reason(trusted, selector) if entry is None else str(exc)
             if approved_environment is None:
-                reason = "legacy recipe lock lacks build_environment_sha256; run a manual seed"
+                reason = "legacy lock lacks build_environment_sha256"
             row.update(status="miss", reason=reason)
         rows.append(row)
     if a.action == "lock":
@@ -672,7 +690,12 @@ def main():
         with tempfile.TemporaryDirectory(dir=a.artifact_lock.parent) as tmp:
             scratch = Path(tmp) / "seed.json"
             lock = dict(
-                schema=SCHEMA, build_environment_sha256=environment, units=seeds
+                schema=SCHEMA,
+                build_environment_sha256=environment,
+                units=seeds,
+                # A hosted planner can spot evictions without a CANN install.
+                # The consumer always re-derives keys from its own build plan.
+                bundle_keys=bundle_keys,
             )
             write_json(scratch, lock)
             lock_id = "sha256:" + hashlib.sha256(scratch.read_bytes()).hexdigest()

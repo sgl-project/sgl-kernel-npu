@@ -8,19 +8,12 @@ import re
 import subprocess
 import sys
 import tempfile
-from importlib.metadata import distributions
+from importlib.metadata import version
 from pathlib import Path
 
-DIGEST = r"sha256:[a-f0-9]{64}"
 WORKSPACE = Path(os.environ.get("GITHUB_WORKSPACE", "."))
 TRANSFER = WORKSPACE / ".third-party-ci"
 LOCK = TRANSFER / "artifacts.json"
-HARDWARE = {"a3": ("2201", "aarch64"), "950": ("3510", "x86_64")}
-PREPARED_RECEIPT = Path("/opt/sgl-kernel-ci/prepared-dependencies.json")
-INSTALL_SCRIPTS = (
-    "scripts/npu_ci_install_dependency.sh",
-    "scripts/prepare_kernel_tests.sh",
-)
 
 
 def output(name, value):
@@ -28,221 +21,50 @@ def output(name, value):
         print(f"{name}={value}", file=stream)
 
 
-def target_config(config, *, seed=False):
-    if not isinstance(config, dict):
-        raise ValueError("missing target configuration")
-    image = config.get("image")
-    if not isinstance(image, str) or not re.fullmatch(
-        r"[a-z0-9][a-z0-9./:_-]*@" + DIGEST, image
-    ):
-        raise ValueError("an immutable registry image digest is required")
-    lock = config.get("lock", "")
-    if not isinstance(lock, str) or (lock and not re.fullmatch(DIGEST, lock)):
-        raise ValueError("the approved lock must be a SHA-256 digest")
-    if not seed and not lock:
-        raise ValueError("no approved lock for this target")
-    return {"image": image, "lock": lock}
-
-
-def site_config():
-    targets = json.loads(os.environ.get("SITE_CONFIG") or "{}")
-    if not isinstance(targets, dict):
-        raise ValueError("expected a target map")
-    if os.environ.get("ACTIVE_LOCKS"):
-        from third_party_activation import active_targets
-
-        return active_targets(targets, os.environ["ACTIVE_LOCKS"])
-    return targets
-
-
-def release_targets():
-    """Only approved Release targets can override the stock matrix image."""
-    approved = {}
-    try:
-        targets = site_config()
-    except ValueError:
-        print("::warning::Invalid third-party configuration. Using stock images.")
-        targets = {}
-    for name, config in targets.items():
-        if not re.fullmatch(r"9\.[23]\.0-(a3|950)-(aarch64|x86_64)", name):
-            continue
-        try:
-            approved[name] = target_config(config)
-        except ValueError as exc:
-            print(f"::notice::{name}: {exc}. Using the stock image.")
-    output("targets", json.dumps(approved, separators=(",", ":")))
-
-
-def configure():
-    sdk, hardware = os.environ["CANN_VERSION"], os.environ["NPU_HARDWARE"]
-    host = os.environ.get("RELEASE_ARCH") or "pr"
-    operation = os.environ.get("REQUESTED_OPERATION")
-    try:
-        if hardware not in HARDWARE or host not in ("pr", "x86_64", "aarch64"):
-            raise ValueError("unsupported host or target")
-        if sdk != "9.2.0" and not (host != "pr" and sdk == "9.3.0"):
-            raise ValueError("unsupported CANN version for this workflow")
-        name = f"{sdk}-{hardware}"
-        if host != "pr":
-            name += "-" + host
-        config = target_config(site_config().get(name), seed=operation == "seed")
-    except ValueError as error:
-        if operation:
-            raise SystemExit(f"Cannot run this target: {error}") from None
-        print(f"::notice::Skipping the cache pilot: {error}")
-        return
-    arch, pr_host = HARDWARE[hardware]
-    if host == "pr":
-        runner = "linux-amd64-a5-1" if hardware == "950" else "linux-aarch64-a3-800t-2"
-    else:
-        runner = ["self-hosted", "Linux", "X64" if host == "x86_64" else "ARM64", "cpu"]
-    output("runner", json.dumps(runner))
-    output("image", config["image"])
-    output("lock", config["lock"])
-    output("arch", arch)
-    output("host", pr_host if host == "pr" else host)
-    output("profile", "pr" if host == "pr" else "release")
-
-
 def hash_file(path):
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify_target():
-    if platform.machine() != os.environ["EXPECTED_HOST"]:
-        raise RuntimeError("Runner host CPU does not match the configured target")
-    sys.path.insert(0, str(Path.cwd() / "python/sgl_kernel_npu"))
-    from build_tools.third_party import detect_cann_version
-
-    if detect_cann_version() != os.environ["CANN_VERSION"]:
-        raise RuntimeError("Active CANN SDK does not match the selected CI target")
-
-
-def installed_environment():
+def identity():
+    """Run under the same login shell and Python as the real build."""
+    os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"
     import torch
 
-    dpkg = subprocess.check_output(
-        [
-            "dpkg-query",
-            "-W",
-            "-f=${binary:Package}\t${Architecture}\t${Version}\t${db:Status-Abbrev}\n",
-        ]
-    )
-    packages = sorted((dist.metadata["Name"], dist.version) for dist in distributions())
-    return {
-        "dpkg": sorted(dpkg.decode().splitlines()),
-        "python_packages": packages,
-        "torch_cxx11_abi": torch.compiled_with_cxx11_abi(),
-    }
+    def compiler(command, flag):
+        return subprocess.check_output([command, flag], text=True).strip()
 
-
-def json_digest(data):
-    return (
-        "sha256:"
-        + hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    # Recipe, SDK metadata, CPU, Python SOABI, libc and flags are already
+    # checked by the portable reader. Do not fingerprint unrelated packages.
+    cc, cxx = os.getenv("CC", "cc"), os.getenv("CXX", "c++")
+    stdlib = Path(compiler(cxx, "-print-file-name=libstdc++.so.6"))
+    if not stdlib.is_absolute():
+        raise ValueError("Cannot identify the C++ runtime")
+    print(
+        json.dumps(
+            {
+                "host": platform.machine(),
+                "torch": torch.__version__,
+                "torch_npu": version("torch-npu"),
+                "torch_cxx11_abi": torch.compiled_with_cxx11_abi(),
+                "cc": compiler(cc, "--version"),
+                "cxx": compiler(cxx, "--version"),
+                "libstdc++": hash_file(stdlib),
+            },
+            sort_keys=True,
+        )
     )
 
 
 def environment():
-    identity = {"image": os.environ["PINNED_IMAGE"], **installed_environment()}
-    for field, value in identity.items():
-        print(f"Build environment {field}: {json_digest(value)}")
-    output("id", json_digest(identity))
-
-
-def preparation_receipt():
-    import torch
-
-    verify_target()
-    hardware = os.environ["NPU_HARDWARE"]
-    profile = os.environ.get("CACHE_PROFILE", "pr")
-    if profile not in ("pr", "release") or hardware not in HARDWARE:
-        raise ValueError("Unknown cache profile or hardware target")
-    if profile == "pr" and platform.machine() != HARDWARE[hardware][1]:
-        raise ValueError("Host CPU does not match the requested hardware target")
-    installed = installed_environment()
-    names = {name.lower().replace("_", "-") for name, _ in installed["python_packages"]}
-    required = {
-        "torch",
-        "torch-npu",
-        "setuptools",
-        "wheel",
-        "build",
-        "pybind11",
-    }
-    scripts = INSTALL_SCRIPTS[:1]
-    overrides = ["TORCH_CACHE_URL", "PYPI_CACHE_URL"]
-    if profile == "pr":
-        scripts = INSTALL_SCRIPTS
-        overrides += ["TRITON_ASCEND_WHL", "TILELANG_ASCEND_WHL"]
-        required.add("triton-ascend")
-    if required - names:
-        raise ValueError(f"Missing build packages: {sorted(required - names)}")
-    versions = {}
-    for tool in ("c++", "cmake", "git", "make", "ninja", "ccache", "uv"):
-        versions[tool] = subprocess.check_output(
-            [tool, "--version"], text=True, env={**os.environ, "LC_ALL": "C"}
-        ).strip()
-    sdk = Path(os.environ["ASCEND_HOME_PATH"])
-    return {
-        "schema": 2,
-        "profile": profile,
-        "cann": os.environ["CANN_VERSION"],
-        "hardware": hardware,
-        "host": platform.machine(),
-        "python": sys.version,
-        "torch": str(torch.__version__),
-        "sdk_metadata": {
-            name: hash_file(sdk / name)
-            for name in ("version.cfg", "compiler/version.info")
-            if (sdk / name).is_file()
-        },
-        "scripts": {name: hash_file(Path(name)) for name in scripts},
-        "install_overrides": json_digest({k: os.environ.get(k) for k in overrides}),
-        "tools": versions,
-        **{key: json_digest(value) for key, value in installed.items()},
-    }
-
-
-def record_preparation():
-    receipt = preparation_receipt()
-    PREPARED_RECEIPT.parent.mkdir(parents=True, exist_ok=True)
-    PREPARED_RECEIPT.write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
-
-
-def prepared():
-    try:
-        if not PREPARED_RECEIPT.is_file():
-            print("No prepared image receipt. Rebuild the pinned CI image.")
-            return False
-        expected = json.loads(PREPARED_RECEIPT.read_text())
-        actual = preparation_receipt()
-        if not isinstance(expected, dict):
-            raise ValueError("invalid receipt")
-        changed = sorted(
-            k
-            for k in expected.keys() | actual.keys()
-            if k not in expected or k not in actual or expected[k] != actual[k]
-        )
-        if changed:
-            raise ValueError("changed fields: " + ", ".join(changed))
-    except (
-        AttributeError,
-        ImportError,
-        KeyError,
-        OSError,
-        RuntimeError,
-        ValueError,
-        subprocess.SubprocessError,
-    ) as exc:
-        print(
-            f"Prepared dependencies unavailable ({exc}). Rebuild the pinned CI image."
-        )
-        return False
-    print(
-        "Prepared image matches this checkout, target, and installed build environment."
-    )
-    return True
+    lines = subprocess.check_output(
+        [*build_python(), str(Path(__file__).resolve()), "identity"], text=True
+    ).splitlines()
+    info = json.loads(lines[-1])
+    if info["host"] != os.environ["EXPECTED_HOST"]:
+        raise ValueError("Unexpected host for third-party cache")
+    fingerprint = hashlib.sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
+    print(f"Third-party build environment: {fingerprint}")
+    output("id", "sha256:" + fingerprint)
 
 
 def build_python():
@@ -298,7 +120,7 @@ def bundle_action(keys, *, publish):
         step = {
             "name": f"{mode} bundle {key[:12]}",
             "with": {
-                "key": f"sgl-ci-tp-bundle-v2-{key}",
+                "key": f"sgl-ci-tp-bundle-v3-{key}",
                 "path": f".third-party-ci/bundles/{key}.zip",
             },
         }
@@ -325,17 +147,22 @@ def bundle_action(keys, *, publish):
 
 
 def plan():
-    expected = os.environ.get("APPROVED_LOCK", "")
-    if not LOCK.is_file() or hash_file(LOCK) != expected:
-        print("Approved lock not restored. Running the ordinary cold build.")
+    if not LOCK.is_file() or LOCK.is_symlink():
+        print("No verified manifest available. Building missing units from source.")
         return
+    # The previous manifest is an artifact of a verified main job. During
+    # verification the build job supplies the digest independently of Cache.
+    expected = hash_file(LOCK)
+    candidate = os.environ.get("CANDIDATE_LOCK")
+    if candidate and expected != candidate:
+        raise ValueError("Downloaded manifest differs from the build job output")
     units = cli("keys", expected)
     for unit in units:
         print(unit["name"], unit["status"], unit.get("reason", ""))
     keys = [unit["key"] for unit in units if unit["status"] == "key"]
     print(f"Eligible third-party units: {len(keys)}/{len(units)}")
     bundle_action(keys, publish=False)
-    output("ready", "true")
+    output("lock", expected)
 
 
 def bundle(action, source, destination):
@@ -479,7 +306,7 @@ def pack_candidate(transfer, reused, *, baseline=None):
     ):
         raise ValueError("Incomplete candidate key plan")
     if baseline and any(row["build_environment_sha256"] != baseline for row in planned):
-        raise ValueError("Build environment changed during refresh. Run a manual seed.")
+        raise ValueError("Build environment changed during refresh.")
     keys = {row["name"]: row["key"] for row in planned}
     if any(keys.get(name) != key for name, key in reused.items()):
         raise ValueError("A verified unit changed during the build")
@@ -502,24 +329,15 @@ def pack_candidate(transfer, reused, *, baseline=None):
     return identity, [unit["key"] for unit in units]
 
 
-def seed():
-    identity, keys = pack_candidate(TRANSFER, {})
-    bundle_action(keys, publish=True)
-    output("lock", identity)
-    print(f"Exported or verified all {len(keys)} units. Checking remote availability.")
-
-
 def verified_units(*, allow_missing=False):
     """Revalidate the local v1 records without fetching or compiling anything."""
     approved = os.environ["APPROVED_LOCK"]
     if not approved or not LOCK.is_file() or hash_file(LOCK) != approved:
-        raise ValueError("Missing or invalid approved lock. Run a manual seed.")
+        raise ValueError("Missing or invalid approved lock.")
     previous = json.loads(LOCK.read_bytes())
     baseline = previous.get("build_environment_sha256")
     if not previous["units"] or not baseline:
-        raise ValueError(
-            "Missing build environment in approved lock. Run a manual seed."
-        )
+        raise ValueError("Missing build environment in approved lock.")
 
     # An empty store lets restore check the actual local files, origin key and
     # content against the lock. It quarantines stale entries before any rebuild.
@@ -531,7 +349,10 @@ def verified_units(*, allow_missing=False):
     for row in units:
         name = row["name"]
         if row["build_environment_sha256"] != baseline:
-            raise ValueError("Build environment changed. Run a manual seed.")
+            if allow_missing and all(u["status"] == "miss" for u in units):
+                print("Build dependencies changed. Rebuilding this target.")
+                return {}, [u["name"] for u in units], None
+            raise ValueError("Build environment changed.")
         if row["status"] == "local-hit" and bundle_path(row["key"]).is_file():
             reused[name] = row["key"]
         elif allow_missing and row["status"] == "miss":
@@ -552,8 +373,8 @@ def build_missing(version, arch, jobs, *names):
     if tp.detect_cann_version() != version or int(jobs) < 1:
         raise ValueError("Invalid refresh build environment")
     plan = tp.resolve_plan(version, arch, int(jobs))
-    selected = [item for item in plan if item["name"] in names]
-    if not names or tuple(item["name"] for item in selected) != names:
+    selected = [item for item in plan if item["name"] in names] if names else plan
+    if not selected or (names and tuple(item["name"] for item in selected) != names):
         raise ValueError("Unexpected missing units")
     # Never promote a residual local hit as an output of this refresh.
     for item in selected:
@@ -566,8 +387,12 @@ def build_missing(version, arch, jobs, *names):
 
 
 def refresh():
-    reused, missing, baseline = verified_units(allow_missing=True)
-    if missing:
+    approved = os.environ.get("APPROVED_LOCK")
+    reused, missing, baseline = {}, [], None
+    if approved:
+        reused, missing, baseline = verified_units(allow_missing=True)
+    if not approved or missing:
+        print("Building third-party units:", ", ".join(missing) or "all", flush=True)
         subprocess.run(
             [
                 *build_python(),
@@ -586,7 +411,7 @@ def refresh():
         stage = Path(scratch) / "candidate"
         (stage / "bundles").mkdir(parents=True)
         identity, keys = pack_candidate(stage, reused, baseline=baseline)
-        if not keys and identity == os.environ["APPROVED_LOCK"]:
+        if not keys and identity == approved:
             print("All units verified. No cache update needed.")
             return
         downloaded = TRANSFER.rename(Path(scratch) / "download")
@@ -602,18 +427,11 @@ def refresh():
 
 if __name__ == "__main__":
     command = sys.argv[1]
-    if command == "prepared":
-        sys.exit(0 if prepared() else 1)
     {
-        "configure": configure,
-        "release-targets": release_targets,
-        "verify-target": verify_target,
+        "identity": identity,
         "environment": environment,
-        "record-preparation": record_preparation,
         "plan": plan,
-        "check-hits": lambda: check_hits(Path(sys.argv[2])),
         "restore": restore,
-        "seed": seed,
         "refresh": refresh,
         "verify-restored": verified_units,
         "verify-wheel": verify_wheel,

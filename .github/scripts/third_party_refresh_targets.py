@@ -1,19 +1,28 @@
-"""Choose configured targets from a push, without importing either revision's builders."""
+"""Choose Release targets from a push, without importing either revision's builders."""
 
+import io
 import json
 import os
 import re
 import subprocess
+import sys
+from functools import cache
+from itertools import product
+from zipfile import ZipFile
 
-from third_party_cache_workflow import output, site_config, target_config
+from third_party_activation import api, latest
+from third_party_cache_workflow import output
 
 SHARED = {
     "python/sgl_kernel_npu/build_tools/cann.py",
     "python/sgl_kernel_npu/build_tools/third_party.py",
     "scripts/third_party_ci_cache.py",
     ".github/scripts/third_party_cache_workflow.py",
+    ".github/workflows/build_and_release.yml",
+    ".github/workflows/third-party-refresh-target.yml",
+    "scripts/npu_ci_install_dependency.sh",
+    ".github/scripts/release_kernel.sh",
 }
-RELEASE_SHELL = ".github/scripts/release_kernel.sh"
 
 
 def git(*args):
@@ -28,7 +37,7 @@ def profiles(ref):
     for raw in paths.split(b"\0"):
         path = os.fsdecode(raw)
         match = re.fullmatch(
-            r"third_party/profiles/cann-(9\.[23]\.0)/([^/]+)\.json", path
+            r"third_party/profiles/cann-(\d+\.\d+\.\d+)/([^/]+)\.json", path
         )
         if not match:
             continue
@@ -74,7 +83,7 @@ def affected(names, before, after):
     changed = set(map(os.fsdecode, raw.split(b"\0")))
     if SHARED & changed:
         return names
-    selected = {n for n in names if RELEASE_SHELL in changed and n.count("-") == 2}
+    selected = set()
     if any(path.startswith("third_party/") for path in changed):
         old, new = profiles(before), profiles(after)
         for name in names:
@@ -87,32 +96,66 @@ def affected(names, before, after):
     return sorted(selected)
 
 
-def main():
-    names = []
-    for name, config in site_config().items():
-        if not isinstance(config, dict) or config.get("auto_refresh") is not True:
-            continue
-        if not re.fullmatch(
-            r"9\.2\.0-(a3|950)|9\.[23]\.0-(a3|950)-(x86_64|aarch64)", name
-        ):
-            continue
-        try:
-            target_config(config)
-        except ValueError as exc:
-            print(f"::warning::Skipping {name}: {exc}")
-            continue
-        names.append(name)
-    selected = affected(
-        sorted(names), os.getenv("EVENT_BEFORE"), os.getenv("EVENT_AFTER", "")
-    )
-    if selected and not isinstance(
-        json.loads(os.getenv("ACTIVE_LOCKS") or "null"), dict
-    ):
-        raise ValueError(
-            "Initialize KERNEL_THIRD_PARTY_ACTIVE_LOCKS to {} before enabling refresh"
+def targets(matrix):
+    versions = {
+        entry["cann_version"]: entry["image_version"]
+        for entry in matrix["include"]
+        if "image_version" in entry
+    }
+    return {
+        f"{sdk}-{board}-{host}": dict(
+            target=f"{sdk}-{board}-{host}",
+            cann=sdk,
+            device=board,
+            host=host,
+            image_version=versions[sdk],
         )
-    output("matrix", json.dumps({"include": [{"target": n} for n in selected]}))
-    output("has_targets", "true" if selected else "false")
+        for sdk, board, host in product(
+            matrix["cann_version"], matrix["npu_hardware"], matrix["arch"]
+        )
+    }
+
+
+@cache
+def available_bundles():
+    """List only this cache family on main, once per planning job."""
+    prefix = "sgl-ci-tp-bundle-v3-"
+    keys = set()
+    page = 1
+    while True:
+        entries = api(
+            f"actions/caches?ref=refs/heads/main&key={prefix}&per_page=100&page={page}"
+        )["actions_caches"]
+        keys.update(entry["key"].removeprefix(prefix) for entry in entries)
+        if len(entries) < 100:
+            return keys
+        page += 1
+
+
+def needs_repair(name):
+    previous = latest(name)
+    if not previous:
+        return True
+    # A manifest can outlive its bundles. Read only the small verified JSON.
+    _, artifact_id = previous
+    archive = api(f"actions/artifacts/{artifact_id}/zip", binary=True)
+    with ZipFile(io.BytesIO(archive)) as zf:
+        keys = json.loads(zf.read("artifacts.json")).get("bundle_keys")
+    return not keys or not available_bundles().issuperset(keys)
+
+
+def main():
+    available = targets(json.load(sys.stdin))
+    selected = affected(
+        sorted(available), os.getenv("EVENT_BEFORE"), os.getenv("EVENT_AFTER", "")
+    )
+    # Also bootstrap on the first main push after opting in, even if the
+    # change is unrelated. Do not start compiler jobs for healthy targets.
+    rows = [
+        row for name, row in available.items() if name in selected or needs_repair(name)
+    ]
+    output("matrix", json.dumps({"include": rows}))
+    output("has_targets", "true" if rows else "false")
 
 
 if __name__ == "__main__":

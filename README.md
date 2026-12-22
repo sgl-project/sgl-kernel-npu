@@ -35,7 +35,9 @@ python3 setup.py --arch-version 2201 -j 16 --third-party-workers 2 --overlap-nat
 
 This example runs up to three builds at once, **each with its own `-j 16` setting**. On hosts with limited memory, omit both options.
 
-For repeat builds, keep `build/third_party/`. `setup.py` automatically reuses matching, verified third-party artifacts and prints `Third-party cache hit` for each match. `--make-clean` preserves this directory. Shared caching through GitHub Actions is configured separately in CI.
+For repeat builds, keep `build/third_party/`. `setup.py` automatically reuses matching, verified third-party artifacts and prints `Third-party cache hit` for each match. `--make-clean` preserves this directory.
+
+GitHub Actions sharing is off by default. Set the repository variable `KERNEL_THIRD_PARTY_CACHE_ENABLED=true` to let the next push to `main` populate the cache. The refresh workflow verifies a wheel before ordinary PR builds and releases can reuse those units. Missing or incompatible units build from source. Set the variable to `false` to disable sharing.
 
 ## Other packages in this repository
 

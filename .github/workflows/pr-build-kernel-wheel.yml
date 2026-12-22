@@ -11,25 +11,11 @@ on:
         type: string
 
 jobs:
-  cache-pilot:
-    # Example allowlist: 9.2.0-a3,9.2.0-950. Empty keeps the existing build.
-    cache-mode: read
-    if: >-
-      github.event_name == 'pull_request' &&
-      vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' &&
-      contains(format(',{0},', vars.KERNEL_THIRD_PARTY_CI_PR_TARGETS), format(',{0}-{1},', inputs.cann_version, inputs.npu_hardware))
-    uses: ./.github/workflows/third-party-cache.yml
-    with:
-      cann_version: ${{ inputs.cann_version }}
-      npu_hardware: ${{ inputs.npu_hardware }}
-
   build-kernel-wheel:
-    needs: cache-pilot
-    # A tolerated pilot failure can report success without producing a wheel.
-    if: >-
-      !cancelled() && needs.cache-pilot.result != 'cancelled' &&
-      (needs.cache-pilot.result != 'success' ||
-      needs.cache-pilot.outputs.wheel_artifact != format('kernel-wheel-{0}-{1}-{2}', inputs.cann_version, inputs.npu_hardware, github.sha))
+    cache-mode: read
+    permissions:
+      contents: read
+      actions: read
     name: Build wheel (CANN ${{ inputs.cann_version }}, ${{ inputs.npu_hardware }})
     runs-on: ${{ inputs.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
     timeout-minutes: 180
@@ -38,11 +24,11 @@ jobs:
     env:
       CANN_VERSION: ${{ inputs.cann_version }}
       NPU_HARDWARE: ${{ inputs.npu_hardware }}
+      USE_SHARED_CACHE: ${{ github.event_name == 'pull_request' && vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' && 'true' || 'false' }}
+      EXPECTED_HOST: ${{ inputs.npu_hardware == '950' && 'x86_64' || 'aarch64' }}
+      ARCH_VERSION: ${{ inputs.npu_hardware == '950' && '3510' || '2201' }}
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
     steps:
-      - name: Report the fallback
-        if: needs.cache-pilot.result != 'skipped'
-        run: echo "::warning::The cache pilot did not deliver the expected wheel. Running the standard build."
       - name: Clean git config
         run: |
           CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'
@@ -60,8 +46,20 @@ jobs:
         run: |
           pip install uv
           bash scripts/npu_ci_install_dependency.sh --cann-version "${{ inputs.cann_version }}"
+          if [ "$USE_SHARED_CACHE" = true ]; then
+            bash scripts/prepare_kernel_tests.sh --dependencies-only
+          fi
+      - name: Restore verified third-party units
+        if: env.USE_SHARED_CACHE == 'true'
+        uses: ./.github/actions/restore-third-party
+        continue-on-error: true
       - name: Build and install kernel wheel
-        run: bash scripts/prepare_kernel_tests.sh
+        run: |
+          if [ "$USE_SHARED_CACHE" = true ]; then
+            bash scripts/prepare_kernel_tests.sh --build-only
+          else
+            bash scripts/prepare_kernel_tests.sh
+          fi
       - name: Upload kernel wheel
         uses: actions/upload-artifact@v4
         with:

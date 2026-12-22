@@ -41,8 +41,6 @@ on:
       - ".github/workflows/pr-test-kernels.yml"
       - ".github/workflows/pr-test-kernel-group.yml"
       - ".github/workflows/pr-build-kernel-wheel.yml"
-      - ".github/workflows/third-party-cache.yml"
-      - ".github/third-party-ci.Dockerfile"
       - ".github/scripts/third_party_cache_bundle.py"
       - ".github/scripts/third_party_cache_workflow.py"
       - ".github/scripts/third_party_activation.py"
@@ -171,6 +169,9 @@ jobs:
           PY
 
   build-kernel-wheel:
+    permissions:
+      contents: read
+      actions: read
     needs: get-changed-files
     if: ${{ !cancelled() && needs.get-changed-files.outputs.has_tests == 'true' }}
     strategy:

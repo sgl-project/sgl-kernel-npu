@@ -1,19 +1,22 @@
 #!/bin/bash
 set -e
 
-if [[ -n "${GITHUB_WORKSPACE:-}" ]]; then
+if [[ -n "${GITHUB_WORKSPACE:-}" && "${1:-}" != --build-only ]]; then
     git config --global --add safe.directory "${GITHUB_WORKSPACE}"
 fi
 
 cd "${GITHUB_WORKSPACE}"
 
 WHEEL_PATH=""
+BUILD_ONLY=false
 DEPENDENCIES_ONLY=false
 if [[ $# -eq 1 && "$1" == --dependencies-only ]]; then
     DEPENDENCIES_ONLY=true
+elif [[ $# -eq 1 && "$1" == --build-only ]]; then
+    BUILD_ONLY=true
 elif [[ $# -gt 0 ]]; then
     if [[ $# -ne 2 || "$1" != --wheel ]]; then
-        echo "Usage: $0 [--wheel PATH | --dependencies-only]" >&2
+        echo "Usage: $0 [--wheel PATH | --dependencies-only | --build-only]" >&2
         exit 2
     fi
     WHEEL_PATH="$2"
@@ -26,6 +29,8 @@ fi
 export UV_SYSTEM_PYTHON=true
 export UV_NO_CACHE=1
 
+# CI can restore third-party units between dependency installation and setup.py.
+if [[ "$BUILD_ONLY" != true ]]; then
 # --- Step 1: Install test and build dependencies ---
 
 # Install Triton-Ascend (CANN-customized triton with triton.language.extra.cann).
@@ -137,6 +142,8 @@ echo "Optional TileLang runtime status: ${TILELANG_STATUS}"
 
 # Install other test dependencies
 uv pip install expecttest einops pytest packaging ninja
+
+fi
 
 if [[ "$DEPENDENCIES_ONLY" == true ]]; then
     exit 0
