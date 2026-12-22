@@ -44,7 +44,7 @@ struct MixedWorkspace {
     {
         __gm__ half *next = reinterpret_cast<__gm__ half *>(workspace);
         const int64_t rows = static_cast<int64_t>(shape.groups) * Chunk;
-        const int64_t seqHeads = static_cast<int64_t>(shape.sequences) * shape.heads;
+        const int64_t coreSlots = static_cast<int64_t>(shape.blocks);
         Bind(g.qPlus, next, rows * Dim);
         Bind(g.kPlus, next, rows * Dim);
         Bind(g.chunkBeta, next, rows);
@@ -57,8 +57,8 @@ struct MixedWorkspace {
         Bind(g.bValue, next, rows * Dim);
         Bind(g.kEnd, next, rows * Dim);
         Bind(g.decay, next, static_cast<int64_t>(shape.groups) * Dim);
-        Bind(correction, next, seqHeads * Dim * Dim);
-        Bind(g.state, next, seqHeads * Dim * Dim);
+        Bind(correction, next, coreSlots * Dim * Dim);
+        Bind(g.state, next, coreSlots * Dim * Dim);
         Bind(g.rawQk, next, rows * Chunk);
         Bind(g.a, next, rows * Chunk);
         Bind(projectedInverse, next, rows * Chunk);
@@ -69,9 +69,9 @@ struct MixedWorkspace {
         Bind(g.solveIdentity, next, static_cast<int64_t>(shape.blocks) * Chunk * Chunk);
         Bind(w, next, rows * Dim);
         Bind(u, next, rows * Dim);
-        Bind(error, next, seqHeads * Chunk * Dim);
-        Bind(stateAttention, next, seqHeads * Chunk * Dim);
-        Bind(localAttention, next, seqHeads * Chunk * Dim);
+        Bind(error, next, coreSlots * Chunk * Dim);
+        Bind(stateAttention, next, coreSlots * Chunk * Dim);
+        Bind(localAttention, next, coreSlots * Chunk * Dim);
         // Keep metadata after the Cube tiles so its size cannot shift their alignment.
         const int64_t metaWords = ((shape.sequences + 8) / 8) * 8;
         Bind(chunkPrefix, next, metaWords);
@@ -261,10 +261,8 @@ __aicore__ inline void RunCubeRecurrentHybrid(MixedCube<IO> &cube, const MixedWo
         const int64_t row = group * Chunk;
         const int vSlice = Dim / vSplits;
         const int vCol0 = vSplitIdx * vSlice;
-        const int64_t stateOffset =
-            static_cast<int64_t>(sh) * Dim * Dim + static_cast<int64_t>(vSplitIdx) * Dim * vSlice;
-        const int64_t scratchOffset =
-            static_cast<int64_t>(sh) * Chunk * Dim + static_cast<int64_t>(vSplitIdx) * Chunk * vSlice;
+        const int64_t stateOffset = static_cast<int64_t>(block) * Dim * Dim;
+        const int64_t scratchOffset = static_cast<int64_t>(block) * Chunk * Dim;
         if (vSplits == 4) {
             cube.template SequenceVSlice<32, FusedOut>(
                 g.qPlus[row * Dim], g.kEnd[row * Dim], g.a[row * Chunk], workspace.w[row * Dim], workspace.u[row * Dim],
@@ -372,12 +370,23 @@ __aicore__ inline void RunVectorRecurrentHybrid(MixedVector<IO, Extended> &vecto
         const int head = sh % shape.heads;
         const int begin = SequenceStart(shape, cu, seq);
         const int end = SequenceStart(shape, cu, seq + 1);
+        if (begin >= end) {
+            continue;
+        }
         const int vSlice = Dim / vSplits;
         const int vCol0 = vSplitIdx * vSlice;
-        const int64_t stateOffset =
-            static_cast<int64_t>(sh) * Dim * Dim + static_cast<int64_t>(vSplitIdx) * Dim * vSlice;
-        const int64_t scratchOffset =
-            static_cast<int64_t>(sh) * Chunk * Dim + static_cast<int64_t>(vSplitIdx) * Chunk * vSlice;
+        const int64_t stateOffset = static_cast<int64_t>(block) * Dim * Dim;
+        const int64_t scratchOffset = static_cast<int64_t>(block) * Chunk * Dim;
+        if (vSplits == 4) {
+            vector.template InitialSliceLane<32>(g, stateOffset, sh, lane, vCol0);
+        } else if (vSplits == 2) {
+            vector.template InitialSliceLane<64>(g, stateOffset, sh, lane, vCol0);
+        } else {
+            vector.template InitialSliceLane<128>(g, stateOffset, sh, lane, vCol0);
+        }
+        CrossCoreSetFlag<1, PIPE_MTE3>(10);
+        CrossCoreWaitFlag<1, PIPE_MTE3>(10);
+        CrossCoreSetFlag<2, PIPE_MTE3>(9);
         int chunk = 0;
         const bool saveH = Extended && g.outH.GetPhyAddr() != nullptr;
         int64_t chunkHeadBase = 0;
@@ -395,9 +404,9 @@ __aicore__ inline void RunVectorRecurrentHybrid(MixedVector<IO, Extended> &vecto
         for (int token = begin; token < end; token += Chunk, ++chunk) {
             if (vSplits == 4) {
                 if (saveH) {
-                    vector.template ExportSnapshotSlice<32>(g, sh, vSplitIdx, chunkHeadBase + chunk, lane, vCol0);
+                    vector.template ExportSnapshotSlice<32>(g, stateOffset, chunkHeadBase + chunk, lane, vCol0);
                 }
-                vector.template UpdateStateSlice<32>(g, workspace.correction[stateOffset], sh, vSplitIdx,
+                vector.template UpdateStateSlice<32>(g, workspace.correction[stateOffset], stateOffset, sh,
                                                      static_cast<int>(firstGroup) + chunk, lane, vCol0, chunk == 0,
                                                      token + Chunk < end);
                 if constexpr (!Extended) {
@@ -416,9 +425,9 @@ __aicore__ inline void RunVectorRecurrentHybrid(MixedVector<IO, Extended> &vecto
                 }
             } else if (vSplits == 2) {
                 if (saveH) {
-                    vector.template ExportSnapshotSlice<64>(g, sh, vSplitIdx, chunkHeadBase + chunk, lane, vCol0);
+                    vector.template ExportSnapshotSlice<64>(g, stateOffset, chunkHeadBase + chunk, lane, vCol0);
                 }
-                vector.template UpdateStateSlice<64>(g, workspace.correction[stateOffset], sh, vSplitIdx,
+                vector.template UpdateStateSlice<64>(g, workspace.correction[stateOffset], stateOffset, sh,
                                                      static_cast<int>(firstGroup) + chunk, lane, vCol0, chunk == 0,
                                                      token + Chunk < end);
                 if constexpr (!Extended) {
@@ -437,9 +446,9 @@ __aicore__ inline void RunVectorRecurrentHybrid(MixedVector<IO, Extended> &vecto
                 }
             } else {
                 if (saveH) {
-                    vector.template ExportSnapshotSlice<128>(g, sh, vSplitIdx, chunkHeadBase + chunk, lane, vCol0);
+                    vector.template ExportSnapshotSlice<128>(g, stateOffset, chunkHeadBase + chunk, lane, vCol0);
                 }
-                vector.template UpdateStateSlice<128>(g, workspace.correction[stateOffset], sh, vSplitIdx,
+                vector.template UpdateStateSlice<128>(g, workspace.correction[stateOffset], stateOffset, sh,
                                                       static_cast<int>(firstGroup) + chunk, lane, vCol0, chunk == 0,
                                                       token + Chunk < end);
                 if constexpr (!Extended) {
@@ -501,18 +510,12 @@ __aicore__ inline void RunMixedVector(const MixedWorkspace<IO> &workspace, Globa
                 int vSplitIdx = 0;
                 int taskVSplits = 1;
                 DecodeRecurrentTask(shape, owners, task, logicalSh, vSplitIdx, taskVSplits);
-                const int sh = MapRecurrentOwner(shape, workspace.seqOrder, owners, logicalSh);
-                const int seq = sh / shape.heads;
-                if (SequenceStart(shape, cu, seq) < SequenceStart(shape, cu, seq + 1)) {
-                    if (taskVSplits == 4) {
-                        vector.template InitialSlice<32>(g, sh, vSplitIdx, vSplitIdx * 32);
-                    } else if (taskVSplits == 2) {
-                        vector.template InitialSlice<64>(g, sh, vSplitIdx, vSplitIdx * 64);
-                    } else {
-                        vector.template InitialSlice<128>(g, sh, vSplitIdx, 0);
+                if (vSplitIdx == 0) {
+                    const int sh = MapRecurrentOwner(shape, workspace.seqOrder, owners, logicalSh);
+                    const int seq = sh / shape.heads;
+                    if (SequenceStart(shape, cu, seq) >= SequenceStart(shape, cu, seq + 1)) {
+                        vector.CopyEmptyState(g, sh);
                     }
-                } else if (vSplitIdx == 0) {
-                    vector.CopyEmptyState(g, sh);
                 }
             }
         }

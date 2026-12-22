@@ -21,6 +21,7 @@ def chunk_kda_fwd(
     state_v_first=False, output_final_state=True,
     output_gk=False, output_w=False, output_u=False,
     output_qg=False, output_kg=False, output_v_new=False, output_h=False,
+    total_chunks=None,
     impl="auto",
 ):
     ...
@@ -52,6 +53,7 @@ Compute the fused Kimi Delta Attention (KDA) prefill pipeline with per-channel r
 | state_v_first | bool | scalar | Default False. Select [V,K] instead of [K,V] for initial/final/chunk state presentations. |
 | output_final_state | bool | scalar | Default True. Return final state in tuple slot 1. |
 | output_gk / output_w / output_u / output_qg / output_kg / output_v_new / output_h | bool | scalar | Each defaults to False; omitted outputs occupy None slots, without changing tuple length. |
+| total_chunks | int / None | scalar >= ceil(T / chunk_size) | Optional CPU-precomputed total chunk count. When supplied with cu_seqlens, skips the per-call cu_seqlens D2H sync (caller is responsible for matching cu_seqlens). Without cu_seqlens, must equal ceil(T / chunk_size). |
 | impl | str | auto / ascendc / torch_native | Keyword-only; default auto selects ascendc. |
 
 ## Returns
@@ -73,21 +75,6 @@ Supports ARCH22 and ARCH35. Q/K/V use BF16; g and beta independently accept FP32
 ## torch_native
 
 A device-preserving PyTorch implementation accepting the same arguments and output flags. It uses FP32 calculations with the BF16 intermediate/output boundaries and returns tensors on the input device.
-
-## Native Prepared Entry (`chunk_kda_fwd_prepared`)
-
-An intentional native-only Torch binding (no Python dispatcher wrapper or `torch_native` implementation) for multi-layer packed prefill callers that want to validate sequence lengths once and reuse device offsets across layers without per-layer `cu_seqlens` D2H syncs.
-
-```python
-plan = torch.classes.npu.KdaPrefillPlan(device_ref, lengths)
-attn_out, final_state, h = torch.ops.npu.chunk_kda_fwd_prepared(
-    q, k, v, g, beta, initial_state, plan, scale, output_h
-)
-```
-
-- **`KdaPrefillPlan(device_ref, lengths)`**: builds a validated plan anchored to `device_ref`'s NPU device. `lengths` must contain `1` to `1024` nonnegative integers with a positive `int32`-representable total token count.
-- **Fixed contract**: packed `BSND` (`B=1`), `chunk_size=64`, external gates (`use_gate_in_kernel=False`, `safe_gate=False`, `lower_bound=-5.0`, no `a_log`/`dt_bias`), `state_v_first=True`, `output_final_state=True`, and `q.device == plan.offsets.device` with total tokens matching the plan.
-- **Returns**: 3-tuple `(attn_out, final_state, h)` corresponding to slots `(0, 1, 10)` of `chunk_kda_fwd` (`h` is `None` unless `output_h=True`).
 
 ## Example
 

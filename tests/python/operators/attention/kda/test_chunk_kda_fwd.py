@@ -123,12 +123,13 @@ def generate_data(
         pytest.param([64, 64, 64, 64], True, id="four-seq-aligned-with-h"),
     ],
 )
-def test_chunk_kda_fwd_prepared(lengths, output_h):
+def test_chunk_kda_fwd_total_chunks(lengths, output_h):
     from sgl_kernel_npu.operators.attention.kda import chunk_kda_fwd
 
     boundaries = [0]
     for length in lengths:
         boundaries.append(boundaries[-1] + length)
+    total_chunks = sum((length + 63) // 64 for length in lengths)
     data = generate_data(
         (1, sum(lengths), 4, 4, 128, 128, 64),
         boundaries=boundaries,
@@ -136,50 +137,40 @@ def test_chunk_kda_fwd_prepared(lengths, output_h):
         device="npu",
     )
     data["output_h"] = output_h
-    plan = torch.classes.npu.KdaPrefillPlan(data["cu_seqlens"], lengths)
     for _ in range(2):
         expected = chunk_kda_fwd(**data)
-        actual = torch.ops.npu.chunk_kda_fwd_prepared(
-            data["q"],
-            data["k"],
-            data["v"],
-            data["g"],
-            data["beta"],
-            data["initial_state"],
-            plan,
-            data["scale"],
-            output_h,
-        )
-        for got, index in zip(actual, (0, 1, 10)):
-            torch.testing.assert_close(got, expected[index], rtol=0, atol=0)
+        actual = chunk_kda_fwd(**data, total_chunks=total_chunks)
+        for index in (0, 1, 10):
+            if expected[index] is None:
+                assert actual[index] is None
+            else:
+                torch.testing.assert_close(
+                    actual[index], expected[index], rtol=0, atol=0
+                )
         data["initial_state"] = actual[1]
 
 
 @pytest.mark.extra_checks
-def test_chunk_kda_fwd_prepared_rejections():
-    lengths = [65, 63]
-    boundaries = [0, 65, 128]
+def test_chunk_kda_fwd_total_chunks_rejections():
+    from sgl_kernel_npu.operators.attention.kda import chunk_kda_fwd
+
+    impl = get_test_impls()[0]
+    require_test_impl(chunk_kda_fwd, impl)
     data = generate_data(
-        (1, sum(lengths), 4, 4, 128, 128, 64),
-        boundaries=boundaries,
+        (1, 128, 4, 4, 128, 128, 64),
+        boundaries=[0, 65, 128],
         outputs=False,
         device="npu",
     )
-    with pytest.raises(RuntimeError, match="nonnegative"):
-        torch.classes.npu.KdaPrefillPlan(data["q"], [-1, 65])
-    bad_plan = torch.classes.npu.KdaPrefillPlan(data["q"], [1, 1])
-    with pytest.raises(RuntimeError, match="does not match"):
-        torch.ops.npu.chunk_kda_fwd_prepared(
-            data["q"],
-            data["k"],
-            data["v"],
-            data["g"],
-            data["beta"],
-            data["initial_state"],
-            bad_plan,
-            data["scale"],
-            False,
-        )
+    with pytest.raises(RuntimeError, match="total_chunks"):
+        chunk_kda_fwd(**data, total_chunks=1, impl=impl)
+    dense_data = generate_data(
+        (1, 128, 4, 4, 128, 128, 64),
+        outputs=False,
+        device="npu",
+    )
+    with pytest.raises(RuntimeError, match="total_chunks"):
+        chunk_kda_fwd(**dense_data, total_chunks=1, impl=impl)
 
 
 @pytest.mark.parametrize(

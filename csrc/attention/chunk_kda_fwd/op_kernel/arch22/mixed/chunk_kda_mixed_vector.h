@@ -57,13 +57,8 @@ public:
         writeFinal_ = writeFinal;
         betaHeadMajor_ = betaHeadMajor || headMajor_;
         scale_ = scale;
-        if constexpr (Extended) {
-            precomputedGate_ = precomputedGate;
-            bf16Beta_ = bf16Beta;
-        } else {
-            precomputedGate_ = precomputedGate;
-            bf16Beta_ = bf16Beta;
-        }
+        precomputedGate_ = precomputedGate;
+        bf16Beta_ = bf16Beta;
         LocalMemAllocator<Hardware::UB> ub;
         for (int slot = 0; slot < 2; ++slot) {
             qIn_[slot] = ub.Alloc<TPosition::VECCALC, IO>(SlabElements);
@@ -288,7 +283,7 @@ public:
     }
 
     template <int VSlice>
-    __aicore__ inline void ExportSnapshotSlice(const MixedVectorWorkspace<IO> &g, int owner, int vSplitIdx,
+    __aicore__ inline void ExportSnapshotSlice(const MixedVectorWorkspace<IO> &g, int64_t stateOffset,
                                                int64_t chunkHead, int lane, int vCol0)
     {
         constexpr int Rows = Dim / 2;
@@ -300,9 +295,7 @@ public:
             return;
         }
         const auto tile = diagonal_.ReinterpretCast<IO>();
-        const int64_t sliceBase =
-            static_cast<int64_t>(owner) * Dim * Dim + static_cast<int64_t>(vSplitIdx) * Dim * VSlice;
-        const int64_t source = sliceBase + static_cast<int64_t>(first) * VSlice;
+        const int64_t source = stateOffset + static_cast<int64_t>(first) * VSlice;
         const int64_t target = (chunkHead * keyWidth_ + first) * valueWidth_ + vCol0;
         DataCopy(tile, g.state[source], rows * VSlice);
         Sync<HardEvent::MTE2_MTE3>();
@@ -311,34 +304,29 @@ public:
     }
 
     template <int VSlice>
-    __aicore__ inline void InitialSlice(const MixedVectorWorkspace<IO> &g, int owner, int vSplitIdx, int vCol0)
+    __aicore__ inline void InitialSliceLane(const MixedVectorWorkspace<IO> &g, int64_t stateOffset, int owner, int lane,
+                                            int vCol0)
     {
         constexpr int Rows = Dim / 2;
         constexpr int Area = Rows * VSlice;
-        const int64_t sliceBase =
-            static_cast<int64_t>(owner) * Dim * Dim + static_cast<int64_t>(vSplitIdx) * Dim * VSlice;
         const auto snapshot = diagonal_.ReinterpretCast<IO>();
-        for (int lane = 0; lane < 2; ++lane) {
-            ReadStateSlice<VSlice>(g, owner, lane * Rows, vCol0, km32_);
-            Sync<HardEvent::MTE2_V, EVENT_ID0>();
-            Cast(snapshot, km32_, RoundMode::CAST_RINT, Area);
-            Sync<HardEvent::V_MTE3, EVENT_ID0>();
-            DataCopy(g.state[sliceBase + static_cast<int64_t>(lane) * Area], snapshot, Area);
-            PipeBarrier<PIPE_ALL>();
-        }
+        ReadStateSlice<VSlice>(g, owner, lane * Rows, vCol0, km32_);
+        Sync<HardEvent::MTE2_V, EVENT_ID0>();
+        Cast(snapshot, km32_, RoundMode::CAST_RINT, Area);
+        Sync<HardEvent::V_MTE3, EVENT_ID0>();
+        DataCopy(g.state[stateOffset + static_cast<int64_t>(lane) * Area], snapshot, Area);
+        PipeBarrier<PIPE_ALL>();
     }
 
     template <int VSlice>
     __aicore__ inline void UpdateStateSlice(const MixedVectorWorkspace<IO> &g, const GlobalTensor<float> &correction,
-                                            int owner, int vSplitIdx, int group, int lane, int vCol0, bool firstChunk,
-                                            bool anotherChunk)
+                                            int64_t stateOffset, int owner, int group, int lane, int vCol0,
+                                            bool firstChunk, bool anotherChunk)
     {
         constexpr int Rows = Dim / 2;
         constexpr int FloatBlock = 8;
         constexpr int VectorLanes = 64;
         constexpr int Area = Rows * VSlice;
-        const int64_t sliceBase =
-            static_cast<int64_t>(owner) * Dim * Dim + static_cast<int64_t>(vSplitIdx) * Dim * VSlice;
         const auto gain = g.decay[static_cast<int64_t>(group) * Dim + lane * Rows];
         const auto delta = diagonal_.ReinterpretCast<float>();
         const auto rowGain = coeff_.ReinterpretCast<float>();
@@ -372,7 +360,7 @@ public:
             const auto snapshot = diagonal_.ReinterpretCast<IO>();
             Cast(snapshot, km32_, RoundMode::CAST_RINT, Area);
             Sync<HardEvent::V_MTE3, EVENT_ID0>();
-            DataCopy(g.state[sliceBase + static_cast<int64_t>(lane) * Area], snapshot, Area);
+            DataCopy(g.state[stateOffset + static_cast<int64_t>(lane) * Area], snapshot, Area);
         } else if (writeFinal_) {
             Sync<HardEvent::V_MTE3, EVENT_ID0>();
             WriteStateSlice<VSlice>(g, owner, lane * Rows, vCol0, km32_);

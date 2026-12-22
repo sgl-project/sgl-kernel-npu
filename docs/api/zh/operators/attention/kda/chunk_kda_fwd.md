@@ -21,6 +21,7 @@ def chunk_kda_fwd(
     state_v_first=False, output_final_state=True,
     output_gk=False, output_w=False, output_u=False,
     output_qg=False, output_kg=False, output_v_new=False, output_h=False,
+    total_chunks=None,
     impl="auto",
 ):
     ...
@@ -52,6 +53,7 @@ def chunk_kda_fwd(
 | state_v_first | bool | 标量 | 默认 False；为 True 时，初始、最终和 chunk 状态的最后两维使用 [V,K]。 |
 | output_final_state | bool | 标量 | 默认 True；在返回元组的位置 1 返回最终状态。 |
 | output_gk / output_w / output_u / output_qg / output_kg / output_v_new / output_h | bool | 标量 | 默认均为 False；未请求的输出位置为 None，元组长度不变。 |
+| total_chunks | int / None | 标量 >= ceil(T / chunk_size) | 可选的 CPU 预计算总 chunk 数。配合 cu_seqlens 传入时跳过每次调用的 cu_seqlens D2H 同步（由调用方保证与 cu_seqlens 一致）；未传 cu_seqlens 时须等于 ceil(T / chunk_size)。 |
 | impl | str | auto / ascendc / torch_native | 仅限关键字传入；默认 auto 选择 ascendc。 |
 
 ## 返回值
@@ -73,21 +75,6 @@ def chunk_kda_fwd(
 ## torch_native
 
 提供相同参数与输出开关的 PyTorch 实现，使用 FP32 计算并保留 BF16 中间结果及输出边界，输出位于输入设备。
-
-## 原生预准备入口（`chunk_kda_fwd_prepared`）
-
-仅提供原生 Torch 绑定（无 Python 分发包装层与 `torch_native` 实现），用于多层 packed prefill 调用方在层外一次性校验序列长度并跨层复用设备端偏移表，从而消除每层的 `cu_seqlens` D2H 同步。
-
-```python
-plan = torch.classes.npu.KdaPrefillPlan(device_ref, lengths)
-attn_out, final_state, h = torch.ops.npu.chunk_kda_fwd_prepared(
-    q, k, v, g, beta, initial_state, plan, scale, output_h
-)
-```
-
-- **`KdaPrefillPlan(device_ref, lengths)`**：在 `device_ref` 所在 NPU 设备上构建已校验的执行计划。`lengths` 须包含 `1` 至 `1024` 个非负整数，且总 token 数为正数并可由 `int32` 表示。
-- **固定契约**：packed `BSND`（`B=1`）、`chunk_size=64`、外部门控（`use_gate_in_kernel=False`、`safe_gate=False`、`lower_bound=-5.0`、无 `a_log`/`dt_bias`）、`state_v_first=True`、`output_final_state=True`，且输入须与 `plan` 同设备并匹配总 token 数。
-- **返回值**：3 元组 `(attn_out, final_state, h)`，对应 `chunk_kda_fwd` 返回元组的第 `(0, 1, 10)` 项（`output_h=False` 时 `h` 为 `None`）。
 
 ## 调用示例
 

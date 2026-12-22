@@ -78,16 +78,16 @@ inline constexpr int64_t SelectVSplits(uint64_t owners, uint64_t blocks, int64_t
     return SelectMixedVPlan(owners, blocks, vDim).baseVSplits;
 }
 
-inline constexpr uint64_t WorkspaceBytes(uint64_t groups, uint64_t owners, uint64_t blocks, uint64_t sequences)
+inline constexpr uint64_t WorkspaceBytes(uint64_t groups, uint64_t blocks, uint64_t sequences)
 {
     const uint64_t rows = groups * Chunk;
     // Reserve aligned storage for both chunkPrefix and seqOrder int32 metadata arrays.
     const uint64_t prefixBytes = 2 * ((sequences + 8) / 8) * 32;
     return prefixBytes +
-           sizeof(uint16_t) * (rows * ((10 + ScoreBands) * Dim + 2 * Chunk) + owners * (Dim * Dim + Chunk * Dim) +
+           sizeof(uint16_t) * (rows * ((10 + ScoreBands) * Dim + 2 * Chunk) + blocks * (Dim * Dim + Chunk * Dim) +
                                blocks * Chunk * Chunk) +
            sizeof(float) * (rows * (4 * Chunk + 1) + blocks * Chunk * Chunk + groups * (Dim + ScoreModeWords) +
-                            owners * (Dim * Dim + 2 * Chunk * Dim));
+                            blocks * (Dim * Dim + 2 * Chunk * Dim));
 }
 
 inline constexpr int BatchCount(int waves)

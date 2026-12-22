@@ -62,8 +62,8 @@ inline void ConfigureChunkKdaFwdMixedArch22(bool isAscend950, ChunkKdaFwdTilingD
     td.mixedVSplits = vPlan.baseVSplits;
     td.mixedBaseOwners = vPlan.baseOwners;
     td.mixedTailVSplits = vPlan.tailVSplits;
-    uint64_t mixedWs = alignWorkspace(
-        KdaMixedGeometry::WorkspaceBytes(chunkHeadTasks, fwdHTaskCount, blockDim, static_cast<uint64_t>(td.seqNum)));
+    uint64_t mixedWs =
+        alignWorkspace(KdaMixedGeometry::WorkspaceBytes(chunkHeadTasks, blockDim, static_cast<uint64_t>(td.seqNum)));
     if (precomputeGate && !td.storeGk) {
         const uint64_t gkBytes = tokenHeads * static_cast<uint64_t>(td.kHeadDim) * sizeof(float);
         const uint64_t offset = alignWorkspace(mixedWs);

@@ -172,9 +172,7 @@ public:
             const auto next = chunk % 2 == 0 ? oddW_ : evenW_;
             const int64_t row = static_cast<int64_t>(chunk) * Chunk;
             const bool anotherChunk = token + Chunk < stop;
-            if (chunk != 0) {
-                CrossCoreWaitFlag<2, PIPE_MTE2>(9);
-            }
+            CrossCoreWaitFlag<2, PIPE_MTE2>(9);
             LoadNd<Dim, VSlice>(state_, snapshot);
             LoadNdStrided<Chunk, VSlice>(residual_, u[row * Dim + vCol0], Dim);
             LoadNd<Chunk, Dim>(query_, q[row * Dim]);
