@@ -41,6 +41,7 @@
 | [dynamic_dual_level_mx_quant](operators/quant/dynamic_dual_level_mx_quant.md) | `ops-nn`, `torch_native` |
 | [dynamic_mx_quant](operators/quant/dynamic_mx_quant.md) | `ops-nn`, `torch_native` |
 | [dynamic_quant](operators/quant/dynamic_quant.md) | `ops-nn`, `torch_native` |
+| [fake_quant_compressed_kv](operators/quant/fake_quant_compressed_kv.md) | `triton`, `torch_native` |
 | [interleave_rope](operators/rope/interleave_rope.md) | `ops-transformer`, `torch_native` |
 | [mrope](operators/rope/mrope.md) | `ops-transformer`, `torch_native` |
 | [rotary_mul](operators/rope/rotary_mul.md) | `ops-transformer`, `torch_native` |
