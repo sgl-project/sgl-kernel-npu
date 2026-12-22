@@ -11,8 +11,14 @@ on:
     paths:
       - .github/workflows/build_and_release.yml
       - .github/scripts/release_kernel.sh
+      - .github/scripts/release_build_resources.py
       - config.ini
       - build.sh
+      - setup.py
+      - python/sgl_kernel_npu/build_tools/**
+      - third_party/profiles/**
+      - third_party/*/build.py
+      - scripts/npu_ci_install_dependency.sh
 
 jobs:
   # Only default-branch seeds approved in KERNEL_THIRD_PARTY_CI are eligible.
@@ -76,7 +82,10 @@ jobs:
       PINNED_IMAGE: ${{ vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' && fromJSON(needs.release-cache.outputs.targets || '{}')[format('{0}-{1}-{2}', matrix.cann_version, matrix.npu_hardware, matrix.arch)].image || '' }}
       APPROVED_LOCK: ${{ vars.KERNEL_THIRD_PARTY_CACHE_DISABLED != 'true' && fromJSON(needs.release-cache.outputs.targets || '{}')[format('{0}-{1}-{2}', matrix.cann_version, matrix.npu_hardware, matrix.arch)].lock || '' }}
       CACHE_PROFILE: release
-      BUILD_JOBS: ${{ vars.KERNEL_RELEASE_SERIAL == 'true' && '16' || '32' }}
+      # ARM64 arch 3510 keeps the previous schedule even on a partial cache hit.
+      BUILD_JOBS: >-
+        ${{ (vars.KERNEL_RELEASE_SERIAL == 'true' ||
+            (matrix.arch == 'aarch64' && matrix.npu_hardware == '950')) && '16' || '32' }}
       ARCH_VERSION: ${{ matrix.npu_hardware == '950' && '3510' || '2201' }}
       EXPECTED_HOST: ${{ matrix.arch }}
       CANN_VERSION: ${{ matrix.cann_version }}
@@ -122,9 +131,18 @@ jobs:
           fi
           echo "Kernel build: --jobs $BUILD_JOBS ${options[*]}"
           echo "Release image: ${PINNED_IMAGE:-stock}, shared lock: ${APPROVED_LOCK:-none}"
-          time -p bash .github/scripts/release_kernel.sh python3 setup.py \
-            --arch-version "$ARCH_VERSION" --ops all --artifact wheel \
-            --jobs "$BUILD_JOBS" "${options[@]}"
+          # Preserve the build's output and exit code. The monitor sees EOF when the build ends.
+          {
+            meter=.github/scripts/release_build_resources.py
+            python3 -ISu "$meter" start >&2 || :
+            (
+              time -p bash .github/scripts/release_kernel.sh python3 setup.py \
+                --arch-version "$ARCH_VERSION" --ops all --artifact wheel \
+                --jobs "$BUILD_JOBS" "${options[@]}" >&3 3>&-
+              exit "$?"
+            ) | { python3 -ISu "$meter" >&2 || :; }
+            exit "${PIPESTATUS[0]}"
+          } 3>&1
 
       - name: Build Torch-Memory-Saver
         run: |

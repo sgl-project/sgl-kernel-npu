@@ -27,6 +27,7 @@ on:
       - "third_party/__init__.py"
       - "third_party/opapi.py"
       - "third_party/profiles/**"
+      - "third_party/*/build.py"
       - "third_party/cann_recipes_infer/**"
       - "third_party/ops_transformer/**"
       - "scripts/run_kernel_tests.sh"

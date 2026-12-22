@@ -5,8 +5,7 @@ on:
     branches: [main]
     paths:
       - 'third_party/profiles/**'
-      - 'third_party/cann_recipes_infer/build.py'
-      - 'third_party/ops_transformer/build.py'
+      - 'third_party/*/build.py'
       - 'python/sgl_kernel_npu/build_tools/third_party.py'
       - 'python/sgl_kernel_npu/build_tools/cann.py'
       - 'scripts/third_party_ci_cache.py'
@@ -49,7 +48,5 @@ jobs:
       queue: max
     cache-mode: write
     uses: ./.github/workflows/third-party-refresh-target.yml
-    secrets:
-      KERNEL_THIRD_PARTY_PROMOTION_TOKEN: ${{ secrets.KERNEL_THIRD_PARTY_PROMOTION_TOKEN }}
     with:
       target: ${{ matrix.target }}

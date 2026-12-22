@@ -23,42 +23,10 @@ runs:
       continue-on-error: true
       shell: bash
       run: python3 .github/scripts/third_party_cache_workflow.py plan
-    - name: Restore unit 1
-      if: steps.plan.outputs.key1 != ''
+    - name: Restore each eligible unit
+      if: steps.plan.outputs.transfer == 'true'
       continue-on-error: true
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      env:
-        TAR_OPTIONS: --no-same-owner
-      with:
-        key: sgl-ci-tp-bundle-v2-${{ steps.plan.outputs.key1 }}
-        path: .third-party-ci/bundles/${{ steps.plan.outputs.key1 }}.zip
-    - name: Restore unit 2
-      if: steps.plan.outputs.key2 != ''
-      continue-on-error: true
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      env:
-        TAR_OPTIONS: --no-same-owner
-      with:
-        key: sgl-ci-tp-bundle-v2-${{ steps.plan.outputs.key2 }}
-        path: .third-party-ci/bundles/${{ steps.plan.outputs.key2 }}.zip
-    - name: Restore unit 3
-      if: steps.plan.outputs.key3 != ''
-      continue-on-error: true
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      env:
-        TAR_OPTIONS: --no-same-owner
-      with:
-        key: sgl-ci-tp-bundle-v2-${{ steps.plan.outputs.key3 }}
-        path: .third-party-ci/bundles/${{ steps.plan.outputs.key3 }}.zip
-    - name: Restore unit 4
-      if: steps.plan.outputs.key4 != ''
-      continue-on-error: true
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      env:
-        TAR_OPTIONS: --no-same-owner
-      with:
-        key: sgl-ci-tp-bundle-v2-${{ steps.plan.outputs.key4 }}
-        path: .third-party-ci/bundles/${{ steps.plan.outputs.key4 }}.zip
+      uses: ./.third-party-ci/restore-bundles
     - name: Verify units and populate this checkout
       if: steps.plan.outputs.ready == 'true'
       continue-on-error: true

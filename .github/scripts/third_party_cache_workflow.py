@@ -16,7 +16,6 @@ WORKSPACE = Path(os.environ.get("GITHUB_WORKSPACE", "."))
 TRANSFER = WORKSPACE / ".third-party-ci"
 LOCK = TRANSFER / "artifacts.json"
 HARDWARE = {"a3": ("2201", "aarch64"), "950": ("3510", "x86_64")}
-TRANSPORT_SLOTS = 4
 PREPARED_RECEIPT = Path("/opt/sgl-kernel-ci/prepared-dependencies.json")
 INSTALL_SCRIPTS = (
     "scripts/npu_ci_install_dependency.sh",
@@ -282,15 +281,47 @@ def cli(operation, lock_id=None, store=None, *, transfer=TRANSFER, names=()):
     return json.loads(response)["units"]
 
 
-def slots(keys):
+def bundle_action(keys, *, publish):
+    """Expand the validated unit list into a local action for this job."""
+    if not keys:
+        return
     if len(set(keys)) != len(keys) or not all(
         re.fullmatch(r"[a-f0-9]{64}", key) for key in keys
     ):
         raise ValueError("Invalid or duplicate portable cache key")
-    if len(keys) > TRANSPORT_SLOTS:
-        raise ValueError("Selected units exceed the workflow's cache transport slots")
-    for i, key in enumerate(keys, start=1):
-        output(f"key{i}", key)
+
+    # The runner loads local actions when their step starts. Only hex digests
+    # enter the template. Never take action names or commands from the cache.
+    mode = "publish" if publish else "restore"
+    steps = []
+    for key in keys:
+        step = {
+            "name": f"{mode} bundle {key[:12]}",
+            "with": {
+                "key": f"sgl-ci-tp-bundle-v2-{key}",
+                "path": f".third-party-ci/bundles/{key}.zip",
+            },
+        }
+        if publish:
+            step["uses"] = "./.github/actions/publish-cache-entry"
+        else:
+            step["uses"] = (
+                "actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830"
+            )
+            step["continue-on-error"] = True
+            step["env"] = {"TAR_OPTIONS": "--no-same-owner"}
+        steps.append(step)
+
+    action = {
+        "name": f"{mode} third-party bundles",
+        "description": "Transfer one immutable archive per selected unit.",
+        "runs": {"using": "composite", "steps": steps},
+    }
+    # Use a new directory, never an existing action from a previous transfer.
+    directory = TRANSFER / f"{mode}-bundles"
+    directory.mkdir()
+    (directory / "action.yml").write_text(json.dumps(action, indent=2) + "\n")
+    output("transfer", "true")
 
 
 def plan():
@@ -303,7 +334,7 @@ def plan():
         print(unit["name"], unit["status"], unit.get("reason", ""))
     keys = [unit["key"] for unit in units if unit["status"] == "key"]
     print(f"Eligible third-party units: {len(keys)}/{len(units)}")
-    slots(keys)
+    bundle_action(keys, publish=False)
     output("ready", "true")
 
 
@@ -439,12 +470,8 @@ def pack_candidate(transfer, reused, *, baseline=None):
     # Always lock the full plan, including units reused from the previous lock.
     locked_units = cli("lock", transfer=transfer)
     expected = [unit["name"] for unit in locked_units]
-    if (
-        not expected
-        or len(expected) != len(set(expected))
-        or len(expected) > TRANSPORT_SLOTS
-    ):
-        raise ValueError("The complete build plan must fit the available cache slots")
+    if not expected or len(expected) != len(set(expected)):
+        raise ValueError("Expected a nonempty plan with unique unit names")
     identity = hash_file(transfer / "artifacts.json")
     planned = cli("keys", identity, transfer=transfer)
     if [row["name"] for row in planned] != expected or any(
@@ -477,7 +504,7 @@ def pack_candidate(transfer, reused, *, baseline=None):
 
 def seed():
     identity, keys = pack_candidate(TRANSFER, {})
-    slots(keys)
+    bundle_action(keys, publish=True)
     output("lock", identity)
     print(f"Exported or verified all {len(keys)} units. Checking remote availability.")
 
@@ -498,8 +525,8 @@ def verified_units(*, allow_missing=False):
     # content against the lock. It quarantines stale entries before any rebuild.
     with tempfile.TemporaryDirectory(dir=TRANSFER) as empty:
         units = cli("restore", approved, store=empty)
-    if not units or len(units) > TRANSPORT_SLOTS:
-        raise ValueError("Unsupported number of units in refresh plan")
+    if not units:
+        raise ValueError("Empty refresh plan")
     reused, missing = {}, []
     for row in units:
         name = row["name"]
@@ -568,7 +595,7 @@ def refresh():
         except OSError:
             downloaded.rename(TRANSFER)
             raise
-    slots(keys)
+    bundle_action(keys, publish=True)
     output("lock", identity)
     print(f"Prepared {len(keys)} replacement bundles and a complete candidate lock.")
 

@@ -2,9 +2,6 @@ name: Refresh one third-party cache
 
 on:
   workflow_call:
-    secrets:
-      KERNEL_THIRD_PARTY_PROMOTION_TOKEN:
-        required: true
     inputs:
       target:
         type: string
@@ -55,7 +52,9 @@ jobs:
       ARCH_VERSION: ${{ needs.configure.outputs.arch }}
       EXPECTED_HOST: ${{ needs.configure.outputs.host }}
       CACHE_PROFILE: ${{ needs.configure.outputs.profile }}
-      BUILD_JOBS: ${{ needs.configure.outputs.profile == 'release' && vars.KERNEL_RELEASE_SERIAL != 'true' && '32' || '16' }}
+      BUILD_JOBS: >-
+        ${{ (needs.configure.outputs.profile != 'release' || vars.KERNEL_RELEASE_SERIAL == 'true' ||
+            (needs.configure.outputs.host == 'aarch64' && needs.configure.outputs.arch == '3510')) && '16' || '32' }}
       CANN_VERSION: ${{ needs.configure.outputs.cann }}
       NPU_HARDWARE: ${{ needs.configure.outputs.device }}
     steps:
@@ -87,26 +86,9 @@ jobs:
           UV_SYSTEM_PYTHON: 'true'
           UV_NO_CACHE: '1'
         run: python3 .github/scripts/third_party_cache_workflow.py refresh
-      - if: steps.increment.outputs.key1 != ''
-        uses: ./.github/actions/publish-cache-entry
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.increment.outputs.key1 }}
-          path: .third-party-ci/bundles/${{ steps.increment.outputs.key1 }}.zip
-      - if: steps.increment.outputs.key2 != ''
-        uses: ./.github/actions/publish-cache-entry
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.increment.outputs.key2 }}
-          path: .third-party-ci/bundles/${{ steps.increment.outputs.key2 }}.zip
-      - if: steps.increment.outputs.key3 != ''
-        uses: ./.github/actions/publish-cache-entry
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.increment.outputs.key3 }}
-          path: .third-party-ci/bundles/${{ steps.increment.outputs.key3 }}.zip
-      - if: steps.increment.outputs.key4 != ''
-        uses: ./.github/actions/publish-cache-entry
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.increment.outputs.key4 }}
-          path: .third-party-ci/bundles/${{ steps.increment.outputs.key4 }}.zip
+      - name: Publish only new or repaired bundles
+        if: steps.increment.outputs.transfer == 'true'
+        uses: ./.third-party-ci/publish-bundles
       - if: steps.increment.outputs.lock != '' && steps.increment.outputs.lock != needs.configure.outputs.lock
         uses: ./.github/actions/publish-cache-entry
         with:

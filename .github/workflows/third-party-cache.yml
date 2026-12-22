@@ -104,7 +104,9 @@ jobs:
       ARCH_VERSION: ${{ needs.configure.outputs.arch }}
       EXPECTED_HOST: ${{ needs.configure.outputs.host }}
       CACHE_PROFILE: ${{ needs.configure.outputs.profile }}
-      BUILD_JOBS: ${{ needs.configure.outputs.profile == 'release' && vars.KERNEL_RELEASE_SERIAL != 'true' && '32' || '16' }}
+      BUILD_JOBS: >-
+        ${{ (needs.configure.outputs.profile != 'release' || vars.KERNEL_RELEASE_SERIAL == 'true' ||
+            (needs.configure.outputs.host == 'aarch64' && needs.configure.outputs.arch == '3510')) && '16' || '32' }}
       TRUSTED_SEED: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'seed' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     steps:
       - name: Checkout the commit being built
@@ -173,30 +175,9 @@ jobs:
         env:
           BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
         run: python3 .github/scripts/third_party_cache_workflow.py seed
-      - name: Save candidate unit 1
-        if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.key1 != ''
-        uses: ./.github/actions/publish-cache-entry
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.seed.outputs.key1 }}
-          path: .third-party-ci/bundles/${{ steps.seed.outputs.key1 }}.zip
-      - name: Save candidate unit 2
-        if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.key2 != ''
-        uses: ./.github/actions/publish-cache-entry
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.seed.outputs.key2 }}
-          path: .third-party-ci/bundles/${{ steps.seed.outputs.key2 }}.zip
-      - name: Save candidate unit 3
-        if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.key3 != ''
-        uses: ./.github/actions/publish-cache-entry
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.seed.outputs.key3 }}
-          path: .third-party-ci/bundles/${{ steps.seed.outputs.key3 }}.zip
-      - name: Save candidate unit 4
-        if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.key4 != ''
-        uses: ./.github/actions/publish-cache-entry
-        with:
-          key: sgl-ci-tp-bundle-v2-${{ steps.seed.outputs.key4 }}
-          path: .third-party-ci/bundles/${{ steps.seed.outputs.key4 }}.zip
+      - name: Publish each candidate bundle
+        if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.transfer == 'true'
+        uses: ./.third-party-ci/publish-bundles
       - name: Save the candidate lock for later exact restore
         if: env.TRUSTED_SEED == 'true' && steps.seed.outputs.lock != ''
         uses: ./.github/actions/publish-cache-entry
