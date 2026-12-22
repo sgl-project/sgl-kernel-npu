@@ -123,9 +123,11 @@ def test_flash_attn(
     direct_metadata = upstream.flash_attn_metadata(*metadata_args, **attributes)
     kwargs = dict(
         block_table=table.to(device),
-        attn_mask=torch.ones((2048, 2048), dtype=torch.int8, device=device).triu_(1)
-        if mask_mode == 3
-        else None,
+        attn_mask=(
+            torch.ones((2048, 2048), dtype=torch.int8, device=device).triu_(1)
+            if mask_mode == 3
+            else None
+        ),
         softmax_scale=head_dim**-0.5,
         return_softmax_lse=return_lse,
         **attributes,

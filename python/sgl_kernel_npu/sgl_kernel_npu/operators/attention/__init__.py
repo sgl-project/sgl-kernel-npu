@@ -10,13 +10,13 @@ from .compressor import compressor
 from .compressor_v2 import compressor_v2
 from .copy_qsa_fia_output import copy_qsa_fia_output
 from .fia_prep import fia_prep
+from .flash_attn import flash_attn
+from .flash_attn_metadata import flash_attn_metadata
 from .flash_decode_bnsd_with_gqa_share_sparse import (
     flash_decode_bnsd_with_gqa_share_sparse,
 )
 from .flash_mla import flash_mla, flash_mla_metadata
 from .flash_prefill_bnsd_blockq_sparse_fia import flash_prefill_bnsd_blockq_sparse_fia
-from .flash_attn import flash_attn
-from .flash_attn_metadata import flash_attn_metadata
 from .fused_infer_attention_score import (
     fused_infer_attention_score,
     fused_infer_attention_score_get_max_workspace,
