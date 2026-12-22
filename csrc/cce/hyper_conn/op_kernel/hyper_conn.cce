@@ -1080,9 +1080,10 @@ extern "C" __global__ [aicore] __vector__ void hc_branch_mix_kernel(
     int hc,
     int hs)
 {
-    // Tile along hs in 256-elem (512B) chunks so even bs=1..4 saturates 8..32+ AIVs!
+    // Tile along hs in 256-elem (512B) chunks for small decode batches so bs=1..32
+    // saturates all AIVs; use full-row 4KB DMA for large prefill batches (rows >= 64).
     constexpr int kTileC = 256;
-    const int tile_c = (hs >= kTileC && (hs % kTileC) == 0) ? kTileC : hs;
+    const int tile_c = (rows < 64 && hs >= kTileC && (hs % kTileC) == 0) ? kTileC : hs;
     const int c_tiles = hs / tile_c;
     const int64_t total_tasks = static_cast<int64_t>(rows) * c_tiles;
     const int64_t cid = get_block_idx();
@@ -1282,7 +1283,7 @@ extern "C" aclError cce_launch_hc_branch_mix(
     if (rows <= 0) {
         return ACL_SUCCESS;
     }
-    const int tile_c = (hs >= 256 && (hs % 256) == 0) ? 256 : hs;
+    const int tile_c = (rows < 64 && hs >= 256 && (hs % 256) == 0) ? 256 : hs;
     const int64_t total_tasks = static_cast<int64_t>(rows) * (hs / tile_c);
     const int64_t max_cores = static_cast<int64_t>(get_aiv_core_num());
     uint32_t grid = static_cast<uint32_t>(total_tasks < max_cores ? total_tasks : max_cores);
