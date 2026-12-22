@@ -52,23 +52,8 @@ int main() {
   constexpr int64_t kDecodeCap = 96;
   constexpr int64_t kPrefillCap = 1024;
 
-  assert(MatchesBatchedDispatchShape(Platform::A3, kH, kTwoI, kExperts, kTopK,
-                                     kEp));
-  assert(MatchesBatchedDispatchShape(Platform::A3, kH, kTwoI, 304, kTopK, kEp));
-  assert(MatchesBatchedDispatchShape(Platform::A3, kH, kTwoI, 320, kTopK, kEp));
-  assert(MatchesBatchedDispatchShape(Platform::A3, kH, kTwoI, 352, kTopK, kEp));
-  assert(!MatchesBatchedDispatchShape(Platform::A2, kH, kTwoI, kExperts, kTopK,
-                                      kEp));
-  assert(
-      !MatchesBatchedDispatchShape(Platform::A3, kH, kTwoI, 272, kTopK, kEp));
-  assert(
-      !MatchesBatchedDispatchShape(Platform::A3, kH, kTwoI, 368, kTopK, kEp));
-  assert(
-      !MatchesBatchedDispatchShape(Platform::A3, kH, kTwoI, 289, kTopK, kEp));
-  assert(
-      !MatchesBatchedDispatchShape(Platform::A3, kH, kTwoI, kExperts, 9, kEp));
   assert(!MatchesBatchedDispatchShape(Platform::A3, kH, kTwoI, kExperts, kTopK,
-                                      8));
+                                      kEp));
   assert(SupportsA3CompactIndexShape(false, kDecodeCap, kExperts, kTopK, kEp));
   assert(
       !SupportsA3CompactIndexShape(false, kPrefillCap, kExperts, kTopK, kEp));

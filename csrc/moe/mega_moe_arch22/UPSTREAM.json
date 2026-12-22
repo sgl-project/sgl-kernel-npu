@@ -124,13 +124,6 @@
         "old": "AscendC::ReadGmBypassDCache("
       }
     ],
-    "op_kernel/arch22/mega_moe_tiling_a2a3.h": [
-      {
-        "count": 1,
-        "new": "// GLM-5.3-Flash W8A8 @ Atlas A3, single server: hidden 4096, gate/up 2 * 2048 = 4096,\n    // 288 routed experts (plus 0..64 EPLB redundant experts, aligned to epSize), topK 8, EP16.\n    const bool glm53FlashA3 = platform == Platform::A3 && hiddenSize == 4096 && firstProjectionWidth == 4096 &&\n                              expertCount >= 288 && expertCount <= 352 && (expertCount % epSize == 0) && topK == 8 &&\n                              epSize == 16;\n    return small || large || ds41W4A8A2 || glm53FlashA3;",
-        "old": "return small || large || ds41W4A8A2;"
-      }
-    ],
     "op_kernel/arch22/utils/hccl_shmem.hpp": [
       {
         "count": 1,
@@ -474,11 +467,11 @@
     },
     "op_kernel/arch22/mega_moe_tiling_a2a3.h": {
       "codespell_fixed": false,
-      "compat_edited": true,
+      "compat_edited": false,
       "registration_renamed": false,
       "upstream": "mc2/mega_moe/op_kernel/arch22/mega_moe_tiling_a2a3.h",
       "upstream_sha256": "ba0de2302bca1914db4fae866cf0d10c3832cd38dd7efa1ac20f7e48c31153e0",
-      "vendored_sha256": "2ca7d306a13fbeef85c1315a77c4f4a7e2ed50196a506f7b1544f4ab09fe5600"
+      "vendored_sha256": "acd69692bd169f6524512c318e957d5e6a6ffb398bde6e8ba42f907e5f6eac32"
     },
     "op_kernel/arch22/mega_moe_tiling_key.h": {
       "codespell_fixed": false,

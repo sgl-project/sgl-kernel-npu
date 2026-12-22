@@ -216,20 +216,6 @@ COMPAT_EDITS = {
     "op_kernel/arch22/mega_moe_kernel_a3.hpp": [
         ("AscendC::ReadGmBypassDCache(", "AscendC::ReadGmByPassDCache(", 2),
     ],
-    # Enable batched dispatch for GLM-5.3-Flash W8A8 on Atlas A3 (EP16, E in [288, 352]
-    # with 0..64 EPLB redundant experts) until upstream ops-transformer lands this shape.
-    "op_kernel/arch22/mega_moe_tiling_a2a3.h": [
-        (
-            "return small || large || ds41W4A8A2;",
-            "// GLM-5.3-Flash W8A8 @ Atlas A3, single server: hidden 4096, gate/up 2 * 2048 = 4096,\n"
-            "    // 288 routed experts (plus 0..64 EPLB redundant experts, aligned to epSize), topK 8, EP16.\n"
-            "    const bool glm53FlashA3 = platform == Platform::A3 && hiddenSize == 4096 && firstProjectionWidth == 4096 &&\n"
-            "                              expertCount >= 288 && expertCount <= 352 && (expertCount % epSize == 0) && topK == 8 &&\n"
-            "                              epSize == 16;\n"
-            "    return small || large || ds41W4A8A2 || glm53FlashA3;",
-            1,
-        ),
-    ],
 }
 
 COMMON_HEADERS = [

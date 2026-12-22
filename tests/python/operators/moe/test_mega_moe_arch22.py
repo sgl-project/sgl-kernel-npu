@@ -133,13 +133,6 @@ ACCURACY_CASES = [
     pytest.param(16, dict(PROD, tokens=32, capacity=96), {}, id="prod-ep16-tok32"),
     pytest.param(16, dict(PROD, tokens=64, capacity=96), {}, id="prod-ep16-tok64"),
     pytest.param(16, dict(PROD, tokens=96, capacity=96), {}, id="prod-ep16-full96"),
-    # GLM-5.3-Flash EPLB redundant-expert upper bound (E=352, EP16 batched dispatch).
-    pytest.param(
-        16,
-        dict(PROD, num_experts=352, tokens=6, capacity=96),
-        {},
-        id="prod-ep16-eplb352",
-    ),
     # Routing skew and empty experts.
     pytest.param(
         16,
