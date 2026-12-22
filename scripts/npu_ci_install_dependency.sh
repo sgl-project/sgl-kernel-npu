@@ -39,7 +39,7 @@ case "${CANN_VERSION}" in
         TORCH_VERSION="2.13.0"
         TORCHVISION_VERSION="0.28.0"
         TORCHAUDIO_VERSION="2.11.0"
-        TORCH_NPU_URL="https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/torch-npu/torch_npu-2.13.0.post1+dev20261216-cp312-cp312-manylinux_2_28_x86_64.whl"
+        TORCH_NPU_URL="https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/torch-npu/torch_npu-2.13.0.post1+dev20261216-cp312-cp312-manylinux_2_28_${ARCHITECT}.whl"
         ;;
     *)
         echo "Unsupported CANN version: ${CANN_VERSION}"
