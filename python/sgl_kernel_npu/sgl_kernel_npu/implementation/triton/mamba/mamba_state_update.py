@@ -19,6 +19,10 @@ import triton
 import triton.language as tl
 from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
+from ...utils.device_utils import is_arch35
+
+_KDA_TILE_BYTES = 32 * 1024
+
 
 @triton.jit
 def move_cache_dynamic_last_kernel_h_block(
@@ -274,14 +278,21 @@ def move_intermediate_cache_kda(
     if num_requests == 0 or L == 0 or H == 0:
         return ssm_states
 
-    # Cover the contiguous destination axis first for transposed states.
-    # Limit a single-head tile to 32 KiB by splitting K for FP32.
     block_k = triton.next_power_of_2(K)
     block_v = 64
-    if dst_v_stride == 1 and V >= 128 and h_block_size == 1 and block_k <= 128:
+    # On arch22, writing 128 contiguous V elements reduces partial 512-byte L2 writes.
+    # Keep the original tile geometry on arch35.
+    if (
+        dst_v_stride == 1
+        and V >= 128
+        and h_block_size == 1
+        and block_k <= 128
+        and not is_arch35()
+    ):
         block_v = 128
         block_k = min(
-            block_k, 32768 // (block_v * intermediate_state_cache.element_size())
+            block_k,
+            _KDA_TILE_BYTES // (block_v * intermediate_state_cache.element_size()),
         )
 
     # Keep small heads together to amortize the index loads.
