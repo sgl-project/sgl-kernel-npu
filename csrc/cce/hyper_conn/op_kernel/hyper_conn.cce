@@ -5,7 +5,23 @@
 
 namespace {
 
-constexpr int kMaxCores = 56;
+inline uint32_t get_aiv_core_num()
+{
+    static uint32_t cached = 0;
+    if (cached == 0) {
+        int32_t dev_id = 0;
+        int64_t val = 0;
+        if (aclrtGetDevice(&dev_id) == ACL_SUCCESS &&
+            aclrtGetDeviceInfo(static_cast<uint32_t>(dev_id), ACL_DEV_ATTR_VECTOR_CORE_NUM, &val) == ACL_SUCCESS &&
+            val > 0) {
+            cached = static_cast<uint32_t>(val);
+        } else {
+            cached = 56u;
+        }
+    }
+    return cached;
+}
+
 constexpr int kVecF32 = 64;
 
 // ============================================================================
@@ -1134,7 +1150,8 @@ extern "C" aclError cce_launch_grouped_gemma_rmsnorm(
     if (num_groups <= 0) {
         return ACL_SUCCESS;
     }
-    uint32_t grid = static_cast<uint32_t>(num_groups < kMaxCores ? num_groups : kMaxCores);
+    const int64_t max_cores = static_cast<int64_t>(get_aiv_core_num());
+    uint32_t grid = static_cast<uint32_t>(num_groups < max_cores ? num_groups : max_cores);
     grouped_gemma_rmsnorm_kernel<<<grid, nullptr, stream>>>(
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(x)),
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(weight)),
@@ -1166,7 +1183,8 @@ extern "C" aclError cce_launch_hc_combine(
     if (total <= 0) {
         return ACL_SUCCESS;
     }
-    uint32_t grid = static_cast<uint32_t>(total < kMaxCores ? total : kMaxCores);
+    const int64_t max_cores = static_cast<int64_t>(get_aiv_core_num());
+    uint32_t grid = static_cast<uint32_t>(total < max_cores ? total : max_cores);
     hc_combine_kernel<<<grid, nullptr, stream>>>(
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(block)),
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(residual)),
@@ -1201,8 +1219,9 @@ extern "C" aclError cce_launch_hc_mix_decode(
         return ACL_SUCCESS;
     }
     const int width = hc * hs;
+    const int max_cores = static_cast<int>(get_aiv_core_num());
     const int down_tasks = (lowrank / kDownTL) * split_k;
-    uint32_t grid1 = static_cast<uint32_t>(down_tasks < kMaxCores ? down_tasks : kMaxCores);
+    uint32_t grid1 = static_cast<uint32_t>(down_tasks < max_cores ? down_tasks : max_cores);
     hc_mix_down_splitk_kernel<<<grid1, nullptr, stream>>>(
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(x)),
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(down)),
@@ -1216,7 +1235,7 @@ extern "C" aclError cce_launch_hc_mix_decode(
         return err;
     }
     const int up_tasks = hs / kUpTC;
-    uint32_t grid2 = static_cast<uint32_t>(up_tasks < kMaxCores ? up_tasks : kMaxCores);
+    uint32_t grid2 = static_cast<uint32_t>(up_tasks < max_cores ? up_tasks : max_cores);
     hc_mix_up_fold_kernel<<<grid2, nullptr, stream>>>(
         reinterpret_cast<float *>(partial_buf),
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(up)),
@@ -1241,7 +1260,8 @@ extern "C" aclError cce_launch_hc_silu_scaled(
         return ACL_SUCCESS;
     }
     int64_t tiles = (numel + 63) / 64;
-    uint32_t grid = static_cast<uint32_t>(tiles < kMaxCores ? tiles : kMaxCores);
+    const int64_t max_cores = static_cast<int64_t>(get_aiv_core_num());
+    uint32_t grid = static_cast<uint32_t>(tiles < max_cores ? tiles : max_cores);
     hc_silu_scaled_kernel<<<grid, nullptr, stream>>>(
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(low)),
         reinterpret_cast<bfloat16_t *>(out),
@@ -1264,7 +1284,8 @@ extern "C" aclError cce_launch_hc_branch_mix(
     }
     const int tile_c = (hs >= 256 && (hs % 256) == 0) ? 256 : hs;
     const int64_t total_tasks = static_cast<int64_t>(rows) * (hs / tile_c);
-    uint32_t grid = static_cast<uint32_t>(total_tasks < kMaxCores ? total_tasks : kMaxCores);
+    const int64_t max_cores = static_cast<int64_t>(get_aiv_core_num());
+    uint32_t grid = static_cast<uint32_t>(total_tasks < max_cores ? total_tasks : max_cores);
     hc_branch_mix_kernel<<<grid, nullptr, stream>>>(
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(x)),
         const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(gate_logits)),

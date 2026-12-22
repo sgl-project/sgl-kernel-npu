@@ -5,7 +5,23 @@
 
 namespace {
 
-constexpr int kMaxCores = 56;
+inline uint32_t get_aiv_core_num()
+{
+    static uint32_t cached = 0;
+    if (cached == 0) {
+        int32_t dev_id = 0;
+        int64_t val = 0;
+        if (aclrtGetDevice(&dev_id) == ACL_SUCCESS &&
+            aclrtGetDeviceInfo(static_cast<uint32_t>(dev_id), ACL_DEV_ATTR_VECTOR_CORE_NUM, &val) == ACL_SUCCESS &&
+            val > 0) {
+            cached = static_cast<uint32_t>(val);
+        } else {
+            cached = 56u;
+        }
+    }
+    return cached;
+}
+
 constexpr int kHeadDim = 128;
 constexpr int kStripRows = 32;  // 4 strips per [128, 128] state
 
@@ -785,7 +801,8 @@ extern "C" aclError cce_launch_fused_gdn_decode_rmsnorm(
     if (total <= 0) {
         return ACL_SUCCESS;
     }
-    uint32_t grid = static_cast<uint32_t>(total < kMaxCores ? total : kMaxCores);
+    const int max_cores = static_cast<int>(get_aiv_core_num());
+    uint32_t grid = static_cast<uint32_t>(total < max_cores ? total : max_cores);
     if (ssm_is_fp32) {
         fused_gdn_decode_rmsnorm_fp32_kernel<<<grid, nullptr, stream>>>(
             const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(qkvz)),
