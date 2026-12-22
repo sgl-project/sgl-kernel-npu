@@ -90,7 +90,23 @@ HOST_API at::Tensor sgemmv_expand(at::Tensor &x, at::Tensor &weight, at::Tensor 
                            y_out_ptr, batch_size, num_tokens_per_core, max_lora_rank, output_full_dim);
         return 0;
     });
-    cmd.Run();
+    // Same entry/failure logging contract as EXEC_OP_API_CMD.
+
+    SGL_LOG_DEBUG("launch kernel %s", "sgemmv_expand");
+
+    try {
+        cmd.Run();
+
+    } catch (const std::exception &e) {
+        SGL_LOG_ERROR("kernel sgemmv_expand launch failed: %s", e.what());
+
+        throw;
+
+    } catch (...) {
+        SGL_LOG_ERROR("kernel sgemmv_expand launch failed with a non-standard exception");
+
+        throw;
+    }
     return y_out;
 }
 

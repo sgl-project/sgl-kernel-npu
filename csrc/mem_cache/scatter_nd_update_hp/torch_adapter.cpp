@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_scatter_nd_update_hp.h"
 
 #include <c10/core/DeviceGuard.h>
@@ -143,7 +144,7 @@ void Scatter(at::Tensor &cache, const at::Tensor &indices, const at::Tensor &upd
         TORCH_CHECK(status == ACL_SUCCESS, "Scatter HP launch failed: ", aclGetRecentErrMsg());
         return status;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglScatterNdUpdateHp", launch);
+    EXEC_OP_API_CMD("aclnnSglScatterNdUpdateHp", launch);
 }
 }  // namespace
 

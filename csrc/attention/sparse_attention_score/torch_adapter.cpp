@@ -3,6 +3,7 @@
 // Preserve the legacy Torch contract; only replace direct launch with ACLNN.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_sparse_attention_score.h"
 #include <torch/library.h>
 #include <vector>
@@ -115,7 +116,7 @@ at::Tensor sparse_attention_score(const at::Tensor &query, const at::Tensor &key
         TORCH_CHECK(result == ACL_SUCCESS, "sparse_attention_score execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSparseAttentionScore", launch);
+    EXEC_OP_API_CMD("aclnnSglSparseAttentionScore", launch);
     return out;
 }
 }  // namespace

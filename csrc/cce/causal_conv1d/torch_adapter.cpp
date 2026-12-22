@@ -14,8 +14,7 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
                          int64_t activation, int64_t pad, int64_t mode)
 {
     SGL_LOG_DEBUG("cce causal_conv1d entry: dims=%zd dim=%zd activation=%ld pad=%ld mode=%ld",
-                  (ssize_t)(x.defined() ? x.dim() : -1),
-                  (ssize_t)(x.defined() && x.dim() > 0 ? x.size(-1) : -1),
+                  (ssize_t)(x.defined() ? x.dim() : -1), (ssize_t)(x.defined() && x.dim() > 0 ? x.size(-1) : -1),
                   (long)activation, (long)pad, (long)mode);
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
     TORCH_CHECK(x.dim() == 2 || x.dim() == 3, "x must be [T,D] or [B,L,D]");

@@ -4,6 +4,7 @@
  */
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_situ_mxfp8_quant.h"
 #include "../../utils/sgl_log.h"
 
@@ -19,8 +20,7 @@ std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x, const a
 {
     SGL_LOG_DEBUG("situ_mxfp8_quant adapter entry: rows=%zd cols=%zd gl_type=%ld beta=%g linear_beta=%g",
                   (ssize_t)(x.defined() && x.dim() > 0 ? x.size(0) : -1),
-                  (ssize_t)(x.defined() && x.dim() > 1 ? x.size(1) : -1),
-                  (long)group_list_type, beta, linear_beta);
+                  (ssize_t)(x.defined() && x.dim() > 1 ? x.size(1) : -1), (long)group_list_type, beta, linear_beta);
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "x must be on an NPU");
     TORCH_CHECK(x.dim() == 2, "x must be 2D [capacity, 2 * hidden], got dim=", x.dim());
     TORCH_CHECK(x.scalar_type() == at::kBFloat16, "x must be BF16, got ", x.scalar_type());
@@ -61,9 +61,12 @@ std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x, const a
         query(xDesc.get(), groupDesc.get(), group_list_type, static_cast<float>(beta), static_cast<float>(linear_beta),
               payloadDesc.get(), scalesDesc.get(), &workspaceSize, &executor);
     if (status != ACL_SUCCESS) {
-        SGL_LOG_ERROR("situ_mxfp8_quant workspace query failed: %s", aclGetRecentErrMsg());
+        // aclGetRecentErrMsg() retrieves and clears the message; fetch it once
+        // so both the log line and the exception carry the same details.
+        const char *queryErr = aclGetRecentErrMsg();
+        SGL_LOG_ERROR("situ_mxfp8_quant workspace query failed: %s", queryErr);
+        TORCH_CHECK(false, "situ_mxfp8_quant workspace query failed: ", queryErr);
     }
-    TORCH_CHECK(status == ACL_SUCCESS, "situ_mxfp8_quant workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(workspaceSize <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
                 "ACLNN workspace size exceeds the Tensor allocation limit");
     auto workspace = at::empty({static_cast<int64_t>(workspaceSize)}, x.options().dtype(at::kByte));
@@ -75,12 +78,15 @@ std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x, const a
                    executor, aclStream]() -> int {
         auto result = execute(workspaceSize ? workspace.data_ptr() : nullptr, workspaceSize, executor, aclStream);
         if (result != ACL_SUCCESS) {
-            SGL_LOG_ERROR("situ_mxfp8_quant execution failed: %s", aclGetRecentErrMsg());
+            // Same single-fetch rule: the message is cleared on read, so the
+            // log and the exception must share one call's result.
+            const char *execErr = aclGetRecentErrMsg();
+            SGL_LOG_ERROR("situ_mxfp8_quant execution failed: %s", execErr);
+            TORCH_CHECK(false, "situ_mxfp8_quant execution failed: ", execErr);
         }
-        TORCH_CHECK(result == ACL_SUCCESS, "situ_mxfp8_quant execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSituMxfp8Quant", launch);
+    EXEC_OP_API_CMD("aclnnSglSituMxfp8Quant", launch);
     return std::make_tuple(payload, scales);
 }
 

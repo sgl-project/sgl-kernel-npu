@@ -1,4 +1,5 @@
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_batch_matmul_transpose.h"
 #include <ATen/MemoryOverlap.h>
 #include <c10/core/DeviceGuard.h>
@@ -64,7 +65,7 @@ void batch_matmul_transpose(const at::Tensor &a, const at::Tensor &b, at::Tensor
         TORCH_CHECK(result == ACL_SUCCESS, "BatchMatmulTranspose execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglBatchMatmulTranspose", launch);
+    EXEC_OP_API_CMD("aclnnSglBatchMatmulTranspose", launch);
 }
 }  // namespace
 

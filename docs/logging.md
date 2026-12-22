@@ -96,10 +96,19 @@ segment.
 
 The default level disables every `INFO`/`DEBUG` site behind a single
 atomic-load comparison, and `WARN` sites in steady-state operators are rare,
-so the default configuration adds no measurable overhead (a 4096x4096 bf16
-fast_gelu benchmark measured identical per-call latency, 39.8-40.0 us, at
-ERROR, WARN and DEBUG levels). Enabling `DEBUG` intentionally adds per-call
-work and is not a benchmarking configuration.
+so the default configuration adds no measurable overhead. This was measured
+on an instrumented operator (`causal_conv1d`, which goes through the logging
+sites in this module): host submission time per call, 2000 calls per round,
+two rounds per build, the unpatched build versus this PR at the default
+`WARN` level. Unpatched measured 28.4/26.2/20.2 us (mean/p50/min; the second
+round's mean and p50 were inflated to 116.4/116.25 us by a transient host
+load spike, while its min stayed at 29.2 us); the patched build measured
+30.4/28.5/21.3 us and 27.2/24.9/19.6 us. The difference between the two
+builds is smaller than the spread between consecutive rounds of the same
+build, so the default configuration adds no observable overhead. (A plain
+`fast_gelu` benchmark is not suitable for this measurement: it calls
+`torch_npu` directly and bypasses the logging sites.) Enabling `DEBUG`
+intentionally adds per-call work and is not a benchmarking configuration.
 
 ## Tests
 

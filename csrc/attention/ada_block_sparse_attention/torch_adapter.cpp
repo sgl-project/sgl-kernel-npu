@@ -3,6 +3,7 @@
 // computation remains in the separately copied native implementation.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_ada_block_sparse_attention.h"
 
 #include <c10/core/DeviceGuard.h>
@@ -104,7 +105,7 @@ at::Tensor ada_block_sparse_attention(const at::Tensor &query, const at::Tensor 
         TORCH_CHECK(result == ACL_SUCCESS, "ada block sparse attention ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglAdaBlockSparseAttention", launch);
+    EXEC_OP_API_CMD("aclnnSglAdaBlockSparseAttention", launch);
     return attentionOut;
 }
 

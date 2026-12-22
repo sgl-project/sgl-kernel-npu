@@ -14,6 +14,7 @@
 // Computation and scheduling remain in the copied legacy CANN implementation.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_sparse_block_estimate.h"
 #include <torch/library.h>
 #include <torch_npu/csrc/core/npu/NPUFormat.h>
@@ -116,7 +117,7 @@ std::tuple<at::Tensor, at::Tensor> sparse_block_estimate(const at::Tensor &query
         TORCH_CHECK(result == ACL_SUCCESS, "call aclnnSglSparseBlockEstimate failed, detail:", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSparseBlockEstimate", launch);
+    EXEC_OP_API_CMD("aclnnSglSparseBlockEstimate", launch);
     return {mask, count};
 }
 }  // namespace

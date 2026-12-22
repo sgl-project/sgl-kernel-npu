@@ -1,4 +1,5 @@
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_kv_compress_epilog.h"
 #include <array>
 #include <c10/core/DeviceGuard.h>
@@ -84,7 +85,7 @@ void kv_compress_epilog(at::Tensor kv_compress_cache, at::Tensor x, at::Tensor s
         TORCH_CHECK(result == ACL_SUCCESS, "KvCompressEpilog execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglKvCompressEpilog", launch);
+    EXEC_OP_API_CMD("aclnnSglKvCompressEpilog", launch);
 }
 }  // namespace
 

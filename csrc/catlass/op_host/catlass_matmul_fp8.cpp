@@ -76,7 +76,23 @@ HOST_API at::Tensor softfp8_w8a16_matmul(const at::Tensor &mat1, const at::Tenso
         (aicCoreNum, stream, x_ptr, w_ptr, scale_ptr, y_ptr, workspace_ptr, m, n, k);
         return 0;
     });
-    cmd.Run();
+    // Same entry/failure logging contract as EXEC_OP_API_CMD.
+
+    SGL_LOG_DEBUG("launch kernel %s", "catlass_fp8w8a16_matmul_bfloat16_t");
+
+    try {
+        cmd.Run();
+
+    } catch (const std::exception &e) {
+        SGL_LOG_ERROR("kernel catlass_fp8w8a16_matmul_bfloat16_t launch failed: %s", e.what());
+
+        throw;
+
+    } catch (...) {
+        SGL_LOG_ERROR("kernel catlass_fp8w8a16_matmul_bfloat16_t launch failed with a non-standard exception");
+
+        throw;
+    }
 
     return output;
 }

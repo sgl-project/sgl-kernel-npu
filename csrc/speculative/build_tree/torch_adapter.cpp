@@ -1,6 +1,7 @@
 // Framework bridge for the independent SglBuildTree CANN operator.
 // Five Ref arguments retain caller-owned storage; the legacy registration stays intact.
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_build_tree.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
@@ -62,7 +63,7 @@ void build_tree(const at::Tensor &parentList, const at::Tensor &selectedIndex, c
         TORCH_CHECK(result == ACL_SUCCESS, "build_tree ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglBuildTree", launch);
+    EXEC_OP_API_CMD("aclnnSglBuildTree", launch);
 }
 }  // namespace
 

@@ -1,6 +1,7 @@
 /** Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * Licensed under CANN Open Software License Agreement Version 2.0. */
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_kv_quant_sparse_attn_sharedkv.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
@@ -172,7 +173,7 @@ std::tuple<at::Tensor, at::Tensor> kv_quant_sparse_attn_sharedkv(
         TORCH_CHECK(result == ACL_SUCCESS, "Quantized sparse attention execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglKvQuantSparseAttnSharedkv", launch);
+    EXEC_OP_API_CMD("aclnnSglKvQuantSparseAttnSharedkv", launch);
     return {attentionOut, softmaxLse};
 }
 }  // namespace

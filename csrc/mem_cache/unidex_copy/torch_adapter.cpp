@@ -12,6 +12,7 @@
 // limitations under the License.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_unidex_copy.h"
 #include "op_kernel/unidex_copy_tiling.h"
 #include <array>
@@ -169,7 +170,7 @@ void unidex_copy(const at::Tensor &src, const at::Tensor &dst, const at::Tensor 
         TORCH_CHECK(result == ACL_SUCCESS, "unidex_copy execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglUnidexCopy", launch);
+    EXEC_OP_API_CMD("aclnnSglUnidexCopy", launch);
 }
 
 }  // namespace

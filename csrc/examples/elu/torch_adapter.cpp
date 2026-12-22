@@ -9,6 +9,7 @@
 // limitations under the License.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_elu.h"
 
 #include <c10/core/DeviceGuard.h>
@@ -60,7 +61,7 @@ at::Tensor elu(const at::Tensor &x, double alpha)
         TORCH_CHECK(result == ACL_SUCCESS, "ELU ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglElu", launch);
+    EXEC_OP_API_CMD("aclnnSglElu", launch);
     return y;
 }
 }  // namespace

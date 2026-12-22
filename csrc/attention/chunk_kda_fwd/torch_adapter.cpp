@@ -9,6 +9,7 @@
  */
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_chunk_kda_fwd.h"
 #include <array>
 #include <limits>
@@ -426,7 +427,7 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
             "aclnnSglChunkKdaFwd failed: ", aclGetRecentErrMsg());
         return ACL_SUCCESS;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglChunkKdaFwd", launch);
+    EXEC_OP_API_CMD("aclnnSglChunkKdaFwd", launch);
 
     // ---- post-process outputs to the aclnn-documented user layouts ----
     at::Tensor attn = attnOut;

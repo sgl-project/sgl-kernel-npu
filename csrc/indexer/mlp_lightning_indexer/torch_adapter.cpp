@@ -1,4 +1,5 @@
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_mlp_lightning_indexer.h"
 
 #include <c10/core/DeviceGuard.h>
@@ -110,7 +111,7 @@ std::tuple<at::Tensor, at::Tensor> mlp_lightning_indexer(
         TORCH_CHECK(result == ACL_SUCCESS, "MlpLightningIndexer ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglMlpLightningIndexer", launch);
+    EXEC_OP_API_CMD("aclnnSglMlpLightningIndexer", launch);
     return {sparseIndices, sparseValues};
 }
 
