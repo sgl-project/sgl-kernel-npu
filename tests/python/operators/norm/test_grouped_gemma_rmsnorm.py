@@ -22,7 +22,7 @@ perf_shape = [
     (2048, 4, 2048),
 ]
 perf_weight = "per_branch"
-perf_2560_rows = [1, 32, 4096]
+four_group_perf_shape = [(1, 2560), (32, 2560), (4096, 2560), (1, 2048), (512, 2048)]
 
 # How long the weight is relative to one group.
 WEIGHT_LAYOUTS = [
@@ -98,9 +98,7 @@ def test_grouped_gemma_rmsnorm_accuracy(rows, row_offset, group_size):
         assert result.shape == (rows, 4 * group_size)
         assert result.is_contiguous()
         _assert_unchanged(args, saved)
-    check_performance(
-        executor, enable_perf=group_size == 2560 and rows in perf_2560_rows
-    )
+    check_performance(executor, enable_perf=(rows, group_size) in four_group_perf_shape)
 
 
 @pytest.mark.parametrize(

@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(
 
 STANDARD = {"torch.bfloat16": AccuracyStandard(atol=0.005, rtol=0.01)}
 OPERATORS = {"mix": hc_mix, "combine": hc_combine}
-perf_shape = [1, 32, 4096]
+perf_shape = [(1, 2560), (32, 2560), (4096, 2560), (1, 2048), (512, 2048)]
 
 
 def _cpu_inputs(op, rows, hs=2560, rank=320):
@@ -87,7 +87,7 @@ def test_hc_accuracy(op, rows, row_offset, hs, rank):
     assert result.shape == (rows, hs if op == "mix" else 4 * hs)
     assert result.is_contiguous()
     _assert_unchanged(args, saved)
-    check_performance(executor, enable_perf=hs == 2560 and rows in perf_shape)
+    check_performance(executor, enable_perf=(rows, hs) in perf_shape)
 
 
 @pytest.mark.parametrize("op", ["mix", "combine"])

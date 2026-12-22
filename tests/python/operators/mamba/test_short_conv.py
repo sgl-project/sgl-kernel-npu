@@ -1,11 +1,13 @@
-"""PLE convolution: [B,10240,9+W] -> [B,W,10240], W=1..8, dilation=3.
+"""PLE convolution with C in {8192, 10240}, W=1..8 and dilation 3.
+
+Input [B,C,9+W] produces [B,W,C] or [B,C] in single-token mode (W=1).
 
 Reference: native NPU F.conv1d outside capture. BF16 atol=rtol=.02;
 FP16 atol=rtol=.003. State writes and SiLU belong to framework tests.
 Qwen3.8-Flash-Next uses BF16, decode W1 and variable-width MTP verification.
 B1/B8 follow the serving setup; inputs are synthetic, not captured tensors.
 SGLang qwen4_exp.py uses local batches under attention DP; TP/EP do not
-split the 10240 channels. Prefill uses a different convolution path.
+split the channel dimension. Prefill uses a different convolution path.
 """
 
 import pytest
@@ -27,7 +29,14 @@ STANDARD = {
     "torch.bfloat16": AccuracyStandard(atol=0.02, rtol=0.02),
     "torch.float16": AccuracyStandard(atol=0.003, rtol=0.003),
 }
-perf_shape = [(1, 1, True), (8, 1, True), (8, 4, False), (1, 6, False)]
+perf_shape = [
+    (1, 1, True, 10240),
+    (8, 1, True, 10240),
+    (8, 4, False, 10240),
+    (1, 6, False, 10240),
+    (1, 1, True, 8192),
+    (2, 4, False, 8192),
+]
 
 
 def _skip_wide_window_on_cann_9_1(width):
@@ -90,8 +99,7 @@ def test_short_conv_accuracy(batch, width, single, dtype, channels):
     _assert_unchanged(args, saved)
     check_performance(
         executor,
-        enable_perf=channels == 10240
-        and (batch, width, single) in perf_shape
+        enable_perf=(batch, width, single, channels) in perf_shape
         and dtype == torch.bfloat16,
     )
 
