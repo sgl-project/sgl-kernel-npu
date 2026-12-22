@@ -22,6 +22,10 @@ inline uint32_t get_aiv_core_num()
     return cached;
 }
 
+constexpr uint8_t kL2Persist = 2;
+constexpr uint8_t kL2StreamLoad = 0;
+constexpr uint8_t kL2StreamStore = 0;
+
 __simd_vf__ inline void swiglu_tile_vf(
     __ubuf__ bfloat16_t *gate_ub,
     __ubuf__ bfloat16_t *up_ub,
@@ -161,8 +165,7 @@ __simd_vf__ inline void gate_dot_sigmoid_mul_add_vf(
 
 // ============================================================================
 // Kernel 1: 64-AIV SwiGLU for BF16 [rows, 2 * half_dim] -> [rows, half_dim]
-// Tiles along half_dim in small 256-elem chunks for small decode rows so all
-// 64 AIVs saturate even at bs=1..8 (unlike CANN SwiGlu which uses blk=1..2)!
+// True 3-stage MTE2 || V || MTE3 ping-pong prefetch + streaming L2 bypass!
 // ============================================================================
 
 extern "C" __global__ [aicore] __vector__ void cce_swiglu_bf16_kernel(
@@ -176,6 +179,9 @@ extern "C" __global__ [aicore] __vector__ void cce_swiglu_bf16_kernel(
     const int64_t ncores = get_block_num();
     const int c_tiles = half_dim / tile_c;
     const int64_t total_tasks = rows * c_tiles;
+    if (cid >= total_tasks) {
+        return;
+    }
     const int64_t in_row_stride = static_cast<int64_t>(half_dim) * 2;
     const uint32_t tile_bytes = static_cast<uint32_t>(tile_c * 2);
     const uint32_t stride_b = ((tile_bytes + 255u) / 256u) * 256u;
@@ -194,36 +200,55 @@ extern "C" __global__ [aicore] __vector__ void cce_swiglu_bf16_kernel(
     };
 
     const int64_t n_iters = (total_tasks - cid + ncores - 1) / ncores;
+
+    // Prologue: issue tile 0 MTE2 load immediately
+    {
+        const int64_t r0 = cid / c_tiles;
+        const int64_t c0 = (cid % c_tiles) * tile_c;
+        copy_gm_to_ubuf_align_v2(
+            g_ub[0], in_gm + r0 * in_row_stride + c0, 0, 1, tile_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            u_ub[0], in_gm + r0 * in_row_stride + half_dim + c0, 0, 1, tile_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    }
+
     for (int64_t it = 0; it < n_iters; ++it) {
         const int64_t tid = cid + it * ncores;
         const int s = static_cast<int>(it & 1);
+        const int sn = s ^ 1;
         const int64_t r = tid / c_tiles;
         const int64_t c0 = (tid % c_tiles) * tile_c;
 
-        if (it >= 2) {
-            wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
+        // Prefetch tile it+1 into slot sn BEFORE computing tile it!
+        if (it + 1 < n_iters) {
+            const int64_t tid_n = cid + (it + 1) * ncores;
+            const int64_t rn = tid_n / c_tiles;
+            const int64_t cn = (tid_n % c_tiles) * tile_c;
+            if (it >= 1) {
+                wait_flag(PIPE_V, PIPE_MTE2, sn ? EVENT_ID1 : EVENT_ID0);
+            }
+            copy_gm_to_ubuf_align_v2(
+                g_ub[sn], in_gm + rn * in_row_stride + cn, 0, 1, tile_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+            copy_gm_to_ubuf_align_v2(
+                u_ub[sn], in_gm + rn * in_row_stride + half_dim + cn, 0, 1, tile_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+            set_flag(PIPE_MTE2, PIPE_V, sn ? EVENT_ID1 : EVENT_ID0);
         }
-        copy_gm_to_ubuf_align_v2(
-            g_ub[s], in_gm + r * in_row_stride + c0, 0, 1, tile_bytes, 0, 0, false, 0, 0, 0);
-        copy_gm_to_ubuf_align_v2(
-            u_ub[s], in_gm + r * in_row_stride + half_dim + c0, 0, 1, tile_bytes, 0, 0, false, 0, 0, 0);
-        set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
-        wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
 
+        wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
         if (it >= 2) {
-            wait_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID3 : EVENT_ID2);
+            wait_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
         }
         swiglu_tile_vf(g_ub[s], u_ub[s], o_ub[s], tile_c);
         if (it + 2 < n_iters) {
-            set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
+            set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID1 : EVENT_ID0);
         }
 
-        set_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
-        wait_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
+        set_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID1 : EVENT_ID0);
+        wait_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID1 : EVENT_ID0);
         copy_ubuf_to_gm_align_v2(
-            out_gm + r * half_dim + c0, o_ub[s], 0, 1, tile_bytes, 0, 0, 0);
+            out_gm + r * half_dim + c0, o_ub[s], 0, 1, tile_bytes, kL2StreamStore, 0, 0);
         if (it + 2 < n_iters) {
-            set_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID3 : EVENT_ID2);
+            set_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
         }
     }
     pipe_barrier(PIPE_ALL);
@@ -231,7 +256,7 @@ extern "C" __global__ [aicore] __vector__ void cce_swiglu_bf16_kernel(
 
 // ============================================================================
 // Kernel 2: Fused Shared-Expert Gate Sigmoid Mul-Add (in-place on final_hidden)
-// final[r, :] += shared[r, :] * sigmoid(dot(hidden[r, :], w))
+// True 3-stage MTE2 || V || MTE3 ping-pong prefetch + streaming L2 bypass!
 // ============================================================================
 
 extern "C" __global__ [aicore] __vector__ void cce_fused_gate_sigmoid_mul_add_bf16_kernel(
@@ -244,10 +269,12 @@ extern "C" __global__ [aicore] __vector__ void cce_fused_gate_sigmoid_mul_add_bf
 {
     const int64_t cid = get_block_idx();
     const int64_t ncores = get_block_num();
+    if (cid >= rows) {
+        return;
+    }
     const uint32_t row_bytes = static_cast<uint32_t>(hidden_dim * 2);
     const uint32_t stride_b = ((row_bytes + 255u) / 256u) * 256u;
 
-    // Max hidden_dim = 8192 -> stride_b = 16KB -> 7 * 16KB = 112 KB < 248 KB
     __ubuf__ bfloat16_t *w_ub = (__ubuf__ bfloat16_t *)get_imm(0);
     __ubuf__ bfloat16_t *h_ub[2] = {
         (__ubuf__ bfloat16_t *)get_imm(stride_b),
@@ -262,36 +289,43 @@ extern "C" __global__ [aicore] __vector__ void cce_fused_gate_sigmoid_mul_add_bf
         (__ubuf__ bfloat16_t *)get_imm(6 * stride_b),
     };
 
-    // Preload w once per core
-    copy_gm_to_ubuf_align_v2(w_ub, w_gm, 0, 1, row_bytes, 0, 0, false, 0, 0, 0);
-    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID7);
-    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID7);
+    // Preload w once per core (persistent L2 hint) + row 0 prologue simultaneously!
+    copy_gm_to_ubuf_align_v2(w_ub, w_gm, 0, 1, row_bytes, 0, 0, false, kL2Persist, 0, 0);
+    copy_gm_to_ubuf_align_v2(h_ub[0], h_gm + cid * hidden_dim, 0, 1, row_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+    copy_gm_to_ubuf_align_v2(s_ub[0], s_gm + cid * hidden_dim, 0, 1, row_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+    copy_gm_to_ubuf_align_v2(r_ub[0], r_gm + cid * hidden_dim, 0, 1, row_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
 
     const int64_t n_iters = (rows - cid + ncores - 1) / ncores;
     for (int64_t it = 0; it < n_iters; ++it) {
         const int64_t row = cid + it * ncores;
         const int s = static_cast<int>(it & 1);
+        const int sn = s ^ 1;
 
-        if (it >= 2) {
-            wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
-            wait_flag(PIPE_MTE3, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+        // Prefetch row it+1 into slot sn BEFORE computing row it!
+        if (it + 1 < n_iters) {
+            const int64_t row_n = cid + (it + 1) * ncores;
+            if (it >= 1) {
+                wait_flag(PIPE_V, PIPE_MTE2, sn ? EVENT_ID1 : EVENT_ID0);
+                wait_flag(PIPE_MTE3, PIPE_MTE2, sn ? EVENT_ID1 : EVENT_ID0);
+            }
+            copy_gm_to_ubuf_align_v2(h_ub[sn], h_gm + row_n * hidden_dim, 0, 1, row_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+            copy_gm_to_ubuf_align_v2(s_ub[sn], s_gm + row_n * hidden_dim, 0, 1, row_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+            copy_gm_to_ubuf_align_v2(r_ub[sn], r_gm + row_n * hidden_dim, 0, 1, row_bytes, 0, 0, false, kL2StreamLoad, 0, 0);
+            set_flag(PIPE_MTE2, PIPE_V, sn ? EVENT_ID1 : EVENT_ID0);
         }
-        copy_gm_to_ubuf_align_v2(h_ub[s], h_gm + row * hidden_dim, 0, 1, row_bytes, 0, 0, false, 0, 0, 0);
-        copy_gm_to_ubuf_align_v2(s_ub[s], s_gm + row * hidden_dim, 0, 1, row_bytes, 0, 0, false, 0, 0, 0);
-        copy_gm_to_ubuf_align_v2(r_ub[s], r_gm + row * hidden_dim, 0, 1, row_bytes, 0, 0, false, 0, 0, 0);
-        set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
-        wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
 
+        wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
         gate_dot_sigmoid_mul_add_vf(h_ub[s], w_ub, s_ub[s], r_ub[s], hidden_dim);
         if (it + 2 < n_iters) {
-            set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
+            set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID1 : EVENT_ID0);
         }
 
-        set_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
-        wait_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
-        copy_ubuf_to_gm_align_v2(r_gm + row * hidden_dim, r_ub[s], 0, 1, row_bytes, 0, 0, 0);
+        set_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID1 : EVENT_ID0);
+        wait_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID1 : EVENT_ID0);
+        copy_ubuf_to_gm_align_v2(r_gm + row * hidden_dim, r_ub[s], 0, 1, row_bytes, kL2StreamStore, 0, 0);
         if (it + 2 < n_iters) {
-            set_flag(PIPE_MTE3, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+            set_flag(PIPE_MTE3, PIPE_MTE2, s ? EVENT_ID1 : EVENT_ID0);
         }
     }
     pipe_barrier(PIPE_ALL);
@@ -312,7 +346,6 @@ extern "C" aclError cce_launch_swiglu_bf16(
         return ACL_SUCCESS;
     }
     const int64_t max_cores = static_cast<int64_t>(get_aiv_core_num());
-    // Choose tile_c (multiple of 64, dividing half_dim, <= 4096) to saturate max_cores!
     int tile_c = half_dim;
     if (tile_c > 4096) {
         tile_c = 4096;

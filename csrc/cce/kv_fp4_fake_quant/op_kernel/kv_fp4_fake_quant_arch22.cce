@@ -32,38 +32,12 @@ inline uint32_t aiv_to_grid_arch22(int64_t tasks, uint32_t max_aiv)
 }
 
 constexpr int32_t kBlockElems = 16;
-constexpr int32_t kTileBlocks = 128;
-constexpr int32_t kTileElems = kTileBlocks * kBlockElems;  // 2048 elems = 4 KB bf16/fp16, 8 KB fp32
-constexpr int32_t kTileBytes = kTileElems * 2;             // 4096 B
-constexpr int32_t kTileF32Bytes = kTileElems * 4;          // 8192 B
-constexpr int32_t kMaskBytes = kTileElems / 8;             // 256 B (32B aligned)
-
-__aicore__ inline float quantize_e4m3fn_scale(float amax_val)
-{
-    float sc = amax_val * (1.0f / 6.0f);
-    if (sc < (1.0f / 512.0f)) {
-        sc = 1.0f / 512.0f;
-    }
-    if (sc > 448.0f) {
-        sc = 448.0f;
-    }
-    if (sc < (1.0f / 64.0f)) {
-        // Subnormal E4M3FN: round-to-nearest-even to multiples of 2^-9
-        float scaled = sc * 512.0f;
-        int32_t si = static_cast<int32_t>(scaled);
-        float frac = scaled - static_cast<float>(si);
-        if (frac > 0.5f || (frac == 0.5f && (si & 1))) {
-            si += 1;
-        }
-        return static_cast<float>(si) * (1.0f / 512.0f);
-    }
-    // Normal E4M3FN: round FP32 23-bit mantissa to top 3 bits (ties to even)
-    uint32_t u = *reinterpret_cast<uint32_t *>(&sc);
-    uint32_t lsb = (u >> 20) & 1u;
-    u = (u + 0x7FFFFu + lsb) & 0xFFF00000u;
-    float norm_f = *reinterpret_cast<float *>(&u);
-    return norm_f > 448.0f ? 448.0f : norm_f;
-}
+constexpr int32_t kTileBlocks = 192;                       // 192 <= 255 (uint8_t repeatTime limit!), 3072 elems = 6 KB BF16 / 12 KB FP32
+constexpr int32_t kTileElems = kTileBlocks * kBlockElems;  // 3072 elems (multiple of 64 & 16)
+constexpr int32_t kTileBytes = kTileElems * 2;             // 6144 B
+constexpr int32_t kTileF32Bytes = kTileElems * 4;          // 12288 B
+constexpr int32_t kMaskBytes = kTileElems / 8;             // 384 B (32B aligned)
+constexpr int32_t kScPad = 192;                            // multiple of 64 for CompareScalar / Select
 
 template <typename ElemT, bool IsFp16>
 __aicore__ inline void process_range_arch22(
@@ -75,22 +49,29 @@ __aicore__ inline void process_range_arch22(
     TQue<TPosition::VECIN, 2> &inQue,
     TQue<TPosition::VECOUT, 2> &outQue,
     const LocalTensor<float> &xF,
-    const LocalTensor<float> &axF,
-    const LocalTensor<float> &amaxF,
-    const LocalTensor<float> &scPairF,
+    const LocalTensor<float> &tmp1F,
+    const LocalTensor<float> &tmp2F,
     const LocalTensor<float> &scBcastF,
     const LocalTensor<float> &scaledF,
-    const LocalTensor<float> &magF,
-    const LocalTensor<float> &stepF,
-    const LocalTensor<float> &invStepF,
-    const LocalTensor<float> &qF,
-    const LocalTensor<int32_t> &qiBuf,
     const LocalTensor<float> &c05,
     const LocalTensor<float> &c1,
     const LocalTensor<float> &c2,
     const LocalTensor<uint8_t> &maskLt2,
     const LocalTensor<uint8_t> &maskLt4,
-    const LocalTensor<uint8_t> &maskNeg)
+    const LocalTensor<uint8_t> &maskNeg,
+    // Small 256-element scale quantization buffers (100% vectorized, ZERO V_S/S_V!)
+    const LocalTensor<float> &amaxF,
+    const LocalTensor<float> &scF,
+    const LocalTensor<float> &subF,
+    const LocalTensor<float> &normF,
+    const LocalTensor<float> &pow2F,
+    const LocalTensor<float> &stepScF,
+    const LocalTensor<float> &invStepScF,
+    const LocalTensor<int32_t> &scTmpI,
+    const LocalTensor<uint16_t> &expMaskU16,
+    const LocalTensor<int32_t> &c7F00,
+    const LocalTensor<int32_t> &c0180,
+    const LocalTensor<uint8_t> &maskSub)
 {
     if (total_blocks <= 0) {
         return;
@@ -109,74 +90,117 @@ __aicore__ inline void process_range_arch22(
     gSrc.SetGlobalBuffer(src_gm);
     gDst.SetGlobalBuffer(dst_gm);
 
+    // Prologue: enqueue tile 0 MTE2 load immediately!
+    {
+        const int32_t cnt0 = static_cast<int32_t>((end_blk - start_blk) < kTileBlocks ? (end_blk - start_blk) : kTileBlocks);
+        LocalTensor<ElemT> in0 = inQue.AllocTensor<ElemT>();
+        DataCopy(in0, gSrc[static_cast<uint64_t>(start_blk) * kBlockElems], cnt0 * kBlockElems);
+        inQue.EnQue(in0);
+    }
+
     for (int64_t blk = start_blk; blk < end_blk; blk += kTileBlocks) {
         const int32_t cur_blocks =
             static_cast<int32_t>((end_blk - blk) < kTileBlocks ? (end_blk - blk) : kTileBlocks);
         const int32_t cur_elems = cur_blocks * kBlockElems;
         const int32_t aligned64 = ((cur_elems + 63) / 64) * 64;
+        const int32_t sc_aligned64 = ((cur_blocks + 63) / 64) * 64;
         const uint64_t elem_off = static_cast<uint64_t>(blk) * kBlockElems;
 
-        // MTE2 load (16 elements = 32B aligned always)
-        LocalTensor<ElemT> inTile = inQue.AllocTensor<ElemT>();
-        DataCopy(inTile, gSrc[elem_off], cur_elems);
-        inQue.EnQue(inTile);
+        // Prefetch next tile into inQue ping-pong slot BEFORE computing current tile!
+        if (blk + kTileBlocks < end_blk) {
+            const int64_t nxt_blk = blk + kTileBlocks;
+            const int32_t nxt_cnt =
+                static_cast<int32_t>((end_blk - nxt_blk) < kTileBlocks ? (end_blk - nxt_blk) : kTileBlocks);
+            LocalTensor<ElemT> inNext = inQue.AllocTensor<ElemT>();
+            DataCopy(inNext, gSrc[static_cast<uint64_t>(nxt_blk) * kBlockElems], nxt_cnt * kBlockElems);
+            inQue.EnQue(inNext);
+        }
 
-        inTile = inQue.DeQue<ElemT>();
+        LocalTensor<ElemT> inTile = inQue.DeQue<ElemT>();
         Cast(xF, inTile, RoundMode::CAST_NONE, cur_elems);
         inQue.FreeTensor(inTile);
 
-        // Per-block amax over 16 elements using hardware ReduceRepeat
-        Abs(axF, xF, cur_elems);
+        // 1. Per-block amax over 16 elements using hardware ReduceRepeat
+        Abs(tmp1F, xF, cur_elems);
         ReduceRepeat<ReduceType::MAX>(
-            amaxF, axF, /*mask=*/16, /*repeatTime=*/cur_blocks,
+            amaxF, tmp1F, /*mask=*/16, /*repeatTime=*/cur_blocks,
             /*dstRepStride=*/1, /*srcBlkStride=*/1, /*srcRepStride=*/2,
             ReduceOrder::ORDER_ONLY_VALUE);
 
-        SetFlag<HardEvent::V_S>(EVENT_ID0);
-        WaitFlag<HardEvent::V_S>(EVENT_ID0);
-        for (int32_t b = 0; b < cur_blocks; ++b) {
-            const float sc = quantize_e4m3fn_scale(amaxF.GetValue(b));
-            scPairF.SetValue(2 * b, sc);
-            scPairF.SetValue(2 * b + 1, sc);
-        }
-        SetFlag<HardEvent::S_V>(EVENT_ID0);
-        WaitFlag<HardEvent::S_V>(EVENT_ID0);
+        // 2. 100% Vectorized Exact IEEE FP8 E4M3FN Scale Quantization (ZERO V_S / S_V stalls!)
+        Muls(scF, amaxF, 1.0f / 6.0f, sc_aligned64);
+        Maxs(scF, scF, 1.0f / 512.0f, sc_aligned64);
+        Mins(scF, scF, 448.0f, sc_aligned64);
 
-        // Broadcast each block's scale to 16 contiguous elements (2 x 8-float UB blocks)
-        const uint8_t brcb_reps = static_cast<uint8_t>((2 * cur_blocks + 7) / 8);
-        Brcb(scBcastF, scPairF, brcb_reps, BrcbRepeatParams(1, 8));
+        // Subnormal E4M3FN (sc < 2^-6): round-to-nearest-even to multiples of 2^-9
+        Muls(subF, scF, 512.0f, sc_aligned64);
+        Cast(scTmpI, subF, RoundMode::CAST_RINT, sc_aligned64);
+        Cast(subF, scTmpI, RoundMode::CAST_NONE, sc_aligned64);
+        Muls(subF, subF, 1.0f / 512.0f, sc_aligned64);
 
-        // Scale and clamp to [-6, 6]
+        // Normal E4M3FN (2^-6 <= sc <= 448):
+        //   pow2_e = float(bits(sc) & 0x7F800000) = 2^e  (exact 16-bit And!)
+        //   step     = 2^(e - 3) = pow2_e_i32 - 0x01800000
+        //   inv_step = 2^(3 - e) = (0x7F000000 - pow2_e_i32) + 0x01800000
+        //   norm_f   = min(round_to_even(sc * inv_step) * step, 448.0f)  (100% bit-exact!)
+        LocalTensor<uint16_t> scU16 = scF.ReinterpretCast<uint16_t>();
+        LocalTensor<uint16_t> pow2U16 = pow2F.ReinterpretCast<uint16_t>();
+        And(pow2U16, scU16, expMaskU16, sc_aligned64 * 2);
+
+        LocalTensor<int32_t> pow2I = pow2F.ReinterpretCast<int32_t>();
+        LocalTensor<int32_t> stepScI = stepScF.ReinterpretCast<int32_t>();
+        LocalTensor<int32_t> invStepScI = invStepScF.ReinterpretCast<int32_t>();
+        Sub(stepScI, pow2I, c0180, sc_aligned64);
+        Sub(invStepScI, c7F00, pow2I, sc_aligned64);
+        Add(invStepScI, invStepScI, c0180, sc_aligned64);
+
+        Mul(normF, scF, invStepScF, sc_aligned64);
+        Cast(scTmpI, normF, RoundMode::CAST_RINT, sc_aligned64);
+        Cast(normF, scTmpI, RoundMode::CAST_NONE, sc_aligned64);
+        Mul(normF, normF, stepScF, sc_aligned64);
+        Mins(normF, normF, 448.0f, sc_aligned64);
+
+        CompareScalar(maskSub, scF, 1.0f / 64.0f, CMPMODE::LT, sc_aligned64);
+        Select(scF, maskSub, subF, normF, SELMODE::VSEL_TENSOR_TENSOR_MODE, sc_aligned64);
+
+        // 3. Direct 2-call hardware Brcb broadcast to 16-element contiguous blocks (ZERO scalar loop!)
+        const uint8_t brcb_reps = static_cast<uint8_t>((cur_blocks + 7) / 8);
+        Brcb(scBcastF[0], scF, brcb_reps, BrcbRepeatParams(2, 16));
+        Brcb(scBcastF[8], scF, brcb_reps, BrcbRepeatParams(2, 16));
+
+        // 4. Bit-exact Div(x, sc) and clamp to [-6, 6]
         Div(scaledF, xF, scBcastF, cur_elems);
         Maxs(scaledF, scaledF, -6.0f, cur_elems);
         Mins(scaledF, scaledF, 6.0f, cur_elems);
 
-        // Exact FP4 E2M1 quantization: step in {0.5, 1.0, 2.0}
-        Abs(magF, scaledF, cur_elems);
-        CompareScalar(maskLt2, magF, 2.0f, CMPMODE::LT, aligned64);
-        CompareScalar(maskLt4, magF, 4.0f, CMPMODE::LT, aligned64);
-        Select(stepF, maskLt4, c1, 2.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE, aligned64);
-        Select(stepF, maskLt2, c05, stepF, SELMODE::VSEL_TENSOR_TENSOR_MODE, aligned64);
-        Select(invStepF, maskLt4, c1, 0.5f, SELMODE::VSEL_TENSOR_SCALAR_MODE, aligned64);
-        Select(invStepF, maskLt2, c2, invStepF, SELMODE::VSEL_TENSOR_TENSOR_MODE, aligned64);
-
-        Mul(qF, magF, invStepF, cur_elems);
-        Cast(qiBuf, qF, RoundMode::CAST_RINT, cur_elems);
-        Cast(qF, qiBuf, RoundMode::CAST_NONE, cur_elems);
-        Mul(qF, qF, stepF, cur_elems);
+        // 5. Exact FP4 E2M1 quantization: step in {0.5, 1.0, 2.0}
+        Abs(tmp1F, scaledF, cur_elems);  // tmp1F = mag
+        CompareScalar(maskLt2, tmp1F, 2.0f, CMPMODE::LT, aligned64);
+        CompareScalar(maskLt4, tmp1F, 4.0f, CMPMODE::LT, aligned64);
+        // inv_step in tmp2F, then q = mag * inv_step in tmp1F
+        Select(tmp2F, maskLt4, c1, 0.5f, SELMODE::VSEL_TENSOR_SCALAR_MODE, aligned64);
+        Select(tmp2F, maskLt2, c2, tmp2F, SELMODE::VSEL_TENSOR_TENSOR_MODE, aligned64);
+        Mul(tmp1F, tmp1F, tmp2F, cur_elems);
+        LocalTensor<int32_t> qiBuf = tmp2F.ReinterpretCast<int32_t>();
+        Cast(qiBuf, tmp1F, RoundMode::CAST_RINT, cur_elems);
+        Cast(tmp1F, qiBuf, RoundMode::CAST_NONE, cur_elems);
+        // step in tmp2F, then qf = round(q) * step in tmp1F
+        Select(tmp2F, maskLt4, c1, 2.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE, aligned64);
+        Select(tmp2F, maskLt2, c05, tmp2F, SELMODE::VSEL_TENSOR_TENSOR_MODE, aligned64);
+        Mul(tmp1F, tmp1F, tmp2F, cur_elems);
 
         // Restore sign bit from scaledF
-        Muls(axF, qF, -1.0f, cur_elems);
+        Muls(tmp2F, tmp1F, -1.0f, cur_elems);
         CompareScalar(maskNeg, scaledF, 0.0f, CMPMODE::LT, aligned64);
-        Select(qF, maskNeg, axF, qF, SELMODE::VSEL_TENSOR_TENSOR_MODE, aligned64);
+        Select(tmp1F, maskNeg, tmp2F, tmp1F, SELMODE::VSEL_TENSOR_TENSOR_MODE, aligned64);
 
         // Dequantize and round back to BF16/FP16
-        Mul(qF, qF, scBcastF, cur_elems);
+        Mul(tmp1F, tmp1F, scBcastF, cur_elems);
         LocalTensor<ElemT> outTile = outQue.AllocTensor<ElemT>();
         if constexpr (IsFp16) {
-            Cast(outTile, qF, RoundMode::CAST_NONE, cur_elems);
+            Cast(outTile, tmp1F, RoundMode::CAST_NONE, cur_elems);
         } else {
-            Cast(outTile, qF, RoundMode::CAST_RINT, cur_elems);
+            Cast(outTile, tmp1F, RoundMode::CAST_RINT, cur_elems);
         }
         outQue.EnQue(outTile);
 
@@ -201,42 +225,43 @@ __aicore__ inline void run_pair_arch22(
     TPipe pipe;
     TQue<TPosition::VECIN, 2> inQue;
     TQue<TPosition::VECOUT, 2> outQue;
-    TBuf<TPosition::VECCALC> bX, bAx, bAmax, bScPair, bScBcast;
-    TBuf<TPosition::VECCALC> bScaled, bMag, bStep, bInvStep, bQ, bQi;
+    TBuf<TPosition::VECCALC> bX, bTmp1, bTmp2, bScBcast, bScaled;
     TBuf<TPosition::VECCALC> bC05, bC1, bC2, bMLt2, bMLt4, bMNeg;
+    TBuf<TPosition::VECCALC> bAmax, bSc, bSub, bNorm, bPow2, bStepSc, bInvStepSc;
+    TBuf<TPosition::VECCALC> bScTmpI, bExpMask, bC7F00, bC0180, bMSub;
 
-    pipe.InitBuffer(inQue, 2, kTileBytes);
-    pipe.InitBuffer(outQue, 2, kTileBytes);
-    pipe.InitBuffer(bX, kTileF32Bytes);
-    pipe.InitBuffer(bAx, kTileF32Bytes);
-    pipe.InitBuffer(bAmax, kTileBlocks * 4 + 64);
-    pipe.InitBuffer(bScPair, kTileBlocks * 8 + 64);
-    pipe.InitBuffer(bScBcast, kTileF32Bytes);
-    pipe.InitBuffer(bScaled, kTileF32Bytes);
-    pipe.InitBuffer(bMag, kTileF32Bytes);
-    pipe.InitBuffer(bStep, kTileF32Bytes);
-    pipe.InitBuffer(bInvStep, kTileF32Bytes);
-    pipe.InitBuffer(bQ, kTileF32Bytes);
-    pipe.InitBuffer(bQi, kTileF32Bytes);
-    pipe.InitBuffer(bC05, kTileF32Bytes);
-    pipe.InitBuffer(bC1, kTileF32Bytes);
-    pipe.InitBuffer(bC2, kTileF32Bytes);
-    pipe.InitBuffer(bMLt2, kMaskBytes);
-    pipe.InitBuffer(bMLt4, kMaskBytes);
-    pipe.InitBuffer(bMNeg, kMaskBytes);
-    // Total UB: 16 KB (queues) + 12 * 8 KB (fp32) + ~2.5 KB (small) = ~114.5 KB << 192 KB
+    pipe.InitBuffer(inQue, 2, kTileBytes);     // 16 KB
+    pipe.InitBuffer(outQue, 2, kTileBytes);    // 16 KB
+    pipe.InitBuffer(bX, kTileF32Bytes);        // 16 KB
+    pipe.InitBuffer(bTmp1, kTileF32Bytes);     // 16 KB
+    pipe.InitBuffer(bTmp2, kTileF32Bytes);     // 16 KB
+    pipe.InitBuffer(bScBcast, kTileF32Bytes);  // 16 KB
+    pipe.InitBuffer(bScaled, kTileF32Bytes);   // 16 KB
+    pipe.InitBuffer(bC05, kTileF32Bytes);      // 16 KB
+    pipe.InitBuffer(bC1, kTileF32Bytes);       // 16 KB
+    pipe.InitBuffer(bC2, kTileF32Bytes);       // 16 KB
+    pipe.InitBuffer(bMLt2, kMaskBytes);        // 512 B
+    pipe.InitBuffer(bMLt4, kMaskBytes);        // 512 B
+    pipe.InitBuffer(bMNeg, kMaskBytes);        // 512 B
+    pipe.InitBuffer(bAmax, kScPad * 4);        // 1 KB
+    pipe.InitBuffer(bSc, kScPad * 4);
+    pipe.InitBuffer(bSub, kScPad * 4);
+    pipe.InitBuffer(bNorm, kScPad * 4);
+    pipe.InitBuffer(bPow2, kScPad * 4);
+    pipe.InitBuffer(bStepSc, kScPad * 4);
+    pipe.InitBuffer(bInvStepSc, kScPad * 4);
+    pipe.InitBuffer(bScTmpI, kScPad * 4);
+    pipe.InitBuffer(bExpMask, kScPad * 4);
+    pipe.InitBuffer(bC7F00, kScPad * 4);
+    pipe.InitBuffer(bC0180, kScPad * 4);
+    pipe.InitBuffer(bMSub, 64);
+    // Total UB = 32 KB (queues) + 8 * 16 KB (128 KB) + ~12.5 KB (small) = ~172.5 KB << 192 KB!
 
     LocalTensor<float> xF = bX.Get<float>();
-    LocalTensor<float> axF = bAx.Get<float>();
-    LocalTensor<float> amaxF = bAmax.Get<float>();
-    LocalTensor<float> scPairF = bScPair.Get<float>();
+    LocalTensor<float> tmp1F = bTmp1.Get<float>();
+    LocalTensor<float> tmp2F = bTmp2.Get<float>();
     LocalTensor<float> scBcastF = bScBcast.Get<float>();
     LocalTensor<float> scaledF = bScaled.Get<float>();
-    LocalTensor<float> magF = bMag.Get<float>();
-    LocalTensor<float> stepF = bStep.Get<float>();
-    LocalTensor<float> invStepF = bInvStep.Get<float>();
-    LocalTensor<float> qF = bQ.Get<float>();
-    LocalTensor<int32_t> qiBuf = bQi.Get<int32_t>();
     LocalTensor<float> c05 = bC05.Get<float>();
     LocalTensor<float> c1 = bC1.Get<float>();
     LocalTensor<float> c2 = bC2.Get<float>();
@@ -244,24 +269,45 @@ __aicore__ inline void run_pair_arch22(
     LocalTensor<uint8_t> maskLt4 = bMLt4.Get<uint8_t>();
     LocalTensor<uint8_t> maskNeg = bMNeg.Get<uint8_t>();
 
+    LocalTensor<float> amaxF = bAmax.Get<float>();
+    LocalTensor<float> scF = bSc.Get<float>();
+    LocalTensor<float> subF = bSub.Get<float>();
+    LocalTensor<float> normF = bNorm.Get<float>();
+    LocalTensor<float> pow2F = bPow2.Get<float>();
+    LocalTensor<float> stepScF = bStepSc.Get<float>();
+    LocalTensor<float> invStepScF = bInvStepSc.Get<float>();
+    LocalTensor<int32_t> scTmpI = bScTmpI.Get<int32_t>();
+    LocalTensor<int32_t> expMaskI32 = bExpMask.Get<int32_t>();
+    LocalTensor<int32_t> c7F00 = bC7F00.Get<int32_t>();
+    LocalTensor<int32_t> c0180 = bC0180.Get<int32_t>();
+    LocalTensor<uint8_t> maskSub = bMSub.Get<uint8_t>();
+
     Duplicate(c05, 0.5f, kTileElems);
     Duplicate(c1, 1.0f, kTileElems);
     Duplicate(c2, 2.0f, kTileElems);
+    Duplicate(expMaskI32, static_cast<int32_t>(0x7F800000), kScPad);
+    Duplicate(c7F00, static_cast<int32_t>(0x7F000000), kScPad);
+    Duplicate(c0180, static_cast<int32_t>(0x01800000), kScPad);
+    LocalTensor<uint16_t> expMaskU16 = expMaskI32.ReinterpretCast<uint16_t>();
 
     process_range_arch22<ElemT, IsFp16>(
         reinterpret_cast<__gm__ ElemT *>(k_gm),
         reinterpret_cast<__gm__ ElemT *>(out_k_gm),
         num_blocks_k, cid, ncores, inQue, outQue,
-        xF, axF, amaxF, scPairF, scBcastF, scaledF, magF,
-        stepF, invStepF, qF, qiBuf, c05, c1, c2, maskLt2, maskLt4, maskNeg);
+        xF, tmp1F, tmp2F, scBcastF, scaledF,
+        c05, c1, c2, maskLt2, maskLt4, maskNeg,
+        amaxF, scF, subF, normF, pow2F, stepScF, invStepScF,
+        scTmpI, expMaskU16, c7F00, c0180, maskSub);
 
     if (num_blocks_v > 0 && v_gm != nullptr && out_v_gm != nullptr) {
         process_range_arch22<ElemT, IsFp16>(
             reinterpret_cast<__gm__ ElemT *>(v_gm),
             reinterpret_cast<__gm__ ElemT *>(out_v_gm),
             num_blocks_v, cid, ncores, inQue, outQue,
-            xF, axF, amaxF, scPairF, scBcastF, scaledF, magF,
-            stepF, invStepF, qF, qiBuf, c05, c1, c2, maskLt2, maskLt4, maskNeg);
+            xF, tmp1F, tmp2F, scBcastF, scaledF,
+            c05, c1, c2, maskLt2, maskLt4, maskNeg,
+            amaxF, scF, subF, normF, pow2F, stepScF, invStepScF,
+            scTmpI, expMaskU16, c7F00, c0180, maskSub);
     }
 }
 

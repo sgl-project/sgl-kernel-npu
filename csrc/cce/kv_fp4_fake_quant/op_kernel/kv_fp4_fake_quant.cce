@@ -22,52 +22,72 @@ inline uint32_t get_aiv_core_num()
     return cached;
 }
 
-constexpr int kBlockElems = 16;
-constexpr int kTileBlocks = 256;
-constexpr int kTileElems = kTileBlocks * kBlockElems;  // 4096 elems = 8 KB in bf16/fp16
-constexpr int kTileBytes = kTileElems * 2;             // 8192 B
+constexpr uint8_t kL2Normal = 0;
 
-// UB layout (ping-pong double buffered):
-//   In  slot 0: [0, 8KB)       In  slot 1: [8KB, 16KB)
-//   Out slot 0: [16KB, 24KB)   Out slot 1: [24KB, 32KB)
+constexpr int kBlockElems = 16;
+constexpr int kTileBlocks = 1024;                      // 1024 blocks = 16,384 elems = 32 KB per tile
+constexpr int kTileElems = kTileBlocks * kBlockElems;  // 16384 elems
+constexpr int kTileBytes = kTileElems * 2;             // 32768 B (32 KB)
+
+// UB layout (ping-pong double buffered + 4 KB block-scale scratch = 132 KB << 248 KB):
 constexpr int kUbIn0 = 0;
 constexpr int kUbIn1 = kTileBytes;
 constexpr int kUbOut0 = 2 * kTileBytes;
 constexpr int kUbOut1 = 3 * kTileBytes;
-static_assert(4 * kTileBytes < 248 * 1024, "UB budget exceeded");
+constexpr int kUbAmax = 4 * kTileBytes;                // 1024 floats = 4 KB
+constexpr int kUbScale = 4 * kTileBytes + 4096;        // 1024 floats = 4 KB
+static_assert(kUbScale + 4096 < 248 * 1024, "UB budget exceeded");
 
+// Pass 1: compute per-block amax for all blocks in the tile (64 elems = 4 blocks per iter!)
 template <bool IsFp16>
-__simd_vf__ inline void fake_quant_tile_vf(
+__simd_vf__ inline void fake_quant_amax_vf(
     __ubuf__ uint16_t *src,
-    __ubuf__ uint16_t *dst,
+    __ubuf__ float *amax_ub,
     int num_blocks)
 {
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
     vector_bool m16 = pset_b32(__cce_simd::PAT_VL16);
-    vector_f32 f_inv6, f_min_sc, f_max_sc, f_2m6, f_512, f_inv512;
-    vector_f32 f_pos6, f_neg6, f_05, f_1, f_2, f_4;
-    vector_u32 u_one, u_half_m1, u_e4m3_mask, u_sign_mask;
+    vector_s32 lane_idx, c16, c32, c48;
+    vci(lane_idx, 0);
+    vbr(c16, 16);
+    vbr(c32, 32);
+    vbr(c48, 48);
+    vector_bool m_b0, m_ge16, m_ge32, m_b1, m_b2, m_b3;
+    vcmp_lt(m_b0, lane_idx, c16, m64);
+    vcmp_ge(m_ge16, lane_idx, c16, m64);
+    vcmp_ge(m_ge32, lane_idx, c32, m64);
+    vcmp_lt(m_b1, lane_idx, c32, m_ge16);
+    vcmp_lt(m_b2, lane_idx, c48, m_ge32);
+    vcmp_ge(m_b3, lane_idx, c48, m64);
 
-    vbr(f_inv6, 1.0f / 6.0f);
-    vbr(f_min_sc, 1.0f / 512.0f);
-    vbr(f_max_sc, 448.0f);
-    vbr(f_2m6, 1.0f / 64.0f);
-    vbr(f_512, 512.0f);
-    vbr(f_inv512, 1.0f / 512.0f);
-    vbr(f_pos6, 6.0f);
-    vbr(f_neg6, -6.0f);
-    vbr(f_05, 0.5f);
-    vbr(f_1, 1.0f);
-    vbr(f_2, 2.0f);
-    vbr(f_4, 4.0f);
-    vbr(u_one, 1u);
-    vbr(u_half_m1, 0x7FFFFu);
-    vbr(u_e4m3_mask, 0xFFF00000u);
-    vbr(u_sign_mask, 0x80000000u);
-
+    const int quad_end = (num_blocks / 4) * 4;
 #pragma unroll 1
-    for (int b = 0; b < num_blocks; ++b) {
+    for (int b = 0; b < quad_end; b += 4) {
         const int off = b * kBlockElems;
-        vector_f32 x;
+        vector_f32 x, ax, t0, t1, t2, t3;
+        if constexpr (IsFp16) {
+            vector_f16 vh;
+            vlds(vh, (__ubuf__ half *)(src + off), 0, __cce_simd::UNPK_B16);
+            vcvt(x, vh, m64, __cce_simd::PART_EVEN);
+        } else {
+            vector_bf16 vb;
+            vlds(vb, (__ubuf__ bfloat16_t *)(src + off), 0, __cce_simd::UNPK_B16);
+            vcvt(x, vb, m64, __cce_simd::PART_EVEN);
+        }
+        vabs(ax, x, m64);
+        vcmax(t0, ax, m_b0);
+        vcmax(t1, ax, m_b1);
+        vcmax(t2, ax, m_b2);
+        vcmax(t3, ax, m_b3);
+        vsts(t0, amax_ub + b + 0, 0, __cce_simd::ONEPT_B32, m64);
+        vsts(t1, amax_ub + b + 1, 0, __cce_simd::ONEPT_B32, m64);
+        vsts(t2, amax_ub + b + 2, 0, __cce_simd::ONEPT_B32, m64);
+        vsts(t3, amax_ub + b + 3, 0, __cce_simd::ONEPT_B32, m64);
+    }
+#pragma unroll 1
+    for (int b = quad_end; b < num_blocks; ++b) {
+        const int off = b * kBlockElems;
+        vector_f32 x, ax, mx;
         if constexpr (IsFp16) {
             vector_f16 vh;
             vlds(vh, (__ubuf__ half *)(src + off), 0, __cce_simd::UNPK_B16);
@@ -77,50 +97,177 @@ __simd_vf__ inline void fake_quant_tile_vf(
             vlds(vb, (__ubuf__ bfloat16_t *)(src + off), 0, __cce_simd::UNPK_B16);
             vcvt(x, vb, m16, __cce_simd::PART_EVEN);
         }
-
-        // Per-block amax over 16 elements
-        vector_f32 ax, mx;
         vabs(ax, x, m16);
         vcmax(mx, ax, m16);
-        vdup(mx, mx, m16, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vsts(mx, amax_ub + b, 0, __cce_simd::ONEPT_B32, m16);
+    }
+}
 
-        // Clamp amax / 6 to E4M3FN positive finite range [2^-9, 448]
-        vector_f32 sc;
-        vmul(sc, mx, f_inv6, m16);
-        vmax(sc, sc, f_min_sc, m16);
-        vmin(sc, sc, f_max_sc, m16);
+// Pass 2: exact IEEE FP8 E4M3FN scale quantization on 64 block scales at a time (16x fewer ops!)
+__simd_vf__ inline void fake_quant_scales_vf(
+    __ubuf__ float *amax_ub,
+    __ubuf__ float *sc_ub,
+    int num_blocks_pad64)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 f_inv6, f_min_sc, f_max_sc, f_2m6, f_512, f_inv512;
+    vector_u32 u_one, u_half_m1, u_e4m3_mask;
+    vbr(f_inv6, 1.0f / 6.0f);
+    vbr(f_min_sc, 1.0f / 512.0f);
+    vbr(f_max_sc, 448.0f);
+    vbr(f_2m6, 1.0f / 64.0f);
+    vbr(f_512, 512.0f);
+    vbr(f_inv512, 1.0f / 512.0f);
+    vbr(u_one, 1u);
+    vbr(u_half_m1, 0x7FFFFu);
+    vbr(u_e4m3_mask, 0xFFF00000u);
 
-        // Exact IEEE FP8 E4M3FN round-to-nearest-even
-        // Subnormal path (sc < 2^-6): round(sc * 512) / 512
+#pragma unroll 1
+    for (int b = 0; b < num_blocks_pad64; b += 64) {
+        vector_f32 mx, sc;
+        vlds(mx, amax_ub + b, 0, __cce_simd::NORM);
+        vmul(sc, mx, f_inv6, m64);
+        vmax(sc, sc, f_min_sc, m64);
+        vmin(sc, sc, f_max_sc, m64);
+
         vector_f32 sub_f;
         vector_s32 sub_i;
-        vmul(sub_f, sc, f_512, m16);
-        vcvt(sub_i, sub_f, m16, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE);
-        vcvt(sub_f, sub_i, m16, __cce_simd::ROUND_R);
-        vmul(sub_f, sub_f, f_inv512, m16);
+        vmul(sub_f, sc, f_512, m64);
+        vcvt(sub_i, sub_f, m64, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE);
+        vcvt(sub_f, sub_i, m64, __cce_simd::ROUND_R);
+        vmul(sub_f, sub_f, f_inv512, m64);
 
-        // Normal path (sc >= 2^-6): round FP32 mantissa (23b) to top 3b (ties to even)
         vector_u32 u = (vector_u32 &)sc;
         vector_u32 lsb, u_rnd;
-        vshrs(lsb, u, 20, m16);
-        vand(lsb, lsb, u_one, m16);
-        vadd(u_rnd, u, u_half_m1, m16);
-        vadd(u_rnd, u_rnd, lsb, m16);
-        vand(u_rnd, u_rnd, u_e4m3_mask, m16);
+        vshrs(lsb, u, 20, m64);
+        vand(lsb, lsb, u_one, m64);
+        vadd(u_rnd, u, u_half_m1, m64);
+        vadd(u_rnd, u_rnd, lsb, m64);
+        vand(u_rnd, u_rnd, u_e4m3_mask, m64);
         vector_f32 norm_f = (vector_f32 &)u_rnd;
-        vmin(norm_f, norm_f, f_max_sc, m16);
+        vmin(norm_f, norm_f, f_max_sc, m64);
 
         vector_bool is_sub;
-        vcmp_lt(is_sub, sc, f_2m6, m16);
+        vcmp_lt(is_sub, sc, f_2m6, m64);
         vsel(sc, sub_f, norm_f, is_sub);
+        vsts(sc, sc_ub + b, 0, __cce_simd::NORM_B32, m64);
+    }
+}
 
-        // Scale and clamp to [-6, 6]
+// Pass 3: full 64-lane FP4 E2M1 quantize + dequantize (zero E4M3FN overhead in inner loop!)
+template <bool IsFp16>
+__simd_vf__ inline void fake_quant_apply_vf(
+    __ubuf__ uint16_t *src,
+    __ubuf__ float *sc_ub,
+    __ubuf__ uint16_t *dst,
+    int num_blocks)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    vector_bool m16 = pset_b32(__cce_simd::PAT_VL16);
+    vector_s32 lane_idx, c16, c32, c48;
+    vci(lane_idx, 0);
+    vbr(c16, 16);
+    vbr(c32, 32);
+    vbr(c48, 48);
+    vector_bool m_b0, m_lo32, m_ge32, m_b2;
+    vcmp_lt(m_b0, lane_idx, c16, m64);
+    vcmp_lt(m_lo32, lane_idx, c32, m64);
+    vcmp_ge(m_ge32, lane_idx, c32, m64);
+    vcmp_lt(m_b2, lane_idx, c48, m_ge32);
+
+    vector_f32 f_pos6, f_neg6, f_05, f_1, f_2, f_4;
+    vector_u32 u_sign_mask;
+    vbr(f_pos6, 6.0f);
+    vbr(f_neg6, -6.0f);
+    vbr(f_05, 0.5f);
+    vbr(f_1, 1.0f);
+    vbr(f_2, 2.0f);
+    vbr(f_4, 4.0f);
+    vbr(u_sign_mask, 0x80000000u);
+
+    const int quad_end = (num_blocks / 4) * 4;
+#pragma unroll 1
+    for (int b = 0; b < quad_end; b += 4) {
+        const int off = b * kBlockElems;
+        vector_f32 x;
+        if constexpr (IsFp16) {
+            vector_f16 vh;
+            vlds(vh, (__ubuf__ half *)(src + off), 0, __cce_simd::UNPK_B16);
+            vcvt(x, vh, m64, __cce_simd::PART_EVEN);
+        } else {
+            vector_bf16 vb;
+            vlds(vb, (__ubuf__ bfloat16_t *)(src + off), 0, __cce_simd::UNPK_B16);
+            vcvt(x, vb, m64, __cce_simd::PART_EVEN);
+        }
+
+        // Load 4 precomputed E4M3FN scales via BRC_B32 and pack into 64-lane sc!
+        vector_f32 s0, s1, s2, s3, sc, hi32;
+        vlds(s0, sc_ub + b + 0, 0, __cce_simd::BRC_B32);
+        vlds(s1, sc_ub + b + 1, 0, __cce_simd::BRC_B32);
+        vlds(s2, sc_ub + b + 2, 0, __cce_simd::BRC_B32);
+        vlds(s3, sc_ub + b + 3, 0, __cce_simd::BRC_B32);
+        vsel(sc, s0, s1, m_b0);
+        vsel(hi32, s2, s3, m_b2);
+        vsel(sc, sc, hi32, m_lo32);
+
+        // Exact division + clamp [-6, 6]
         vector_f32 scaled;
+        vdiv(scaled, x, sc, m64);
+        vmax(scaled, scaled, f_neg6, m64);
+        vmin(scaled, scaled, f_pos6, m64);
+
+        // Exact FP4 E2M1 round-to-nearest-even
+        vector_f32 mag, step, inv_step, q, qf;
+        vector_s32 qi;
+        vector_bool lt2, lt4;
+        vabs(mag, scaled, m64);
+        vcmp_lt(lt2, mag, f_2, m64);
+        vcmp_lt(lt4, mag, f_4, m64);
+        vsel(step, f_1, f_2, lt4);
+        vsel(step, f_05, step, lt2);
+        vsel(inv_step, f_1, f_05, lt4);
+        vsel(inv_step, f_2, inv_step, lt2);
+        vmul(q, mag, inv_step, m64);
+        vcvt(qi, q, m64, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE);
+        vcvt(qf, qi, m64, __cce_simd::ROUND_R);
+        vmul(qf, qf, step, m64);
+
+        vector_u32 sign_bits, q_signed;
+        vand(sign_bits, (vector_u32 &)scaled, u_sign_mask, m64);
+        vor(q_signed, (vector_u32 &)qf, sign_bits, m64);
+
+        vector_f32 deq;
+        vmul(deq, (vector_f32 &)q_signed, sc, m64);
+
+        if constexpr (IsFp16) {
+            vector_f16 out_h;
+            vcvt(out_h, deq, m64, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(out_h, (__ubuf__ half *)(dst + off), 0, __cce_simd::PK_B32, m64);
+        } else {
+            vector_bf16 out_b;
+            vcvt(out_b, deq, m64, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(out_b, (__ubuf__ bfloat16_t *)(dst + off), 0, __cce_simd::PK_B32, m64);
+        }
+    }
+
+#pragma unroll 1
+    for (int b = quad_end; b < num_blocks; ++b) {
+        const int off = b * kBlockElems;
+        vector_f32 x, sc, scaled;
+        if constexpr (IsFp16) {
+            vector_f16 vh;
+            vlds(vh, (__ubuf__ half *)(src + off), 0, __cce_simd::UNPK_B16);
+            vcvt(x, vh, m16, __cce_simd::PART_EVEN);
+        } else {
+            vector_bf16 vb;
+            vlds(vb, (__ubuf__ bfloat16_t *)(src + off), 0, __cce_simd::UNPK_B16);
+            vcvt(x, vb, m16, __cce_simd::PART_EVEN);
+        }
+        vlds(sc, sc_ub + b, 0, __cce_simd::BRC_B32);
         vdiv(scaled, x, sc, m16);
         vmax(scaled, scaled, f_neg6, m16);
         vmin(scaled, scaled, f_pos6, m16);
 
-        // Exact FP4 E2M1 round-to-nearest-even (step in {0.5, 1.0, 2.0} -> exact power-of-2 inv_step)
         vector_f32 mag, step, inv_step, q, qf;
         vector_s32 qi;
         vector_bool lt2, lt4;
@@ -136,7 +283,6 @@ __simd_vf__ inline void fake_quant_tile_vf(
         vcvt(qf, qi, m16, __cce_simd::ROUND_R);
         vmul(qf, qf, step, m16);
 
-        // Restore sign bit from scaled (matches torch.sign for nonzero, 0 for 0)
         vector_u32 sign_bits, q_signed;
         vand(sign_bits, (vector_u32 &)scaled, u_sign_mask, m16);
         vor(q_signed, (vector_u32 &)qf, sign_bits, m16);
@@ -174,35 +320,64 @@ template <bool IsFp16>
         (__ubuf__ uint16_t *)get_imm(kUbOut0),
         (__ubuf__ uint16_t *)get_imm(kUbOut1),
     };
+    __ubuf__ float *amax_ub = (__ubuf__ float *)get_imm(kUbAmax);
+    __ubuf__ float *sc_ub = (__ubuf__ float *)get_imm(kUbScale);
 
     const int64_t num_tiles = (blk_count + kTileBlocks - 1) / kTileBlocks;
+
+    // Prologue: issue tile 0 MTE2 load immediately!
+    {
+        const int cnt0 = static_cast<int>(blk_count < kTileBlocks ? blk_count : kTileBlocks);
+        const uint32_t bytes0 = static_cast<uint32_t>(cnt0 * kBlockElems * 2);
+        copy_gm_to_ubuf_align_v2(
+            ub_in[0], src_gm + blk_start * kBlockElems, 0, 1, bytes0, 0, 0, false, kL2Normal, 0, 0);
+        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    }
+
     for (int64_t t = 0; t < num_tiles; ++t) {
         const int slot = static_cast<int>(t & 1);
+        const int sn = slot ^ 1;
         const int64_t cur_blk = blk_start + t * kTileBlocks;
         const int cur_cnt = static_cast<int>(
             (blk_count - t * kTileBlocks) < kTileBlocks ? (blk_count - t * kTileBlocks) : kTileBlocks);
+        const int cur_pad64 = ((cur_cnt + 63) / 64) * 64;
         const uint32_t cur_bytes = static_cast<uint32_t>(cur_cnt * kBlockElems * 2);
 
-        if (t >= 2) {
-            wait_flag(PIPE_V, PIPE_MTE2, slot ? EVENT_ID7 : EVENT_ID6);
+        if (t + 1 < num_tiles) {
+            const int64_t nxt_blk = blk_start + (t + 1) * kTileBlocks;
+            const int nxt_cnt = static_cast<int>(
+                (blk_count - (t + 1) * kTileBlocks) < kTileBlocks ? (blk_count - (t + 1) * kTileBlocks) : kTileBlocks);
+            const uint32_t nxt_bytes = static_cast<uint32_t>(nxt_cnt * kBlockElems * 2);
+            if (t >= 1) {
+                wait_flag(PIPE_V, PIPE_MTE2, sn ? EVENT_ID1 : EVENT_ID0);
+            }
+            copy_gm_to_ubuf_align_v2(
+                ub_in[sn], src_gm + nxt_blk * kBlockElems, 0, 1, nxt_bytes, 0, 0, false, kL2Normal, 0, 0);
+            set_flag(PIPE_MTE2, PIPE_V, sn ? EVENT_ID1 : EVENT_ID0);
         }
-        copy_gm_to_ubuf_align_v2(ub_in[slot], src_gm + cur_blk * kBlockElems, 0, 1, cur_bytes, 0, 0, false, 0, 0, 0);
-        set_flag(PIPE_MTE2, PIPE_V, slot ? EVENT_ID1 : EVENT_ID0);
+
         wait_flag(PIPE_MTE2, PIPE_V, slot ? EVENT_ID1 : EVENT_ID0);
-
         if (t >= 2) {
-            wait_flag(PIPE_MTE3, PIPE_V, slot ? EVENT_ID3 : EVENT_ID2);
+            wait_flag(PIPE_MTE3, PIPE_V, slot ? EVENT_ID1 : EVENT_ID0);
         }
-        fake_quant_tile_vf<IsFp16>(ub_in[slot], ub_out[slot], cur_cnt);
+        fake_quant_amax_vf<IsFp16>(ub_in[slot], amax_ub, cur_cnt);
+        set_flag(PIPE_V, PIPE_S, EVENT_ID7);
+        wait_flag(PIPE_V, PIPE_S, EVENT_ID7);
+        fake_quant_scales_vf(amax_ub, sc_ub, cur_pad64);
+        set_flag(PIPE_V, PIPE_S, EVENT_ID7);
+        wait_flag(PIPE_V, PIPE_S, EVENT_ID7);
+        fake_quant_apply_vf<IsFp16>(ub_in[slot], sc_ub, ub_out[slot], cur_cnt);
+
         if (t + 2 < num_tiles) {
-            set_flag(PIPE_V, PIPE_MTE2, slot ? EVENT_ID7 : EVENT_ID6);
+            set_flag(PIPE_V, PIPE_MTE2, slot ? EVENT_ID1 : EVENT_ID0);
         }
 
-        set_flag(PIPE_V, PIPE_MTE3, slot ? EVENT_ID5 : EVENT_ID4);
-        wait_flag(PIPE_V, PIPE_MTE3, slot ? EVENT_ID5 : EVENT_ID4);
-        copy_ubuf_to_gm_align_v2(dst_gm + cur_blk * kBlockElems, ub_out[slot], 0, 1, cur_bytes, 0, 0, 0);
+        set_flag(PIPE_V, PIPE_MTE3, slot ? EVENT_ID1 : EVENT_ID0);
+        wait_flag(PIPE_V, PIPE_MTE3, slot ? EVENT_ID1 : EVENT_ID0);
+        copy_ubuf_to_gm_align_v2(
+            dst_gm + cur_blk * kBlockElems, ub_out[slot], 0, 1, cur_bytes, kL2Normal, 0, 0);
         if (t + 2 < num_tiles) {
-            set_flag(PIPE_MTE3, PIPE_V, slot ? EVENT_ID3 : EVENT_ID2);
+            set_flag(PIPE_MTE3, PIPE_V, slot ? EVENT_ID1 : EVENT_ID0);
         }
     }
     pipe_barrier(PIPE_ALL);
@@ -229,7 +404,6 @@ extern "C" __global__ [aicore] __vector__ void kv_fp4_fake_quant_kernel(
     }
     const int64_t g_end = (g_start + per_core) < total_blocks ? (g_start + per_core) : total_blocks;
 
-    // Portion in K
     if (g_start < num_blocks_k) {
         const int64_t k_end = g_end < num_blocks_k ? g_end : num_blocks_k;
         if (is_fp16) {
@@ -238,7 +412,6 @@ extern "C" __global__ [aicore] __vector__ void kv_fp4_fake_quant_kernel(
             process_range<false>(k_gm, out_k_gm, g_start, k_end - g_start);
         }
     }
-    // Portion in V
     if (g_end > num_blocks_k && num_blocks_v > 0) {
         const int64_t v_start = g_start > num_blocks_k ? (g_start - num_blocks_k) : 0;
         const int64_t v_end = g_end - num_blocks_k;
