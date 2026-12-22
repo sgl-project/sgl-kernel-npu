@@ -92,6 +92,91 @@ def test_arch35_probe_checks_all_prerequisites(package_factory, monkeypatch, tmp
     assert tl_utils.tilelang_available() is False
 
 
+def test_arch35_api_ready_checks_required_symbols(package_factory, monkeypatch):
+    """arch35 runtime API probe rejects older tilelang builds lacking required symbols."""
+    import types
+
+    pkg = package_factory()
+    tl_utils = pkg.import_module("operators.utils.tilelang_utils")
+    tl_utils.clear_tilelang_availability_cache()
+
+    def _make_fake_modules(*, missing=None, gemm_clear_accum=True):
+        tl_mod = types.ModuleType("tilelang")
+        asc_mod = types.ModuleType("tilelang.ascend")
+        lang_mod = types.ModuleType("tilelang.ascend.language")
+        simd_mod = types.ModuleType("tilelang.ascend.language.simd")
+
+        def _gemm_with_clear(a, b, c, transpose_B=False, clear_accum=False):
+            return None
+
+        def _gemm_without_clear(a, b, c, transpose_B=False):
+            return None
+
+        lang_attrs = {
+            "MixedKernel": object(),
+            "dual_copy": object(),
+            "alloc_l1": object(),
+            "alloc_l0c": object(),
+            "SimdVF": object(),
+            "gemm": _gemm_with_clear if gemm_clear_accum else _gemm_without_clear,
+        }
+        for name, val in lang_attrs.items():
+            if name != missing:
+                setattr(lang_mod, name, val)
+        if missing != "vcvt":
+            simd_mod.vcvt = object()
+        lang_mod.simd = simd_mod
+        asc_mod.language = lang_mod
+        tl_mod.ascend = asc_mod
+        return {
+            "tilelang": tl_mod,
+            "tilelang.ascend": asc_mod,
+            "tilelang.ascend.language": lang_mod,
+            "tilelang.ascend.language.simd": simd_mod,
+        }
+
+    from functools import lru_cache
+
+    @lru_cache(maxsize=1)
+    def _always_ready() -> bool:
+        return True
+
+    monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
+    monkeypatch.setattr(tl_utils, "_tilelang_arch35_toolchain_ready", _always_ready)
+
+    for name, mod in _make_fake_modules().items():
+        monkeypatch.setitem(sys.modules, name, mod)
+    tl_utils.clear_tilelang_availability_cache()
+    assert tl_utils.tilelang_arch35_api_ready() is True
+
+    # Kill-switch disables auto dispatch dynamically even with a warm API cache
+    monkeypatch.setenv("SGL_NPU_DISABLE_TILELANG", "1")
+    assert tl_utils.tilelang_arch35_api_ready() is False
+    monkeypatch.delenv("SGL_NPU_DISABLE_TILELANG", raising=False)
+    assert tl_utils.tilelang_arch35_api_ready() is True
+
+    # Missing any required symbol falls back cleanly instead of raising
+    for missing in (
+        "MixedKernel",
+        "dual_copy",
+        "alloc_l1",
+        "alloc_l0c",
+        "SimdVF",
+        "gemm",
+        "vcvt",
+    ):
+        for name, mod in _make_fake_modules(missing=missing).items():
+            monkeypatch.setitem(sys.modules, name, mod)
+        tl_utils.clear_tilelang_availability_cache()
+        assert tl_utils.tilelang_arch35_api_ready() is False
+
+    # Missing clear_accum keyword argument on gemm falls back cleanly
+    for name, mod in _make_fake_modules(gemm_clear_accum=False).items():
+        monkeypatch.setitem(sys.modules, name, mod)
+    tl_utils.clear_tilelang_availability_cache()
+    assert tl_utils.tilelang_arch35_api_ready() is False
+
+
 def test_skip_helpers_require_matching_generation(package_factory, monkeypatch):
     """TileLang skip helpers must skip when a toolchain is installed on the wrong arch."""
     from tests.python.utils.common import (
