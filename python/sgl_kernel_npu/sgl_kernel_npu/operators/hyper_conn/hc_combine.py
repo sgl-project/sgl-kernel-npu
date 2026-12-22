@@ -14,6 +14,92 @@ _hc_combine_triton_fn = None
 _hc_combine_torch_fn = None
 SUPPORTS_GENERAL_SHAPES = True
 
+# CCE arch35 direct-launch AIV constraints
+CCE_MIN_HS = 64
+CCE_MAX_HS = 8192
+CCE_HS_ALIGNMENT = 64
+
+
+def _cce_combine_available() -> bool:
+    return hasattr(torch.ops, "cce") and hasattr(torch.ops.cce, "hc_combine")
+
+
+def _can_run_cce_combine(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+) -> bool:
+    if not _cce_combine_available():
+        return False
+    if hs < CCE_MIN_HS or hs > CCE_MAX_HS or (hs % CCE_HS_ALIGNMENT) != 0:
+        return False
+    width = hc * hs
+    if norm_weight is not None:
+        if (
+            not isinstance(norm_weight, torch.Tensor)
+            or norm_weight.dtype != torch.bfloat16
+            or norm_weight.device != residual.device
+            or norm_weight.ndim != 1
+            or norm_weight.shape != (width,)
+            or not norm_weight.is_contiguous()
+        ):
+            return False
+        if (
+            isinstance(norm_eps, bool)
+            or not isinstance(norm_eps, (int, float))
+            or not (norm_eps > 0.0 and norm_eps < float("inf"))
+        ):
+            return False
+    if precomputed_gates is not None:
+        if (
+            not isinstance(precomputed_gates, torch.Tensor)
+            or precomputed_gates.device != residual.device
+            or precomputed_gates.dtype not in (torch.bfloat16, torch.float32)
+            or precomputed_gates.ndim != 2
+            or precomputed_gates.shape != (residual.shape[0], hc)
+            or precomputed_gates.stride(1) != 1
+        ):
+            return False
+    return True
+
+
+def _validate_cce_optional_args(residual, hc, hs, norm_weight, norm_eps, precomputed_gates):
+    width = hc * hs
+    if norm_weight is not None:
+        if (
+            not isinstance(norm_weight, torch.Tensor)
+            or norm_weight.dtype != torch.bfloat16
+            or norm_weight.device != residual.device
+            or norm_weight.ndim != 1
+            or norm_weight.shape != (width,)
+            or not norm_weight.is_contiguous()
+        ):
+            raise ValueError(f"Expected contiguous BF16 norm_weight[{width}] on same NPU")
+        if (
+            isinstance(norm_eps, bool)
+            or not isinstance(norm_eps, (int, float))
+            or not (norm_eps > 0.0 and norm_eps < float("inf"))
+        ):
+            raise ValueError("Expected finite positive norm_eps")
+    if precomputed_gates is not None:
+        if (
+            not isinstance(precomputed_gates, torch.Tensor)
+            or precomputed_gates.device != residual.device
+            or precomputed_gates.dtype not in (torch.bfloat16, torch.float32)
+            or precomputed_gates.ndim != 2
+            or precomputed_gates.shape != (residual.shape[0], hc)
+            or precomputed_gates.stride(1) != 1
+        ):
+            raise ValueError(
+                f"Expected precomputed_gates[{residual.shape[0]},{hc}] contiguous in dim 1 (bf16/fp32)"
+            )
+
 # Unified Buffer sizing caps the per-branch hidden size and the branch count
 # for the explicit Ascend C backend.
 MAX_HIDDEN_SIZE = 4096
@@ -156,6 +242,32 @@ def _hc_combine_auto_arch35(
     precomputed_gates=None,
 ):
     if (
+        (precomputed_gates is not None or residual.shape[0] <= 512)
+        and _can_run_cce_combine(
+            block,
+            residual,
+            normed,
+            weight,
+            hc,
+            hs,
+            norm_weight=norm_weight,
+            norm_eps=norm_eps,
+            precomputed_gates=precomputed_gates,
+        )
+    ):
+        return _hc_combine_cce(
+            block,
+            residual,
+            normed,
+            weight,
+            hc,
+            hs,
+            out=out,
+            norm_weight=norm_weight,
+            norm_eps=norm_eps,
+            precomputed_gates=precomputed_gates,
+        )
+    if (
         precomputed_gates is None
         and (
             norm_weight is not None
@@ -200,6 +312,53 @@ def _hc_combine_auto_arch35(
         norm_eps=norm_eps,
         precomputed_gates=precomputed_gates,
     )
+
+
+@register_impl(
+    "hyper_conn.hc_combine",
+    "cce",
+    supported_generations={Generation.ARCH35},
+)
+def _hc_combine_cce(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    out=None,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
+    if not _cce_combine_available():
+        raise RuntimeError("CCE hc_combine operator is not built in this installation")
+    if hs < CCE_MIN_HS or hs > CCE_MAX_HS or (hs % CCE_HS_ALIGNMENT) != 0:
+        raise ValueError("CCE hc_combine requires hs to be a multiple of 64 in [64, 8192]")
+    _validate_cce_optional_args(
+        residual, hc, hs, norm_weight, norm_eps, precomputed_gates
+    )
+    if residual.shape[0] == 0:
+        if norm_weight is not None:
+            return torch.empty_like(residual), torch.empty_like(residual)
+        return out if out is not None else torch.empty_like(residual)
+    y, y_normed = torch.ops.cce.hc_combine(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        norm_weight,
+        float(norm_eps),
+        precomputed_gates,
+    )
+    if norm_weight is not None:
+        return y, y_normed
+    if out is not None:
+        out.copy_(y)
+        return out
+    return y
 
 
 @register_impl(

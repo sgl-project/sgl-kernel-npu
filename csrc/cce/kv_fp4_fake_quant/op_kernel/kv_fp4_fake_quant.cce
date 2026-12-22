@@ -1,0 +1,283 @@
+#include "kv_fp4_fake_quant.h"
+
+#include <acl/acl.h>
+#include <cstdint>
+
+namespace {
+
+constexpr int kMaxCores = 56;
+constexpr int kBlockElems = 16;
+constexpr int kTileBlocks = 256;
+constexpr int kTileElems = kTileBlocks * kBlockElems;  // 4096 elems = 8 KB in bf16/fp16
+constexpr int kTileBytes = kTileElems * 2;             // 8192 B
+
+// UB layout (ping-pong double buffered):
+//   In  slot 0: [0, 8KB)       In  slot 1: [8KB, 16KB)
+//   Out slot 0: [16KB, 24KB)   Out slot 1: [24KB, 32KB)
+constexpr int kUbIn0 = 0;
+constexpr int kUbIn1 = kTileBytes;
+constexpr int kUbOut0 = 2 * kTileBytes;
+constexpr int kUbOut1 = 3 * kTileBytes;
+static_assert(4 * kTileBytes < 248 * 1024, "UB budget exceeded");
+
+template <bool IsFp16>
+__simd_vf__ inline void fake_quant_tile_vf(
+    __ubuf__ uint16_t *src,
+    __ubuf__ uint16_t *dst,
+    int num_blocks)
+{
+    vector_bool m16 = pset_b32(__cce_simd::PAT_VL16);
+    vector_f32 f_inv6, f_min_sc, f_max_sc, f_2m6, f_512, f_inv512;
+    vector_f32 f_pos6, f_neg6, f_05, f_1, f_2, f_4;
+    vector_u32 u_one, u_half_m1, u_e4m3_mask, u_sign_mask;
+
+    vbr(f_inv6, 1.0f / 6.0f);
+    vbr(f_min_sc, 1.0f / 512.0f);
+    vbr(f_max_sc, 448.0f);
+    vbr(f_2m6, 1.0f / 64.0f);
+    vbr(f_512, 512.0f);
+    vbr(f_inv512, 1.0f / 512.0f);
+    vbr(f_pos6, 6.0f);
+    vbr(f_neg6, -6.0f);
+    vbr(f_05, 0.5f);
+    vbr(f_1, 1.0f);
+    vbr(f_2, 2.0f);
+    vbr(f_4, 4.0f);
+    vbr(u_one, 1u);
+    vbr(u_half_m1, 0x7FFFFu);
+    vbr(u_e4m3_mask, 0xFFF00000u);
+    vbr(u_sign_mask, 0x80000000u);
+
+#pragma unroll 1
+    for (int b = 0; b < num_blocks; ++b) {
+        const int off = b * kBlockElems;
+        vector_f32 x;
+        if constexpr (IsFp16) {
+            vector_f16 vh;
+            vlds(vh, (__ubuf__ half *)(src + off), 0, __cce_simd::UNPK_B16);
+            vcvt(x, vh, m16, __cce_simd::PART_EVEN);
+        } else {
+            vector_bf16 vb;
+            vlds(vb, (__ubuf__ bfloat16_t *)(src + off), 0, __cce_simd::UNPK_B16);
+            vcvt(x, vb, m16, __cce_simd::PART_EVEN);
+        }
+
+        // Per-block amax over 16 elements
+        vector_f32 ax, mx;
+        vabs(ax, x, m16);
+        vcmax(mx, ax, m16);
+        vdup(mx, mx, m16, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+
+        // Clamp amax / 6 to E4M3FN positive finite range [2^-9, 448]
+        vector_f32 sc;
+        vmul(sc, mx, f_inv6, m16);
+        vmax(sc, sc, f_min_sc, m16);
+        vmin(sc, sc, f_max_sc, m16);
+
+        // Exact IEEE FP8 E4M3FN round-to-nearest-even
+        // Subnormal path (sc < 2^-6): round(sc * 512) / 512
+        vector_f32 sub_f;
+        vector_s32 sub_i;
+        vmul(sub_f, sc, f_512, m16);
+        vcvt(sub_i, sub_f, m16, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE);
+        vcvt(sub_f, sub_i, m16, __cce_simd::ROUND_R);
+        vmul(sub_f, sub_f, f_inv512, m16);
+
+        // Normal path (sc >= 2^-6): round FP32 mantissa (23b) to top 3b (ties to even)
+        vector_u32 u = (vector_u32 &)sc;
+        vector_u32 lsb, u_rnd;
+        vshrs(lsb, u, 20, m16);
+        vand(lsb, lsb, u_one, m16);
+        vadd(u_rnd, u, u_half_m1, m16);
+        vadd(u_rnd, u_rnd, lsb, m16);
+        vand(u_rnd, u_rnd, u_e4m3_mask, m16);
+        vector_f32 norm_f = (vector_f32 &)u_rnd;
+        vmin(norm_f, norm_f, f_max_sc, m16);
+
+        vector_bool is_sub;
+        vcmp_lt(is_sub, sc, f_2m6, m16);
+        vsel(sc, sub_f, norm_f, is_sub);
+
+        // Scale and clamp to [-6, 6]
+        vector_f32 scaled;
+        vdiv(scaled, x, sc, m16);
+        vmax(scaled, scaled, f_neg6, m16);
+        vmin(scaled, scaled, f_pos6, m16);
+
+        // Exact FP4 E2M1 round-to-nearest-even (step in {0.5, 1.0, 2.0} -> exact power-of-2 inv_step)
+        vector_f32 mag, step, inv_step, q, qf;
+        vector_s32 qi;
+        vector_bool lt2, lt4;
+        vabs(mag, scaled, m16);
+        vcmp_lt(lt2, mag, f_2, m16);
+        vcmp_lt(lt4, mag, f_4, m16);
+        vsel(step, f_1, f_2, lt4);
+        vsel(step, f_05, step, lt2);
+        vsel(inv_step, f_1, f_05, lt4);
+        vsel(inv_step, f_2, inv_step, lt2);
+        vmul(q, mag, inv_step, m16);
+        vcvt(qi, q, m16, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE);
+        vcvt(qf, qi, m16, __cce_simd::ROUND_R);
+        vmul(qf, qf, step, m16);
+
+        // Restore sign bit from scaled (matches torch.sign for nonzero, 0 for 0)
+        vector_u32 sign_bits, q_signed;
+        vand(sign_bits, (vector_u32 &)scaled, u_sign_mask, m16);
+        vor(q_signed, (vector_u32 &)qf, sign_bits, m16);
+
+        vector_f32 deq;
+        vmul(deq, (vector_f32 &)q_signed, sc, m16);
+
+        if constexpr (IsFp16) {
+            vector_f16 out_h;
+            vcvt(out_h, deq, m16, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(out_h, (__ubuf__ half *)(dst + off), 0, __cce_simd::PK_B32, m16);
+        } else {
+            vector_bf16 out_b;
+            vcvt(out_b, deq, m16, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(out_b, (__ubuf__ bfloat16_t *)(dst + off), 0, __cce_simd::PK_B32, m16);
+        }
+    }
+}
+
+template <bool IsFp16>
+[aicore] inline void process_range(
+    __gm__ uint16_t *src_gm,
+    __gm__ uint16_t *dst_gm,
+    int64_t blk_start,
+    int64_t blk_count)
+{
+    if (blk_count <= 0) {
+        return;
+    }
+    __ubuf__ uint16_t *ub_in[2] = {
+        (__ubuf__ uint16_t *)get_imm(kUbIn0),
+        (__ubuf__ uint16_t *)get_imm(kUbIn1),
+    };
+    __ubuf__ uint16_t *ub_out[2] = {
+        (__ubuf__ uint16_t *)get_imm(kUbOut0),
+        (__ubuf__ uint16_t *)get_imm(kUbOut1),
+    };
+
+    const int64_t num_tiles = (blk_count + kTileBlocks - 1) / kTileBlocks;
+    for (int64_t t = 0; t < num_tiles; ++t) {
+        const int slot = static_cast<int>(t & 1);
+        const int64_t cur_blk = blk_start + t * kTileBlocks;
+        const int cur_cnt = static_cast<int>(
+            (blk_count - t * kTileBlocks) < kTileBlocks ? (blk_count - t * kTileBlocks) : kTileBlocks);
+        const uint32_t cur_bytes = static_cast<uint32_t>(cur_cnt * kBlockElems * 2);
+
+        if (t >= 2) {
+            wait_flag(PIPE_V, PIPE_MTE2, slot ? EVENT_ID7 : EVENT_ID6);
+        }
+        copy_gm_to_ubuf_align_v2(ub_in[slot], src_gm + cur_blk * kBlockElems, 0, 1, cur_bytes, 0, 0, false, 0, 0, 0);
+        set_flag(PIPE_MTE2, PIPE_V, slot ? EVENT_ID1 : EVENT_ID0);
+        wait_flag(PIPE_MTE2, PIPE_V, slot ? EVENT_ID1 : EVENT_ID0);
+
+        if (t >= 2) {
+            wait_flag(PIPE_MTE3, PIPE_V, slot ? EVENT_ID3 : EVENT_ID2);
+        }
+        fake_quant_tile_vf<IsFp16>(ub_in[slot], ub_out[slot], cur_cnt);
+        if (t + 2 < num_tiles) {
+            set_flag(PIPE_V, PIPE_MTE2, slot ? EVENT_ID7 : EVENT_ID6);
+        }
+
+        set_flag(PIPE_V, PIPE_MTE3, slot ? EVENT_ID5 : EVENT_ID4);
+        wait_flag(PIPE_V, PIPE_MTE3, slot ? EVENT_ID5 : EVENT_ID4);
+        copy_ubuf_to_gm_align_v2(dst_gm + cur_blk * kBlockElems, ub_out[slot], 0, 1, cur_bytes, 0, 0, 0);
+        if (t + 2 < num_tiles) {
+            set_flag(PIPE_MTE3, PIPE_V, slot ? EVENT_ID3 : EVENT_ID2);
+        }
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+}  // namespace
+
+extern "C" __global__ [aicore] __vector__ void kv_fp4_fake_quant_kernel(
+    __gm__ uint16_t *k_gm,
+    __gm__ uint16_t *v_gm,
+    __gm__ uint16_t *out_k_gm,
+    __gm__ uint16_t *out_v_gm,
+    int64_t num_blocks_k,
+    int64_t num_blocks_v,
+    int is_fp16)
+{
+    const int64_t cid = get_block_idx();
+    const int64_t ncores = get_block_num();
+    const int64_t total_blocks = num_blocks_k + num_blocks_v;
+    const int64_t per_core = (total_blocks + ncores - 1) / ncores;
+    const int64_t g_start = cid * per_core;
+    if (g_start >= total_blocks) {
+        return;
+    }
+    const int64_t g_end = (g_start + per_core) < total_blocks ? (g_start + per_core) : total_blocks;
+
+    // Portion in K
+    if (g_start < num_blocks_k) {
+        const int64_t k_end = g_end < num_blocks_k ? g_end : num_blocks_k;
+        if (is_fp16) {
+            process_range<true>(k_gm, out_k_gm, g_start, k_end - g_start);
+        } else {
+            process_range<false>(k_gm, out_k_gm, g_start, k_end - g_start);
+        }
+    }
+    // Portion in V
+    if (g_end > num_blocks_k && num_blocks_v > 0) {
+        const int64_t v_start = g_start > num_blocks_k ? (g_start - num_blocks_k) : 0;
+        const int64_t v_end = g_end - num_blocks_k;
+        if (is_fp16) {
+            process_range<true>(v_gm, out_v_gm, v_start, v_end - v_start);
+        } else {
+            process_range<false>(v_gm, out_v_gm, v_start, v_end - v_start);
+        }
+    }
+}
+
+extern "C" aclError cce_launch_kv_fp4_fake_quant(
+    const void *x,
+    void *out,
+    int64_t num_blocks,
+    int is_fp16,
+    aclrtStream stream)
+{
+    if (num_blocks <= 0) {
+        return ACL_SUCCESS;
+    }
+    uint32_t grid = static_cast<uint32_t>(num_blocks < kMaxCores ? num_blocks : kMaxCores);
+    kv_fp4_fake_quant_kernel<<<grid, nullptr, stream>>>(
+        const_cast<uint16_t *>(reinterpret_cast<const uint16_t *>(x)),
+        nullptr,
+        reinterpret_cast<uint16_t *>(out),
+        nullptr,
+        num_blocks,
+        0,
+        is_fp16);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}
+
+extern "C" aclError cce_launch_kv_fp4_fake_quant_pair(
+    const void *k,
+    const void *v,
+    void *out_k,
+    void *out_v,
+    int64_t num_blocks_k,
+    int64_t num_blocks_v,
+    int is_fp16,
+    aclrtStream stream)
+{
+    const int64_t total = num_blocks_k + num_blocks_v;
+    if (total <= 0) {
+        return ACL_SUCCESS;
+    }
+    uint32_t grid = static_cast<uint32_t>(total < kMaxCores ? total : kMaxCores);
+    kv_fp4_fake_quant_kernel<<<grid, nullptr, stream>>>(
+        const_cast<uint16_t *>(reinterpret_cast<const uint16_t *>(k)),
+        const_cast<uint16_t *>(reinterpret_cast<const uint16_t *>(v)),
+        reinterpret_cast<uint16_t *>(out_k),
+        reinterpret_cast<uint16_t *>(out_v),
+        num_blocks_k,
+        num_blocks_v,
+        is_fp16);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}

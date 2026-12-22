@@ -14,6 +14,24 @@ _triton_fn = None
 _torch_native_fn = None
 SUPPORTS_GENERAL_SHAPES = True
 
+CCE_MIN_GROUP_SIZE = 64
+CCE_MAX_GROUP_SIZE = 8192
+CCE_GROUP_SIZE_ALIGNMENT = 64
+
+
+def _cce_rmsnorm_available() -> bool:
+    return hasattr(torch.ops, "cce") and hasattr(
+        torch.ops.cce, "grouped_gemma_rmsnorm"
+    )
+
+
+def _can_run_cce_rmsnorm(group_size: int) -> bool:
+    return (
+        _cce_rmsnorm_available()
+        and CCE_MIN_GROUP_SIZE <= group_size <= CCE_MAX_GROUP_SIZE
+        and (group_size % CCE_GROUP_SIZE_ALIGNMENT) == 0
+    )
+
 # Unified Buffer sizing caps the group width for the explicit Ascend C backend,
 # which must also fill whole 16-byte BF16 copies.
 MAX_GROUP_SIZE = 4096
@@ -135,11 +153,42 @@ def can_use_grouped_gemma_rmsnorm(x, weight, group_size) -> bool:
 )
 def _grouped_gemma_rmsnorm_auto_arch35(x, weight, group_size, eps, out=None):
     effective_group_size = x.shape[-1] if group_size is None else group_size
+    if _can_run_cce_rmsnorm(effective_group_size):
+        return _grouped_gemma_rmsnorm_cce(x, weight, group_size, eps, out=out)
     if out is None and tilelang_arch35_api_ready():
         mod = _get_tilelang_mod()
         if mod.can_run_grouped_gemma_rmsnorm(x, weight, effective_group_size, eps):
             return mod.grouped_gemma_rmsnorm(x, weight, effective_group_size, eps)
     return _triton_impl(x, weight, group_size, eps, out=out)
+
+
+@register_impl(
+    "norm.grouped_gemma_rmsnorm",
+    "cce",
+    supported_generations={Generation.ARCH35},
+)
+def _grouped_gemma_rmsnorm_cce(x, weight, group_size, eps, out=None):
+    if not _cce_rmsnorm_available():
+        raise RuntimeError(
+            "CCE grouped_gemma_rmsnorm operator is not built in this installation"
+        )
+    effective_group_size = x.shape[-1] if group_size is None else group_size
+    if not (
+        CCE_MIN_GROUP_SIZE <= effective_group_size <= CCE_MAX_GROUP_SIZE
+        and (effective_group_size % CCE_GROUP_SIZE_ALIGNMENT) == 0
+    ):
+        raise ValueError(
+            "CCE grouped_gemma_rmsnorm requires group_size to be a multiple of 64 in [64, 8192]"
+        )
+    if x.numel() == 0:
+        return out if out is not None else torch.empty_like(x)
+    result = torch.ops.cce.grouped_gemma_rmsnorm(
+        x, weight, effective_group_size, float(eps)
+    )
+    if out is not None:
+        out.copy_(result)
+        return out
+    return result
 
 
 @register_impl(

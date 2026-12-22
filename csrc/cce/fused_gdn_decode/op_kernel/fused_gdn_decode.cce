@@ -1,0 +1,843 @@
+#include "fused_gdn_decode.h"
+
+#include <acl/acl.h>
+#include <cstdint>
+
+namespace {
+
+constexpr int kMaxCores = 56;
+constexpr int kHeadDim = 128;
+constexpr int kStripRows = 32;  // 4 strips per [128, 128] state
+
+// ============================================================================
+// Pure FP32 scalar helpers (zero libm dependency, < 1e-7 relative error)
+// ============================================================================
+
+[aicore] inline float bf16_bits_to_f32(uint16_t raw)
+{
+    uint32_t bits = static_cast<uint32_t>(raw) << 16;
+    return *reinterpret_cast<float *>(&bits);
+}
+
+[aicore] inline float scalar_expf(float x)
+{
+    if (x < -87.3f) {
+        return 0.0f;
+    }
+    if (x > 88.0f) {
+        x = 88.0f;
+    }
+    constexpr float kInvLn2 = 1.4426950408889634f;
+    constexpr float kLn2Hi = 0.693145751953125f;
+    constexpr float kLn2Lo = 1.4286068203094172e-6f;
+    float kf = x * kInvLn2;
+    int k = static_cast<int>(kf >= 0.0f ? (kf + 0.5f) : (kf - 0.5f));
+    float r = (x - static_cast<float>(k) * kLn2Hi) - static_cast<float>(k) * kLn2Lo;
+    float p = 1.0f + r * (1.0f + r * (0.5f + r * (1.66666667e-1f + r * (4.16666667e-2f +
+              r * (8.33333333e-3f + r * (1.38888889e-3f + r * 1.98412698e-4f))))));
+    uint32_t pow2_bits = static_cast<uint32_t>(k + 127) << 23;
+    float pow2 = *reinterpret_cast<float *>(&pow2_bits);
+    return p * pow2;
+}
+
+[aicore] inline float scalar_logf(float x)
+{
+    uint32_t bits = *reinterpret_cast<uint32_t *>(&x);
+    int e = static_cast<int>((bits >> 23) & 0xFFu) - 127;
+    uint32_t m_bits = (bits & 0x007FFFFFu) | 0x3F800000u;
+    float m = *reinterpret_cast<float *>(&m_bits);
+    if (m > 1.4142135623730951f) {
+        m *= 0.5f;
+        e += 1;
+    }
+    float y = (m - 1.0f) / (m + 1.0f);
+    float y2 = y * y;
+    float poly = 1.0f + y2 * (0.333333333f + y2 * (0.2f + y2 * (0.142857143f +
+                 y2 * (0.111111111f + y2 * 0.090909091f))));
+    return 2.0f * y * poly + static_cast<float>(e) * 0.6931471805599453f;
+}
+
+// ============================================================================
+// SIMD VF Stages (head_dim = 128 = 2 x 64-lane FP32 vectors, zero loops!)
+// ============================================================================
+
+template <bool DoL2Norm>
+__simd_vf__ inline void conv1d_silu_vf(
+    __ubuf__ bfloat16_t *s_ub,    // [4, 128]: s0, s1, s2, x_new
+    __ubuf__ bfloat16_t *w_ub,    // [4, 128]: w0, w1, w2, w3
+    __ubuf__ void *bias_ub,       // optional [128] (bf16 or fp32)
+    __ubuf__ float *dst_ub,       // [128] FP32 output
+    int has_bias,
+    int bias_is_fp32,
+    float scale)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 one_v, neg_one;
+    vbr(one_v, 1.0f);
+    vbr(neg_one, -1.0f);
+
+    // Process 128 elements as two 64-lane halves (lo: 0..63, hi: 64..127)
+    vector_bf16 sb0, wb0, sb1, wb1;
+    vector_f32 sf0, wf0, sf1, wf1, acc0, acc1;
+
+    // Tap 0
+    vlds(sb0, s_ub + 0, 0, __cce_simd::UNPK_B16);
+    vlds(wb0, w_ub + 0, 0, __cce_simd::UNPK_B16);
+    vlds(sb1, s_ub + 64, 0, __cce_simd::UNPK_B16);
+    vlds(wb1, w_ub + 64, 0, __cce_simd::UNPK_B16);
+    vcvt(sf0, sb0, m, __cce_simd::PART_EVEN);
+    vcvt(wf0, wb0, m, __cce_simd::PART_EVEN);
+    vcvt(sf1, sb1, m, __cce_simd::PART_EVEN);
+    vcvt(wf1, wb1, m, __cce_simd::PART_EVEN);
+    vmul(acc0, sf0, wf0, m);
+    vmul(acc1, sf1, wf1, m);
+
+    // Tap 1
+    vlds(sb0, s_ub + 128, 0, __cce_simd::UNPK_B16);
+    vlds(wb0, w_ub + 128, 0, __cce_simd::UNPK_B16);
+    vlds(sb1, s_ub + 192, 0, __cce_simd::UNPK_B16);
+    vlds(wb1, w_ub + 192, 0, __cce_simd::UNPK_B16);
+    vcvt(sf0, sb0, m, __cce_simd::PART_EVEN);
+    vcvt(wf0, wb0, m, __cce_simd::PART_EVEN);
+    vcvt(sf1, sb1, m, __cce_simd::PART_EVEN);
+    vcvt(wf1, wb1, m, __cce_simd::PART_EVEN);
+    vmula(acc0, sf0, wf0, m);
+    vmula(acc1, sf1, wf1, m);
+
+    // Tap 2
+    vlds(sb0, s_ub + 256, 0, __cce_simd::UNPK_B16);
+    vlds(wb0, w_ub + 256, 0, __cce_simd::UNPK_B16);
+    vlds(sb1, s_ub + 320, 0, __cce_simd::UNPK_B16);
+    vlds(wb1, w_ub + 320, 0, __cce_simd::UNPK_B16);
+    vcvt(sf0, sb0, m, __cce_simd::PART_EVEN);
+    vcvt(wf0, wb0, m, __cce_simd::PART_EVEN);
+    vcvt(sf1, sb1, m, __cce_simd::PART_EVEN);
+    vcvt(wf1, wb1, m, __cce_simd::PART_EVEN);
+    vmula(acc0, sf0, wf0, m);
+    vmula(acc1, sf1, wf1, m);
+
+    // Tap 3 (current input)
+    vlds(sb0, s_ub + 384, 0, __cce_simd::UNPK_B16);
+    vlds(wb0, w_ub + 384, 0, __cce_simd::UNPK_B16);
+    vlds(sb1, s_ub + 448, 0, __cce_simd::UNPK_B16);
+    vlds(wb1, w_ub + 448, 0, __cce_simd::UNPK_B16);
+    vcvt(sf0, sb0, m, __cce_simd::PART_EVEN);
+    vcvt(wf0, wb0, m, __cce_simd::PART_EVEN);
+    vcvt(sf1, sb1, m, __cce_simd::PART_EVEN);
+    vcvt(wf1, wb1, m, __cce_simd::PART_EVEN);
+    vmula(acc0, sf0, wf0, m);
+    vmula(acc1, sf1, wf1, m);
+
+    if (has_bias) {
+        vector_f32 bf0, bf1;
+        if (bias_is_fp32) {
+            vlds(bf0, reinterpret_cast<__ubuf__ float *>(bias_ub) + 0, 0, __cce_simd::NORM);
+            vlds(bf1, reinterpret_cast<__ubuf__ float *>(bias_ub) + 64, 0, __cce_simd::NORM);
+        } else {
+            vector_bf16 bb0, bb1;
+            vlds(bb0, reinterpret_cast<__ubuf__ bfloat16_t *>(bias_ub) + 0, 0, __cce_simd::UNPK_B16);
+            vlds(bb1, reinterpret_cast<__ubuf__ bfloat16_t *>(bias_ub) + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(bf0, bb0, m, __cce_simd::PART_EVEN);
+            vcvt(bf1, bb1, m, __cce_simd::PART_EVEN);
+        }
+        vadd(acc0, acc0, bf0, m);
+        vadd(acc1, acc1, bf1, m);
+    }
+
+    // SiLU(acc) = acc / (1 + exp(-acc))
+    vector_f32 n0, n1, d0, d1;
+    vmul(n0, acc0, neg_one, m);
+    vmul(n1, acc1, neg_one, m);
+    vexp(d0, n0, m);
+    vexp(d1, n1, m);
+    vadd(d0, d0, one_v, m);
+    vadd(d1, d1, one_v, m);
+    vdiv(acc0, acc0, d0, m);
+    vdiv(acc1, acc1, d1, m);
+
+    // Match unfused BF16 causal_conv1d output rounding
+    vector_bf16 rb0, rb1;
+    vcvt(rb0, acc0, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+    vcvt(rb1, acc1, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+    vcvt(acc0, rb0, m, __cce_simd::PART_EVEN);
+    vcvt(acc1, rb1, m, __cce_simd::PART_EVEN);
+
+    if constexpr (DoL2Norm) {
+        vector_f32 sq, sum_v, norm_v, eps_v, sc_v, inv_v;
+        vbr(eps_v, 1e-6f);
+        vbr(sc_v, scale);
+        vmul(sq, acc0, acc0, m);
+        vmula(sq, acc1, acc1, m);
+        vcadd(sum_v, sq, m);
+        vsqrt(norm_v, sum_v, m);
+        vadd(norm_v, norm_v, eps_v, m);
+        vdiv(inv_v, sc_v, norm_v, m);
+        vdup(inv_v, inv_v, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vmul(acc0, acc0, inv_v, m);
+        vmul(acc1, acc1, inv_v, m);
+    }
+
+    vsts(acc0, dst_ub + 0, 0, __cce_simd::NORM_B32, m);
+    vsts(acc1, dst_ub + 64, 0, __cce_simd::NORM_B32, m);
+}
+
+template <bool SsmIsFp32>
+__simd_vf__ inline void delta_strip_vf(
+    __ubuf__ void *s_in_ub,    // [kStripRows, 128] BF16 or FP32
+    __ubuf__ void *s_out_ub,   // [kStripRows, 128] BF16 or FP32
+    __ubuf__ float *q_ub,      // [128] FP32 (already l2norm * scale)
+    __ubuf__ float *k_ub,      // [128] FP32 (already l2norm)
+    __ubuf__ float *v_ub,      // [128] FP32
+    __ubuf__ float *o_ub,      // [128] FP32
+    int row_offset,
+    float g_exp,
+    float beta)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 q0, q1, k0, k1, g_v, beta_v;
+    vlds(q0, q_ub + 0, 0, __cce_simd::NORM);
+    vlds(q1, q_ub + 64, 0, __cce_simd::NORM);
+    vlds(k0, k_ub + 0, 0, __cce_simd::NORM);
+    vlds(k1, k_ub + 64, 0, __cce_simd::NORM);
+    vbr(g_v, g_exp);
+    vbr(beta_v, beta);
+
+#pragma unroll 1
+    for (int r = 0; r < kStripRows; r += 2) {
+        const int off0 = r * kHeadDim;
+        const int off1 = (r + 1) * kHeadDim;
+        vector_f32 s00, s01, s10, s11;
+        if constexpr (SsmIsFp32) {
+            __ubuf__ float *sp0 = reinterpret_cast<__ubuf__ float *>(s_in_ub) + off0;
+            __ubuf__ float *sp1 = reinterpret_cast<__ubuf__ float *>(s_in_ub) + off1;
+            vlds(s00, sp0 + 0, 0, __cce_simd::NORM);
+            vlds(s01, sp0 + 64, 0, __cce_simd::NORM);
+            vlds(s10, sp1 + 0, 0, __cce_simd::NORM);
+            vlds(s11, sp1 + 64, 0, __cce_simd::NORM);
+        } else {
+            __ubuf__ bfloat16_t *sp0 = reinterpret_cast<__ubuf__ bfloat16_t *>(s_in_ub) + off0;
+            __ubuf__ bfloat16_t *sp1 = reinterpret_cast<__ubuf__ bfloat16_t *>(s_in_ub) + off1;
+            vector_bf16 sb00, sb01, sb10, sb11;
+            vlds(sb00, sp0 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(sb01, sp0 + 64, 0, __cce_simd::UNPK_B16);
+            vlds(sb10, sp1 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(sb11, sp1 + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(s00, sb00, m, __cce_simd::PART_EVEN);
+            vcvt(s01, sb01, m, __cce_simd::PART_EVEN);
+            vcvt(s10, sb10, m, __cce_simd::PART_EVEN);
+            vcvt(s11, sb11, m, __cce_simd::PART_EVEN);
+        }
+
+        // 1. Decay state: S = S * g_exp (2 rows interleaved)
+        vmul(s00, s00, g_v, m);
+        vmul(s01, s01, g_v, m);
+        vmul(s10, s10, g_v, m);
+        vmul(s11, s11, g_v, m);
+
+        // 2. Predict: pred = dot(S[r], k)
+        vector_f32 pk0, pk1, dot_k0, dot_k1;
+        vmul(pk0, s00, k0, m);
+        vmul(pk1, s10, k0, m);
+        vmula(pk0, s01, k1, m);
+        vmula(pk1, s11, k1, m);
+        vcadd(dot_k0, pk0, m);
+        vcadd(dot_k1, pk1, m);
+
+        // 3. Delta: delta = (v[r] - pred) * beta
+        vector_f32 vr0, vr1, delta0, delta1;
+        vbr(vr0, v_ub[row_offset + r]);
+        vbr(vr1, v_ub[row_offset + r + 1]);
+        vsub(delta0, vr0, dot_k0, m);
+        vsub(delta1, vr1, dot_k1, m);
+        vmul(delta0, delta0, beta_v, m);
+        vmul(delta1, delta1, beta_v, m);
+        vdup(delta0, delta0, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vdup(delta1, delta1, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+
+        // 4. Rank-1 update: S[r] += delta * k
+        vmula(s00, delta0, k0, m);
+        vmula(s01, delta0, k1, m);
+        vmula(s10, delta1, k0, m);
+        vmula(s11, delta1, k1, m);
+
+        // 5. Write updated state rows
+        if constexpr (SsmIsFp32) {
+            __ubuf__ float *dp0 = reinterpret_cast<__ubuf__ float *>(s_out_ub) + off0;
+            __ubuf__ float *dp1 = reinterpret_cast<__ubuf__ float *>(s_out_ub) + off1;
+            vsts(s00, dp0 + 0, 0, __cce_simd::NORM_B32, m);
+            vsts(s01, dp0 + 64, 0, __cce_simd::NORM_B32, m);
+            vsts(s10, dp1 + 0, 0, __cce_simd::NORM_B32, m);
+            vsts(s11, dp1 + 64, 0, __cce_simd::NORM_B32, m);
+        } else {
+            __ubuf__ bfloat16_t *dp0 = reinterpret_cast<__ubuf__ bfloat16_t *>(s_out_ub) + off0;
+            __ubuf__ bfloat16_t *dp1 = reinterpret_cast<__ubuf__ bfloat16_t *>(s_out_ub) + off1;
+            vector_bf16 db00, db01, db10, db11;
+            vcvt(db00, s00, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vcvt(db01, s01, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vcvt(db10, s10, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vcvt(db11, s11, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(db00, dp0 + 0, 0, __cce_simd::PK_B32, m);
+            vsts(db01, dp0 + 64, 0, __cce_simd::PK_B32, m);
+            vsts(db10, dp1 + 0, 0, __cce_simd::PK_B32, m);
+            vsts(db11, dp1 + 64, 0, __cce_simd::PK_B32, m);
+        }
+
+        // 6. Output: o[r] = dot(S[r], q * scale)
+        vector_f32 pq0, pq1, dot_q0, dot_q1;
+        vmul(pq0, s00, q0, m);
+        vmul(pq1, s10, q0, m);
+        vmula(pq0, s01, q1, m);
+        vmula(pq1, s11, q1, m);
+        vcadd(dot_q0, pq0, m);
+        vcadd(dot_q1, pq1, m);
+        vsts(dot_q0, o_ub + row_offset + r, 0, __cce_simd::ONEPT_B32, m);
+        vsts(dot_q1, o_ub + row_offset + r + 1, 0, __cce_simd::ONEPT_B32, m);
+    }
+}
+
+__simd_vf__ inline void gated_rmsnorm_epilogue_vf(
+    __ubuf__ float *o_ub,        // [128] FP32
+    __ubuf__ bfloat16_t *z_ub,   // [128] BF16 (unused when !has_norm)
+    __ubuf__ void *nw_ub,        // [128] FP32 or BF16
+    __ubuf__ bfloat16_t *out_ub, // [128] BF16
+    int has_norm,
+    int nw_is_fp32,
+    int gate_is_sigmoid,
+    float norm_eps)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 o0, o1;
+    vlds(o0, o_ub + 0, 0, __cce_simd::NORM);
+    vlds(o1, o_ub + 64, 0, __cce_simd::NORM);
+
+    if (has_norm) {
+        vector_f32 sq, sum_v, var_v, rstd_v, inv_d_v, eps_v, one_v, neg_one;
+        vbr(inv_d_v, 1.0f / static_cast<float>(kHeadDim));
+        vbr(eps_v, norm_eps);
+        vbr(one_v, 1.0f);
+        vbr(neg_one, -1.0f);
+
+        vmul(sq, o0, o0, m);
+        vmula(sq, o1, o1, m);
+        vcadd(sum_v, sq, m);
+        vmul(var_v, sum_v, inv_d_v, m);
+        vadd(var_v, var_v, eps_v, m);
+        vsqrt(var_v, var_v, m);
+        vdiv(rstd_v, one_v, var_v, m);
+        vdup(rstd_v, rstd_v, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+
+        vector_f32 nw0, nw1;
+        if (nw_is_fp32) {
+            vlds(nw0, reinterpret_cast<__ubuf__ float *>(nw_ub) + 0, 0, __cce_simd::NORM);
+            vlds(nw1, reinterpret_cast<__ubuf__ float *>(nw_ub) + 64, 0, __cce_simd::NORM);
+        } else {
+            vector_bf16 nwb0, nwb1;
+            vlds(nwb0, reinterpret_cast<__ubuf__ bfloat16_t *>(nw_ub) + 0, 0, __cce_simd::UNPK_B16);
+            vlds(nwb1, reinterpret_cast<__ubuf__ bfloat16_t *>(nw_ub) + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(nw0, nwb0, m, __cce_simd::PART_EVEN);
+            vcvt(nw1, nwb1, m, __cce_simd::PART_EVEN);
+        }
+
+        vector_bf16 zb0, zb1;
+        vector_f32 z0, z1, nz0, nz1, dz0, dz1, gz0, gz1;
+        vlds(zb0, z_ub + 0, 0, __cce_simd::UNPK_B16);
+        vlds(zb1, z_ub + 64, 0, __cce_simd::UNPK_B16);
+        vcvt(z0, zb0, m, __cce_simd::PART_EVEN);
+        vcvt(z1, zb1, m, __cce_simd::PART_EVEN);
+        vmul(nz0, z0, neg_one, m);
+        vmul(nz1, z1, neg_one, m);
+        vexp(dz0, nz0, m);
+        vexp(dz1, nz1, m);
+        vadd(dz0, dz0, one_v, m);
+        vadd(dz1, dz1, one_v, m);
+        if (gate_is_sigmoid) {
+            vdiv(gz0, one_v, dz0, m);
+            vdiv(gz1, one_v, dz1, m);
+        } else {
+            vdiv(gz0, z0, dz0, m);
+            vdiv(gz1, z1, dz1, m);
+        }
+
+        vmul(o0, o0, rstd_v, m);
+        vmul(o1, o1, rstd_v, m);
+        vmul(o0, o0, nw0, m);
+        vmul(o1, o1, nw1, m);
+        vmul(o0, o0, gz0, m);
+        vmul(o1, o1, gz1, m);
+    }
+
+    vector_bf16 ob0, ob1;
+    vcvt(ob0, o0, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+    vcvt(ob1, o1, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+    vsts(ob0, out_ub + 0, 0, __cce_simd::PK_B32, m);
+    vsts(ob1, out_ub + 64, 0, __cce_simd::PK_B32, m);
+}
+
+__simd_vf__ inline void zero_out_bf16_vf(__ubuf__ bfloat16_t *out_ub)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 z;
+    vector_bf16 zb;
+    vbr(z, 0.0f);
+    vcvt(zb, z, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+    vsts(zb, out_ub + 0, 0, __cce_simd::PK_B32, m);
+    vsts(zb, out_ub + 64, 0, __cce_simd::PK_B32, m);
+}
+
+template <bool SsmIsFp32>
+[aicore] inline void run_gdn_decode_body(
+    __gm__ bfloat16_t *qkvz_gm,
+    __gm__ uint16_t *ba_gm,
+    __gm__ bfloat16_t *conv_w_gm,
+    __gm__ void *conv_bias_gm,
+    int bias_is_fp32,
+    __gm__ bfloat16_t *conv_states_gm,
+    __gm__ void *ssm_states_gm,
+    __gm__ void *cache_idx_gm,
+    int idx_is_i64,
+    __gm__ void *a_log_gm,
+    int alog_is_bf16,
+    __gm__ void *dt_bias_gm,
+    int dt_is_bf16,
+    __gm__ void *norm_w_gm,
+    int nw_is_fp32,
+    int nw_per_head,
+    int gate_is_sigmoid,
+    __gm__ bfloat16_t *out_gm,
+    int batch,
+    int nk,
+    int nv,
+    int conv_win,
+    float scale,
+    float norm_eps)
+{
+    const int cid = get_block_idx();
+    const int ncores = get_block_num();
+    const int g_ratio = nv / nk;
+    const int total_tasks = batch * nk;
+    const int64_t qkv_dim = static_cast<int64_t>(2 * nk + nv) * kHeadDim;
+    const int64_t qkvz_dim = qkv_dim + static_cast<int64_t>(nv) * kHeadDim;
+    const bool has_bias = (conv_bias_gm != nullptr);
+    const bool has_norm = (norm_w_gm != nullptr);
+
+    // UB allocation (total ~72 KB << 248 KB):
+    //   conv_s_ub:   1024 B (4 * 128 BF16)
+    //   conv_w_ub:   1024 B (4 * 128 BF16)
+    //   conv_b_ub:    512 B (128 FP32 or BF16)
+    //   q_ub:         512 B (128 FP32)
+    //   k_ub:         512 B (128 FP32)
+    //   v_ub:         512 B (128 FP32)
+    //   o_ub:         512 B (128 FP32)
+    //   nw_ub:        512 B (128 FP32 or BF16)
+    //   z_ub:         256 B (128 BF16)
+    //   out_ub:       256 B (128 BF16)
+    //   s_in_ub[2]:  32 KB (2 * 32 * 128 * 4B max)
+    //   s_out_ub[2]: 32 KB (2 * 32 * 128 * 4B max)
+    __ubuf__ bfloat16_t *conv_s_ub = (__ubuf__ bfloat16_t *)get_imm(0);
+    __ubuf__ bfloat16_t *conv_w_ub = (__ubuf__ bfloat16_t *)get_imm(1024);
+    __ubuf__ void *conv_b_ub = (__ubuf__ void *)get_imm(2048);
+    __ubuf__ float *q_ub = (__ubuf__ float *)get_imm(2560);
+    __ubuf__ float *k_ub = (__ubuf__ float *)get_imm(3072);
+    __ubuf__ float *v_ub = (__ubuf__ float *)get_imm(3584);
+    __ubuf__ float *o_ub = (__ubuf__ float *)get_imm(4096);
+    __ubuf__ void *nw_ub = (__ubuf__ void *)get_imm(4608);
+    __ubuf__ bfloat16_t *z_ub = (__ubuf__ bfloat16_t *)get_imm(5120);
+    __ubuf__ bfloat16_t *out_ub = (__ubuf__ bfloat16_t *)get_imm(5376);
+    constexpr uint32_t kStripMaxBytes = kStripRows * kHeadDim * 4;  // 16 KB
+    __ubuf__ void *s_in_ub[2] = {
+        (__ubuf__ void *)get_imm(6144),
+        (__ubuf__ void *)get_imm(6144 + kStripMaxBytes),
+    };
+    __ubuf__ void *s_out_ub[2] = {
+        (__ubuf__ void *)get_imm(6144 + 2 * kStripMaxBytes),
+        (__ubuf__ void *)get_imm(6144 + 3 * kStripMaxBytes),
+    };
+
+    constexpr uint32_t kHeadBf16Bytes = kHeadDim * 2;  // 256 B
+    const uint32_t bias_bytes = bias_is_fp32 ? (kHeadDim * 4u) : kHeadBf16Bytes;
+    const uint32_t nw_bytes = nw_is_fp32 ? (kHeadDim * 4u) : kHeadBf16Bytes;
+    constexpr uint32_t kStripBytes = kStripRows * kHeadDim * (SsmIsFp32 ? 4u : 2u);
+    constexpr int kNumStrips = kHeadDim / kStripRows;  // 4
+
+    // Preload shared norm_weight once if shared across heads
+    if (has_norm && !nw_per_head) {
+        copy_gm_to_ubuf_align_v2(
+            reinterpret_cast<__ubuf__ uint8_t *>(nw_ub),
+            reinterpret_cast<__gm__ uint8_t *>(norm_w_gm),
+            0, 1, nw_bytes, 0, 0, false, 0, 0, 0);
+        pipe_barrier(PIPE_ALL);
+    }
+
+    for (int tid = cid; tid < total_tasks; tid += ncores) {
+        const int b = tid / nk;
+        const int hk = tid % nk;
+        const int64_t slot = idx_is_i64
+            ? reinterpret_cast<__gm__ int64_t *>(cache_idx_gm)[b]
+            : static_cast<int64_t>(reinterpret_cast<__gm__ int32_t *>(cache_idx_gm)[b]);
+
+        if (slot < 0) {
+            zero_out_bf16_vf(out_ub);
+            set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            for (int g = 0; g < g_ratio; ++g) {
+                const int hv = hk * g_ratio + g;
+                copy_ubuf_to_gm_align_v2(
+                    out_gm + (static_cast<int64_t>(b) * nv + hv) * kHeadDim,
+                    out_ub, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+            }
+            pipe_barrier(PIPE_ALL);
+            continue;
+        }
+
+        const int64_t cs_base = slot * conv_win * qkv_dim;
+        const int64_t qkvz_row = static_cast<int64_t>(b) * qkvz_dim;
+
+        // --------------------------------------------------------------------
+        // Stage A: Q Conv1D + SiLU + L2Norm*scale (once per (b, hk))
+        // --------------------------------------------------------------------
+        const int64_t q_ch = static_cast<int64_t>(hk) * kHeadDim;
+        for (int tap = 0; tap < 3; ++tap) {
+            copy_gm_to_ubuf_align_v2(
+                conv_s_ub + tap * kHeadDim, conv_states_gm + cs_base + tap * qkv_dim + q_ch,
+                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+            copy_gm_to_ubuf_align_v2(
+                conv_w_ub + tap * kHeadDim, conv_w_gm + tap * qkv_dim + q_ch,
+                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        }
+        copy_gm_to_ubuf_align_v2(
+            conv_s_ub + 3 * kHeadDim, qkvz_gm + qkvz_row + q_ch,
+            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            conv_w_ub + 3 * kHeadDim, conv_w_gm + 3 * qkv_dim + q_ch,
+            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        if (has_bias) {
+            copy_gm_to_ubuf_align_v2(
+                reinterpret_cast<__ubuf__ uint8_t *>(conv_b_ub),
+                reinterpret_cast<__gm__ uint8_t *>(conv_bias_gm) + q_ch * (bias_is_fp32 ? 4 : 2),
+                0, 1, bias_bytes, 0, 0, false, 0, 0, 0);
+        }
+        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+
+        // Shift Q conv_states in GM concurrently with Vector conv1d+L2Norm
+        for (int tap = 0; tap < 3; ++tap) {
+            copy_ubuf_to_gm_align_v2(
+                conv_states_gm + cs_base + tap * qkv_dim + q_ch,
+                conv_s_ub + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+        }
+        conv1d_silu_vf<true>(conv_s_ub, conv_w_ub, conv_b_ub, q_ub, has_bias ? 1 : 0, bias_is_fp32, scale);
+        pipe_barrier(PIPE_ALL);
+
+        // --------------------------------------------------------------------
+        // Stage B: K Conv1D + SiLU + L2Norm (once per (b, hk))
+        // --------------------------------------------------------------------
+        const int64_t k_ch = static_cast<int64_t>(nk + hk) * kHeadDim;
+        for (int tap = 0; tap < 3; ++tap) {
+            copy_gm_to_ubuf_align_v2(
+                conv_s_ub + tap * kHeadDim, conv_states_gm + cs_base + tap * qkv_dim + k_ch,
+                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+            copy_gm_to_ubuf_align_v2(
+                conv_w_ub + tap * kHeadDim, conv_w_gm + tap * qkv_dim + k_ch,
+                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        }
+        copy_gm_to_ubuf_align_v2(
+            conv_s_ub + 3 * kHeadDim, qkvz_gm + qkvz_row + k_ch,
+            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            conv_w_ub + 3 * kHeadDim, conv_w_gm + 3 * qkv_dim + k_ch,
+            0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+        if (has_bias) {
+            copy_gm_to_ubuf_align_v2(
+                reinterpret_cast<__ubuf__ uint8_t *>(conv_b_ub),
+                reinterpret_cast<__gm__ uint8_t *>(conv_bias_gm) + k_ch * (bias_is_fp32 ? 4 : 2),
+                0, 1, bias_bytes, 0, 0, false, 0, 0, 0);
+        }
+        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+
+        for (int tap = 0; tap < 3; ++tap) {
+            copy_ubuf_to_gm_align_v2(
+                conv_states_gm + cs_base + tap * qkv_dim + k_ch,
+                conv_s_ub + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+        }
+        conv1d_silu_vf<true>(conv_s_ub, conv_w_ub, conv_b_ub, k_ub, has_bias ? 1 : 0, bias_is_fp32, 1.0f);
+        pipe_barrier(PIPE_ALL);
+
+        // --------------------------------------------------------------------
+        // Stage C: Value heads hv = hk*g_ratio .. (hk+1)*g_ratio - 1
+        // --------------------------------------------------------------------
+        for (int g = 0; g < g_ratio; ++g) {
+            const int hv = hk * g_ratio + g;
+            const int64_t v_ch = static_cast<int64_t>(2 * nk + hv) * kHeadDim;
+            const int64_t z_ch = qkv_dim + static_cast<int64_t>(hv) * kHeadDim;
+
+            // Load V conv taps, V weights, optional bias, Z, and per-head norm_weight
+            for (int tap = 0; tap < 3; ++tap) {
+                copy_gm_to_ubuf_align_v2(
+                    conv_s_ub + tap * kHeadDim, conv_states_gm + cs_base + tap * qkv_dim + v_ch,
+                    0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+                copy_gm_to_ubuf_align_v2(
+                    conv_w_ub + tap * kHeadDim, conv_w_gm + tap * qkv_dim + v_ch,
+                    0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+            }
+            copy_gm_to_ubuf_align_v2(
+                conv_s_ub + 3 * kHeadDim, qkvz_gm + qkvz_row + v_ch,
+                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+            copy_gm_to_ubuf_align_v2(
+                conv_w_ub + 3 * kHeadDim, conv_w_gm + 3 * qkv_dim + v_ch,
+                0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+            if (has_bias) {
+                copy_gm_to_ubuf_align_v2(
+                    reinterpret_cast<__ubuf__ uint8_t *>(conv_b_ub),
+                    reinterpret_cast<__gm__ uint8_t *>(conv_bias_gm) + v_ch * (bias_is_fp32 ? 4 : 2),
+                    0, 1, bias_bytes, 0, 0, false, 0, 0, 0);
+            }
+            if (has_norm) {
+                copy_gm_to_ubuf_align_v2(
+                    z_ub, qkvz_gm + qkvz_row + z_ch, 0, 1, kHeadBf16Bytes, 0, 0, false, 0, 0, 0);
+                if (nw_per_head) {
+                    copy_gm_to_ubuf_align_v2(
+                        reinterpret_cast<__ubuf__ uint8_t *>(nw_ub),
+                        reinterpret_cast<__gm__ uint8_t *>(norm_w_gm) + static_cast<int64_t>(hv) * nw_bytes,
+                        0, 1, nw_bytes, 0, 0, false, 0, 0, 0);
+                }
+            }
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+            set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+            wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+            wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+
+            for (int tap = 0; tap < 3; ++tap) {
+                copy_ubuf_to_gm_align_v2(
+                    conv_states_gm + cs_base + tap * qkv_dim + v_ch,
+                    conv_s_ub + (tap + 1) * kHeadDim, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+            }
+            conv1d_silu_vf<false>(conv_s_ub, conv_w_ub, conv_b_ub, v_ub, has_bias ? 1 : 0, bias_is_fp32, 1.0f);
+
+            // Scalar gating: g_exp = exp(-exp(A_log) * softplus(a + dt_bias)), beta = sigmoid(b)
+            const float b_val = bf16_bits_to_f32(ba_gm[static_cast<int64_t>(b) * 2 * nv + hv]);
+            const float a_val = bf16_bits_to_f32(ba_gm[static_cast<int64_t>(b) * 2 * nv + nv + hv]);
+            const float a_log = alog_is_bf16
+                ? bf16_bits_to_f32(reinterpret_cast<__gm__ uint16_t *>(a_log_gm)[hv])
+                : reinterpret_cast<__gm__ float *>(a_log_gm)[hv];
+            const float dt_b = dt_is_bf16
+                ? bf16_bits_to_f32(reinterpret_cast<__gm__ uint16_t *>(dt_bias_gm)[hv])
+                : reinterpret_cast<__gm__ float *>(dt_bias_gm)[hv];
+            const float x_sp = a_val + dt_b;
+            const float sp = (x_sp > 20.0f) ? x_sp : scalar_logf(1.0f + scalar_expf(x_sp));
+            const float g_exp = scalar_expf(-scalar_expf(a_log) * sp);
+            const float beta = 1.0f / (1.0f + scalar_expf(-b_val));
+            pipe_barrier(PIPE_ALL);
+
+            // Delta-rule [128, 128] state update in 4 ping-pong strips of 32 rows
+            const int64_t ssm_head_off = (slot * nv + hv) * kHeadDim * kHeadDim;
+            __gm__ uint8_t *ssm_base = reinterpret_cast<__gm__ uint8_t *>(ssm_states_gm)
+                                       + ssm_head_off * (SsmIsFp32 ? 4 : 2);
+            for (int st = 0; st < kNumStrips; ++st) {
+                const int s = st & 1;
+                const uint32_t byte_off = static_cast<uint32_t>(st) * kStripBytes;
+
+                if (st >= 2) {
+                    wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
+                }
+                copy_gm_to_ubuf_align_v2(
+                    reinterpret_cast<__ubuf__ uint8_t *>(s_in_ub[s]),
+                    ssm_base + byte_off, 0, 1, kStripBytes, 0, 0, false, 0, 0, 0);
+                set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+                wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+
+                if (st >= 2) {
+                    wait_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID3 : EVENT_ID2);
+                }
+                delta_strip_vf<SsmIsFp32>(
+                    s_in_ub[s], s_out_ub[s], q_ub, k_ub, v_ub, o_ub, st * kStripRows, g_exp, beta);
+                if (st + 2 < kNumStrips) {
+                    set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
+                }
+
+                set_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
+                wait_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
+                copy_ubuf_to_gm_align_v2(
+                    ssm_base + byte_off,
+                    reinterpret_cast<__ubuf__ uint8_t *>(s_out_ub[s]),
+                    0, 1, kStripBytes, 0, 0, 0);
+                if (st + 2 < kNumStrips) {
+                    set_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID3 : EVENT_ID2);
+                }
+            }
+
+            // Stage D: Optional Gated RMSNorm epilogue -> write out_gm[b, hv]
+            pipe_barrier(PIPE_ALL);
+            gated_rmsnorm_epilogue_vf(o_ub, z_ub, nw_ub, out_ub, has_norm ? 1 : 0, nw_is_fp32, gate_is_sigmoid, norm_eps);
+            set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            copy_ubuf_to_gm_align_v2(
+                out_gm + (static_cast<int64_t>(b) * nv + hv) * kHeadDim,
+                out_ub, 0, 1, kHeadBf16Bytes, 0, 0, 0);
+            pipe_barrier(PIPE_ALL);
+        }
+    }
+}
+
+}  // namespace
+
+extern "C" __global__ [aicore] __vector__ void fused_gdn_decode_rmsnorm_bf16_kernel(
+    __gm__ bfloat16_t *qkvz_gm,
+    __gm__ uint16_t *ba_gm,
+    __gm__ bfloat16_t *conv_w_gm,
+    __gm__ void *conv_bias_gm,
+    int bias_is_fp32,
+    __gm__ bfloat16_t *conv_states_gm,
+    __gm__ void *ssm_states_gm,
+    __gm__ void *cache_idx_gm,
+    int idx_is_i64,
+    __gm__ void *a_log_gm,
+    int alog_is_bf16,
+    __gm__ void *dt_bias_gm,
+    int dt_is_bf16,
+    __gm__ void *norm_w_gm,
+    int nw_is_fp32,
+    int nw_per_head,
+    int gate_is_sigmoid,
+    __gm__ bfloat16_t *out_gm,
+    int batch,
+    int nk,
+    int nv,
+    int conv_win,
+    float scale,
+    float norm_eps)
+{
+    run_gdn_decode_body<false>(
+        qkvz_gm, ba_gm, conv_w_gm, conv_bias_gm, bias_is_fp32,
+        conv_states_gm, ssm_states_gm, cache_idx_gm, idx_is_i64,
+        a_log_gm, alog_is_bf16, dt_bias_gm, dt_is_bf16,
+        norm_w_gm, nw_is_fp32, nw_per_head, gate_is_sigmoid, out_gm,
+        batch, nk, nv, conv_win, scale, norm_eps);
+}
+
+extern "C" __global__ [aicore] __vector__ void fused_gdn_decode_rmsnorm_fp32_kernel(
+    __gm__ bfloat16_t *qkvz_gm,
+    __gm__ uint16_t *ba_gm,
+    __gm__ bfloat16_t *conv_w_gm,
+    __gm__ void *conv_bias_gm,
+    int bias_is_fp32,
+    __gm__ bfloat16_t *conv_states_gm,
+    __gm__ void *ssm_states_gm,
+    __gm__ void *cache_idx_gm,
+    int idx_is_i64,
+    __gm__ void *a_log_gm,
+    int alog_is_bf16,
+    __gm__ void *dt_bias_gm,
+    int dt_is_bf16,
+    __gm__ void *norm_w_gm,
+    int nw_is_fp32,
+    int nw_per_head,
+    int gate_is_sigmoid,
+    __gm__ bfloat16_t *out_gm,
+    int batch,
+    int nk,
+    int nv,
+    int conv_win,
+    float scale,
+    float norm_eps)
+{
+    run_gdn_decode_body<true>(
+        qkvz_gm, ba_gm, conv_w_gm, conv_bias_gm, bias_is_fp32,
+        conv_states_gm, ssm_states_gm, cache_idx_gm, idx_is_i64,
+        a_log_gm, alog_is_bf16, dt_bias_gm, dt_is_bf16,
+        norm_w_gm, nw_is_fp32, nw_per_head, gate_is_sigmoid, out_gm,
+        batch, nk, nv, conv_win, scale, norm_eps);
+}
+
+extern "C" aclError cce_launch_fused_gdn_decode_rmsnorm(
+    const void *qkvz,
+    const void *ba,
+    const void *conv_weights_t,
+    const void *conv_bias,
+    int bias_is_fp32,
+    void *conv_states,
+    void *ssm_states,
+    int ssm_is_fp32,
+    const void *cache_indices,
+    int idx_is_i64,
+    const void *a_log,
+    int alog_is_bf16,
+    const void *dt_bias,
+    int dt_is_bf16,
+    const void *norm_weight,
+    int nw_is_fp32,
+    int nw_per_head,
+    int gate_is_sigmoid,
+    void *out,
+    int batch,
+    int nk,
+    int nv,
+    int conv_win,
+    float scale,
+    float norm_eps,
+    aclrtStream stream)
+{
+    const int total = batch * nk;
+    if (total <= 0) {
+        return ACL_SUCCESS;
+    }
+    uint32_t grid = static_cast<uint32_t>(total < kMaxCores ? total : kMaxCores);
+    if (ssm_is_fp32) {
+        fused_gdn_decode_rmsnorm_fp32_kernel<<<grid, nullptr, stream>>>(
+            const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(qkvz)),
+            const_cast<uint16_t *>(reinterpret_cast<const uint16_t *>(ba)),
+            const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(conv_weights_t)),
+            const_cast<void *>(conv_bias),
+            bias_is_fp32,
+            reinterpret_cast<bfloat16_t *>(conv_states),
+            ssm_states,
+            const_cast<void *>(cache_indices),
+            idx_is_i64,
+            const_cast<void *>(a_log),
+            alog_is_bf16,
+            const_cast<void *>(dt_bias),
+            dt_is_bf16,
+            const_cast<void *>(norm_weight),
+            nw_is_fp32,
+            nw_per_head,
+            gate_is_sigmoid,
+            reinterpret_cast<bfloat16_t *>(out),
+            batch,
+            nk,
+            nv,
+            conv_win,
+            scale,
+            norm_eps);
+    } else {
+        fused_gdn_decode_rmsnorm_bf16_kernel<<<grid, nullptr, stream>>>(
+            const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(qkvz)),
+            const_cast<uint16_t *>(reinterpret_cast<const uint16_t *>(ba)),
+            const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(conv_weights_t)),
+            const_cast<void *>(conv_bias),
+            bias_is_fp32,
+            reinterpret_cast<bfloat16_t *>(conv_states),
+            ssm_states,
+            const_cast<void *>(cache_indices),
+            idx_is_i64,
+            const_cast<void *>(a_log),
+            alog_is_bf16,
+            const_cast<void *>(dt_bias),
+            dt_is_bf16,
+            const_cast<void *>(norm_weight),
+            nw_is_fp32,
+            nw_per_head,
+            gate_is_sigmoid,
+            reinterpret_cast<bfloat16_t *>(out),
+            batch,
+            nk,
+            nv,
+            conv_win,
+            scale,
+            norm_eps);
+    }
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}

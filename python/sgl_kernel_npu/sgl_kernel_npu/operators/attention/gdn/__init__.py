@@ -5,6 +5,10 @@ from .chunk_local_cumsum import chunk_local_cumsum
 from .chunk_o import chunk_fwd_o
 from .chunk_scaled_dot_kkt import chunk_scaled_dot_kkt
 from .fused_gdn_decode import fused_gdn_decode
+from .fused_gdn_decode_rmsnorm import (
+    can_run_fused_gdn_decode_rmsnorm,
+    fused_gdn_decode_rmsnorm,
+)
 from .fused_gdn_gating import fused_gdn_gating
 from .fused_gdn_gating_without_sigmoid import fused_gdn_gating_without_sigmoid
 from .fused_qkvzba_split_reshape_cat import fused_qkvzba_split_reshape_cat
@@ -16,6 +20,7 @@ from .recurrent_gated_delta_rule import recurrent_gated_delta_rule
 from .solve_tril import solve_tril
 
 __all__ = [
+    "can_run_fused_gdn_decode_rmsnorm",
     "chunk_delta_h",
     "chunk_fwd_o",
     "chunk_gated_delta_rule",
@@ -23,6 +28,7 @@ __all__ = [
     "chunk_local_cumsum",
     "chunk_scaled_dot_kkt",
     "fused_gdn_decode",
+    "fused_gdn_decode_rmsnorm",
     "fused_gdn_gating",
     "fused_gdn_gating_without_sigmoid",
     "fused_qkvzba_split_reshape_cat",

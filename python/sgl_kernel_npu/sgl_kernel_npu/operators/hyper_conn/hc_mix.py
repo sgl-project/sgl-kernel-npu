@@ -13,6 +13,40 @@ _hc_mix_triton_fn = None
 _hc_mix_torch_fn = None
 SUPPORTS_GENERAL_SHAPES = True
 
+CCE_DECODE_MAX_ROWS = 0
+CCE_MAX_LOWRANK = 512
+CCE_MIN_HS = 64
+CCE_MAX_HS = 8192
+CCE_HS_ALIGNMENT = 64
+
+
+def _cce_mix_available() -> bool:
+    return (
+        hasattr(torch.ops, "cce")
+        and hasattr(torch.ops.cce, "hc_mix_decode")
+        and hasattr(torch.ops.cce, "hc_silu_scaled")
+        and hasattr(torch.ops.cce, "hc_branch_mix")
+    )
+
+
+def _can_run_cce_mix_decode(x, down, up, hc, hs, return_extra_rows: int = 0) -> bool:
+    if return_extra_rows != 0:
+        return False
+    rows = x.shape[0]
+    width = hc * hs
+    lowrank = up.shape[1]
+    return (
+        rows <= CCE_DECODE_MAX_ROWS
+        and (width % 128) == 0
+        and (hs % 32) == 0
+        and (lowrank % 64) == 0
+        and lowrank <= CCE_MAX_LOWRANK
+    )
+
+
+def _can_run_cce_mix_general(hs: int) -> bool:
+    return CCE_MIN_HS <= hs <= CCE_MAX_HS and (hs % CCE_HS_ALIGNMENT) == 0
+
 ND_FORMAT = 2
 
 # Unified Buffer sizing caps the per-branch hidden size, the low-rank width and
@@ -97,11 +131,51 @@ def _check_inputs(
     supported_generations={Generation.ARCH35},
 )
 def _hc_mix_auto_arch35(x, down, up, hc, hs, return_extra_rows=0):
+    if _cce_mix_available() and (
+        _can_run_cce_mix_decode(x, down, up, hc, hs, return_extra_rows)
+        or _can_run_cce_mix_general(hs)
+    ):
+        return _hc_mix_cce(x, down, up, hc, hs, return_extra_rows=return_extra_rows)
     if return_extra_rows == 0 and tilelang_arch35_api_ready():
         mod = _get_tilelang_mod()
         if mod.can_run_mix(x, down, up, hc, hs):
             return mod.mix(x, down, up, hc, hs)
     return _hc_mix_triton(x, down, up, hc, hs, return_extra_rows=return_extra_rows)
+
+
+@register_impl(
+    "hyper_conn.hc_mix",
+    "cce",
+    supported_generations={Generation.ARCH35},
+)
+def _hc_mix_cce(x, down, up, hc, hs, return_extra_rows=0):
+    if not _cce_mix_available():
+        raise RuntimeError("CCE hc_mix operators are not built in this installation")
+    rows = x.shape[0]
+    if rows == 0:
+        y = x.new_empty((0, hs))
+        if return_extra_rows > 0:
+            return y, x.new_empty((0, return_extra_rows))
+        return y
+    if _can_run_cce_mix_decode(x, down, up, hc, hs, return_extra_rows):
+        return torch.ops.cce.hc_mix_decode(x, down, up, hc, hs)
+    if not _can_run_cce_mix_general(hs):
+        raise ValueError("CCE hc_mix requires hs to be a multiple of 64 in [64, 8192]")
+    lowrank = up.shape[1]
+    inv_hc = 1.0 / float(hc)
+    if return_extra_rows > 0:
+        proj = F.linear(x, down[: lowrank + return_extra_rows])
+        low = proj[:, :lowrank].contiguous()
+        extra = proj[:, lowrank : lowrank + return_extra_rows].contiguous()
+    else:
+        low = F.linear(x, down)
+        extra = None
+    activated = torch.ops.cce.hc_silu_scaled(low, inv_hc)
+    gate_logits = F.linear(activated, up)
+    out = torch.ops.cce.hc_branch_mix(x, gate_logits, hc, hs)
+    if return_extra_rows > 0:
+        return out, extra
+    return out
 
 
 @register_impl(

@@ -1,0 +1,1276 @@
+#include "hyper_conn.h"
+
+#include <acl/acl.h>
+#include <cstdint>
+
+namespace {
+
+constexpr int kMaxCores = 56;
+constexpr int kVecF32 = 64;
+
+// ============================================================================
+// Shared SIMD VF helpers (all strictly #pragma unroll 1 to stay << 8 KB I-Cache)
+// ============================================================================
+
+__simd_vf__ inline void rmsnorm_group_vf(
+    __ubuf__ bfloat16_t *x_ub,
+    __ubuf__ bfloat16_t *w_ub,
+    __ubuf__ bfloat16_t *y_ub,
+    int group_size,
+    float inv_d,
+    float eps)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 sq0, sq1, one_v, eps_v, inv_d_v;
+    vbr(sq0, 0.0f);
+    vbr(sq1, 0.0f);
+    vbr(one_v, 1.0f);
+    vbr(eps_v, eps);
+    vbr(inv_d_v, inv_d);
+
+    const int pair_end = (group_size / 128) * 128;
+#pragma unroll 1
+    for (int c = 0; c < pair_end; c += 128) {
+        vector_bf16 b0, b1;
+        vector_f32 f0, f1;
+        vlds(b0, x_ub + c, 0, __cce_simd::UNPK_B16);
+        vlds(b1, x_ub + c + 64, 0, __cce_simd::UNPK_B16);
+        vcvt(f0, b0, m, __cce_simd::PART_EVEN);
+        vcvt(f1, b1, m, __cce_simd::PART_EVEN);
+        vmula(sq0, f0, f0, m);
+        vmula(sq1, f1, f1, m);
+    }
+    if (group_size > pair_end) {
+        vector_bf16 bt;
+        vector_f32 ft;
+        vlds(bt, x_ub + pair_end, 0, __cce_simd::UNPK_B16);
+        vcvt(ft, bt, m, __cce_simd::PART_EVEN);
+        vmula(sq0, ft, ft, m);
+    }
+    vadd(sq0, sq0, sq1, m);
+    vector_f32 sum_v, var_v, rstd_v;
+    vcadd(sum_v, sq0, m);
+    vmul(var_v, sum_v, inv_d_v, m);
+    vadd(var_v, var_v, eps_v, m);
+    vsqrt(var_v, var_v, m);
+    vdiv(rstd_v, one_v, var_v, m);
+    vdup(rstd_v, rstd_v, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+
+#pragma unroll 1
+    for (int c = 0; c < group_size; c += 64) {
+        vector_bf16 xb, wb, yb;
+        vector_f32 xf, wf, yf;
+        vlds(xb, x_ub + c, 0, __cce_simd::UNPK_B16);
+        vlds(wb, w_ub + c, 0, __cce_simd::UNPK_B16);
+        vcvt(xf, xb, m, __cce_simd::PART_EVEN);
+        vcvt(wf, wb, m, __cce_simd::PART_EVEN);
+        vadd(wf, wf, one_v, m);
+        vmul(yf, xf, rstd_v, m);
+        vmul(yf, yf, wf, m);
+        vcvt(yb, yf, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(yb, y_ub + c, 0, __cce_simd::PK_B32, m);
+    }
+}
+
+__simd_vf__ inline void dot_accum_bf16_vf(
+    __ubuf__ bfloat16_t *a_ub,
+    __ubuf__ bfloat16_t *b_ub,
+    __ubuf__ float *acc_ub,
+    int len,
+    int clear_acc)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 acc0, acc1;
+    if (clear_acc) {
+        vbr(acc0, 0.0f);
+    } else {
+        vlds(acc0, acc_ub, 0, __cce_simd::NORM);
+    }
+    vbr(acc1, 0.0f);
+
+    const int pair_end = (len / 128) * 128;
+#pragma unroll 1
+    for (int c = 0; c < pair_end; c += 128) {
+        vector_bf16 ab0, bb0, ab1, bb1;
+        vector_f32 af0, bf0, af1, bf1;
+        vlds(ab0, a_ub + c, 0, __cce_simd::UNPK_B16);
+        vlds(bb0, b_ub + c, 0, __cce_simd::UNPK_B16);
+        vlds(ab1, a_ub + c + 64, 0, __cce_simd::UNPK_B16);
+        vlds(bb1, b_ub + c + 64, 0, __cce_simd::UNPK_B16);
+        vcvt(af0, ab0, m, __cce_simd::PART_EVEN);
+        vcvt(bf0, bb0, m, __cce_simd::PART_EVEN);
+        vcvt(af1, ab1, m, __cce_simd::PART_EVEN);
+        vcvt(bf1, bb1, m, __cce_simd::PART_EVEN);
+        vmula(acc0, af0, bf0, m);
+        vmula(acc1, af1, bf1, m);
+    }
+    if (len > pair_end) {
+        vector_bf16 abt, bbt;
+        vector_f32 aft, bft;
+        vlds(abt, a_ub + pair_end, 0, __cce_simd::UNPK_B16);
+        vlds(bbt, b_ub + pair_end, 0, __cce_simd::UNPK_B16);
+        vcvt(aft, abt, m, __cce_simd::PART_EVEN);
+        vcvt(bft, bbt, m, __cce_simd::PART_EVEN);
+        vmula(acc0, aft, bft, m);
+    }
+    vadd(acc0, acc0, acc1, m);
+    vsts(acc0, acc_ub, 0, __cce_simd::NORM_B32, m);
+}
+
+template <bool HasNorm>
+__simd_vf__ inline void combine_epilogue_pass1_vf(
+    __ubuf__ float *dot_ub,
+    __ubuf__ bfloat16_t *blk_ub,
+    __ubuf__ bfloat16_t *res_ub,
+    __ubuf__ bfloat16_t *y_ub,
+    __ubuf__ float *rstd_ub,
+    int hs,
+    float neg_inv_hc,
+    float inv_hs,
+    float norm_eps,
+    int use_scalar_gate,
+    float scalar_logit)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 one_v, two_v, neg_inv_hc_v, gate_v;
+    vbr(one_v, 1.0f);
+    vbr(two_v, 2.0f);
+    vbr(neg_inv_hc_v, neg_inv_hc);
+
+    vector_f32 dot_v;
+    if (use_scalar_gate) {
+        vbr(dot_v, scalar_logit);
+    } else {
+        vector_f32 acc_v;
+        vlds(acc_v, dot_ub, 0, __cce_simd::NORM);
+        vcadd(dot_v, acc_v, m);
+    }
+    vector_f32 neg_q, denom;
+    vmul(neg_q, dot_v, neg_inv_hc_v, m);
+    vexp(denom, neg_q, m);
+    vadd(denom, denom, one_v, m);
+    vdiv(gate_v, two_v, denom, m);
+    vdup(gate_v, gate_v, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+
+    if constexpr (!HasNorm) {
+#pragma unroll 1
+        for (int c = 0; c < hs; c += 64) {
+            vector_bf16 bb, rb, yb;
+            vector_f32 bf, rf, yf;
+            vlds(bb, blk_ub + c, 0, __cce_simd::UNPK_B16);
+            vlds(rb, res_ub + c, 0, __cce_simd::UNPK_B16);
+            vcvt(bf, bb, m, __cce_simd::PART_EVEN);
+            vcvt(rf, rb, m, __cce_simd::PART_EVEN);
+            vmul(yf, bf, gate_v, m);
+            vadd(yf, yf, rf, m);
+            vcvt(yb, yf, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(yb, y_ub + c, 0, __cce_simd::PK_B32, m);
+        }
+    } else {
+        vector_f32 sq0, sq1;
+        vbr(sq0, 0.0f);
+        vbr(sq1, 0.0f);
+        const int pair_end = (hs / 128) * 128;
+#pragma unroll 1
+        for (int c = 0; c < pair_end; c += 128) {
+            vector_bf16 bb0, rb0, yb0, bb1, rb1, yb1;
+            vector_f32 bf0, rf0, yf0, yr0, bf1, rf1, yf1, yr1;
+            vlds(bb0, blk_ub + c, 0, __cce_simd::UNPK_B16);
+            vlds(rb0, res_ub + c, 0, __cce_simd::UNPK_B16);
+            vlds(bb1, blk_ub + c + 64, 0, __cce_simd::UNPK_B16);
+            vlds(rb1, res_ub + c + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(bf0, bb0, m, __cce_simd::PART_EVEN);
+            vcvt(rf0, rb0, m, __cce_simd::PART_EVEN);
+            vcvt(bf1, bb1, m, __cce_simd::PART_EVEN);
+            vcvt(rf1, rb1, m, __cce_simd::PART_EVEN);
+            vmul(yf0, bf0, gate_v, m);
+            vadd(yf0, yf0, rf0, m);
+            vmul(yf1, bf1, gate_v, m);
+            vadd(yf1, yf1, rf1, m);
+            vcvt(yb0, yf0, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vcvt(yb1, yf1, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(yb0, y_ub + c, 0, __cce_simd::PK_B32, m);
+            vsts(yb1, y_ub + c + 64, 0, __cce_simd::PK_B32, m);
+            vcvt(yr0, yb0, m, __cce_simd::PART_EVEN);
+            vcvt(yr1, yb1, m, __cce_simd::PART_EVEN);
+            vmula(sq0, yr0, yr0, m);
+            vmula(sq1, yr1, yr1, m);
+        }
+        if (hs > pair_end) {
+            vector_bf16 bbt, rbt, ybt;
+            vector_f32 bft, rft, yft, yrt;
+            vlds(bbt, blk_ub + pair_end, 0, __cce_simd::UNPK_B16);
+            vlds(rbt, res_ub + pair_end, 0, __cce_simd::UNPK_B16);
+            vcvt(bft, bbt, m, __cce_simd::PART_EVEN);
+            vcvt(rft, rbt, m, __cce_simd::PART_EVEN);
+            vmul(yft, bft, gate_v, m);
+            vadd(yft, yft, rft, m);
+            vcvt(ybt, yft, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(ybt, y_ub + pair_end, 0, __cce_simd::PK_B32, m);
+            vcvt(yrt, ybt, m, __cce_simd::PART_EVEN);
+            vmula(sq0, yrt, yrt, m);
+        }
+        vadd(sq0, sq0, sq1, m);
+        vector_f32 sum_v, var_v, rstd_v, inv_hs_v, eps_v;
+        vbr(inv_hs_v, inv_hs);
+        vbr(eps_v, norm_eps);
+        vcadd(sum_v, sq0, m);
+        vmul(var_v, sum_v, inv_hs_v, m);
+        vadd(var_v, var_v, eps_v, m);
+        vsqrt(var_v, var_v, m);
+        vdiv(rstd_v, one_v, var_v, m);
+        vdup(rstd_v, rstd_v, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+        vsts(rstd_v, rstd_ub, 0, __cce_simd::NORM_B32, m);
+    }
+}
+
+__simd_vf__ inline void combine_epilogue_pass2_vf(
+    __ubuf__ bfloat16_t *y_ub,
+    __ubuf__ bfloat16_t *nw_ub,
+    __ubuf__ float *rstd_ub,
+    __ubuf__ bfloat16_t *yn_ub,
+    int hs)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 one_v, rstd_v;
+    vbr(one_v, 1.0f);
+    vlds(rstd_v, rstd_ub, 0, __cce_simd::NORM);
+#pragma unroll 1
+    for (int c = 0; c < hs; c += 64) {
+        vector_bf16 yb, nwb, ynb;
+        vector_f32 yf, nwf, ynf;
+        vlds(yb, y_ub + c, 0, __cce_simd::UNPK_B16);
+        vlds(nwb, nw_ub + c, 0, __cce_simd::UNPK_B16);
+        vcvt(yf, yb, m, __cce_simd::PART_EVEN);
+        vcvt(nwf, nwb, m, __cce_simd::PART_EVEN);
+        vadd(nwf, nwf, one_v, m);
+        vmul(ynf, yf, rstd_v, m);
+        vmul(ynf, ynf, nwf, m);
+        vcvt(ynb, ynf, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(ynb, yn_ub + c, 0, __cce_simd::PK_B32, m);
+    }
+}
+
+// ============================================================================
+// Decode HC Mix Stage 1: Split-K down GEMM (56 AIVs, 8 rows of down per tile)
+// Reads down[l_start..l_start+7, k0..k1] ONCE across all R <= 16 rows!
+// ============================================================================
+
+constexpr int kDownTL = 8;      // 8 output rows = 32B aligned in FP32
+constexpr int kDownChunk = 1024;  // 1024 BF16 = 2 KB per chunk
+
+__simd_vf__ inline void hc_down_accum_vf(
+    __ubuf__ bfloat16_t *x_ub,       // [R, chunk_len]
+    __ubuf__ bfloat16_t *w_ub,       // [TL, chunk_len]
+    __ubuf__ float *acc_ub,          // [R, TL, 64]
+    int rows,
+    int tl,
+    int chunk_len,
+    int chunk_stride,
+    int clear_acc)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    const int r_pair_end = (rows / 2) * 2;
+#pragma unroll 1
+    for (int l = 0; l < tl; ++l) {
+        __ubuf__ bfloat16_t *wl = w_ub + l * chunk_stride;
+        // Process 2 rows at a time sharing each w_ub load/vcvt!
+#pragma unroll 1
+        for (int r = 0; r < r_pair_end; r += 2) {
+            __ubuf__ bfloat16_t *xr0 = x_ub + r * chunk_stride;
+            __ubuf__ bfloat16_t *xr1 = x_ub + (r + 1) * chunk_stride;
+            __ubuf__ float *ac0 = acc_ub + (r * kDownTL + l) * 64;
+            __ubuf__ float *ac1 = acc_ub + ((r + 1) * kDownTL + l) * 64;
+            vector_f32 a00, a01, a10, a11;
+            if (clear_acc) {
+                vbr(a00, 0.0f);
+                vbr(a10, 0.0f);
+            } else {
+                vlds(a00, ac0, 0, __cce_simd::NORM);
+                vlds(a10, ac1, 0, __cce_simd::NORM);
+            }
+            vbr(a01, 0.0f);
+            vbr(a11, 0.0f);
+#pragma unroll 1
+            for (int c = 0; c < chunk_len; c += 128) {
+                vector_bf16 wb0, wb1, xb00, xb01, xb10, xb11;
+                vector_f32 wf0, wf1, xf00, xf01, xf10, xf11;
+                vlds(wb0, wl + c, 0, __cce_simd::UNPK_B16);
+                vlds(wb1, wl + c + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(wf0, wb0, m, __cce_simd::PART_EVEN);
+                vcvt(wf1, wb1, m, __cce_simd::PART_EVEN);
+                vlds(xb00, xr0 + c, 0, __cce_simd::UNPK_B16);
+                vlds(xb01, xr0 + c + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(xf00, xb00, m, __cce_simd::PART_EVEN);
+                vcvt(xf01, xb01, m, __cce_simd::PART_EVEN);
+                vmula(a00, xf00, wf0, m);
+                vmula(a01, xf01, wf1, m);
+                vlds(xb10, xr1 + c, 0, __cce_simd::UNPK_B16);
+                vlds(xb11, xr1 + c + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(xf10, xb10, m, __cce_simd::PART_EVEN);
+                vcvt(xf11, xb11, m, __cce_simd::PART_EVEN);
+                vmula(a10, xf10, wf0, m);
+                vmula(a11, xf11, wf1, m);
+            }
+            vadd(a00, a00, a01, m);
+            vadd(a10, a10, a11, m);
+            vsts(a00, ac0, 0, __cce_simd::NORM_B32, m);
+            vsts(a10, ac1, 0, __cce_simd::NORM_B32, m);
+        }
+        if (rows > r_pair_end) {
+            const int r = r_pair_end;
+            __ubuf__ bfloat16_t *xr = x_ub + r * chunk_stride;
+            __ubuf__ float *ac = acc_ub + (r * kDownTL + l) * 64;
+            vector_f32 a0, a1;
+            if (clear_acc) {
+                vbr(a0, 0.0f);
+            } else {
+                vlds(a0, ac, 0, __cce_simd::NORM);
+            }
+            vbr(a1, 0.0f);
+#pragma unroll 1
+            for (int c = 0; c < chunk_len; c += 128) {
+                vector_bf16 xb0, wb0, xb1, wb1;
+                vector_f32 xf0, wf0, xf1, wf1;
+                vlds(xb0, xr + c, 0, __cce_simd::UNPK_B16);
+                vlds(wb0, wl + c, 0, __cce_simd::UNPK_B16);
+                vlds(xb1, xr + c + 64, 0, __cce_simd::UNPK_B16);
+                vlds(wb1, wl + c + 64, 0, __cce_simd::UNPK_B16);
+                vcvt(xf0, xb0, m, __cce_simd::PART_EVEN);
+                vcvt(wf0, wb0, m, __cce_simd::PART_EVEN);
+                vcvt(xf1, xb1, m, __cce_simd::PART_EVEN);
+                vcvt(wf1, wb1, m, __cce_simd::PART_EVEN);
+                vmula(a0, xf0, wf0, m);
+                vmula(a1, xf1, wf1, m);
+            }
+            vadd(a0, a0, a1, m);
+            vsts(a0, ac, 0, __cce_simd::NORM_B32, m);
+        }
+    }
+}
+
+__simd_vf__ inline void hc_down_reduce_vf(
+    __ubuf__ float *acc_ub,  // [R, kDownTL, 64]
+    __ubuf__ float *out_ub,  // [R, kDownTL]
+    int rows,
+    int tl)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+#pragma unroll 1
+    for (int r = 0; r < rows; ++r) {
+#pragma unroll 1
+        for (int l = 0; l < tl; ++l) {
+            vector_f32 a, s;
+            vlds(a, acc_ub + (r * kDownTL + l) * 64, 0, __cce_simd::NORM);
+            vcadd(s, a, m);
+            vsts(s, out_ub + r * kDownTL + l, 0, __cce_simd::ONEPT_B32, m);
+        }
+    }
+}
+
+// ============================================================================
+// Decode HC Mix Stage 2: Fold Split-K partials -> SiLU/hc -> Up GEMM + Sigmoid Mix
+// ============================================================================
+
+constexpr int kUpTC = 32;  // 32 cols = 64B = 2x32B UB blocks (64 tiles for hs=2048 -> 56 AIVs saturated!)
+
+__simd_vf__ inline void hc_fold_silu_vf(
+    __ubuf__ float *part_ub,      // [split_k, R, L]
+    __ubuf__ bfloat16_t *act_ub,  // [R, L]
+    int split_k,
+    int rows,
+    int lowrank,
+    float inv_hc)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 inv_hc_v, neg_one, one_v;
+    vbr(inv_hc_v, inv_hc);
+    vbr(neg_one, -1.0f);
+    vbr(one_v, 1.0f);
+    const int rl = rows * lowrank;
+#pragma unroll 1
+    for (int i = 0; i < rl; i += 64) {
+        vector_f32 sum;
+        vlds(sum, part_ub + i, 0, __cce_simd::NORM);
+#pragma unroll 1
+        for (int s = 1; s < split_k; ++s) {
+            vector_f32 ps;
+            vlds(ps, part_ub + s * rl + i, 0, __cce_simd::NORM);
+            vadd(sum, sum, ps, m);
+        }
+        vector_f32 q, nq, denom, act;
+        vmul(q, sum, inv_hc_v, m);
+        vmul(nq, q, neg_one, m);
+        vexp(denom, nq, m);
+        vadd(denom, denom, one_v, m);
+        vdiv(act, q, denom, m);
+        vector_bf16 ab;
+        vcvt(ab, act, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(ab, act_ub + i, 0, __cce_simd::PK_B32, m);
+    }
+}
+
+__simd_vf__ inline void hc_up_logits_vf(
+    __ubuf__ bfloat16_t *act_ub,  // [R, L]
+    __ubuf__ bfloat16_t *up_ub,   // [TC, L]
+    __ubuf__ float *logit_ub,     // [R, 64] (first TC lanes used)
+    int rows,
+    int lowrank)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    if (lowrank == 256) {
+        // Outer loop over c: load up_ub[c, 0..255] ONCE and reuse across all rows!
+#pragma unroll 1
+        for (int c = 0; c < kUpTC; ++c) {
+            __ubuf__ bfloat16_t *uc = up_ub + c * 256;
+            vector_bf16 ub0, ub1, ub2, ub3;
+            vector_f32 u0, u1, u2, u3;
+            vlds(ub0, uc + 0, 0, __cce_simd::UNPK_B16);
+            vlds(ub1, uc + 64, 0, __cce_simd::UNPK_B16);
+            vlds(ub2, uc + 128, 0, __cce_simd::UNPK_B16);
+            vlds(ub3, uc + 192, 0, __cce_simd::UNPK_B16);
+            vcvt(u0, ub0, m64, __cce_simd::PART_EVEN);
+            vcvt(u1, ub1, m64, __cce_simd::PART_EVEN);
+            vcvt(u2, ub2, m64, __cce_simd::PART_EVEN);
+            vcvt(u3, ub3, m64, __cce_simd::PART_EVEN);
+#pragma unroll 1
+            for (int r = 0; r < rows; ++r) {
+                __ubuf__ bfloat16_t *ar = act_ub + r * 256;
+                vector_bf16 ab0, ab1, ab2, ab3;
+                vector_f32 a0, a1, a2, a3, s0, s1;
+                vlds(ab0, ar + 0, 0, __cce_simd::UNPK_B16);
+                vlds(ab1, ar + 64, 0, __cce_simd::UNPK_B16);
+                vlds(ab2, ar + 128, 0, __cce_simd::UNPK_B16);
+                vlds(ab3, ar + 192, 0, __cce_simd::UNPK_B16);
+                vcvt(a0, ab0, m64, __cce_simd::PART_EVEN);
+                vcvt(a1, ab1, m64, __cce_simd::PART_EVEN);
+                vcvt(a2, ab2, m64, __cce_simd::PART_EVEN);
+                vcvt(a3, ab3, m64, __cce_simd::PART_EVEN);
+                vmul(s0, a0, u0, m64);
+                vmul(s1, a1, u1, m64);
+                vmula(s0, a2, u2, m64);
+                vmula(s1, a3, u3, m64);
+                vadd(s0, s0, s1, m64);
+                vcadd(s0, s0, m64);
+                vsts(s0, logit_ub + r * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+            }
+        }
+    } else {
+#pragma unroll 1
+        for (int r = 0; r < rows; ++r) {
+            __ubuf__ bfloat16_t *ar = act_ub + r * lowrank;
+#pragma unroll 1
+            for (int c = 0; c < kUpTC; ++c) {
+                __ubuf__ bfloat16_t *uc = up_ub + c * lowrank;
+                vector_f32 s0;
+                vbr(s0, 0.0f);
+#pragma unroll 1
+                for (int k = 0; k < lowrank; k += 64) {
+                    vector_bf16 ab, ub;
+                    vector_f32 af, uf;
+                    vlds(ab, ar + k, 0, __cce_simd::UNPK_B16);
+                    vlds(ub, uc + k, 0, __cce_simd::UNPK_B16);
+                    vcvt(af, ab, m64, __cce_simd::PART_EVEN);
+                    vcvt(uf, ub, m64, __cce_simd::PART_EVEN);
+                    vmula(s0, af, uf, m64);
+                }
+                vcadd(s0, s0, m64);
+                vsts(s0, logit_ub + r * 64 + c, 0, __cce_simd::ONEPT_B32, m64);
+            }
+        }
+    }
+}
+
+__simd_vf__ inline void hc_up_mix_vf(
+    __ubuf__ float *logit_ub,     // [R, 64]
+    __ubuf__ bfloat16_t *x_ub,    // [R, TC]
+    __ubuf__ float *acc_ub,       // [R, 64]
+    int rows,
+    int clear_acc)
+{
+    vector_bool m32 = pset_b32(__cce_simd::PAT_VL32);
+    vector_f32 one_v, neg_one;
+    vbr(one_v, 1.0f);
+    vbr(neg_one, -1.0f);
+#pragma unroll 1
+    for (int r = 0; r < rows; ++r) {
+        vector_f32 lv, nlv, sig, xf, av;
+        vector_bf16 xb;
+        vlds(lv, logit_ub + r * 64, 0, __cce_simd::NORM);
+        vlds(xb, x_ub + r * kUpTC, 0, __cce_simd::UNPK_B16);
+        vcvt(xf, xb, m32, __cce_simd::PART_EVEN);
+        vmul(nlv, lv, neg_one, m32);
+        vexp(sig, nlv, m32);
+        vadd(sig, sig, one_v, m32);
+        vdiv(sig, one_v, sig, m32);
+        if (clear_acc) {
+            vmul(av, xf, sig, m32);
+        } else {
+            vlds(av, acc_ub + r * 64, 0, __cce_simd::NORM);
+            vmula(av, xf, sig, m32);
+        }
+        vsts(av, acc_ub + r * 64, 0, __cce_simd::NORM_B32, m32);
+    }
+}
+
+__simd_vf__ inline void hc_up_finalize_vf(
+    __ubuf__ float *acc_ub,       // [R, 64]
+    __ubuf__ bfloat16_t *out_ub,  // [R, 32]
+    int rows,
+    float inv_hc)
+{
+    vector_bool m32 = pset_b32(__cce_simd::PAT_VL32);
+    vector_f32 inv_hc_v;
+    vbr(inv_hc_v, inv_hc);
+#pragma unroll 1
+    for (int r = 0; r < rows; ++r) {
+        vector_f32 av;
+        vector_bf16 ob;
+        vlds(av, acc_ub + r * 64, 0, __cce_simd::NORM);
+        vmul(av, av, inv_hc_v, m32);
+        vcvt(ob, av, m32, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(ob, out_ub + r * kUpTC, 0, __cce_simd::PK_B32, m32);
+    }
+}
+
+__simd_vf__ inline void silu_scaled_tile_vf(
+    __ubuf__ bfloat16_t *src_ub,
+    __ubuf__ bfloat16_t *dst_ub,
+    int elems,
+    float inv_hc)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 inv_hc_v, neg_one, one_v;
+    vbr(inv_hc_v, inv_hc);
+    vbr(neg_one, -1.0f);
+    vbr(one_v, 1.0f);
+#pragma unroll 1
+    for (int c = 0; c < elems; c += 64) {
+        vector_bf16 sb, db;
+        vector_f32 sf, q, nq, denom, y;
+        vlds(sb, src_ub + c, 0, __cce_simd::UNPK_B16);
+        vcvt(sf, sb, m, __cce_simd::PART_EVEN);
+        vmul(q, sf, inv_hc_v, m);
+        vmul(nq, q, neg_one, m);
+        vexp(denom, nq, m);
+        vadd(denom, denom, one_v, m);
+        vdiv(y, q, denom, m);
+        vcvt(db, y, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(db, dst_ub + c, 0, __cce_simd::PK_B32, m);
+    }
+}
+
+__simd_vf__ inline void branch_mix_accum_vf(
+    __ubuf__ bfloat16_t *x_ub,
+    __ubuf__ bfloat16_t *g_ub,
+    __ubuf__ float *acc_ub,
+    int hs,
+    int clear_acc)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 one_v, neg_one;
+    vbr(one_v, 1.0f);
+    vbr(neg_one, -1.0f);
+#pragma unroll 1
+    for (int c = 0; c < hs; c += 64) {
+        vector_bf16 xb, gb;
+        vector_f32 xf, gf, ngf, sig, av;
+        vlds(xb, x_ub + c, 0, __cce_simd::UNPK_B16);
+        vlds(gb, g_ub + c, 0, __cce_simd::UNPK_B16);
+        vcvt(xf, xb, m, __cce_simd::PART_EVEN);
+        vcvt(gf, gb, m, __cce_simd::PART_EVEN);
+        vmul(ngf, gf, neg_one, m);
+        vexp(sig, ngf, m);
+        vadd(sig, sig, one_v, m);
+        vdiv(sig, one_v, sig, m);
+        if (clear_acc) {
+            vmul(av, xf, sig, m);
+        } else {
+            vlds(av, acc_ub + c, 0, __cce_simd::NORM);
+            vmula(av, xf, sig, m);
+        }
+        vsts(av, acc_ub + c, 0, __cce_simd::NORM_B32, m);
+    }
+}
+
+__simd_vf__ inline void branch_mix_store_vf(
+    __ubuf__ float *acc_ub,
+    __ubuf__ bfloat16_t *out_ub,
+    int hs,
+    float inv_hc)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 inv_hc_v;
+    vbr(inv_hc_v, inv_hc);
+#pragma unroll 1
+    for (int c = 0; c < hs; c += 64) {
+        vector_f32 av;
+        vector_bf16 ob;
+        vlds(av, acc_ub + c, 0, __cce_simd::NORM);
+        vmul(av, av, inv_hc_v, m);
+        vcvt(ob, av, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(ob, out_ub + c, 0, __cce_simd::PK_B32, m);
+    }
+}
+
+}  // namespace
+
+// ============================================================================
+// Kernel 1: Grouped Gemma RMSNorm
+// ============================================================================
+
+extern "C" __global__ [aicore] __vector__ void grouped_gemma_rmsnorm_kernel(
+    __gm__ bfloat16_t *x_gm,
+    __gm__ bfloat16_t *w_gm,
+    __gm__ bfloat16_t *y_gm,
+    int64_t num_groups,
+    int64_t weight_groups,
+    int group_size,
+    float eps)
+{
+    const int64_t cid = get_block_idx();
+    const int64_t ncores = get_block_num();
+    const uint32_t g_bytes = static_cast<uint32_t>(group_size * 2);
+    const uint32_t slot_stride = ((g_bytes + 255u) / 256u) * 256u;  // 256B aligned
+    const float inv_d = 1.0f / static_cast<float>(group_size);
+
+    __ubuf__ bfloat16_t *x_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(0),
+        (__ubuf__ bfloat16_t *)get_imm(slot_stride),
+    };
+    __ubuf__ bfloat16_t *w_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(2 * slot_stride),
+        (__ubuf__ bfloat16_t *)get_imm(3 * slot_stride),
+    };
+    __ubuf__ bfloat16_t *y_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(4 * slot_stride),
+        (__ubuf__ bfloat16_t *)get_imm(5 * slot_stride),
+    };
+
+    const int64_t n_iters = (num_groups - cid + ncores - 1) / ncores;
+    for (int64_t it = 0; it < n_iters; ++it) {
+        const int64_t g = cid + it * ncores;
+        const int slot = static_cast<int>(it & 1);
+        const int64_t wg = g % weight_groups;
+
+        if (it >= 2) {
+            wait_flag(PIPE_V, PIPE_MTE2, slot ? EVENT_ID7 : EVENT_ID6);
+        }
+        copy_gm_to_ubuf_align_v2(x_ub[slot], x_gm + g * group_size, 0, 1, g_bytes, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(w_ub[slot], w_gm + wg * group_size, 0, 1, g_bytes, 0, 0, false, 0, 0, 0);
+        set_flag(PIPE_MTE2, PIPE_V, slot ? EVENT_ID1 : EVENT_ID0);
+        wait_flag(PIPE_MTE2, PIPE_V, slot ? EVENT_ID1 : EVENT_ID0);
+
+        if (it >= 2) {
+            wait_flag(PIPE_MTE3, PIPE_V, slot ? EVENT_ID3 : EVENT_ID2);
+        }
+        rmsnorm_group_vf(x_ub[slot], w_ub[slot], y_ub[slot], group_size, inv_d, eps);
+        if (it + 2 < n_iters) {
+            set_flag(PIPE_V, PIPE_MTE2, slot ? EVENT_ID7 : EVENT_ID6);
+        }
+
+        set_flag(PIPE_V, PIPE_MTE3, slot ? EVENT_ID5 : EVENT_ID4);
+        wait_flag(PIPE_V, PIPE_MTE3, slot ? EVENT_ID5 : EVENT_ID4);
+        copy_ubuf_to_gm_align_v2(y_gm + g * group_size, y_ub[slot], 0, 1, g_bytes, 0, 0, 0);
+        if (it + 2 < n_iters) {
+            set_flag(PIPE_MTE3, PIPE_V, slot ? EVENT_ID3 : EVENT_ID2);
+        }
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+// ============================================================================
+// Kernel 2: Fused HC Combine (+ optional next-layer Grouped Gemma RMSNorm)
+// ============================================================================
+
+extern "C" __global__ [aicore] __vector__ void hc_combine_kernel(
+    __gm__ bfloat16_t *blk_gm,
+    __gm__ bfloat16_t *res_gm,
+    __gm__ bfloat16_t *normed_gm,
+    __gm__ bfloat16_t *w_gm,
+    __gm__ bfloat16_t *nw_gm,
+    __gm__ void *gates_gm,
+    int gates_is_fp32,
+    __gm__ bfloat16_t *out_gm,
+    __gm__ bfloat16_t *out_norm_gm,
+    int rows,
+    int hc,
+    int hs,
+    float norm_eps)
+{
+    const int64_t cid = get_block_idx();
+    const int64_t ncores = get_block_num();
+    const int64_t total_tasks = static_cast<int64_t>(rows) * hc;
+    const int64_t width = static_cast<int64_t>(hc) * hs;
+    const uint32_t hs_bytes = static_cast<uint32_t>(hs * 2);
+    const uint32_t stride_b = ((hs_bytes + 255u) / 256u) * 256u;
+    const float neg_inv_hc = -1.0f / static_cast<float>(hc);
+    const float inv_hs = 1.0f / static_cast<float>(hs);
+    const bool has_norm = (nw_gm != nullptr);
+    const bool has_gates = (gates_gm != nullptr);
+
+    // UB layout (max hs=8192 -> stride_b=16KB -> 9*16KB = 144KB < 248KB):
+    //   n_ub[2], w_ub[2], blk_ub, res_ub, nw_ub, y_ub, yn_ub, dot_ub (256B)
+    __ubuf__ bfloat16_t *n_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(0),
+        (__ubuf__ bfloat16_t *)get_imm(stride_b),
+    };
+    __ubuf__ bfloat16_t *w_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(2 * stride_b),
+        (__ubuf__ bfloat16_t *)get_imm(3 * stride_b),
+    };
+    __ubuf__ bfloat16_t *blk_ub = (__ubuf__ bfloat16_t *)get_imm(4 * stride_b);
+    __ubuf__ bfloat16_t *res_ub = (__ubuf__ bfloat16_t *)get_imm(5 * stride_b);
+    __ubuf__ bfloat16_t *nw_ub = (__ubuf__ bfloat16_t *)get_imm(6 * stride_b);
+    __ubuf__ bfloat16_t *y_ub = (__ubuf__ bfloat16_t *)get_imm(7 * stride_b);
+    __ubuf__ bfloat16_t *yn_ub = (__ubuf__ bfloat16_t *)get_imm(8 * stride_b);
+    __ubuf__ float *dot_ub = (__ubuf__ float *)get_imm(9 * stride_b);
+
+    for (int64_t tid = cid; tid < total_tasks; tid += ncores) {
+        const int64_t row = tid / hc;
+        const int64_t head = tid % hc;
+        float scalar_logit = 0.0f;
+
+        if (has_gates) {
+            if (gates_is_fp32) {
+                scalar_logit = reinterpret_cast<__gm__ float *>(gates_gm)[tid];
+            } else {
+                // Convert BF16 gate scalar to FP32 via bit shift
+                uint16_t raw = reinterpret_cast<__gm__ uint16_t *>(gates_gm)[tid];
+                uint32_t bits = static_cast<uint32_t>(raw) << 16;
+                scalar_logit = *reinterpret_cast<float *>(&bits);
+            }
+        } else {
+            for (int ck = 0; ck < hc; ++ck) {
+                const int s = ck & 1;
+                if (ck >= 2) {
+                    wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+                }
+                copy_gm_to_ubuf_align_v2(
+                    n_ub[s], normed_gm + row * width + ck * hs, 0, 1, hs_bytes, 0, 0, false, 0, 0, 0);
+                copy_gm_to_ubuf_align_v2(
+                    w_ub[s], w_gm + head * width + ck * hs, 0, 1, hs_bytes, 0, 0, false, 0, 0, 0);
+                set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+                wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+
+                dot_accum_bf16_vf(n_ub[s], w_ub[s], dot_ub, hs, ck == 0 ? 1 : 0);
+                if (ck + 2 < hc) {
+                    set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+                }
+            }
+        }
+
+        // Load block[row], residual[row, head], optional norm_weight[head]
+        copy_gm_to_ubuf_align_v2(blk_ub, blk_gm + row * hs, 0, 1, hs_bytes, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(res_ub, res_gm + row * width + head * hs, 0, 1, hs_bytes, 0, 0, false, 0, 0, 0);
+        if (has_norm) {
+            copy_gm_to_ubuf_align_v2(nw_ub, nw_gm + head * hs, 0, 1, hs_bytes, 0, 0, false, 0, 0, 0);
+        }
+        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID4);
+        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID4);
+
+        if (has_norm) {
+            combine_epilogue_pass1_vf<true>(
+                dot_ub, blk_ub, res_ub, y_ub, dot_ub, hs, neg_inv_hc, inv_hs, norm_eps,
+                has_gates ? 1 : 0, scalar_logit);
+            pipe_barrier(PIPE_ALL);
+            combine_epilogue_pass2_vf(y_ub, nw_ub, dot_ub, yn_ub, hs);
+        } else {
+            combine_epilogue_pass1_vf<false>(
+                dot_ub, blk_ub, res_ub, y_ub, dot_ub, hs, neg_inv_hc, inv_hs, norm_eps,
+                has_gates ? 1 : 0, scalar_logit);
+        }
+
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID5);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID5);
+        copy_ubuf_to_gm_align_v2(out_gm + row * width + head * hs, y_ub, 0, 1, hs_bytes, 0, 0, 0);
+        if (has_norm) {
+            copy_ubuf_to_gm_align_v2(out_norm_gm + row * width + head * hs, yn_ub, 0, 1, hs_bytes, 0, 0, 0);
+        }
+        set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID6);
+        wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID6);
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+// ============================================================================
+// Kernel 3A: Decode HC Mix Stage 1 (Split-K down GEMM -> FP32 partials [split_k, R, L])
+// Requires rows <= 16, width % 128 == 0, lowrank % 8 == 0
+// ============================================================================
+
+extern "C" __global__ [aicore] __vector__ void hc_mix_down_splitk_kernel(
+    __gm__ bfloat16_t *x_gm,
+    __gm__ bfloat16_t *down_gm,
+    __gm__ float *partial_gm,
+    int rows,
+    int width,
+    int lowrank,
+    int split_k)
+{
+    const int cid = get_block_idx();
+    const int ncores = get_block_num();
+    const int n_tiles = lowrank / kDownTL;
+    const int total_tasks = n_tiles * split_k;
+    const int k_per_split = width / split_k;  // guaranteed divisible by 128
+
+    // UB layout (max rows=16, kDownChunk=1024 -> 16*2KB = 32KB per x_slot, 8*2KB = 16KB per w_slot):
+    //   x_ub[2]: 2 * 32KB = 64KB
+    //   w_ub[2]: 2 * 16KB = 32KB
+    //   acc_ub:  16 * 8 * 64 * 4B = 32KB
+    //   out_ub:  16 * 8 * 4B = 512B
+    //   Total = 129 KB < 248 KB!
+    constexpr uint32_t kXSlotBytes = 16 * kDownChunk * 2;  // 32 KB
+    constexpr uint32_t kWSlotBytes = kDownTL * kDownChunk * 2;  // 16 KB
+    constexpr uint32_t kAccOff = 2 * kXSlotBytes + 2 * kWSlotBytes;  // 96 KB
+    constexpr uint32_t kOutOff = kAccOff + 16 * kDownTL * 64 * 4;    // 128 KB
+
+    __ubuf__ bfloat16_t *x_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(0),
+        (__ubuf__ bfloat16_t *)get_imm(kXSlotBytes),
+    };
+    __ubuf__ bfloat16_t *w_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(2 * kXSlotBytes),
+        (__ubuf__ bfloat16_t *)get_imm(2 * kXSlotBytes + kWSlotBytes),
+    };
+    __ubuf__ float *acc_ub = (__ubuf__ float *)get_imm(kAccOff);
+    __ubuf__ float *out_ub = (__ubuf__ float *)get_imm(kOutOff);
+
+    for (int tid = cid; tid < total_tasks; tid += ncores) {
+        const int sk = tid / n_tiles;
+        const int nt = tid % n_tiles;
+        const int l0 = nt * kDownTL;
+        const int k0 = sk * k_per_split;
+        const int num_chunks = (k_per_split + kDownChunk - 1) / kDownChunk;
+
+        for (int ck = 0; ck < num_chunks; ++ck) {
+            const int s = ck & 1;
+            const int kc = k0 + ck * kDownChunk;
+            const int cur_k = (k_per_split - ck * kDownChunk) < kDownChunk
+                                  ? (k_per_split - ck * kDownChunk)
+                                  : kDownChunk;
+            const uint32_t cur_bytes = static_cast<uint32_t>(cur_k * 2);
+
+            if (ck >= 2) {
+                wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+            }
+            for (int r = 0; r < rows; ++r) {
+                copy_gm_to_ubuf_align_v2(
+                    x_ub[s] + r * kDownChunk, x_gm + static_cast<int64_t>(r) * width + kc,
+                    0, 1, cur_bytes, 0, 0, false, 0, 0, 0);
+            }
+            for (int l = 0; l < kDownTL; ++l) {
+                copy_gm_to_ubuf_align_v2(
+                    w_ub[s] + l * kDownChunk, down_gm + static_cast<int64_t>(l0 + l) * width + kc,
+                    0, 1, cur_bytes, 0, 0, false, 0, 0, 0);
+            }
+            set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+            wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+
+            hc_down_accum_vf(x_ub[s], w_ub[s], acc_ub, rows, kDownTL, cur_k, kDownChunk, ck == 0 ? 1 : 0);
+            if (ck + 2 < num_chunks) {
+                set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+            }
+        }
+
+        hc_down_reduce_vf(acc_ub, out_ub, rows, kDownTL);
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID4);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID4);
+        for (int r = 0; r < rows; ++r) {
+            copy_ubuf_to_gm_align_v2(
+                partial_gm + (static_cast<int64_t>(sk) * rows + r) * lowrank + l0,
+                out_ub + r * kDownTL,
+                0, 1, kDownTL * 4, 0, 0, 0);
+        }
+        set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+        wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+// ============================================================================
+// Kernel 3B: Decode HC Mix Stage 2 (Fold Split-K -> SiLU/hc -> Up GEMM + Sigmoid Mix)
+// Requires rows <= 16, hs % 32 == 0, lowrank % 64 == 0, lowrank <= 512, split_k <= 4
+// ============================================================================
+
+extern "C" __global__ [aicore] __vector__ void hc_mix_up_fold_kernel(
+    __gm__ float *partial_gm,
+    __gm__ bfloat16_t *up_gm,
+    __gm__ bfloat16_t *x_gm,
+    __gm__ bfloat16_t *out_gm,
+    int rows,
+    int hc,
+    int hs,
+    int lowrank,
+    int split_k)
+{
+    const int cid = get_block_idx();
+    const int ncores = get_block_num();
+    const int c_tiles = hs / kUpTC;
+    const int64_t width = static_cast<int64_t>(hc) * hs;
+    const float inv_hc = 1.0f / static_cast<float>(hc);
+
+    // UB layout (max rows=16, lowrank=512, split_k=4):
+    //   act_ub:   16 * 512 * 2B = 16 KB
+    //   up_ub[2]: 2 * 32 * 512 * 2B = 64 KB
+    //   x_ub[2]:  2 * 16 * 32 * 2B = 2 KB
+    //   acc_ub:   16 * 64 * 4B = 4 KB
+    //   out_ub:   16 * 32 * 2B = 1 KB
+    //   logit_ub: 16 * 64 * 4B = 4 KB
+    //   part_ub:  4 * 16 * 512 * 4B = 128 KB (only used at prologue!)
+    //   Total = 222 KB < 248 KB!
+    constexpr uint32_t kActOff = 0;
+    constexpr uint32_t kUp0Off = 16 * 1024;
+    constexpr uint32_t kUp1Off = 48 * 1024;
+    constexpr uint32_t kX0Off = 80 * 1024;
+    constexpr uint32_t kX1Off = 82 * 1024;
+    constexpr uint32_t kAccOff = 84 * 1024;
+    constexpr uint32_t kOutOff = 88 * 1024;
+    constexpr uint32_t kLogitOff = 90 * 1024;
+    constexpr uint32_t kPartOff = 94 * 1024;
+
+    __ubuf__ bfloat16_t *act_ub = (__ubuf__ bfloat16_t *)get_imm(kActOff);
+    __ubuf__ bfloat16_t *up_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(kUp0Off),
+        (__ubuf__ bfloat16_t *)get_imm(kUp1Off),
+    };
+    __ubuf__ bfloat16_t *x_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(kX0Off),
+        (__ubuf__ bfloat16_t *)get_imm(kX1Off),
+    };
+    __ubuf__ float *acc_ub = (__ubuf__ float *)get_imm(kAccOff);
+    __ubuf__ bfloat16_t *out_ub = (__ubuf__ bfloat16_t *)get_imm(kOutOff);
+    __ubuf__ float *logit_ub = (__ubuf__ float *)get_imm(kLogitOff);
+    __ubuf__ float *part_ub = (__ubuf__ float *)get_imm(kPartOff);
+
+    // Prologue: load tiny [split_k, R, L] partials from L2 once, fold & compute act_ub[R, L]
+    const uint32_t part_bytes = static_cast<uint32_t>(split_k * rows * lowrank * 4);
+    copy_gm_to_ubuf_align_v2(part_ub, partial_gm, 0, 1, part_bytes, 0, 0, false, 0, 0, 0);
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID6);
+    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID6);
+    hc_fold_silu_vf(part_ub, act_ub, split_k, rows, lowrank, inv_hc);
+    pipe_barrier(PIPE_ALL);
+
+    const uint32_t up_tile_bytes = static_cast<uint32_t>(kUpTC * lowrank * 2);
+    const uint32_t x_row_bytes = static_cast<uint32_t>(kUpTC * 2);
+
+    for (int tid = cid; tid < c_tiles; tid += ncores) {
+        const int c0 = tid * kUpTC;
+        for (int h = 0; h < hc; ++h) {
+            const int s = h & 1;
+            if (h >= 2) {
+                wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+            }
+            copy_gm_to_ubuf_align_v2(
+                up_ub[s], up_gm + (static_cast<int64_t>(h) * hs + c0) * lowrank,
+                0, 1, up_tile_bytes, 0, 0, false, 0, 0, 0);
+            for (int r = 0; r < rows; ++r) {
+                copy_gm_to_ubuf_align_v2(
+                    x_ub[s] + r * kUpTC, x_gm + static_cast<int64_t>(r) * width + h * hs + c0,
+                    0, 1, x_row_bytes, 0, 0, false, 0, 0, 0);
+            }
+            set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+            wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+
+            hc_up_logits_vf(act_ub, up_ub[s], logit_ub, rows, lowrank);
+            pipe_barrier(PIPE_ALL);
+            hc_up_mix_vf(logit_ub, x_ub[s], acc_ub, rows, h == 0 ? 1 : 0);
+            if (h + 2 < hc) {
+                set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+            }
+        }
+        hc_up_finalize_vf(acc_ub, out_ub, rows, inv_hc);
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID4);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID4);
+        for (int r = 0; r < rows; ++r) {
+            copy_ubuf_to_gm_align_v2(
+                out_gm + static_cast<int64_t>(r) * hs + c0, out_ub + r * kUpTC,
+                0, 1, x_row_bytes, 0, 0, 0);
+        }
+        set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+        wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+// ============================================================================
+// Kernel 3C & 3D: Prefill HC Mix epilogues (silu_scaled & branch_mix)
+// ============================================================================
+
+extern "C" __global__ [aicore] __vector__ void hc_silu_scaled_kernel(
+    __gm__ bfloat16_t *src_gm,
+    __gm__ bfloat16_t *dst_gm,
+    int64_t numel,
+    float inv_hc)
+{
+    constexpr int kTile = 4096;  // 8 KB
+    const int64_t cid = get_block_idx();
+    const int64_t ncores = get_block_num();
+    const int64_t total_vec = (numel + 63) / 64;
+    const int64_t per_core_v = (total_vec + ncores - 1) / ncores;
+    const int64_t start = cid * per_core_v * 64;
+    if (start >= numel) {
+        return;
+    }
+    const int64_t end = (start + per_core_v * 64) < numel ? (start + per_core_v * 64) : numel;
+    const int64_t count = end - start;
+
+    __ubuf__ bfloat16_t *in_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(0),
+        (__ubuf__ bfloat16_t *)get_imm(kTile * 2),
+    };
+    __ubuf__ bfloat16_t *out_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(2 * kTile * 2),
+        (__ubuf__ bfloat16_t *)get_imm(3 * kTile * 2),
+    };
+
+    const int64_t n_tiles = (count + kTile - 1) / kTile;
+    for (int64_t t = 0; t < n_tiles; ++t) {
+        const int s = static_cast<int>(t & 1);
+        const int64_t off = start + t * kTile;
+        const int cur = static_cast<int>((count - t * kTile) < kTile ? (count - t * kTile) : kTile);
+        const int cur_pad = ((cur + 63) / 64) * 64;
+        const uint32_t cur_bytes = static_cast<uint32_t>(cur * 2);
+
+        if (t >= 2) {
+            wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
+        }
+        copy_gm_to_ubuf_align_v2(in_ub[s], src_gm + off, 0, 1, cur_bytes, 0, 0, false, 0, 0, 0);
+        set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+        wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+
+        if (t >= 2) {
+            wait_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID3 : EVENT_ID2);
+        }
+        silu_scaled_tile_vf(in_ub[s], out_ub[s], cur_pad, inv_hc);
+        if (t + 2 < n_tiles) {
+            set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID7 : EVENT_ID6);
+        }
+
+        set_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
+        wait_flag(PIPE_V, PIPE_MTE3, s ? EVENT_ID5 : EVENT_ID4);
+        copy_ubuf_to_gm_align_v2(dst_gm + off, out_ub[s], 0, 1, cur_bytes, 0, 0, 0);
+        if (t + 2 < n_tiles) {
+            set_flag(PIPE_MTE3, PIPE_V, s ? EVENT_ID3 : EVENT_ID2);
+        }
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+extern "C" __global__ [aicore] __vector__ void hc_branch_mix_kernel(
+    __gm__ bfloat16_t *x_gm,
+    __gm__ bfloat16_t *g_gm,
+    __gm__ bfloat16_t *out_gm,
+    int rows,
+    int hc,
+    int hs)
+{
+    // Tile along hs in 256-elem (512B) chunks so even bs=1..4 saturates 8..32+ AIVs!
+    constexpr int kTileC = 256;
+    const int tile_c = (hs >= kTileC && (hs % kTileC) == 0) ? kTileC : hs;
+    const int c_tiles = hs / tile_c;
+    const int64_t total_tasks = static_cast<int64_t>(rows) * c_tiles;
+    const int64_t cid = get_block_idx();
+    const int64_t ncores = get_block_num();
+    const int64_t width = static_cast<int64_t>(hc) * hs;
+    const uint32_t tile_bytes = static_cast<uint32_t>(tile_c * 2);
+    const uint32_t stride_b = ((tile_bytes + 255u) / 256u) * 256u;
+    const float inv_hc = 1.0f / static_cast<float>(hc);
+
+    __ubuf__ bfloat16_t *x_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(0),
+        (__ubuf__ bfloat16_t *)get_imm(stride_b),
+    };
+    __ubuf__ bfloat16_t *g_ub[2] = {
+        (__ubuf__ bfloat16_t *)get_imm(2 * stride_b),
+        (__ubuf__ bfloat16_t *)get_imm(3 * stride_b),
+    };
+    __ubuf__ bfloat16_t *out_ub = (__ubuf__ bfloat16_t *)get_imm(4 * stride_b);
+    __ubuf__ float *acc_ub = (__ubuf__ float *)get_imm(5 * stride_b);
+
+    for (int64_t tid = cid; tid < total_tasks; tid += ncores) {
+        const int64_t r = tid / c_tiles;
+        const int64_t c0 = (tid % c_tiles) * tile_c;
+        for (int h = 0; h < hc; ++h) {
+            const int s = h & 1;
+            if (h >= 2) {
+                wait_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+            }
+            copy_gm_to_ubuf_align_v2(
+                x_ub[s], x_gm + r * width + h * hs + c0, 0, 1, tile_bytes, 0, 0, false, 0, 0, 0);
+            copy_gm_to_ubuf_align_v2(
+                g_ub[s], g_gm + r * width + h * hs + c0, 0, 1, tile_bytes, 0, 0, false, 0, 0, 0);
+            set_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+            wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+
+            branch_mix_accum_vf(x_ub[s], g_ub[s], acc_ub, tile_c, h == 0 ? 1 : 0);
+            if (h + 2 < hc) {
+                set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID3 : EVENT_ID2);
+            }
+        }
+        branch_mix_store_vf(acc_ub, out_ub, tile_c, inv_hc);
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID4);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID4);
+        copy_ubuf_to_gm_align_v2(out_gm + r * hs + c0, out_ub, 0, 1, tile_bytes, 0, 0, 0);
+        set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+        wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID5);
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+// ============================================================================
+// C Launchers
+// ============================================================================
+
+extern "C" aclError cce_launch_grouped_gemma_rmsnorm(
+    const void *x,
+    const void *weight,
+    void *out,
+    int64_t num_groups,
+    int64_t weight_groups,
+    int group_size,
+    float eps,
+    aclrtStream stream)
+{
+    if (num_groups <= 0) {
+        return ACL_SUCCESS;
+    }
+    uint32_t grid = static_cast<uint32_t>(num_groups < kMaxCores ? num_groups : kMaxCores);
+    grouped_gemma_rmsnorm_kernel<<<grid, nullptr, stream>>>(
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(x)),
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(weight)),
+        reinterpret_cast<bfloat16_t *>(out),
+        num_groups,
+        weight_groups,
+        group_size,
+        eps);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}
+
+extern "C" aclError cce_launch_hc_combine(
+    const void *block,
+    const void *residual,
+    const void *normed,
+    const void *weight,
+    const void *norm_weight,
+    const void *precomputed_gates,
+    int gates_is_fp32,
+    void *out,
+    void *out_normed,
+    int rows,
+    int hc,
+    int hs,
+    float norm_eps,
+    aclrtStream stream)
+{
+    const int64_t total = static_cast<int64_t>(rows) * hc;
+    if (total <= 0) {
+        return ACL_SUCCESS;
+    }
+    uint32_t grid = static_cast<uint32_t>(total < kMaxCores ? total : kMaxCores);
+    hc_combine_kernel<<<grid, nullptr, stream>>>(
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(block)),
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(residual)),
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(normed)),
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(weight)),
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(norm_weight)),
+        const_cast<void *>(precomputed_gates),
+        gates_is_fp32,
+        reinterpret_cast<bfloat16_t *>(out),
+        reinterpret_cast<bfloat16_t *>(out_normed),
+        rows,
+        hc,
+        hs,
+        norm_eps);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}
+
+extern "C" aclError cce_launch_hc_mix_decode(
+    const void *x,
+    const void *down,
+    const void *up,
+    void *partial_buf,
+    void *out,
+    int rows,
+    int hc,
+    int hs,
+    int lowrank,
+    int split_k,
+    aclrtStream stream)
+{
+    if (rows <= 0) {
+        return ACL_SUCCESS;
+    }
+    const int width = hc * hs;
+    const int down_tasks = (lowrank / kDownTL) * split_k;
+    uint32_t grid1 = static_cast<uint32_t>(down_tasks < kMaxCores ? down_tasks : kMaxCores);
+    hc_mix_down_splitk_kernel<<<grid1, nullptr, stream>>>(
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(x)),
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(down)),
+        reinterpret_cast<float *>(partial_buf),
+        rows,
+        width,
+        lowrank,
+        split_k);
+    aclError err = aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+    if (err != ACL_SUCCESS) {
+        return err;
+    }
+    const int up_tasks = hs / kUpTC;
+    uint32_t grid2 = static_cast<uint32_t>(up_tasks < kMaxCores ? up_tasks : kMaxCores);
+    hc_mix_up_fold_kernel<<<grid2, nullptr, stream>>>(
+        reinterpret_cast<float *>(partial_buf),
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(up)),
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(x)),
+        reinterpret_cast<bfloat16_t *>(out),
+        rows,
+        hc,
+        hs,
+        lowrank,
+        split_k);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}
+
+extern "C" aclError cce_launch_hc_silu_scaled(
+    const void *low,
+    void *out,
+    int64_t numel,
+    float inv_hc,
+    aclrtStream stream)
+{
+    if (numel <= 0) {
+        return ACL_SUCCESS;
+    }
+    int64_t tiles = (numel + 63) / 64;
+    uint32_t grid = static_cast<uint32_t>(tiles < kMaxCores ? tiles : kMaxCores);
+    hc_silu_scaled_kernel<<<grid, nullptr, stream>>>(
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(low)),
+        reinterpret_cast<bfloat16_t *>(out),
+        numel,
+        inv_hc);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}
+
+extern "C" aclError cce_launch_hc_branch_mix(
+    const void *x,
+    const void *gate_logits,
+    void *out,
+    int rows,
+    int hc,
+    int hs,
+    aclrtStream stream)
+{
+    if (rows <= 0) {
+        return ACL_SUCCESS;
+    }
+    const int tile_c = (hs >= 256 && (hs % 256) == 0) ? 256 : hs;
+    const int64_t total_tasks = static_cast<int64_t>(rows) * (hs / tile_c);
+    uint32_t grid = static_cast<uint32_t>(total_tasks < kMaxCores ? total_tasks : kMaxCores);
+    hc_branch_mix_kernel<<<grid, nullptr, stream>>>(
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(x)),
+        const_cast<bfloat16_t *>(reinterpret_cast<const bfloat16_t *>(gate_logits)),
+        reinterpret_cast<bfloat16_t *>(out),
+        rows,
+        hc,
+        hs);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}
