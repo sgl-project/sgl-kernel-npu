@@ -31,5 +31,15 @@ def _torch_native_impl(input):
 
 @register_operator("norm.l1_norm")
 def l1_norm(input, *, impl="auto"):
-    """Use the original Triton implementation by default, or the PyTorch reference."""
+    """Divide each row by its signed sum computed in FP32.
+
+    Args:
+        input: A 2-D FP32, FP16, or BF16 tensor of shape [B, H] with H > 0.
+            Triton requires a contiguous NPU tensor.
+        impl: "auto" (default) selects Triton. Pass "triton" or "torch_native"
+            to select an implementation explicitly.
+
+    Returns:
+        An FP32 tensor of shape [B, H]. Zero row sums can produce NaN or Inf.
+    """
     return get_impl_by_name("norm.l1_norm", impl)(input)
