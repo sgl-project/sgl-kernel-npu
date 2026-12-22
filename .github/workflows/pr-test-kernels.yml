@@ -143,7 +143,15 @@ jobs:
                   if not raw_path:
                       continue
                   path = os.fsdecode(raw_path)
-                  if path.startswith(("csrc/deepep/", "tests/python/sgl_kernel_npu/")):
+                  # CPU tests in a mixed PR must not expand its device test selection.
+                  if path.startswith((
+                      "csrc/deepep/",
+                      "tests/python/sgl_kernel_npu/",
+                      "tests/python/build_framework/",
+                  )) or path in {
+                      ".github/workflows/pr-test-build-framework.yml",
+                      ".github/scripts/third_party_refresh_targets.py",
+                  }:
                       continue
                   group = next(
                       (group for group, directory in directories.items()
