@@ -8,7 +8,9 @@ TND 输入为连续的 BF16 Q/K [T, Hq, 128] 和 V [T, Hv, 128]。Hv 必须是 H
 
 返回 BF16 输出、可选 FP32 最终状态 [B, Hv, 128, 128] 和可选 BF16 分块入口状态。未请求的状态为 None。TND 下第 i 条序列第 j 块的状态索引为 `cu_seqlens[i] // 64 + i + j`，均从零开始。不要读取未使用的槽位。
 
-目标环境为 Ascend 950、CANN 9.2.0 和 `cannbot-dsl==0.8.5`。0.8.0 缺少 `from_tensor` 和 `cube_fill_l1_zero`。
+CANN 9.2.0 和 9.3.0 构建配置仅在 ARCH35 上打包 FlashKDA。
+
+在 Ascend 950 上，需单独执行 `pip install cannbot-dsl==0.8.5` 安装 DSL 运行时。0.8.0 缺少 `from_tensor` 和 `cube_fill_l1_zero`。
 
 ```python
 from sgl_kernel_npu.operators.attention.kda import flash_kda

@@ -115,9 +115,7 @@ def _launch(inputs, spec, template, core_num, options):
         else initial.new_empty(v_view.shape[:-1]).unsqueeze(-1)
     )
     matrix = q.new_empty(
-        (1, 1, 1, dsl.CHUNK_SIZE)
-        if persistent
-        else (1, heads, tokens, dsl.CHUNK_SIZE)
+        (1, 1, 1, dsl.CHUNK_SIZE) if persistent else (1, heads, tokens, dsl.CHUNK_SIZE)
     )
     capacity = staged._tnd_state_chunk_capacity(tokens, batch)
     shape = (capacity, heads, dim, dim)

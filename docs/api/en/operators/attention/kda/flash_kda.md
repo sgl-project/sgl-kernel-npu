@@ -8,7 +8,9 @@ For packed TND, pass contiguous BF16 Q/K [T, Hq, 128] and V [T, Hv, 128], where 
 
 Returns BF16 output, optional FP32 final state [B, Hv, 128, 128], and optional BF16 chunk entry states. Disabled state outputs are None. For sequence i and zero-based chunk j, the TND state index is `cu_seqlens[i] // 64 + i + j`. Ignore unused slots.
 
-Target environment is Ascend 950 with CANN 9.2.0 and `cannbot-dsl==0.8.5`. Version 0.8.0 lacks `from_tensor` and `cube_fill_l1_zero`.
+The CANN 9.2.0 and 9.3.0 build profiles stage FlashKDA only for ARCH35.
+
+Install the DSL runtime separately with `pip install cannbot-dsl==0.8.5` on Ascend 950. Version 0.8.0 lacks `from_tensor` and `cube_fill_l1_zero`.
 
 ```python
 from sgl_kernel_npu.operators.attention.kda import flash_kda

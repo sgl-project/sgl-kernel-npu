@@ -31,13 +31,13 @@ def test_flash_kda_schedule(impl, tokens, chunks):
             cu, batch_size=2, nheads_qk=2, nheads_v=2, seqlens=tokens, impl=impl
         )
         assert not metadata.is_inference()
-        q, k, v, g = torch.randn(
-            4, tokens, 2, 128, device="npu", dtype=torch.bfloat16
-        )
+        q, k, v, g = torch.randn(4, tokens, 2, 128, device="npu", dtype=torch.bfloat16)
         beta = torch.randn(tokens, 2, device="npu", dtype=torch.float32)
         options = dict(
             cu_seqlens=cu,
-            initial_state=torch.randn(2, 2, 128, 128, device="npu", dtype=torch.float32),
+            initial_state=torch.randn(
+                2, 2, 128, 128, device="npu", dtype=torch.float32
+            ),
             A_log=torch.zeros(2, device="npu", dtype=torch.float32),
             output_final_state=True,
             return_intermediate_states=chunks,
@@ -73,7 +73,9 @@ def test_flash_kda_metadata_tensor_identity():
 
     require_test_impl(flash_kda_metadata, "auto")
     backend = import_module(f"{_DSL}.flash_kda")
-    host = import_module("sgl_kernel_npu.implementation.cannbot-dsl.attention.flash_kda")
+    host = import_module(
+        "sgl_kernel_npu.implementation.cannbot-dsl.attention.flash_kda"
+    )
     with torch.inference_mode(False):
         cu = torch.tensor([0, 64], dtype=torch.int32, device="npu")
         metadata = flash_kda_metadata(
@@ -103,9 +105,7 @@ def test_flash_kda_single_token():
     require_test_impl(flash_kda, "auto")
     with torch.inference_mode(False):
         cu = torch.tensor([0, 1], dtype=torch.int32, device="npu")
-    metadata = flash_kda_metadata(
-        cu, batch_size=1, nheads_qk=2, nheads_v=2, seqlens=1
-    )
+    metadata = flash_kda_metadata(cu, batch_size=1, nheads_qk=2, nheads_v=2, seqlens=1)
     q = torch.zeros(1, 2, 128, dtype=torch.bfloat16, device="npu")
     q[..., 0] = 1
     out, final, chunks = flash_kda(
