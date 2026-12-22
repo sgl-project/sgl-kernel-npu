@@ -32,13 +32,10 @@ def move_cache_dynamic_last_kernel_h_block(
     draft_stride,
     dst_layer_stride,
     dst_size_stride,
-    h_dim,
-    dim_v,
-    dim_k,
+    elements,
     num_layers,
-    H_BLOCK_SIZE: tl.constexpr,
-    BLOCK_V: tl.constexpr,  # Block size for dim_v
-    BLOCK_K: tl.constexpr,  # Block size for dim_k
+    BLOCK_SIZE: tl.constexpr,
+    ALIGNED: tl.constexpr,
 ):
     valid_id = tl.program_id(0)
 
@@ -48,10 +45,6 @@ def move_cache_dynamic_last_kernel_h_block(
     last_step_val = tl.load(last_steps_ptr + valid_id)
     if last_step_val < 0:
         return
-    h_offsets = tl.arange(0, H_BLOCK_SIZE)
-    v_offsets = tl.arange(0, BLOCK_V)
-    k_offsets = tl.arange(0, BLOCK_K)
-
     # Read the layer stride from the grid to avoid specializing on the batch size.
     for l in range(tl.program_id(1), num_layers, tl.num_programs(1)):
         src_base_addr = (
@@ -66,24 +59,14 @@ def move_cache_dynamic_last_kernel_h_block(
         )
         src_addr = src_base_addr + tl.cast(last_step_val, tl.int64) * draft_stride
 
-        # Process h dimension in blocks
-        for h_start in range(0, h_dim, H_BLOCK_SIZE):
-            h_real = h_start + h_offsets
-            h_mask = h_real < h_dim
-
-            v_mask = v_offsets < dim_v
-            k_mask = k_offsets < dim_k
-
-            mask = h_mask[:, None, None] & v_mask[None, :, None] & k_mask[None, None, :]
-
-            linear_offset = (
-                h_real[:, None, None] * dim_v * dim_k
-                + v_offsets[None, :, None] * dim_k
-                + k_offsets[None, None, :]
-            )
-
-            src_block = tl.load(src_addr + linear_offset, mask=mask, other=0)
-            tl.store(dst_base_addr + linear_offset, src_block, mask=mask)
+        for start in range(0, elements, BLOCK_SIZE):
+            offsets = start + tl.arange(0, BLOCK_SIZE)
+            if ALIGNED:
+                tl.store(dst_base_addr + offsets, tl.load(src_addr + offsets))
+            else:
+                mask = offsets < elements
+                values = tl.load(src_addr + offsets, mask=mask, other=0)
+                tl.store(dst_base_addr + offsets, values, mask=mask)
 
 
 def move_intermediate_cache(
@@ -103,7 +86,7 @@ def move_intermediate_cache(
         dst_indices_tensor: Valid destination indices tensor
         src_indices_tensor: Valid source indices tensor
         last_steps_tensor: Last steps tensor
-        h_block_size: Block size for h dimension processing
+        h_block_size: Target heads per copy tile, capped by the on-chip buffer.
     """
     L, S, D, H, V, K = intermediate_state_cache.shape
 
@@ -133,6 +116,10 @@ def move_intermediate_cache(
     layer_splits = min(L, max(1, vector_cores // num_requests))
     grid = (num_requests, layer_splits)
 
+    # GDN copies physical slot order even for a transposed destination view.
+    # Keep each contiguous tile within 64 KiB for FP32.
+    elements = H * V * K
+    block_size = min(16384, triton.next_power_of_2(h_block_size * V * K))
     move_cache_dynamic_last_kernel_h_block[grid](
         dst_cache_ptr=ssm_states,
         src_cache_ptr=intermediate_state_cache,
@@ -144,13 +131,10 @@ def move_intermediate_cache(
         draft_stride=draft_stride,
         dst_layer_stride=dst_layer_stride,
         dst_size_stride=dst_size_stride,
-        h_dim=H,
-        dim_v=V,
-        dim_k=K,
+        elements=elements,
         num_layers=L,
-        H_BLOCK_SIZE=h_block_size,  # Process 2 h elements per block
-        BLOCK_V=triton.next_power_of_2(V),  # Block size for dim_v
-        BLOCK_K=triton.next_power_of_2(K),  # Block size for dim_k
+        BLOCK_SIZE=block_size,
+        ALIGNED=elements % block_size == 0,
     )
 
     return ssm_states
@@ -208,7 +192,9 @@ def move_cache_dynamic_last_kernel_h_block_kda(
     )
     src_addr = src_base_addr + tl.cast(last_step_val, tl.int64) * draft_stride
 
-    for h_start in range(0, h_dim, H_BLOCK_SIZE):
+    for h_start in range(
+        tl.program_id(2) * H_BLOCK_SIZE, h_dim, tl.num_programs(2) * H_BLOCK_SIZE
+    ):
         h_real = h_start + h_offsets
         h_mask = h_real < h_dim
         k_mask = k_offsets < dim_k
@@ -274,11 +260,19 @@ def move_intermediate_cache_kda(
         last_steps_tensor
     ), "Source indices lengths must match"
 
-    if len(dst_indices_tensor) == 0:
+    num_requests = len(dst_indices_tensor)
+    if num_requests == 0 or L == 0 or H == 0:
         return ssm_states
 
-    # Each program copies one request's state for one layer.
-    grid = (len(dst_indices_tensor), L)
+    # Keep single-tile heads together to amortize the index loads.
+    block_v = 64
+    head_splits = 1
+    if V > block_v:
+        _, vector_cores = get_device_properties()
+        head_splits = min(
+            triton.cdiv(H, h_block_size), max(1, vector_cores // (num_requests * L))
+        )
+    grid = (num_requests, L, head_splits)
 
     move_cache_dynamic_last_kernel_h_block_kda[grid](
         dst_cache_ptr=ssm_states,
@@ -298,7 +292,7 @@ def move_intermediate_cache_kda(
         dim_v=V,
         dim_k=K,
         H_BLOCK_SIZE=h_block_size,
-        BLOCK_V=64,
+        BLOCK_V=block_v,
         BLOCK_K=triton.next_power_of_2(K),
     )
 

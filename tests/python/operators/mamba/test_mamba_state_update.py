@@ -70,6 +70,9 @@ def _check_inplace(operator, args, monitor, *, kwargs=None, exact_output=False):
 @pytest.mark.parametrize(
     "shape,kda,transposed",
     [
+        pytest.param((5, 4, 3, 3, 65, 128, 2), False, True, id="gdn-physical-tail"),
+        pytest.param((20, 2, 4, 8, 128, 128, 1), True, True, id="kda-single-request"),
+        pytest.param((5, 4, 3, 5, 65, 64, 2), True, True, id="kda-uneven-heads"),
         ((36, 229, 4, 8, 128, 128, 180), False, False),
         ((18, 100, 4, 4, 64, 64, 50), False, False),
         ((36, 229, 4, 8, 128, 128, 229), False, False),
@@ -87,7 +90,12 @@ def test_move_cache(shape, kda, transposed):
 
     # GDN and KDA verification copy layer states; KDA preserves logical V/K strides.
     op = move_intermediate_cache_kda if kda else move_intermediate_cache
-    _check_inplace(op, generate_move_data(shape, transposed), shape in perf_shape)
+    _check_inplace(
+        op,
+        generate_move_data(shape, transposed),
+        shape in perf_shape,
+        exact_output=True,
+    )
 
 
 @pytest.mark.parametrize(
