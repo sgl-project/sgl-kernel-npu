@@ -61,6 +61,14 @@ def arguments(argv=None):
         help="build the repository RUN alongside the selected third-party wheel dependencies",
     )
     parser.add_argument(
+        "--bin_deps",
+        "--bin-deps",
+        dest="bin_deps",
+        metavar="SPEC",
+        help="prefer published third-party binaries: 'all' or comma-separated "
+        "module names; unlisted modules build from source",
+    )
+    parser.add_argument(
         "--plan",
         action="store_true",
         help="print third-party build commands without building",
@@ -91,6 +99,16 @@ def arguments(argv=None):
             not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in args.third_party
         ) or len(set(args.third_party)) != len(args.third_party):
             parser.error("--third-party requires distinct, nonempty profile names")
+    if args.bin_deps is not None:
+        if args.artifact != "wheel":
+            parser.error("--bin_deps requires --artifact wheel")
+        args.bin_deps = tuple(name.strip() for name in args.bin_deps.split(","))
+        if any(
+            not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in args.bin_deps
+        ) or len(set(args.bin_deps)) != len(args.bin_deps):
+            parser.error("--bin_deps requires distinct, nonempty module names")
+        if "all" in args.bin_deps and args.bin_deps != ("all",):
+            parser.error("--bin_deps 'all' cannot be combined with module names")
     try:
         args.native_operators = parse_operators(args.ops)
     except ValueError as error:
@@ -176,7 +194,37 @@ def main(argv=None):
             native if args.overlap_native else None,
         )
     else:
-        dependencies = build_dependencies(plan) if plan else []
+        dependencies = []
+        if args.bin_deps and not plan:
+            raise ValueError("--bin_deps requires third-party dependencies to be built")
+        if plan:
+            from build_tools.cann import architecture
+            from build_tools.third_party_package import package_dependencies
+
+            bin_deps = ()
+            if args.bin_deps == ("all",):
+                bin_deps = True
+            elif args.bin_deps:
+                available = {item["name"] for item in plan}
+                unknown = [name for name in args.bin_deps if name not in available]
+                if unknown:
+                    raise ValueError(
+                        "--bin_deps names not in this build plan: "
+                        + ", ".join(unknown)
+                        + "; available: "
+                        + ", ".join(sorted(available))
+                    )
+                bin_deps = frozenset(args.bin_deps)
+
+            hardware = architecture(args.arch_version)["provider"]
+            for item in plan:
+                built = build_dependencies([item], bin_deps=bin_deps)
+                package_dependencies(
+                    built,
+                    hardware,
+                    PROJECT_ROOT / "build/third_party",
+                )
+                dependencies.extend(built)
         prepare_output()
 
     if native_build is None:
