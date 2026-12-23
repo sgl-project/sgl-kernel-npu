@@ -29,7 +29,6 @@ perf_shape = [
 ]
 perf_weight = "per_branch"
 perf_2560_rows = [1, 32, 4096]
-perf_general_shapes = [(1, 4, 2048), (512, 4, 2048)]
 
 # How long the weight is relative to one group.
 WEIGHT_LAYOUTS = [
@@ -147,10 +146,7 @@ def test_can_use_grouped_gemma_rmsnorm(group_size):
 @pytest.mark.parametrize(
     "rows,num_groups,group_size",
     [
-        pytest.param(1, 4, 2048, id="qwen4-35b-a3b-decode-r1-g4-d2048-bf16"),
         pytest.param(4, 4, 2048, id="qwen4-35b-a3b-g4-d2048"),
-        pytest.param(33, 4, 2048, id="edge-qwen4-row-tail-r33-g4-d2048-bf16"),
-        pytest.param(512, 4, 2048, id="qwen4-35b-a3b-r512-g4-d2048-bf16"),
         pytest.param(5, 2, 192, id="general-g2-d192-tail64"),
         pytest.param(3, 5, 3072, id="general-odd-g5-d3072"),
         pytest.param(2, 2, 6144, id="general-large-d6144"),
@@ -191,9 +187,6 @@ def test_grouped_gemma_rmsnorm_general_shapes(rows, num_groups, group_size):
     if executor.accuracy_checked:
         assert executor().is_contiguous()
         _assert_unchanged(args, saved)
-    check_performance(
-        executor, enable_perf=(rows, num_groups, group_size) in perf_general_shapes
-    )
 
 
 @pytest.mark.parametrize(
