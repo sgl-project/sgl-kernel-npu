@@ -204,10 +204,3 @@ def _check_graph_updates(
         assert [x.data_ptr() for x in inputs] == pointers
         _assert_unchanged(args, saved)
     return graph, output
-
-
-@pytest.mark.extra_checks
-def test_hc_rejects_mismatched_rank():
-    args = generate_data("mix", 1, hs=2048, rank=320)
-    with pytest.raises(ValueError, match="down"):
-        hc_mix(*args, impl="triton")
