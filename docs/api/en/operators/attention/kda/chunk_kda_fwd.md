@@ -42,7 +42,7 @@ Compute the fused Kimi Delta Attention (KDA) prefill pipeline with per-channel r
 | a_log | FP32 / None | [HV] | Required for in-kernel gate activation. |
 | dt_bias | FP32 / None | [HV*K] | Optional raw gate bias. |
 | initial_state | FP32 / None | [N,HV,K,V], or [N,HV,V,K] when state_v_first=True | One initial state per sequence; None starts from zero. |
-| cu_seqlens | int64 / None | [N+1] | Packed sequence boundaries, starting at 0 and ending at T; nondecreasing, N <= 1024. Production packed inputs use B=1. |
+| cu_seqlens | int64 / None | [N+1] | Packed sequence boundaries on device or CPU, starting at 0 and ending at T; nondecreasing, N <= 1024. CPU tensors skip D2H syncs and cache their device copy by storage/version. Production packed inputs use B=1. |
 | chunk_indices | int64 / None | [total_chunks,2] or its flat view | Canonical (sequence_id, local_chunk_id) pairs. Requires cu_seqlens; None derives canonical metadata. |
 | layout | str | BSND / BNSD / TND / NTD | Default BSND. Rank-3 layouts represent one packed token axis. |
 | scale | float | scalar | Default 1.0; normally K**-0.5. |
@@ -53,7 +53,7 @@ Compute the fused Kimi Delta Attention (KDA) prefill pipeline with per-channel r
 | state_v_first | bool | scalar | Default False. Select [V,K] instead of [K,V] for initial/final/chunk state presentations. |
 | output_final_state | bool | scalar | Default True. Return final state in tuple slot 1. |
 | output_gk / output_w / output_u / output_qg / output_kg / output_v_new / output_h | bool | scalar | Each defaults to False; omitted outputs occupy None slots, without changing tuple length. |
-| total_chunks | int / None | scalar >= ceil(T / chunk_size) | Optional CPU-precomputed total chunk count. When supplied with cu_seqlens, skips the per-call cu_seqlens D2H sync (caller is responsible for matching cu_seqlens). Without cu_seqlens, must equal ceil(T / chunk_size). |
+| total_chunks | int / None | scalar == exact chunk count | Optional CPU-precomputed total chunk count; must equal the exact chunk count derived from cu_seqlens (or ceil(T / chunk_size) without cu_seqlens). Validation is cached per cu_seqlens storage/version to avoid per-layer D2H syncs (and zero D2H syncs when cu_seqlens is on CPU). |
 | impl | str | auto / ascendc / torch_native | Keyword-only; default auto selects ascendc. |
 
 ## Returns

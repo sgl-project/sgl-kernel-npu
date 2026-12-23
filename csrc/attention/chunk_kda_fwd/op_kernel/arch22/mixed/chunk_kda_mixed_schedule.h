@@ -407,7 +407,7 @@ __aicore__ inline void RunVectorRecurrentHybrid(MixedVector<IO, Extended> &vecto
                     vector.template ExportSnapshotSlice<32>(g, stateOffset, chunkHeadBase + chunk, lane, vCol0);
                 }
                 vector.template UpdateStateSlice<32>(g, workspace.correction[stateOffset], stateOffset, sh,
-                                                     static_cast<int>(firstGroup) + chunk, lane, vCol0, chunk == 0,
+                                                     static_cast<int>(firstGroup) + chunk, lane, vCol0,
                                                      token + Chunk < end);
                 if constexpr (!Extended) {
                     if (token + Chunk > end) {
@@ -428,7 +428,7 @@ __aicore__ inline void RunVectorRecurrentHybrid(MixedVector<IO, Extended> &vecto
                     vector.template ExportSnapshotSlice<64>(g, stateOffset, chunkHeadBase + chunk, lane, vCol0);
                 }
                 vector.template UpdateStateSlice<64>(g, workspace.correction[stateOffset], stateOffset, sh,
-                                                     static_cast<int>(firstGroup) + chunk, lane, vCol0, chunk == 0,
+                                                     static_cast<int>(firstGroup) + chunk, lane, vCol0,
                                                      token + Chunk < end);
                 if constexpr (!Extended) {
                     if (token + Chunk > end) {
@@ -449,7 +449,7 @@ __aicore__ inline void RunVectorRecurrentHybrid(MixedVector<IO, Extended> &vecto
                     vector.template ExportSnapshotSlice<128>(g, stateOffset, chunkHeadBase + chunk, lane, vCol0);
                 }
                 vector.template UpdateStateSlice<128>(g, workspace.correction[stateOffset], stateOffset, sh,
-                                                      static_cast<int>(firstGroup) + chunk, lane, vCol0, chunk == 0,
+                                                      static_cast<int>(firstGroup) + chunk, lane, vCol0,
                                                       token + Chunk < end);
                 if constexpr (!Extended) {
                     if (token + Chunk > end) {

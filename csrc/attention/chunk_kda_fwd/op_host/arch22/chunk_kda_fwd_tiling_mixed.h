@@ -33,7 +33,7 @@ inline void ConfigureChunkKdaFwdMixedArch22(bool isAscend950, ChunkKdaFwdTilingD
                                         ? static_cast<uint64_t>(td.totalChunks) * static_cast<uint64_t>(td.vHeadNum)
                                         : fwdHTaskCount * maxChunks;
     const bool fitsMixedSchedule =
-        td.batch > 0 && td.seqlen > 0 && td.seqNum > 0 && td.totalChunks > 0 &&
+        td.batch > 0 && td.seqlen > 0 && td.seqNum > 0 && td.totalChunks > 0 && (!td.isVarLen || td.batch == 1) &&
         static_cast<uint64_t>(td.batch) * static_cast<uint64_t>(td.seqlen) <=
             static_cast<uint64_t>(INT32_MAX - 2 * KdaMixedGeometry::Chunk) &&
         chunkHeadTasks <= static_cast<uint64_t>(INT32_MAX) - 8 * static_cast<uint64_t>(blockDim);

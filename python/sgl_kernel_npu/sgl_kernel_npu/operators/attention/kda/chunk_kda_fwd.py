@@ -177,7 +177,9 @@ def chunk_kda_fwd(
         a_log: (HV,) float32 gate decay parameter, required when use_gate_in_kernel.
         dt_bias: (HV*K,) float32 gate bias.
         initial_state: (N, HV, K, V) [or (N, HV, V, K) when state_v_first] float32.
-        cu_seqlens: (N+1,) int64 varlen sequence boundaries.
+        cu_seqlens: (N+1,) int64 varlen sequence boundaries (device or CPU tensor).
+            CPU tensors avoid D2H validation syncs and cache their device copy by
+            storage/version.
         chunk_indices: (2*NC,) int64 canonical (seq_id, chunk_id) pairs.
         layout: one of "BSND", "BNSD", "TND", "NTD".
         scale: query scaling factor, usually K^(-0.5).
@@ -195,8 +197,10 @@ def chunk_kda_fwd(
         output_v_new: return values corrected by the entering state; default False.
         output_h: return entering chunk states; default False.
         total_chunks: optional precomputed total chunk count across packed
-            sequences. When supplied with ``cu_seqlens``, skips the host D2H
-            sync used to derive and validate ``total_chunks``.
+            sequences; must equal the exact chunk count derived from
+            ``cu_seqlens`` (or ``ceil(T / chunk_size)`` without ``cu_seqlens``).
+            Validation is cached per ``cu_seqlens`` tensor storage/version so
+            repeated layers avoid per-layer D2H syncs.
         impl: "auto" (AscendC), "ascendc", or "torch_native".
 
     Returns:

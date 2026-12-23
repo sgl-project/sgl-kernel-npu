@@ -83,7 +83,6 @@ public:
         // Prefixes are only live during Prepare. The same storage is used
         // later by the inverse seed and recurrent Vector stages.
         logPrefix_ = diagonal_.ReinterpretCast<float>();
-        betaRaw_ = ub.Alloc<TPosition::VECCALC, float>(Chunk * BetaGroup);
         betaMask_ = ub.Alloc<TPosition::VECCALC, float>(Chunk * BetaGroup);
         betaColumn_ = ub.Alloc<TPosition::VECCALC, float>(Chunk);
         tmp_ = ub.Alloc<TPosition::VECCALC, float>(Square);
@@ -98,9 +97,7 @@ public:
         const int64_t row = static_cast<int64_t>(group) * Chunk;
         const bool full = first + Chunk <= stop;
         const int64_t betaOffset = BetaRow(first, head, heads);
-        const bool contiguousBeta = !Bf16Beta() && betaHeadMajor_ && betaOffset % BetaGroup == 0;
-        const bool groupedBeta = !Bf16Beta() && !betaHeadMajor_ && heads % BetaGroup == 0;
-        const bool batchBeta = contiguousBeta || groupedBeta;
+        const bool batchBeta = !Bf16Beta() && betaHeadMajor_ && betaOffset % BetaGroup == 0;
         Duplicate(prefix_, 0.0f, Dim);
         Duplicate(betaColumn_, 0.0f, Chunk);
         for (int slot = 0; slot < 2; ++slot) {
@@ -115,30 +112,14 @@ public:
         }
         PipeBarrier<PIPE_ALL>();
         if (full) {
-            if (contiguousBeta) {
+            if (batchBeta) {
                 DataCopy(betaColumn_, g.beta[betaOffset], Chunk);
-                SetFlag<HardEvent::MTE2_V>(EVENT_ID2);
-            } else if (groupedBeta) {
-                const int64_t index = static_cast<int64_t>(first) * heads + head / BetaGroup * BetaGroup;
-                LoadRows(betaRaw_, g.beta[index], Chunk, BetaGroup, heads);
                 SetFlag<HardEvent::MTE2_V>(EVENT_ID2);
             }
             LoadSlab(g, 0, first, head, heads, queryHeads);
             SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
             if (batchBeta) {
                 WaitFlag<HardEvent::MTE2_V>(EVENT_ID2);
-            }
-            if (groupedBeta) {
-                Duplicate(betaSlab_, 0.0f, BetaGroup);
-                Sync<HardEvent::V_S>();
-                betaSlab_.SetValue(head % BetaGroup, 1.0f);
-                Sync<HardEvent::S_V>();
-                Adds(betaMask_, betaSlab_, 0.0f, static_cast<uint64_t>(BetaGroup), Chunk, {1, 1, 1, 0});
-                PipeBarrier<PIPE_V>();
-                Mul(betaRaw_, betaRaw_, betaMask_, Chunk * BetaGroup);
-                PipeBarrier<PIPE_V>();
-                WholeReduceSum(betaColumn_, betaRaw_, BetaGroup, Chunk, 1, 1, 1);
-                PipeBarrier<PIPE_V>();
             }
             for (int pair = 0; pair < Chunk / (2 * Slab); ++pair) {
                 const int even = pair * 2 * Slab;
@@ -321,7 +302,7 @@ public:
     template <int VSlice>
     __aicore__ inline void UpdateStateSlice(const MixedVectorWorkspace<IO> &g, const GlobalTensor<float> &correction,
                                             int64_t stateOffset, int owner, int group, int lane, int vCol0,
-                                            bool firstChunk, bool anotherChunk)
+                                            bool anotherChunk)
     {
         constexpr int Rows = Dim / 2;
         constexpr int FloatBlock = 8;
@@ -331,9 +312,6 @@ public:
         const auto delta = diagonal_.ReinterpretCast<float>();
         const auto rowGain = coeff_.ReinterpretCast<float>();
 
-        if (firstChunk) {
-            ReadStateSlice<VSlice>(g, owner, lane * Rows, vCol0, km32_);
-        }
         if (anotherChunk || writeFinal_) {
             DataCopy(prefix_, gain, Rows);
             Sync<HardEvent::MTE2_V, EVENT_ID0>();
@@ -793,22 +771,22 @@ private:
         PipeBarrier<PIPE_V>();
         Muls(km32_[row * Dim], k32_, 1.0f, count);
         Mul(q32_, q32_, scan_, count);
-        if constexpr (!Extended) {
-            PipeBarrier<PIPE_V>();
-            Muls(q32_, q32_, scale_, count);
-        }
         Mul(v32_, v32_, betaSlab_, count);
         Mul(negative_, k32_, negative_, count);
+        PipeBarrier<PIPE_V>();
+        if constexpr (!Extended) {
+            Muls(q32_, q32_, scale_, count);
+        }
         Mul(scan_, k32_, scan_, count);
         Muls(betaSlab_, betaSlab_, -1.0f, count);
-        PipeBarrier<PIPE_V>();
-        Cast(kPlusOut_[slot], scan_, RoundMode::CAST_RINT, count);
-        Mul(scan_, scan_, betaSlab_, count);
         Cast(bvOut_[slot], v32_, RoundMode::CAST_RINT, count);
         Cast(kmOut_[slot], negative_, RoundMode::CAST_RINT, count);
         PipeBarrier<PIPE_V>();
+        Cast(kPlusOut_[slot], scan_, RoundMode::CAST_RINT, count);
+        Mul(betaSlab_, scan_, betaSlab_, count);
         Cast(qOut_[slot], q32_, RoundMode::CAST_RINT, count);
-        Cast(bkOut_[slot], scan_, RoundMode::CAST_RINT, count);
+        PipeBarrier<PIPE_V>();
+        Cast(bkOut_[slot], betaSlab_, RoundMode::CAST_RINT, count);
     }
 
     __aicore__ inline void StoreSlab(const MixedVectorWorkspace<IO> &g, int slot, int64_t row, int rows)
@@ -857,11 +835,16 @@ private:
 
     __aicore__ inline void StoreEndTile(GlobalTensor<IO> out)
     {
+        constexpr float EndLogBound = 80.0f * 0.6931471805599453f;
         constexpr uint8_t rowBlocks = Dim * sizeof(float) / 32;
         const BinaryRepeatParams broadcast{1, 1, 1, rowBlocks, 0, rowBlocks};
         for (int col = 0; col < Dim; col += 64) {
             Sub(logPrefix_[col], prefix_[col], logPrefix_[col], 64, Chunk, broadcast);
         }
+        PipeBarrier<PIPE_V>();
+        Mins(logPrefix_, logPrefix_, EndLogBound, Chunk * Dim);
+        PipeBarrier<PIPE_V>();
+        Maxs(logPrefix_, logPrefix_, -EndLogBound, Chunk * Dim);
         PipeBarrier<PIPE_V>();
         Exp(logPrefix_, logPrefix_, Chunk * Dim);
         PipeBarrier<PIPE_V>();
@@ -878,8 +861,13 @@ private:
 
     __aicore__ inline void EndKey(LocalTensor<IO> out, LocalTensor<float> last, int row, int rows)
     {
+        constexpr float EndLogBound = 80.0f * 0.6931471805599453f;
         const int count = rows * Dim;
         Sub(q32_, last, logPrefix_[row * Dim], count);
+        PipeBarrier<PIPE_V>();
+        Mins(q32_, q32_, EndLogBound, count);
+        PipeBarrier<PIPE_V>();
+        Maxs(q32_, q32_, -EndLogBound, count);
         PipeBarrier<PIPE_V>();
         Exp(q32_, q32_, count);
         PipeBarrier<PIPE_V>();
@@ -929,10 +917,10 @@ private:
                     if (left) {
                         Muls(v32_, negative_, -1.0f, SlabElements);
                         Cast(q32_, qIn_[0], RoundMode::CAST_NONE, SlabElements);
+                        PipeBarrier<PIPE_V>();
                     }
                     Exp(negative_, negative_, SlabElements);
                     if (left) {
-                        PipeBarrier<PIPE_V>();
                         Exp(v32_, v32_, SlabElements);
                     }
                     PipeBarrier<PIPE_V>();
@@ -987,8 +975,8 @@ private:
     bool dense_, headMajor_, hasInitial_, writeFinal_, betaHeadMajor_, precomputedGate_, bf16Beta_;
     LocalTensor<IO> qIn_[2], kIn_[2], vIn_[2], qOut_[2], kPlusOut_[2], bkOut_[2], kmOut_[2], bvOut_[2], publicTile_;
     LocalTensor<half> diagonal_, coeff_;
-    LocalTensor<float> gIn_[2], logPrefix_, prefix_, scan_, negative_, betaSlab_, q32_, k32_, v32_, km32_, betaRaw_,
-        betaMask_, betaColumn_, tmp_, zero_;
+    LocalTensor<float> gIn_[2], logPrefix_, prefix_, scan_, negative_, betaSlab_, q32_, k32_, v32_, km32_, betaMask_,
+        betaColumn_, tmp_, zero_;
 };
 
 #endif

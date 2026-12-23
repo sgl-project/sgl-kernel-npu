@@ -73,11 +73,6 @@ inline constexpr MixedVPlan SelectMixedVPlan(uint64_t owners, uint64_t blocks, i
     return best;
 }
 
-inline constexpr int64_t SelectVSplits(uint64_t owners, uint64_t blocks, int64_t vDim)
-{
-    return SelectMixedVPlan(owners, blocks, vDim).baseVSplits;
-}
-
 inline constexpr uint64_t WorkspaceBytes(uint64_t groups, uint64_t blocks, uint64_t sequences)
 {
     const uint64_t rows = groups * Chunk;
