@@ -520,8 +520,8 @@ def test_prefill_state_view(case_index, extra_rows):
     from sgl_kernel_npu.operators.mamba import causal_conv1d
 
     impl, impl_ref = get_test_impls()
-    if impl not in ("auto", "ascendc"):
-        pytest.skip("Strided prefill state requires AscendC")
+    if get_skip_acc_check() or impl not in ("auto", "ascendc") or impl_ref == "cce":
+        pytest.skip("This case checks AscendC prefill against a general reference")
     require_distinct_impls(causal_conv1d, impl, impl_ref)
     original = generate_test_data(case_index)
     history = original["weight"].size(0) - 1
@@ -539,10 +539,15 @@ def test_prefill_state_view(case_index, extra_rows):
         assert (pool[:, :extra_rows] == -7).all()
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("layout", ["overlap", "channels", "update", "unaligned"])
 def test_invalid_state_view(layout):
     from sgl_kernel_npu.operators.mamba import causal_conv1d
 
+    impl, _ = get_test_impls()
+    if impl not in ("auto", "ascendc"):
+        pytest.skip("This case checks AscendC layout validation")
+    require_test_impl(causal_conv1d, impl)
     data = clone_test_data(generate_test_data(2), "npu")
     state = data["conv_states"]
     if layout == "overlap":
@@ -557,4 +562,4 @@ def test_invalid_state_view(layout):
         state = state.new_empty((n, rows * dim + 1))[:, :-1].view_as(state)
     data["conv_states"] = state
     with pytest.raises(RuntimeError, match="conv_states"):
-        causal_conv1d(**data, impl="ascendc")
+        causal_conv1d(**data, impl=impl)
