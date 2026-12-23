@@ -15,7 +15,7 @@ def fused_split_qk_norm_kernel(
     q_rms_b_ptr,
     k_rms_w_ptr,
     k_rms_b_ptr,
-    total_hidden: tl.constexpr,
+    row_stride: tl.constexpr,
     q_lora_rank: tl.constexpr,
     kv_lora_rank: tl.constexpr,
     qk_rope_dim: tl.constexpr,
@@ -25,7 +25,7 @@ def fused_split_qk_norm_kernel(
 ):
     pid = tl.program_id(0)
 
-    base = pid * total_hidden
+    base = pid.to(tl.int64) * row_stride
 
     # =====================================================
     # Q LORA  (RMSNorm)
@@ -113,7 +113,7 @@ def fused_split_qk_norm(
     assert q_lora_rank > 0, f"q_lora_rank should be positive, got {q_lora_rank}"
     assert kv_lora_rank > 0, f"kv_lora_rank should be positive, got {kv_lora_rank}"
     assert qk_rope_dim > 0, f"qk_rope_dim should be positive, got {qk_rope_dim}"
-    B, total_hidden = fused_qkv_a_proj_out.shape
+    B = fused_qkv_a_proj_out.size(0)
     device = fused_qkv_a_proj_out.device
     dtype = fused_qkv_a_proj_out.dtype
 
@@ -133,7 +133,7 @@ def fused_split_qk_norm(
         q_a_layernorm.bias if hasattr(q_a_layernorm, "bias") else None,
         kv_a_layernorm.weight,
         kv_a_layernorm.bias if hasattr(kv_a_layernorm, "bias") else None,
-        total_hidden,
+        fused_qkv_a_proj_out.stride(0),
         q_lora_rank,
         kv_lora_rank,
         qk_rope_dim,

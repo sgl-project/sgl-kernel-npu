@@ -46,7 +46,7 @@ def vector(tensor, name, size, device):
 
 
 def validate_split_qk_norm(input, q_norm, k_norm, q_rank, kv_rank, rope_dim, eps):
-    floating_tensor(input, "fused_qkv_a_proj_out")
+    floating_tensor(input, "fused_qkv_a_proj_out", contiguous=False)
     for name, value in (
         ("q_lora_rank", q_rank),
         ("kv_lora_rank", kv_rank),
@@ -54,6 +54,9 @@ def validate_split_qk_norm(input, q_norm, k_norm, q_rank, kv_rank, rope_dim, eps
     ):
         positive_int(value, name)
     assert input.ndim == 2, f"fused_qkv_a_proj_out must be 2D, got {tuple(input.shape)}"
+    assert input.stride(1) == 1 and input.stride(0) >= input.size(
+        1
+    ), f"expected non-overlapping contiguous rows, got stride={input.stride()}"
     assert (
         input.shape[1] == q_rank + kv_rank + rope_dim
     ), f"input width must equal q_lora_rank + kv_lora_rank + qk_rope_dim, got {input.shape[1]}"

@@ -43,7 +43,7 @@ $$
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `fused_qkv_a_proj_out` | Tensor | [N,Rq+Rkv+Dr] | floating | required | 连续低秩投影。 |
+| `fused_qkv_a_proj_out` | Tensor | [N,Rq+Rkv+Dr] | floating | required | 末维步长为 1，行步长至少为 Rq+Rkv+Dr。支持跳过 Indexer K 前缀后的投影视图。 |
 | `q_a_layernorm` | object | weight/bias: at least Rq | floating | required | 提供 weight 和可选 bias，与输入同设备。 |
 | `kv_a_layernorm` | object | weight/bias: at least Rkv | floating | required | 提供 weight 和独立的可选 bias，与输入同设备。 |
 | `q_lora_rank` | int | — | — | required | 正整数 Rq，不接受 bool。 |
