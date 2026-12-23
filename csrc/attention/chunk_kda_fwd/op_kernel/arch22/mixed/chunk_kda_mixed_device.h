@@ -324,6 +324,12 @@ __aicore__ inline void RunMixedChunkKda(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR
             }
         }
         SyncAll<false>();
+        // Guard against underestimated caller-provided total_chunks writing past
+        // the allocated workspace / output_h buffers without adding a host D2H sync.
+        if (workspace.chunkPrefix.GetValue(shape.sequences) > shape.outputChunks) {
+            PipeBarrier<PIPE_ALL>();
+            return;
+        }
     }
     if ASCEND_IS_AIC {
         RunMixedCube<IO, Extended>(workspace, offsets, shape);
