@@ -5,6 +5,14 @@ on:
     types:
       - published
 
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/build_and_release.yml
+      - config.ini
+      - build.sh
+
 jobs:
   build-and-release:
     defaults:
@@ -48,36 +56,32 @@ jobs:
         run: |
           bash scripts/npu_ci_install_dependency.sh \
             --cann-version "${{ matrix.cann_version }}"
-
-      - name: Setup remote SSH
-        if: ${{ vars.CACHE_HOST != '' }}
+      - name: Setup cache SSH
+        if: ${{ github.event_name == 'release' && vars.CACHE_HOST != '' }}
         shell: bash
         env:
           CACHE_HOST: ${{ vars.CACHE_HOST }}
           CACHE_USER: ${{ vars.CACHE_USER }}
           CACHE_PORT: ${{ vars.CACHE_PORT }}
+          CACHE_ROOT: ${{ vars.CACHE_ROOT }}
           CACHE_SSH_KEY: ${{ secrets.CACHE_SSH_KEY }}
           CACHE_KNOWN_HOSTS: ${{ secrets.CACHE_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          : "${CACHE_HOST:?CACHE_HOST is required}"
           : "${CACHE_USER:?CACHE_USER is required}"
+          : "${CACHE_ROOT:?CACHE_ROOT is required}"
           test -n "$CACHE_SSH_KEY"
           test -n "$CACHE_KNOWN_HOSTS"
-
           if ! command -v rsync >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends rsync openssh-client
           fi
-
           cfg="$RUNNER_TEMP/cache-ssh"
           mkdir -p "$cfg"
           chmod 700 "$cfg"
           umask 077
-
           printf '%s\n' "$CACHE_SSH_KEY" > "$cfg/id_ed25519"
           printf '%s\n' "$CACHE_KNOWN_HOSTS" > "$cfg/known_hosts"
-
           {
             printf 'Host cache\n'
             printf '  HostName %s\n' "$CACHE_HOST"
@@ -88,25 +92,18 @@ jobs:
             printf '  UserKnownHostsFile %s\n' "$cfg/known_hosts"
             printf '  StrictHostKeyChecking yes\n'
           } > "$cfg/config"
-
           chmod 600 "$cfg/config"
-
-      # 可选：继续从 GitHub Variables 中的 CACHE_ROOT 恢复原有缓存。
-      # 如果不需要复用旧缓存，可以删除这个 step。
       - name: Restore third-party cache
-        if: ${{ vars.CACHE_HOST != '' && vars.CACHE_ROOT != '' }}
+        if: ${{ github.event_name == 'release' && vars.CACHE_HOST != '' }}
         shell: bash
         env:
           CACHE_ROOT: ${{ vars.CACHE_ROOT }}
         run: |
           remote_dir="${CACHE_ROOT%/}/third_party/${{ matrix.arch }}-${{ matrix.npu_hardware }}-${{ matrix.cann_version }}"
           mkdir -p build/third_party
-
-          rsync -az \
-            -e "ssh -F ${RUNNER_TEMP}/cache-ssh/config" \
+          rsync -az -e "ssh -F $RUNNER_TEMP/cache-ssh/config" \
             "cache:${remote_dir}/" build/third_party/ \
             || echo "Remote cache miss; continuing with cold build"
-
       - name: Build SGL-Kernel-NPU for a3
         if: matrix.npu_hardware != '950'
         run: |
@@ -114,7 +111,6 @@ jobs:
             export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH}:${ASCEND_HOME_PATH}/\$(arch)-linux/devlib &&
             python3 setup.py --arch-version 2201 --ops all --artifact wheel
           "
-
       - name: Build SGL-Kernel-NPU for 950
         if: matrix.npu_hardware == '950'
         run: |
@@ -122,33 +118,71 @@ jobs:
             export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH}:${ASCEND_HOME_PATH}/\$(arch)-linux/devlib &&
             python3 setup.py --arch-version 3510 --ops all --artifact wheel
           "
-
-      # 将整个 build/third_party 传到 /data/test。
-      # 最终路径：
-      # /data/test/<run_id>-<attempt>/<arch>-<npu_hardware>-<cann_version>/third_party/
-      - name: Upload build/third_party to /data/test
-        if: ${{ vars.CACHE_HOST != '' }}
+      - name: Save third-party cache
+        if: ${{ github.event_name == 'release' && vars.CACHE_HOST != '' }}
         shell: bash
         env:
-          REMOTE_ROOT: /data/test
+          CACHE_ROOT: ${{ vars.CACHE_ROOT }}
         run: |
-          set -euo pipefail
-
-          local_dir="${GITHUB_WORKSPACE}/build/third_party"
-          test -d "${local_dir}"
-
-          remote_dir="${REMOTE_ROOT%/}/${{ github.run_id }}-${{ github.run_attempt }}/${{ matrix.arch }}-${{ matrix.npu_hardware }}-${{ matrix.cann_version }}/third_party"
-
-          ssh -F "${RUNNER_TEMP}/cache-ssh/config" cache \
-            "mkdir -p -- '${remote_dir}'"
-
+          remote_dir="${CACHE_ROOT%/}/third_party/${{ matrix.arch }}-${{ matrix.npu_hardware }}-${{ matrix.cann_version }}"
+          ssh -F "$RUNNER_TEMP/cache-ssh/config" cache "mkdir -p -- '$remote_dir'"
           rsync -az \
-            -e "ssh -F ${RUNNER_TEMP}/cache-ssh/config" \
-            "${local_dir}/" \
-            "cache:${remote_dir}/"
+            --include='cache/*.json' \
+            --include='*/' \
+            --include='*/installed/vendors/***' \
+            --include='*/source/torch_extension/dist/*.whl' \
+            --include='*/source/ops/ascendc/torch_ops_extension/dist/*.whl' \
+            --include='*/source/LICENSE' \
+            --exclude='*' \
+            -e "ssh -F $RUNNER_TEMP/cache-ssh/config" \
+            build/third_party/ "cache:${remote_dir}/" \
+            || echo "WARNING: remote cache upload failed"
+          
+      - name: Build Torch-Memory-Saver
+        run: |
+          env -i PATH="${PATH}" bash --login -c "
+            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
+            ./build.sh -a memory-saver
+          "
+      - name: Build DeepEP for a3
+        if: matrix.npu_hardware == 'a3' && matrix.cann_version == '9.2.0'
+        run: |
+          env -i PATH="${PATH}" bash --login -c "
+            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
+            ./build.sh -a deepep
+          "
+      - name: Build DeepEP for 950
+        if: matrix.npu_hardware == '950' && matrix.cann_version == '9.2.0'
+        run: |
+          env -i PATH="${PATH}" bash --login -c "
+            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
+            ./build.sh -a deepep Ascend950
+          "
+      - name: Pack up packages
+        run: |
+          export TORCH_DEVICE_BACKEND_AUTOLOAD=0
+          TORCH_VERSION="$(
+            python3 -c 'import torch; print(torch.__version__.split("+")[0])'
+          )"
+          PYTHON_VERSION="$(
+            python3 -c 'import platform; print(platform.python_version())' |
+              awk -F'.' '{print $1$2}'
+          )"
+          PACKAGE_NAME="sgl-kernel-npu-${{ github.event.release.tag_name }}-torch${TORCH_VERSION}-py${PYTHON_VERSION}-cann${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-${{ matrix.arch }}.zip"
+          cd output/
+          zip -v "${PACKAGE_NAME}" ./*.whl
+          ls -al
 
-      - name: Remove SSH files
-        if: ${{ always() && vars.CACHE_HOST != '' }}
+      - name: Upload Release Artifacts
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          files: ./output/*.zip
+
+      - name: Remove cache SSH files
+        if: ${{ always() && github.event_name == 'release' && vars.CACHE_HOST != '' }}
         shell: bash
         run: |
           rm -f "$RUNNER_TEMP/cache-ssh/id_ed25519" \
