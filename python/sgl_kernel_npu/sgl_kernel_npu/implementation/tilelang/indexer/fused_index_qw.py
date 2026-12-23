@@ -155,7 +155,7 @@ def _index_q_kernel(
                     w_odd_rounded = S.vcvt(w_odd, T.bfloat16, part=1)
                     if native_weights:
                         w_staged = T.reinterpret(
-                            S.vor(
+                            S.vor(  # codespell:ignore vor
                                 T.reinterpret(w_even_rounded, "uint16x128"),
                                 T.reinterpret(w_odd_rounded, "uint16x128"),
                             ),
