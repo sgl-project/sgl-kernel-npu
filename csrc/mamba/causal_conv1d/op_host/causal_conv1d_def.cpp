@@ -38,6 +38,7 @@ public:
         this->Attr("activation_mode").AttrType(OPTIONAL).Int(0);
         this->Attr("pad_slot_id").AttrType(OPTIONAL).Int(-1);
         this->Attr("run_mode").AttrType(OPTIONAL).Int(0);
+        this->Attr("input_row_stride").AttrType(OPTIONAL).Int(0);
         for (const auto *config : SGL_CANN_CONFIGS) {
             this->AICore().AddConfig(config);
         }

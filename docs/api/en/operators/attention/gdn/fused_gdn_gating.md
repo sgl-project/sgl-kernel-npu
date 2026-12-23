@@ -56,8 +56,8 @@ path computes gating in `fused_sigmoid_gating_delta_rule_update` instead.
 | Parameter | Type | Shape | Dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- | --- |
 | `A_log` | `torch.Tensor` | `[H]` | Floating point; FP32 in production | Required | Per-head log-space decay. Must be contiguous for Triton. |
-| `a` | `torch.Tensor` | `[R, H]` | FP16/BF16/FP32 | Required | Input to softplus. Must be contiguous for Triton. |
-| `b` | `torch.Tensor` | `[R, H]` | FP16/BF16/FP32 | Required | Input to sigmoid; must match `a` in shape and be contiguous for Triton. |
+| `a` | `torch.Tensor` | `[R, H]` | FP16/BF16/FP32 | Required | Input to softplus. Must have contiguous heads for Triton. |
+| `b` | `torch.Tensor` | `[R, H]` | FP16/BF16/FP32 | Required | Input to sigmoid; must match `a` in shape and have contiguous heads for Triton. |
 | `dt_bias` | `torch.Tensor` | `[H]` | Floating point; FP32 in production | Required | Per-head time-step bias. Must be contiguous for Triton. |
 | `beta` | `float` | — | — | `1.0` | Positive softplus scaling factor. |
 | `threshold` | `float` | — | — | `20.0` | Softplus cutoff, compared with `beta * x`. |
@@ -65,7 +65,7 @@ path computes gating in `fused_sigmoid_gating_delta_rule_update` instead.
 
 Inputs are expected on the same NPU. `a` and `b` must be two-dimensional with the same shape;
 `A_log` and `dt_bias` must each contain `H` elements. `R` must be greater than zero and
-`beta` must be positive. Triton checks the shape match, contiguity of `a` and `b`, and the
+`beta` must be positive. Triton checks the shape match, unit inner strides of `a` and `b`, and the
 element counts of `A_log` and `dt_bias`. It does not check the strides of those vectors, but
 requires them to be contiguous for correct pointer access. `torch_native` follows PyTorch
 broadcasting and error behavior, so callers should satisfy the same shape contract with either
@@ -80,8 +80,7 @@ The inputs are not modified; both outputs are newly allocated.
 
 ## triton backend
 
-Computes the thresholded softplus and sigmoid in the Triton kernel. All four tensor inputs must
-be contiguous because the kernel uses direct pointer access without strides. The decay gate is
+Computes the thresholded softplus and sigmoid in the Triton kernel. The kernel reads `a` and `b` using their own row strides. The decay gate is
 stored in FP32; the sigmoid result is converted to `b.dtype`.
 
 ## torch_native backend

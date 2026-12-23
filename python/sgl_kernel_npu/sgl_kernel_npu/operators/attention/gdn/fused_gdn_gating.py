@@ -36,7 +36,7 @@ def fused_gdn_gating(A_log, a, b, dt_bias, beta=1.0, threshold=20.0, *, impl="au
     """Compute GDN gate and beta outputs for [rows, num_heads] inputs.
 
     auto selects Triton. g = -exp(A_log) * softplus(a + dt_bias) in FP32;
-    beta_output = sigmoid(b) in b.dtype. a and b must be contiguous 2-D
+    beta_output = sigmoid(b) in b.dtype. a and b must be head-contiguous 2-D
     tensors of the same shape on the same NPU; A_log and dt_bias are 1-D
     with num_heads elements. Inputs are not modified; empty batch is
     unsupported, and the caller guarantees beta > 0.

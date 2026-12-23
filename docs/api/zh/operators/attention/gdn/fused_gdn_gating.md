@@ -53,8 +53,8 @@ $$
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
 | `A_log` | `torch.Tensor` | `[H]` | 浮点；生产中为 FP32 | 必填 | 每个 head 的对数衰减参数；Triton 要求连续。 |
-| `a` | `torch.Tensor` | `[R, H]` | FP16/BF16/FP32 | 必填 | softplus 输入；Triton 要求连续。 |
-| `b` | `torch.Tensor` | `[R, H]` | FP16/BF16/FP32 | 必填 | sigmoid 输入；shape 须与 `a` 相同，Triton 要求连续。 |
+| `a` | `torch.Tensor` | `[R, H]` | FP16/BF16/FP32 | 必填 | softplus 输入；Triton 要求末维连续。 |
+| `b` | `torch.Tensor` | `[R, H]` | FP16/BF16/FP32 | 必填 | sigmoid 输入；shape 须与 `a` 相同，Triton 要求末维连续。 |
 | `dt_bias` | `torch.Tensor` | `[H]` | 浮点；生产中为 FP32 | 必填 | 每个 head 的时间步偏置；Triton 要求连续。 |
 | `beta` | `float` | — | — | `1.0` | 大于零的 softplus 缩放系数。 |
 | `threshold` | `float` | — | — | `20.0` | softplus 阈值，与 `beta * x` 比较。 |
@@ -62,7 +62,7 @@ $$
 
 输入预期位于同一 NPU。`a`、`b` 必须是 shape 相同的二维张量；`A_log`、`dt_bias` 各包含 `H`
 个元素。`R` 必须大于零，且 `beta` 必须大于零。Triton 会检查 `a`、`b` 的 shape 是否匹配和
-是否连续，并检查 `A_log`、`dt_bias` 的元素数。它不会检查这两个向量的 stride，但为保证直接
+末维是否连续，并检查 `A_log`、`dt_bias` 的元素数。它不会检查这两个向量的 stride，但为保证直接
 指针寻址正确，Triton 要求它们连续。`torch_native` 遵循 PyTorch 的广播和报错行为，因此无论
 选择哪个实现，调用方都应满足相同的 shape 约定。
 
@@ -75,8 +75,7 @@ $$
 
 ## triton 后端
 
-在 Triton kernel 中计算带阈值的 softplus 和 sigmoid。kernel 通过不带 stride 的指针直接寻址，
-因此四个输入张量都必须连续。对数衰减 gate 以 FP32 存储；sigmoid 结果转换为 `b.dtype`。
+在 Triton kernel 中计算带阈值的 softplus 和 sigmoid。kernel 分别使用 `a` 和 `b` 的行步长寻址。对数衰减 gate 以 FP32 存储；sigmoid 结果转换为 `b.dtype`。
 
 ## torch_native 后端
 

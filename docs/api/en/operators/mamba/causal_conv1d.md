@@ -48,7 +48,7 @@ capacity per slot. Input layout is token-major.
 
 | Parameter | Shape / type | Description |
 | --- | --- | --- |
-| `x` | `[T,D]` or `[B,L,D]` | Contiguous BF16 or FP16. |
+| `x` | `[T,D]` or `[B,L,D]` | BF16 or FP16. Contiguous except for pitched AscendC prefill rows. |
 | `weight` | `[K,D]` | Contiguous, same dtype as `x`; `K` is 2, 3 or 4. |
 | `conv_states` | `[slots,S,D]` | Contiguous, same dtype as `x`; updated in place. |
 | `bias` | `[D]` or `None` | Optional channel bias with `x.dtype`; default `None`. |
@@ -92,7 +92,7 @@ inside this operator.
 
 ## ascendc backend
 
-- Requires all tensors on the same NPU and contiguous `x`, `weight` and `conv_states`.
+- Requires all tensors on the same NPU and contiguous `weight` and `conv_states`. For packed 2D prefill (run mode 0), `x` may also have strides `[pitch, 1]` where `pitch >= D` is a multiple of 16 elements. All other inputs to `x` must be contiguous.
 - Reads optional bias and metadata as dense physical spans after dtype conversion,
   without logical-stride reordering; callers should provide sufficient contiguous storage.
 

@@ -229,3 +229,19 @@ def test_sigmoid_gated_rmsnorm(rows, norm_first, return_stats):
         else:
             assert rstd is None
     check_performance(executor, enable_perf=rows in sigmoid_perf_rows)
+
+
+@pytest.mark.parametrize("heads", [8, 16, 32, 48, 64])
+def test_strided_projection_gate(heads):
+    from sgl_kernel_npu.operators.norm import layer_norm_fwd
+
+    projection = torch.randn(65, heads * 3, 128, dtype=torch.bfloat16, device="npu")
+    z = projection[:, -heads:]
+    x = torch.randn(65 * heads, 128, dtype=z.dtype, device=z.device)
+    weight = torch.randn(128, dtype=x.dtype, device=x.device)
+    args = (x, weight, None, 1e-6)
+    expected = layer_norm_fwd(
+        *args, z=z.reshape_as(x), is_rms_norm=True, impl="torch_native"
+    )
+    actual = layer_norm_fwd(*args, z=z, is_rms_norm=True, impl="triton")
+    torch.testing.assert_close(actual, expected)
