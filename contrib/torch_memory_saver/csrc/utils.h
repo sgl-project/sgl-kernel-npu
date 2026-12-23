@@ -24,8 +24,8 @@
   } while (false)
 
 namespace CANNUtils {
-static size_t cann_mem_create(aclrtDrvMemHandle *alloc_handle, size_t size,
-                              int device) {
+static aclError cann_mem_create(aclrtDrvMemHandle *alloc_handle, size_t &size,
+                                int device) {
   aclrtPhysicalMemProp prop = {};
   prop.allocationType = ACL_MEM_ALLOCATION_TYPE_PINNED;
   prop.location.type = ACL_MEM_LOCATION_TYPE_DEVICE;
@@ -53,8 +53,8 @@ static size_t cann_mem_create(aclrtDrvMemHandle *alloc_handle, size_t size,
               << " aligned_size=" << aligned_size << " device=" << device
               << " granularity=" << granularity << std::endl;
   }
-  SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtMallocPhysical failed");
-  return aligned_size;
+  size = aligned_size;
+  return ret;
 }
 
 static int cann_ctx_get_device() {

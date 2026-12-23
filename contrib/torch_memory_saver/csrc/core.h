@@ -13,6 +13,8 @@ struct AllocationMetadata {
   std::string tag;
   bool enable_cpu_backup;
   void *cpu_backup;
+  bool paused = false;
+  bool pageable_backup = false;
 };
 
 class TorchMemorySaver {

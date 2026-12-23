@@ -1,8 +1,44 @@
 #include "core.h"
 #include "api_forwarder.h"
 #include "utils.h"
+#include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <string>
+
+namespace {
+// A large backup can exceed the host's page-lock budget. Keep the pinned
+// fast path and bound the staging required by synchronous pageable copies.
+constexpr size_t kPageableChunk = 64 * 1024 * 1024;
+
+void allocate_backup(AllocationMetadata &m) {
+  if (m.cpu_backup != nullptr)
+    return;
+  if (aclrtMallocHost(&m.cpu_backup, m.size) == ACL_SUCCESS) {
+    SIMPLE_CHECK(m.cpu_backup != nullptr, "aclrtMallocHost returned null");
+    return;
+  }
+  m.cpu_backup = nullptr;
+  int ret = posix_memalign(&m.cpu_backup, 64, m.size);
+  SIMPLE_CHECK(ret == 0 && m.cpu_backup, "Host backup allocation failed");
+  m.pageable_backup = true;
+}
+
+void copy_backup(const AllocationMetadata &m, void *ptr, aclrtMemcpyKind kind) {
+  SIMPLE_CHECK(m.cpu_backup != nullptr, "Missing host backup");
+  auto *dst = static_cast<char *>(ptr);
+  auto *src = static_cast<char *>(m.cpu_backup);
+  if (kind == ACL_MEMCPY_DEVICE_TO_HOST)
+    std::swap(dst, src);
+  const size_t chunk = m.pageable_backup ? kPageableChunk : m.size;
+  for (size_t offset = 0; offset < m.size;) {
+    const size_t bytes = std::min(chunk, m.size - offset);
+    auto ret = aclrtMemcpy(dst + offset, bytes, src + offset, bytes, kind);
+    SIMPLE_CHECK(ret == ACL_SUCCESS, "Host backup transfer failed");
+    offset += bytes;
+  }
+}
+} // namespace
 
 TorchMemorySaver::TorchMemorySaver() {}
 
@@ -15,8 +51,14 @@ aclError TorchMemorySaver::malloc(void **ptr, int device, size_t size,
                                   const std::string &tag,
                                   const bool enable_cpu_backup) {
   aclrtDrvMemHandle allocHandle;
-  size_t alloc_size = CANNUtils::cann_mem_create(&allocHandle, size, device);
-  int ret = aclrtReserveMemAddress(ptr, alloc_size, 0, nullptr, 0);
+  size_t alloc_size = size;
+  auto ret = CANNUtils::cann_mem_create(&allocHandle, alloc_size, device);
+  if (ret != ACL_SUCCESS) {
+    // Let the upstream caching allocator release unused blocks and retry.
+    *ptr = nullptr;
+    return ret;
+  }
+  ret = aclrtReserveMemAddress(ptr, alloc_size, 0, nullptr, 0);
   SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtReserveMemAddress failed");
   ret = aclrtMapMem(*ptr, alloc_size, 0, allocHandle, 0);
   SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtMapMem failed");
@@ -48,17 +90,20 @@ aclError TorchMemorySaver::free(void *ptr) {
   static constexpr int32_t kSyncTimeoutMs = 3000;
   int ret = aclrtSynchronizeDeviceWithTimeout(kSyncTimeoutMs);
   SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtSynchronizeDeviceWithTimeout failed.");
-  ret = aclrtUnmapMem(ptr);
-  SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtUnmapMem failed.");
-  ret = aclrtFreePhysical(metadata.allocHandle);
-  SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtFreePhysical failed.");
+  if (!metadata.paused) {
+    ret = aclrtUnmapMem(ptr);
+    SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtUnmapMem failed.");
+    ret = aclrtFreePhysical(metadata.allocHandle);
+    SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtFreePhysical failed.");
+  }
   ret = aclrtReleaseMemAddress(ptr);
   SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtReleaseMemAddress failed.");
 
-  if (nullptr != metadata.cpu_backup) {
+  if (metadata.pageable_backup) {
+    std::free(metadata.cpu_backup);
+  } else if (metadata.cpu_backup != nullptr) {
     ret = aclrtFreeHost(metadata.cpu_backup);
     SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtFreeHost failed.");
-    metadata.cpu_backup = nullptr;
   }
 
 #ifdef TMS_DEBUG_LOG
@@ -79,7 +124,7 @@ void TorchMemorySaver::pause(const std::string &tag) {
        ++it) {
     void *ptr = it->first;
     AllocationMetadata &metadata = it->second;
-    if (!tag.empty() && metadata.tag != tag) {
+    if (metadata.paused || (!tag.empty() && metadata.tag != tag)) {
       continue;
     }
     if (debug_stats) {
@@ -88,19 +133,15 @@ void TorchMemorySaver::pause(const std::string &tag) {
     }
 
     if (metadata.enable_cpu_backup) {
-      if (nullptr == metadata.cpu_backup) {
-        aclrtMallocHost(&metadata.cpu_backup, metadata.size);
-      }
-      SIMPLE_CHECK(metadata.cpu_backup != nullptr,
-                   "cpu_backup should not be nullptr");
-      aclrtMemcpy(metadata.cpu_backup, metadata.size, ptr, metadata.size,
-                  ACL_MEMCPY_DEVICE_TO_HOST);
+      allocate_backup(metadata);
+      copy_backup(metadata, ptr, ACL_MEMCPY_DEVICE_TO_HOST);
     }
 
     int ret = aclrtUnmapMem(ptr);
     SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtUnmapMem failed.");
     ret = aclrtFreePhysical(metadata.allocHandle);
     SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtFreePhysical failed.");
+    metadata.paused = true;
 
 #ifdef TMS_DEBUG_LOG
     std::cout << "[torch_memory_saver.cpp] TorchMemorySaver.pause"
@@ -149,7 +190,7 @@ void TorchMemorySaver::resume(const std::string &tag) {
     void *ptr = it->first;
     AllocationMetadata &metadata = it->second;
 
-    if (!tag.empty() && metadata.tag != tag) {
+    if (!metadata.paused || (!tag.empty() && metadata.tag != tag)) {
       continue;
     }
     if (debug_stats) {
@@ -158,19 +199,17 @@ void TorchMemorySaver::resume(const std::string &tag) {
     }
 
     aclrtDrvMemHandle newAllocHandle;
-    metadata.size = CANNUtils::cann_mem_create(&newAllocHandle, metadata.size,
-                                               metadata.device);
-
-    aclrtMapMem(ptr, metadata.size, 0, newAllocHandle, 0);
+    size_t size = metadata.size;
+    auto ret =
+        CANNUtils::cann_mem_create(&newAllocHandle, size, metadata.device);
+    SIMPLE_CHECK(ret == ACL_SUCCESS,
+                 "aclrtMallocPhysical failed during resume");
+    SIMPLE_CHECK(size == metadata.size, "Incompatible mapping size on resume");
+    ret = aclrtMapMem(ptr, size, 0, newAllocHandle, 0);
+    SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtMapMem failed during resume");
 
     if (metadata.enable_cpu_backup) {
-      SIMPLE_CHECK(metadata.cpu_backup != nullptr,
-                   "cpu_backup should not be nullptr");
-      // TODO may use cudaMemcpyAsync if needed
-      aclrtMemcpy(ptr, metadata.size, metadata.cpu_backup, metadata.size,
-                  ACL_MEMCPY_HOST_TO_DEVICE);
-      // maybe we can free host memory if needed (currently keep it there to
-      // reduce re-alloc time)
+      copy_backup(metadata, ptr, ACL_MEMCPY_HOST_TO_DEVICE);
     }
 
 #ifdef TMS_DEBUG_LOG
@@ -184,6 +223,7 @@ void TorchMemorySaver::resume(const std::string &tag) {
 #endif
 
     metadata.allocHandle = newAllocHandle;
+    metadata.paused = false;
   }
   if (debug_stats) {
     std::cerr << "[torch_memory_saver.cpp] resume tag='" << tag
