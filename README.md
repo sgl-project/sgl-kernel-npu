@@ -22,6 +22,23 @@ Prebuilt packages are available on the [releases page](https://github.com/sgl-pr
 
 **Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`.
 
+### Speed up wheel builds
+
+By default, `setup.py` builds third-party dependencies one at a time, then compiles native operators. If the host has CPU and memory to spare, replace the `setup.py` command above with this one. You can also use either parallel build option on its own.
+
+```bash
+python3 setup.py --arch-version 2201 -j 16 --third-party-workers 2 --overlap-native
+```
+
+- `--third-party-workers 2` runs up to two third-party builds at once.
+- `--overlap-native` compiles native operators alongside the third-party builds.
+
+This example runs up to three builds at once, **each with its own `-j 16` setting**. On hosts with limited memory, omit both options.
+
+For repeat builds, keep `build/third_party/`. `setup.py` automatically reuses matching, verified third-party artifacts and prints `Third-party cache hit` for each match. `--make-clean` preserves this directory.
+
+GitHub Actions sharing is off by default. Set the repository variable `KERNEL_THIRD_PARTY_CACHE_ENABLED=true` to let the next push to `main` populate the cache. The refresh workflow verifies a wheel before ordinary PR builds and releases can reuse those units. Missing or incompatible units build from source. Set the variable to `false` to disable sharing.
+
 ## Other packages in this repository
 
 These components produce separate wheels in `output/`. Run the command for the component you need from the repository root.
