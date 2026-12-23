@@ -144,6 +144,32 @@ def build_torch(
         raise RuntimeError("Missing Torch library: {}".format(library))
     (package / "lib").mkdir()
     shutil.copy2(library, package / "lib" / library.name)
+    if arch_version == "3510" and os.getenv("SGL_KERNEL_NPU_LONGCAT_LSA") == "1":
+        # This implementation uses the arch35 LightningIndexerV2 device headers.
+        build = directory / "longcat_lsa_v2"
+        run(
+            [
+                "cmake",
+                "-S",
+                source_root / "csrc/indexer/longcat_lsa_v2",
+                "-B",
+                build,
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DPython3_EXECUTABLE=" + sys.executable,
+            ],
+            directory / "longcat-configure.log",
+            cwd=source_root,
+        )
+        run(
+            ["cmake", "--build", build, "--parallel", str(jobs or 2)],
+            directory / "longcat-build.log",
+            cwd=source_root,
+        )
+        shutil.copy2(build / "liblongcat_lsa_v2_exact.so", package / "lib")
+        manifest["longcat_lsa_v2"] = True
+        (package / "_build_manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n"
+        )
     print("TORCH_PACKAGE: " + str(package), flush=True)
     return package
 
@@ -160,6 +186,8 @@ def wheel_build_tag(manifest):
             :10
         ]
     )
+    if manifest.get("longcat_lsa_v2"):
+        parts.append("longcatlsa")
     if manifest.get("third_party"):
         parts.extend(
             [

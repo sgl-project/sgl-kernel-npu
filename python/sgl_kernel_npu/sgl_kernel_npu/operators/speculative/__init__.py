@@ -2,11 +2,13 @@ from .build_ragged_verify_window import build_ragged_verify_window_triton
 from .build_tree import build_tree
 from .chain_speculative_sampling import chain_speculative_sampling
 from .reconstruct_indices_from_tree_mask import reconstruct_indices_from_tree_mask
+from .stage_draft_inputs import stage_draft_inputs
 from .tree_speculative_sampling_target_only import tree_speculative_sampling_target_only
 from .verify_ngram_tree_greedy import verify_ngram_tree_greedy
 from .verify_tree_greedy import verify_tree_greedy
 
 __all__ = [
+    "stage_draft_inputs",
     "build_ragged_verify_window_triton",
     "build_tree",
     "chain_speculative_sampling",
