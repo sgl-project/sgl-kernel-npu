@@ -1,7 +1,9 @@
 name: Build and Release SGL-Kernel-NPU
 
 on:
-  workflow_dispatch:
+  release:
+    types:
+      - published
 
 jobs:
   build-and-release:
