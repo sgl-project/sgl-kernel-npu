@@ -255,6 +255,13 @@ def test_hc_mix_rejects_inputs(case, message):
     """Unsupported inputs must raise ValueError before any implementation runs."""
     from sgl_kernel_npu.operators.hyper_conn import hc_mix
 
+    impl = (
+        "ascendc"
+        if case in ("hc_count", "too_many", "hidden_size", "low_rank")
+        else "auto"
+    )
+    if impl == "ascendc":
+        require_test_impl(hc_mix, "ascendc")
     x, down, up = generate_data((8, 4, 2048, 320), "normal")
     hc, hs = 4, 2048
     if case == "dtype":
@@ -289,4 +296,4 @@ def test_hc_mix_rejects_inputs(case, message):
     elif case == "grad":
         x = x.requires_grad_()
     with pytest.raises(ValueError, match=message):
-        hc_mix(x, down, up, hc, hs)
+        hc_mix(x, down, up, hc, hs, impl=impl)
