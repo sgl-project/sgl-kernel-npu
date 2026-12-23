@@ -138,24 +138,17 @@ def test_chunk_kda_fwd_total_chunks(lengths, output_h):
         outputs=False,
     )
     data["output_h"] = output_h
-    cpu_data = dict(data, cu_seqlens=data["cu_seqlens"].cpu())
     for _ in range(2):
         expected = chunk_kda_fwd(**data, impl=impl)
         actual = chunk_kda_fwd(**data, total_chunks=total_chunks, impl=impl)
-        cpu_actual = chunk_kda_fwd(**cpu_data, total_chunks=total_chunks, impl=impl)
         for index in (0, 1, 10):
             if expected[index] is None:
                 assert actual[index] is None
-                assert cpu_actual[index] is None
             else:
                 torch.testing.assert_close(
                     actual[index], expected[index], rtol=0, atol=0
                 )
-                torch.testing.assert_close(
-                    cpu_actual[index], expected[index], rtol=0, atol=0
-                )
         data["initial_state"] = actual[1]
-        cpu_data["initial_state"] = actual[1]
 
 
 @pytest.mark.extra_checks
@@ -169,19 +162,8 @@ def test_chunk_kda_fwd_total_chunks_rejections():
         boundaries=[0, 65, 128],
         outputs=False,
     )
-    for bad_chunks, output_h in (
-        (1, False),
-        (2, False),
-        (2, True),
-        (4, False),
-        (4, True),
-    ):
-        with pytest.raises(RuntimeError, match="total_chunks"):
-            chunk_kda_fwd(
-                **dict(data, output_h=output_h),
-                total_chunks=bad_chunks,
-                impl=impl,
-            )
+    with pytest.raises(RuntimeError, match="total_chunks"):
+        chunk_kda_fwd(**data, total_chunks=1, impl=impl)
     dense_data = generate_data(
         (1, 128, 4, 4, 128, 128, 64),
         outputs=False,

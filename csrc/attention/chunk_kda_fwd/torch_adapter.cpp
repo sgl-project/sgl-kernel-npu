@@ -12,7 +12,6 @@
 #include "aclnn_sgl_chunk_kda_fwd.h"
 #include <array>
 #include <limits>
-#include <mutex>
 #include <torch/library.h>
 #include <tuple>
 #include <vector>
@@ -21,120 +20,6 @@ namespace {
 constexpr int64_t MAX_KDA_K_DIM = 256;
 constexpr int64_t MAX_KDA_HEAD_NUM = 128;
 constexpr int64_t MAX_KDA_VARLEN_SEQUENCES = 1024;
-constexpr size_t MAX_CU_SEQLENS_CACHE_ENTRIES = 16;
-
-struct CuSeqlensCacheEntry {
-    c10::weak_intrusive_ptr<c10::StorageImpl> storage;
-    int64_t storageOffset = 0;
-    int64_t numel = 0;
-    int64_t seqlen = 0;
-    int64_t chunkSize = 0;
-    int64_t exactChunks = 0;
-    uint32_t version = 0;
-    bool isInference = false;
-    at::Device srcDevice = at::kCPU;
-    at::Device targetDevice = at::kCPU;
-    at::Tensor deviceCopy;
-};
-
-int64_t ValidateAndCountChunksCpu(const at::Tensor &cuCpu, int64_t seqlen, int64_t chunkSize)
-{
-    const int64_t *cuPtr = reinterpret_cast<const int64_t *>(cuCpu.data_ptr());
-    const int64_t n = cuCpu.numel();
-    TORCH_CHECK(cuPtr[0] == 0, "chunk_kda_fwd: cu_seqlens[0] must be 0");
-    TORCH_CHECK(cuPtr[n - 1] == seqlen, "chunk_kda_fwd: cu_seqlens last element must equal the sequence length");
-    int64_t exactChunks = 0;
-    for (int64_t idx = 0; idx + 1 < n; ++idx) {
-        TORCH_CHECK(cuPtr[idx] <= cuPtr[idx + 1], "chunk_kda_fwd: cu_seqlens must be nondecreasing");
-        exactChunks += (cuPtr[idx + 1] - cuPtr[idx] + chunkSize - 1) / chunkSize;
-    }
-    return exactChunks;
-}
-
-int64_t ResolveVarlenCuSeqlens(const at::Tensor &cuSeqlens, const at::Device &targetDevice, int64_t seqlen,
-                               int64_t chunkSize, at::Tensor &cuSeqlensDeviceOut)
-{
-    static std::mutex cacheMutex;
-    static std::vector<CuSeqlensCacheEntry> cache;
-
-    const auto *ti = cuSeqlens.unsafeGetTensorImpl();
-    const bool isContig = cuSeqlens.is_contiguous();
-    const bool isInference = ti->is_inference();
-    const bool cacheable = isContig && cuSeqlens.has_storage();
-    const c10::StorageImpl *storageImpl = cacheable ? cuSeqlens.storage().unsafeGetStorageImpl() : nullptr;
-    const int64_t storageOffset = cacheable ? cuSeqlens.storage_offset() : 0;
-    const int64_t numel = cuSeqlens.numel();
-    const uint32_t version = (cacheable && !isInference) ? ti->version_counter().current_version() : 0;
-    const at::Device srcDevice = cuSeqlens.device();
-
-    if (cacheable) {
-        std::lock_guard<std::mutex> lock(cacheMutex);
-        for (size_t i = 0; i < cache.size();) {
-            auto locked = cache[i].storage.lock();
-            if (!locked) {
-                cache.erase(cache.begin() + static_cast<std::ptrdiff_t>(i));
-                continue;
-            }
-            const auto &e = cache[i];
-            if (locked.get() == storageImpl && e.storageOffset == storageOffset && e.numel == numel &&
-                e.seqlen == seqlen && e.chunkSize == chunkSize && e.isInference == isInference &&
-                e.version == version && e.srcDevice == srcDevice && e.targetDevice == targetDevice) {
-                cuSeqlensDeviceOut = srcDevice.is_cpu() ? e.deviceCopy : cuSeqlens;
-                const int64_t cachedChunks = e.exactChunks;
-                if (i + 1 != cache.size()) {
-                    CuSeqlensCacheEntry hit = std::move(cache[i]);
-                    cache.erase(cache.begin() + static_cast<std::ptrdiff_t>(i));
-                    cache.push_back(std::move(hit));
-                }
-                return cachedChunks;
-            }
-            ++i;
-        }
-    }
-
-    int64_t exactChunks = 0;
-    at::Tensor deviceCopy;
-    if (srcDevice.is_cpu()) {
-        const at::Tensor cuCpu = cuSeqlens.contiguous();
-        exactChunks = ValidateAndCountChunksCpu(cuCpu, seqlen, chunkSize);
-        cuSeqlensDeviceOut = cuCpu.to(targetDevice, /*non_blocking=*/true);
-        deviceCopy = cuSeqlensDeviceOut;
-    } else {
-        cuSeqlensDeviceOut = cuSeqlens.contiguous();
-        const at::Tensor cuCpu = cuSeqlensDeviceOut.cpu().contiguous();
-        exactChunks = ValidateAndCountChunksCpu(cuCpu, seqlen, chunkSize);
-    }
-
-    if (cacheable) {
-        CuSeqlensCacheEntry entry;
-        entry.storage = c10::weak_intrusive_ptr<c10::StorageImpl>(
-            c10::intrusive_ptr<c10::StorageImpl>::reclaim_copy(const_cast<c10::StorageImpl *>(storageImpl)));
-        entry.storageOffset = storageOffset;
-        entry.numel = numel;
-        entry.seqlen = seqlen;
-        entry.chunkSize = chunkSize;
-        entry.exactChunks = exactChunks;
-        entry.version = version;
-        entry.isInference = isInference;
-        entry.srcDevice = srcDevice;
-        entry.targetDevice = targetDevice;
-        entry.deviceCopy = deviceCopy;
-
-        std::lock_guard<std::mutex> lock(cacheMutex);
-        for (size_t i = 0; i < cache.size();) {
-            if (cache[i].storage.expired()) {
-                cache.erase(cache.begin() + static_cast<std::ptrdiff_t>(i));
-            } else {
-                ++i;
-            }
-        }
-        if (cache.size() >= MAX_CU_SEQLENS_CACHE_ENTRIES) {
-            cache.erase(cache.begin());
-        }
-        cache.push_back(std::move(entry));
-    }
-    return exactChunks;
-}
 enum class KdaFwdLayout {
     BSND,
     BNSD,
@@ -311,18 +196,26 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
                 "chunk_kda_fwd: K/V must be multiples of 16, K <= 256 and V <= 256");
     TORCH_CHECK(SameShape(q, k) && q.dim() == k.dim(), "chunk_kda_fwd: q and k must have identical shape");
     const int64_t minChunks = (info.seqlen + chunkSize - 1) / chunkSize;
-    at::Tensor cuSeqlensContig;
     if (cuSeqlens.has_value() && cuSeqlens->defined()) {
         TORCH_CHECK(cuSeqlens->scalar_type() == at::kLong, "chunk_kda_fwd: cu_seqlens must be int64");
         TORCH_CHECK(cuSeqlens->numel() >= 2, "chunk_kda_fwd: cu_seqlens must contain at least [0, T]");
         TORCH_CHECK(isRank3 || info.batch == 1, "chunk_kda_fwd: rank4 varlen requires B=1");
         TORCH_CHECK(info.seqNum <= MAX_KDA_VARLEN_SEQUENCES, "chunk_kda_fwd: varlen supports at most 1024 sequences");
-        const int64_t exactChunks =
-            ResolveVarlenCuSeqlens(*cuSeqlens, q.device(), info.seqlen, chunkSize, cuSeqlensContig);
         if (totalChunks.has_value()) {
-            TORCH_CHECK(*totalChunks == exactChunks, "chunk_kda_fwd: total_chunks does not match cu_seqlens");
+            TORCH_CHECK(*totalChunks >= minChunks,
+                        "chunk_kda_fwd: total_chunks must be at least ceil(seqlen / chunk_size)");
+            info.totalChunks = *totalChunks;
+        } else {
+            const at::Tensor cuCpu = cuSeqlens->cpu().contiguous();
+            const int64_t *cuPtr = reinterpret_cast<const int64_t *>(cuCpu.data_ptr());
+            TORCH_CHECK(cuPtr[0] == 0, "chunk_kda_fwd: cu_seqlens[0] must be 0");
+            TORCH_CHECK(cuPtr[cuCpu.numel() - 1] == info.seqlen,
+                        "chunk_kda_fwd: cu_seqlens last element must equal the sequence length");
+            for (int64_t idx = 0; idx + 1 < cuCpu.numel(); ++idx) {
+                TORCH_CHECK(cuPtr[idx] <= cuPtr[idx + 1], "chunk_kda_fwd: cu_seqlens must be nondecreasing");
+                info.totalChunks += (cuPtr[idx + 1] - cuPtr[idx] + chunkSize - 1) / chunkSize;
+            }
         }
-        info.totalChunks = exactChunks;
     } else {
         if (totalChunks.has_value()) {
             TORCH_CHECK(*totalChunks == minChunks,
@@ -407,7 +300,10 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
         dtBiasTensor = dtBias->contiguous();
     }
 
-    at::Tensor chunkIndicesContig;
+    at::Tensor cuSeqlensContig, chunkIndicesContig;
+    if (cuSeqlens.has_value() && cuSeqlens->defined()) {
+        cuSeqlensContig = cuSeqlens->contiguous();
+    }
     if (chunkIndices.has_value() && chunkIndices->defined()) {
         chunkIndicesContig = chunkIndices->contiguous();
     }

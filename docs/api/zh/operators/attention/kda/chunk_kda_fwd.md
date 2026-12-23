@@ -42,7 +42,7 @@ def chunk_kda_fwd(
 | a_log | FP32 / None | [HV] | 内部激活门控时必须提供。 |
 | dt_bias | FP32 / None | [HV*K] | 可选的原始门控偏置。 |
 | initial_state | FP32 / None | [N,HV,K,V]；state_v_first=True 时为 [N,HV,V,K] | 每个序列一个初始状态；None 表示从零状态开始。 |
-| cu_seqlens | int64 / None | [N+1] | packed 序列边界（支持设备侧或 CPU tensor），从 0 开始、T 结束，非递减，N <= 1024；传入 CPU tensor 可跳过 D2H 同步并按存储/版本缓存设备副本；packed 输入使用 B=1。 |
+| cu_seqlens | int64 / None | [N+1] | packed 序列边界，从 0 开始、T 结束，非递减，N <= 1024；packed 输入使用 B=1。 |
 | chunk_indices | int64 / None | [total_chunks,2] 或展平视图 | 按序列和 chunk 顺序排列的 (序列编号, 序列内 chunk 编号)。需要 cu_seqlens；None 时自动推导。 |
 | layout | str | BSND / BNSD / TND / NTD | 默认 BSND；三维布局使用一条 packed token 轴。 |
 | scale | float | 标量 | 默认 1.0，通常取 K**-0.5。 |
@@ -53,7 +53,7 @@ def chunk_kda_fwd(
 | state_v_first | bool | 标量 | 默认 False；为 True 时，初始、最终和 chunk 状态的最后两维使用 [V,K]。 |
 | output_final_state | bool | 标量 | 默认 True；在返回元组的位置 1 返回最终状态。 |
 | output_gk / output_w / output_u / output_qg / output_kg / output_v_new / output_h | bool | 标量 | 默认均为 False；未请求的输出位置为 None，元组长度不变。 |
-| total_chunks | int / None | 标量 == 精确 chunk 总数 | 可选的 CPU 预计算总 chunk 数，须等于 cu_seqlens 推导的精确 chunk 总数（未传 cu_seqlens 时须等于 ceil(T / chunk_size)）。校验结果按 cu_seqlens 存储/版本缓存以避免每层 D2H 同步（传入 CPU cu_seqlens 时完全零 D2H 同步）。 |
+| total_chunks | int / None | 标量 >= ceil(T / chunk_size) | 可选的 CPU 预计算总 chunk 数。配合 cu_seqlens 传入时跳过每次调用的 cu_seqlens D2H 同步（由调用方保证与 cu_seqlens 一致）；未传 cu_seqlens 时须等于 ceil(T / chunk_size)。 |
 | impl | str | auto / ascendc / torch_native | 仅限关键字传入；默认 auto 选择 ascendc。 |
 
 ## 返回值
