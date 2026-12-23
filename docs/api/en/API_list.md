@@ -153,6 +153,7 @@
 | [build_ragged_verify_window_triton](operators/speculative/build_ragged_verify_window_triton.md) | `triton`, `torch_native` |
 | [reconstruct_indices_from_tree_mask](operators/speculative/reconstruct_indices_from_tree_mask.md) | `triton`, `torch_native` |
 | [verify_ngram_tree_greedy](operators/speculative/verify_ngram_tree_greedy.md) | `triton`, `torch_native` |
+| [muse_glimmer (Muse Glimmer & DFlash suite)](operators/speculative/muse_glimmer.md) | `tilelang` (ARCH35), `torch_native` |
 | [markov_greedy_step_triton](operators/sample/markov_greedy_step_triton.md) | `triton`, `torch_native` |
 | [build_out_tokens_triton](operators/sample/build_out_tokens_triton.md) | `triton`, `torch_native` |
 | [schedule_verify_lens_topk_triton](operators/sample/schedule_verify_lens_topk_triton.md) | `triton`, `torch_native` |
