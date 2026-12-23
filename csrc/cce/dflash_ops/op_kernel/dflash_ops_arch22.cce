@@ -1,0 +1,1086 @@
+#include "dflash_ops.h"
+
+#include <acl/acl.h>
+#include <cstdint>
+#include <kernel_operator.h>
+
+using namespace AscendC;
+
+namespace {
+
+inline uint32_t get_aiv_core_num()
+{
+    static uint32_t cached = 0;
+    if (cached == 0) {
+        int32_t dev_id = 0;
+        int64_t val = 0;
+        if (aclrtGetDevice(&dev_id) == ACL_SUCCESS &&
+            aclrtGetDeviceInfo(static_cast<uint32_t>(dev_id), ACL_DEV_ATTR_VECTOR_CORE_NUM, &val) == ACL_SUCCESS &&
+            val > 0) {
+            cached = static_cast<uint32_t>(val);
+        } else {
+            cached = 48u;
+        }
+    }
+    return cached;
+}
+
+inline uint32_t aiv_to_grid_arch22(int64_t tasks, uint32_t max_aiv)
+{
+    const int64_t aiv = tasks < static_cast<int64_t>(max_aiv) ? tasks : static_cast<int64_t>(max_aiv);
+    return static_cast<uint32_t>((aiv + 1) / 2);  // dav-c220 dispatches 2 AIV cores per AIC block
+}
+
+constexpr int32_t kChunkElems = 64;
+constexpr int32_t kMaxK = 64;
+constexpr int32_t kMaxSplits = 16;
+
+__aicore__ inline float neg_inf_f32()
+{
+    union {
+        uint32_t u;
+        float f;
+    } cvt;
+    cvt.u = 0xFF800000u;
+    return cvt.f;
+}
+
+__aicore__ inline uint32_t float_as_u32(float f)
+{
+    union {
+        float fl;
+        uint32_t u;
+    } cvt;
+    cvt.fl = f;
+    return cvt.u;
+}
+
+__aicore__ inline void insert_topk_scalar(
+    float *top_v,
+    int64_t *top_i,
+    int32_t k,
+    float v,
+    int64_t col)
+{
+    int32_t pos = k - 1;
+    while (pos > 0 && (v > top_v[pos - 1] || (v == top_v[pos - 1] && col < top_i[pos - 1]))) {
+        top_v[pos] = top_v[pos - 1];
+        top_i[pos] = top_i[pos - 1];
+        --pos;
+    }
+    top_v[pos] = v;
+    top_i[pos] = col;
+}
+
+template <typename ElemT>
+__aicore__ inline void copy_in_pad(
+    const LocalTensor<ElemT> &dst,
+    const GlobalTensor<ElemT> &src,
+    int64_t gm_off,
+    int32_t count)
+{
+    DataCopyExtParams copyParams{1, static_cast<uint32_t>(count * sizeof(ElemT)), 0, 0, 0};
+    DataCopyPadExtParams<ElemT> padParams{false, 0, 0, 0};
+    DataCopyPad(dst, src[gm_off], copyParams, padParams);
+}
+
+template <typename ElemT>
+__aicore__ inline void copy_out_pad(
+    const GlobalTensor<ElemT> &dst,
+    int64_t gm_off,
+    const LocalTensor<ElemT> &src,
+    int32_t count)
+{
+    DataCopyExtParams copyParams{1, static_cast<uint32_t>(count * sizeof(ElemT)), 0, 0, 0};
+    DataCopyPad(dst[gm_off], src, copyParams);
+}
+
+// ============================================================================
+// Kernel 1a: v2 HBM-Saturated Vocab Top-K (Ascend 910C/910B3 dav-c220)
+//   - 16 KB HBM burst tiles (8192 BF16/FP16 elems, 4096 FP32 elems)
+//   - 2-stage TQue<VECIN, 2> MTE2 || V ping-pong
+//   - ZERO 64-elem scalar UB scan: hardware ReduceMax(..., true) returns (val, argmax)!
+// ============================================================================
+template <typename ElemT, bool IsSplit>
+__aicore__ inline void vocab_topk_arch22_core(
+    __gm__ ElemT *scores_gm,
+    __gm__ uint8_t *out_vals_gm,
+    __gm__ int64_t *out_ids_gm,
+    int64_t num_rows,
+    int64_t vocab_size,
+    int32_t k,
+    int32_t num_splits)
+{
+    const int64_t cid = GetBlockIdx();
+    const int64_t ncores = GetBlockNum() * 2;
+    const int64_t total_tasks = num_rows * static_cast<int64_t>(num_splits);
+    if (cid >= total_tasks) {
+        return;
+    }
+
+    constexpr int32_t kTileElems = (sizeof(ElemT) == 4) ? 4096 : 8192;  // 16 KB bursts (repeatTimes <= 128 < 255!)
+    constexpr int32_t kNumChunks = kTileElems / kChunkElems;            // 128 or 64
+
+    TPipe pipe;
+    TQue<TPosition::VECIN, 2> inQue;
+    TQue<TPosition::VECOUT, 1> outValQue;
+    TQue<TPosition::VECOUT, 1> outIdQue;
+    TBuf<TPosition::VECCALC> xFBuf, chunkMaxBuf, tileMaxBuf, elemMaxBuf, workBuf, topFBuf;
+
+    pipe.InitBuffer(inQue, 2, kTileElems * sizeof(ElemT));               // 32 KB (2x16 KB)
+    pipe.InitBuffer(outValQue, 1, kMaxK * (IsSplit ? sizeof(float) : sizeof(ElemT)));
+    pipe.InitBuffer(outIdQue, 1, kMaxK * sizeof(int64_t));
+    pipe.InitBuffer(xFBuf, kTileElems * sizeof(float));                  // 32 KB (or 16 KB)
+    pipe.InitBuffer(chunkMaxBuf, kNumChunks * sizeof(float));            // 512 B
+    pipe.InitBuffer(tileMaxBuf, 64 * sizeof(float));
+    pipe.InitBuffer(elemMaxBuf, 64 * sizeof(float));
+    pipe.InitBuffer(workBuf, 128 * sizeof(float));
+    pipe.InitBuffer(topFBuf, kMaxK * sizeof(float));
+
+    LocalTensor<float> xF = xFBuf.Get<float>();
+    LocalTensor<float> chunkMax = chunkMaxBuf.Get<float>();
+    LocalTensor<float> tileMax = tileMaxBuf.Get<float>();
+    LocalTensor<float> elemMax = elemMaxBuf.Get<float>();
+    LocalTensor<float> work = workBuf.Get<float>();
+    LocalTensor<float> topF = topFBuf.Get<float>();
+
+    GlobalTensor<ElemT> gScores;
+    gScores.SetGlobalBuffer(scores_gm);
+    GlobalTensor<int64_t> gOutIds;
+    gOutIds.SetGlobalBuffer(out_ids_gm);
+
+    const float kNegInf = neg_inf_f32();
+    constexpr int64_t kSentinelIdx = 0x7FFFFFFFFFFFFFFFLL;
+    const int64_t split_base = ((vocab_size + num_splits - 1) / num_splits + 127) & ~127LL;
+
+    for (int64_t task = cid; task < total_tasks; task += ncores) {
+        const int64_t row = task / num_splits;
+        const int64_t sp = task % num_splits;
+        const int64_t v_start = IsSplit ? (sp * split_base) : 0;
+        int64_t v_end = IsSplit ? (v_start + split_base) : vocab_size;
+        if (v_end > vocab_size) {
+            v_end = vocab_size;
+        }
+
+        float top_v[kMaxK];
+        int64_t top_i[kMaxK];
+        for (int32_t m = 0; m < k; ++m) {
+            top_v[m] = kNegInf;
+            top_i[m] = kSentinelIdx;
+        }
+        float thresh = kNegInf;
+        bool filled = false;
+
+        const int64_t range_len = (v_end > v_start) ? (v_end - v_start) : 0;
+        const int64_t num_tiles = (range_len + kTileElems - 1) / kTileElems;
+        const int64_t row_base = row * vocab_size;
+
+        if (num_tiles > 0) {
+            {
+                const int64_t col0 = v_start;
+                const int32_t valid0 = static_cast<int32_t>(
+                    (col0 + kTileElems <= v_end) ? kTileElems : (v_end - col0));
+                LocalTensor<ElemT> inLoc0 = inQue.AllocTensor<ElemT>();
+                if (valid0 == kTileElems && ((row_base + col0) * sizeof(ElemT)) % 32 == 0) {
+                    DataCopy(inLoc0, gScores[row_base + col0], kTileElems);
+                } else {
+                    copy_in_pad(inLoc0, gScores, row_base + col0, valid0);
+                }
+                inQue.EnQue(inLoc0);
+            }
+            for (int64_t t = 0; t < num_tiles; ++t) {
+                if (t + 1 < num_tiles) {
+                    const int64_t coln = v_start + (t + 1) * kTileElems;
+                    const int32_t validn = static_cast<int32_t>(
+                        (coln + kTileElems <= v_end) ? kTileElems : (v_end - coln));
+                    LocalTensor<ElemT> inLocN = inQue.AllocTensor<ElemT>();
+                    if (validn == kTileElems && ((row_base + coln) * sizeof(ElemT)) % 32 == 0) {
+                        DataCopy(inLocN, gScores[row_base + coln], kTileElems);
+                    } else {
+                        copy_in_pad(inLocN, gScores, row_base + coln, validn);
+                    }
+                    inQue.EnQue(inLocN);
+                }
+
+                const int64_t base_col = v_start + t * kTileElems;
+                const int32_t valid = static_cast<int32_t>(
+                    (base_col + kTileElems <= v_end) ? kTileElems : (v_end - base_col));
+                const int32_t n_chunks = (valid + kChunkElems - 1) / kChunkElems;
+
+                LocalTensor<ElemT> inLoc = inQue.DeQue<ElemT>();
+                if constexpr (sizeof(ElemT) == 4) {
+                    DataCopy(xF, inLoc, ((valid + 63) / 64) * 64);
+                } else {
+                    Cast(xF, inLoc, RoundMode::CAST_NONE, valid);
+                }
+                inQue.FreeTensor(inLoc);
+
+                if (valid < n_chunks * kChunkElems) {
+                    PipeBarrier<PIPE_V>();
+                    SetFlag<HardEvent::V_S>(EVENT_ID0);
+                    WaitFlag<HardEvent::V_S>(EVENT_ID0);
+                    for (int32_t j = valid; j < n_chunks * kChunkElems; ++j) {
+                        xF.SetValue(j, kNegInf);
+                    }
+                    SetFlag<HardEvent::S_V>(EVENT_ID0);
+                    WaitFlag<HardEvent::S_V>(EVENT_ID0);
+                }
+
+                PipeBarrier<PIPE_V>();
+                ReduceRepeat<ReduceType::MAX>(
+                    chunkMax, xF, kChunkElems, n_chunks, 1, 1, 8,
+                    ReduceOrder::ORDER_ONLY_VALUE);
+                PipeBarrier<PIPE_V>();
+                ReduceMax(tileMax, chunkMax, work, n_chunks, true);
+                SetFlag<HardEvent::V_S>(EVENT_ID1);
+                WaitFlag<HardEvent::V_S>(EVENT_ID1);
+
+                float best_val = tileMax.GetValue(0);
+                int32_t best_ch = static_cast<int32_t>(float_as_u32(tileMax.GetValue(1)));
+
+                if (!filled || best_val > thresh) {
+                    const int32_t max_extracts = (valid < k) ? valid : k;
+                    for (int32_t ex = 0; ex < max_extracts; ++ex) {
+                        if (ex > 0) {
+                            ReduceMax(tileMax, chunkMax, work, n_chunks, true);
+                            SetFlag<HardEvent::V_S>(EVENT_ID1);
+                            WaitFlag<HardEvent::V_S>(EVENT_ID1);
+                            best_val = tileMax.GetValue(0);
+                            best_ch = static_cast<int32_t>(float_as_u32(tileMax.GetValue(1)));
+                        }
+                        if (filled && best_val <= thresh) {
+                            break;
+                        }
+                        if (best_ch < 0 || best_ch >= n_chunks) {
+                            break;
+                        }
+                        const int32_t ch_off = best_ch * kChunkElems;
+                        ReduceMax(elemMax, xF[ch_off], work, kChunkElems, true);
+                        SetFlag<HardEvent::V_S>(EVENT_ID1);
+                        WaitFlag<HardEvent::V_S>(EVENT_ID1);
+                        const float v = elemMax.GetValue(0);
+                        const int32_t lane = static_cast<int32_t>(float_as_u32(elemMax.GetValue(1)));
+                        const int64_t col = base_col + static_cast<int64_t>(ch_off) + lane;
+                        if (v > thresh || (v == thresh && col < top_i[k - 1])) {
+                            insert_topk_scalar(top_v, top_i, k, v, col);
+                            thresh = top_v[k - 1];
+                            if (!filled && top_i[k - 1] != kSentinelIdx) {
+                                filled = true;
+                            }
+                        } else if (filled) {
+                            break;
+                        }
+                        // Mask out extracted element & refresh ONLY chunkMax[best_ch]
+                        xF.SetValue(ch_off + lane, kNegInf);
+                        SetFlag<HardEvent::S_V>(EVENT_ID1);
+                        WaitFlag<HardEvent::S_V>(EVENT_ID1);
+                        ReduceMax(elemMax, xF[ch_off], work, kChunkElems, false);
+                        SetFlag<HardEvent::V_S>(EVENT_ID1);
+                        WaitFlag<HardEvent::V_S>(EVENT_ID1);
+                        chunkMax.SetValue(best_ch, elemMax.GetValue(0));
+                        SetFlag<HardEvent::S_V>(EVENT_ID1);
+                        WaitFlag<HardEvent::S_V>(EVENT_ID1);
+                    }
+                }
+                SetFlag<HardEvent::S_V>(EVENT_ID1);
+                WaitFlag<HardEvent::S_V>(EVENT_ID1);
+            }
+        }
+
+        // Write top-k outputs
+        LocalTensor<int64_t> outIdLoc = outIdQue.AllocTensor<int64_t>();
+        for (int32_t m = 0; m < k; ++m) {
+            topF.SetValue(m, top_v[m]);
+            outIdLoc.SetValue(m, top_i[m]);
+        }
+        for (int32_t m = k; m < kMaxK; ++m) {
+            topF.SetValue(m, 0.0f);
+        }
+        SetFlag<HardEvent::S_V>(EVENT_ID2);
+        WaitFlag<HardEvent::S_V>(EVENT_ID2);
+
+        if constexpr (IsSplit) {
+            LocalTensor<float> outValLoc = outValQue.AllocTensor<float>();
+            DataCopy(outValLoc, topF, kMaxK);
+            outValQue.EnQue(outValLoc);
+            outIdQue.EnQue(outIdLoc);
+
+            GlobalTensor<float> gWsVals;
+            gWsVals.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(out_vals_gm));
+            outValLoc = outValQue.DeQue<float>();
+            outIdLoc = outIdQue.DeQue<int64_t>();
+            copy_out_pad(gWsVals, task * k, outValLoc, k);
+            copy_out_pad(gOutIds, task * k, outIdLoc, k);
+            outValQue.FreeTensor(outValLoc);
+            outIdQue.FreeTensor(outIdLoc);
+        } else {
+            LocalTensor<ElemT> outValLoc = outValQue.AllocTensor<ElemT>();
+            if constexpr (sizeof(ElemT) == 4) {
+                DataCopy(outValLoc, topF, kMaxK);
+            } else {
+                Cast(outValLoc, topF, RoundMode::CAST_RINT, kMaxK);
+            }
+            outValQue.EnQue(outValLoc);
+            outIdQue.EnQue(outIdLoc);
+
+            GlobalTensor<ElemT> gOutVals;
+            gOutVals.SetGlobalBuffer(reinterpret_cast<__gm__ ElemT *>(out_vals_gm));
+            outValLoc = outValQue.DeQue<ElemT>();
+            outIdLoc = outIdQue.DeQue<int64_t>();
+            copy_out_pad(gOutVals, row * k, outValLoc, k);
+            copy_out_pad(gOutIds, row * k, outIdLoc, k);
+            outValQue.FreeTensor(outValLoc);
+            outIdQue.FreeTensor(outIdLoc);
+        }
+    }
+}
+
+template <typename ElemT>
+__aicore__ inline void vocab_topk_merge_arch22_core(
+    __gm__ float *ws_vals_gm,
+    __gm__ int64_t *ws_ids_gm,
+    __gm__ ElemT *out_vals_gm,
+    __gm__ int64_t *out_ids_gm,
+    int64_t num_rows,
+    int32_t k,
+    int32_t num_splits)
+{
+    const int64_t cid = GetBlockIdx();
+    const int64_t ncores = GetBlockNum() * 2;
+    if (cid >= num_rows) {
+        return;
+    }
+
+    const int32_t total_cand = num_splits * k;
+    TPipe pipe;
+    TQue<TPosition::VECIN, 1> inVQue, inIQue;
+    TQue<TPosition::VECOUT, 1> outVQue, outIQue;
+    TBuf<TPosition::VECCALC> topFBuf;
+
+    pipe.InitBuffer(inVQue, 1, kMaxSplits * kMaxK * sizeof(float));
+    pipe.InitBuffer(inIQue, 1, kMaxSplits * kMaxK * sizeof(int64_t));
+    pipe.InitBuffer(outVQue, 1, kMaxK * sizeof(ElemT));
+    pipe.InitBuffer(outIQue, 1, kMaxK * sizeof(int64_t));
+    pipe.InitBuffer(topFBuf, kMaxK * sizeof(float));
+
+    LocalTensor<float> topF = topFBuf.Get<float>();
+    GlobalTensor<float> gWsV;
+    gWsV.SetGlobalBuffer(ws_vals_gm);
+    GlobalTensor<int64_t> gWsI, gOutI;
+    gWsI.SetGlobalBuffer(ws_ids_gm);
+    gOutI.SetGlobalBuffer(out_ids_gm);
+    GlobalTensor<ElemT> gOutV;
+    gOutV.SetGlobalBuffer(out_vals_gm);
+
+    const float kNegInf = neg_inf_f32();
+    constexpr int64_t kSentinelIdx = 0x7FFFFFFFFFFFFFFFLL;
+
+    for (int64_t row = cid; row < num_rows; row += ncores) {
+        LocalTensor<float> inV = inVQue.AllocTensor<float>();
+        LocalTensor<int64_t> inI = inIQue.AllocTensor<int64_t>();
+        copy_in_pad(inV, gWsV, row * total_cand, total_cand);
+        copy_in_pad(inI, gWsI, row * total_cand, total_cand);
+        inVQue.EnQue(inV);
+        inIQue.EnQue(inI);
+
+        inV = inVQue.DeQue<float>();
+        inI = inIQue.DeQue<int64_t>();
+        SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+
+        float top_v[kMaxK];
+        int64_t top_i[kMaxK];
+        for (int32_t m = 0; m < k; ++m) {
+            top_v[m] = kNegInf;
+            top_i[m] = kSentinelIdx;
+        }
+        float thresh = kNegInf;
+        for (int32_t c = 0; c < total_cand; ++c) {
+            const int64_t idx = inI.GetValue(c);
+            if (idx == kSentinelIdx) {
+                continue;
+            }
+            const float v = inV.GetValue(c);
+            if (v > thresh || (v == thresh && idx < top_i[k - 1])) {
+                insert_topk_scalar(top_v, top_i, k, v, idx);
+                thresh = top_v[k - 1];
+            }
+        }
+        inVQue.FreeTensor(inV);
+        inIQue.FreeTensor(inI);
+
+        LocalTensor<int64_t> outI = outIQue.AllocTensor<int64_t>();
+        for (int32_t m = 0; m < k; ++m) {
+            topF.SetValue(m, top_v[m]);
+            outI.SetValue(m, top_i[m]);
+        }
+        for (int32_t m = k; m < kMaxK; ++m) {
+            topF.SetValue(m, 0.0f);
+        }
+        SetFlag<HardEvent::S_V>(EVENT_ID1);
+        WaitFlag<HardEvent::S_V>(EVENT_ID1);
+
+        LocalTensor<ElemT> outV = outVQue.AllocTensor<ElemT>();
+        if constexpr (sizeof(ElemT) == 4) {
+            DataCopy(outV, topF, kMaxK);
+        } else {
+            Cast(outV, topF, RoundMode::CAST_RINT, kMaxK);
+        }
+        outVQue.EnQue(outV);
+        outIQue.EnQue(outI);
+
+        outV = outVQue.DeQue<ElemT>();
+        outI = outIQue.DeQue<int64_t>();
+        copy_out_pad(gOutV, row * k, outV, k);
+        copy_out_pad(gOutI, row * k, outI, k);
+        outVQue.FreeTensor(outV);
+        outIQue.FreeTensor(outI);
+    }
+}
+
+extern "C" __global__ __aicore__ void cce_vocab_topk_single_bf16_arch22(
+    __gm__ bfloat16_t *scores, __gm__ uint8_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k)
+{
+    vocab_topk_arch22_core<bfloat16_t, false>(scores, out_v, out_i, num_rows, vocab_size, k, 1);
+}
+
+extern "C" __global__ __aicore__ void cce_vocab_topk_single_fp16_arch22(
+    __gm__ half *scores, __gm__ uint8_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k)
+{
+    vocab_topk_arch22_core<half, false>(scores, out_v, out_i, num_rows, vocab_size, k, 1);
+}
+
+extern "C" __global__ __aicore__ void cce_vocab_topk_single_fp32_arch22(
+    __gm__ float *scores, __gm__ uint8_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k)
+{
+    vocab_topk_arch22_core<float, false>(scores, out_v, out_i, num_rows, vocab_size, k, 1);
+}
+
+extern "C" __global__ __aicore__ void cce_vocab_topk_split_bf16_arch22(
+    __gm__ bfloat16_t *scores, __gm__ uint8_t *ws_v, __gm__ int64_t *ws_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k, int32_t num_splits)
+{
+    vocab_topk_arch22_core<bfloat16_t, true>(scores, ws_v, ws_i, num_rows, vocab_size, k, num_splits);
+}
+
+extern "C" __global__ __aicore__ void cce_vocab_topk_split_fp16_arch22(
+    __gm__ half *scores, __gm__ uint8_t *ws_v, __gm__ int64_t *ws_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k, int32_t num_splits)
+{
+    vocab_topk_arch22_core<half, true>(scores, ws_v, ws_i, num_rows, vocab_size, k, num_splits);
+}
+
+extern "C" __global__ __aicore__ void cce_vocab_topk_split_fp32_arch22(
+    __gm__ float *scores, __gm__ uint8_t *ws_v, __gm__ int64_t *ws_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k, int32_t num_splits)
+{
+    vocab_topk_arch22_core<float, true>(scores, ws_v, ws_i, num_rows, vocab_size, k, num_splits);
+}
+
+extern "C" __global__ __aicore__ void cce_vocab_topk_merge_bf16_arch22(
+    __gm__ float *ws_v, __gm__ int64_t *ws_i, __gm__ bfloat16_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int32_t k, int32_t num_splits)
+{
+    vocab_topk_merge_arch22_core<bfloat16_t>(ws_v, ws_i, out_v, out_i, num_rows, k, num_splits);
+}
+
+extern "C" __global__ __aicore__ void cce_vocab_topk_merge_fp16_arch22(
+    __gm__ float *ws_v, __gm__ int64_t *ws_i, __gm__ half *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int32_t k, int32_t num_splits)
+{
+    vocab_topk_merge_arch22_core<half>(ws_v, ws_i, out_v, out_i, num_rows, k, num_splits);
+}
+
+extern "C" __global__ __aicore__ void cce_vocab_topk_merge_fp32_arch22(
+    __gm__ float *ws_v, __gm__ int64_t *ws_i, __gm__ float *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int32_t k, int32_t num_splits)
+{
+    vocab_topk_merge_arch22_core<float>(ws_v, ws_i, out_v, out_i, num_rows, k, num_splits);
+}
+
+// ============================================================================
+// Kernel 2: v2 Fused DFlash2 CandidateSelector.sample_path Lattice Walk (arch22)
+//   - Single bulk DMA of all scores[b] into UB (ZERO per-slot GM DMAs!)
+// ============================================================================
+template <typename ElemT>
+__aicore__ inline void selector_walk_arch22_core(
+    __gm__ ElemT *scores_gm,
+    __gm__ int64_t *cand_gm,
+    __gm__ float *uniforms_gm,
+    __gm__ float *temps_gm,
+    __gm__ uint8_t *greedy_gm,
+    __gm__ int64_t *out_tokens_gm,
+    __gm__ float *out_q_gm,
+    int32_t batch_size,
+    int32_t slots,
+    int32_t top_k)
+{
+    const int32_t cid = GetBlockIdx();
+    const int32_t ncores = GetBlockNum() * 2;
+    if (cid >= batch_size) {
+        return;
+    }
+
+    const int32_t slot_elems = top_k * top_k;
+    const int32_t batch_score_elems = slots * slot_elems;
+    const int32_t batch_cand_elems = slots * top_k;
+    constexpr int32_t kMaxBulkElems = 8192;
+    const bool bulk_fit = (batch_score_elems <= kMaxBulkElems);
+
+    TPipe pipe;
+    TQue<TPosition::VECIN, 1> candQue, unifQue, tempQue, greedyQue, scoresQue;
+    TQue<TPosition::VECOUT, 1> outTokQue, outQQue;
+    TBuf<TPosition::VECCALC> scoresFBuf, rowFBuf, probFBuf, workBuf;
+
+    pipe.InitBuffer(candQue, 1, 32 * kMaxK * sizeof(int64_t));      // 16 KB
+    pipe.InitBuffer(unifQue, 1, 64 * sizeof(float));
+    pipe.InitBuffer(tempQue, 1, 32);
+    pipe.InitBuffer(greedyQue, 1, 32);
+    pipe.InitBuffer(scoresQue, 1, kMaxBulkElems * sizeof(ElemT));   // 16-32 KB
+    pipe.InitBuffer(outTokQue, 1, 32 * sizeof(int64_t));
+    pipe.InitBuffer(outQQue, 1, 32 * kMaxK * sizeof(float));        // 8 KB
+    pipe.InitBuffer(scoresFBuf, kMaxBulkElems * sizeof(float));     // 32 KB
+    pipe.InitBuffer(rowFBuf, kMaxK * sizeof(float));
+    pipe.InitBuffer(probFBuf, kMaxK * sizeof(float));
+    pipe.InitBuffer(workBuf, kMaxK * sizeof(float));
+
+    LocalTensor<float> scoresF = scoresFBuf.Get<float>();
+    LocalTensor<float> rowF = rowFBuf.Get<float>();
+    LocalTensor<float> probF = probFBuf.Get<float>();
+    LocalTensor<float> work = workBuf.Get<float>();
+
+    GlobalTensor<ElemT> gScores;
+    gScores.SetGlobalBuffer(scores_gm);
+    GlobalTensor<int64_t> gCand, gOutTok;
+    gCand.SetGlobalBuffer(cand_gm);
+    gOutTok.SetGlobalBuffer(out_tokens_gm);
+    GlobalTensor<float> gUnif, gTemp, gOutQ;
+    gUnif.SetGlobalBuffer(uniforms_gm);
+    gTemp.SetGlobalBuffer(temps_gm);
+    gOutQ.SetGlobalBuffer(out_q_gm);
+    GlobalTensor<uint8_t> gGreedy;
+    gGreedy.SetGlobalBuffer(greedy_gm);
+
+    for (int32_t b = cid; b < batch_size; b += ncores) {
+        LocalTensor<int64_t> candLoc = candQue.AllocTensor<int64_t>();
+        LocalTensor<float> unifLoc = unifQue.AllocTensor<float>();
+        LocalTensor<float> tempLoc = tempQue.AllocTensor<float>();
+        LocalTensor<uint8_t> greedyLoc = greedyQue.AllocTensor<uint8_t>();
+        copy_in_pad(candLoc, gCand, static_cast<int64_t>(b) * batch_cand_elems, batch_cand_elems);
+        copy_in_pad(unifLoc, gUnif, static_cast<int64_t>(b) * slots, slots);
+        copy_in_pad(tempLoc, gTemp, b, 1);
+        copy_in_pad(greedyLoc, gGreedy, b, 1);
+        candQue.EnQue(candLoc);
+        unifQue.EnQue(unifLoc);
+        tempQue.EnQue(tempLoc);
+        greedyQue.EnQue(greedyLoc);
+
+        if (bulk_fit) {
+            LocalTensor<ElemT> scLoc = scoresQue.AllocTensor<ElemT>();
+            copy_in_pad(scLoc, gScores, static_cast<int64_t>(b) * batch_score_elems, batch_score_elems);
+            scoresQue.EnQue(scLoc);
+            scLoc = scoresQue.DeQue<ElemT>();
+            if constexpr (sizeof(ElemT) == 4) {
+                DataCopy(scoresF, scLoc, ((batch_score_elems + 7) / 8) * 8);
+            } else {
+                Cast(scoresF, scLoc, RoundMode::CAST_NONE, batch_score_elems);
+            }
+            scoresQue.FreeTensor(scLoc);
+            SetFlag<HardEvent::V_S>(EVENT_ID0);
+            WaitFlag<HardEvent::V_S>(EVENT_ID0);
+        }
+
+        candLoc = candQue.DeQue<int64_t>();
+        unifLoc = unifQue.DeQue<float>();
+        tempLoc = tempQue.DeQue<float>();
+        greedyLoc = greedyQue.DeQue<uint8_t>();
+        SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+
+        const bool is_greedy = (greedyLoc.GetValue(0) != 0);
+        const float temp = tempLoc.GetValue(0);
+        const float inv_temp = (temp > 0.0f) ? (1.0f / temp) : 1.0f;
+
+        LocalTensor<int64_t> outTokLoc = outTokQue.AllocTensor<int64_t>();
+        LocalTensor<float> outQLoc = outQQue.AllocTensor<float>();
+        int32_t prev_idx = 0;
+
+        for (int32_t s = 0; s < slots; ++s) {
+            int32_t local_off = 0;
+            if (bulk_fit) {
+                local_off = s * slot_elems + prev_idx * top_k;
+            } else {
+                const int64_t score_off =
+                    static_cast<int64_t>(b) * batch_score_elems +
+                    static_cast<int64_t>(s) * slot_elems +
+                    static_cast<int64_t>(prev_idx) * top_k;
+                LocalTensor<ElemT> rowLoc = scoresQue.AllocTensor<ElemT>();
+                copy_in_pad(rowLoc, gScores, score_off, top_k);
+                scoresQue.EnQue(rowLoc);
+                rowLoc = scoresQue.DeQue<ElemT>();
+                if constexpr (sizeof(ElemT) == 4) {
+                    DataCopy(scoresF, rowLoc, kMaxK);
+                } else {
+                    Cast(scoresF, rowLoc, RoundMode::CAST_NONE, top_k);
+                }
+                scoresQue.FreeTensor(rowLoc);
+                SetFlag<HardEvent::V_S>(EVENT_ID1);
+                WaitFlag<HardEvent::V_S>(EVENT_ID1);
+                local_off = 0;
+            }
+
+            int32_t best_idx = 0;
+            if (is_greedy) {
+                float best_v = scoresF.GetValue(local_off);
+                best_idx = 0;
+                for (int32_t c = 1; c < top_k; ++c) {
+                    const float v = scoresF.GetValue(local_off + c);
+                    if (v > best_v) {
+                        best_v = v;
+                        best_idx = c;
+                    }
+                }
+                for (int32_t c = 0; c < top_k; ++c) {
+                    outQLoc.SetValue(s * top_k + c, (c == best_idx) ? 1.0f : 0.0f);
+                }
+            } else {
+                for (int32_t c = 0; c < top_k; ++c) {
+                    rowF.SetValue(c, scoresF.GetValue(local_off + c));
+                }
+                SetFlag<HardEvent::S_V>(EVENT_ID1);
+                WaitFlag<HardEvent::S_V>(EVENT_ID1);
+                Muls(rowF, rowF, inv_temp, top_k);
+                PipeBarrier<PIPE_V>();
+                ReduceMax(work, rowF, probF, top_k, false);
+                SetFlag<HardEvent::V_S>(EVENT_ID1);
+                WaitFlag<HardEvent::V_S>(EVENT_ID1);
+                const float mx = work.GetValue(0);
+                Adds(rowF, rowF, -mx, top_k);
+                PipeBarrier<PIPE_V>();
+                Exp(probF, rowF, top_k);
+                PipeBarrier<PIPE_V>();
+                ReduceSum(work, probF, rowF, top_k);
+                SetFlag<HardEvent::V_S>(EVENT_ID1);
+                WaitFlag<HardEvent::V_S>(EVENT_ID1);
+                const float inv_sum = 1.0f / work.GetValue(0);
+                Muls(probF, probF, inv_sum, top_k);
+                SetFlag<HardEvent::V_S>(EVENT_ID1);
+                WaitFlag<HardEvent::V_S>(EVENT_ID1);
+
+                const float u = unifLoc.GetValue(s);
+                float csum = 0.0f;
+                int32_t cnt = 0;
+                for (int32_t c = 0; c < top_k; ++c) {
+                    const float p = probF.GetValue(c);
+                    outQLoc.SetValue(s * top_k + c, p);
+                    csum += p;
+                    if (u >= csum) {
+                        ++cnt;
+                    }
+                }
+                best_idx = (cnt >= top_k) ? (top_k - 1) : cnt;
+            }
+            outTokLoc.SetValue(s, candLoc.GetValue(s * top_k + best_idx));
+            prev_idx = best_idx;
+        }
+
+        candQue.FreeTensor(candLoc);
+        unifQue.FreeTensor(unifLoc);
+        tempQue.FreeTensor(tempLoc);
+        greedyQue.FreeTensor(greedyLoc);
+
+        SetFlag<HardEvent::S_MTE3>(EVENT_ID2);
+        WaitFlag<HardEvent::S_MTE3>(EVENT_ID2);
+        outTokQue.EnQue(outTokLoc);
+        outQQue.EnQue(outQLoc);
+        outTokLoc = outTokQue.DeQue<int64_t>();
+        outQLoc = outQQue.DeQue<float>();
+        copy_out_pad(gOutTok, static_cast<int64_t>(b) * slots, outTokLoc, slots);
+        copy_out_pad(gOutQ, static_cast<int64_t>(b) * batch_cand_elems, outQLoc, batch_cand_elems);
+        outTokQue.FreeTensor(outTokLoc);
+        outQQue.FreeTensor(outQLoc);
+    }
+}
+
+extern "C" __global__ __aicore__ void cce_dflash_selector_walk_bf16_arch22(
+    __gm__ bfloat16_t *scores, __gm__ int64_t *cand, __gm__ float *unif, __gm__ float *temps,
+    __gm__ uint8_t *greedy, __gm__ int64_t *out_tok, __gm__ float *out_q,
+    int32_t batch_size, int32_t slots, int32_t top_k)
+{
+    selector_walk_arch22_core<bfloat16_t>(scores, cand, unif, temps, greedy, out_tok, out_q, batch_size, slots, top_k);
+}
+
+extern "C" __global__ __aicore__ void cce_dflash_selector_walk_fp16_arch22(
+    __gm__ half *scores, __gm__ int64_t *cand, __gm__ float *unif, __gm__ float *temps,
+    __gm__ uint8_t *greedy, __gm__ int64_t *out_tok, __gm__ float *out_q,
+    int32_t batch_size, int32_t slots, int32_t top_k)
+{
+    selector_walk_arch22_core<half>(scores, cand, unif, temps, greedy, out_tok, out_q, batch_size, slots, top_k);
+}
+
+extern "C" __global__ __aicore__ void cce_dflash_selector_walk_fp32_arch22(
+    __gm__ float *scores, __gm__ int64_t *cand, __gm__ float *unif, __gm__ float *temps,
+    __gm__ uint8_t *greedy, __gm__ int64_t *out_tok, __gm__ float *out_q,
+    int32_t batch_size, int32_t slots, int32_t top_k)
+{
+    selector_walk_arch22_core<float>(scores, cand, unif, temps, greedy, out_tok, out_q, batch_size, slots, top_k);
+}
+
+// ============================================================================
+// Kernel 3: Direct-Launch CCE cache_loc_update & cache_loc_assign (arch22)
+// ============================================================================
+template <bool IsAssign>
+__aicore__ inline void cache_loc_arch22_core(
+    __gm__ uint8_t *req_idx_gm,
+    __gm__ int32_t *token_pool_gm,
+    __gm__ int64_t *start_gm,
+    __gm__ int64_t *end_gm,
+    __gm__ int32_t *out_loc_gm,
+    int64_t batch_size,
+    int64_t row_width,
+    int32_t req_is_i64)
+{
+    const int64_t cid = GetBlockIdx();
+    const int64_t ncores = GetBlockNum() * 2;
+    if (cid >= batch_size) {
+        return;
+    }
+
+    constexpr int64_t kMaxMeta = 2048;
+    constexpr int64_t kCopyChunk = 4096;
+
+    TPipe pipe;
+    TQue<TPosition::VECIN, 1> reqQue, startQue, endQue, dataInQue;
+    TQue<TPosition::VECOUT, 1> dataOutQue;
+    TBuf<TPosition::VECCALC> prefixBuf;
+
+    pipe.InitBuffer(reqQue, 1, kMaxMeta * sizeof(int64_t));
+    pipe.InitBuffer(startQue, 1, kMaxMeta * sizeof(int64_t));
+    pipe.InitBuffer(endQue, 1, kMaxMeta * sizeof(int64_t));
+    pipe.InitBuffer(prefixBuf, kMaxMeta * sizeof(int64_t));
+    pipe.InitBuffer(dataInQue, 1, kCopyChunk * sizeof(int32_t));
+    pipe.InitBuffer(dataOutQue, 1, kCopyChunk * sizeof(int32_t));
+
+    LocalTensor<int64_t> prefixLoc = prefixBuf.Get<int64_t>();
+    GlobalTensor<int32_t> gPool, gLoc, gReq32;
+    GlobalTensor<int64_t> gStart, gEnd, gReq64;
+    gPool.SetGlobalBuffer(token_pool_gm);
+    gLoc.SetGlobalBuffer(out_loc_gm);
+    gStart.SetGlobalBuffer(start_gm);
+    gEnd.SetGlobalBuffer(end_gm);
+    gReq32.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(req_idx_gm));
+    gReq64.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(req_idx_gm));
+
+    int64_t running_off = 0;
+
+    for (int64_t b0 = 0; b0 < batch_size; b0 += kMaxMeta) {
+        int64_t chunk_b = batch_size - b0;
+        if (chunk_b > kMaxMeta) {
+            chunk_b = kMaxMeta;
+        }
+        LocalTensor<int64_t> stLoc = startQue.AllocTensor<int64_t>();
+        LocalTensor<int64_t> enLoc = endQue.AllocTensor<int64_t>();
+        LocalTensor<int64_t> reqLoc64 = reqQue.AllocTensor<int64_t>();
+        copy_in_pad(stLoc, gStart, b0, static_cast<int32_t>(chunk_b));
+        copy_in_pad(enLoc, gEnd, b0, static_cast<int32_t>(chunk_b));
+        if (req_is_i64) {
+            copy_in_pad(reqLoc64, gReq64, b0, static_cast<int32_t>(chunk_b));
+        } else {
+            LocalTensor<int32_t> reqLoc32 = reqLoc64.ReinterpretCast<int32_t>();
+            copy_in_pad(reqLoc32, gReq32, b0, static_cast<int32_t>(chunk_b));
+        }
+        startQue.EnQue(stLoc);
+        endQue.EnQue(enLoc);
+        reqQue.EnQue(reqLoc64);
+
+        stLoc = startQue.DeQue<int64_t>();
+        enLoc = endQue.DeQue<int64_t>();
+        reqLoc64 = reqQue.DeQue<int64_t>();
+        SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
+
+        for (int64_t i = 0; i < chunk_b; ++i) {
+            prefixLoc.SetValue(i, running_off);
+            const int64_t len = enLoc.GetValue(i) - stLoc.GetValue(i);
+            if (len > 0) {
+                running_off += len;
+            }
+        }
+
+        LocalTensor<int32_t> reqLoc32 = reqLoc64.ReinterpretCast<int32_t>();
+        for (int64_t i = cid; i < chunk_b; i += ncores) {
+            const int64_t st = stLoc.GetValue(i);
+            const int64_t en = enLoc.GetValue(i);
+            const int64_t len = en - st;
+            if (len <= 0) {
+                continue;
+            }
+            const int64_t row = req_is_i64 ? reqLoc64.GetValue(i) : static_cast<int64_t>(reqLoc32.GetValue(i));
+            const int64_t dst_off = prefixLoc.GetValue(i);
+            const int64_t pool_base = row * row_width + st;
+
+            for (int64_t off = 0; off < len; off += kCopyChunk) {
+                int64_t cur = len - off;
+                if (cur > kCopyChunk) {
+                    cur = kCopyChunk;
+                }
+                const int32_t cnt = static_cast<int32_t>(cur);
+                LocalTensor<int32_t> inBuf = dataInQue.AllocTensor<int32_t>();
+                if constexpr (IsAssign) {
+                    copy_in_pad(inBuf, gLoc, dst_off + off, cnt);
+                } else {
+                    copy_in_pad(inBuf, gPool, pool_base + off, cnt);
+                }
+                dataInQue.EnQue(inBuf);
+                inBuf = dataInQue.DeQue<int32_t>();
+                LocalTensor<int32_t> outBuf = dataOutQue.AllocTensor<int32_t>();
+                DataCopy(outBuf, inBuf, ((cnt + 7) / 8) * 8);
+                dataInQue.FreeTensor(inBuf);
+                dataOutQue.EnQue(outBuf);
+                outBuf = dataOutQue.DeQue<int32_t>();
+                if constexpr (IsAssign) {
+                    copy_out_pad(gPool, pool_base + off, outBuf, cnt);
+                } else {
+                    copy_out_pad(gLoc, dst_off + off, outBuf, cnt);
+                }
+                dataOutQue.FreeTensor(outBuf);
+            }
+        }
+
+        startQue.FreeTensor(stLoc);
+        endQue.FreeTensor(enLoc);
+        reqQue.FreeTensor(reqLoc64);
+    }
+}
+
+extern "C" __global__ __aicore__ void cce_cache_loc_update_arch22(
+    __gm__ uint8_t *req_idx, __gm__ int32_t *token_pool,
+    __gm__ int64_t *start_off, __gm__ int64_t *end_off, __gm__ int32_t *out_loc,
+    int64_t batch_size, int64_t row_width, int32_t req_is_i64)
+{
+    cache_loc_arch22_core<false>(req_idx, token_pool, start_off, end_off, out_loc, batch_size, row_width, req_is_i64);
+}
+
+extern "C" __global__ __aicore__ void cce_cache_loc_assign_arch22(
+    __gm__ uint8_t *req_idx, __gm__ int32_t *token_pool,
+    __gm__ int64_t *start_off, __gm__ int64_t *end_off, __gm__ int32_t *out_loc,
+    int64_t batch_size, int64_t row_width, int32_t req_is_i64)
+{
+    cache_loc_arch22_core<true>(req_idx, token_pool, start_off, end_off, out_loc, batch_size, row_width, req_is_i64);
+}
+
+}  // namespace
+
+extern "C" int32_t cce_vocab_topk_num_splits(int64_t num_rows, int64_t vocab_size, int32_t k)
+{
+    (void)k;
+    if (num_rows <= 0 || vocab_size < 65536) {
+        return 1;
+    }
+    const int64_t aiv = static_cast<int64_t>(get_aiv_core_num());
+    // Floor division guarantees Stage 1 always completes in EXACTLY 1 wave (never 2 waves!).
+    int64_t splits = aiv / num_rows;
+    if (splits < 2) {
+        return 1;
+    }
+    if (splits > kMaxSplits) {
+        splits = kMaxSplits;
+    }
+    const int64_t max_by_vocab = vocab_size / 32768;
+    if (max_by_vocab < splits) {
+        splits = max_by_vocab;
+    }
+    if (vocab_size <= 131072 && splits < 4) {
+        return 1;
+    }
+    return static_cast<int32_t>(splits < 1 ? 1 : splits);
+}
+
+extern "C" aclError cce_launch_vocab_topk(
+    const void *scores,
+    void *out_vals,
+    void *out_ids,
+    void *ws_vals,
+    void *ws_ids,
+    int64_t num_rows,
+    int64_t vocab_size,
+    int32_t k,
+    int32_t num_splits,
+    int32_t dtype_code,
+    aclrtStream stream)
+{
+    if (num_rows <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_aiv = get_aiv_core_num();
+    if (num_splits <= 1) {
+        const uint32_t grid = aiv_to_grid_arch22(num_rows, max_aiv);
+        if (dtype_code == 0) {
+            cce_vocab_topk_single_bf16_arch22<<<grid, nullptr, stream>>>(
+                (bfloat16_t *)(const_cast<void *>(scores)),
+                (uint8_t *)(out_vals),
+                (int64_t *)(out_ids),
+                num_rows, vocab_size, k);
+        } else if (dtype_code == 1) {
+            cce_vocab_topk_single_fp16_arch22<<<grid, nullptr, stream>>>(
+                (half *)(const_cast<void *>(scores)),
+                (uint8_t *)(out_vals),
+                (int64_t *)(out_ids),
+                num_rows, vocab_size, k);
+        } else {
+            cce_vocab_topk_single_fp32_arch22<<<grid, nullptr, stream>>>(
+                (float *)(const_cast<void *>(scores)),
+                (uint8_t *)(out_vals),
+                (int64_t *)(out_ids),
+                num_rows, vocab_size, k);
+        }
+        return ACL_SUCCESS;
+    }
+
+    const int64_t total_tasks = num_rows * static_cast<int64_t>(num_splits);
+    const uint32_t grid1 = aiv_to_grid_arch22(total_tasks, max_aiv);
+    const uint32_t grid2 = aiv_to_grid_arch22(num_rows, max_aiv);
+    if (dtype_code == 0) {
+        cce_vocab_topk_split_bf16_arch22<<<grid1, nullptr, stream>>>(
+            (bfloat16_t *)(const_cast<void *>(scores)),
+            (uint8_t *)(ws_vals),
+            (int64_t *)(ws_ids),
+            num_rows, vocab_size, k, num_splits);
+        cce_vocab_topk_merge_bf16_arch22<<<grid2, nullptr, stream>>>(
+            (float *)(ws_vals),
+            (int64_t *)(ws_ids),
+            (bfloat16_t *)(out_vals),
+            (int64_t *)(out_ids),
+            num_rows, k, num_splits);
+    } else if (dtype_code == 1) {
+        cce_vocab_topk_split_fp16_arch22<<<grid1, nullptr, stream>>>(
+            (half *)(const_cast<void *>(scores)),
+            (uint8_t *)(ws_vals),
+            (int64_t *)(ws_ids),
+            num_rows, vocab_size, k, num_splits);
+        cce_vocab_topk_merge_fp16_arch22<<<grid2, nullptr, stream>>>(
+            (float *)(ws_vals),
+            (int64_t *)(ws_ids),
+            (half *)(out_vals),
+            (int64_t *)(out_ids),
+            num_rows, k, num_splits);
+    } else {
+        cce_vocab_topk_split_fp32_arch22<<<grid1, nullptr, stream>>>(
+            (float *)(const_cast<void *>(scores)),
+            (uint8_t *)(ws_vals),
+            (int64_t *)(ws_ids),
+            num_rows, vocab_size, k, num_splits);
+        cce_vocab_topk_merge_fp32_arch22<<<grid2, nullptr, stream>>>(
+            (float *)(ws_vals),
+            (int64_t *)(ws_ids),
+            (float *)(out_vals),
+            (int64_t *)(out_ids),
+            num_rows, k, num_splits);
+    }
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_dflash_selector_walk(
+    const void *scores,
+    const void *candidate_ids,
+    const void *uniforms,
+    const void *temperatures,
+    const void *greedy_mask,
+    void *out_tokens,
+    void *out_q_rows,
+    int32_t batch_size,
+    int32_t slots,
+    int32_t top_k,
+    int32_t scores_dtype_code,
+    aclrtStream stream)
+{
+    if (batch_size <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t grid = aiv_to_grid_arch22(batch_size, get_aiv_core_num());
+    if (scores_dtype_code == 0) {
+        cce_dflash_selector_walk_bf16_arch22<<<grid, nullptr, stream>>>(
+            (bfloat16_t *)(const_cast<void *>(scores)),
+            (int64_t *)(const_cast<void *>(candidate_ids)),
+            (float *)(const_cast<void *>(uniforms)),
+            (float *)(const_cast<void *>(temperatures)),
+            (uint8_t *)(const_cast<void *>(greedy_mask)),
+            (int64_t *)(out_tokens),
+            (float *)(out_q_rows),
+            batch_size, slots, top_k);
+    } else if (scores_dtype_code == 1) {
+        cce_dflash_selector_walk_fp16_arch22<<<grid, nullptr, stream>>>(
+            (half *)(const_cast<void *>(scores)),
+            (int64_t *)(const_cast<void *>(candidate_ids)),
+            (float *)(const_cast<void *>(uniforms)),
+            (float *)(const_cast<void *>(temperatures)),
+            (uint8_t *)(const_cast<void *>(greedy_mask)),
+            (int64_t *)(out_tokens),
+            (float *)(out_q_rows),
+            batch_size, slots, top_k);
+    } else {
+        cce_dflash_selector_walk_fp32_arch22<<<grid, nullptr, stream>>>(
+            (float *)(const_cast<void *>(scores)),
+            (int64_t *)(const_cast<void *>(candidate_ids)),
+            (float *)(const_cast<void *>(uniforms)),
+            (float *)(const_cast<void *>(temperatures)),
+            (uint8_t *)(const_cast<void *>(greedy_mask)),
+            (int64_t *)(out_tokens),
+            (float *)(out_q_rows),
+            batch_size, slots, top_k);
+    }
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_cache_loc_update(
+    const void *req_pool_indices,
+    const void *token_pool,
+    const void *start_offset,
+    const void *end_offset,
+    void *out_cache_loc,
+    int64_t batch_size,
+    int64_t row_width,
+    int32_t req_idx_is_int64,
+    aclrtStream stream)
+{
+    if (batch_size <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t grid = aiv_to_grid_arch22(batch_size, get_aiv_core_num());
+    cce_cache_loc_update_arch22<<<grid, nullptr, stream>>>(
+        (uint8_t *)(const_cast<void *>(req_pool_indices)),
+        (int32_t *)(const_cast<void *>(token_pool)),
+        (int64_t *)(const_cast<void *>(start_offset)),
+        (int64_t *)(const_cast<void *>(end_offset)),
+        (int32_t *)(out_cache_loc),
+        batch_size, row_width, req_idx_is_int64);
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_cache_loc_assign(
+    const void *req_pool_indices,
+    void *token_pool,
+    const void *start_offset,
+    const void *end_offset,
+    const void *out_cache_loc,
+    int64_t batch_size,
+    int64_t row_width,
+    int32_t req_idx_is_int64,
+    aclrtStream stream)
+{
+    if (batch_size <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t grid = aiv_to_grid_arch22(batch_size, get_aiv_core_num());
+    cce_cache_loc_assign_arch22<<<grid, nullptr, stream>>>(
+        (uint8_t *)(const_cast<void *>(req_pool_indices)),
+        (int32_t *)(token_pool),
+        (int64_t *)(const_cast<void *>(start_offset)),
+        (int64_t *)(const_cast<void *>(end_offset)),
+        (int32_t *)(const_cast<void *>(out_cache_loc)),
+        batch_size, row_width, req_idx_is_int64);
+    return ACL_SUCCESS;
+}

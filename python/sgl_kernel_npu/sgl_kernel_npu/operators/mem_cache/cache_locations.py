@@ -23,13 +23,36 @@ def check_cache_loc_inputs(
         )
 
 
+@register_impl("mem_cache.cache_loc_assign", "cce")
+def _cce_assign(
+    req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+):
+    return torch.ops.cce.cache_loc_assign(
+        req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+    )
+
+
 @register_impl("mem_cache.cache_loc_assign", "auto")
+def _auto_assign(
+    req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+):
+    if hasattr(torch.ops.cce, "cache_loc_assign"):
+        return torch.ops.cce.cache_loc_assign(
+            req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+        )
+    if hasattr(torch.ops.npu, "cache_loc_assign"):
+        return torch.ops.npu.cache_loc_assign(
+            req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+        )
+    return _torch_native_assign(
+        req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+    )
+
+
 @register_impl("mem_cache.cache_loc_assign", "ascendc")
 def _ascendc_assign(
     req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
 ):
-    import torch
-
     return torch.ops.npu.cache_loc_assign(
         req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
     )
@@ -82,13 +105,36 @@ def cache_loc_assign(
     )
 
 
+@register_impl("mem_cache.cache_loc_update", "cce")
+def _cce_update(
+    req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+):
+    return torch.ops.cce.cache_loc_update(
+        req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+    )
+
+
 @register_impl("mem_cache.cache_loc_update", "auto")
+def _auto_update(
+    req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+):
+    if hasattr(torch.ops.cce, "cache_loc_update"):
+        return torch.ops.cce.cache_loc_update(
+            req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+        )
+    if hasattr(torch.ops.npu, "cache_loc_update"):
+        return torch.ops.npu.cache_loc_update(
+            req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+        )
+    return _torch_native_update(
+        req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
+    )
+
+
 @register_impl("mem_cache.cache_loc_update", "ascendc")
 def _ascendc_update(
     req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
 ):
-    import torch
-
     return torch.ops.npu.cache_loc_update(
         req_pool_indices, token_pool, start_offset, end_offset, out_cache_loc
     )

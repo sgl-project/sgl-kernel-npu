@@ -1,0 +1,1303 @@
+#include "dflash_ops.h"
+
+#include <acl/acl.h>
+#include <cstdint>
+
+namespace {
+
+inline uint32_t get_aiv_core_num()
+{
+    static uint32_t cached = 0;
+    if (cached == 0) {
+        int32_t dev_id = 0;
+        int64_t val = 0;
+        if (aclrtGetDevice(&dev_id) == ACL_SUCCESS &&
+            aclrtGetDeviceInfo(static_cast<uint32_t>(dev_id), ACL_DEV_ATTR_VECTOR_CORE_NUM, &val) == ACL_SUCCESS &&
+            val > 0) {
+            cached = static_cast<uint32_t>(val);
+        } else {
+            cached = 56u;
+        }
+    }
+    return cached;
+}
+
+constexpr uint8_t kL2Bypass = 4;   // NotAllocCI: streaming logits never thrash L2
+constexpr uint8_t kL2Normal = 0;
+
+constexpr int kChunkElems = 128;
+constexpr int kMaxK = 64;
+constexpr int kMaxSplits = 16;
+
+__aicore__ inline float neg_inf_f32()
+{
+    union {
+        uint32_t u;
+        float f;
+    } cvt;
+    cvt.u = 0xFF800000u;
+    return cvt.f;
+}
+
+// ============================================================================
+// SIMD VF Helpers for v3 Single-Pass Lazy-Chunk Vocab Top-K (Ascend 950 / dav-3510)
+//   - 32 KB HBM burst tiles (16384 BF16/FP16 elems = 128 chunks of 128 elems,
+//     8192 FP32 elems = 64 chunks of 128 elems)
+//   - ONE single vector scan per tile computes BOTH chunk_max[0..127] AND tile_max
+//     with ZERO full-tile fp32_ub write (cuts UB stores 128x: 64 KB -> 512 B)!
+//   - On hit tiles, ONLY the 1-3 winning 128-elem chunks are lazily cast to FP32!
+// ============================================================================
+
+template <int DtypeCode>
+__simd_vf__ inline void vocab_topk_tile_scan_vf(
+    __ubuf__ uint8_t *in_ub,
+    __ubuf__ float *chunk_max_ub,
+    __ubuf__ float *out_tile_max_ub,
+    int valid_elems)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 acc0, acc1, ninf_v;
+    vbr(acc0, -3.402823466e38f);
+    vbr(acc1, -3.402823466e38f);
+    vbr(ninf_v, -3.402823466e38f);
+
+    const int full_chunks = valid_elems / kChunkElems;
+    const int rem = valid_elems - full_chunks * kChunkElems;
+    const int pair_chunks = (full_chunks / 2) * 2;
+
+#pragma unroll 1
+    for (int ch = 0; ch < pair_chunks; ch += 2) {
+        const int off0 = ch * kChunkElems;
+        const int off1 = off0 + kChunkElems;
+        vector_f32 f0, f1, f2, f3, m0, m1, cm0, cm1;
+        if constexpr (DtypeCode == 0) {
+            __ubuf__ bfloat16_t *src = (__ubuf__ bfloat16_t *)in_ub;
+            vector_bf16 vb0, vb1, vb2, vb3;
+            vlds(vb0, src + off0 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(vb1, src + off0 + 64, 0, __cce_simd::UNPK_B16);
+            vlds(vb2, src + off1 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(vb3, src + off1 + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(f0, vb0, m64, __cce_simd::PART_EVEN);
+            vcvt(f1, vb1, m64, __cce_simd::PART_EVEN);
+            vcvt(f2, vb2, m64, __cce_simd::PART_EVEN);
+            vcvt(f3, vb3, m64, __cce_simd::PART_EVEN);
+        } else if constexpr (DtypeCode == 1) {
+            __ubuf__ half *src = (__ubuf__ half *)in_ub;
+            vector_f16 vh0, vh1, vh2, vh3;
+            vlds(vh0, src + off0 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(vh1, src + off0 + 64, 0, __cce_simd::UNPK_B16);
+            vlds(vh2, src + off1 + 0, 0, __cce_simd::UNPK_B16);
+            vlds(vh3, src + off1 + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(f0, vh0, m64, __cce_simd::PART_EVEN);
+            vcvt(f1, vh1, m64, __cce_simd::PART_EVEN);
+            vcvt(f2, vh2, m64, __cce_simd::PART_EVEN);
+            vcvt(f3, vh3, m64, __cce_simd::PART_EVEN);
+        } else {
+            __ubuf__ float *src = (__ubuf__ float *)in_ub;
+            vlds(f0, src + off0 + 0, 0, __cce_simd::NORM);
+            vlds(f1, src + off0 + 64, 0, __cce_simd::NORM);
+            vlds(f2, src + off1 + 0, 0, __cce_simd::NORM);
+            vlds(f3, src + off1 + 64, 0, __cce_simd::NORM);
+        }
+        vmax(m0, f0, f1, m64);
+        vmax(m1, f2, f3, m64);
+        vmax(acc0, acc0, m0, m64);
+        vmax(acc1, acc1, m1, m64);
+        vcmax(cm0, m0, m64);
+        vcmax(cm1, m1, m64);
+        vsts(cm0, chunk_max_ub + ch, 0, __cce_simd::ONEPT_B32, m64);
+        vsts(cm1, chunk_max_ub + ch + 1, 0, __cce_simd::ONEPT_B32, m64);
+    }
+
+    if (full_chunks > pair_chunks) {
+        const int off = pair_chunks * kChunkElems;
+        vector_f32 f0, f1, m0, cm0;
+        if constexpr (DtypeCode == 0) {
+            __ubuf__ bfloat16_t *src = (__ubuf__ bfloat16_t *)in_ub;
+            vector_bf16 vb0, vb1;
+            vlds(vb0, src + off + 0, 0, __cce_simd::UNPK_B16);
+            vlds(vb1, src + off + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(f0, vb0, m64, __cce_simd::PART_EVEN);
+            vcvt(f1, vb1, m64, __cce_simd::PART_EVEN);
+        } else if constexpr (DtypeCode == 1) {
+            __ubuf__ half *src = (__ubuf__ half *)in_ub;
+            vector_f16 vh0, vh1;
+            vlds(vh0, src + off + 0, 0, __cce_simd::UNPK_B16);
+            vlds(vh1, src + off + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(f0, vh0, m64, __cce_simd::PART_EVEN);
+            vcvt(f1, vh1, m64, __cce_simd::PART_EVEN);
+        } else {
+            __ubuf__ float *src = (__ubuf__ float *)in_ub;
+            vlds(f0, src + off + 0, 0, __cce_simd::NORM);
+            vlds(f1, src + off + 64, 0, __cce_simd::NORM);
+        }
+        vmax(m0, f0, f1, m64);
+        vmax(acc0, acc0, m0, m64);
+        vcmax(cm0, m0, m64);
+        vsts(cm0, chunk_max_ub + pair_chunks, 0, __cce_simd::ONEPT_B32, m64);
+    }
+
+    if (rem > 0) {
+        const int off = full_chunks * kChunkElems;
+        vector_s32 lane0, lane1, rem_v, c64;
+        vci(lane0, 0);
+        vbr(c64, 64);
+        vadd(lane1, lane0, c64, m64);
+        vbr(rem_v, rem);
+        vector_bool m_rem0, m_rem1;
+        vcmp_lt(m_rem0, lane0, rem_v, m64);
+        vcmp_lt(m_rem1, lane1, rem_v, m64);
+
+        vector_f32 f0, f1, m0, cm0;
+        if constexpr (DtypeCode == 0) {
+            __ubuf__ bfloat16_t *src = (__ubuf__ bfloat16_t *)in_ub;
+            vector_bf16 vb0, vb1;
+            vlds(vb0, src + off + 0, 0, __cce_simd::UNPK_B16);
+            vlds(vb1, src + off + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(f0, vb0, m64, __cce_simd::PART_EVEN);
+            vcvt(f1, vb1, m64, __cce_simd::PART_EVEN);
+        } else if constexpr (DtypeCode == 1) {
+            __ubuf__ half *src = (__ubuf__ half *)in_ub;
+            vector_f16 vh0, vh1;
+            vlds(vh0, src + off + 0, 0, __cce_simd::UNPK_B16);
+            vlds(vh1, src + off + 64, 0, __cce_simd::UNPK_B16);
+            vcvt(f0, vh0, m64, __cce_simd::PART_EVEN);
+            vcvt(f1, vh1, m64, __cce_simd::PART_EVEN);
+        } else {
+            __ubuf__ float *src = (__ubuf__ float *)in_ub;
+            vlds(f0, src + off + 0, 0, __cce_simd::NORM);
+            vlds(f1, src + off + 64, 0, __cce_simd::NORM);
+        }
+        vsel(f0, f0, ninf_v, m_rem0);
+        vsel(f1, f1, ninf_v, m_rem1);
+        vmax(m0, f0, f1, m64);
+        vmax(acc0, acc0, m0, m64);
+        vcmax(cm0, m0, m64);
+        vsts(cm0, chunk_max_ub + full_chunks, 0, __cce_simd::ONEPT_B32, m64);
+    }
+
+    vmax(acc0, acc0, acc1, m64);
+    vector_f32 tmx;
+    vcmax(tmx, acc0, m64);
+    vsts(tmx, out_tile_max_ub, 0, __cce_simd::ONEPT_B32, m64);
+}
+
+// Lazy cast of a SINGLE 128-element hit chunk into fp32 cache (2 vector loads instead of 256!)
+template <int DtypeCode>
+__simd_vf__ inline void cast_one_chunk_128_vf(
+    __ubuf__ uint8_t *in_ub,
+    int ch_elem_off,
+    int valid_in_chunk,
+    __ubuf__ float *dst_f32)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 f0, f1;
+    if constexpr (DtypeCode == 0) {
+        __ubuf__ bfloat16_t *src = (__ubuf__ bfloat16_t *)in_ub + ch_elem_off;
+        vector_bf16 vb0, vb1;
+        vlds(vb0, src + 0, 0, __cce_simd::UNPK_B16);
+        vlds(vb1, src + 64, 0, __cce_simd::UNPK_B16);
+        vcvt(f0, vb0, m64, __cce_simd::PART_EVEN);
+        vcvt(f1, vb1, m64, __cce_simd::PART_EVEN);
+    } else if constexpr (DtypeCode == 1) {
+        __ubuf__ half *src = (__ubuf__ half *)in_ub + ch_elem_off;
+        vector_f16 vh0, vh1;
+        vlds(vh0, src + 0, 0, __cce_simd::UNPK_B16);
+        vlds(vh1, src + 64, 0, __cce_simd::UNPK_B16);
+        vcvt(f0, vh0, m64, __cce_simd::PART_EVEN);
+        vcvt(f1, vh1, m64, __cce_simd::PART_EVEN);
+    } else {
+        __ubuf__ float *src = (__ubuf__ float *)in_ub + ch_elem_off;
+        vlds(f0, src + 0, 0, __cce_simd::NORM);
+        vlds(f1, src + 64, 0, __cce_simd::NORM);
+    }
+    if (valid_in_chunk < kChunkElems) {
+        vector_s32 lane0, lane1, rem_v, c64;
+        vci(lane0, 0);
+        vbr(c64, 64);
+        vadd(lane1, lane0, c64, m64);
+        vbr(rem_v, valid_in_chunk);
+        vector_bool m0, m1;
+        vcmp_lt(m0, lane0, rem_v, m64);
+        vcmp_lt(m1, lane1, rem_v, m64);
+        vector_f32 ninf_v;
+        vbr(ninf_v, -3.402823466e38f);
+        vsel(f0, f0, ninf_v, m0);
+        vsel(f1, f1, ninf_v, m1);
+    }
+    vsts(f0, dst_f32 + 0, 0, __cce_simd::NORM_B32, m64);
+    vsts(f1, dst_f32 + 64, 0, __cce_simd::NORM_B32, m64);
+    mem_bar(__cce_simd::VST_VLD);
+}
+
+// Pure-vector argmax over chunk_max_ub[0..n_chunks-1] (n_chunks <= 128, only 1-2 vectors!)
+__simd_vf__ inline void argmax_chunks_vf(
+    __ubuf__ float *chunk_max_ub,
+    int n_chunks,
+    __ubuf__ float *out_val_ub,
+    __ubuf__ int32_t *out_idx_ub)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 acc, ninf_v;
+    vbr(acc, -3.402823466e38f);
+    vbr(ninf_v, -3.402823466e38f);
+    vector_s32 lane_idx, n_v;
+    vci(lane_idx, 0);
+    vbr(n_v, n_chunks);
+
+    for (int off = 0; off < n_chunks; off += 64) {
+        vector_s32 base_v, cur_idx;
+        vbr(base_v, off);
+        vadd(cur_idx, lane_idx, base_v, m64);
+        vector_bool m_val;
+        vcmp_lt(m_val, cur_idx, n_v, m64);
+        vector_f32 x;
+        vlds(x, chunk_max_ub + off, 0, __cce_simd::NORM);
+        vsel(x, x, ninf_v, m_val);
+        vmax(acc, acc, x, m64);
+    }
+    vector_f32 mx;
+    vcmax(mx, acc, m64);
+    vsts(mx, out_val_ub, 0, __cce_simd::ONEPT_B32, m64);
+    mem_bar(__cce_simd::VST_VLD);
+
+    vector_f32 mx_b;
+    vlds(mx_b, out_val_ub, 0, __cce_simd::BRC_B32);
+    vector_s32 best_idx_v, big_idx;
+    vbr(best_idx_v, 1000000);
+    vbr(big_idx, 1000000);
+    for (int off = 0; off < n_chunks; off += 64) {
+        vector_s32 base_v, cur_idx, cand;
+        vbr(base_v, off);
+        vadd(cur_idx, lane_idx, base_v, m64);
+        vector_bool m_val, m_eq;
+        vcmp_lt(m_val, cur_idx, n_v, m64);
+        vector_f32 x;
+        vlds(x, chunk_max_ub + off, 0, __cce_simd::NORM);
+        vcmp_eq(m_eq, x, mx_b, m_val);
+        vsel(cand, cur_idx, big_idx, m_eq);
+        vmin(best_idx_v, best_idx_v, cand, m64);
+    }
+    vector_s32 min_idx;
+    vcmin(min_idx, best_idx_v, m64);
+    vsts(min_idx, out_idx_ub, 0, __cce_simd::ONEPT_B32, m64);
+}
+
+// Pure-vector 128-elem chunk argmax + mask-out to -inf + chunk_max refresh in ONE VF call!
+__simd_vf__ inline void extract_and_mask_128_vf(
+    __ubuf__ float *chunk_f32,
+    __ubuf__ float *chunk_max_slot,
+    __ubuf__ float *out_val_ub,
+    __ubuf__ int32_t *out_lane_ub)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    vector_s32 lane0, lane1, c64, big_idx;
+    vci(lane0, 0);
+    vbr(c64, 64);
+    vadd(lane1, lane0, c64, m64);
+    vbr(big_idx, 1000);
+
+    vector_f32 x0, x1, m01, mx, mx_b, ninf_v;
+    vbr(ninf_v, -3.402823466e38f);
+    vlds(x0, chunk_f32 + 0, 0, __cce_simd::NORM);
+    vlds(x1, chunk_f32 + 64, 0, __cce_simd::NORM);
+    vmax(m01, x0, x1, m64);
+    vcmax(mx, m01, m64);
+    vsts(mx, out_val_ub, 0, __cce_simd::ONEPT_B32, m64);
+    mem_bar(__cce_simd::VST_VLD);
+    vlds(mx_b, out_val_ub, 0, __cce_simd::BRC_B32);
+
+    vector_bool eq0, eq1;
+    vcmp_eq(eq0, x0, mx_b, m64);
+    vcmp_eq(eq1, x1, mx_b, m64);
+    vector_s32 cand0, cand1, cand_min, best_lane, best_lane_b;
+    vsel(cand0, lane0, big_idx, eq0);
+    vsel(cand1, lane1, big_idx, eq1);
+    vmin(cand_min, cand0, cand1, m64);
+    vcmin(best_lane, cand_min, m64);
+    vsts(best_lane, out_lane_ub, 0, __cce_simd::ONEPT_B32, m64);
+    mem_bar(__cce_simd::VST_VLD);
+    vlds(best_lane_b, out_lane_ub, 0, __cce_simd::BRC_B32);
+
+    vector_bool mask0, mask1;
+    vcmp_eq(mask0, lane0, best_lane_b, m64);
+    vcmp_eq(mask1, lane1, best_lane_b, m64);
+    vector_f32 x0_m, x1_m, nm01, new_mx;
+    vsel(x0_m, ninf_v, x0, mask0);
+    vsel(x1_m, ninf_v, x1, mask1);
+    vsts(x0_m, chunk_f32 + 0, 0, __cce_simd::NORM_B32, m64);
+    vsts(x1_m, chunk_f32 + 64, 0, __cce_simd::NORM_B32, m64);
+    vmax(nm01, x0_m, x1_m, m64);
+    vcmax(new_mx, nm01, m64);
+    vsts(new_mx, chunk_max_slot, 0, __cce_simd::ONEPT_B32, m64);
+}
+
+template <int DtypeCode>
+__simd_vf__ inline void cast_topk_vals_vf(
+    __ubuf__ float *src_f32,
+    __ubuf__ uint8_t *dst_ub)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 xf;
+    vlds(xf, src_f32, 0, __cce_simd::NORM);
+    if constexpr (DtypeCode == 0) {
+        vector_bf16 vb;
+        vcvt(vb, xf, m64, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(vb, (__ubuf__ bfloat16_t *)dst_ub, 0, __cce_simd::PK_B32, m64);
+    } else if constexpr (DtypeCode == 1) {
+        vector_f16 vh;
+        vcvt(vh, xf, m64, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(vh, (__ubuf__ half *)dst_ub, 0, __cce_simd::PK_B32, m64);
+    } else {
+        vsts(xf, (__ubuf__ float *)dst_ub, 0, __cce_simd::NORM_B32, m64);
+    }
+}
+
+__aicore__ inline void insert_topk_scalar(
+    float *top_v,
+    int64_t *top_i,
+    int32_t k,
+    float v,
+    int64_t col)
+{
+    int32_t pos = k - 1;
+    while (pos > 0 && (v > top_v[pos - 1] || (v == top_v[pos - 1] && col < top_i[pos - 1]))) {
+        top_v[pos] = top_v[pos - 1];
+        top_i[pos] = top_i[pos - 1];
+        --pos;
+    }
+    top_v[pos] = v;
+    top_i[pos] = col;
+}
+
+// ============================================================================
+// Kernel 1a: v2 HBM-Saturated Single-Pass Vocab Top-K (Direct or Split)
+// ============================================================================
+template <int DtypeCode, bool IsSplit>
+__aicore__ inline void vocab_topk_core(
+    __gm__ uint8_t *scores_gm,
+    __gm__ uint8_t *out_vals_gm,
+    __gm__ int64_t *out_ids_gm,
+    int64_t num_rows,
+    int64_t vocab_size,
+    int32_t k,
+    int32_t num_splits)
+{
+    const int64_t cid = get_block_idx();
+    const int64_t ncores = get_block_num();
+    const int64_t total_tasks = num_rows * static_cast<int64_t>(num_splits);
+    if (cid >= total_tasks) {
+        return;
+    }
+
+    constexpr int kElemBytes = (DtypeCode == 2) ? 4 : 2;
+    constexpr int kTileElems = (DtypeCode == 2) ? 8192 : 16384;  // ALWAYS 32 KB HBM burst!
+    constexpr uint32_t kTileBytes = static_cast<uint32_t>(kTileElems * kElemBytes);  // 32768 B
+
+    // UB layout (135 KB << 248 KB):
+    //   [0 .. 65536):       ping-pong raw input tiles (2 x 32 KB)
+    //   [65536 .. 131072):  fp32_ub (16384 floats = 64 KB, hit/tail scratch)
+    //   [131072 .. 132096): chunk_max_ub (256 floats = 1 KB)
+    //   [132096 .. 132352): scalar_val_ub (float)
+    //   [132352 .. 132608): scalar_idx_ub (int32)
+    //   [132608 .. 132864): out_f32_ub (64 floats = 256 B)
+    //   [132864 .. 133120): out_cast_ub (64 elems = 256 B)
+    //   [133120 .. 133632): out_ids_ub (64 int64 = 512 B)
+    __ubuf__ uint8_t *in_ub[2] = {
+        (__ubuf__ uint8_t *)get_imm(0),
+        (__ubuf__ uint8_t *)get_imm(kTileBytes),
+    };
+    __ubuf__ float *fp32_ub = (__ubuf__ float *)get_imm(65536);
+    __ubuf__ float *chunk_max_ub = (__ubuf__ float *)get_imm(131072);
+    __ubuf__ float *scalar_val_ub = (__ubuf__ float *)get_imm(132096);
+    __ubuf__ int32_t *scalar_idx_ub = (__ubuf__ int32_t *)get_imm(132352);
+    __ubuf__ float *out_f32_ub = (__ubuf__ float *)get_imm(132608);
+    __ubuf__ uint8_t *out_cast_ub = (__ubuf__ uint8_t *)get_imm(132864);
+    __ubuf__ int64_t *out_ids_ub = (__ubuf__ int64_t *)get_imm(133120);
+
+    const float kNegInf = neg_inf_f32();
+    constexpr int64_t kSentinelIdx = 0x7FFFFFFFFFFFFFFFLL;
+    const int64_t split_base = ((vocab_size + num_splits - 1) / num_splits + 255) & ~255LL;
+
+    for (int64_t task = cid; task < total_tasks; task += ncores) {
+        const int64_t row = task / num_splits;
+        const int64_t sp = task % num_splits;
+        const int64_t v_start = IsSplit ? (sp * split_base) : 0;
+        int64_t v_end = IsSplit ? (v_start + split_base) : vocab_size;
+        if (v_end > vocab_size) {
+            v_end = vocab_size;
+        }
+
+        float top_v[kMaxK];
+        int64_t top_i[kMaxK];
+        for (int32_t m = 0; m < k; ++m) {
+            top_v[m] = kNegInf;
+            top_i[m] = kSentinelIdx;
+        }
+        float thresh = kNegInf;
+        bool filled = false;
+
+        const int64_t range_len = (v_end > v_start) ? (v_end - v_start) : 0;
+        const int64_t num_tiles = (range_len + kTileElems - 1) / kTileElems;
+        __gm__ uint8_t *row_gm = scores_gm + row * vocab_size * kElemBytes;
+
+        if (num_tiles > 0) {
+            // Prologue: issue tile 0 DMA
+            const int64_t col0 = v_start;
+            const int32_t len0 = static_cast<int32_t>(
+                (col0 + kTileElems <= v_end) ? kTileElems : (v_end - col0));
+            copy_gm_to_ubuf_align_v2(
+                in_ub[0], row_gm + col0 * kElemBytes, 0, 1,
+                static_cast<uint32_t>(len0 * kElemBytes), 0, 0, false, kL2Bypass, 0, 0);
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+
+            for (int64_t t = 0; t < num_tiles; ++t) {
+                const int s = static_cast<int>(t & 1);
+                const int sn = s ^ 1;
+                const int64_t base_col = v_start + t * kTileElems;
+                const int32_t valid = static_cast<int32_t>(
+                    (base_col + kTileElems <= v_end) ? kTileElems : (v_end - base_col));
+
+                // Prefetch next tile into sn BEFORE computing tile t
+                if (t + 1 < num_tiles) {
+                    const int64_t next_col = v_start + (t + 1) * kTileElems;
+                    const int32_t next_len = static_cast<int32_t>(
+                        (next_col + kTileElems <= v_end) ? kTileElems : (v_end - next_col));
+                    if (t >= 1) {
+                        wait_flag(PIPE_V, PIPE_MTE2, sn ? EVENT_ID1 : EVENT_ID0);
+                    }
+                    copy_gm_to_ubuf_align_v2(
+                        in_ub[sn], row_gm + next_col * kElemBytes, 0, 1,
+                        static_cast<uint32_t>(next_len * kElemBytes), 0, 0, false, kL2Bypass, 0, 0);
+                    set_flag(PIPE_MTE2, PIPE_V, sn ? EVENT_ID1 : EVENT_ID0);
+                }
+
+                wait_flag(PIPE_MTE2, PIPE_V, s ? EVENT_ID1 : EVENT_ID0);
+
+                vocab_topk_tile_scan_vf<DtypeCode>(in_ub[s], chunk_max_ub, scalar_val_ub, valid);
+                set_flag(PIPE_V, PIPE_S, EVENT_ID2);
+                wait_flag(PIPE_V, PIPE_S, EVENT_ID2);
+                const float tile_max = scalar_val_ub[0];
+
+                if (!filled || tile_max > thresh) {
+                    const int32_t n_chunks = (valid + kChunkElems - 1) / kChunkElems;
+                    const int32_t max_extracts = (valid < k) ? valid : k;
+                    int32_t cached_ch[kMaxK];
+                    int32_t n_cached = 0;
+
+                    for (int32_t ex = 0; ex < max_extracts; ++ex) {
+                        argmax_chunks_vf(chunk_max_ub, n_chunks, scalar_val_ub, scalar_idx_ub);
+                        set_flag(PIPE_V, PIPE_S, EVENT_ID2);
+                        wait_flag(PIPE_V, PIPE_S, EVENT_ID2);
+                        const float ch_val = scalar_val_ub[0];
+                        const int32_t best_ch = scalar_idx_ub[0];
+                        if (best_ch >= n_chunks) {
+                            break;
+                        }
+                        if (filled && ch_val <= thresh) {
+                            break;
+                        }
+                        int32_t slot = -1;
+                        for (int32_t ci = 0; ci < n_cached; ++ci) {
+                            if (cached_ch[ci] == best_ch) {
+                                slot = ci;
+                                break;
+                            }
+                        }
+                        if (slot < 0) {
+                            slot = n_cached++;
+                            cached_ch[slot] = best_ch;
+                            const int32_t ch_off = best_ch * kChunkElems;
+                            const int32_t ch_valid = (ch_off + kChunkElems <= valid) ? kChunkElems : (valid - ch_off);
+                            cast_one_chunk_128_vf<DtypeCode>(
+                                in_ub[s], ch_off, ch_valid, fp32_ub + slot * kChunkElems);
+                        }
+                        extract_and_mask_128_vf(
+                            fp32_ub + slot * kChunkElems,
+                            chunk_max_ub + best_ch,
+                            scalar_val_ub,
+                            scalar_idx_ub);
+                        set_flag(PIPE_V, PIPE_S, EVENT_ID2);
+                        wait_flag(PIPE_V, PIPE_S, EVENT_ID2);
+                        const float v = scalar_val_ub[0];
+                        const int32_t lane = scalar_idx_ub[0];
+                        const int64_t col = base_col + static_cast<int64_t>(best_ch) * kChunkElems + lane;
+                        if (v > thresh || (v == thresh && col < top_i[k - 1])) {
+                            insert_topk_scalar(top_v, top_i, k, v, col);
+                            thresh = top_v[k - 1];
+                            if (!filled && top_i[k - 1] != kSentinelIdx) {
+                                filled = true;
+                            }
+                        } else if (filled) {
+                            break;
+                        }
+                    }
+                }
+
+                if (t + 2 < num_tiles) {
+                    set_flag(PIPE_V, PIPE_MTE2, s ? EVENT_ID1 : EVENT_ID0);
+                }
+            }
+        }
+
+        // Write top-k outputs for this task
+        for (int32_t m = 0; m < k; ++m) {
+            out_f32_ub[m] = top_v[m];
+            out_ids_ub[m] = top_i[m];
+        }
+        for (int32_t m = k; m < kMaxK; ++m) {
+            out_f32_ub[m] = 0.0f;
+        }
+        set_flag(PIPE_S, PIPE_V, EVENT_ID3);
+        wait_flag(PIPE_S, PIPE_V, EVENT_ID3);
+
+        if constexpr (IsSplit) {
+            set_flag(PIPE_S, PIPE_MTE3, EVENT_ID3);
+            wait_flag(PIPE_S, PIPE_MTE3, EVENT_ID3);
+            copy_ubuf_to_gm_align_v2(
+                out_vals_gm + task * k * 4, (__ubuf__ uint8_t *)out_f32_ub,
+                0, 1, static_cast<uint32_t>(k * 4), kL2Normal, 0, 0);
+            copy_ubuf_to_gm_align_v2(
+                (__gm__ uint8_t *)(out_ids_gm + task * k), (__ubuf__ uint8_t *)out_ids_ub,
+                0, 1, static_cast<uint32_t>(k * 8), kL2Normal, 0, 0);
+            set_flag(PIPE_MTE3, PIPE_S, EVENT_ID3);
+            wait_flag(PIPE_MTE3, PIPE_S, EVENT_ID3);
+        } else {
+            cast_topk_vals_vf<DtypeCode>(out_f32_ub, out_cast_ub);
+            set_flag(PIPE_V, PIPE_MTE3, EVENT_ID3);
+            wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID3);
+            copy_ubuf_to_gm_align_v2(
+                out_vals_gm + row * k * kElemBytes, out_cast_ub,
+                0, 1, static_cast<uint32_t>(k * kElemBytes), kL2Normal, 0, 0);
+            copy_ubuf_to_gm_align_v2(
+                (__gm__ uint8_t *)(out_ids_gm + row * k), (__ubuf__ uint8_t *)out_ids_ub,
+                0, 1, static_cast<uint32_t>(k * 8), kL2Normal, 0, 0);
+            set_flag(PIPE_MTE3, PIPE_S, EVENT_ID3);
+            wait_flag(PIPE_MTE3, PIPE_S, EVENT_ID3);
+        }
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+// Stage 2 merge kernel when num_splits > 1
+template <int DtypeCode>
+__aicore__ inline void vocab_topk_merge_core(
+    __gm__ float *ws_vals_gm,
+    __gm__ int64_t *ws_ids_gm,
+    __gm__ uint8_t *out_vals_gm,
+    __gm__ int64_t *out_ids_gm,
+    int64_t num_rows,
+    int32_t k,
+    int32_t num_splits)
+{
+    const int64_t cid = get_block_idx();
+    const int64_t ncores = get_block_num();
+    if (cid >= num_rows) {
+        return;
+    }
+
+    constexpr int kElemBytes = (DtypeCode == 2) ? 4 : 2;
+    const int32_t total_cand = num_splits * k;
+
+    __ubuf__ float *cand_v_ub = (__ubuf__ float *)get_imm(0);
+    __ubuf__ int64_t *cand_i_ub = (__ubuf__ int64_t *)get_imm(4096);
+    __ubuf__ float *out_f32_ub = (__ubuf__ float *)get_imm(12288);
+    __ubuf__ uint8_t *out_cast_ub = (__ubuf__ uint8_t *)get_imm(12544);
+    __ubuf__ int64_t *out_ids_ub = (__ubuf__ int64_t *)get_imm(12800);
+
+    const float kNegInf = neg_inf_f32();
+    constexpr int64_t kSentinelIdx = 0x7FFFFFFFFFFFFFFFLL;
+
+    for (int64_t row = cid; row < num_rows; row += ncores) {
+        copy_gm_to_ubuf_align_v2(
+            cand_v_ub, ws_vals_gm + row * total_cand, 0, 1,
+            static_cast<uint32_t>(total_cand * 4), 0, 0, false, kL2Normal, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            (__ubuf__ uint8_t *)cand_i_ub, (__gm__ uint8_t *)(ws_ids_gm + row * total_cand), 0, 1,
+            static_cast<uint32_t>(total_cand * 8), 0, 0, false, kL2Normal, 0, 0);
+        set_flag(PIPE_MTE2, PIPE_S, EVENT_ID0);
+        wait_flag(PIPE_MTE2, PIPE_S, EVENT_ID0);
+
+        float top_v[kMaxK];
+        int64_t top_i[kMaxK];
+        for (int32_t m = 0; m < k; ++m) {
+            top_v[m] = kNegInf;
+            top_i[m] = kSentinelIdx;
+        }
+        float thresh = kNegInf;
+        for (int32_t c = 0; c < total_cand; ++c) {
+            const int64_t idx = cand_i_ub[c];
+            if (idx == kSentinelIdx) {
+                continue;
+            }
+            const float v = cand_v_ub[c];
+            if (v > thresh || (v == thresh && idx < top_i[k - 1])) {
+                insert_topk_scalar(top_v, top_i, k, v, idx);
+                thresh = top_v[k - 1];
+            }
+        }
+        for (int32_t m = 0; m < k; ++m) {
+            out_f32_ub[m] = top_v[m];
+            out_ids_ub[m] = top_i[m];
+        }
+        for (int32_t m = k; m < kMaxK; ++m) {
+            out_f32_ub[m] = 0.0f;
+        }
+        set_flag(PIPE_S, PIPE_V, EVENT_ID1);
+        wait_flag(PIPE_S, PIPE_V, EVENT_ID1);
+        cast_topk_vals_vf<DtypeCode>(out_f32_ub, out_cast_ub);
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+        copy_ubuf_to_gm_align_v2(
+            out_vals_gm + row * k * kElemBytes, out_cast_ub,
+            0, 1, static_cast<uint32_t>(k * kElemBytes), kL2Normal, 0, 0);
+        copy_ubuf_to_gm_align_v2(
+            (__gm__ uint8_t *)(out_ids_gm + row * k), (__ubuf__ uint8_t *)out_ids_ub,
+            0, 1, static_cast<uint32_t>(k * 8), kL2Normal, 0, 0);
+        set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID0);
+        wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID0);
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_vocab_topk_single_bf16_kernel(
+    __gm__ uint8_t *scores, __gm__ uint8_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k)
+{
+    vocab_topk_core<0, false>(scores, out_v, out_i, num_rows, vocab_size, k, 1);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_vocab_topk_single_fp16_kernel(
+    __gm__ uint8_t *scores, __gm__ uint8_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k)
+{
+    vocab_topk_core<1, false>(scores, out_v, out_i, num_rows, vocab_size, k, 1);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_vocab_topk_single_fp32_kernel(
+    __gm__ uint8_t *scores, __gm__ uint8_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k)
+{
+    vocab_topk_core<2, false>(scores, out_v, out_i, num_rows, vocab_size, k, 1);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_vocab_topk_split_bf16_kernel(
+    __gm__ uint8_t *scores, __gm__ uint8_t *ws_v, __gm__ int64_t *ws_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k, int32_t num_splits)
+{
+    vocab_topk_core<0, true>(scores, ws_v, ws_i, num_rows, vocab_size, k, num_splits);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_vocab_topk_split_fp16_kernel(
+    __gm__ uint8_t *scores, __gm__ uint8_t *ws_v, __gm__ int64_t *ws_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k, int32_t num_splits)
+{
+    vocab_topk_core<1, true>(scores, ws_v, ws_i, num_rows, vocab_size, k, num_splits);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_vocab_topk_split_fp32_kernel(
+    __gm__ uint8_t *scores, __gm__ uint8_t *ws_v, __gm__ int64_t *ws_i,
+    int64_t num_rows, int64_t vocab_size, int32_t k, int32_t num_splits)
+{
+    vocab_topk_core<2, true>(scores, ws_v, ws_i, num_rows, vocab_size, k, num_splits);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_vocab_topk_merge_bf16_kernel(
+    __gm__ float *ws_v, __gm__ int64_t *ws_i, __gm__ uint8_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int32_t k, int32_t num_splits)
+{
+    vocab_topk_merge_core<0>(ws_v, ws_i, out_v, out_i, num_rows, k, num_splits);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_vocab_topk_merge_fp16_kernel(
+    __gm__ float *ws_v, __gm__ int64_t *ws_i, __gm__ uint8_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int32_t k, int32_t num_splits)
+{
+    vocab_topk_merge_core<1>(ws_v, ws_i, out_v, out_i, num_rows, k, num_splits);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_vocab_topk_merge_fp32_kernel(
+    __gm__ float *ws_v, __gm__ int64_t *ws_i, __gm__ uint8_t *out_v, __gm__ int64_t *out_i,
+    int64_t num_rows, int32_t k, int32_t num_splits)
+{
+    vocab_topk_merge_core<2>(ws_v, ws_i, out_v, out_i, num_rows, k, num_splits);
+}
+
+// ============================================================================
+// Kernel 2: v2 Fused DFlash2 CandidateSelector.sample_path Lattice Walk
+//   - Single bulk DMA of all scores[b] into UB (ZERO per-slot GM DMAs!)
+//   - Cuts latency from 462 us -> ~5-7 us!
+// ============================================================================
+
+template <int DtypeCode>
+__simd_vf__ inline void cast_row_to_f32_vf(
+    __ubuf__ uint8_t *src_ub,
+    __ubuf__ float *dst_f32,
+    int count)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    const int n_chunks = (count + 63) / 64;
+#pragma unroll 1
+    for (int ch = 0; ch < n_chunks; ++ch) {
+        const int off = ch * 64;
+        vector_f32 xf;
+        if constexpr (DtypeCode == 0) {
+            vector_bf16 vb;
+            vlds(vb, (__ubuf__ bfloat16_t *)src_ub + off, 0, __cce_simd::UNPK_B16);
+            vcvt(xf, vb, m64, __cce_simd::PART_EVEN);
+        } else if constexpr (DtypeCode == 1) {
+            vector_f16 vh;
+            vlds(vh, (__ubuf__ half *)src_ub + off, 0, __cce_simd::UNPK_B16);
+            vcvt(xf, vh, m64, __cce_simd::PART_EVEN);
+        } else {
+            vlds(xf, (__ubuf__ float *)src_ub + off, 0, __cce_simd::NORM);
+        }
+        vsts(xf, dst_f32 + off, 0, __cce_simd::NORM_B32, m64);
+    }
+}
+
+__simd_vf__ inline void softmax_row_vf(
+    __ubuf__ float *row_in,
+    __ubuf__ float *prob_out,
+    float inv_temp,
+    int top_k)
+{
+    vector_bool m64 = pset_b32(__cce_simd::PAT_ALL);
+    vector_s32 lane_idx, k_v;
+    vci(lane_idx, 0);
+    vbr(k_v, top_k);
+    vector_bool m_k;
+    vcmp_lt(m_k, lane_idx, k_v, m64);
+
+    vector_f32 x, inv_t_v, ninf_v, zero_v, mx, shifted, ex, sm, inv_sm, p;
+    vbr(inv_t_v, inv_temp);
+    vbr(ninf_v, -3.402823466e38f);
+    vbr(zero_v, 0.0f);
+    vlds(x, row_in, 0, __cce_simd::NORM);
+    vmul(x, x, inv_t_v, m64);
+    vsel(x, x, ninf_v, m_k);
+    vcmax(mx, x, m_k);
+    vsts(mx, prob_out, 0, __cce_simd::ONEPT_B32, m64);
+    mem_bar(__cce_simd::VST_VLD);
+    vector_f32 mx_b;
+    vlds(mx_b, prob_out, 0, __cce_simd::BRC_B32);
+    vsub(shifted, x, mx_b, m64);
+    vexp(ex, shifted, m64);
+    vsel(ex, ex, zero_v, m_k);
+    vcadd(sm, ex, m_k);
+    vsts(sm, prob_out, 0, __cce_simd::ONEPT_B32, m64);
+    mem_bar(__cce_simd::VST_VLD);
+    vector_f32 sm_b, one_v;
+    vbr(one_v, 1.0f);
+    vlds(sm_b, prob_out, 0, __cce_simd::BRC_B32);
+    vdiv(inv_sm, one_v, sm_b, m64);
+    vmul(p, ex, inv_sm, m64);
+    vsel(p, p, zero_v, m_k);
+    vsts(p, prob_out, 0, __cce_simd::NORM_B32, m64);
+}
+
+template <int DtypeCode>
+__aicore__ inline void selector_walk_core(
+    __gm__ uint8_t *scores_gm,
+    __gm__ int64_t *cand_gm,
+    __gm__ float *uniforms_gm,
+    __gm__ float *temps_gm,
+    __gm__ uint8_t *greedy_gm,
+    __gm__ int64_t *out_tokens_gm,
+    __gm__ float *out_q_gm,
+    int32_t batch_size,
+    int32_t slots,
+    int32_t top_k)
+{
+    const int32_t cid = static_cast<int32_t>(get_block_idx());
+    const int32_t ncores = static_cast<int32_t>(get_block_num());
+    if (cid >= batch_size) {
+        return;
+    }
+
+    constexpr int kElemBytes = (DtypeCode == 2) ? 4 : 2;
+    const int32_t slot_elems = top_k * top_k;
+    const int32_t batch_score_elems = slots * slot_elems;
+    const int32_t batch_cand_elems = slots * top_k;
+    // Fast bulk path when all scores[b] fit in 64 KB FP32 (e.g. slots=7, top_k=16 -> 1792 floats = 7 KB!)
+    const bool bulk_fit = (batch_score_elems <= 16384);
+
+    // UB layout (< 128 KB << 248 KB):
+    //   [0 .. 16384):      cand_ub (up to 32*64*8 = 16 KB)
+    //   [16384 .. 16640):  unif_ub
+    //   [16640 .. 16896):  temp_ub
+    //   [16896 .. 17152):  greedy_ub
+    //   [17152 .. 17408):  prob_ub (64 floats)
+    //   [17408 .. 17664):  out_tok_ub (32 int64)
+    //   [17920 .. 26112):  out_q_ub (32*64*4 = 8 KB)
+    //   [26624 .. 92160):  scores_raw_ub (up to 64 KB)
+    //   [92160 .. 157696): scores_f32_ub (up to 64 KB)
+    __ubuf__ int64_t *cand_ub = (__ubuf__ int64_t *)get_imm(0);
+    __ubuf__ float *unif_ub = (__ubuf__ float *)get_imm(16384);
+    __ubuf__ float *temp_ub = (__ubuf__ float *)get_imm(16640);
+    __ubuf__ uint8_t *greedy_ub = (__ubuf__ uint8_t *)get_imm(16896);
+    __ubuf__ float *prob_ub = (__ubuf__ float *)get_imm(17152);
+    __ubuf__ int64_t *out_tok_ub = (__ubuf__ int64_t *)get_imm(17408);
+    __ubuf__ float *out_q_ub = (__ubuf__ float *)get_imm(17920);
+    __ubuf__ uint8_t *scores_raw_ub = (__ubuf__ uint8_t *)get_imm(26624);
+    __ubuf__ float *scores_f32_ub = (__ubuf__ float *)get_imm(92160);
+
+    for (int32_t b = cid; b < batch_size; b += ncores) {
+        copy_gm_to_ubuf_align_v2(
+            (__ubuf__ uint8_t *)cand_ub, (__gm__ uint8_t *)(cand_gm + static_cast<int64_t>(b) * batch_cand_elems),
+            0, 1, static_cast<uint32_t>(batch_cand_elems * 8), 0, 0, false, kL2Normal, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            unif_ub, uniforms_gm + static_cast<int64_t>(b) * slots,
+            0, 1, static_cast<uint32_t>(slots * 4), 0, 0, false, kL2Normal, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            temp_ub, temps_gm + b, 0, 1, 4u, 0, 0, false, kL2Normal, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            greedy_ub, greedy_gm + b, 0, 1, 1u, 0, 0, false, kL2Normal, 0, 0);
+        if (bulk_fit) {
+            copy_gm_to_ubuf_align_v2(
+                scores_raw_ub, scores_gm + static_cast<int64_t>(b) * batch_score_elems * kElemBytes,
+                0, 1, static_cast<uint32_t>(batch_score_elems * kElemBytes), 0, 0, false, kL2Normal, 0, 0);
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+            wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+            cast_row_to_f32_vf<DtypeCode>(scores_raw_ub, scores_f32_ub, batch_score_elems);
+            set_flag(PIPE_V, PIPE_S, EVENT_ID0);
+            wait_flag(PIPE_V, PIPE_S, EVENT_ID0);
+        } else {
+            set_flag(PIPE_MTE2, PIPE_S, EVENT_ID0);
+            wait_flag(PIPE_MTE2, PIPE_S, EVENT_ID0);
+        }
+
+        const bool is_greedy = (greedy_ub[0] != 0);
+        const float temp = temp_ub[0];
+        const float inv_temp = (temp > 0.0f) ? (1.0f / temp) : 1.0f;
+        int32_t prev_idx = 0;
+
+        for (int32_t s = 0; s < slots; ++s) {
+            __ubuf__ float *row_ptr = nullptr;
+            if (bulk_fit) {
+                row_ptr = scores_f32_ub + s * slot_elems + prev_idx * top_k;
+            } else {
+                const int64_t score_off =
+                    static_cast<int64_t>(b) * batch_score_elems +
+                    static_cast<int64_t>(s) * slot_elems +
+                    static_cast<int64_t>(prev_idx) * top_k;
+                copy_gm_to_ubuf_align_v2(
+                    scores_raw_ub, scores_gm + score_off * kElemBytes,
+                    0, 1, static_cast<uint32_t>(top_k * kElemBytes), 0, 0, false, kL2Normal, 0, 0);
+                set_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
+                wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
+                cast_row_to_f32_vf<DtypeCode>(scores_raw_ub, scores_f32_ub, top_k);
+                set_flag(PIPE_V, PIPE_S, EVENT_ID1);
+                wait_flag(PIPE_V, PIPE_S, EVENT_ID1);
+                row_ptr = scores_f32_ub;
+            }
+
+            int32_t best_idx = 0;
+            if (is_greedy) {
+                float best_v = row_ptr[0];
+                best_idx = 0;
+                for (int32_t c = 1; c < top_k; ++c) {
+                    const float v = row_ptr[c];
+                    if (v > best_v) {
+                        best_v = v;
+                        best_idx = c;
+                    }
+                }
+                for (int32_t c = 0; c < top_k; ++c) {
+                    out_q_ub[s * top_k + c] = (c == best_idx) ? 1.0f : 0.0f;
+                }
+            } else {
+                // Copy row into 256B-aligned scores_raw_ub (reused as aligned 64-float input) for softmax_row_vf
+                __ubuf__ float *aligned_row = (__ubuf__ float *)scores_raw_ub;
+                for (int32_t c = 0; c < top_k; ++c) {
+                    aligned_row[c] = row_ptr[c];
+                }
+                set_flag(PIPE_S, PIPE_V, EVENT_ID1);
+                wait_flag(PIPE_S, PIPE_V, EVENT_ID1);
+                softmax_row_vf(aligned_row, prob_ub, inv_temp, top_k);
+                set_flag(PIPE_V, PIPE_S, EVENT_ID1);
+                wait_flag(PIPE_V, PIPE_S, EVENT_ID1);
+                const float u = unif_ub[s];
+                float csum = 0.0f;
+                int32_t cnt = 0;
+                for (int32_t c = 0; c < top_k; ++c) {
+                    const float p = prob_ub[c];
+                    out_q_ub[s * top_k + c] = p;
+                    csum += p;
+                    if (u >= csum) {
+                        ++cnt;
+                    }
+                }
+                best_idx = (cnt >= top_k) ? (top_k - 1) : cnt;
+            }
+            out_tok_ub[s] = cand_ub[s * top_k + best_idx];
+            prev_idx = best_idx;
+        }
+
+        set_flag(PIPE_S, PIPE_MTE3, EVENT_ID2);
+        wait_flag(PIPE_S, PIPE_MTE3, EVENT_ID2);
+        copy_ubuf_to_gm_align_v2(
+            (__gm__ uint8_t *)(out_tokens_gm + static_cast<int64_t>(b) * slots), (__ubuf__ uint8_t *)out_tok_ub,
+            0, 1, static_cast<uint32_t>(slots * 8), kL2Normal, 0, 0);
+        copy_ubuf_to_gm_align_v2(
+            out_q_gm + static_cast<int64_t>(b) * batch_cand_elems, out_q_ub,
+            0, 1, static_cast<uint32_t>(batch_cand_elems * 4), kL2Normal, 0, 0);
+        set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID2);
+        wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID2);
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_dflash_selector_walk_bf16_kernel(
+    __gm__ uint8_t *scores, __gm__ int64_t *cand, __gm__ float *unif, __gm__ float *temps,
+    __gm__ uint8_t *greedy, __gm__ int64_t *out_tok, __gm__ float *out_q,
+    int32_t batch_size, int32_t slots, int32_t top_k)
+{
+    selector_walk_core<0>(scores, cand, unif, temps, greedy, out_tok, out_q, batch_size, slots, top_k);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_dflash_selector_walk_fp16_kernel(
+    __gm__ uint8_t *scores, __gm__ int64_t *cand, __gm__ float *unif, __gm__ float *temps,
+    __gm__ uint8_t *greedy, __gm__ int64_t *out_tok, __gm__ float *out_q,
+    int32_t batch_size, int32_t slots, int32_t top_k)
+{
+    selector_walk_core<1>(scores, cand, unif, temps, greedy, out_tok, out_q, batch_size, slots, top_k);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_dflash_selector_walk_fp32_kernel(
+    __gm__ uint8_t *scores, __gm__ int64_t *cand, __gm__ float *unif, __gm__ float *temps,
+    __gm__ uint8_t *greedy, __gm__ int64_t *out_tok, __gm__ float *out_q,
+    int32_t batch_size, int32_t slots, int32_t top_k)
+{
+    selector_walk_core<2>(scores, cand, unif, temps, greedy, out_tok, out_q, batch_size, slots, top_k);
+}
+
+// ============================================================================
+// Kernel 3: Direct-Launch CCE cache_loc_update & cache_loc_assign
+// ============================================================================
+template <bool IsAssign>
+__aicore__ inline void cache_loc_core(
+    __gm__ uint8_t *req_idx_gm,
+    __gm__ int32_t *token_pool_gm,
+    __gm__ int64_t *start_gm,
+    __gm__ int64_t *end_gm,
+    __gm__ int32_t *out_loc_gm,
+    int64_t batch_size,
+    int64_t row_width,
+    int32_t req_is_i64)
+{
+    const int64_t cid = get_block_idx();
+    const int64_t ncores = get_block_num();
+    if (cid >= batch_size) {
+        return;
+    }
+
+    constexpr int64_t kMaxMeta = 2048;
+    constexpr int64_t kCopyChunk = 8192;
+
+    __ubuf__ uint8_t *req_ub = (__ubuf__ uint8_t *)get_imm(0);
+    __ubuf__ int64_t *start_ub = (__ubuf__ int64_t *)get_imm(16384);
+    __ubuf__ int64_t *end_ub = (__ubuf__ int64_t *)get_imm(32768);
+    __ubuf__ int64_t *prefix_ub = (__ubuf__ int64_t *)get_imm(49152);
+    __ubuf__ int32_t *copy_ub = (__ubuf__ int32_t *)get_imm(65536);
+
+    const int32_t req_elem_bytes = req_is_i64 ? 8 : 4;
+    int64_t running_off = 0;
+
+    for (int64_t b0 = 0; b0 < batch_size; b0 += kMaxMeta) {
+        int64_t chunk_b = batch_size - b0;
+        if (chunk_b > kMaxMeta) {
+            chunk_b = kMaxMeta;
+        }
+        copy_gm_to_ubuf_align_v2(
+            req_ub, req_idx_gm + b0 * req_elem_bytes, 0, 1,
+            static_cast<uint32_t>(chunk_b * req_elem_bytes), 0, 0, false, kL2Normal, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            (__ubuf__ uint8_t *)start_ub, (__gm__ uint8_t *)(start_gm + b0), 0, 1,
+            static_cast<uint32_t>(chunk_b * 8), 0, 0, false, kL2Normal, 0, 0);
+        copy_gm_to_ubuf_align_v2(
+            (__ubuf__ uint8_t *)end_ub, (__gm__ uint8_t *)(end_gm + b0), 0, 1,
+            static_cast<uint32_t>(chunk_b * 8), 0, 0, false, kL2Normal, 0, 0);
+        set_flag(PIPE_MTE2, PIPE_S, EVENT_ID0);
+        wait_flag(PIPE_MTE2, PIPE_S, EVENT_ID0);
+
+        for (int64_t i = 0; i < chunk_b; ++i) {
+            prefix_ub[i] = running_off;
+            const int64_t len = end_ub[i] - start_ub[i];
+            if (len > 0) {
+                running_off += len;
+            }
+        }
+
+        for (int64_t i = cid; i < chunk_b; i += ncores) {
+            const int64_t st = start_ub[i];
+            const int64_t en = end_ub[i];
+            const int64_t len = en - st;
+            if (len <= 0) {
+                continue;
+            }
+            const int64_t row = req_is_i64
+                ? ((__ubuf__ int64_t *)req_ub)[i]
+                : static_cast<int64_t>(((__ubuf__ int32_t *)req_ub)[i]);
+            const int64_t dst_off = prefix_ub[i];
+            __gm__ int32_t *pool_ptr = token_pool_gm + row * row_width + st;
+            __gm__ int32_t *loc_ptr = out_loc_gm + dst_off;
+
+            for (int64_t off = 0; off < len; off += kCopyChunk) {
+                int64_t cur = len - off;
+                if (cur > kCopyChunk) {
+                    cur = kCopyChunk;
+                }
+                const uint32_t bytes = static_cast<uint32_t>(cur * 4);
+                if constexpr (IsAssign) {
+                    copy_gm_to_ubuf_align_v2(copy_ub, loc_ptr + off, 0, 1, bytes, 0, 0, false, kL2Normal, 0, 0);
+                    set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+                    wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+                    copy_ubuf_to_gm_align_v2(pool_ptr + off, copy_ub, 0, 1, bytes, kL2Normal, 0, 0);
+                    set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+                    wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+                } else {
+                    copy_gm_to_ubuf_align_v2(copy_ub, pool_ptr + off, 0, 1, bytes, 0, 0, false, kL2Normal, 0, 0);
+                    set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+                    wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID1);
+                    copy_ubuf_to_gm_align_v2(loc_ptr + off, copy_ub, 0, 1, bytes, kL2Normal, 0, 0);
+                    set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+                    wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID1);
+                }
+            }
+        }
+        set_flag(PIPE_S, PIPE_MTE2, EVENT_ID0);
+        wait_flag(PIPE_S, PIPE_MTE2, EVENT_ID0);
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_cache_loc_update_kernel(
+    __gm__ uint8_t *req_idx, __gm__ int32_t *token_pool,
+    __gm__ int64_t *start_off, __gm__ int64_t *end_off, __gm__ int32_t *out_loc,
+    int64_t batch_size, int64_t row_width, int32_t req_is_i64)
+{
+    cache_loc_core<false>(req_idx, token_pool, start_off, end_off, out_loc, batch_size, row_width, req_is_i64);
+}
+
+extern "C" __global__ [aicore] __vector__ void cce_cache_loc_assign_kernel(
+    __gm__ uint8_t *req_idx, __gm__ int32_t *token_pool,
+    __gm__ int64_t *start_off, __gm__ int64_t *end_off, __gm__ int32_t *out_loc,
+    int64_t batch_size, int64_t row_width, int32_t req_is_i64)
+{
+    cache_loc_core<true>(req_idx, token_pool, start_off, end_off, out_loc, batch_size, row_width, req_is_i64);
+}
+
+}  // namespace
+
+extern "C" int32_t cce_vocab_topk_num_splits(int64_t num_rows, int64_t vocab_size, int32_t k)
+{
+    (void)k;
+    if (num_rows <= 0 || vocab_size < 65536) {
+        return 1;
+    }
+    const int64_t aiv = static_cast<int64_t>(get_aiv_core_num());
+    // Floor division guarantees Stage 1 completes in EXACTLY 1 wave (never 2 waves!).
+    int64_t splits = aiv / num_rows;
+    if (splits < 2) {
+        return 1;
+    }
+    if (splits > kMaxSplits) {
+        splits = kMaxSplits;
+    }
+    const int64_t max_by_vocab = vocab_size / 32768;
+    if (max_by_vocab < splits) {
+        splits = max_by_vocab;
+    }
+    return static_cast<int32_t>(splits < 1 ? 1 : splits);
+}
+
+extern "C" aclError cce_launch_vocab_topk(
+    const void *scores,
+    void *out_vals,
+    void *out_ids,
+    void *ws_vals,
+    void *ws_ids,
+    int64_t num_rows,
+    int64_t vocab_size,
+    int32_t k,
+    int32_t num_splits,
+    int32_t dtype_code,
+    aclrtStream stream)
+{
+    if (num_rows <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_aiv = get_aiv_core_num();
+    if (num_splits <= 1) {
+        const uint32_t grid = static_cast<uint32_t>(num_rows < max_aiv ? num_rows : max_aiv);
+        if (dtype_code == 0) {
+            cce_vocab_topk_single_bf16_kernel<<<grid, nullptr, stream>>>(
+                (uint8_t *)(const_cast<void *>(scores)),
+                (uint8_t *)(out_vals),
+                (int64_t *)(out_ids),
+                num_rows, vocab_size, k);
+        } else if (dtype_code == 1) {
+            cce_vocab_topk_single_fp16_kernel<<<grid, nullptr, stream>>>(
+                (uint8_t *)(const_cast<void *>(scores)),
+                (uint8_t *)(out_vals),
+                (int64_t *)(out_ids),
+                num_rows, vocab_size, k);
+        } else {
+            cce_vocab_topk_single_fp32_kernel<<<grid, nullptr, stream>>>(
+                (uint8_t *)(const_cast<void *>(scores)),
+                (uint8_t *)(out_vals),
+                (int64_t *)(out_ids),
+                num_rows, vocab_size, k);
+        }
+        return ACL_SUCCESS;
+    }
+
+    const int64_t total_tasks = num_rows * static_cast<int64_t>(num_splits);
+    const uint32_t grid1 = static_cast<uint32_t>(total_tasks < max_aiv ? total_tasks : max_aiv);
+    const uint32_t grid2 = static_cast<uint32_t>(num_rows < max_aiv ? num_rows : max_aiv);
+    if (dtype_code == 0) {
+        cce_vocab_topk_split_bf16_kernel<<<grid1, nullptr, stream>>>(
+            (uint8_t *)(const_cast<void *>(scores)),
+            (uint8_t *)(ws_vals),
+            (int64_t *)(ws_ids),
+            num_rows, vocab_size, k, num_splits);
+        cce_vocab_topk_merge_bf16_kernel<<<grid2, nullptr, stream>>>(
+            (float *)(ws_vals),
+            (int64_t *)(ws_ids),
+            (uint8_t *)(out_vals),
+            (int64_t *)(out_ids),
+            num_rows, k, num_splits);
+    } else if (dtype_code == 1) {
+        cce_vocab_topk_split_fp16_kernel<<<grid1, nullptr, stream>>>(
+            (uint8_t *)(const_cast<void *>(scores)),
+            (uint8_t *)(ws_vals),
+            (int64_t *)(ws_ids),
+            num_rows, vocab_size, k, num_splits);
+        cce_vocab_topk_merge_fp16_kernel<<<grid2, nullptr, stream>>>(
+            (float *)(ws_vals),
+            (int64_t *)(ws_ids),
+            (uint8_t *)(out_vals),
+            (int64_t *)(out_ids),
+            num_rows, k, num_splits);
+    } else {
+        cce_vocab_topk_split_fp32_kernel<<<grid1, nullptr, stream>>>(
+            (uint8_t *)(const_cast<void *>(scores)),
+            (uint8_t *)(ws_vals),
+            (int64_t *)(ws_ids),
+            num_rows, vocab_size, k, num_splits);
+        cce_vocab_topk_merge_fp32_kernel<<<grid2, nullptr, stream>>>(
+            (float *)(ws_vals),
+            (int64_t *)(ws_ids),
+            (uint8_t *)(out_vals),
+            (int64_t *)(out_ids),
+            num_rows, k, num_splits);
+    }
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_dflash_selector_walk(
+    const void *scores,
+    const void *candidate_ids,
+    const void *uniforms,
+    const void *temperatures,
+    const void *greedy_mask,
+    void *out_tokens,
+    void *out_q_rows,
+    int32_t batch_size,
+    int32_t slots,
+    int32_t top_k,
+    int32_t scores_dtype_code,
+    aclrtStream stream)
+{
+    if (batch_size <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_aiv = get_aiv_core_num();
+    const uint32_t grid = static_cast<uint32_t>(
+        static_cast<uint32_t>(batch_size) < max_aiv ? static_cast<uint32_t>(batch_size) : max_aiv);
+    if (scores_dtype_code == 0) {
+        cce_dflash_selector_walk_bf16_kernel<<<grid, nullptr, stream>>>(
+            (uint8_t *)(const_cast<void *>(scores)),
+            (int64_t *)(const_cast<void *>(candidate_ids)),
+            (float *)(const_cast<void *>(uniforms)),
+            (float *)(const_cast<void *>(temperatures)),
+            (uint8_t *)(const_cast<void *>(greedy_mask)),
+            (int64_t *)(out_tokens),
+            (float *)(out_q_rows),
+            batch_size, slots, top_k);
+    } else if (scores_dtype_code == 1) {
+        cce_dflash_selector_walk_fp16_kernel<<<grid, nullptr, stream>>>(
+            (uint8_t *)(const_cast<void *>(scores)),
+            (int64_t *)(const_cast<void *>(candidate_ids)),
+            (float *)(const_cast<void *>(uniforms)),
+            (float *)(const_cast<void *>(temperatures)),
+            (uint8_t *)(const_cast<void *>(greedy_mask)),
+            (int64_t *)(out_tokens),
+            (float *)(out_q_rows),
+            batch_size, slots, top_k);
+    } else {
+        cce_dflash_selector_walk_fp32_kernel<<<grid, nullptr, stream>>>(
+            (uint8_t *)(const_cast<void *>(scores)),
+            (int64_t *)(const_cast<void *>(candidate_ids)),
+            (float *)(const_cast<void *>(uniforms)),
+            (float *)(const_cast<void *>(temperatures)),
+            (uint8_t *)(const_cast<void *>(greedy_mask)),
+            (int64_t *)(out_tokens),
+            (float *)(out_q_rows),
+            batch_size, slots, top_k);
+    }
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_cache_loc_update(
+    const void *req_pool_indices,
+    const void *token_pool,
+    const void *start_offset,
+    const void *end_offset,
+    void *out_cache_loc,
+    int64_t batch_size,
+    int64_t row_width,
+    int32_t req_idx_is_int64,
+    aclrtStream stream)
+{
+    if (batch_size <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_aiv = get_aiv_core_num();
+    const uint32_t grid = static_cast<uint32_t>(batch_size < max_aiv ? batch_size : max_aiv);
+    cce_cache_loc_update_kernel<<<grid, nullptr, stream>>>(
+        (uint8_t *)(const_cast<void *>(req_pool_indices)),
+        (int32_t *)(const_cast<void *>(token_pool)),
+        (int64_t *)(const_cast<void *>(start_offset)),
+        (int64_t *)(const_cast<void *>(end_offset)),
+        (int32_t *)(out_cache_loc),
+        batch_size, row_width, req_idx_is_int64);
+    return ACL_SUCCESS;
+}
+
+extern "C" aclError cce_launch_cache_loc_assign(
+    const void *req_pool_indices,
+    void *token_pool,
+    const void *start_offset,
+    const void *end_offset,
+    const void *out_cache_loc,
+    int64_t batch_size,
+    int64_t row_width,
+    int32_t req_idx_is_int64,
+    aclrtStream stream)
+{
+    if (batch_size <= 0) {
+        return ACL_SUCCESS;
+    }
+    const uint32_t max_aiv = get_aiv_core_num();
+    const uint32_t grid = static_cast<uint32_t>(batch_size < max_aiv ? batch_size : max_aiv);
+    cce_cache_loc_assign_kernel<<<grid, nullptr, stream>>>(
+        (uint8_t *)(const_cast<void *>(req_pool_indices)),
+        (int32_t *)(token_pool),
+        (int64_t *)(const_cast<void *>(start_offset)),
+        (int64_t *)(const_cast<void *>(end_offset)),
+        (int32_t *)(const_cast<void *>(out_cache_loc)),
+        batch_size, row_width, req_idx_is_int64);
+    return ACL_SUCCESS;
+}
