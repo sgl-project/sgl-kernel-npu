@@ -23,6 +23,7 @@ from .fused_infer_attention_score import (
     fused_infer_attention_score_v2_get_max_workspace,
     fused_infer_attention_score_v2_out,
 )
+from .fused_linear_replayssm_decode import fused_linear_replayssm_decode
 from .fused_quant_scatter_copy_sparse_flash_attention_v2 import (
     fused_quant_scatter_copy_sparse_flash_attention_v2,
 )
@@ -104,6 +105,7 @@ __all__ = [
     "fused_infer_attention_score_v2",
     "fused_infer_attention_score_v2_get_max_workspace",
     "fused_infer_attention_score_v2_out",
+    "fused_linear_replayssm_decode",
     "fused_quant_scatter_copy_sparse_flash_attention_v2",
     "generic_block_sparse_attention",
     "generic_block_sparse_attention_metadata",
