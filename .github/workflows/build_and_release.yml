@@ -121,29 +121,6 @@ jobs:
             python3 setup.py --arch-version 3510 --ops all --artifact wheel
           "
 
-      - name: Build Torch-Memory-Saver
-        run: |
-          env -i PATH="${PATH}" bash --login -c "
-            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
-            ./build.sh -a memory-saver
-          "
-
-      - name: Build DeepEP for a3
-        if: matrix.npu_hardware == 'a3' && matrix.cann_version == '9.2.0'
-        run: |
-          env -i PATH="${PATH}" bash --login -c "
-            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
-            ./build.sh -a deepep
-          "
-
-      - name: Build DeepEP for 950
-        if: matrix.npu_hardware == '950' && matrix.cann_version == '9.2.0'
-        run: |
-          env -i PATH="${PATH}" bash --login -c "
-            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
-            ./build.sh -a deepep Ascend950
-          "
-
       # 将整个 build/third_party 传到 /data/test。
       # 最终路径：
       # /data/test/<run_id>-<attempt>/<arch>-<npu_hardware>-<cann_version>/third_party/
