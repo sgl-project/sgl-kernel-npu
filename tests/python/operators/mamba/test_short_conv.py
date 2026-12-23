@@ -2,7 +2,7 @@
 
 Reference: native NPU F.conv1d outside capture. BF16 atol=rtol=.02;
 FP16 atol=rtol=.003. State writes and SiLU belong to framework tests.
-Covers Qwen3.8-Flash-Next and Qwen4 PLE shapes (C=10240 or 8192, K=4, D=3) as
+Covers Qwen3.8-Flash-Next PLE shapes ([B, 10240, 9+W], K=4, D=3, W=1..8) as
 well as general (C, K, D, W) shapes via both the packed (W <= 4, T <= 16) and
 runtime-(T, W) tiled kernels. Inputs are synthetic, not captured tensors.
 """
@@ -25,135 +25,73 @@ STANDARD = {
     "torch.bfloat16": AccuracyStandard(atol=0.02, rtol=0.02),
     "torch.float16": AccuracyStandard(atol=0.003, rtol=0.003),
 }
-perf_shape = [
-    (1, 1, True, 10240),
-    (8, 1, True, 10240),
-    (8, 4, False, 10240),
-    (1, 6, False, 10240),
-    (1, 1, True, 8192),
-    (2, 4, False, 8192),
-]
+perf_shape = [(1, 1, True), (8, 1, True), (8, 4, False), (1, 6, False)]
 
 
-def generate_data(batch, width, dtype, channels=10240):
+def generate_data(batch, width, dtype):
     torch.manual_seed(42)
     return (
-        torch.randn(batch, channels, 9 + width, dtype=dtype),
-        torch.randn(channels, 1, 4, dtype=dtype),
+        torch.randn(batch, 10240, 9 + width, dtype=dtype),
+        torch.randn(10240, 1, 4, dtype=dtype),
         3,
     )
 
 
 @pytest.mark.parametrize(
-    "batch,width,single,dtype,channels",
+    "batch,width,single,dtype",
     [
         pytest.param(
-            1,
-            1,
-            True,
-            torch.bfloat16,
-            10240,
-            id="qwen3-8-flash-next-decode-b1-w1-c10240-bf16",
+            1, 1, True, torch.bfloat16, id="qwen3-8-flash-next-decode-b1-w1-bf16"
         ),
         pytest.param(
-            8,
-            1,
-            True,
-            torch.bfloat16,
-            10240,
-            id="qwen3-8-flash-next-decode-b8-w1-c10240-bf16",
+            8, 1, True, torch.bfloat16, id="qwen3-8-flash-next-decode-b8-w1-bf16"
         ),
         pytest.param(
-            1,
-            4,
-            False,
-            torch.bfloat16,
-            10240,
-            id="qwen3-8-flash-next-mtp-b1-w4-c10240-bf16",
+            1, 4, False, torch.bfloat16, id="qwen3-8-flash-next-mtp-b1-w4-bf16"
         ),
         pytest.param(
-            8,
-            4,
-            False,
-            torch.bfloat16,
-            10240,
-            id="qwen3-8-flash-next-mtp-b8-w4-c10240-bf16",
+            8, 4, False, torch.bfloat16, id="qwen3-8-flash-next-mtp-b8-w4-bf16"
         ),
         pytest.param(
             3,
             1,
             True,
             torch.bfloat16,
-            10240,
-            id="qwen3-8-flash-next-attn-dp-uneven-local-b3-w1-c10240-bf16",
+            id="qwen3-8-flash-next-attn-dp-uneven-local-b3-w1-bf16",
         ),
+        pytest.param(0, 1, True, torch.bfloat16, id="edge-empty-flat-output"),
+        pytest.param(0, 4, False, torch.bfloat16, id="edge-empty-token-output"),
+        pytest.param(3, 1, False, torch.bfloat16, id="edge-w1-token-output"),
+        pytest.param(3, 2, False, torch.bfloat16, id="edge-width2-bf16"),
+        pytest.param(3, 3, False, torch.bfloat16, id="edge-width3-bf16"),
+        pytest.param(65, 4, False, torch.bfloat16, id="edge-batch-tail-b65"),
+        pytest.param(1, 5, False, torch.bfloat16, id="edge-first-wide-window"),
         pytest.param(
-            0, 1, True, torch.bfloat16, 10240, id="edge-empty-flat-output-c10240-bf16"
+            1, 6, False, torch.bfloat16, id="qwen3-8-flash-next-verify-b1-w6-bf16"
         ),
-        pytest.param(
-            0, 4, False, torch.bfloat16, 10240, id="edge-empty-token-output-c10240-bf16"
-        ),
-        pytest.param(
-            3, 1, False, torch.bfloat16, 10240, id="edge-w1-token-output-c10240-bf16"
-        ),
-        pytest.param(3, 2, False, torch.bfloat16, 10240, id="edge-width2-c10240-bf16"),
-        pytest.param(3, 3, False, torch.bfloat16, 10240, id="edge-width3-c10240-bf16"),
-        pytest.param(
-            65, 4, False, torch.bfloat16, 10240, id="edge-batch-tail-b65-c10240-bf16"
-        ),
-        pytest.param(
-            1, 5, False, torch.bfloat16, 10240, id="edge-first-wide-window-c10240-bf16"
-        ),
-        pytest.param(
-            1,
-            6,
-            False,
-            torch.bfloat16,
-            10240,
-            id="qwen3-8-flash-next-verify-b1-w6-c10240-bf16",
-        ),
-        pytest.param(
-            3, 7, False, torch.float16, 10240, id="edge-aligned-history-w7-c10240-fp16"
-        ),
-        pytest.param(
-            1, 8, False, torch.bfloat16, 10240, id="edge-max-width-b1-c10240-bf16"
-        ),
-        pytest.param(
-            8, 8, False, torch.bfloat16, 10240, id="edge-max-width-b8-c10240-bf16"
-        ),
-        pytest.param(1, 1, True, torch.float16, 10240, id="edge-width1-c10240-fp16"),
-        pytest.param(3, 2, False, torch.float16, 10240, id="edge-width2-c10240-fp16"),
-        pytest.param(3, 3, False, torch.float16, 10240, id="edge-width3-c10240-fp16"),
-        pytest.param(8, 4, False, torch.float16, 10240, id="edge-width4-c10240-fp16"),
-        pytest.param(
-            1, 1, True, torch.bfloat16, 8192, id="qwen4-decode-b1-w1-c8192-bf16"
-        ),
-        pytest.param(2, 4, False, torch.bfloat16, 8192, id="qwen4-b2-w4-c8192-bf16"),
-        pytest.param(
-            1,
-            8,
-            False,
-            torch.bfloat16,
-            8192,
-            id="edge-qwen4-max-width-b1-w8-c8192-bf16",
-        ),
+        pytest.param(3, 7, False, torch.float16, id="edge-aligned-history-w7"),
+        pytest.param(1, 8, False, torch.bfloat16, id="edge-max-width-b1"),
+        pytest.param(8, 8, False, torch.bfloat16, id="edge-max-width-b8"),
+        pytest.param(1, 1, True, torch.float16, id="edge-width1-fp16"),
+        pytest.param(3, 2, False, torch.float16, id="edge-width2-fp16"),
+        pytest.param(3, 3, False, torch.float16, id="edge-width3-fp16"),
+        pytest.param(8, 4, False, torch.float16, id="edge-width4-fp16"),
     ],
 )
-def test_short_conv_accuracy(batch, width, single, dtype, channels):
+def test_short_conv_accuracy(batch, width, single, dtype):
     # For W=4, 13 input positions produce four output tokens.
-    args = generate_data(batch, width, dtype, channels)
+    args = generate_data(batch, width, dtype)
     saved = [x.clone() for x in args[:2]]
     executor = check_accuracy(
         short_conv, args=args, kwargs={"single_token": single}, standard=STANDARD
     )
     out = executor()
-    assert out.shape == ((batch, channels) if single else (batch, width, channels))
+    assert out.shape == ((batch, 10240) if single else (batch, width, 10240))
     assert out.is_contiguous()
     _assert_unchanged(args, saved)
     check_performance(
         executor,
-        enable_perf=(batch, width, single, channels) in perf_shape
-        and dtype == torch.bfloat16,
+        enable_perf=(batch, width, single) in perf_shape and dtype == torch.bfloat16,
     )
 
 

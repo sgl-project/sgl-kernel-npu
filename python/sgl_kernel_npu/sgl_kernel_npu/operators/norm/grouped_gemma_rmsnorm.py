@@ -111,7 +111,7 @@ def _check_inputs(x, weight, group_size, eps, out=None, *, is_ascendc: bool = Fa
 
 
 def can_use_grouped_gemma_rmsnorm(x, weight, group_size) -> bool:
-    """Check whether the fused kernel can normalize these input rows in four groups."""
+    """Check for four BF16 groups of width 2048 or 2560 with per-branch weights."""
     return (
         isinstance(x, torch.Tensor)
         and isinstance(weight, torch.Tensor)

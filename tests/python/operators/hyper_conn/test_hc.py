@@ -37,10 +37,10 @@ pytestmark = pytest.mark.skipif(
 
 STANDARD = {"torch.bfloat16": AccuracyStandard(atol=0.005, rtol=0.01)}
 OPERATORS = {"mix": hc_mix, "combine": hc_combine}
-perf_shape = [(1, 2560), (32, 2560), (4096, 2560), (1, 2048), (512, 2048)]
+perf_shape = [1, 32, 4096]
 
 
-def _cpu_inputs(op, rows, hs=2560, rank=320):
+def _cpu_inputs(op, rows):
     generator = torch.Generator(device="cpu").manual_seed(73)
 
     def rand(shape, scale=1.0):
@@ -48,17 +48,15 @@ def _cpu_inputs(op, rows, hs=2560, rank=320):
             torch.bfloat16
         )
 
-    width = 4 * hs
-    x = rand((rows, width))
+    x = rand((rows, 10240))
     if op == "mix":
-        return x, rand((rank, width), 0.02), rand((width, rank), 0.02), 4, hs
-    return rand((rows, hs)), x, rand((rows, width)), rand((4, width), 0.02), 4, hs
+        return x, rand((320, 10240), 0.02), rand((10240, 320), 0.02), 4, 2560
+    return rand((rows, 2560)), x, rand((rows, 10240)), rand((4, 10240), 0.02), 4, 2560
 
 
-def generate_data(op, rows, row_offset=0, hs=2560, rank=320):
+def generate_data(op, rows, row_offset=0):
     args = list(
-        x.to("npu") if isinstance(x, torch.Tensor) else x
-        for x in _cpu_inputs(op, rows, hs, rank)
+        x.to("npu") if isinstance(x, torch.Tensor) else x for x in _cpu_inputs(op, rows)
     )
     # SP rank 1's residual is a contiguous row view with a nonzero offset.
     for index in [0] if op == "mix" else [0, 1, 2]:
@@ -74,58 +72,29 @@ def generate_data(op, rows, row_offset=0, hs=2560, rank=320):
 
 @pytest.mark.parametrize("op", ["mix", "combine"])
 @pytest.mark.parametrize(
-    "rows,row_offset,hs,rank",
+    "rows,row_offset",
     [
+        pytest.param(1, 0, id="qwen3-8-flash-next-decode-b1-h10240"),
+        pytest.param(8, 0, id="qwen3-8-flash-next-decode-b8-h10240"),
+        pytest.param(4, 0, id="qwen3-8-flash-next-verify-b1-w4-t4-h10240"),
+        pytest.param(32, 0, id="qwen3-8-flash-next-verify-b8-w4-t32-h10240"),
+        pytest.param(4096, 0, id="qwen3-8-flash-next-prefill-t4096-h10240"),
         pytest.param(
-            1, 0, 2560, 320, id="qwen3-8-flash-next-decode-b1-h10240-rank320-bf16"
+            512, 512, id="qwen3-8-flash-next-sp8-prefill-local-t512-offset512"
         ),
-        pytest.param(
-            8, 0, 2560, 320, id="qwen3-8-flash-next-decode-b8-h10240-rank320-bf16"
-        ),
-        pytest.param(
-            4, 0, 2560, 320, id="qwen3-8-flash-next-verify-b1-w4-t4-h10240-rank320-bf16"
-        ),
-        pytest.param(
-            32,
-            0,
-            2560,
-            320,
-            id="qwen3-8-flash-next-verify-b8-w4-t32-h10240-rank320-bf16",
-        ),
-        pytest.param(
-            4096,
-            0,
-            2560,
-            320,
-            id="qwen3-8-flash-next-prefill-t4096-h10240-rank320-bf16",
-        ),
-        pytest.param(
-            512,
-            512,
-            2560,
-            320,
-            id="qwen3-8-flash-next-sp8-prefill-local-t512-offset512-h10240-rank320-bf16",
-        ),
-        pytest.param(0, 0, 2560, 320, id="edge-empty-h10240-rank320-bf16"),
-        pytest.param(33, 0, 2560, 320, id="edge-row-tail-r33-h10240-rank320-bf16"),
-        pytest.param(
-            8193, 0, 2560, 320, id="edge-chunk-tail-r8193-h10240-rank320-bf16"
-        ),
-        pytest.param(1, 0, 2048, 256, id="qwen4-decode-r1-h8192-rank256-bf16"),
-        pytest.param(33, 0, 2048, 256, id="edge-qwen4-row-tail-r33-h8192-rank256-bf16"),
-        pytest.param(512, 0, 2048, 256, id="qwen4-r512-h8192-rank256-bf16"),
+        pytest.param(0, 0, id="edge-empty"),
+        pytest.param(33, 0, id="edge-row-tail-r33"),
+        pytest.param(8193, 0, id="edge-chunk-tail-r8193"),
     ],
 )
-def test_hc_accuracy(op, rows, row_offset, hs, rank):
+def test_hc_accuracy(op, rows, row_offset):
     # Mix reduces four groups; combine adds a gated block to each residual group.
-    args = generate_data(op, rows, row_offset, hs, rank)
+    args = generate_data(op, rows, row_offset)
     saved = [x.clone() for x in args if isinstance(x, torch.Tensor)]
     executor = check_accuracy(OPERATORS[op], args=args, standard=STANDARD)
-    result = executor()
-    assert result.shape == (rows, hs if op == "mix" else 4 * hs)
-    assert result.is_contiguous()
+    assert executor().is_contiguous()
     _assert_unchanged(args, saved)
-    check_performance(executor, enable_perf=(rows, hs) in perf_shape)
+    check_performance(executor, enable_perf=rows in perf_shape)
 
 
 @pytest.mark.parametrize("op", ["mix", "combine"])

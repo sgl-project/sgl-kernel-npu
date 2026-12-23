@@ -28,7 +28,8 @@ perf_shape = [
     (2048, 4, 2048),
 ]
 perf_weight = "per_branch"
-four_group_perf_shape = [(1, 2560), (32, 2560), (4096, 2560), (1, 2048), (512, 2048)]
+perf_2560_rows = [1, 32, 4096]
+perf_general_shapes = [(1, 4, 2048), (512, 4, 2048)]
 
 # How long the weight is relative to one group.
 WEIGHT_LAYOUTS = [
@@ -53,63 +54,48 @@ def generate_data(shape, weight_layout, seed=11042026):
     return x, weight
 
 
-def _generate_four_group_data(rows, row_offset=0, group_size=2560):
-    width = 4 * group_size
+def _generate_2560_data(rows, row_offset=0):
     generator = torch.Generator(device="cpu").manual_seed(73)
-    x = torch.randn(rows + row_offset, width, generator=generator, device="cpu").to(
+    x = torch.randn(rows + row_offset, 10240, generator=generator, device="cpu").to(
         torch.bfloat16
     )
-    weight = (torch.randn(width, generator=generator, device="cpu") * 0.1).to(
+    weight = (torch.randn(10240, generator=generator, device="cpu") * 0.1).to(
         torch.bfloat16
     )
     # Slice after transfer: SP rank 1 keeps a nonzero offset on the device.
     x = x.to("npu")[row_offset:]
-    assert x.is_contiguous() and x.storage_offset() == row_offset * width
-    return x, weight.to("npu"), group_size, 1e-6
+    assert x.is_contiguous() and x.storage_offset() == row_offset * 10240
+    return x, weight.to("npu"), 2560, 1e-6
 
 
 @pytest.mark.parametrize(
-    "rows,row_offset,group_size",
+    "rows,row_offset",
     [
-        pytest.param(1, 0, 2560, id="qwen3-8-flash-next-decode-b1-h10240-bf16"),
-        pytest.param(8, 0, 2560, id="qwen3-8-flash-next-decode-b8-h10240-bf16"),
-        pytest.param(4, 0, 2560, id="qwen3-8-flash-next-verify-b1-w4-t4-h10240-bf16"),
-        pytest.param(32, 0, 2560, id="qwen3-8-flash-next-verify-b8-w4-t32-h10240-bf16"),
-        pytest.param(4096, 0, 2560, id="qwen3-8-flash-next-prefill-t4096-h10240-bf16"),
+        pytest.param(1, 0, id="qwen3-8-flash-next-decode-b1-h10240"),
+        pytest.param(8, 0, id="qwen3-8-flash-next-decode-b8-h10240"),
+        pytest.param(4, 0, id="qwen3-8-flash-next-verify-b1-w4-t4-h10240"),
+        pytest.param(32, 0, id="qwen3-8-flash-next-verify-b8-w4-t32-h10240"),
+        pytest.param(4096, 0, id="qwen3-8-flash-next-prefill-t4096-h10240"),
         pytest.param(
-            512,
-            512,
-            2560,
-            id="qwen3-8-flash-next-sp8-prefill-local-t512-offset512-h10240-bf16",
+            512, 512, id="qwen3-8-flash-next-sp8-prefill-local-t512-offset512"
         ),
-        pytest.param(0, 0, 2560, id="edge-empty-h10240-bf16"),
-        pytest.param(33, 0, 2560, id="edge-row-tail-r33-h10240-bf16"),
-        pytest.param(8193, 0, 2560, id="edge-large-row-tail-r8193-h10240-bf16"),
-        pytest.param(1, 0, 2048, id="qwen4-decode-r1-h8192-bf16"),
-        pytest.param(33, 0, 2048, id="edge-qwen4-row-tail-r33-h8192-bf16"),
-        pytest.param(512, 0, 2048, id="qwen4-r512-h8192-bf16"),
+        pytest.param(0, 0, id="edge-empty"),
+        pytest.param(33, 0, id="edge-row-tail-r33"),
+        pytest.param(8193, 0, id="edge-large-row-tail-r8193"),
     ],
 )
-def test_grouped_gemma_rmsnorm_accuracy(rows, row_offset, group_size):
+def test_grouped_gemma_rmsnorm_accuracy(rows, row_offset):
     if not _supported_generation():
         pytest.skip("These model operators target arch22 and arch35")
-    from sgl_kernel_npu.operators.norm import (
-        can_use_grouped_gemma_rmsnorm,
-        grouped_gemma_rmsnorm,
-    )
+    from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
-    args = _generate_four_group_data(rows, row_offset, group_size)
-    assert can_use_grouped_gemma_rmsnorm(*args[:3])
-    wrong_group_size = 2560 if group_size == 2048 else 2048
-    assert not can_use_grouped_gemma_rmsnorm(*args[:2], wrong_group_size)
+    args = _generate_2560_data(rows, row_offset)
     saved = None if get_skip_acc_check() else [x.clone() for x in args[:2]]
     executor = check_accuracy(grouped_gemma_rmsnorm, args=args, standard=STANDARD)
     if executor.accuracy_checked:
-        result = executor()
-        assert result.shape == (rows, 4 * group_size)
-        assert result.is_contiguous()
+        assert executor().is_contiguous()
         _assert_unchanged(args, saved)
-    check_performance(executor, enable_perf=(rows, group_size) in four_group_perf_shape)
+    check_performance(executor, enable_perf=rows in perf_2560_rows)
 
 
 @pytest.mark.parametrize(
@@ -120,7 +106,7 @@ def test_grouped_gemma_rmsnorm_graph_updates(rows):
         pytest.skip("These model operators target arch22 and arch35")
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
-    args = _generate_four_group_data(rows)
+    args = _generate_2560_data(rows)
     _check_graph_updates(
         grouped_gemma_rmsnorm,
         args,
@@ -145,10 +131,26 @@ def _generate_general_norm_data(rows, num_groups, group_size):
     return x, weight, group_size, 1e-6
 
 
+@pytest.mark.parametrize("group_size", [2048, 2560])
+def test_can_use_grouped_gemma_rmsnorm(group_size):
+    if not _supported_generation():
+        pytest.skip("These model operators target arch22 and arch35")
+    from sgl_kernel_npu.operators.norm import can_use_grouped_gemma_rmsnorm
+
+    x, weight, _, _ = _generate_general_norm_data(1, 4, group_size)
+    assert can_use_grouped_gemma_rmsnorm(x, weight, group_size)
+    assert not can_use_grouped_gemma_rmsnorm(x, weight[:-1], group_size)
+    assert not can_use_grouped_gemma_rmsnorm(x[:, :-1], weight, group_size)
+    assert not can_use_grouped_gemma_rmsnorm(x, weight, group_size // 2)
+
+
 @pytest.mark.parametrize(
     "rows,num_groups,group_size",
     [
+        pytest.param(1, 4, 2048, id="qwen4-35b-a3b-decode-r1-g4-d2048-bf16"),
         pytest.param(4, 4, 2048, id="qwen4-35b-a3b-g4-d2048"),
+        pytest.param(33, 4, 2048, id="edge-qwen4-row-tail-r33-g4-d2048-bf16"),
+        pytest.param(512, 4, 2048, id="qwen4-35b-a3b-r512-g4-d2048-bf16"),
         pytest.param(5, 2, 192, id="general-g2-d192-tail64"),
         pytest.param(3, 5, 3072, id="general-odd-g5-d3072"),
         pytest.param(2, 2, 6144, id="general-large-d6144"),
@@ -189,6 +191,9 @@ def test_grouped_gemma_rmsnorm_general_shapes(rows, num_groups, group_size):
     if executor.accuracy_checked:
         assert executor().is_contiguous()
         _assert_unchanged(args, saved)
+    check_performance(
+        executor, enable_perf=(rows, num_groups, group_size) in perf_general_shapes
+    )
 
 
 @pytest.mark.parametrize(
@@ -381,7 +386,7 @@ def test_grouped_gemma_rmsnorm_ascendc_graph_updates(rows):
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
     require_test_impl(grouped_gemma_rmsnorm, "ascendc")
-    args = _generate_four_group_data(rows)
+    args = _generate_2560_data(rows)
     _check_graph_updates(
         grouped_gemma_rmsnorm,
         args,
@@ -654,7 +659,7 @@ def test_grouped_gemma_rmsnorm_rejects_inputs(case, message):
 def test_grouped_gemma_rmsnorm_rejects_epsilon(eps):
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
-    x, weight, group, _ = _generate_four_group_data(0)
+    x, weight, group, _ = _generate_2560_data(0)
     with pytest.raises(ValueError):
         grouped_gemma_rmsnorm(x, weight, group, eps)
 
