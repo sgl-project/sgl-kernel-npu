@@ -83,8 +83,8 @@ jobs:
         if: ${{ inputs.cann_version == '9.3.0' }}
         shell: bash
         run: |
-          # 临时绕过：当前 9.3.0 日构建镜像（torch 2.15.0）下补上 libtorch_python.so 依赖，
-          # 新镜像（回到 torch 2.13.0）发布后移除本步骤。
+          # 临时绕过：当前 9.3.0 日构建镜像下补上 libtorch_python.so 依赖（torch 已回退到 2.13.0，本步骤先保留观察），
+          # 新镜像发布后移除本步骤。
           pip install patchelf
           patchelf --add-needed libtorch_python.so \
             /usr/local/python3.12.16/lib/python3.12/site-packages/sgl_kernel_npu/lib/libsgl_kernel_npu.so
