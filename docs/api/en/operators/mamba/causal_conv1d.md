@@ -50,7 +50,7 @@ capacity per slot. Input layout is token-major.
 | --- | --- | --- |
 | `x` | `[T,D]` or `[B,L,D]` | Contiguous BF16 or FP16. |
 | `weight` | `[K,D]` | Contiguous, same dtype as `x`; `K` is 2, 3 or 4. |
-| `conv_states` | `[slots,S,D]` | Contiguous, same dtype as `x`; updated in place. |
+| `conv_states` | `[slots,S,D]` | Same dtype as `x`, updated in place. See prefill layout below. |
 | `bias` | `[D]` or `None` | Optional channel bias with `x.dtype`; default `None`. |
 | `query_start_loc` | `[B+1]` or `None` | Packed sequence boundaries. Required for 2D input; ignored for 3D input. |
 | `cache_indices` | `[B]` or `None` | Sequence-to-slot mapping; defaults to slot `b` for sequence `b`. |
@@ -92,7 +92,8 @@ inside this operator.
 
 ## ascendc backend
 
-- Requires all tensors on the same NPU and contiguous `x`, `weight` and `conv_states`.
+- Requires all tensors on the same NPU and contiguous `x` and `weight`.
+- For prefill (`run_mode=0`), a view such as `pool[:, -(K - 1):, :]` can use strides `[pitch, D, 1]` with `pitch >= S * D` divisible by 16 elements. Each slot holds at least `K - 1` rows. Only the first `K - 1` rows of each selected slot in the view are updated. Update mode still requires contiguous state.
 - Reads optional bias and metadata as dense physical spans after dtype conversion,
   without logical-stride reordering; callers should provide sufficient contiguous storage.
 

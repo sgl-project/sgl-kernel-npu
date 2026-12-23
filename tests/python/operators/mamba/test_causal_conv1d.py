@@ -512,3 +512,49 @@ def test_causal_conv1d_packed_update_indices(tokens_per_seq, indices):
     y_ref = causal_conv1d(**reference, impl=impl_ref)
     y = causal_conv1d(**actual, impl=impl)
     check_result(y, actual, y_ref, reference, original, f"{impl}-vs-{impl_ref}")
+
+
+@pytest.mark.parametrize("case_index", [0, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("extra_rows", [1, 3])
+def test_prefill_state_view(case_index, extra_rows):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d
+
+    impl, impl_ref = get_test_impls()
+    if impl not in ("auto", "ascendc"):
+        pytest.skip("Strided prefill state requires AscendC")
+    require_distinct_impls(causal_conv1d, impl, impl_ref)
+    original = generate_test_data(case_index)
+    history = original["weight"].size(0) - 1
+    original["conv_states"] = original["conv_states"][:, -history:].contiguous()
+    actual = clone_test_data(original, "npu")
+    reference = clone_test_data(original, "npu")
+    slots, _, dim = actual["conv_states"].shape
+    pool = actual["conv_states"].new_full((slots, history + extra_rows, dim), -7)
+    actual["conv_states"] = pool[:, -history:]
+    actual["conv_states"].copy_(reference["conv_states"])
+    for _ in range(3):
+        y_ref = causal_conv1d(**reference, impl=impl_ref)
+        y = causal_conv1d(**actual, impl=impl)
+        check_result(y, actual, y_ref, reference, original, "prefill-state-view")
+        assert (pool[:, :extra_rows] == -7).all()
+
+
+@pytest.mark.parametrize("layout", ["overlap", "channels", "update", "unaligned"])
+def test_invalid_state_view(layout):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d
+
+    data = clone_test_data(generate_test_data(2), "npu")
+    state = data["conv_states"]
+    if layout == "overlap":
+        state = state[:1].expand_as(state)
+    elif layout == "channels":
+        state = state.transpose(1, 2).contiguous().transpose(1, 2)
+    elif layout == "update":
+        data["run_mode"] = 1
+        state = state[:, -3:]
+    else:
+        n, rows, dim = state.shape
+        state = state.new_empty((n, rows * dim + 1))[:, :-1].view_as(state)
+    data["conv_states"] = state
+    with pytest.raises(RuntimeError, match="conv_states"):
+        causal_conv1d(**data, impl="ascendc")

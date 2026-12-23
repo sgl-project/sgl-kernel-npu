@@ -52,9 +52,17 @@ def causal_conv1d(
         raise ValueError("weight dtype must match x dtype")
     if conv_states.dtype != x.dtype:
         raise ValueError("conv_states dtype must match x dtype")
-    for name, tensor in (("x", x), ("weight", weight), ("conv_states", conv_states)):
+    for name, tensor in (("x", x), ("weight", weight)):
         if not tensor.is_contiguous():
             raise ValueError(f"{name} must be contiguous")
+    if not conv_states.is_contiguous() and not (
+        run_mode == 0
+        and conv_states.stride(2) == 1
+        and conv_states.stride(1) == conv_states.size(2)
+        and conv_states.stride(0) >= conv_states.size(1) * conv_states.size(2)
+        and conv_states.stride(0) % 16 == 0
+    ):
+        raise ValueError("Expected dense, aligned, non-overlapping prefill slots")
     dim = x.shape[-1]
     width = weight.shape[0]
     if weight.shape[1] != dim:
@@ -91,6 +99,8 @@ def causal_conv1d(
     batch = x.shape[0] if x.ndim == 3 else query_start_loc.shape[0] - 1
     state_len = conv_states.shape[1]
     history_len = width - 1
+    if state_len < history_len:
+        raise ValueError("conv_states must hold at least width - 1 rows")
     is_update = run_mode == 1
     is_speculative = is_update and accepted is not None and width == 4
 
