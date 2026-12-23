@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[3] / ".github/scripts"
+SCRIPTS = Path(__file__).resolve().parents[4] / ".github/scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     activation = importlib.import_module("third_party_activation")
     planner = importlib.import_module("third_party_refresh_targets")

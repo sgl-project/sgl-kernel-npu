@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 SPEC = importlib.util.spec_from_file_location("kernel_package_entry", ROOT / "setup.py")
 entry = importlib.util.module_from_spec(SPEC)
 with patch.object(sys, "path", sys.path.copy()):

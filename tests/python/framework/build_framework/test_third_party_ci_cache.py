@@ -18,7 +18,7 @@ from itertools import product
 from pathlib import Path
 from unittest import mock
 
-PROJECT = Path(__file__).resolve().parents[3]
+PROJECT = Path(__file__).resolve().parents[4]
 TEST_FILE = Path(__file__).resolve()
 SCRIPT = Path("scripts/third_party_ci_cache.py")
 REGULAR = "sgl_ops_transformer"

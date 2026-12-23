@@ -5,7 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
-      - 'tests/python/build_framework/**'
+      - 'tests/python/framework/build_framework/**'
       - 'setup.py'
       - 'python/sgl_kernel_npu/build_tools/**'
       - 'third_party/*.py'
@@ -37,4 +37,4 @@ jobs:
         with:
           python-version: '3.10'
       - name: Test packaging and third-party cache
-        run: python -B -m unittest discover -s tests/python/build_framework -v
+        run: python -B -m unittest discover -s tests/python/framework/build_framework -v
