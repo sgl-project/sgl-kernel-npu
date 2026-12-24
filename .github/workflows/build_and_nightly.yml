@@ -1,7 +1,6 @@
-name: Build and Release SGL-Kernel-NPU
+name: Build and Nightly SGL-Kernel-NPU
 
 on:
-
   workflow_dispatch:
 
   pull_request:
