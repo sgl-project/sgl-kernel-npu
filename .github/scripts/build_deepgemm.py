@@ -38,12 +38,13 @@ def stage_package(source, revision):
 
     upstream = source / "deep_gemm"
     init = package_initializer((upstream / "__init__.py").read_text(), bindings)
-    # The version is also part of DeepJIT's cache key.
+    # Separate wheels and DeepJIT caches built against different PyTorch releases.
     upstream_version = next(
         line for line in init.splitlines() if line.startswith("__version__ =")
     )
     version = ast.literal_eval(upstream_version.split("=", 1)[1].strip())
-    version = f"{version}+sgl.{revision[:12]}"
+    torch_version = torch.__version__.split("+", 1)[0]
+    version = f"{version}+sgl.{revision[:12]}.torch{torch_version}"
     (package / "__init__.py").write_text(
         init.replace(upstream_version, f'__version__ = "{version}"', 1)
     )

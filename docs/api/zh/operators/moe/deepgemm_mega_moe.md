@@ -21,7 +21,7 @@ sgl_kernel_npu.operators.moe.deepgemm_mega_moe(y, l1_weights, l2_weights, sym_bu
 
 ## deep_gemm
 
-`auto` 选择 `deep_gemm`。单独安装提供 MegaMoE 和 `SymmBuffer.transform_weights` 的 Ascend 版本，例如 Ascend 950、CANN 9.3 发布任务构建的 `sgl-deepgemm-ascend`。同一环境中只安装一个使用此导入名的包。
+`auto` 选择 `deep_gemm`。下方示例使用独立的 `sgl-deepgemm-ascend` wheel。请按容器内的 PyTorch 版本选择对应后缀。例如，`torch==2.13.0+cpu` 对应 `.torch2.13.0`。同一环境中只安装一个提供 `deep_gemm` 的包。
 
 ## deep_gemm_pod
 
@@ -72,7 +72,7 @@ from sgl_kernel_npu.operators.moe import (
     get_deepgemm_mega_moe_buffer,
 )
 
-impl = "deep_gemm_pod"
+impl = "deep_gemm"
 buf = get_deepgemm_mega_moe_buffer(
     group, num_experts=384, num_max_tokens_per_rank=4096, num_topk=6,
     hidden=5120, intermediate_hidden=2304, num_shared_experts=1, impl=impl,
@@ -95,8 +95,10 @@ finally:
     buf.destroy()
 ```
 
-安装 kernel 包和所选后端后，在仓库根目录运行[完整示例](../../../../../tests/python/operators/moe/deepgemm_mega_moe_ep8.py)。脚本构造确定性输入，逐元素检查三种系数下的 BF16 输出。使用独立出包版本时改为 `--impl deep_gemm`。
+安装 `sgl-kernel-npu` 和独立 wheel 后，在仓库根目录运行[完整示例](../../../../../tests/python/operators/moe/deepgemm_mega_moe_ep8.py)。脚本构造确定性输入，逐元素检查三种系数下的 BF16 输出。
 
 ```bash
-torchrun --standalone --nproc-per-node=8 tests/python/operators/moe/deepgemm_mega_moe_ep8.py --impl deep_gemm_pod
+torchrun --standalone --nproc-per-node=8 tests/python/operators/moe/deepgemm_mega_moe_ep8.py --impl deep_gemm
 ```
+
+如果安装的是上游独立的 POD 包，Python 示例改用 `impl = "deep_gemm_pod"`，上面的命令改用 `--impl deep_gemm_pod`。

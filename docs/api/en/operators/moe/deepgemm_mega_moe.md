@@ -21,7 +21,7 @@ sgl_kernel_npu.operators.moe.deepgemm_mega_moe(y, l1_weights, l2_weights, sym_bu
 
 ## deep_gemm
 
-`auto` selects `deep_gemm`. Install the Ascend build that provides MegaMoE and `SymmBuffer.transform_weights`, such as `sgl-deepgemm-ascend` from the Ascend 950 CANN 9.3 release job. Only one distribution may own this import.
+`auto` selects `deep_gemm`. The example below uses the standalone `sgl-deepgemm-ascend` wheel. Match its PyTorch suffix to the runtime in your container. For example, `.torch2.13.0` matches `torch==2.13.0+cpu`. Only one installed distribution should provide `deep_gemm`.
 
 ## deep_gemm_pod
 
@@ -72,7 +72,7 @@ from sgl_kernel_npu.operators.moe import (
     get_deepgemm_mega_moe_buffer,
 )
 
-impl = "deep_gemm_pod"
+impl = "deep_gemm"
 buf = get_deepgemm_mega_moe_buffer(
     group, num_experts=384, num_max_tokens_per_rank=4096, num_topk=6,
     hidden=5120, intermediate_hidden=2304, num_shared_experts=1, impl=impl,
@@ -95,8 +95,10 @@ finally:
     buf.destroy()
 ```
 
-Run the [complete example](../../../../../tests/python/operators/moe/deepgemm_mega_moe_ep8.py) from the repository root after installing the kernel and the selected provider. It builds deterministic inputs and checks the BF16 output for three scales. Use `--impl deep_gemm` for the standalone package.
+After installing `sgl-kernel-npu` and the standalone wheel, run the [complete example](../../../../../tests/python/operators/moe/deepgemm_mega_moe_ep8.py) from the repository root. It builds deterministic inputs and checks the BF16 output for three scales.
 
 ```bash
-torchrun --standalone --nproc-per-node=8 tests/python/operators/moe/deepgemm_mega_moe_ep8.py --impl deep_gemm_pod
+torchrun --standalone --nproc-per-node=8 tests/python/operators/moe/deepgemm_mega_moe_ep8.py --impl deep_gemm
 ```
+
+If you installed the separate POD package, use `impl = "deep_gemm_pod"` in Python and `--impl deep_gemm_pod` in the command above.

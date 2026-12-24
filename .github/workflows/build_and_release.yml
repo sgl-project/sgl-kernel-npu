@@ -165,12 +165,16 @@ jobs:
           TORCH_DEVICE_BACKEND_AUTOLOAD=1 python3 - <<'PY'
           import inspect
           import platform
+          from importlib.metadata import version
           from pathlib import Path
 
           import deep_gemm as dg
+          import torch
 
           package = Path(dg.__file__).parent
           assert package == Path.cwd() / "deep_gemm"
+          assert dg.__version__ == version("sgl-deepgemm-ascend")
+          assert dg.__version__.endswith(".torch" + torch.__version__.split("+", 1)[0])
           assert dg.SymmBuffer is dg.mega.inference.SymmBuffer
           assert callable(dg.SymmBuffer.transform_weights)
           assert callable(dg.transform_weights_for_mega_moe)
