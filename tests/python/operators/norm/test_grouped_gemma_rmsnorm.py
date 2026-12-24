@@ -129,6 +129,7 @@ def _generate_general_norm_data(rows, num_groups, group_size):
     )
     return x, weight, group_size, 1e-6
 
+
 @pytest.mark.extra_checks
 @pytest.mark.parametrize("group_size", [2048, 2560])
 def test_can_use_grouped_gemma_rmsnorm(group_size):
