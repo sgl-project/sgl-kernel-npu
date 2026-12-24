@@ -67,6 +67,21 @@ def stage_package(source, revision):
     return native / "python_api.cpp", version, headers
 
 
+def stage_deep_jit(source):
+    # DeepJIT 18fe520 hardcodes aarch64-linux. CANN's asc symlink selects the
+    # host architecture. Override just this header in the temporary build tree.
+    include = source / "third-party/deep-jit/include"
+    backend = Path("deep_jit/backend/ascend/backend.hpp")
+    overlay = Path.cwd() / "include"
+    staged = overlay / backend
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    header = (include / backend).read_text()
+    staged.write_text(
+        header.replace('"aarch64-linux/asc/include/adv_api"', '"asc/include/adv_api"')
+    )
+    return [str(overlay), str(include)]
+
+
 def extension(source, entry):
     cann = Path(os.environ["ASCEND_HOME_PATH"])
     npu = Path(find_spec("torch_npu").origin).parent
@@ -79,7 +94,7 @@ def extension(source, entry):
             str(npu / "include"),
             str(npu / "include/third_party/acl/inc"),
             str(source / "deep_gemm/include"),
-            str(source / "third-party/deep-jit/include"),
+            *stage_deep_jit(source),
             str(source / "third-party/magic_enum/include"),
             *include_paths(),
         ],
@@ -122,14 +137,14 @@ def build(source, output):
     print(f"Building DeepGEMM-Ascend at {revision}", flush=True)
     entry, version, headers = stage_package(source, revision)
     dist = Distribution(
-        dict(
-            script_name=__file__,
-            name="sgl-deepgemm-ascend",
-            version=version,
-            packages=["deep_gemm", "deep_gemm.mega"],
-            package_data={"deep_gemm": ["_C.pyi", "LICENSE-*", *headers]},
-            ext_modules=[extension(source, entry)],
-        )
+        {
+            "script_name": __file__,
+            "name": "sgl-deepgemm-ascend",
+            "version": version,
+            "packages": ["deep_gemm", "deep_gemm.mega"],
+            "package_data": {"deep_gemm": ["_C.pyi", "LICENSE-*", *headers]},
+            "ext_modules": [extension(source, entry)],
+        }
     )
     dist.get_command_obj("bdist_wheel").dist_dir = str(output)
     dist.run_command("bdist_wheel")
