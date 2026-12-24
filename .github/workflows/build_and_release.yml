@@ -140,7 +140,7 @@ jobs:
         run: |
           set -eo pipefail
           apt-get install -y libdw-dev
-          python3 -m pip install tree-sitter==0.25.2 tree-sitter-cpp==0.23.4
+          python3 -m pip install tree-sitter==0.25.2 tree-sitter-cpp==0.23.4 tilelang==0.1.15
 
           # DeepJIT needs C++20 <format>. Prefer the native CANN compiler on ARM.
           hcc="$ASCEND_HOME_PATH/tools/hcc"
@@ -174,12 +174,20 @@ jobs:
           package = Path(dg.__file__).parent
           assert package == Path.cwd() / "deep_gemm"
           assert dg.__version__ == version("sgl-deepgemm-ascend")
-          assert dg.__version__.endswith(".torch" + torch.__version__.split("+", 1)[0])
+          assert dg.__version__.endswith(".torch" + torch.__version__.split("+", 1)[0] + ".full")
           assert dg.SymmBuffer is dg.mega.inference.SymmBuffer
           assert callable(dg.SymmBuffer.transform_weights)
           assert callable(dg.transform_weights_for_mega_moe)
-          assert callable(dg.mega_mhc)
-          for kernel in ("mega_mhc", "mega_moe"):
+          for op in (
+              dg.mega_mhc, dg.bf16_mega_gate, dg.bf16_gemm_nt, dg.fp8_gemm_nt,
+              dg.fp8_fp4_gemm_nt, dg.m_grouped_fp8_gemm_nt_contiguous, dg.fp8_einsum,
+              dg.transform_sf_into_required_layout, dg.tf32_hc_prenorm_gemm,
+              dg.get_paged_mqa_logits_metadata, dg.fp8_fp4_paged_mqa_logits,
+              dg.get_paged_sparse_mqa_logits_metadata, dg.fp8_fp4_paged_sparse_mqa_logits,
+              dg.experimental.v41f_qkv_lora, dg.experimental.v41f_wv_o_proj,
+          ):
+              assert callable(op), op
+          for kernel in ("mega_mhc", "mega_moe", "mega_gate", "fp8_gemm", "mqa_logits"):
               assert (package / "include" / "deep_gemm" / f"{kernel}.hpp").is_file()
           for arg in ("shared_routed_post_scale", "num_ai_cores"):
               assert arg in inspect.signature(dg.fp8_fp4_mega_moe).parameters

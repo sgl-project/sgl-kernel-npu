@@ -21,7 +21,9 @@ sgl_kernel_npu.operators.moe.deepgemm_mega_moe(y, l1_weights, l2_weights, sym_bu
 
 ## deep_gemm
 
-`auto` selects `deep_gemm`. The example below uses the standalone `sgl-deepgemm-ascend` wheel. Match its PyTorch suffix to the runtime in your container. For example, `.torch2.13.0` matches `torch==2.13.0+cpu`. Only one installed distribution should provide `deep_gemm`.
+The standalone wheel ships the full upstream `deep_gemm` API, including MegaMoE, MegaMHC, MegaGate, GEMM, einsum, paged MQA and experimental projections. The two wrappers on this page cover MegaMoE. Choose a build ending in `.full` and install an Ascend-compatible TileLang (CI uses `tilelang==0.1.15`).
+
+`auto` selects `deep_gemm`. The example below uses the standalone `sgl-deepgemm-ascend` wheel. Match its PyTorch suffix to the runtime in your container. For example, `.torch2.13.0.full` matches `torch==2.13.0+cpu`. Only one installed distribution should provide `deep_gemm`.
 
 ## deep_gemm_pod
 
