@@ -35,25 +35,18 @@ def l2norm_fwd_kernel(
     tl.store(y + cols, b_y, mask=mask)
 
 
-@triton.jit(do_not_specialize=["NB", "T", "MBS"])
+@triton.jit(do_not_specialize=["T"])
 def l2norm_fwd_kernel_opt(
     x,
     y,
     eps,
-    NB,
     T,
     D,
-    MBS,
     BT: tl.constexpr,
     BD: tl.constexpr,
 ):
-    i_t = tl.program_id(0)
-    num_sub_blocks = tl.cdiv(MBS, BT)
-    base_offset = i_t * MBS
-
-    for sub_block_idx in range(num_sub_blocks):
-        sub_offset = base_offset + sub_block_idx * BT
-
+    # Schedule whole tiles, with one owner for each output row.
+    for sub_offset in range(tl.program_id(0) * BT, T, tl.num_programs(0) * BT):
         p_x = tl.make_block_ptr(x, (T, D), (D, 1), (sub_offset, 0), (BT, BD), (1, 0))
         b_x = tl.load(p_x, boundary_check=(0, 1)).to(tl.float32)
         b_var = tl.sum(b_x * b_x, axis=1)
@@ -83,24 +76,22 @@ def l2norm_fwd(
         raise RuntimeError("This layer doesn't support feature dim >= 64KB.")
 
     if D <= 512:
-        NB = triton.cdiv(T, 2048)
+        if T == 0:
+            return y.view(x_shape_og)
 
         # Keep the tile no larger than the existing 109 x 128 configuration.
         # Wider padded feature dimensions otherwise overflow UB with the FP32
         # intermediates and multi-buffering used by the optimized kernel.
         bt = min(109, (109 * 128) // BD)
         num_core = get_device_properties()[1]
-        main_bs = triton.cdiv(T, num_core)
-        grid = (num_core,)
+        grid = (min(num_core, triton.cdiv(T, bt)),)
 
         l2norm_fwd_kernel_opt[grid](
             x,
             y,
             eps,
-            NB=NB,
             T=T,
             D=D,
-            MBS=main_bs,
             BD=BD,
             BT=bt,
             num_warps=8,

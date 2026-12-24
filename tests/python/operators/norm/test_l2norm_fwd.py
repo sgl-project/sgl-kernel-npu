@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -5,6 +7,8 @@ torch = pytest.importorskip("torch")
 from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
+
+perf_shape = [(128, 2, 128)]
 
 # Standards are selected by output dtype, including dtype overrides.
 INPUT_STANDARDS = {
@@ -40,6 +44,10 @@ def generate_test_data(shape, zero, dtype):
         pytest.param((3, 128), 1e-6, None, True, id="zero-input"),
         pytest.param((0, 128), 1e-6, None, False, id="empty"),
         # Ascend GDN prefill passes contiguous Q/K as [tokens, key_heads / TP, 128].
+        # Qwen3.5-397B at TP8. The longer case needs a second tile on
+        # some programs with 48 vector cores and 109 rows per tile.
+        pytest.param((128, 2, 128), 1e-6, None, False, id="qwen35-397b-t128-tp8"),
+        pytest.param((2617, 2, 128), 1e-6, None, False, id="qwen35-397b-t2617-tp8"),
         # Qwen3-Next-80B-A3B and Qwen3.5-35B-A3B both have 16 key heads.
         pytest.param(
             (128, 16, 128),
@@ -77,4 +85,29 @@ def test_l2norm_fwd(shape, eps, output_dtype, zero, dtype):
     result = executor()
     assert result.shape == x.shape
     assert result.dtype == (dtype if output_dtype is None else output_dtype)
-    check_performance(executor)
+    check_performance(
+        executor, enable_perf=shape in perf_shape and dtype == torch.bfloat16
+    )
+
+
+@pytest.mark.parametrize("rows,width", [(0, 128), (256, 128), (256, 256), (5233, 128)])
+def test_l2norm_launch_grid(rows, width):
+    # Repeated stores of the same normalized row are invisible to accuracy checks.
+    from sgl_kernel_npu.implementation.triton.norm import l2norm_fwd as backend
+    from sgl_kernel_npu.operators.norm import l2norm_fwd
+
+    x = generate_test_data((rows, width), False, torch.bfloat16)
+    with (
+        patch.object(backend, "get_device_properties", return_value=(24, 48)),
+        patch.object(backend, "l2norm_fwd_kernel_opt") as kernel,
+    ):
+        l2norm_fwd(x, impl="triton")
+    if rows == 0:
+        kernel.__getitem__.assert_not_called()
+        return
+
+    launch = kernel.__getitem__.return_value
+    launch.assert_called_once()
+    bt = launch.call_args.kwargs["BT"]
+    num_tiles = (rows + bt - 1) // bt
+    kernel.__getitem__.assert_called_once_with((min(num_tiles, 48),))
