@@ -6,14 +6,19 @@
 #include <vector>
 #include <optional>
 #include <string>
+#include <memory>
 #include "hccl/hccl.h"
 #include "hccl/hccl_types.h"
 #include "aclnn/opdev/platform.h"
 
 #include "config.hpp"
 #include "event.hpp"
+#include "layered_config.hpp"
+#include "cam_moe_layered_comm_context.h"
 
 namespace deep_ep {
+
+class LayeredCommContextManager;
 
 struct Buffer {
     int64_t rank, rdma_rank, nvl_rank;
@@ -44,6 +49,13 @@ private:
     HcclComm ep_comm = nullptr;
 
     bool available = false;
+    bool layered_mode = false;
+    uint64_t layered_epoch = 0;
+    uint64_t layered_combine_epoch = 0;
+    uint64_t layered_window_bytes = 0;
+    CamMoeLayeredProtocol layered_protocol = CAM_MOE_LAYERED_PROTOCOL_UBOE;
+    at::Tensor layered_context;
+    std::unique_ptr<LayeredCommContextManager> layered_context_manager;
 
 public:
     Buffer(int64_t rank, int64_t num_ranks, int64_t num_nvl_bytes, int64_t num_rdma_bytes, bool low_latency_mode,
@@ -103,7 +115,7 @@ public:
                        const std::optional<torch::Tensor> &num_tokens_per_rdma_rank,
                        const torch::Tensor &is_token_in_rank, const std::optional<torch::Tensor> &num_tokens_per_expert,
                        const Config &config, std::optional<EventHandle> &previous_event, bool async,
-                       bool allocate_on_comm_stream, bool use_quant);
+                       bool allocate_on_comm_stream, bool use_quant, int expert_alignment = 1);
 
     std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandle>> internode_combine(
         const torch::Tensor &x, const torch::Tensor &topk_idx, const std::optional<torch::Tensor> &topk_weights,

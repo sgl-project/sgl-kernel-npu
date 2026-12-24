@@ -12,6 +12,9 @@
 #include "deep_ep.hpp"
 #include "profiling/adapters/fused_deep_moe_a5/fused_deep_moe_a5_profile_adapter.hpp"
 #include "pytorch_npu_helper.hpp"
+#include "torch_npu/csrc/aten/common/from_blob.h"
+#include "cam_moe_layered_comm_context.hpp"
+#include "cam_moe_layered_plan.h"
 
 namespace deep_ep {
 constexpr int PADDING_SIZE = 1;
@@ -38,6 +41,34 @@ constexpr uint32_t MAX_ROUNDS = 256;
 constexpr uint32_t MIN_TOKENS_PER_ROUND = 32;
 constexpr uint32_t MAX_TOKENS_PER_ROUND = 8192;
 constexpr uint32_t MAX_TOTAL_TOKENS = 131072;
+#ifdef __DAV_C310__
+extern "C" HcclResult HcomGetCommHandleByGroup(const char *groupName, HcclComm *comm) __attribute__((weak));
+#endif
+
+#if DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
+CamMoeLayeredProtocol GetLayeredProtocol(op::SocVersion socVersion)
+{
+    const char *value = std::getenv("DEEPEP_LAYERED_PROTOCAL");
+
+    if (socVersion == op::SocVersion::ASCEND910_93) {
+        EP_HOST_ASSERT_S(value == nullptr || std::strcmp(value, "roce") == 0, "DEEPEP_LAYERED_PROTOCAL",
+                         " A3 layered communication only supports roce");
+        return CAM_MOE_LAYERED_PROTOCOL_ROCE;
+    }
+
+    if (socVersion == op::SocVersion::ASCEND950 && value == nullptr) {
+        return CAM_MOE_LAYERED_PROTOCOL_ROCE;
+    }
+    if (value != nullptr && std::strcmp(value, "roce") == 0) {
+        return CAM_MOE_LAYERED_PROTOCOL_ROCE;
+    }
+    if (socVersion == op::SocVersion::ASCEND950 && value != nullptr && std::strcmp(value, "uboe") == 0) {
+        return CAM_MOE_LAYERED_PROTOCOL_UBOE;
+    }
+    EP_HOST_ASSERT_S(false, "DEEPEP_LAYERED_PROTOCAL", " must be roce on A3, or roce/uboe on A5");
+    return CAM_MOE_LAYERED_PROTOCOL_ROCE;
+}
+#endif
 
 Buffer::Buffer(int64_t rank, int64_t num_ranks, int64_t num_nvl_bytes, int64_t num_rdma_bytes, bool low_latency_mode,
                std::string moe_all_to_all_group_name)
@@ -50,17 +81,75 @@ Buffer::Buffer(int64_t rank, int64_t num_ranks, int64_t num_nvl_bytes, int64_t n
 {
     rdma_rank = rank;
     EP_HOST_ASSERT(0 <= rank and rank < num_ranks);
+    ACL_CHECK(aclrtGetDevice(&device_id));
+
+    soc_version = op::GetCurrentPlatformInfo().GetSocVersion();
+    num_rdma_ranks = 1;
+    num_nvl_ranks = num_ranks;
+    rdma_rank = rank;
+    nvl_rank = rank;
+
+    if (soc_version == op::SocVersion::ASCEND910B) {
+        num_rdma_ranks = std::max(static_cast<int64_t>(1), num_ranks / A2_MAX_HCCS_PEERS);
+        num_nvl_ranks = std::min(num_ranks, static_cast<int64_t>(A2_MAX_HCCS_PEERS));
+        rdma_rank = rank / A2_MAX_HCCS_PEERS;
+        nvl_rank = rank % A2_MAX_HCCS_PEERS;
+    }
+
+    const bool isA3OrA5 = soc_version == op::SocVersion::ASCEND910_93 || soc_version == op::SocVersion::ASCEND950;
+    if (isA3OrA5 && std::getenv("DEEPEP_LAYERED_RANKS_PER_SERVER") != nullptr) {
+#if DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
+        const LayeredTopology topology = layered_topology(rank, num_ranks);
+        num_rdma_ranks = topology.server_num;
+        num_nvl_ranks = topology.ranks_per_server;
+        rdma_rank = rank / topology.ranks_per_server;
+        nvl_rank = rank % topology.ranks_per_server;
+        layered_mode = num_rdma_ranks > 1;
+        if (layered_mode) {
+            layered_protocol = GetLayeredProtocol(soc_version);
+        }
+#else
+        EP_HOST_ASSERT_S(false, "DEEPEP_LAYERED_RANKS_PER_SERVER",
+                         " layered communication requires CANN 9.2.0 or newer; upgrade CANN or remove this variable");
+#endif
+    }
 
     if (moe_all_to_all_group_name.empty()) {
         // ep domain
         HcclRootInfo rootInfo;
         HcclGetRootInfo(&rootInfo);
-        ACL_CHECK(aclrtGetDevice(&device_id));
         // 初始化通信域
         HcclCommInitRootInfo(num_ranks, &rootInfo, device_id, &ep_comm);
     } else {
         EP_HOST_ASSERT(moe_all_to_all_group_name.size() < HCOMM_NAME_LEN);
     }
+
+#if defined(__DAV_C310__) && DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
+    if (layered_mode && soc_version == op::SocVersion::ASCEND950) {
+        HcclComm layeredComm = ep_comm;
+        char contextGroup[HCOMM_NAME_LEN] = {};
+        if (!moe_all_to_all_group_name.empty()) {
+            EP_HOST_ASSERT_S(HcomGetCommHandleByGroup != nullptr, "normal layered A5",
+                             " HCCL group lookup is unavailable");
+            HCCL_CHECK(HcomGetCommHandleByGroup(moe_all_to_all_group_name.c_str(), &layeredComm));
+            std::memcpy(contextGroup, moe_all_to_all_group_name.data(), moe_all_to_all_group_name.size() + 1U);
+        } else {
+            HCCL_CHECK(HcclGetCommName(layeredComm, contextGroup));
+        }
+        layered_context_manager = std::make_unique<LayeredCommContextManager>();
+        const char *protocolName = layered_protocol == CAM_MOE_LAYERED_PROTOCOL_ROCE ? "roce" : "uboe";
+        const std::string contextTag = std::string("deepep_layered_v3_") + contextGroup + "_" + protocolName;
+        LayeredCommResource resource;
+        const HcclResult contextRet = layered_context_manager->Create(
+            layeredComm, contextTag, layered_protocol, static_cast<uint32_t>(num_nvl_ranks), 1U, resource);
+        HCCL_CHECK(contextRet);
+        layered_window_bytes = resource.windowBytes;
+        const int64_t elements =
+            static_cast<int64_t>((sizeof(CamMoeLayeredCommContext) + sizeof(int32_t) - 1U) / sizeof(int32_t));
+        auto options = at::TensorOptions().dtype(at::kInt).device(at::Device(at::kPrivateUse1, device_id));
+        layered_context = at_npu::native::from_blob(resource.engineContext, {elements}, options);
+    }
+#endif
 
     this->shared_expert_rank_num = get_value_from_env("MOE_SHARED_EXPERT_RANK_NUM", 0);
     const char *roundEnv = std::getenv("DEEPEP_NORMAL_LONG_SEQ_ROUND");
@@ -89,18 +178,6 @@ Buffer::Buffer(int64_t rank, int64_t num_ranks, int64_t num_nvl_bytes, int64_t n
                          MAX_TOTAL_TOKENS, ").");
         round = static_cast<int>(r);
         per_round_tokens = static_cast<int>(t);
-    }
-
-    soc_version = op::GetCurrentPlatformInfo().GetSocVersion();
-    num_rdma_ranks = 1;
-    num_nvl_ranks = num_ranks;
-    rdma_rank = rank;
-    nvl_rank = rank;
-    if (soc_version == op::SocVersion::ASCEND910B) {
-        num_rdma_ranks = std::max(static_cast<int64_t>(1), num_ranks / A2_MAX_HCCS_PEERS);
-        num_nvl_ranks = std::min(num_ranks, static_cast<int64_t>(A2_MAX_HCCS_PEERS));
-        rdma_rank = rank / A2_MAX_HCCS_PEERS;
-        nvl_rank = rank % A2_MAX_HCCS_PEERS;
     }
 }
 
@@ -141,7 +218,7 @@ Buffer::get_dispatch_layout(const torch::Tensor &topk_idx, int num_experts, std:
     const int64_t actual_rounds = (static_cast<int64_t>(num_tokens) + per_round_tokens - 1) / per_round_tokens;
     EP_HOST_ASSERT_S(actual_rounds <= static_cast<int>(MAX_ROUNDS), "actual_rounds (", actual_rounds,
                      ") must not exceed MAX_ROUNDS (", MAX_ROUNDS, ").");
-    const int local_ranksize = LOCAL_RANK_SIZE;
+    const int local_ranksize = layered_mode ? static_cast<int>(num_nvl_ranks) : LOCAL_RANK_SIZE;
     auto server_num = num_ranks / local_ranksize;
     auto device = topk_idx.device();
 
@@ -195,12 +272,12 @@ torch::Tensor Buffer::get_notify_send_data()
 
 int Buffer::get_num_rdma_ranks() const
 {
-    return num_rdma_ranks;
+    return static_cast<int>(num_rdma_ranks);
 }
 
 int Buffer::get_rdma_rank() const
 {
-    return rdma_rank;
+    return static_cast<int>(rdma_rank);
 }
 
 std::tuple<at::Tensor, std::optional<at::Tensor>, std::optional<at::Tensor>, std::optional<at::Tensor>,
@@ -443,6 +520,8 @@ Buffer::notify_verify(const at::Tensor &x, const std::optional<at::Tensor> &x_sc
                       int num_worst_tokens, const Config &config, std::optional<EventHandle> &previous_event,
                       bool async, bool allocate_on_comm_stream, bool use_quant)
 {
+    EP_HOST_ASSERT_S(!layered_mode, "notify_verify",
+                     " is not supported for normal layered mode; dispatch builds the plan");
     // One channel use two blocks, even-numbered blocks for sending, odd-numbered blocks for receiving.
     EP_HOST_ASSERT(config.num_sms % 2 == 0);
     int num_channels = config.num_sms / 2;
@@ -627,12 +706,15 @@ Buffer::intranode_combine(const torch::Tensor &x, const torch::Tensor &topk_idx,
 std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<torch::Tensor>, std::optional<torch::Tensor>,
            std::vector<int>, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor,
            std::optional<EventHandle>>
-Buffer::internode_dispatch(
-    const torch::Tensor &x, const std::optional<torch::Tensor> &x_scales, const std::optional<torch::Tensor> &topk_idx,
-    const std::optional<torch::Tensor> &topk_weights, const std::optional<torch::Tensor> &num_tokens_per_rank,
-    const std::optional<torch::Tensor> &num_tokens_per_rdma_rank, const torch::Tensor &is_token_in_rank,
-    const std::optional<torch::Tensor> &num_tokens_per_expert, const Config &config,
-    std::optional<EventHandle> &previous_event, bool async, bool allocate_on_comm_stream, bool use_quant)
+Buffer::internode_dispatch(const torch::Tensor &x, const std::optional<torch::Tensor> &x_scales,
+                           const std::optional<torch::Tensor> &topk_idx,
+                           const std::optional<torch::Tensor> &topk_weights,
+                           const std::optional<torch::Tensor> &num_tokens_per_rank,
+                           const std::optional<torch::Tensor> &num_tokens_per_rdma_rank,
+                           const torch::Tensor &is_token_in_rank,
+                           const std::optional<torch::Tensor> &num_tokens_per_expert, const Config &config,
+                           std::optional<EventHandle> &previous_event, bool async, bool allocate_on_comm_stream,
+                           bool use_quant, int expert_alignment)
 {
     // One channel use two blocks, even-numbered blocks for sending, odd-numbered blocks for receiving.
     EP_HOST_ASSERT(config.num_sms % 2 == 0);
@@ -665,10 +747,13 @@ Buffer::internode_dispatch(
         num_topk = static_cast<int>(topk_idx->size(1));
         EP_HOST_ASSERT(num_experts > 0);
         EP_HOST_ASSERT(topk_idx->dim() == 2 and topk_idx->is_contiguous());
-        EP_HOST_ASSERT(topk_weights->dim() == 2 and topk_weights->is_contiguous());
         EP_HOST_ASSERT(num_tokens == expert_ids.size(0));
-        EP_HOST_ASSERT(num_topk == topk_weights->size(1));
-        EP_HOST_ASSERT(topk_weights->scalar_type() == at::kFloat);
+        if (topk_weights.has_value()) {
+            EP_HOST_ASSERT(topk_weights->dim() == 2 and topk_weights->is_contiguous());
+            EP_HOST_ASSERT(num_tokens == topk_weights->size(0));
+            EP_HOST_ASSERT(num_topk == topk_weights->size(1));
+            EP_HOST_ASSERT(topk_weights->scalar_type() == at::kFloat);
+        }
     }
 
     auto device = x.device();
@@ -678,6 +763,94 @@ Buffer::internode_dispatch(
     } else {
         new_topk_weights = at::ones({num_tokens, num_topk}, at::dtype(at::kFloat).device(device));
     }
+
+#if DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
+    if (layered_mode) {
+        EP_HOST_ASSERT_S(!use_quant, "normal layered dispatch", " currently supports BF16/FP16 only");
+        EP_HOST_ASSERT_S(new_x.scalar_type() == at::kBFloat16 || new_x.scalar_type() == at::kHalf,
+                         "normal layered dispatch", " currently supports BF16/FP16 only");
+        EP_HOST_ASSERT_S(expert_alignment > 0, "normal layered dispatch", " expert_alignment must be positive");
+        const int64_t max_bs = static_cast<int64_t>(round) * per_round_tokens;
+        EP_HOST_ASSERT_S(max_bs > 0, "normal layered capacity", " must be positive");
+        const int32_t slots_per_server = static_cast<int32_t>(max_bs);
+        char hcom_ep_name[HCOMM_NAME_LEN];
+        if (!moe_all_to_all_group_name.empty()) {
+            std::memcpy(hcom_ep_name, moe_all_to_all_group_name.data(), moe_all_to_all_group_name.size() + 1);
+        } else {
+            HCCL_CHECK(HcclGetCommName(ep_comm, hcom_ep_name));
+        }
+
+#ifdef __DAV_C310__
+        // 通信上下文
+        EP_HOST_ASSERT_S(layered_context.defined(), "normal layered context", " is not initialized");
+#else
+        if (!layered_context.defined()) {
+            layered_context = at::empty({1}, at::dtype(at::kInt).device(device));
+        }
+#endif
+        const auto plan_layout = layered_plan_layout(max_bs, num_topk, num_experts, num_ranks, num_rdma_ranks, max_bs);
+        auto int_options = at::dtype(at::kInt).device(device);
+        auto recv_tokens_per_expert_i32 = at::empty({num_local_experts}, int_options);
+        auto plan = at::empty({plan_layout.total}, int_options);
+        auto expert_total = at::empty({1}, int_options);
+        const int64_t epoch = static_cast<int64_t>(++layered_epoch);
+        // EXEC_NPU_CMD 的 ConvertTypes 只接受左值，且按实参静态类型重建签名。这里用声明
+        // 宽度一致的本地变量传参（尤其 int64 形参用 int64 左值），避免 32 位实参走栈时高位残留。
+        const int32_t notify_rank_size = static_cast<int32_t>(num_ranks);
+        const int32_t notify_rank_id = static_cast<int32_t>(rank);
+        const int32_t notify_ranks_per_server = static_cast<int32_t>(num_nvl_ranks);
+        const int32_t notify_moe_experts = static_cast<int32_t>(num_experts);
+        const int32_t notify_slots_per_server = slots_per_server;
+        const int32_t notify_hidden = static_cast<int32_t>(hidden);
+        const int64_t notify_max_bs = max_bs;
+        const int64_t notify_expert_alignment = static_cast<int64_t>(expert_alignment);
+        EXEC_NPU_CMD(aclnnNotifyDispatchNormalLayered, layered_context, expert_ids, hcom_ep_name,
+                     notify_rank_size, notify_rank_id, notify_ranks_per_server, notify_moe_experts,
+                     notify_slots_per_server, epoch, notify_hidden, notify_max_bs, notify_expert_alignment,
+                     recv_tokens_per_expert_i32, plan, expert_total);
+        // 总接收token数量
+        const int64_t actual_total = expert_total.to(at::kCPU).item<int32_t>();
+        EP_HOST_ASSERT_S(actual_total >= 0, "normal layered notify", " returned a negative compact row count");
+        const int64_t recv_rows = std::max<int64_t>(actual_total, 1);
+        // 分配接收内存
+        auto recv_x = at::empty({recv_rows, hidden}, x.options());
+        auto recv_topk_idx_i32 = at::full({recv_rows, num_topk}, CamMoeLayered::INVALID_SLOT, int_options);
+        auto recv_topk_weights = at::zeros({recv_rows, num_topk}, at::dtype(at::kFloat).device(device));
+        const int64_t dispatch_ep_world = static_cast<int64_t>(num_ranks);
+        const int64_t dispatch_ep_rank = static_cast<int64_t>(rank);
+        const int64_t dispatch_moe_experts = num_experts;
+        const int64_t dispatch_ranks_per_server = num_nvl_ranks;
+        const int64_t dispatch_max_bs = max_bs;
+        EXEC_NPU_CMD(aclnnCamMoeDispatchNormalLayered, layered_context, new_x, new_topk_weights, expert_ids, plan,
+                     hcom_ep_name, dispatch_ep_world, dispatch_ep_rank, hcom_ep_name, dispatch_moe_experts,
+                     dispatch_ranks_per_server, dispatch_max_bs, recv_x, recv_topk_idx_i32, recv_topk_weights);
+        // 每专家接收token数
+        auto counts_cpu = recv_tokens_per_expert_i32.to(at::kCPU);
+        std::vector<int> compact_counts;
+        const auto *count_ptr = counts_cpu.data_ptr<int32_t>();
+        for (int local_expert = 0; local_expert < num_local_experts; ++local_expert) {
+            compact_counts.emplace_back(count_ptr[local_expert]);
+        }
+        constexpr int32_t kLayeredHandleMagic = static_cast<int32_t>(0x4C48444CU);  // "LHDL"
+        auto handle_marker = at::full({1}, kLayeredHandleMagic, int_options);
+        auto recv_topk_idx = recv_topk_idx_i32.to(topk_idx->scalar_type());
+        auto empty_scales = at::empty({0}, at::dtype(at::kFloat).device(device));
+        auto empty_src_idx = at::empty({0}, int_options);
+        EventHandle empty_event;
+        return {recv_x,
+                empty_scales,  // scale
+                recv_topk_idx,
+                recv_topk_weights,
+                compact_counts,
+                empty_src_idx,
+                plan,
+                plan.narrow(0, plan_layout.local_expert_count, num_local_experts),
+                plan.narrow(0, plan_layout.local_expert_offset, num_local_experts),
+                recv_tokens_per_expert_i32,
+                handle_marker,
+                empty_event};
+    }
+#endif
 
     // FP8 scales checks
     float *x_scales_ptr = nullptr;
@@ -816,6 +989,66 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
     const torch::Tensor &src_idx, const torch::Tensor &send_head, const torch::Tensor &offsetInner,
     const torch::Tensor &offsetOuter, const torch::Tensor &countOuter, const torch::Tensor &expand_scales)
 {
+#if DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
+    if (layered_mode) {
+        constexpr int32_t kLayeredHandleMagic = static_cast<int32_t>(0x4C48444CU);  // "LHDL"
+        EP_HOST_ASSERT_S(expand_scales.numel() == 1 && expand_scales.scalar_type() == at::kInt &&
+                             expand_scales.to(at::kCPU).item<int32_t>() == kLayeredHandleMagic,
+                         "normal layered combine", " requires a layered dispatch handle");
+        EP_HOST_ASSERT_S(send_head.dim() == 1 && send_head.numel() >= CamMoeLayered::HeaderElements(),
+                         "normal layered combine", " layered plan ABI is invalid");
+        auto plan_header_cpu = send_head.narrow(0, 0, CamMoeLayered::HeaderElements()).to(at::kCPU).contiguous();
+        const auto *plan_header =
+            reinterpret_cast<const CamMoeLayered::PlanHeader *>(plan_header_cpu.data_ptr<int32_t>());
+        EP_HOST_ASSERT_S(
+            plan_header->magic == CamMoeLayered::PLAN_MAGIC && plan_header->version == CamMoeLayered::PLAN_VERSION &&
+                plan_header->worldSize == static_cast<uint32_t>(num_ranks) &&
+                plan_header->rankId == static_cast<uint32_t>(rank) && plan_header->ranksPerServer == num_nvl_ranks,
+            "normal layered combine", " layered plan topology differs from the current Buffer");
+        EP_HOST_ASSERT_S(x.dim() == 2 && x.is_contiguous() && x.size(1) == plan_header->hiddenSize,
+                         "normal layered combine", " expert output shape differs from layered dispatch");
+        auto counts_cpu = countOuter.to(at::kCPU);
+        int64_t expected_rows = 0;
+        const auto *counts = counts_cpu.data_ptr<int32_t>();
+        for (int64_t i = 0; i < countOuter.numel(); ++i) {
+            EP_HOST_ASSERT_S(counts[i] >= 0, "normal layered combine", " received a negative expert row count");
+            expected_rows += counts[i];
+        }
+        EP_HOST_ASSERT_S(x.size(0) == std::max<int64_t>(expected_rows, 1), "normal layered combine",
+                         " expert output row count differs from compact layered receive layout");
+        EP_HOST_ASSERT_S(topk_idx.dim() == 2 && topk_idx.size(0) == plan_header->bs, "normal layered combine",
+                         " source token shape differs from layered dispatch");
+
+        char hcom_ep_name[HCOMM_NAME_LEN];
+        if (!moe_all_to_all_group_name.empty()) {
+            std::memcpy(hcom_ep_name, moe_all_to_all_group_name.data(), moe_all_to_all_group_name.size() + 1);
+        } else {
+            HCCL_CHECK(HcclGetCommName(ep_comm, hcom_ep_name));
+        }
+        const int64_t owner_capacity = std::max<int64_t>(plan_header->globalCombineRows, 1);
+#ifdef __DAV_C310__
+        EP_HOST_ASSERT_S(layered_window_bytes > 0 &&
+                             layered_window_bytes <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
+                         "normal layered combine", " registered window capacity is invalid");
+#endif
+        auto combined_x = torch::empty({plan_header->bs, plan_header->hiddenSize}, x.options());
+        const int64_t topk = topk_idx.size(1);
+        const int64_t invocation_id = static_cast<int64_t>(++layered_combine_epoch);
+        const int64_t window_capacity = static_cast<int64_t>(layered_window_bytes);
+        // EXEC_NPU_CMD 的 ConvertTypes 只接受左值，且按实参静态类型重建签名。plan_header 的
+        // bs/maxBs 是 uint32_t，用 int64 左值传入，避免 32 位实参走栈时高 4 字节残留脏值。
+        const int64_t combine_moe_experts = static_cast<int64_t>(plan_header->expertNum);
+        const int64_t combine_real_max_bs = static_cast<int64_t>(plan_header->bs);
+        const int64_t combine_max_bs = static_cast<int64_t>(plan_header->maxBs);
+        EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, layered_context, x, send_head, hcom_ep_name,
+                     num_ranks, rank, hcom_ep_name, combine_moe_experts, combine_real_max_bs,
+                     round, per_round_tokens, num_nvl_ranks, topk, combine_max_bs,
+                     owner_capacity, invocation_id, window_capacity, combined_x);
+        auto empty_topk_weights = at::empty({0}, at::dtype(at::kFloat).device(x.device()));
+        EventHandle empty_event;
+        return {combined_x, empty_topk_weights, empty_event};
+    }
+#endif
     EP_HOST_ASSERT(x.dim() == 2 and x.is_contiguous());
     at::Tensor recv_x = x;
     at::Tensor expert_ids = topk_idx.to(at::kInt);

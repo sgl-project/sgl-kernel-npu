@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.16.0)
 project(opp)
 find_package(ASC REQUIRED)
+include(${CMAKE_CURRENT_SOURCE_DIR}/common/cmake/DeepEPCannVersion.cmake)
+deepep_detect_cann_version(DEEPEP_CANN_VERSION_NUM)
+set(DEEPEP_LAYERED_MIN_CANN_VERSION 90200000)
+add_compile_definitions(
+    DEEPEP_CANN_VERSION_NUM=${DEEPEP_CANN_VERSION_NUM}
+    DEEPEP_LAYERED_MIN_CANN_VERSION=${DEEPEP_LAYERED_MIN_CANN_VERSION})
 set(package_name ${vendor_name})
 
 if("$ENV{ASCEND_COMPUTE_UNIT}" MATCHES "^ascend960" AND NOT "${ASCEND_COMPUTE_UNIT}" MATCHES "^ascend960")
