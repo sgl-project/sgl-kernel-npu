@@ -55,17 +55,23 @@ class PythonDependencyProfileTest(unittest.TestCase):
             )
 
     def test_resolve_python_deps_arch35_includes_cannbot_dsl(self):
-        for version in ("9.2.0", "9.3.0", "9.3.0-beta.2"):
+        cases = (
+            ("9.2.0", "==0.8.0"),
+            ("9.3.0", "==0.8.5"),
+            ("9.3.0-beta.2", "==0.8.5"),
+        )
+        for version, expected_spec in cases:
             with self.subTest(version=version):
                 deps = resolve_python_dependencies(
                     version, "3510", source_root=PROJECT_ROOT
                 )
                 self.assertEqual(list(deps), ["cannbot-dsl"])
                 rule = deps["cannbot-dsl"]
-                self.assertEqual(rule["spec"], "==0.8.0")
+                self.assertEqual(rule["spec"], expected_spec)
                 self.assertEqual(rule["import_name"], "cannbotdsl")
                 self.assertIs(rule["check_on_import"], True)
                 self.assertIs(rule["warn_if_missing"], True)
+                self.assertIn("cannbot-dsl" + expected_spec, rule["description"])
 
     def test_resolve_python_deps_empty_when_not_applicable(self):
         cases = (
