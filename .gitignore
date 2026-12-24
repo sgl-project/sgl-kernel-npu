@@ -1,4 +1,5 @@
 .vscode/
+.workbuddy/
 **/build/
 **/__pycache__/
 **/build_out/
