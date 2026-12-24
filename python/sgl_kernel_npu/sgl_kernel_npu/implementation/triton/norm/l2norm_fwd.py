@@ -44,11 +44,17 @@ def l2norm_fwd_kernel_opt(
     D,
     BT: tl.constexpr,
     BD: tl.constexpr,
+    PAD_FEATURES: tl.constexpr,
 ):
     # Schedule whole tiles, with one owner for each output row.
     for sub_offset in range(tl.program_id(0) * BT, T, tl.num_programs(0) * BT):
         p_x = tl.make_block_ptr(x, (T, D), (D, 1), (sub_offset, 0), (BT, BD), (1, 0))
-        b_x = tl.load(p_x, boundary_check=(0, 1)).to(tl.float32)
+        # Pad missing feature lanes with zero before the row reduction.
+        if PAD_FEATURES:
+            b_x = tl.load(p_x, boundary_check=(0, 1), padding_option="zero")
+        else:
+            b_x = tl.load(p_x, boundary_check=(0, 1))
+        b_x = b_x.to(tl.float32)
         b_var = tl.sum(b_x * b_x, axis=1)
         b_y = b_x * tl.rsqrt(b_var + eps)[:, None]
         p_y = tl.make_block_ptr(y, (T, D), (D, 1), (sub_offset, 0), (BT, BD), (1, 0))
@@ -94,6 +100,7 @@ def l2norm_fwd(
             D=D,
             BD=BD,
             BT=bt,
+            PAD_FEATURES=D < BD,
             num_warps=8,
             num_stages=3,
         )

@@ -34,6 +34,8 @@ def generate_test_data(shape, zero, dtype):
     [
         pytest.param((1, 1), 1e-6, None, False, id="minimum"),
         pytest.param((17, 127), 1e-6, None, False, id="opt-tail"),
+        # With BD=256 and BT=54, the second tile has a single live row.
+        pytest.param((55, 129), 1e-6, None, False, id="opt-row-and-feature-tail"),
         pytest.param(
             (2, 3, 512), 1e-6, torch.float32, False, id="opt-boundary-fp32-output"
         ),
@@ -90,7 +92,9 @@ def test_l2norm_fwd(shape, eps, output_dtype, zero, dtype):
     )
 
 
-@pytest.mark.parametrize("rows,width", [(0, 128), (256, 128), (256, 256), (5233, 128)])
+@pytest.mark.parametrize(
+    "rows,width", [(0, 128), (256, 128), (55, 129), (256, 256), (5233, 128)]
+)
 def test_l2norm_launch_grid(rows, width):
     # Repeated stores of the same normalized row are invisible to accuracy checks.
     from sgl_kernel_npu.implementation.triton.norm import l2norm_fwd as backend
@@ -108,6 +112,8 @@ def test_l2norm_launch_grid(rows, width):
 
     launch = kernel.__getitem__.return_value
     launch.assert_called_once()
-    bt = launch.call_args.kwargs["BT"]
+    kwargs = launch.call_args.kwargs
+    assert kwargs["PAD_FEATURES"] == (width < kwargs["BD"])
+    bt = kwargs["BT"]
     num_tiles = (rows + bt - 1) // bt
     kernel.__getitem__.assert_called_once_with((min(num_tiles, 48),))
