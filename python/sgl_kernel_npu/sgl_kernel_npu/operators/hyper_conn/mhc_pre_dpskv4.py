@@ -149,9 +149,17 @@ def _cann_mhc_pre_sinkhorn_v2(
 ):
     global _cann_920_sinkhorn_v2_fn
     if _cann_920_sinkhorn_v2_fn is None:
-        from ..._third_party.sgl_ops_transformer_experimental.ops.mhc.mhc_pre_sinkhorn_v2.mhc_pre_sinkhorn_v2 import (
-            mhc_pre_sinkhorn_v2_op_builder,
-        )
+        import sgl_kernel_npu
+
+        deps = getattr(sgl_kernel_npu, "_manifest", {}).get("third_party", [])
+        if any(dep["name"] == "sgl_ops_transformer_premix" for dep in deps):
+            from ..._third_party.sgl_ops_transformer_premix.ops.mhc.mhc_pre_sinkhorn_v2.mhc_pre_sinkhorn_v2 import (
+                mhc_pre_sinkhorn_v2_op_builder,
+            )
+        else:
+            from ..._third_party.sgl_ops_transformer_experimental.ops.mhc.mhc_pre_sinkhorn_v2.mhc_pre_sinkhorn_v2 import (
+                mhc_pre_sinkhorn_v2_op_builder,
+            )
 
         _cann_920_sinkhorn_v2_fn = (
             mhc_pre_sinkhorn_v2_op_builder.load().mhc_pre_sinkhorn_v2

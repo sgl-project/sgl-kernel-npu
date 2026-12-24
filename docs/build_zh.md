@@ -121,6 +121,40 @@ python3 setup.py --make-clean --arch-version 3510 \
 
 使用默认选项时，如果 CANN 版本没有对应配置，程序会跳过第三方构建。某份配置在目标架构没有算子时，也会跳过该库。显式指定不存在的配置名会报错。构建会把第三方 CANN 资源、配置所提供的 Python 绑定和许可证装入同一个 wheel。成功构建后，第三方产物会缓存在 `build/third_party/`，构建指纹和产物校验值匹配时可复用。
 
+### 在 Ascend 910B 上构建原生 INT8 历史缓存和索引算子
+
+[DeepSeek-V4.1 Flash](https://github.com/sgl-project/sglang/pull/58429) 可在 Linux 和 CANN 9.2.0 或 9.2.1 下启用 [910B 构建配置](../third_party/profiles/cann-9.2.0/ascend910b)。使用与运行环境匹配的 SDK。两个版本共用源码，分别编译二进制。示例预览 9.2.1 的方案，正式构建时自动检测本机 SDK。
+
+```bash
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+git submodule update --init --recursive
+python3 -m pip install build
+export SGL_KERNEL_NPU_910B_NATIVE=1
+python3 setup.py --arch-version 2201 --plan --cann-version 9.2.1
+python3 setup.py --arch-version 2201 -j 4
+python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
+unset SGL_KERNEL_NPU_910B_NATIVE
+```
+
+保留两个第三方配置，构建全部五个 910B 算子包，包括 [ops-transformer #19817](https://gitcode.com/cann/ops-transformer/pull/19817) 的 G64 注意力和元数据算子、[#1045](https://github.com/sgl-project/sgl-kernel-npu/pull/1045) 的 INT8 候选索引算子以及独立的四输出 mHC 算子。构建时自动为固定版本的 G64 源码应用 9.2 编译修复。默认构建和 CANN 9.3 沿用原有配置。
+
+在可见 910B 设备的新进程中检查安装结果。
+
+```bash
+python3 - <<'PYTHON'
+import sgl_kernel_npu
+import torch
+from sgl_kernel_npu._third_party.sgl_ops_transformer_g64 import ops
+from sgl_kernel_npu.operators.indexer.quant_lightning_indexer import supports_candidate_indexer
+
+assert supports_candidate_indexer()
+assert callable(torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla)
+assert callable(torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata)
+PYTHON
+```
+
+省略候选模式时，`quant_lightning_indexer` 仍返回两个张量。该配置下，`candidate_mode=1` 产生 2048 个候选块，每块 8 行。模式 2 接收模式 1 的 INT32 `candidate_topk_index` 再次打分，模式 3 执行普通选位。显式指定模式时额外返回候选块张量，模式 2 和 3 的该张量为空。Q 和 K 使用 INT8，每 128 个值共享一个 FP16 缩放因子，头权重为 FP16。
+
 ## 命令选项与增量构建
 
 | 选项 | 默认值 | 用途 |

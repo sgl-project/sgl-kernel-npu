@@ -121,6 +121,40 @@ python3 setup.py --make-clean --arch-version 3510 \
 
 By default a release without matching profiles skips external builds. A profile without operators for the chosen architecture is also skipped. Naming an absent profile explicitly is an error. The build stages the dependencies' vendor resources, bindings where provided, and licenses into the wheel. Successful external builds are cached under `build/third_party/` and reused when their build fingerprint and output checksums match.
 
+### Native INT8 history and indexing on Ascend 910B
+
+For [DeepSeek-V4.1 Flash](https://github.com/sgl-project/sglang/pull/58429), opt into the [910B profile](../third_party/profiles/cann-9.2.0/ascend910b) when building a wheel on Linux with CANN 9.2.0 or 9.2.1. Use the SDK matching your runtime. The two releases share source revisions and build separate artifacts. The preview below uses 9.2.1. The build reads the installed SDK.
+
+```bash
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+git submodule update --init --recursive
+python3 -m pip install build
+export SGL_KERNEL_NPU_910B_NATIVE=1
+python3 setup.py --arch-version 2201 --plan --cann-version 9.2.1
+python3 setup.py --arch-version 2201 -j 4
+python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
+unset SGL_KERNEL_NPU_910B_NATIVE
+```
+
+The build switch selects a complete set of five 910B vendors. Keep both third-party profiles enabled. This includes the G64 attention and metadata bindings from [ops-transformer #19817](https://gitcode.com/cann/ops-transformer/pull/19817), the INT8 candidate operators from [#1045](https://github.com/sgl-project/sgl-kernel-npu/pull/1045), and a separate four-output mHC operator. The builder applies the 9.2 compiler fix to the pinned G64 source. Default builds and CANN 9.3 use their existing profiles.
+
+In a fresh process with a visible 910B, check the installed wheel before starting workers.
+
+```bash
+python3 - <<'PYTHON'
+import sgl_kernel_npu
+import torch
+from sgl_kernel_npu._third_party.sgl_ops_transformer_g64 import ops
+from sgl_kernel_npu.operators.indexer.quant_lightning_indexer import supports_candidate_indexer
+
+assert supports_candidate_indexer()
+assert callable(torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla)
+assert callable(torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata)
+PYTHON
+```
+
+With candidate mode omitted, `quant_lightning_indexer` returns the usual pair. On this profile `candidate_mode=1` publishes 2,048 candidate blocks of eight rows each. Mode 2 rescores the INT32 `candidate_topk_index` from mode 1. Mode 3 runs ordinary selection. Explicit modes return a third tensor for the blocks, empty in modes 2 and 3. Use INT8 Q/K, one FP16 scale per 128 values and FP16 head weights.
+
 ## Options and incremental builds
 
 | Option | Default | Effect |

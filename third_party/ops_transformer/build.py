@@ -2,6 +2,7 @@
 
 import ast
 import hashlib
+import json
 import re
 import shutil
 import sys
@@ -156,6 +157,42 @@ def _isolate_cpp_bindings(destination, alternatives, name):
                 path.write_text(rewritten)
 
 
+def _adapt_910b_indexer_meta(destination):
+    """Keep QLI Meta allocation on the input device and match FP32 scores."""
+    binding = (
+        destination
+        / "ops/attention/quant_lightning_indexer_v2/quant_lightning_indexer.py"
+    )
+    source = binding.read_text()
+    start = source.index("            if return_value:")
+    end = source.index(
+        "            return (sparse_indices_out, sparse_values_out)", start
+    )
+    if (
+        source[start:end].count("dtype=torch.bfloat16") != 3
+        or source.count(
+            'return torch.empty((QLI_METADATA_SIZE), dtype=torch.int32, device="npu")'
+        )
+        != 1
+    ):
+        raise RuntimeError("Unexpected 910B indexer Meta binding")
+    source = (
+        source[:start]
+        + source[start:end].replace(
+            "dtype=torch.bfloat16",
+            "dtype=torch.float32 if return_value else torch.bfloat16",
+        )
+        + source[end:]
+    )
+    source = source.replace(
+        'return torch.empty((QLI_METADATA_SIZE), dtype=torch.int32, device="npu")',
+        "device = next((t.device for t in (cu_seqlens_q, cu_seqlens_k, seqused_q, "
+        'seqused_k, cmp_residual_k) if t is not None), "npu")\n'
+        "            return torch.empty(QLI_METADATA_SIZE, dtype=torch.int32, device=device)",
+    )
+    binding.write_text(source)
+
+
 def stage_python(wheel, item, package):
     name = item["name"]
     destination = package / "_third_party" / item["python_package"]
@@ -209,6 +246,8 @@ def stage_python(wheel, item, package):
                 op_builder="op_builder" in path.relative_to(destination).parts,
             )
         path.write_text(source)
+    if item.get("a3_indexer_bindings"):
+        _adapt_910b_indexer_meta(destination)
     if isolate_bindings:
         _isolate_cpp_bindings(destination, alternatives, name)
     # Do not discover globally installed entry points or import unrelated operators.
@@ -306,7 +345,118 @@ def _isolate_mhc_pre_sinkhorn(source):
     op.rename(source / "experimental/mhc/mhc_pre_sinkhorn_v2")
 
 
+def fix_a3_indexer_workspace(source):
+    # The arch22 kernels reduce heads before writing mm1ResGm, so its rows
+    # are s1BaseSize (4), not mBaseSize (256). Keep the separate FP16 weight
+    # workspace, sized for the largest supported head group (64).
+    old = "uint32_t mm1ResSize = M_BASE_SIZE * S2_BASE_SIZE;"
+    new = (
+        "uint32_t mm1ResSize = S1_BASE_SIZE * S2_BASE_SIZE;\n"
+        "    workspaceSize += 16ULL * M_BASE_SIZE * DOUBLE_BUFFER * "
+        "sizeof(uint16_t) * aicNum;"
+    )
+    for op in ("quant_lightning_indexer_v2", "quant_sparse_lightning_indexer"):
+        path = source / "experimental/attention" / op / "op_host" / (op + "_tiling.cpp")
+        text = path.read_text()
+        if text.count(old) != 1 and new not in text:
+            raise RuntimeError("Unexpected A3 indexer workspace formula: " + str(path))
+        path.write_text(text.replace(old, new))
+
+
+def optimize_a3_consumer_mask(source):
+    """Reuse the pinned BF16 consumer's row-local membership-table strategy."""
+    path = source / (
+        "experimental/attention/quant_sparse_lightning_indexer/op_kernel/arch22/"
+        "quant_sparse_lightning_indexer_service_vector_arch22.h"
+    )
+    text = path.read_text()
+    marker = "// SGL A3 consumer: row-local block membership table."
+    if marker in text:
+        return
+    anchor = "    int32_t tileBlockBase = cuBaseS2Idx / blockSize;\n"
+    if text.count(anchor) != 1:
+        raise RuntimeError("Unexpected A3 consumer mask: " + str(path))
+    # candBuf_ already holds two rows of 2048 (value,index) pairs. Reuse
+    # each row's 4096 floats as a table, without increasing UB or workspace.
+    fast = r"""    // SGL A3 consumer: row-local block membership table.
+    // Same strategy as SparseLightningIndexer in the pinned upstream source.
+    // Preserve the original sorted-membership path for larger key domains.
+    constexpr int32_t tableCapacity = BASE_TOPK * 2;
+    int32_t blockCount = static_cast<int32_t>(
+        (info.actS2Size + s2BaseSize_ - 1) / s2BaseSize_) * tileBlkNum;
+    if (blockSize == 8 && tileBlkNum % 8 == 0 && blockCount <= tableCapacity) {
+        LocalTensor<float> table = candBuf_.Get<float>()[innerS1Idx * tableCapacity];
+        LocalTensor<int32_t> tableBits = table.template ReinterpretCast<int32_t>();
+        if (info.isFirstS2InnerLoop) {
+            // Drain previous vector readers before scalar table reuse. Keep
+            // initialization and marking on S to avoid cross-pipe write races.
+            SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+            for (int32_t b = 0; b < blockCount; ++b) {
+                tableBits.SetValue(b, 0x3F800000); // non-candidate: 1.0f
+            }
+            LocalTensor<int32_t> candidate = tmpBuf_.Get<float>()[12288]
+                .template ReinterpretCast<int32_t>();
+            AscendC::DataCopyExtParams copyParams{1,
+                static_cast<uint32_t>(candBlocks * sizeof(int32_t)), 0, 0, 0};
+            AscendC::DataCopyPadExtParams<int32_t> padParams{true, 0, 0, 0};
+            SetWaitFlag<HardEvent::V_MTE2>(HardEvent::V_MTE2);
+            AscendC::DataCopyPad(candidate,
+                candidateTopkIndexInGm[info.candidateOutOffset +
+                    cuS1Idx * constInfo_.candidateTopkBlocks], copyParams, padParams);
+            SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
+            for (int32_t j = 0; j < candBlocks; ++j) {
+                int32_t b = candidate.GetValue(j);
+                if (b >= 0 && b < blockCount) {
+                    tableBits.SetValue(b, 0); // duplicates are idempotent
+                }
+            }
+            SetWaitFlag<HardEvent::S_V>(HardEvent::S_V);
+        }
+        // Use a fixed staging address, as in the BF16 implementation: Brcb
+        // directly from a row-dependent sub-tensor is unsafe on arch22.
+        LocalTensor<float> stage = tmpBuf_.Get<float>()[4096];
+        Adds(stage, table[tileBlockBase], 0.0f, tileBlkNum);
+        PipeBarrier<PIPE_V>();
+        LocalTensor<float> positionMask = tmpBuf_.Get<float>()[12288];
+        Brcb(positionMask, stage, static_cast<uint8_t>(tileBlkNum / 8), {1, 8});
+        PipeBarrier<PIPE_V>();
+        candIsOut_ = positionMask;
+        return;
+    }
+"""
+    path.write_text(text.replace(anchor, anchor + fast, 1))
+
+
+def fix_arch22_float_casts(source):
+    """CANN 9.2 bisheng forbids unsigned-to-float AICore casts.
+
+    ResolveTokenRange runs under the kernel's 24-bit exact-address guard.
+    Use the same intermediate as the adjacent CreateVecIndex call.
+    """
+    path = source / (
+        "attention/mixed_quant_sparse_flash_mla/op_kernel/arch22/"
+        "mixed_quant_sparse_flash_mla_int8_csa_input.h"
+    )
+    text = path.read_text()
+    for dst, expr in (
+        ("minToken", "tokenStart"),
+        ("maxToken", "tokenStart + count - 1U"),
+    ):
+        old = f"{dst} = static_cast<float>({expr});"
+        new = f"{dst} = static_cast<float>(static_cast<int32_t>({expr}));"
+        if text.count(old) + text.count(new) != 1:
+            raise RuntimeError("Unrecognized G64 token-range implementation")
+        text = text.replace(old, new)
+    path.write_text(text)
+
+
+# Backported from sgl-kernel-npu 7bd5a99 to preserve the 4-output mHC interface.
 def build(item, source, directory):
+    if item.get("a3_indexer_bindings"):
+        fix_a3_indexer_workspace(source)
+        optimize_a3_consumer_mask(source)
+    if item["name"] == "sgl_ops_transformer_g64":
+        fix_arch22_float_casts(source)
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
     for index, command in enumerate(item["commands"]):
@@ -344,6 +494,32 @@ def build(item, source, directory):
     )
 
 
+def isolate_arch22_metadata(target, item):
+    """Different metadata kernels share one upstream AICPU filename.
+
+    Keep the binaries unchanged. Give the two additional 910B libraries
+    disjoint names in their OPP registries before recording the hashes.
+    """
+    private = {
+        "sgl_ops_transformer_g64": "libsgl_mla_g64_aicpu.so",
+        "sgl_ops_transformer_experimental": "libsgl_qli_int8_aicpu.so",
+    }.get(item["name"])
+    if item["soc"] != "ascend910b" or not private or not item["has_aicpu"]:
+        return
+    base = target / "op_impl/cpu"
+    path = base / "config/cust_aicpu_kernel.json"
+    meta = read_json(path)
+    old = "libtransformer_aicpu_kernels.so"
+    binary = base / "aicpu_kernel/impl" / old
+    if not meta or any(val["opInfo"]["kernelSo"] != old for val in meta.values()):
+        raise RuntimeError("Unexpected AICPU metadata library layout")
+    for val in meta.values():
+        val["opInfo"]["kernelSo"] = private
+    binary.rename(binary.with_name(private))
+    path.write_text(json.dumps(meta, indent=4) + "\n")
+    inspect_vendor(target, item)
+
+
 def stage(result, package):
     item = result["config"]
     vendor = result["vendor"]
@@ -357,6 +533,7 @@ def stage(result, package):
     # Installer-generated scripts embed the temporary absolute installation path.
     if (target / "bin").exists():
         shutil.rmtree(target / "bin")
+    isolate_arch22_metadata(target, item)
     opapi_sonames = isolate_staged_opapis(package)
     if item["python_bindings"]:
         stage_python(result["wheel"], item, package)
