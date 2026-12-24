@@ -32,6 +32,8 @@ def engram_gate_fwd(
     tokens, hc_mult, hidden_size = hidden_states.shape
     if hc_mult != 4:
         raise ValueError("engram_gate_fwd requires hc_mult == 4")
+    if hidden_size <= 0:
+        raise ValueError("hidden_states hidden_size must be positive")
     if kv.shape != (tokens, hc_mult + 1, hidden_size):
         raise ValueError("kv must have shape [T, hc_mult + 1, D]")
     if weight_xk_fused.shape != (hc_mult, hidden_size):

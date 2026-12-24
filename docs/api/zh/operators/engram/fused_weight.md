@@ -5,14 +5,14 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `tilelang` | 不支持 | 支持 |
-| `auto` | 支持（使用 `torch_native`） | 支持（可用时使用 `tilelang`） |
+| `auto` | 支持（使用 `torch_native`） | 支持（BF16 可用时使用 `tilelang`，FP32 使用 `torch_native`） |
 | `torch_native` | 支持 | 支持 |
 
 在 arch35（Ascend 950）且已安装的 TileLang 提供 arch35 SimdVF API、输入满足
-kernel 布局约束时，`auto` 选择 TileLang-Ascend，否则选择 `torch_native`。设置
-`SGL_NPU_DISABLE_TILELANG=1` 可让 `auto` 跳过 TileLang 而使用 `torch_native`
-（显式 `impl="tilelang"` 不受该开关影响）。显式 `impl="tilelang"` 需要 arch35
-及 TileLang-Ascend 工具链。
+kernel 布局约束时，`auto` 对 BF16 选择 TileLang-Ascend；FP32 在 `auto` 下
+选择更快的 `torch_native`。设置 `SGL_NPU_DISABLE_TILELANG=1` 可让 `auto`
+跳过 TileLang 而使用 `torch_native`（显式 `impl="tilelang"` 不受该开关影响）。
+显式 `impl="tilelang"` 在 arch35 + TileLang-Ascend 下同时支持 BF16 和 FP32。
 
 ## 接口
 

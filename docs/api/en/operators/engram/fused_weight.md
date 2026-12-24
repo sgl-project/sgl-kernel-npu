@@ -5,15 +5,16 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `tilelang` | Unsupported | Supported |
-| `auto` | Supported (uses `torch_native`) | Supported (uses `tilelang` when available) |
+| `auto` | Supported (uses `torch_native`) | Supported (uses `tilelang` for BF16 when available, `torch_native` for FP32) |
 | `torch_native` | Supported | Supported |
 
-`auto` selects TileLang-Ascend on arch35 (Ascend 950) when the installed
-TileLang build exposes the arch35 SimdVF API and the inputs satisfy the kernel
-layout constraints; otherwise it selects `torch_native`. Set
-`SGL_NPU_DISABLE_TILELANG=1` to make `auto` skip TileLang and use `torch_native`
-(an explicit `impl="tilelang"` is not affected). Explicit `impl="tilelang"`
-requires arch35 and the TileLang-Ascend toolchain.
+`auto` selects TileLang-Ascend on arch35 (Ascend 950) for BF16 inputs when the
+installed TileLang build exposes the arch35 SimdVF API and the inputs satisfy
+the kernel layout constraints; FP32 inputs select `torch_native` under `auto`
+because PyTorch is faster in FP32. Set `SGL_NPU_DISABLE_TILELANG=1` to make
+`auto` skip TileLang and use `torch_native` (an explicit `impl="tilelang"` is
+not affected). Explicit `impl="tilelang"` supports both BF16 and FP32 on arch35
+with the TileLang-Ascend toolchain.
 
 ## Signature
 

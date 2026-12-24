@@ -58,9 +58,9 @@ def test_fused_weight_invalid_inputs():
     from sgl_kernel_npu.operators.engram import fused_weight
 
     x = torch.ones((4, 5120), dtype=torch.bfloat16)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="shape"):
         fused_weight(x, torch.ones((4, 4096), dtype=torch.bfloat16))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="dtype"):
         fused_weight(x, torch.ones((4, 5120), dtype=torch.float32))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="contiguous"):
         fused_weight(x, x.t().contiguous().t())

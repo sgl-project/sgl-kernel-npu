@@ -135,16 +135,22 @@ def can_run_engram_gate_fwd(
     wv_elem_bytes = (
         4 if weight_value is not None and weight_value.dtype == torch.float32 else 2
     )
-    if (
-        _select_heads_and_stages(
-            hidden_size,
-            x_elem_bytes,
-            wv_elem_bytes,
-            save_for_backward,
-            weight_value is not None,
-        )
-        is None
-    ):
+    selected = _select_heads_and_stages(
+        hidden_size,
+        x_elem_bytes,
+        wv_elem_bytes,
+        save_for_backward,
+        weight_value is not None,
+    )
+    if selected is None:
+        return False
+    heads_per_task, _ = selected
+    num_head_groups = hc_mult // heads_per_task
+    try:
+        _, num_vec_cores = get_npu_core_counts(device_index_of(hidden_states))
+    except Exception:
+        return False
+    if num_vec_cores <= 0 or num_vec_cores % num_head_groups != 0:
         return False
     return True
 
@@ -172,7 +178,11 @@ def _compile_engram_gate_fwd(
         has_value_norm,
     )
     num_head_groups = hc_mult // heads_per_task
-    assert num_vec_cores % num_head_groups == 0
+    if num_vec_cores <= 0 or num_vec_cores % num_head_groups != 0:
+        raise ValueError(
+            "engram_gate_fwd TileLang requires positive num_vec_cores divisible by "
+            f"{num_head_groups}, got {num_vec_cores}"
+        )
     num_tokens = T.dynamic("num_tokens")
     num_chunks = hidden_size // _VEC_SIZE
 

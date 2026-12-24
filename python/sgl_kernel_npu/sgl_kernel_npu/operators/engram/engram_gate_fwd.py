@@ -205,6 +205,8 @@ def engram_gate_fwd(
         raise ValueError("hidden_states must be an NPU tensor")
     if hidden_states.ndim != 3 or hidden_states.shape[1] != 4:
         raise ValueError("hidden_states must have shape [T, 4, D]")
+    if hidden_states.shape[2] <= 0:
+        raise ValueError("hidden_states hidden_size must be positive")
     if hidden_states.dtype not in (torch.bfloat16, torch.float32):
         raise ValueError("hidden_states must be bfloat16 or float32")
     if kv.dtype != torch.bfloat16:

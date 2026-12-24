@@ -42,7 +42,7 @@ def _torch_native_impl(weight_hidden, weight_embed):
     supported_generations={Generation.ARCH35},
 )
 def _auto_arch35(weight_hidden, weight_embed):
-    if tilelang_arch35_api_ready():
+    if weight_hidden.dtype == torch.bfloat16 and tilelang_arch35_api_ready():
         from ...implementation.tilelang.engram.fused_weight import can_run_fused_weight
 
         if can_run_fused_weight(weight_hidden, weight_embed):
