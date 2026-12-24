@@ -294,6 +294,9 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
+      skip_tests: |
+        9.3.0|950|tests/python/operators/lora/test_sgemmc_expand.py   # AICore 507015 on arch35 (known issue, see #1151)
+        9.3.0|950|tests/python/operators/lora/test_sgemmc_shrink.py   # AICore 507015 on arch35 (known issue, see #1151)
 
   test-mem-cache-ops:
     needs: [get-changed-files, build-kernel-wheel]
