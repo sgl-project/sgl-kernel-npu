@@ -95,3 +95,220 @@ def test_reject_head_wider_than_128_with_valid_rope_width():
     args = generate_data((1, 1, 129), "text")
     with pytest.raises(ValueError, match="head dimensions up to 128"):
         qsa_rmsnorm_mrope(*args)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "shape,mode,rope_dim,cache_bf16,pos_dtype,eps,zero_sections,transposed_cs",
+    [
+        pytest.param(
+            (17, 4, 96),
+            "lookup",
+            64,
+            False,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="non-pow2-dim-96-lookup",
+        ),
+        pytest.param(
+            (33, 3, 100),
+            "gathered",
+            64,
+            True,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="non-pow2-h3-dim100",
+        ),
+        pytest.param(
+            (64, 4, 64),
+            "lookup",
+            64,
+            False,
+            torch.int32,
+            1e-6,
+            False,
+            False,
+            id="no-tail-d64-r64-int32pos",
+        ),
+        pytest.param(
+            (64, 4, 128),
+            "lookup",
+            128,
+            False,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="no-tail-d128-r128",
+        ),
+        pytest.param(
+            (64, 4, 128),
+            "lookup",
+            32,
+            True,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="bf16-cache-r32",
+        ),
+        pytest.param(
+            (64, 1, 65),
+            "lookup",
+            64,
+            False,
+            torch.int32,
+            0,
+            True,
+            False,
+            id="tail-dim-1-int-eps0-zero-sections",
+        ),
+        pytest.param(
+            (256, 4, 128),
+            "text",
+            2,
+            True,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="min-rope-dim-2-tiled",
+        ),
+        pytest.param(
+            (16, 1, 128),
+            "lookup",
+            2,
+            False,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="min-rope-dim-2-token-single-head",
+        ),
+        pytest.param(
+            (64, 20, 128),
+            "lookup",
+            64,
+            False,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="multi-head-block-h20",
+        ),
+        pytest.param(
+            (4096, 4, 128),
+            "gathered",
+            128,
+            False,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="tiled-ub-worst-r128-fp32cs",
+        ),
+        pytest.param(
+            (4096, 4, 128),
+            "gathered",
+            128,
+            True,
+            torch.int64,
+            1e-6,
+            False,
+            True,
+            id="tiled-ub-r128-bf16cs-transposed",
+        ),
+        pytest.param(
+            (4096, 4, 128),
+            "gathered",
+            32,
+            False,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="tiled-ub-worst-tail128-fp32cs",
+        ),
+        pytest.param(
+            (4096, 4, 100),
+            "gathered",
+            64,
+            True,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="tiled-non-pow2-dim100",
+        ),
+        pytest.param(
+            (4096, 2, 128),
+            "text",
+            64,
+            False,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="tiled-text-fp32cs",
+        ),
+        pytest.param(
+            (4, 0, 128),
+            "text",
+            64,
+            True,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="edge-zero-heads",
+        ),
+        pytest.param(
+            (70000, 1, 128),
+            "gathered",
+            64,
+            True,
+            torch.int64,
+            1e-6,
+            False,
+            False,
+            id="persistent-grid-over-65535",
+        ),
+    ],
+)
+def test_qsa_rmsnorm_mrope_generalization(
+    shape, mode, rope_dim, cache_bf16, pos_dtype, eps, zero_sections, transposed_cs
+):
+    from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
+
+    tokens, heads, dim = shape
+    x = torch.randn(shape, dtype=torch.bfloat16)
+    weight = torch.randn(dim, dtype=x.dtype)
+    angles = torch.randn(tokens + 3, rope_dim // 2)
+    cache = torch.cat((angles.cos(), angles.sin()), dim=-1)
+    if cache_bf16:
+        cache = cache.to(torch.bfloat16)
+    if mode == "text":
+        args = (x, weight, cache[:tokens], eps, [], rope_dim)
+    else:
+        positions = (torch.arange(tokens)[None, :] + torch.arange(3)[:, None]).to(
+            pos_dtype
+        )
+        if zero_sections:
+            sections = [0, 0, 0]
+        else:
+            sec_h = rope_dim // 6
+            sec_w = rope_dim // 6
+            sec_t = rope_dim // 2 - sec_h - sec_w
+            sections = [sec_t, sec_h, sec_w]
+        if mode == "lookup":
+            args = (x, weight, cache, eps, sections, rope_dim, positions)
+        else:
+            gathered = cache[positions.long()]
+            if transposed_cs:
+                gathered = gathered.transpose(0, 1).contiguous().transpose(0, 1)
+            args = (x, weight, gathered, eps, sections, rope_dim)
+    check_accuracy(qsa_rmsnorm_mrope, args=args)

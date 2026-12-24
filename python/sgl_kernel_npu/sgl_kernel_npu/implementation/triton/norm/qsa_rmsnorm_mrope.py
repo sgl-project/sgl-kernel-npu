@@ -5,14 +5,39 @@ import torch
 import triton
 import triton.language as tl
 
+from ..utils.triton_utils import get_device_properties
 
-@triton.jit
-def _qsa_rmsnorm_mrope_kernel(
+_MAX_BLOCK_T = 64
+_MAX_BLOCK_H = 16
+_MAX_GRID_DIM = 65535
+
+
+@triton.jit(
+    do_not_specialize=[
+        "num_tokens",
+        "num_heads",
+        "input_stride_token",
+        "input_stride_head",
+        "cos_sin_stride_axis",
+        "cos_sin_stride_token",
+        "output_stride_token",
+        "output_stride_head",
+        "position_stride_axis",
+        "position_stride_token",
+        "cache_rows",
+        "eps",
+        "mrope_section_h",
+        "mrope_section_w",
+    ]
+)
+def _qsa_rmsnorm_mrope_token_kernel(
     input_ptr,
     weight_ptr,
     cos_sin_ptr,
     positions_ptr,
     output_ptr,
+    num_tokens,
+    num_heads,
     input_stride_token,
     input_stride_head,
     cos_sin_stride_axis,
@@ -21,108 +46,391 @@ def _qsa_rmsnorm_mrope_kernel(
     output_stride_head,
     position_stride_axis,
     position_stride_token,
-    cache_rows: tl.constexpr,
+    cache_rows,
+    eps,
+    mrope_section_h,
+    mrope_section_w,
     lookup_positions: tl.constexpr,
     head_dim: tl.constexpr,
-    eps: tl.constexpr,
-    mrope_section_h: tl.constexpr,
-    mrope_section_w: tl.constexpr,
     rope_dim: tl.constexpr,
     has_mrope: tl.constexpr,
-    block_dim: tl.constexpr,
+    HAS_TAIL: tl.constexpr,
+    EXACT_TAIL: tl.constexpr,
+    TAIL_BLOCK: tl.constexpr,
+    SINGLE_HEAD: tl.constexpr,
+    EXACT_H: tl.constexpr,
+    BLOCK_H: tl.constexpr,
 ):
-    token_id = tl.program_id(0)
-    head_id = tl.program_id(1)
-    offsets = tl.arange(0, block_dim)
-    mask = offsets < head_dim
-    input_row = input_ptr + token_id * input_stride_token + head_id * input_stride_head
-    values = tl.load(input_row + offsets, mask=mask, other=0.0).to(tl.float32)
-    weight = tl.load(weight_ptr + offsets, mask=mask, other=0.0).to(tl.float32) + 1.0
-    variance = tl.sum(values * values, axis=0) / head_dim
-    reciprocal_std = tl.rsqrt(variance + eps)
-    normalized = (values * reciprocal_std * weight).to(tl.bfloat16)
+    """Persistent token-loop kernel with preloaded weights, 1D contiguous cos/sin
+    loads, single-pass input/output HBM traffic, and 2D head vectorization.
+    """
+    pid = tl.program_id(0)
+    num_progs = tl.num_programs(0)
 
-    half_rope_dim: tl.constexpr = rope_dim // 2
-    rotary_offsets = tl.arange(0, half_rope_dim)
-    if has_mrope:
-        h_mask = (rotary_offsets % 3 == 1) & (rotary_offsets < mrope_section_h * 3)
-        w_mask = (rotary_offsets % 3 == 2) & (rotary_offsets < mrope_section_w * 3)
-        if lookup_positions:
-            pos = positions_ptr + token_id * position_stride_token
-            t = tl.load(pos)
-            h = tl.load(pos + position_stride_axis)
-            w = tl.load(pos + 2 * position_stride_axis)
-            # The 2-D ATen lookup accepts negative positions.
-            t = tl.where(t < 0, t + cache_rows, t)
-            h = tl.where(h < 0, h + cache_rows, h)
-            w = tl.where(w < 0, w + cache_rows, w)
-            ok_t = (t >= 0) & (t < cache_rows)
-            ok_h = (h >= 0) & (h < cache_rows)
-            ok_w = (w >= 0) & (w < cache_rows)
-            tl.device_assert(ok_t & ok_h & ok_w, "QSA MRoPE position out of range")
-            t_row = cos_sin_ptr + t * cos_sin_stride_token + rotary_offsets
-            h_row = cos_sin_ptr + h * cos_sin_stride_token + rotary_offsets
-            w_row = cos_sin_ptr + w * cos_sin_stride_token + rotary_offsets
-            cos_t = tl.load(t_row, mask=ok_t, other=0.0).to(tl.bfloat16).to(tl.float32)
-            cos_h = tl.load(h_row, mask=ok_h, other=0.0).to(tl.bfloat16).to(tl.float32)
-            cos_w = tl.load(w_row, mask=ok_w, other=0.0).to(tl.bfloat16).to(tl.float32)
-            sin_t = (
-                tl.load(t_row + half_rope_dim, mask=ok_t, other=0.0)
-                .to(tl.bfloat16)
-                .to(tl.float32)
-            )
-            sin_h = (
-                tl.load(h_row + half_rope_dim, mask=ok_h, other=0.0)
-                .to(tl.bfloat16)
-                .to(tl.float32)
-            )
-            sin_w = (
-                tl.load(w_row + half_rope_dim, mask=ok_w, other=0.0)
-                .to(tl.bfloat16)
-                .to(tl.float32)
-            )
+    half_rope: tl.constexpr = rope_dim // 2
+    tail_dim: tl.constexpr = head_dim - rope_dim
+    r_offs = tl.arange(0, half_rope)
+
+    w0 = tl.load(weight_ptr + r_offs).to(tl.float32) + 1.0
+    w1 = tl.load(weight_ptr + half_rope + r_offs).to(tl.float32) + 1.0
+    if HAS_TAIL:
+        tail_offs = tl.arange(0, TAIL_BLOCK)
+        if EXACT_TAIL:
+            wt = tl.load(weight_ptr + rope_dim + tail_offs).to(tl.float32) + 1.0
         else:
-            cache_row = cos_sin_ptr + token_id * cos_sin_stride_token
-            cos_t = tl.load(cache_row + rotary_offsets).to(tl.float32)
-            cos_h = tl.load(cache_row + cos_sin_stride_axis + rotary_offsets).to(
-                tl.float32
+            tail_mask = tail_offs < tail_dim
+            wt = (
+                tl.load(
+                    weight_ptr + rope_dim + tail_offs, mask=tail_mask, other=0.0
+                ).to(tl.float32)
+                + 1.0
             )
-            cos_w = tl.load(cache_row + 2 * cos_sin_stride_axis + rotary_offsets).to(
-                tl.float32
-            )
-            sin_t = tl.load(cache_row + rotary_offsets + half_rope_dim).to(tl.float32)
-            sin_h = tl.load(
-                cache_row + cos_sin_stride_axis + rotary_offsets + half_rope_dim
-            ).to(tl.float32)
-            sin_w = tl.load(
-                cache_row + 2 * cos_sin_stride_axis + rotary_offsets + half_rope_dim
-            ).to(tl.float32)
-        cos = tl.where(h_mask, cos_h, tl.where(w_mask, cos_w, cos_t))
-        sin = tl.where(h_mask, sin_h, tl.where(w_mask, sin_w, sin_t))
-    else:
-        cache_row = cos_sin_ptr + token_id * cos_sin_stride_token
-        cos = tl.load(cache_row + rotary_offsets).to(tl.float32)
-        sin = tl.load(cache_row + rotary_offsets + half_rope_dim).to(tl.float32)
-    first = tl.load(input_row + rotary_offsets).to(tl.float32)
-    first_weight = tl.load(weight_ptr + rotary_offsets).to(tl.float32) + 1.0
-    first = (first * reciprocal_std * first_weight).to(tl.bfloat16)
-    second_offsets = rotary_offsets + half_rope_dim
-    second = tl.load(input_row + second_offsets).to(tl.float32)
-    second_weight = tl.load(weight_ptr + second_offsets).to(tl.float32) + 1.0
-    second = (second * reciprocal_std * second_weight).to(tl.bfloat16)
-    first_cos = (first * cos).to(tl.bfloat16)
-    second_sin = (second * sin).to(tl.bfloat16)
-    second_cos = (second * cos).to(tl.bfloat16)
-    first_sin = (first * sin).to(tl.bfloat16)
-    rotated_first = (first_cos - second_sin).to(tl.bfloat16)
-    rotated_second = (second_cos + first_sin).to(tl.bfloat16)
 
-    output_row = (
-        output_ptr + token_id * output_stride_token + head_id * output_stride_head
-    )
-    tl.store(output_row + offsets, normalized, mask=mask)
-    tl.store(output_row + rotary_offsets, rotated_first)
-    tl.store(output_row + rotary_offsets + half_rope_dim, rotated_second)
+    if has_mrope:
+        h_axis_mask = (r_offs % 3 == 1) & (r_offs < mrope_section_h * 3)
+        w_axis_mask = (r_offs % 3 == 2) & (r_offs < mrope_section_w * 3)
+
+    if not SINGLE_HEAD:
+        h_local = tl.arange(0, BLOCK_H)
+
+    for tok_id in range(pid, num_tokens, num_progs):
+        tok_i64 = tl.cast(tok_id, tl.int64)
+        if has_mrope:
+            if lookup_positions:
+                p_base = tok_i64 * position_stride_token
+                pt = tl.load(positions_ptr + p_base).to(tl.int64)
+                ph = tl.load(positions_ptr + p_base + position_stride_axis).to(tl.int64)
+                pw = tl.load(
+                    positions_ptr + p_base + position_stride_axis + position_stride_axis
+                ).to(tl.int64)
+                # The 2-D ATen lookup accepts negative positions.
+                pt = tl.where(pt < 0, pt + cache_rows, pt)
+                ph = tl.where(ph < 0, ph + cache_rows, ph)
+                pw = tl.where(pw < 0, pw + cache_rows, pw)
+                ok_t = (pt >= 0) & (pt < cache_rows)
+                ok_h = (ph >= 0) & (ph < cache_rows)
+                ok_w = (pw >= 0) & (pw < cache_rows)
+                tl.device_assert(ok_t & ok_h & ok_w, "QSA MRoPE position out of range")
+                t_row = cos_sin_ptr + pt * cos_sin_stride_token + r_offs
+                h_row = cos_sin_ptr + ph * cos_sin_stride_token + r_offs
+                w_row = cos_sin_ptr + pw * cos_sin_stride_token + r_offs
+                cos_t = tl.load(t_row, mask=ok_t, other=0.0)
+                cos_h = tl.load(h_row, mask=ok_h, other=0.0)
+                cos_w = tl.load(w_row, mask=ok_w, other=0.0)
+                cos = (
+                    tl.where(h_axis_mask, cos_h, tl.where(w_axis_mask, cos_w, cos_t))
+                    .to(tl.bfloat16)
+                    .to(tl.float32)
+                )
+                sin_t = tl.load(t_row + half_rope, mask=ok_t, other=0.0)
+                sin_h = tl.load(h_row + half_rope, mask=ok_h, other=0.0)
+                sin_w = tl.load(w_row + half_rope, mask=ok_w, other=0.0)
+                sin = (
+                    tl.where(h_axis_mask, sin_h, tl.where(w_axis_mask, sin_w, sin_t))
+                    .to(tl.bfloat16)
+                    .to(tl.float32)
+                )
+            else:
+                c_row = cos_sin_ptr + tok_i64 * cos_sin_stride_token + r_offs
+                cos_t = tl.load(c_row)
+                cos_h = tl.load(c_row + cos_sin_stride_axis)
+                cos_w = tl.load(c_row + cos_sin_stride_axis + cos_sin_stride_axis)
+                cos = tl.where(
+                    h_axis_mask, cos_h, tl.where(w_axis_mask, cos_w, cos_t)
+                ).to(tl.float32)
+                sin_t = tl.load(c_row + half_rope)
+                sin_h = tl.load(c_row + cos_sin_stride_axis + half_rope)
+                sin_w = tl.load(
+                    c_row + cos_sin_stride_axis + cos_sin_stride_axis + half_rope
+                )
+                sin = tl.where(
+                    h_axis_mask, sin_h, tl.where(w_axis_mask, sin_w, sin_t)
+                ).to(tl.float32)
+        else:
+            c_row = cos_sin_ptr + tok_i64 * cos_sin_stride_token + r_offs
+            cos = tl.load(c_row).to(tl.float32)
+            sin = tl.load(c_row + half_rope).to(tl.float32)
+
+        in_tok = input_ptr + tok_i64 * input_stride_token
+        out_tok = output_ptr + tok_i64 * output_stride_token
+
+        if SINGLE_HEAD:
+            x0 = tl.load(in_tok + r_offs).to(tl.float32)
+            x1 = tl.load(in_tok + half_rope + r_offs).to(tl.float32)
+            sq = tl.sum(x0 * x0, axis=0) + tl.sum(x1 * x1, axis=0)
+            if HAS_TAIL:
+                if EXACT_TAIL:
+                    xt = tl.load(in_tok + rope_dim + tail_offs).to(tl.float32)
+                else:
+                    xt = tl.load(
+                        in_tok + rope_dim + tail_offs, mask=tail_mask, other=0.0
+                    ).to(tl.float32)
+                sq += tl.sum(xt * xt, axis=0)
+            rstd = tl.rsqrt(sq / head_dim + eps)
+            n0 = (x0 * rstd * w0).to(tl.bfloat16)
+            n1 = (x1 * rstd * w1).to(tl.bfloat16)
+            rot0 = ((n0 * cos).to(tl.bfloat16) - (n1 * sin).to(tl.bfloat16)).to(
+                tl.bfloat16
+            )
+            rot1 = ((n1 * cos).to(tl.bfloat16) + (n0 * sin).to(tl.bfloat16)).to(
+                tl.bfloat16
+            )
+            tl.store(out_tok + r_offs, rot0)
+            tl.store(out_tok + half_rope + r_offs, rot1)
+            if HAS_TAIL:
+                nt = (xt * rstd * wt).to(tl.bfloat16)
+                if EXACT_TAIL:
+                    tl.store(out_tok + rope_dim + tail_offs, nt)
+                else:
+                    tl.store(out_tok + rope_dim + tail_offs, nt, mask=tail_mask)
+        else:
+            for h_start in range(0, num_heads, BLOCK_H):
+                h_ids = h_start + h_local
+                h_i64 = h_ids.to(tl.int64)[:, None]
+                in_rows = in_tok + h_i64 * input_stride_head
+                out_rows = out_tok + h_i64 * output_stride_head
+                if EXACT_H:
+                    x0 = tl.load(in_rows + r_offs[None, :]).to(tl.float32)
+                    x1 = tl.load(in_rows + (half_rope + r_offs)[None, :]).to(tl.float32)
+                else:
+                    hm = (h_ids < num_heads)[:, None]
+                    x0 = tl.load(in_rows + r_offs[None, :], mask=hm, other=0.0).to(
+                        tl.float32
+                    )
+                    x1 = tl.load(
+                        in_rows + (half_rope + r_offs)[None, :], mask=hm, other=0.0
+                    ).to(tl.float32)
+                sq = tl.sum(x0 * x0, axis=1) + tl.sum(x1 * x1, axis=1)
+                if HAS_TAIL:
+                    if EXACT_H and EXACT_TAIL:
+                        xt = tl.load(in_rows + (rope_dim + tail_offs)[None, :]).to(
+                            tl.float32
+                        )
+                    elif EXACT_H:
+                        tm2 = tail_mask[None, :]
+                        xt = tl.load(
+                            in_rows + (rope_dim + tail_offs)[None, :],
+                            mask=tm2,
+                            other=0.0,
+                        ).to(tl.float32)
+                    elif EXACT_TAIL:
+                        xt = tl.load(
+                            in_rows + (rope_dim + tail_offs)[None, :],
+                            mask=hm,
+                            other=0.0,
+                        ).to(tl.float32)
+                    else:
+                        tm2 = hm & tail_mask[None, :]
+                        xt = tl.load(
+                            in_rows + (rope_dim + tail_offs)[None, :],
+                            mask=tm2,
+                            other=0.0,
+                        ).to(tl.float32)
+                    sq += tl.sum(xt * xt, axis=1)
+                rstd = tl.rsqrt(sq / head_dim + eps)[:, None]
+                n0 = (x0 * rstd * w0[None, :]).to(tl.bfloat16)
+                n1 = (x1 * rstd * w1[None, :]).to(tl.bfloat16)
+                rot0 = (
+                    (n0 * cos[None, :]).to(tl.bfloat16)
+                    - (n1 * sin[None, :]).to(tl.bfloat16)
+                ).to(tl.bfloat16)
+                rot1 = (
+                    (n1 * cos[None, :]).to(tl.bfloat16)
+                    + (n0 * sin[None, :]).to(tl.bfloat16)
+                ).to(tl.bfloat16)
+                if EXACT_H:
+                    tl.store(out_rows + r_offs[None, :], rot0)
+                    tl.store(out_rows + (half_rope + r_offs)[None, :], rot1)
+                else:
+                    tl.store(out_rows + r_offs[None, :], rot0, mask=hm)
+                    tl.store(out_rows + (half_rope + r_offs)[None, :], rot1, mask=hm)
+                if HAS_TAIL:
+                    nt = (xt * rstd * wt[None, :]).to(tl.bfloat16)
+                    if EXACT_H and EXACT_TAIL:
+                        tl.store(out_rows + (rope_dim + tail_offs)[None, :], nt)
+                    elif EXACT_H:
+                        tl.store(
+                            out_rows + (rope_dim + tail_offs)[None, :], nt, mask=tm2
+                        )
+                    elif EXACT_TAIL:
+                        tl.store(
+                            out_rows + (rope_dim + tail_offs)[None, :], nt, mask=hm
+                        )
+                    else:
+                        tl.store(
+                            out_rows + (rope_dim + tail_offs)[None, :], nt, mask=tm2
+                        )
+
+
+@triton.jit(
+    do_not_specialize=[
+        "num_tokens",
+        "num_blocks",
+        "num_heads",
+        "input_stride_token",
+        "input_stride_head",
+        "cos_sin_stride_axis",
+        "cos_sin_stride_token",
+        "output_stride_token",
+        "output_stride_head",
+        "eps",
+        "mrope_section_h",
+        "mrope_section_w",
+    ]
+)
+def _qsa_rmsnorm_mrope_tiled_kernel(
+    input_ptr,
+    weight_ptr,
+    cos_sin_ptr,
+    output_ptr,
+    num_tokens,
+    num_blocks,
+    num_heads,
+    input_stride_token,
+    input_stride_head,
+    cos_sin_stride_axis,
+    cos_sin_stride_token,
+    output_stride_token,
+    output_stride_head,
+    eps,
+    mrope_section_h,
+    mrope_section_w,
+    head_dim: tl.constexpr,
+    rope_dim: tl.constexpr,
+    has_mrope: tl.constexpr,
+    HAS_TAIL: tl.constexpr,
+    EXACT_TAIL: tl.constexpr,
+    TAIL_BLOCK: tl.constexpr,
+    BLOCK_T: tl.constexpr,
+):
+    """Persistent multi-token tiled kernel for pre-gathered/text prefill batches
+    (`num_tokens > num_vectorcore`). Preloads weights once per core, loads
+    `cos`/`sin` once per token block across all heads, and avoids redundant
+    input reads and output overwrites.
+    """
+    pid = tl.program_id(0)
+    num_progs = tl.num_programs(0)
+
+    half_rope: tl.constexpr = rope_dim // 2
+    tail_dim: tl.constexpr = head_dim - rope_dim
+    r_offs = tl.arange(0, half_rope)
+    t_local = tl.arange(0, BLOCK_T)
+
+    w0 = tl.load(weight_ptr + r_offs).to(tl.float32) + 1.0
+    w1 = tl.load(weight_ptr + half_rope + r_offs).to(tl.float32) + 1.0
+    if HAS_TAIL:
+        tail_offs = tl.arange(0, TAIL_BLOCK)
+        if EXACT_TAIL:
+            wt = tl.load(weight_ptr + rope_dim + tail_offs).to(tl.float32) + 1.0
+        else:
+            tail_mask = tail_offs < tail_dim
+            wt = (
+                tl.load(
+                    weight_ptr + rope_dim + tail_offs, mask=tail_mask, other=0.0
+                ).to(tl.float32)
+                + 1.0
+            )
+
+    if has_mrope:
+        h_axis_mask = (r_offs % 3 == 1) & (r_offs < mrope_section_h * 3)
+        w_axis_mask = (r_offs % 3 == 2) & (r_offs < mrope_section_w * 3)
+
+    for blk in range(pid, num_blocks, num_progs):
+        tok_ids = tl.cast(blk, tl.int64) * BLOCK_T + t_local.to(tl.int64)
+        tok_mask = tok_ids < num_tokens
+        mask_2d = tok_mask[:, None]
+
+        c_base = cos_sin_ptr + tok_ids[:, None] * cos_sin_stride_token + r_offs[None, :]
+        if has_mrope:
+            # Resolve cos before loading sin to halve peak MRoPE axis UB footprint.
+            cos_t = tl.load(c_base, mask=mask_2d, other=0.0)
+            cos_h = tl.load(c_base + cos_sin_stride_axis, mask=mask_2d, other=0.0)
+            cos_w = tl.load(
+                c_base + cos_sin_stride_axis + cos_sin_stride_axis,
+                mask=mask_2d,
+                other=0.0,
+            )
+            cos = tl.where(
+                h_axis_mask[None, :],
+                cos_h,
+                tl.where(w_axis_mask[None, :], cos_w, cos_t),
+            ).to(tl.float32)
+            sin_t = tl.load(c_base + half_rope, mask=mask_2d, other=0.0)
+            sin_h = tl.load(
+                c_base + cos_sin_stride_axis + half_rope, mask=mask_2d, other=0.0
+            )
+            sin_w = tl.load(
+                c_base + cos_sin_stride_axis + cos_sin_stride_axis + half_rope,
+                mask=mask_2d,
+                other=0.0,
+            )
+            sin = tl.where(
+                h_axis_mask[None, :],
+                sin_h,
+                tl.where(w_axis_mask[None, :], sin_w, sin_t),
+            ).to(tl.float32)
+        else:
+            cos = tl.load(c_base, mask=mask_2d, other=0.0).to(tl.float32)
+            sin = tl.load(c_base + half_rope, mask=mask_2d, other=0.0).to(tl.float32)
+
+        in_tok_base = tok_ids * input_stride_token
+        out_tok_base = tok_ids * output_stride_token
+
+        for head_id in range(0, num_heads):
+            head_i64 = tl.cast(head_id, tl.int64)
+            in_row = input_ptr + (in_tok_base + head_i64 * input_stride_head)[:, None]
+            out_row = (
+                output_ptr + (out_tok_base + head_i64 * output_stride_head)[:, None]
+            )
+
+            x0 = tl.load(in_row + r_offs[None, :], mask=mask_2d, other=0.0).to(
+                tl.float32
+            )
+            x1 = tl.load(
+                in_row + (half_rope + r_offs)[None, :], mask=mask_2d, other=0.0
+            ).to(tl.float32)
+            sq = tl.sum(x0 * x0, axis=1) + tl.sum(x1 * x1, axis=1)
+            if HAS_TAIL:
+                if EXACT_TAIL:
+                    t_mask_2d = mask_2d
+                else:
+                    t_mask_2d = mask_2d & tail_mask[None, :]
+                xt = tl.load(
+                    in_row + (rope_dim + tail_offs)[None, :], mask=t_mask_2d, other=0.0
+                ).to(tl.float32)
+                sq += tl.sum(xt * xt, axis=1)
+
+            rstd = tl.rsqrt(sq / head_dim + eps)[:, None]
+            n0 = (x0 * rstd * w0[None, :]).to(tl.bfloat16)
+            n1 = (x1 * rstd * w1[None, :]).to(tl.bfloat16)
+            rot0 = ((n0 * cos).to(tl.bfloat16) - (n1 * sin).to(tl.bfloat16)).to(
+                tl.bfloat16
+            )
+            rot1 = ((n1 * cos).to(tl.bfloat16) + (n0 * sin).to(tl.bfloat16)).to(
+                tl.bfloat16
+            )
+
+            tl.store(out_row + r_offs[None, :], rot0, mask=mask_2d)
+            tl.store(out_row + (half_rope + r_offs)[None, :], rot1, mask=mask_2d)
+            if HAS_TAIL:
+                nt = (xt * rstd * wt[None, :]).to(tl.bfloat16)
+                tl.store(out_row + (rope_dim + tail_offs)[None, :], nt, mask=t_mask_2d)
+
+
+def _select_max_block_t(
+    rope_dim: int, tail_block: int, has_mrope: bool, cos_sin_dtype: torch.dtype
+) -> int:
+    """Cap BLOCK_T so multibuffered UB footprint stays within 192 KiB across all
+    (rope_dim, tail_block, cos_sin_dtype) combinations.
+    """
+    half_rope = rope_dim // 2
+    wide_tile = half_rope > 32 or tail_block > 64
+    fp32_mrope = has_mrope and cos_sin_dtype == torch.float32
+    if wide_tile and fp32_mrope:
+        return 16
+    if wide_tile or fp32_mrope:
+        return 32
+    return _MAX_BLOCK_T
 
 
 def qsa_rmsnorm_mrope(
@@ -178,32 +486,91 @@ def qsa_rmsnorm_mrope(
 
     output = torch.empty_like(tensor)
     num_tokens, num_heads, head_dim = tensor.shape
-    if not num_tokens:
+    if not num_tokens or not num_heads:
         return output
-    _qsa_rmsnorm_mrope_kernel[(num_tokens, num_heads)](
-        tensor,
-        weight,
-        cos_sin,
-        positions if positions is not None else cos_sin,
-        output,
-        tensor.stride(0),
-        tensor.stride(1),
-        cos_sin_stride_axis,
-        cos_sin.stride(-2),
-        output.stride(0),
-        output.stride(1),
-        position_stride_axis=positions.stride(0) if positions is not None else 0,
-        position_stride_token=positions.stride(1) if positions is not None else 0,
-        cache_rows=cos_sin.shape[0] if positions is not None else 0,
-        lookup_positions=positions is not None,
-        head_dim=head_dim,
-        eps=eps,
-        mrope_section_h=mrope_section[1] if has_mrope else 0,
-        mrope_section_w=mrope_section[2] if has_mrope else 0,
-        rope_dim=rope_dim,
-        has_mrope=has_mrope,
-        block_dim=triton.next_power_of_2(head_dim),
-        num_warps=1,
-        num_stages=1,
-    )
+
+    _, num_vectorcore = get_device_properties()
+    max_progs = max(1, min(num_vectorcore, _MAX_GRID_DIM))
+
+    tail_dim = head_dim - rope_dim
+    has_tail = tail_dim > 0
+    tail_block = triton.next_power_of_2(tail_dim) if has_tail else 1
+    exact_tail = (tail_dim == tail_block) if has_tail else True
+    eps_f = float(eps)
+    sec_h = int(mrope_section[1]) if has_mrope else 0
+    sec_w = int(mrope_section[2]) if has_mrope else 0
+
+    if positions is not None or num_tokens <= max_progs:
+        single_head = num_heads == 1
+        block_h = (
+            1 if single_head else min(triton.next_power_of_2(num_heads), _MAX_BLOCK_H)
+        )
+        exact_h = num_heads % block_h == 0
+        num_progs = min(num_tokens, max_progs)
+        _qsa_rmsnorm_mrope_token_kernel[(num_progs,)](
+            tensor,
+            weight,
+            cos_sin,
+            positions if positions is not None else cos_sin,
+            output,
+            num_tokens,
+            num_heads,
+            tensor.stride(0),
+            tensor.stride(1),
+            cos_sin_stride_axis,
+            cos_sin.stride(-2),
+            output.stride(0),
+            output.stride(1),
+            positions.stride(0) if positions is not None else 0,
+            positions.stride(1) if positions is not None else 0,
+            cos_sin.shape[0] if positions is not None else 0,
+            eps_f,
+            sec_h,
+            sec_w,
+            lookup_positions=positions is not None,
+            head_dim=head_dim,
+            rope_dim=rope_dim,
+            has_mrope=has_mrope,
+            HAS_TAIL=has_tail,
+            EXACT_TAIL=exact_tail,
+            TAIL_BLOCK=tail_block,
+            SINGLE_HEAD=single_head,
+            EXACT_H=exact_h,
+            BLOCK_H=block_h,
+            multibuffer=num_tokens > num_progs,
+        )
+    else:
+        max_block_t = _select_max_block_t(
+            rope_dim, tail_block, has_mrope, cos_sin.dtype
+        )
+        ideal_bt = triton.cdiv(num_tokens, max_progs)
+        block_t = min(max_block_t, max(1, triton.next_power_of_2(ideal_bt)))
+        num_blocks = triton.cdiv(num_tokens, block_t)
+        num_progs = min(num_blocks, max_progs)
+        _qsa_rmsnorm_mrope_tiled_kernel[(num_progs,)](
+            tensor,
+            weight,
+            cos_sin,
+            output,
+            num_tokens,
+            num_blocks,
+            num_heads,
+            tensor.stride(0),
+            tensor.stride(1),
+            cos_sin_stride_axis,
+            cos_sin.stride(-2),
+            output.stride(0),
+            output.stride(1),
+            eps_f,
+            sec_h,
+            sec_w,
+            head_dim=head_dim,
+            rope_dim=rope_dim,
+            has_mrope=has_mrope,
+            HAS_TAIL=has_tail,
+            EXACT_TAIL=exact_tail,
+            TAIL_BLOCK=tail_block,
+            BLOCK_T=block_t,
+            multibuffer=num_blocks > num_progs,
+        )
     return output
