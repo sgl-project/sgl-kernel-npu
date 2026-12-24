@@ -35,6 +35,7 @@ jobs:
         uses: ./.github/actions/restore-third-party
         with:
           download_only: true
+          artifact_only: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         continue-on-error: true
       - name: Pass bundles to the CANN container job
         if: steps.download-third-party.outcome == 'success'
