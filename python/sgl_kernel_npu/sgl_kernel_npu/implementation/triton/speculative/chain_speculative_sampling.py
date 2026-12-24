@@ -331,7 +331,6 @@ def chain_speculative_sampling_triton(
     threshold_single: float = 1.0,
     threshold_acc: float = 1.0,
     deterministic: bool = True,
-    *,
     block_verification: bool = False,
 ) -> None:
     """NPU kernel implementation of classic chain rejection sampling."""
@@ -404,6 +403,8 @@ def chain_speculative_sampling_triton(
     num_speculative_tokens = accept_index.shape[1]
     num_draft_prob_rows = draft_probs.shape[1]
     vocab_size = target_probs.shape[-1]
+    # Normalize so truthy/falsy inputs reuse one Triton specialization.
+    block_verification = bool(block_verification)
     # Vocabulary block width for residual sums and final sampling.
     vocab_block_size = 2048
     num_vocab_blocks = triton.cdiv(vocab_size, vocab_block_size)
