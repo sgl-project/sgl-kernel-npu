@@ -122,6 +122,16 @@ private:
         if (curActualSeqLen == 0ULL) {
             return 0U;
         }
+        if (likely(constInfo.s2BaseSize == 512ULL)) {
+            uint32_t splitNum = static_cast<uint32_t>((curActualSeqLen + 511ULL) >> 9);
+            if (CanAbsorbS2Tail() && curActualSeqLen > 512ULL) {
+                uint64_t rem = curActualSeqLen & 511ULL;
+                if (rem > 0ULL && rem <= kS2TailAbsorbMax) {
+                    splitNum -= 1U;
+                }
+            }
+            return splitNum;
+        }
         uint32_t splitNum =
             static_cast<uint32_t>((curActualSeqLen + constInfo.s2BaseSize - 1ULL) / constInfo.s2BaseSize);
         if (CanAbsorbS2Tail() && curActualSeqLen > constInfo.s2BaseSize) {
@@ -573,9 +583,85 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::InitCalcParamsEach()
     // Causal-weighted core partitioning by per-token s2 split count
     const uint32_t coreNum = GetBlockNum();
     const uint32_t currCoreIdx = aiCoreIdx;
+    if (constInfo.sparseMode != 3) {
+        uint64_t totalTokens = 0ULL;
+        for (uint32_t bIdx = 0; bIdx < constInfo.batchSize; bIdx++) {
+            uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
+            if (actBatchS1 < constInfo.qSeqSize) {
+                constInfo.needInit = true;
+            }
+            totalTokens += static_cast<uint64_t>(actBatchS1);
+        }
+        totalTokens *= constInfo.kvHeadNum;
+        if (totalTokens == 0ULL || coreNum == 0U || currCoreIdx >= coreNum) {
+            usedCoreNum = 0U;
+            return;
+        }
+        const uint64_t avgTokens =
+            (totalTokens + static_cast<uint64_t>(coreNum) - 1ULL) / static_cast<uint64_t>(coreNum);
+        const uint64_t coreStartTok = static_cast<uint64_t>(currCoreIdx) * avgTokens;
+        if (coreStartTok >= totalTokens) {
+            usedCoreNum = currCoreIdx;
+            return;
+        }
+        uint64_t coreEndTok = coreStartTok + avgTokens;
+        if (coreEndTok > totalTokens) {
+            coreEndTok = totalTokens;
+        }
+        uint64_t cumTok = 0ULL;
+        bool hasWork = false;
+        uint32_t startBN2 = 0U;
+        uint32_t startGS1 = 0U;
+        uint32_t endBN2 = 0U;
+        uint32_t endGS1 = 0U;
+        for (uint32_t bN2Idx = 0; bN2Idx < constInfo.batchSize * constInfo.kvHeadNum; bN2Idx++) {
+            uint32_t bIdx = bN2Idx / constInfo.kvHeadNum;
+            uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
+            if (actBatchS1 == 0U) {
+                continue;
+            }
+            uint64_t batchTok = static_cast<uint64_t>(actBatchS1);
+            if (cumTok + batchTok > coreStartTok && cumTok < coreEndTok) {
+                uint64_t firstOff = (coreStartTok <= cumTok) ? 0ULL : (coreStartTok - cumTok);
+                uint64_t lastOff = coreEndTok - 1ULL - cumTok;
+                if (lastOff >= batchTok) {
+                    lastOff = batchTok - 1ULL;
+                }
+                if (firstOff <= lastOff) {
+                    if (!hasWork) {
+                        startBN2 = bN2Idx;
+                        startGS1 = static_cast<uint32_t>(firstOff);
+                        hasWork = true;
+                    }
+                    endBN2 = bN2Idx;
+                    endGS1 = static_cast<uint32_t>(lastOff);
+                }
+            }
+            cumTok += batchTok;
+            if (cumTok >= coreEndTok) {
+                break;
+            }
+        }
+        if (!hasWork) {
+            usedCoreNum = currCoreIdx;
+            return;
+        }
+        constInfo.bN2Start = startBN2;
+        constInfo.gS1Start = startGS1;
+        constInfo.bN2End = endBN2;
+        constInfo.gS1End = endGS1;
+        constInfo.s2Start = 0U;
+        constInfo.s2End = 0U;
+        constInfo.coreStartKVSplitPos = 0U;
+        return;
+    }
+
     const uint64_t sparseMaxLen =
         static_cast<uint64_t>(constInfo.sparseBlockCount) * static_cast<uint64_t>(constInfo.sparseBlockSize);
     uint64_t totalWeight = 0ULL;
+    uint64_t totalTokens = 0ULL;
+    uint64_t firstTokW = 0ULL;
+    bool hasVaryingWeight = false;
 
     for (uint32_t bIdx = 0; bIdx < constInfo.batchSize; bIdx++) {
         uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
@@ -585,103 +671,210 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::InitCalcParamsEach()
         if (actBatchS1 == 0U) {
             continue;
         }
+        totalTokens += static_cast<uint64_t>(actBatchS1);
         uint64_t curKvOri = static_cast<uint64_t>(GetActualSeqLenKV(bIdx));
         if (constInfo.sparseMode == 3) {
             int64_t nextTok = static_cast<int64_t>(curKvOri) - static_cast<int64_t>(actBatchS1);
-            for (uint32_t s1GIdx = 0; s1GIdx < actBatchS1; s1GIdx++) {
-                int64_t thr = nextTok + static_cast<int64_t>(s1GIdx) + 1LL;
-                uint64_t effKv =
-                    (thr <= 0LL)
-                        ? 0ULL
-                        : ((static_cast<uint64_t>(thr) > sparseMaxLen) ? sparseMaxLen : static_cast<uint64_t>(thr));
-                uint32_t w = CalcS2SplitNum(effKv);
-                totalWeight += (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
-            }
-        } else {
-            uint64_t effKv = (curKvOri > sparseMaxLen) ? sparseMaxLen : curKvOri;
-            uint32_t w = CalcS2SplitNum(effKv);
-            totalWeight += static_cast<uint64_t>(actBatchS1) * (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
-        }
-    }
-    totalWeight *= constInfo.kvHeadNum;
-
-    if (totalWeight == 0ULL || coreNum == 0U || currCoreIdx >= coreNum) {
-        usedCoreNum = 0U;
-        return;
-    }
-
-    const uint64_t coreStartW = (totalWeight * static_cast<uint64_t>(currCoreIdx)) / static_cast<uint64_t>(coreNum);
-    const uint64_t coreEndW = (totalWeight * static_cast<uint64_t>(currCoreIdx + 1U)) / static_cast<uint64_t>(coreNum);
-    if (coreStartW >= coreEndW) {
-        usedCoreNum = currCoreIdx;
-        return;
-    }
-
-    uint64_t cumW = 0ULL;
-    bool hasWork = false;
-    uint32_t startBN2 = 0U;
-    uint32_t startGS1 = 0U;
-    uint32_t endBN2 = 0U;
-    uint32_t endGS1 = 0U;
-
-    for (uint32_t bN2Idx = 0; bN2Idx < constInfo.batchSize * constInfo.kvHeadNum; bN2Idx++) {
-        uint32_t bIdx = bN2Idx / constInfo.kvHeadNum;
-        uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
-        if (actBatchS1 == 0U) {
-            continue;
-        }
-        uint64_t curKvOri = static_cast<uint64_t>(GetActualSeqLenKV(bIdx));
-        if (constInfo.sparseMode == 3) {
-            int64_t nextTok = static_cast<int64_t>(curKvOri) - static_cast<int64_t>(actBatchS1);
-            for (uint32_t s1GIdx = 0; s1GIdx < actBatchS1; s1GIdx++) {
-                int64_t thr = nextTok + static_cast<int64_t>(s1GIdx) + 1LL;
-                uint64_t effKv =
-                    (thr <= 0LL)
-                        ? 0ULL
-                        : ((static_cast<uint64_t>(thr) > sparseMaxLen) ? sparseMaxLen : static_cast<uint64_t>(thr));
-                uint32_t w = CalcS2SplitNum(effKv);
+            int64_t firstSatOffset = static_cast<int64_t>(sparseMaxLen) - (nextTok + 1LL);
+            if (firstSatOffset <= 0LL) {
+                uint32_t w = CalcS2SplitNum(sparseMaxLen);
                 uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
-                if (cumW >= coreStartW && cumW < coreEndW) {
-                    if (!hasWork) {
-                        startBN2 = bN2Idx;
-                        startGS1 = s1GIdx;
-                        hasWork = true;
-                    }
-                    endBN2 = bN2Idx;
-                    endGS1 = s1GIdx;
+                if (firstTokW == 0ULL) {
+                    firstTokW = tokW;
+                } else if (tokW != firstTokW) {
+                    hasVaryingWeight = true;
                 }
-                cumW += tokW;
-                if (cumW >= coreEndW) {
-                    break;
+                totalWeight += static_cast<uint64_t>(actBatchS1) * tokW;
+            } else {
+                uint32_t rampEnd = (firstSatOffset >= static_cast<int64_t>(actBatchS1))
+                                       ? actBatchS1
+                                       : static_cast<uint32_t>(firstSatOffset);
+                for (uint32_t s1GIdx = 0; s1GIdx < rampEnd; s1GIdx++) {
+                    int64_t thr = nextTok + static_cast<int64_t>(s1GIdx) + 1LL;
+                    uint64_t effKv = (thr <= 0LL) ? 0ULL : static_cast<uint64_t>(thr);
+                    uint32_t w = CalcS2SplitNum(effKv);
+                    uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                    if (firstTokW == 0ULL) {
+                        firstTokW = tokW;
+                    } else if (tokW != firstTokW) {
+                        hasVaryingWeight = true;
+                    }
+                    totalWeight += tokW;
+                }
+                if (rampEnd < actBatchS1) {
+                    uint32_t w = CalcS2SplitNum(sparseMaxLen);
+                    uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                    if (firstTokW == 0ULL) {
+                        firstTokW = tokW;
+                    } else if (tokW != firstTokW) {
+                        hasVaryingWeight = true;
+                    }
+                    totalWeight += static_cast<uint64_t>(actBatchS1 - rampEnd) * tokW;
                 }
             }
         } else {
             uint64_t effKv = (curKvOri > sparseMaxLen) ? sparseMaxLen : curKvOri;
             uint32_t w = CalcS2SplitNum(effKv);
             uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
-            uint64_t batchW = static_cast<uint64_t>(actBatchS1) * tokW;
-            if (cumW + batchW > coreStartW && cumW < coreEndW) {
-                // First token idx where cumW + idx * tokW >= coreStartW
-                uint64_t firstIdx = (coreStartW <= cumW) ? 0ULL : ((coreStartW - cumW + tokW - 1ULL) / tokW);
-                // Last token idx where cumW + idx * tokW < coreEndW
-                uint64_t lastIdx = (coreEndW - 1ULL - cumW) / tokW;
-                if (lastIdx >= static_cast<uint64_t>(actBatchS1)) {
-                    lastIdx = static_cast<uint64_t>(actBatchS1 - 1U);
+            if (firstTokW == 0ULL) {
+                firstTokW = tokW;
+            } else if (tokW != firstTokW) {
+                hasVaryingWeight = true;
+            }
+            totalWeight += static_cast<uint64_t>(actBatchS1) * tokW;
+        }
+    }
+    totalWeight *= constInfo.kvHeadNum;
+    totalTokens *= constInfo.kvHeadNum;
+
+    if (totalWeight == 0ULL || totalTokens == 0ULL || coreNum == 0U || currCoreIdx >= coreNum) {
+        usedCoreNum = 0U;
+        return;
+    }
+
+    bool hasWork = false;
+    uint32_t startBN2 = 0U;
+    uint32_t startGS1 = 0U;
+    uint32_t endBN2 = 0U;
+    uint32_t endGS1 = 0U;
+
+    if (!hasVaryingWeight) {
+        const uint64_t avgTokens =
+            (totalTokens + static_cast<uint64_t>(coreNum) - 1ULL) / static_cast<uint64_t>(coreNum);
+        const uint64_t coreStartTok = static_cast<uint64_t>(currCoreIdx) * avgTokens;
+        if (coreStartTok >= totalTokens) {
+            usedCoreNum = currCoreIdx;
+            return;
+        }
+        uint64_t coreEndTok = coreStartTok + avgTokens;
+        if (coreEndTok > totalTokens) {
+            coreEndTok = totalTokens;
+        }
+        uint64_t cumTok = 0ULL;
+        for (uint32_t bN2Idx = 0; bN2Idx < constInfo.batchSize * constInfo.kvHeadNum; bN2Idx++) {
+            uint32_t bIdx = bN2Idx / constInfo.kvHeadNum;
+            uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
+            if (actBatchS1 == 0U) {
+                continue;
+            }
+            uint64_t batchTok = static_cast<uint64_t>(actBatchS1);
+            if (cumTok + batchTok > coreStartTok && cumTok < coreEndTok) {
+                uint64_t firstOff = (coreStartTok <= cumTok) ? 0ULL : (coreStartTok - cumTok);
+                uint64_t lastOff = coreEndTok - 1ULL - cumTok;
+                if (lastOff >= batchTok) {
+                    lastOff = batchTok - 1ULL;
                 }
-                if (firstIdx <= lastIdx) {
+                if (firstOff <= lastOff) {
                     if (!hasWork) {
                         startBN2 = bN2Idx;
-                        startGS1 = static_cast<uint32_t>(firstIdx);
+                        startGS1 = static_cast<uint32_t>(firstOff);
                         hasWork = true;
                     }
                     endBN2 = bN2Idx;
-                    endGS1 = static_cast<uint32_t>(lastIdx);
+                    endGS1 = static_cast<uint32_t>(lastOff);
                 }
             }
-            cumW += batchW;
+            cumTok += batchTok;
+            if (cumTok >= coreEndTok) {
+                break;
+            }
         }
-        if (cumW >= coreEndW) {
-            break;
+    } else {
+        const uint64_t coreStartW = (totalWeight * static_cast<uint64_t>(currCoreIdx)) / static_cast<uint64_t>(coreNum);
+        const uint64_t coreEndW =
+            (totalWeight * static_cast<uint64_t>(currCoreIdx + 1U)) / static_cast<uint64_t>(coreNum);
+        if (coreStartW >= coreEndW) {
+            usedCoreNum = currCoreIdx;
+            return;
+        }
+
+        uint64_t cumW = 0ULL;
+        for (uint32_t bN2Idx = 0; bN2Idx < constInfo.batchSize * constInfo.kvHeadNum; bN2Idx++) {
+            uint32_t bIdx = bN2Idx / constInfo.kvHeadNum;
+            uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
+            if (actBatchS1 == 0U) {
+                continue;
+            }
+            uint64_t curKvOri = static_cast<uint64_t>(GetActualSeqLenKV(bIdx));
+            if (constInfo.sparseMode == 3) {
+                int64_t nextTok = static_cast<int64_t>(curKvOri) - static_cast<int64_t>(actBatchS1);
+                int64_t firstSatOffset = static_cast<int64_t>(sparseMaxLen) - (nextTok + 1LL);
+                uint32_t rampEnd = 0U;
+                if (firstSatOffset > 0LL) {
+                    rampEnd = (firstSatOffset >= static_cast<int64_t>(actBatchS1))
+                                  ? actBatchS1
+                                  : static_cast<uint32_t>(firstSatOffset);
+                }
+                for (uint32_t s1GIdx = 0; s1GIdx < rampEnd; s1GIdx++) {
+                    int64_t thr = nextTok + static_cast<int64_t>(s1GIdx) + 1LL;
+                    uint64_t effKv = (thr <= 0LL) ? 0ULL : static_cast<uint64_t>(thr);
+                    uint32_t w = CalcS2SplitNum(effKv);
+                    uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                    if (cumW >= coreStartW && cumW < coreEndW) {
+                        if (!hasWork) {
+                            startBN2 = bN2Idx;
+                            startGS1 = s1GIdx;
+                            hasWork = true;
+                        }
+                        endBN2 = bN2Idx;
+                        endGS1 = s1GIdx;
+                    }
+                    cumW += tokW;
+                    if (cumW >= coreEndW) {
+                        break;
+                    }
+                }
+                if (cumW < coreEndW && rampEnd < actBatchS1) {
+                    uint32_t w = CalcS2SplitNum(sparseMaxLen);
+                    uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                    uint64_t satCount = static_cast<uint64_t>(actBatchS1 - rampEnd);
+                    uint64_t satW = satCount * tokW;
+                    if (cumW + satW > coreStartW && cumW < coreEndW) {
+                        uint64_t firstOff = (coreStartW <= cumW) ? 0ULL : ((coreStartW - cumW + tokW - 1ULL) / tokW);
+                        uint64_t lastOff = (coreEndW - 1ULL - cumW) / tokW;
+                        if (lastOff >= satCount) {
+                            lastOff = satCount - 1ULL;
+                        }
+                        if (firstOff <= lastOff) {
+                            if (!hasWork) {
+                                startBN2 = bN2Idx;
+                                startGS1 = rampEnd + static_cast<uint32_t>(firstOff);
+                                hasWork = true;
+                            }
+                            endBN2 = bN2Idx;
+                            endGS1 = rampEnd + static_cast<uint32_t>(lastOff);
+                        }
+                    }
+                    cumW += satW;
+                }
+            } else {
+                uint64_t effKv = (curKvOri > sparseMaxLen) ? sparseMaxLen : curKvOri;
+                uint32_t w = CalcS2SplitNum(effKv);
+                uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                uint64_t batchW = static_cast<uint64_t>(actBatchS1) * tokW;
+                if (cumW + batchW > coreStartW && cumW < coreEndW) {
+                    // First token idx where cumW + idx * tokW >= coreStartW
+                    uint64_t firstIdx = (coreStartW <= cumW) ? 0ULL : ((coreStartW - cumW + tokW - 1ULL) / tokW);
+                    // Last token idx where cumW + idx * tokW < coreEndW
+                    uint64_t lastIdx = (coreEndW - 1ULL - cumW) / tokW;
+                    if (lastIdx >= static_cast<uint64_t>(actBatchS1)) {
+                        lastIdx = static_cast<uint64_t>(actBatchS1 - 1U);
+                    }
+                    if (firstIdx <= lastIdx) {
+                        if (!hasWork) {
+                            startBN2 = bN2Idx;
+                            startGS1 = static_cast<uint32_t>(firstIdx);
+                            hasWork = true;
+                        }
+                        endBN2 = bN2Idx;
+                        endGS1 = static_cast<uint32_t>(lastIdx);
+                    }
+                }
+                cumW += batchW;
+            }
+            if (cumW >= coreEndW) {
+                break;
+            }
         }
     }
 

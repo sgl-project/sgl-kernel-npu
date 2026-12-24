@@ -149,7 +149,8 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
     const uint32_t dispatch_key = tilingData.baseParams.dispatchKey & 0xffffU;
     const bool isBf16 = (tilingData.baseParams.dispatchKey & (1U << 16)) != 0;
 #if (__CCE_AICORE__ != 310)
-    const bool isNoRope = (tilingData.baseParams.packedKvBytes == kSfaPackedKvNoRopeBytes);
+    const bool isNoRope =
+        IsSameType<DTYPE_KEY, int8_t>::value && (tilingData.baseParams.packedKvBytes == kSfaPackedKvNoRopeBytes);
 #endif
 
 #define SFA_RUN(page, layout, kvLayout, mode, split, dtype)                                                          \
@@ -194,36 +195,29 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
         case 134U:
         case 134U + (1U << 10):
         case 134U + (1U << 14):
-        case 134U + (1U << 10) + (1U << 14):
+        case 134U + (1U << 10) + (1U << 14): {
+            const bool isVTemplate = (dispatch_key & (1U << 10)) != 0;
             if (isBf16) {
-                if (dispatch_key == 134U) {
+                if (!isVTemplate) {
                     SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 0, true);
-                } else if (dispatch_key == 134U + (1U << 10)) {
+                } else if constexpr (IsSameType<DTYPE_KEY, int8_t>::value) {
                     if (isNoRope) {
                         SFA_RUN_NO_ROPE(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 0, true);
                     } else {
                         SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 0, true);
                     }
-                } else if (dispatch_key == 134U + (1U << 14)) {
-                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 1, true);
                 } else {
-                    if (isNoRope) {
-                        SFA_RUN_NO_ROPE(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 1, true);
-                    } else {
-                        SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 1, true);
-                    }
+                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 0, true);
                 }
             } else {
-                if (dispatch_key == 134U)
+                if (!isVTemplate) {
                     SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 0, false);
-                else if (dispatch_key == 134U + (1U << 10))
+                } else {
                     SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 0, false);
-                else if (dispatch_key == 134U + (1U << 14))
-                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 1, false);
-                else
-                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 1, false);
+                }
             }
             break;
+        }
 #else
         SFA_CASE(134U, 1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND);
 #endif
