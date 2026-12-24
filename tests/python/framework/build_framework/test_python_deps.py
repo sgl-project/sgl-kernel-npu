@@ -155,6 +155,9 @@ class PythonDependencyCheckTest(unittest.TestCase):
         self.assertIn("installed 0.7.0", message)
         self.assertIn("expected ==0.8.0", message)
         self.assertIn("CANN 9.2.0, arch 3510", message)
+        self.assertIn("Affected operators may fail to load", message)
+        self.assertIn("Required by arch35 *_dsl operators", message)
+        self.assertIn("pip install 'cannbot-dsl==0.8.0'", message)
 
     def test_dep_check_missing_package_respects_warn_if_missing(self):
         with warnings.catch_warnings(record=True) as caught:
@@ -166,7 +169,10 @@ class PythonDependencyCheckTest(unittest.TestCase):
         self.assertEqual(len(issues), 1)
         self.assertEqual(issues[0]["status"], "missing")
         self.assertEqual(len(caught), 1)
-        self.assertIn("not installed, expected ==0.8.0", str(caught[0].message))
+        message = str(caught[0].message)
+        self.assertIn("not installed, expected ==0.8.0", message)
+        self.assertIn("Required by arch35 *_dsl operators", message)
+        self.assertIn("pip install 'cannbot-dsl==0.8.0'", message)
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")

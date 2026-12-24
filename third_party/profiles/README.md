@@ -28,7 +28,7 @@ Example (`cann-9.2.0/python_deps.json`):
       "arch": ["arch35"],
       "check_on_import": true,
       "warn_if_missing": true,
-      "description": "CANNBot-DSL runtime for arch35 *_dsl operators"
+      "description": "Required by arch35 *_dsl operators (attention/indexer DSL backends). Install a compatible version, e.g. pip install 'cannbot-dsl==0.8.0'."
     }
   }
 }
@@ -53,7 +53,7 @@ Each key under `dependencies` is the Python distribution name queried via `impor
 | `arch` | No | `list[string]` | All architectures | Target architectures to which this dependency applies (`"arch22"` for `--arch-version 2201`, `"arch35"` for `--arch-version 3510`). Entries that do not match the build architecture are filtered out at wheel build time so wheels for other architectures do not emit unrelated warnings. Omit to apply to all architectures. |
 | `check_on_import` | No | `boolean` | `true` | Whether to validate this dependency automatically on `import sgl_kernel_npu`. Entries with `false` are skipped on import but still checked by the manual diagnostic command. |
 | `warn_if_missing` | No | `boolean` | `true` | Controls behavior when the package is not installed in the Python environment. If `true`, emit a `UserWarning` when missing or mismatched; if `false`, stay silent when missing and warn only when an installed version violates `spec`. |
-| `description` | No | `string` | `""` | Short human-readable summary appended to the warning message to clarify which operators or features rely on this package. |
+| `description` | No | `string` | `""` | Human-readable detail printed under the package entry in the warning message (e.g., affected operators and recommended installation/upgrade guidance). |
 | `urls` | No | `object` | `null` | Optional architecture-to-URL string mapping (e.g., `{"aarch64": "...", "x86_64": "..."}`) reserved for external/CI installers of non-PyPI wheels. Validated at build time, but omitted from the wheel's `_build_manifest.json`. |
 
 ---

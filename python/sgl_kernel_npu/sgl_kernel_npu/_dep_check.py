@@ -125,7 +125,8 @@ def _format_warning(issues, manifest):
         context_parts.append("arch " + str(arch_version))
     context = " ({})".format(", ".join(context_parts)) if context_parts else ""
     lines = [
-        "sgl_kernel_npu detected Python dependency version mismatch{}:".format(context)
+        "sgl_kernel_npu detected Python dependency mismatch{}.".format(context),
+        "Affected operators may fail to load or raise runtime errors:",
     ]
     for issue in issues:
         detail = (
@@ -133,9 +134,10 @@ def _format_warning(issues, manifest):
             if issue["status"] == "missing"
             else "installed {}, expected {}".format(issue["installed"], issue["spec"])
         )
+        lines.append("  - {}: {}".format(issue["package"], detail))
         description = issue.get("description")
-        suffix = " ({})".format(description) if description else ""
-        lines.append("  - {}: {}{}".format(issue["package"], detail, suffix))
+        if description:
+            lines.append("      {}".format(description))
     return "\n".join(lines)
 
 
