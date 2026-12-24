@@ -67,6 +67,20 @@ MAIN_CASES = [
     ),
     pytest.param(
         {
+            "name": "qkv-three-slices-multi-token-per-core",
+            # batch=97 > 2 * 48 (and > 2 * 40) AIV cores gives numTokensPerCore=3
+            # (33 token groups -> 99 blocks), catching ceil(97 * 3 / 3) == 97
+            # dropping trailing slices on both 40- and 48-AIV chips.
+            "seq_lengths": [49, 48],
+            "lora_indices": [0, 1],
+            "ranks": [16, 32],
+            "out_widths": [1024, 1024, 1024],
+            "max_rank": 32,
+        },
+        id="qkv-three-slices-multi-token-per-core",
+    ),
+    pytest.param(
+        {
             "name": "model-scale-all-ranks",
             "seq_lengths": [16] * 8,
             "lora_indices": [0, 1, 2, 3, 0, 1, 2, 3],
