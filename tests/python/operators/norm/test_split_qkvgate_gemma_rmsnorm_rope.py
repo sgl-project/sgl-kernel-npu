@@ -55,7 +55,17 @@ def test_split_qkvgate_gemma_rmsnorm_rope_production(
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "shape",
-    [(0, 2, 1, 64, 32), (1, 1, 1, 16, 8), (7, 3, 1, 64, 16), (33, 4, 2, 128, 64)],
+    [
+        (0, 2, 1, 64, 32),
+        (1, 1, 1, 16, 8),
+        (7, 3, 1, 64, 16),
+        (33, 4, 2, 128, 64),
+        (257, 4, 1, 128, 128),
+        (257, 4, 4, 128, 128),
+        (128, 16, 16, 256, 256),
+        (257, 4, 2, 8, 8),
+        (128, 8, 1, 256, 64),
+    ],
 )
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
 @pytest.mark.parametrize("weight_dtype", [torch.float16, torch.float32])
@@ -64,13 +74,26 @@ def test_split_qkvgate_gemma_rmsnorm_rope_generalization(
     dtype,
     weight_dtype,
 ):
-    # Cover other GQA ratios, partial rotary widths, mixed weights and empty rows.
+    # Cover GQA/MHA, full/partial RoPE, tail-masked multi-row, small D, and UB fallback.
     from sgl_kernel_npu.operators.norm import split_qkvgate_gemma_rmsnorm_rope
 
     executor = check_accuracy(
         split_qkvgate_gemma_rmsnorm_rope,
         kwargs=generate_test_data(shape, dtype, weight_dtype=weight_dtype),
     )
+    check_performance(executor, enable_perf=False)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("tokens", [17, 257])
+def test_split_qkvgate_gemma_rmsnorm_rope_non_duplicated_neox(tokens):
+    # Ensure independent sin/cos halves are read on both 2D and multi-row paths.
+    from sgl_kernel_npu.operators.norm import split_qkvgate_gemma_rmsnorm_rope
+
+    case = generate_test_data((tokens, 2, 1, 256, 64))
+    case["sin"] = torch.randn_like(case["sin"])
+    case["cos"] = torch.randn_like(case["cos"])
+    executor = check_accuracy(split_qkvgate_gemma_rmsnorm_rope, kwargs=case)
     check_performance(executor, enable_perf=False)
 
 

@@ -73,7 +73,16 @@ def test_split_qkv_rmsnorm_rope_production(
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "shape",
-    [(0, 2, 1, 64, 32), (1, 1, 1, 2, 2), (7, 3, 1, 96, 48), (33, 4, 2, 192, 96)],
+    [
+        (0, 2, 1, 64, 32),
+        (1, 1, 1, 2, 2),
+        (7, 3, 1, 96, 48),
+        (33, 4, 2, 192, 96),
+        (257, 3, 1, 96, 48),
+        (257, 8, 8, 128, 128),
+        (128, 32, 32, 128, 128),
+        (257, 4, 2, 8, 8),
+    ],
 )
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
 @pytest.mark.parametrize("is_neox_style", [False, True])
@@ -84,11 +93,25 @@ def test_split_qkv_rmsnorm_rope_generalization(
     is_neox_style,
     bias,
 ):
-    # Non-power-of-two heads, both rotary pairings, affine bias and empty inputs.
+    # Non-power-of-two heads, MHA, tail-masked multi-row, small head_dim, and bias.
     from sgl_kernel_npu.operators.norm import split_qkv_rmsnorm_rope
 
     case = generate_test_data(shape, dtype, bias=bias, weight_dtype=torch.float32)
     case["is_neox_style"] = is_neox_style
+    executor = check_accuracy(split_qkv_rmsnorm_rope, kwargs=case)
+    check_performance(executor, enable_perf=False)
+
+
+@pytest.mark.extra_checks
+def test_split_qkv_rmsnorm_rope_non_duplicated_neox_and_ignored_bias():
+    # NeoX must read independent sin/cos halves; eps=None must ignore supplied bias.
+    from sgl_kernel_npu.operators.norm import split_qkv_rmsnorm_rope
+
+    case = generate_test_data((257, 4, 1, 128, 64), eps=None)
+    case["sin"] = torch.randn_like(case["sin"])
+    case["cos"] = torch.randn_like(case["cos"])
+    case["q_bias"] = torch.full((128,), 5.0, dtype=case["input"].dtype)
+    case["k_bias"] = torch.full((128,), -3.0, dtype=case["input"].dtype)
     executor = check_accuracy(split_qkv_rmsnorm_rope, kwargs=case)
     check_performance(executor, enable_perf=False)
 
