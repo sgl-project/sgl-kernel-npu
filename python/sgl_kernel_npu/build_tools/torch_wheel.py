@@ -44,7 +44,14 @@ def stage_runtime(vendor, package, source_root=PROJECT_ROOT, arch_version="2201"
 
 
 def build_torch(
-    native_build, arch_version, *, jobs=None, source_root=PROJECT_ROOT, dependencies=()
+    native_build,
+    arch_version,
+    *,
+    jobs=None,
+    source_root=PROJECT_ROOT,
+    dependencies=(),
+    cann_version=None,
+    python_dependencies=None,
 ):
     if native_build.vendor is None:
         raise RuntimeError("Torch requires a built and installed CANN package")
@@ -89,9 +96,35 @@ def build_torch(
         source_root,
         arch_version,
     )
-    from build_tools.third_party import stage_dependencies
+    from build_tools.third_party import (
+        detect_cann_version,
+        resolve_python_dependencies,
+        stage_dependencies,
+    )
 
     third_party = stage_dependencies(dependencies, package)
+    if cann_version is None:
+        cann_version = next(
+            (
+                item.get("cann_version")
+                for item in third_party
+                if item.get("cann_version")
+            ),
+            None,
+        )
+    if cann_version is None:
+        try:
+            cann_version = detect_cann_version()
+        except RuntimeError:
+            cann_version = None
+    if python_dependencies is None:
+        python_dependencies = (
+            resolve_python_dependencies(
+                cann_version, arch_version, source_root=source_root
+            )
+            if cann_version
+            else {}
+        )
     if native_build.cann_operators:
         (package / "_cann/selected-operators.txt").write_text(
             "\n".join(native_build.cann_operators) + "\n"
@@ -115,7 +148,10 @@ def build_torch(
             else []
         ),
         "third_party": third_party,
+        "python_dependencies": python_dependencies,
     }
+    if cann_version:
+        manifest["cann_version"] = cann_version
     (package / "_build_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     run(
         [

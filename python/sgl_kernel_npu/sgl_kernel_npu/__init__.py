@@ -3,14 +3,17 @@ import os
 import pathlib
 from functools import lru_cache, wraps
 
+_manifest_path = pathlib.Path(__file__).resolve().parent / "_build_manifest.json"
+_manifest = (
+    json.loads(_manifest_path.read_text(encoding="utf-8"))
+    if _manifest_path.is_file()
+    else {}
+)
+
 if (pathlib.Path(__file__).parent / "_cann").is_dir():
     # Enable the bundled CANN operators before initializing torch_npu.
     _cann_vendor = (
         pathlib.Path(__file__).resolve().parent / "_cann/vendors/sgl_kernel_npu"
-    )
-    _manifest_path = pathlib.Path(__file__).resolve().parent / "_build_manifest.json"
-    _manifest = (
-        json.loads(_manifest_path.read_text()) if _manifest_path.is_file() else {}
     )
     _vendors = []
     # CPP-only wheels may bundle third-party CANN vendors without a repository-
@@ -55,3 +58,7 @@ if any(
     for dependency in globals().get("_manifest", {}).get("third_party", [])
 ):
     from ._third_party import sgl_cann_recipes_infer  # noqa: F401
+
+from ._dep_check import check_python_dependencies
+
+check_python_dependencies(_manifest)
