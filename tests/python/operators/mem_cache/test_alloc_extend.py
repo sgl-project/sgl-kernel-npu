@@ -206,6 +206,15 @@ ALLOC_EXTEND_CASES = [
     pytest.param(
         [0, 15, 16], [17, 18, 48], [-1, 159, 175], 100, 16, id="page-16-mixed"
     ),
+    pytest.param([80], [132], [207], 100, 128, id="ub-offset-overlap"),
+    pytest.param(
+        ([7, 80, 80, 0] * 34)[:135],
+        ([8, 128, 132, 260] * 34)[:135],
+        ([7, 207, 207, -1] * 34)[:135],
+        300,
+        128,
+        id="multi-iter-mixed-lengths",
+    ),
 ]
 
 
