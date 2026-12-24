@@ -125,13 +125,13 @@ jobs:
             ./build.sh -a deepep Ascend950
           "
 
-      # 5b92e13 (develop/main) plus MegaMoE PR #65. Pin the tested tree until it lands.
+      # MegaMoE PR #65 plus 28/32-core dispatch for MegaMHC and V4.1 projections.
       - name: Checkout DeepGEMM-Ascend
         if: matrix.npu_hardware == '950' && matrix.cann_version == '9.3.0'
         uses: actions/checkout@v6
         with:
-          repository: baimangmang3/DeepGEMM-Ascend-public
-          ref: a86a44ca72e266bc5b4ad2605da2b48f22d038b8
+          repository: AkiYangDev/DeepGEMM-Ascend
+          ref: c9e670fb7ff92e1be6aaf1075f301b6ae701d6e5
           path: deepgemm-src
           submodules: true
           persist-credentials: false
