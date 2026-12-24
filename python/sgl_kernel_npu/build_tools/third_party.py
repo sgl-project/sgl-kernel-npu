@@ -428,8 +428,6 @@ def _load_remote(item, root, source_root=PROJECT_ROOT):
             archive_path = downloaded
         with zipfile.ZipFile(archive_path) as archive:
             _extract_binary(archive, directory, stem)
-        if downloaded is not None:
-            downloaded.unlink()
         base = directory
         vendors = base / "vendors"
         if not vendors.is_dir():
@@ -452,8 +450,17 @@ def _load_remote(item, root, source_root=PROJECT_ROOT):
                 raise RuntimeError("Binary archive must contain exactly one Python wheel")
             wheel = wheels[0]
         get_adapter(item["builder"]).inspect_vendor(vendor, item)
+        if downloaded is not None:
+            # Publish the verified download as this build's local archive.
+            os.replace(downloaded, local_archive)
         print("Third-party binary ready: " + item["name"], flush=True)
-        return dict(config=item, vendor=vendor, wheel=wheel, license=license_path)
+        return dict(
+            config=item,
+            vendor=vendor,
+            wheel=wheel,
+            license=license_path,
+            binary=True,
+        )
     except Exception as error:
         shutil.rmtree(directory, ignore_errors=True)
         print(

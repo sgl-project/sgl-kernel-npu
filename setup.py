@@ -184,46 +184,54 @@ def main(argv=None):
         for path in output.glob(f"sgl_kernel_npu-*.{extension}"):
             path.unlink()
 
+    bin_deps = ()
+    if args.bin_deps:
+        if not plan:
+            raise ValueError("--bin_deps requires third-party dependencies to be built")
+        if args.bin_deps == ("all",):
+            bin_deps = True
+        else:
+            available = {item["name"] for item in plan}
+            unknown = [name for name in args.bin_deps if name not in available]
+            if unknown:
+                raise ValueError(
+                    "--bin_deps names not in this build plan: "
+                    + ", ".join(unknown)
+                    + "; available: "
+                    + ", ".join(sorted(available))
+                )
+            bin_deps = frozenset(args.bin_deps)
+
+    dependencies = []
+    if plan:
+        from build_tools.cann import architecture
+        from build_tools.third_party_package import package_dependencies
+
+        hardware = architecture(args.arch_version)["provider"]
+
+        def package_built(results):
+            # Binary downloads keep their verified archive in place.
+            package_dependencies(
+                [result for result in results if not result.get("binary")],
+                hardware,
+                PROJECT_ROOT / "build/third_party",
+            )
+
     if plan and (args.third_party_workers > 1 or args.overlap_native):
         # A native build may now fail before all dependencies have finished.
         prepare_output()
         dependencies, native_build = concurrent_components(
             plan,
             args.third_party_workers,
-            build_dependencies,
+            partial(build_dependencies, bin_deps=bin_deps),
             native if args.overlap_native else None,
         )
+        package_built(dependencies)
     else:
-        dependencies = []
-        if args.bin_deps and not plan:
-            raise ValueError("--bin_deps requires third-party dependencies to be built")
         if plan:
-            from build_tools.cann import architecture
-            from build_tools.third_party_package import package_dependencies
-
-            bin_deps = ()
-            if args.bin_deps == ("all",):
-                bin_deps = True
-            elif args.bin_deps:
-                available = {item["name"] for item in plan}
-                unknown = [name for name in args.bin_deps if name not in available]
-                if unknown:
-                    raise ValueError(
-                        "--bin_deps names not in this build plan: "
-                        + ", ".join(unknown)
-                        + "; available: "
-                        + ", ".join(sorted(available))
-                    )
-                bin_deps = frozenset(args.bin_deps)
-
-            hardware = architecture(args.arch_version)["provider"]
             for item in plan:
                 built = build_dependencies([item], bin_deps=bin_deps)
-                package_dependencies(
-                    built,
-                    hardware,
-                    PROJECT_ROOT / "build/third_party",
-                )
+                package_built(built)
                 dependencies.extend(built)
         prepare_output()
 
