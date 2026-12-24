@@ -100,7 +100,7 @@ out = S @ q + d_cur * (k^T q)
 - 支持 arch 2201 和 arch 3510（`SglFusedLinearReplayssmDecode`，满足下方约束时由 `auto` 自动选中）。
 - 要求 `mixed_qkv`、`a`、`b`、`out` 为 `bfloat16`，`A_log`、`g_cache` 为 `float32`，`dt_bias` 为 `float32` 或 `bfloat16`，`initial_state`、`d_cache`、`k_cache` 为 `float32` 或 `bfloat16` 且 `d_cache`/`k_cache` dtype 一致（`bfloat16` `initial_state` 要求 `bfloat16` ring）。
 - 要求 `H > 0`、`0 < HV <= 256`、`HV % H == 0`、`K in {64, 128}`、`1 <= V <= 128`、`1 <= L <= 32`，所有输入同设备且形状一致；原地更新缓冲（`d_cache`/`k_cache`/`g_cache`/`out`）必须连续，`initial_state` 内层三维 `[HV, V, K]` 必须连续且 `stride(0) >= HV * V * K`。只读输入在非连续时会自动转为连续。
-- 在 arch 2201 上，大 batch BF16 状态 GDN（`B * HV > 2 * num_aiv`）使用 AIC/AIV 混合 Cube+Vector kernel，小 batch BF16 状态 GDN、FP32 状态 GDN 与 KDA 使用纯 AIV Vector kernel；在 arch 3510 上，所有路径均使用纯 AIV Regbase kernel。
+- 在 arch 2201 上，大 batch GDN（`B * HV > 2 * num_aiv`，含 BF16 与 FP32 状态）使用 AIC/AIV 混合 Cube+Vector kernel，小 batch GDN 与 KDA 使用纯 AIV Vector kernel；在 arch 3510 上，所有路径均使用纯 AIV Regbase kernel。
 
 ## triton 后端
 

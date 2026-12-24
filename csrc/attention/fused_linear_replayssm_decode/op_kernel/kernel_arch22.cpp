@@ -24,8 +24,22 @@ extern "C" __global__ __aicore__ void sgl_fused_linear_replayssm_decode(
     GET_TILING_DATA(data, tiling);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     KERNEL_TASK_TYPE(1, KERNEL_TYPE_MIX_AIC_1_2);
+    KERNEL_TASK_TYPE(7, KERNEL_TYPE_MIX_AIC_1_2);
+    KERNEL_TASK_TYPE(8, KERNEL_TYPE_MIX_AIC_1_2);
     TPipe pipe;
-    if (TILING_KEY_IS(6)) {
+    if (TILING_KEY_IS(8)) {
+        __gm__ uint8_t *userWs = GetUserWorkspace(workspace);
+        gdn_replayssm_arch22_detail::FusedLinearReplaySsmDecodeCubeMixKernel<float, bfloat16_t> op(data);
+        op.Init(mixedQkv, a, b, aLog, dtBias, initialState, dCache, kCache, gCache, ssmStateIndices, writePos,
+                forceFlush, out, stateRef, dCacheRef, kCacheRef, gCacheRef, userWs, &pipe);
+        op.Process();
+    } else if (TILING_KEY_IS(7)) {
+        __gm__ uint8_t *userWs = GetUserWorkspace(workspace);
+        gdn_replayssm_arch22_detail::FusedLinearReplaySsmDecodeCubeMixKernel<float, float> op(data);
+        op.Init(mixedQkv, a, b, aLog, dtBias, initialState, dCache, kCache, gCache, ssmStateIndices, writePos,
+                forceFlush, out, stateRef, dCacheRef, kCacheRef, gCacheRef, userWs, &pipe);
+        op.Process();
+    } else if (TILING_KEY_IS(6)) {
         gdn_replayssm_arch22_detail::FusedLinearReplaySsmDecodeKernel<bfloat16_t, bfloat16_t> op(data);
         op.Init(mixedQkv, a, b, aLog, dtBias, initialState, dCache, kCache, gCache, ssmStateIndices, writePos,
                 forceFlush, out, stateRef, dCacheRef, kCacheRef, gCacheRef, &pipe);
@@ -52,7 +66,7 @@ extern "C" __global__ __aicore__ void sgl_fused_linear_replayssm_decode(
         op.Process();
     } else if (TILING_KEY_IS(1)) {
         __gm__ uint8_t *userWs = GetUserWorkspace(workspace);
-        gdn_replayssm_arch22_detail::FusedLinearReplaySsmDecodeCubeMixKernel op(data);
+        gdn_replayssm_arch22_detail::FusedLinearReplaySsmDecodeCubeMixKernel<bfloat16_t, bfloat16_t> op(data);
         op.Init(mixedQkv, a, b, aLog, dtBias, initialState, dCache, kCache, gCache, ssmStateIndices, writePos,
                 forceFlush, out, stateRef, dCacheRef, kCacheRef, gCacheRef, userWs, &pipe);
         op.Process();

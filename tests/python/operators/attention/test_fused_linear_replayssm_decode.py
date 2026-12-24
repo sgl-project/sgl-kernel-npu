@@ -727,21 +727,23 @@ def test_small_v_long_ring_and_cubemix_overflow_wp():
 
     impl, impl_ref = get_test_impls()
     require_distinct_impls(fused_linear_replayssm_decode, impl, impl_ref)
-    std = _tol_for(torch.bfloat16, torch.bfloat16)
 
     cases = [
         # Single-kernel GDN small V <= 16, long ring wp > 16.
-        ((2, 2, 4, 128, 8), 32, 20, False),
+        ((2, 2, 4, 128, 8), 32, 20, False, torch.bfloat16, torch.bfloat16),
         # CubeMix GDN curAlignV == 16 (V=24), long ring wp > 16.
-        ((16, 8, 24, 128, 24), 32, 20, False),
+        ((16, 8, 24, 128, 24), 32, 20, False, torch.bfloat16, torch.bfloat16),
         # CubeMix flush with wp >= L (kPad = 32 for L=16, kPad = 48 for L=32).
-        ((16, 8, 24, 128, 128), 16, 16, True),
-        ((16, 8, 24, 128, 128), 32, 32, True),
+        ((16, 8, 24, 128, 128), 16, 16, True, torch.bfloat16, torch.bfloat16),
+        ((16, 8, 24, 128, 128), 32, 32, True, torch.bfloat16, torch.bfloat16),
+        # CubeMix mixed dtype (tk=8): FP32 state + BF16 ring (non-flush and natural flush).
+        ((16, 8, 24, 128, 128), 16, 7, False, torch.float32, torch.bfloat16),
+        ((16, 8, 24, 128, 128), 16, 15, True, torch.float32, torch.bfloat16),
     ]
-    for shape, cache_len, wp_val, check_state in cases:
+    for shape, cache_len, wp_val, check_state, state_dtype, ring_dtype in cases:
         batch, h, hv, k, v = shape
         A_log, dt_bias, indices, ref_s, ref_d, ref_k, ref_g = generate_test_data(
-            shape, cache_len, False, torch.bfloat16, seed=77
+            shape, cache_len, False, state_dtype, ring_dtype=ring_dtype, seed=77
         )
         torch.manual_seed(78)
         ref_d.normal_(0, 0.1)
@@ -765,10 +767,11 @@ def test_small_v_long_ring_and_cubemix_overflow_wp():
             mq, a, b, A_log, dt_bias, k**-0.5, act_s, act_d, act_k, act_g, act_out,
             indices, wp, use_qk_l2norm_in_kernel=True, is_kda=False, impl=impl,
         )
-        tag = f"B={batch}.V={v}.L={cache_len}.wp={wp_val}"
-        assert_accuracy(act_out, ref_out, std, path=f"{tag}.out")
+        case_std = _tol_for(state_dtype, ring_dtype)
+        tag = f"B={batch}.V={v}.L={cache_len}.wp={wp_val}.{state_dtype}.{ring_dtype}"
+        assert_accuracy(act_out, ref_out, case_std, path=f"{tag}.out")
         if check_state:
-            assert_accuracy(act_s, ref_s, std, path=f"{tag}.state")
+            assert_accuracy(act_s, ref_s, case_std, path=f"{tag}.state")
 
 
 @pytest.mark.extra_checks

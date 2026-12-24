@@ -127,6 +127,15 @@ public:
         evOutDone_[1] = static_cast<event_t>(pipe_->AllocEventID<HardEvent::MTE3_V>());
     }
 
+    __aicore__ inline void DecodeWorkIdx(uint64_t workIdx, uint64_t &iN, uint32_t &iHv) const
+    {
+        const uint64_t groupIdx = workIdx / G_;
+        const uint32_t g = static_cast<uint32_t>(workIdx % G_);
+        const uint32_t iH = static_cast<uint32_t>(groupIdx / B_);
+        iN = groupIdx % B_;
+        iHv = iH * G_ + g;
+    }
+
     __aicore__ inline void Process()
     {
         const uint64_t totalWork = static_cast<uint64_t>(B_) * HV_;
@@ -142,8 +151,9 @@ public:
         PreloadParams();
 
         for (uint64_t workIdx = startIdx; workIdx < endIdx; ++workIdx) {
-            const uint64_t iN = workIdx / HV_;
-            const uint32_t iHv = static_cast<uint32_t>(workIdx % HV_);
+            uint64_t iN = 0ULL;
+            uint32_t iHv = 0U;
+            DecodeWorkIdx(workIdx, iN, iHv);
             const uint32_t iH = iHv / G_;
 
             const int32_t stateIdx = ssmStateIndicesGm_.GetValue(iN);

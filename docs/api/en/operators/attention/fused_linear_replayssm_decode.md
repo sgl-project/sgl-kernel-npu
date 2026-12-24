@@ -100,7 +100,7 @@ out = S @ q + d_cur * (k^T q)
 - Supported on arch 2201 and arch 3510 (`SglFusedLinearReplayssmDecode`, selected by `auto` when the constraints below hold).
 - Requires `mixed_qkv`, `a`, `b`, `out` in `bfloat16`; `A_log`, `g_cache` in `float32`; `dt_bias` in `float32` or `bfloat16`; `initial_state`, `d_cache`, `k_cache` in `float32` or `bfloat16` with matching `d_cache`/`k_cache` dtype (a `bfloat16` `initial_state` requires a `bfloat16` ring).
 - Requires `H > 0`, `0 < HV <= 256`, `HV % H == 0`, `K in {64, 128}`, `1 <= V <= 128`, `1 <= L <= 32`, matching device/shape metadata across all inputs, contiguous in-place buffers (`d_cache`/`k_cache`/`g_cache`/`out`), and `initial_state` contiguous in its inner 3 dims `[HV, V, K]` with `stride(0) >= HV * V * K`. Read-only inputs are made contiguous automatically if needed.
-- On arch 2201, large-batch BF16-state GDN (`B * HV > 2 * num_aiv`) uses an AIC/AIV hybrid Cube+Vector kernel while small-batch BF16-state GDN, FP32-state GDN, and KDA use pure-AIV Vector kernels. On arch 3510, all paths use pure-AIV Regbase kernels.
+- On arch 2201, large-batch GDN (`B * HV > 2 * num_aiv`) uses an AIC/AIV hybrid Cube+Vector kernel while small-batch GDN and KDA use pure-AIV Vector kernels. On arch 3510, all paths use pure-AIV Regbase kernels.
 
 ## triton backend
 

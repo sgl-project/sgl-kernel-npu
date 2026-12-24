@@ -126,6 +126,15 @@ public:
         evOutDone_[1] = static_cast<event_t>(pipe_->AllocEventID<HardEvent::MTE3_V>());
     }
 
+    __aicore__ inline void DecodeWorkIdx(uint64_t workIdx, uint64_t &iN, uint32_t &iHv) const
+    {
+        const uint64_t groupIdx = workIdx / G_;
+        const uint32_t g = static_cast<uint32_t>(workIdx % G_);
+        const uint32_t iH = static_cast<uint32_t>(groupIdx / B_);
+        iN = groupIdx % B_;
+        iHv = iH * G_ + g;
+    }
+
     __aicore__ inline void Process()
     {
         const uint64_t totalWork = static_cast<uint64_t>(B_) * HV_;
@@ -151,8 +160,9 @@ public:
 
             for (uint32_t localIdx = 0U; localIdx < chunkLen; ++localIdx) {
                 const uint64_t workIdx = chunkStart + localIdx;
-                const uint64_t iN = workIdx / HV_;
-                const uint32_t iHv = static_cast<uint32_t>(workIdx % HV_);
+                uint64_t iN = 0ULL;
+                uint32_t iHv = 0U;
+                DecodeWorkIdx(workIdx, iN, iHv);
                 const uint32_t iH = iHv / G_;
 
                 const int32_t stateIdx = ssmStateIndicesGm_.GetValue(iN);
@@ -292,25 +302,29 @@ private:
                                              float *alphaArr)
     {
         const uint32_t chunkAlign = AlignUpU32(chunkLen, 16U);
-        DataCopyParams abParams{1U, static_cast<uint16_t>(chunkLen * sizeof(bfloat16_t)), 0U, 0U};
-        DataCopyPadParams padEmpty;
-        DataCopyPad(aValLocal_, aGm_[chunkStart], abParams, padEmpty);
-        DataCopyPad(bValLocal_, bGm_[chunkStart], abParams, padEmpty);
-        SetFlag<HardEvent::MTE2_V>(evMte2V_);
-
         for (uint32_t k = 0U; k < chunkLen; ++k) {
-            const uint32_t iHv = static_cast<uint32_t>((chunkStart + k) % HV_);
+            uint64_t iN = 0ULL;
+            uint32_t iHv = 0U;
+            DecodeWorkIdx(chunkStart + k, iN, iHv);
+            const uint64_t abOff = iN * HV_ + iHv;
+            aValLocal_.SetValue(k, aGm_.GetValue(abOff));
+            bValLocal_.SetValue(k, bGm_.GetValue(abOff));
             dtTmpUb_.SetValue(k, dtBiasUb_.GetValue(iHv));
             negATmpUb_.SetValue(k, negExpAUb_.GetValue(iHv));
         }
+        for (uint32_t k = chunkLen; k < chunkAlign; ++k) {
+            aValLocal_.SetValue(k, static_cast<bfloat16_t>(0));
+            bValLocal_.SetValue(k, static_cast<bfloat16_t>(0));
+            dtTmpUb_.SetValue(k, 0.0f);
+            negATmpUb_.SetValue(k, 0.0f);
+        }
         SetFlag<HardEvent::S_V>(evSV_);
+        WaitFlag<HardEvent::S_V>(evSV_);
 
-        WaitFlag<HardEvent::MTE2_V>(evMte2V_);
         Cast(aValUb_, aValLocal_, RoundMode::CAST_NONE, chunkAlign);
         Cast(bValUb_, bValLocal_, RoundMode::CAST_NONE, chunkAlign);
         PipeBarrier<PIPE_V>();
 
-        WaitFlag<HardEvent::S_V>(evSV_);
         ReplaySsmArch35Regbase::GdnBatchGatesRegbase(aValUb_, bValUb_, dtTmpUb_, negATmpUb_, gVecUb_, softUb_,
                                                      chunkLen, kSoftplusThreshold);
         SetFlag<HardEvent::V_S>(evVS_);
