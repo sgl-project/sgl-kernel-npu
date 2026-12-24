@@ -58,6 +58,13 @@ def _assert_original_standard(actual, expected):
     )
 
 
+def _assert_decode_accuracy(actual, expected):
+    if actual.dtype == torch.bfloat16:
+        assert_accuracy(actual, expected)
+    else:
+        _assert_original_standard(actual, expected)
+
+
 @pytest.mark.parametrize(
     "shape,has_bias",
     [
@@ -138,3 +145,154 @@ def test_speculative(shape, dtype):
 
     kwargs = generate_data(shape, dtype, True, True)
     _check(causal_conv1d_update, kwargs, shape, original_standard=False)
+
+
+@pytest.mark.parametrize(
+    "indices_list,pad_slot_id",
+    [
+        pytest.param([-1, 0, 2, -1], -1, id="mixed-default-pad-with-slot0"),
+        pytest.param([-1, -1, -1, -1], -1, id="all-default-pad"),
+        pytest.param([999, 0, 3, 999], 999, id="custom-sentinel"),
+        pytest.param([0, 4], -1, id="boundary-slots"),
+        pytest.param(None, -1, id="none-indices"),
+    ],
+)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("non_contiguous_mtp_view", [False, True])
+def test_decode_padding_and_layouts(
+    indices_list, pad_slot_id, dtype, non_contiguous_mtp_view
+):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    batch = len(indices_list) if indices_list is not None else 4
+    dim, width, pool = 1024, 4, 5
+    torch.manual_seed(42)
+    x = torch.randn(batch, dim, dtype=dtype)
+    if non_contiguous_mtp_view:
+        backing = torch.randn(pool, width, dim, dtype=dtype)
+        state = backing[:, -(width - 1) :, :].transpose(1, 2)
+    else:
+        state = torch.randn(pool, width - 1, dim, dtype=dtype).transpose(1, 2)
+    weight = torch.randn(dim, width, dtype=dtype)
+    bias = torch.randn(dim, dtype=dtype)
+    indices = (
+        torch.tensor(indices_list, dtype=torch.int32)
+        if indices_list is not None
+        else None
+    )
+
+    ref_x = x.clone()
+    ref_state = state.clone()
+    orig_last_slot = state[-1].clone()
+    orig_pad_rows = x.clone()
+
+    expected = causal_conv1d_update(
+        ref_x,
+        ref_state,
+        weight,
+        bias=bias,
+        activation="silu",
+        conv_state_indices=indices,
+        pad_slot_id=pad_slot_id,
+        impl="torch_native",
+    )
+    actual = causal_conv1d_update(
+        x,
+        state,
+        weight,
+        bias=bias,
+        activation="silu",
+        conv_state_indices=indices,
+        pad_slot_id=pad_slot_id,
+        impl="triton",
+    )
+
+    # Explicit impl="triton" runs the Triton kernel (in-place on x) rather than PyTorch decode.
+    assert actual.data_ptr() == x.data_ptr()
+    _assert_decode_accuracy(actual, expected)
+    assert_accuracy(
+        state,
+        ref_state,
+        standard={str(state.dtype): AccuracyStandard(0, 0)},
+    )
+    if indices_list is not None and (pool - 1) not in indices_list:
+        assert torch.equal(state[-1], orig_last_slot)
+        assert torch.equal(ref_state[-1], orig_last_slot)
+    if indices_list is not None:
+        for row_idx, slot in enumerate(indices_list):
+            if slot == pad_slot_id:
+                assert torch.equal(actual[row_idx], orig_pad_rows[row_idx])
+                assert torch.equal(expected[row_idx], orig_pad_rows[row_idx])
+
+
+def test_decode_npu_graph_replay():
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    if not hasattr(torch, "npu") or not hasattr(torch.npu, "NPUGraph"):
+        pytest.skip("NPUGraph is unavailable in this environment")
+
+    dim, width, pool = 1024, 4, 6
+    indices_list = [-1, 0, 2, -1]
+    batch = len(indices_list)
+    torch.manual_seed(7)
+
+    backing = torch.randn(pool, width, dim, dtype=torch.bfloat16)
+    state_graph = backing[:, -(width - 1) :, :].transpose(1, 2)
+    x_graph = torch.randn(batch, dim, dtype=torch.bfloat16)
+    weight = torch.randn(dim, width, dtype=torch.bfloat16)
+    bias = torch.randn(dim, dtype=torch.bfloat16)
+    indices = torch.tensor(indices_list, dtype=torch.int32)
+
+    x_init = x_graph.clone()
+    state_init = state_graph.clone()
+
+    # Warmup before capture
+    causal_conv1d_update(
+        x_graph.clone(),
+        state_graph.clone(),
+        weight,
+        bias=bias,
+        activation="silu",
+        conv_state_indices=indices,
+        pad_slot_id=-1,
+        impl="triton",
+    )
+    torch.npu.synchronize()
+
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        out_graph = causal_conv1d_update(
+            x_graph,
+            state_graph,
+            weight,
+            bias=bias,
+            activation="silu",
+            conv_state_indices=indices,
+            pad_slot_id=-1,
+            impl="triton",
+        )
+
+    # Reset inputs and replay once, then verify against eager torch_native.
+    x_graph.copy_(x_init)
+    state_graph.copy_(state_init)
+    graph.replay()
+    torch.npu.synchronize()
+
+    ref_state = state_init.clone()
+    expected = causal_conv1d_update(
+        x_init.clone(),
+        ref_state,
+        weight,
+        bias=bias,
+        activation="silu",
+        conv_state_indices=indices,
+        pad_slot_id=-1,
+        impl="torch_native",
+    )
+    _assert_decode_accuracy(out_graph, expected)
+    assert_accuracy(
+        state_graph,
+        ref_state,
+        standard={str(state_graph.dtype): AccuracyStandard(0, 0)},
+    )
+    assert torch.equal(state_graph[-1], state_init[-1])
