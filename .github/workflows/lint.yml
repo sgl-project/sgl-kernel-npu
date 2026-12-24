@@ -26,3 +26,8 @@ jobs:
         run: |
           uv pip install --system pytest setuptools wheel
           pytest -q tests/python/test_build_targets.py tests/python/test_wheel_contents.py
+
+      - name: OProj AllReduce CPU unit tests
+        run: |
+          uv pip install --system --torch-backend=cpu torch
+          python -m pytest -q tests/python/sgl_kernel_npu/test_o_proj_allreduce_cpu.py
