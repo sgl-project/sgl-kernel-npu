@@ -60,6 +60,7 @@ from .mixed_quant_sparse_flash_mla_metadata_dsl import (
 from .mla_preprocess import mla_preprocess
 from .mla_prolog_v3 import mla_prolog_v3
 from .mlaprolog_v4 import mlaprolog_v4
+from .o_proj_allreduce import OProjAllReduce, o_proj_allreduce, pack_o_proj_weight
 from .paged_attention import flash_attention_qlens, paged_attention, paged_attention_mla
 from .paged_attention_sink_decode import paged_attention_sink_decode
 from .paged_attention_sink_prefill import paged_attention_sink_prefill
@@ -80,6 +81,7 @@ from .sparse_flash_mla_metadata import (
 )
 
 __all__ = [
+    "OProjAllReduce",
     "QSAFIAMaskWorkspace",
     "ada_block_sparse_attention",
     "attention_sinks",
@@ -124,6 +126,8 @@ __all__ = [
     "mla_preprocess",
     "mla_prolog_v3",
     "mlaprolog_v4",
+    "o_proj_allreduce",
+    "pack_o_proj_weight",
     "paged_attention",
     "paged_attention_mla",
     "paged_attention_sink_decode",

@@ -17,6 +17,7 @@
 | [kv_quant_sparse_flash_attention_torch_npu](operators/attention/kv_quant_sparse_flash_attention_torch_npu.md) | `ops-transformer`, `torch_native` |
 | [fused_scatter_copy_sparse_flash_attention_split](operators/attention/fused_scatter_copy_sparse_flash_attention_split.md) | `ascendc`, `torch_native` |
 | [mla_prolog_v3](operators/attention/mla_prolog_v3.md) | `ops-transformer`, `torch_native` |
+| [o_proj_allreduce](operators/attention/o_proj_allreduce.md) | `ascendc`, `torch_native` |
 | [paged_attention](operators/attention/paged_attention.md) | `ascend-transformer-boost`, `torch_native` |
 | [paged_attention_mla](operators/attention/paged_attention_mla.md) | `ascend-transformer-boost`, `torch_native` |
 | [dtype_cast](operators/data_move/dtype_cast.md) | `ops-math`, `torch_native` |
