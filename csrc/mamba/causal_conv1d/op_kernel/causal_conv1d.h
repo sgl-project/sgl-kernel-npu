@@ -171,6 +171,16 @@ protected:
     __aicore__ inline bool HasBias() const;
     __aicore__ inline bool IsUpdateMode() const;
     __aicore__ inline bool IsFnRollingFastPathEnabled() const;
+    __aicore__ inline bool IsFnBlockTiledEligible() const;
+    __aicore__ inline bool IsFnBlockTiledEnabled() const;
+    __aicore__ inline int32_t ComputeFnBlockTileTokens(int32_t baseDim) const;
+    __aicore__ inline void ProcessFnChunkBlockTiled(int32_t seq, int32_t cacheIdx, bool hasInit, int32_t seqStart,
+                                                    int32_t seqLen, int32_t chunkStart, int32_t chunkLen,
+                                                    int32_t channelStart, int32_t baseDim, int32_t dim);
+    __aicore__ inline void WriteBackStateFromGmOrTail(int32_t seq, int32_t cacheIdx, bool hasInit, int32_t seqStart,
+                                                      int32_t chunkStart, int32_t chunkLen, int32_t lastTileLen,
+                                                      AscendC::LocalTensor<T> &inLast, AscendC::LocalTensor<T> &inTmp,
+                                                      int32_t baseDim, int32_t dim);
     __aicore__ inline bool HasExplicitFnTokenSeqRanges() const;
     __aicore__ inline bool IsUpdateSpecDecodingEnabled() const;
 
@@ -184,6 +194,7 @@ protected:
     TEventID stateMte2ToVEvent_;
     TEventID inputMte2ToVEvent_[RING_SLOTS];
     TEventID inputVToMte2Event_;
+    TEventID inputVToMte2Event1_;
     TEventID outMte3ToVEvent_[2];
     TEventID outVToMte3Event_[2];
     TEventID stateWritebackMte3ToVEvent_;
@@ -214,11 +225,79 @@ protected:
     GlobalTensor<T> initStateWorkspaceGm_;
 
     const __gm__ CausalConv1dTilingData *tilingData_{nullptr};
+    int32_t blockTileTokens_{0};
 };
+
+template <CAUSAL_CONV1D_TEMPLATE_ARGS>
+__aicore__ inline int32_t CAUSAL_CONV1D_CLASS::ComputeFnBlockTileTokens(int32_t baseDim) const
+{
+    if (baseDim <= 0) {
+        return 0;
+    }
+    // Total UB = (2*B in + 2*B out) * sizeof(T) + (4 weight + 7 x + 4 acc) * sizeof(float) + 128 * sizeof(float)
+    //          = (8*B + 60) * baseDim + 512 bytes for sizeof(T) == 2 (512 B bank-stagger padding).
+    // Keep strictly below 192 KB (196608 B) arch22 UB with >5 KB headroom.
+    constexpr int64_t kMaxBlockUbBytes = 190976;  // 186.5 KB
+    constexpr int64_t kCalcBytesPerChan = 15 * static_cast<int64_t>(sizeof(float));
+    constexpr int64_t kCalcBankPadBytes = 128 * static_cast<int64_t>(sizeof(float));
+    constexpr int64_t kDmaBytesPerTokenPerChan = 4 * static_cast<int64_t>(sizeof(T));
+    const int64_t maxCalcBytes = static_cast<int64_t>(baseDim) * kCalcBytesPerChan + kCalcBankPadBytes;
+    if (maxCalcBytes >= kMaxBlockUbBytes) {
+        return 0;
+    }
+    const int64_t remBytes = kMaxBlockUbBytes - maxCalcBytes;
+    const int64_t bytesPerToken = static_cast<int64_t>(baseDim) * kDmaBytesPerTokenPerChan;
+    int32_t tileTokens = static_cast<int32_t>(remBytes / bytesPerToken);
+    if (tileTokens > 16) {
+        tileTokens = 16;
+    }
+    // Round down to a multiple of micro-batch size 4 so every full tile runs full subT=4 passes.
+    tileTokens &= ~3;
+    return (tileTokens >= 4) ? tileTokens : 0;
+}
+
+template <CAUSAL_CONV1D_TEMPLATE_ARGS>
+__aicore__ inline bool CAUSAL_CONV1D_CLASS::IsFnBlockTiledEligible() const
+{
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ >= 310
+    return false;
+#else
+    if constexpr (kIsUpdateMode || !kHasCompileTimeWidth || (kTemplateWidth != 4) ||
+                  (kFnExecutionPlan == FN_EXECUTION_PLAN_INVALID) || std::is_same<T, float>::value) {
+        return false;
+    } else {
+        if (tilingData_ == nullptr || HasBias() || tilingData_->hasNumAcceptedTokens != 0) {
+            return false;
+        }
+        const int32_t baseDim = static_cast<int32_t>(tilingData_->baseDim);
+        const int32_t dim = static_cast<int32_t>(tilingData_->dim);
+        return (baseDim > 0) && (baseDim == dim) && ((baseDim & 15) == 0) && (baseDim <= 2048);
+    }
+#endif
+}
+
+template <CAUSAL_CONV1D_TEMPLATE_ARGS>
+__aicore__ inline bool CAUSAL_CONV1D_CLASS::IsFnBlockTiledEnabled() const
+{
+    return (blockTileTokens_ >= 4) && IsFnBlockTiledEligible();
+}
 
 template <CAUSAL_CONV1D_TEMPLATE_ARGS>
 __aicore__ inline void CAUSAL_CONV1D_CLASS::InitSharedBuffersAndEvents()
 {
+    blockTileTokens_ = 0;
+    if (IsFnBlockTiledEligible()) {
+        const int32_t baseDim = static_cast<int32_t>(tilingData_->baseDim);
+        const int32_t tileTokens = ComputeFnBlockTileTokens(baseDim);
+        if (tileTokens >= 4) {
+            blockTileTokens_ = tileTokens;
+            pipe.InitBuffer(inBuf, 2 * tileTokens * baseDim * sizeof(T));
+            pipe.InitBuffer(outBuf, 2 * tileTokens * baseDim * sizeof(T));
+            pipe.InitBuffer(calcBuf, (15 * baseDim + 128) * sizeof(float));
+            AllocEvents();
+            return;
+        }
+    }
     pipe.InitBuffer(inBuf, RING_SLOTS * MAX_BLOCK_DIM * sizeof(T));
     pipe.InitBuffer(outBuf, 2 * MAX_BLOCK_DIM * sizeof(T));
     pipe.InitBuffer(calcBuf, (MAX_WIDTH + 4) * MAX_BLOCK_DIM * sizeof(float));
@@ -234,6 +313,7 @@ __aicore__ inline void CAUSAL_CONV1D_CLASS::AllocEvents()
         inputMte2ToVEvent_[i] = GetTPipePtr()->AllocEventID<HardEvent::MTE2_V>();
     }
     inputVToMte2Event_ = GetTPipePtr()->AllocEventID<HardEvent::V_MTE2>();
+    inputVToMte2Event1_ = GetTPipePtr()->AllocEventID<HardEvent::V_MTE2>();
     outMte3ToVEvent_[0] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
     outMte3ToVEvent_[1] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
     outVToMte3Event_[0] = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
@@ -262,6 +342,7 @@ __aicore__ inline void CAUSAL_CONV1D_CLASS::ReleaseEvents()
         GetTPipePtr()->ReleaseEventID<HardEvent::MTE2_V>(inputMte2ToVEvent_[i]);
     }
     GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE2>(inputVToMte2Event_);
+    GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE2>(inputVToMte2Event1_);
     GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_V>(outMte3ToVEvent_[0]);
     GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_V>(outMte3ToVEvent_[1]);
     GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE3>(outVToMte3Event_[0]);
@@ -438,9 +519,8 @@ __aicore__ inline void CAUSAL_CONV1D_CLASS::RunSeq(int32_t start, int32_t len, i
             } else {
                 MulAddDst(accF, tmpF, weightF[j * MAX_BLOCK_DIM], baseDim);
             }
+            PipeBarrier<PIPE_V>();
         }
-
-        PipeBarrier<PIPE_V>();
 
         if (hasActivation) {
             Silu(tmpF, accF, baseDim);
@@ -576,7 +656,6 @@ __aicore__ inline void CAUSAL_CONV1D_CLASS::ComputeFnRollingOutput(int32_t slotC
 
     const bool hasActivation = HasActivation();
     if (hasActivation) {
-        PipeBarrier<PIPE_V>();
         Silu(currF, state0F, baseDim);
     }
 #endif
@@ -684,6 +763,7 @@ __aicore__ inline void CAUSAL_CONV1D_CLASS::RunSeqFnRolling(int32_t start, int32
             }
         }
 
+        PipeBarrier<PIPE_V>();
         AdvanceFnLocalPartials(slotCurr, baseDim);
 
         SetFlag<HardEvent::V_MTE3>(outVToMte3Event_[outSlot]);

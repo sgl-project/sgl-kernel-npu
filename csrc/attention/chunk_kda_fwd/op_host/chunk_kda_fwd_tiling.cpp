@@ -8,11 +8,13 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "../op_kernel/arch22/mixed/chunk_kda_mixed_geometry.h"
 #include "../op_kernel/chunk_kda_fwd_tiling_data.h"
 #include "arch35/chunk_kda_fwd_tiling_impl.h"
 #include "register/op_impl_registry.h"
 #include "tiling/platform/platform_ascendc.h"
 #include <algorithm>
+#include <climits>
 #include <cstring>
 
 namespace optiling {
@@ -120,7 +122,7 @@ static void ComputeChunkKdaFwdTilingData(int64_t batch, int64_t seqlen, int64_t 
     td.prepareAqkFp32Offset = AllocateWorkspace(cursor, matrixBytes);
     td.prepareAkkFp32Offset = AllocateWorkspace(cursor, matrixBytes);
     td.prepareScratchOffset = AlignWorkspace(cursor);
-    const uint64_t solveDepth = safeGate ? KDA_SOLVE_PIPELINE_DEPTH : 1;
+    const uint64_t solveDepth = KDA_SOLVE_PIPELINE_DEPTH;
     const uint64_t solveBytes =
         static_cast<uint64_t>(blockDim) * solveDepth * KDA_SOLVE_SCRATCH_SLOTS * chunkSize * chunkSize * sizeof(float);
     const uint64_t scoreBytes = static_cast<uint64_t>(blockDim) * KDA_SCORE_QUEUE_SLOTS * KDA_SCORE_SCRATCH_PLANES *
@@ -210,7 +212,46 @@ static ge::graphStatus TilingChunkKdaFwd(gert::TilingContext *context)
                                  *store_final_state, *store_gk, *store_w, *store_u, *store_qg, *store_kg, *store_v_new,
                                  *store_h, blockDim, options, betaDataType, td);
     const uint64_t tokenHeads = static_cast<uint64_t>(*batch) * *v_heads * *seqlen;
-    const uint64_t userWorkspace = td.outputScratchOffset + 2 * tokenHeads * *v_dim * sizeof(float);
+    uint64_t userWorkspace = td.outputScratchOffset + 2 * tokenHeads * *v_dim * sizeof(float);
+
+    const uint64_t maxChunks = static_cast<uint64_t>(*seqlen + KdaMixedGeometry::Chunk - 1) / KdaMixedGeometry::Chunk;
+    const uint64_t chunkHeadTasks =
+        isVarLen ? static_cast<uint64_t>(*total_chunks) * static_cast<uint64_t>(*v_heads) : fwdHTaskCount * maxChunks;
+    const bool fitsMixedSchedule =
+        *batch > 0 && *seqlen > 0 && *seq_num > 0 && *total_chunks > 0 &&
+        static_cast<uint64_t>(*batch) * static_cast<uint64_t>(*seqlen) <=
+            static_cast<uint64_t>(INT32_MAX - 2 * KdaMixedGeometry::Chunk) &&
+        chunkHeadTasks <= static_cast<uint64_t>(INT32_MAX) - 8 * static_cast<uint64_t>(blockDim);
+    const bool useMixedArch22 = !isAscend950 && *chunk_size == KdaMixedGeometry::Chunk && *k_dim >= 16 &&
+                                *k_dim <= KdaMixedGeometry::Dim && (*k_dim % 16 == 0) && *v_dim >= 16 &&
+                                *v_dim <= KdaMixedGeometry::Dim && (*v_dim % 16 == 0) && *v_heads <= 128 &&
+                                fitsMixedSchedule;
+    if (useMixedArch22) {
+        const bool precomputeGate = (*use_gate_in_kernel) || (gateDataType != 2) || (*store_gk);
+        const bool extended = precomputeGate || (betaDataType != 0) || (*store_w) || (*store_u) || (*store_qg) ||
+                              (*store_kg) || (*store_v_new) || (*store_h);
+        const uint64_t waves =
+            (chunkHeadTasks + static_cast<uint64_t>(blockDim) * 2 - 1) / (static_cast<uint64_t>(blockDim) * 2);
+        td.useMixedArch22 = true;
+        td.mixedExtended = extended;
+        td.mixedPrecomputedGate = precomputeGate;
+        td.mixedBf16Beta = (betaDataType != 0);
+        td.mixedChunksPerSequence = isVarLen ? *total_chunks : static_cast<int64_t>(maxChunks);
+        td.mixedBatches = KdaMixedGeometry::BatchCount(static_cast<int>(waves));
+        const auto vPlan = KdaMixedGeometry::SelectMixedVPlan(fwdHTaskCount, blockDim, *v_dim);
+        td.mixedVSplits = vPlan.baseVSplits;
+        td.mixedBaseOwners = vPlan.baseOwners;
+        td.mixedTailVSplits = vPlan.tailVSplits;
+        uint64_t mixedWs = AlignWorkspace(
+            KdaMixedGeometry::WorkspaceBytes(chunkHeadTasks, fwdHTaskCount, blockDim, static_cast<uint64_t>(*seq_num)));
+        if (precomputeGate && !(*store_gk)) {
+            const uint64_t gkBytes = tokenHeads * static_cast<uint64_t>(*k_dim) * sizeof(float);
+            td.mixedGatePrefixOffset = static_cast<int64_t>(AllocateWorkspace(mixedWs, gkBytes));
+            mixedWs = AlignWorkspace(mixedWs);
+        }
+        userWorkspace = mixedWs;
+    }
+
     auto *workspace = context->GetWorkspaceSizes(1);
     auto *raw = context->GetRawTilingData();
     if (!workspace || !raw || raw->GetCapacity() < sizeof(td)) return ge::GRAPH_FAILED;

@@ -103,7 +103,7 @@ using namespace AscendC;
 #endif
 
 template <int flash_decode, int page_attention, int layout_t, int kv_layout_t, int template_mode, int split_g,
-          bool is_bf16>
+          bool is_bf16, bool has_rope = true>
 __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR sparseIndices,
                                                GM_ADDR blocktable, GM_ADDR actualSeqLengthsQuery,
                                                GM_ADDR actualSeqLengthsKV, GM_ADDR queryRope, GM_ADDR keyRope,
@@ -126,11 +126,11 @@ __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_AD
 #else
     if constexpr (!is_bf16) {
         SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, half, half, half, flash_decode,
-                    static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t), template_mode);
+                    static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t), template_mode, has_rope);
     } else {  // bf16
         SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t, bfloat16_t,
                     flash_decode, static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t),
-                    template_mode);
+                    template_mode, has_rope);
     }
 #endif
 }
@@ -148,9 +148,16 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
     GET_TILING_DATA(tilingData, tiling);
     const uint32_t dispatch_key = tilingData.baseParams.dispatchKey & 0xffffU;
     const bool isBf16 = (tilingData.baseParams.dispatchKey & (1U << 16)) != 0;
+#if (__CCE_AICORE__ != 310)
+    const bool isNoRope = (tilingData.baseParams.packedKvBytes == kSfaPackedKvNoRopeBytes);
+#endif
 
 #define SFA_RUN(page, layout, kvLayout, mode, split, dtype)                                                          \
     RunSparseFlashAttention<0, page, layout, kvLayout, mode, split, dtype>(                                          \
+        query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope, keyRope, \
+        attentionOut, softmaxMax, softmaxSum, workspace, tiling)
+#define SFA_RUN_NO_ROPE(page, layout, kvLayout, mode, split, dtype)                                                  \
+    RunSparseFlashAttention<0, page, layout, kvLayout, mode, split, dtype, false>(                                   \
         query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope, keyRope, \
         attentionOut, softmaxMax, softmaxSum, workspace, tiling)
 #define SFA_CASE(base, page, layout, kvLayout)                \
@@ -183,10 +190,47 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
         SFA_CASE(0U, 0, SFA_LAYOUT_BSND, SFA_LAYOUT_BSND);
         SFA_CASE(130U, 1, SFA_LAYOUT_BSND, SFA_LAYOUT_PA_BSND);
         SFA_CASE(68U, 0, SFA_LAYOUT_TND, SFA_LAYOUT_TND);
+#if (__CCE_AICORE__ != 310)
+        case 134U:
+        case 134U + (1U << 10):
+        case 134U + (1U << 14):
+        case 134U + (1U << 10) + (1U << 14):
+            if (isBf16) {
+                if (dispatch_key == 134U) {
+                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 0, true);
+                } else if (dispatch_key == 134U + (1U << 10)) {
+                    if (isNoRope) {
+                        SFA_RUN_NO_ROPE(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 0, true);
+                    } else {
+                        SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 0, true);
+                    }
+                } else if (dispatch_key == 134U + (1U << 14)) {
+                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 1, true);
+                } else {
+                    if (isNoRope) {
+                        SFA_RUN_NO_ROPE(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 1, true);
+                    } else {
+                        SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 1, true);
+                    }
+                }
+            } else {
+                if (dispatch_key == 134U)
+                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 0, false);
+                else if (dispatch_key == 134U + (1U << 10))
+                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 0, false);
+                else if (dispatch_key == 134U + (1U << 14))
+                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 0, 1, false);
+                else
+                    SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, 1, 1, false);
+            }
+            break;
+#else
         SFA_CASE(134U, 1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND);
+#endif
         default:
             break;
     }
 #undef SFA_CASE
+#undef SFA_RUN_NO_ROPE
 #undef SFA_RUN
 }
