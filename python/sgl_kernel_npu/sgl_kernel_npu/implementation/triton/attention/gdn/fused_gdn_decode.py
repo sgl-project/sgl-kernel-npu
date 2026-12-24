@@ -11,6 +11,22 @@ def _maybe_contiguous(x):
     return x if x.is_contiguous() else x.contiguous()
 
 
+def _decode_view(x, varlen):
+    """Accept a packed Q/K/V split with dense heads and a gap between tokens."""
+    width = x.size(-2) * x.size(-1)
+    if x.is_contiguous():
+        return x, width
+    step = x.stride(1 if varlen else 0)
+    if (
+        x.stride(-1) == 1
+        and x.stride(-2) == x.size(-1)
+        and step >= width
+        and (not varlen or x.size(0) == 1)
+    ):
+        return x, step
+    return x.contiguous(), width
+
+
 @triton.heuristics(
     {
         "USE_INITIAL_STATE": lambda args: args["h0_source"] is not None,
@@ -36,6 +52,9 @@ def _fused_sigmoid_gating_delta_rule_update_decode_kernel(
     T,
     N,
     NHV,
+    Q_STEP: tl.constexpr,
+    K_STEP: tl.constexpr,
+    V_STEP: tl.constexpr,
     B: tl.constexpr,
     H: tl.constexpr,
     HV: tl.constexpr,
@@ -96,15 +115,15 @@ def _fused_sigmoid_gating_delta_rule_update_decode_kernel(
             b_beta = 1.0 / (1.0 + tl.exp(-b_b))
 
             # q/k are shared across the value dimension; set pointers once.
-            p_q = q + (bos * H + i_h) * K + o_k
-            p_k = k + (bos * H + i_h) * K + o_k
+            p_q = q + bos * Q_STEP + i_h * K + o_k
+            p_k = k + bos * K_STEP + i_h * K + o_k
 
             for i_v in tl.range(0, NV):
                 o_v = i_v * BV + o_base_v
                 mask_v = o_v < V
                 mask_h = mask_v[:, None] & mask_k[None, :]
 
-                p_v = v + (bos * HV + i_hv) * V + o_v
+                p_v = v + bos * V_STEP + i_hv * V + o_v
                 p_o = o + (bos * HV + i_hv) * V + o_v
 
                 if USE_INITIAL_STATE:
@@ -118,9 +137,9 @@ def _fused_sigmoid_gating_delta_rule_update_decode_kernel(
                     )
 
                 for i in tl.range(0, t_len):
-                    b_q = tl.load(p_q + i * H * K, mask=mask_k).to(tl.float32)
-                    b_k = tl.load(p_k + i * H * K, mask=mask_k).to(tl.float32)
-                    b_v = tl.load(p_v + i * HV * V, mask=mask_v).to(tl.float32)
+                    b_q = tl.load(p_q + i * Q_STEP, mask=mask_k).to(tl.float32)
+                    b_k = tl.load(p_k + i * K_STEP, mask=mask_k).to(tl.float32)
+                    b_v = tl.load(p_v + i * V_STEP, mask=mask_v).to(tl.float32)
 
                     if USE_INITIAL_STATE:
                         if idx >= 0:
@@ -172,14 +191,13 @@ def fused_sigmoid_gating_delta_rule_update_decode_npu(
     use_qk_l2norm_in_kernel: bool = False,
     cu_seqlens: Optional[torch.Tensor] = None,
 ):
-    # Decode inputs are already contiguous, so the generic decorator is
-    # skipped in favor of a cheap contiguous check.
+    # The NPU backend splits packed convolution output into token-strided views.
     A_log = _maybe_contiguous(A_log)
     a = _maybe_contiguous(a)
     dt_bias = _maybe_contiguous(dt_bias)
-    q = _maybe_contiguous(q)
-    k = _maybe_contiguous(k)
-    v = _maybe_contiguous(v)
+    q, q_step = _decode_view(q, cu_seqlens is not None)
+    k, k_step = _decode_view(k, cu_seqlens is not None)
+    v, v_step = _decode_view(v, cu_seqlens is not None)
     b = _maybe_contiguous(b)
     initial_state_source = _maybe_contiguous(initial_state_source)
     initial_state_indices = _maybe_contiguous(initial_state_indices)
@@ -252,6 +270,9 @@ def fused_sigmoid_gating_delta_rule_update_decode_npu(
             T=T,
             N=N,
             NHV=NHV,
+            Q_STEP=q_step,
+            K_STEP=k_step,
+            V_STEP=v_step,
             B=B,
             H=H,
             HV=HV,
