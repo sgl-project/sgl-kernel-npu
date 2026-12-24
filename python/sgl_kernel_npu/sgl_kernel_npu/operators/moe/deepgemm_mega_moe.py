@@ -1,6 +1,6 @@
 """Ascend DeepGEMM MegaMoE with caller-owned symmetric buffers."""
 
-from functools import lru_cache
+from functools import cache
 from importlib import import_module
 
 from ..utils.generation import Generation
@@ -10,13 +10,8 @@ _ARCH35 = {Generation.ARCH35}
 _BUFFER = "moe.get_deepgemm_mega_moe_buffer"
 _FORWARD = "moe.deepgemm_mega_moe"
 
-
-@lru_cache(maxsize=None)
-def _provider(name):
-    module = import_module(name)
-    if not hasattr(module, "SymmBuffer") or not hasattr(module, "fp8_fp4_mega_moe"):
-        raise ImportError(f"{name} does not provide the Ascend MegaMoE API")
-    return module
+# Resolve the selected package lazily and reuse it across decode steps.
+_provider = cache(import_module)
 
 
 def _check_buffer(provider, buffer):

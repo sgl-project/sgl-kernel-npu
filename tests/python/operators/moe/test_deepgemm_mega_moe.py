@@ -51,13 +51,13 @@ def test_buffer_and_launch_use_same_provider(providers, impl):
         sentinel.group, 384, 4096, 6, 5120, 2304, base=root, num_shared_experts=1
     )
     args = (sentinel.y, sentinel.gate_up, sentinel.down, view)
-    options = dict(
-        shared_l1_weights=sentinel.shared_up,
-        shared_l2_weights=sentinel.shared_down,
-        shared_routed_post_scale=1.0,
-        low_latency=True,
-        num_ai_cores=20,
-    )
+    options = {
+        "shared_l1_weights": sentinel.shared_up,
+        "shared_l2_weights": sentinel.shared_down,
+        "shared_routed_post_scale": 1.0,
+        "low_latency": True,
+        "num_ai_cores": 20,
+    }
     assert deepgemm_mega_moe(*args, impl=impl, **options) is None
     provider.fp8_fp4_mega_moe.assert_called_once_with(*args, **options)
 
@@ -99,7 +99,10 @@ def test_missing_provider_does_not_fall_back(arch35, providers, monkeypatch):
     providers["deep_gemm_pod"].SymmBuffer.__init__.assert_not_called()
 
 
-def test_incompatible_package_reports_missing_api(arch35, providers):
-    del providers["deep_gemm"].fp8_fp4_mega_moe
-    with pytest.raises(ImportError, match="Ascend MegaMoE API"):
-        make_buffer()
+def test_default_forward_preserves_provider_defaults(arch35, providers):
+    from sgl_kernel_npu.operators.moe import deepgemm_mega_moe
+
+    # Omitting the scale and explicitly passing 1.0 select different kernels.
+    args = (sentinel.y, sentinel.gate_up, sentinel.down, make_buffer())
+    deepgemm_mega_moe(*args)
+    providers["deep_gemm"].fp8_fp4_mega_moe.assert_called_once_with(*args)

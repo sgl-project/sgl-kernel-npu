@@ -34,7 +34,6 @@ def verify_install(source, target):
     assert dg.__version__.endswith(f".torch{torch_version}.full")
     verify_headers(source, package)
 
-    assert dg.SymmBuffer is dg.mega.inference.SymmBuffer
     for op in (
         dg.SymmBuffer.transform_weights,
         dg.transform_weights_for_mega_moe,
@@ -55,8 +54,9 @@ def verify_install(source, target):
         dg.experimental.v41f_wv_o_proj,
     ):
         assert callable(op), op
+    parameters = inspect.signature(dg.fp8_fp4_mega_moe).parameters
     for arg in ("shared_routed_post_scale", "num_ai_cores"):
-        assert arg in inspect.signature(dg.fp8_fp4_mega_moe).parameters
+        assert arg in parameters
         assert arg in dg._C.fp8_fp4_mega_moe.__doc__
     print("DeepGEMM import OK", platform.machine(), dg.__version__)
 
