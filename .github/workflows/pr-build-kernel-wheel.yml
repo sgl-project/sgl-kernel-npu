@@ -11,7 +11,45 @@ on:
         type: string
 
 jobs:
+  prepare-third-party-cache:
+    if: >-
+      github.event_name == 'pull_request' &&
+      (vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' ||
+       github.event.pull_request.head.repo.full_name != github.repository)
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    env:
+      CANN_VERSION: ${{ inputs.cann_version }}
+      NPU_HARDWARE: ${{ inputs.npu_hardware }}
+      EXPECTED_HOST: ${{ inputs.npu_hardware == '950' && 'x86_64' || 'aarch64' }}
+    steps:
+      - name: Checkout cache helper
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download verified third-party bundles on the host runner
+        id: download-third-party
+        uses: ./.github/actions/restore-third-party
+        with:
+          download_only: true
+        continue-on-error: true
+      - name: Pass bundles to the CANN container job
+        if: steps.download-third-party.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-cache-${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ github.sha }}
+          path: .third-party-ci
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   build-kernel-wheel:
+    needs: prepare-third-party-cache
+    if: ${{ always() && !cancelled() }}
     cache-mode: read
     permissions:
       contents: read
@@ -64,12 +102,35 @@ jobs:
           echo "Pull request head repository: ${{ github.event.pull_request.head.repo.full_name || 'none' }}"
           echo "Pull request base repository: ${{ github.repository }}"
           echo "Cross-repository pull request: ${{ github.event.pull_request.head.repo.full_name != github.repository }}"
+      - name: Download host-restored third-party bundles
+        if: env.USE_SHARED_CACHE == 'true'
+        id: download-third-party
+        uses: actions/download-artifact@v4
+        with:
+          name: third-party-cache-${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ github.sha }}
+          path: .third-party-ci
+          merge-multiple: true
+        continue-on-error: true
+      - name: Identify third-party build environment
+        if: env.USE_SHARED_CACHE == 'true'
+        id: cache-environment
+        shell: bash
+        run: |
+          mkdir -p .third-party-ci/bundles
+          python3 .github/scripts/third_party_cache_workflow.py environment
       - name: Restore verified third-party units
         id: restore-third-party
         if: env.USE_SHARED_CACHE == 'true'
-        uses: ./.github/actions/restore-third-party
+        shell: bash
+        run: |
+          test -f .third-party-ci/artifacts.json
+          lock="sha256:$(sha256sum .third-party-ci/artifacts.json | awk '{print $1}')"
+          echo "lock=$lock" >> "$GITHUB_OUTPUT"
+          APPROVED_LOCK="$lock" \
+          BUILD_ENV_ID="${{ steps.cache-environment.outputs.id }}" \
+            python3 .github/scripts/third_party_cache_workflow.py restore
         # Cache availability must not block a PR. The following build step
-        # falls back to a cold third-party build when restore misses or fails.
+        # falls back to a cold third-party build when download or restore fails.
         continue-on-error: true
       - name: Report third-party cache restore result
         # Keep the diagnostic after ordinary failures, but do not prolong a

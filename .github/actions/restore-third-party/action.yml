@@ -5,6 +5,10 @@ inputs:
     description: Digest from this run's producer, only for the independent verification job
     required: false
     default: ''
+  download_only:
+    description: Download all bundles from the verified manifest without requiring CANN
+    required: false
+    default: 'false'
 outputs:
   lock:
     description: Digest of the manifest selected for this build
@@ -17,6 +21,7 @@ runs:
   steps:
     - name: Identify the installed build environment
       id: identity
+      if: inputs.download_only != 'true'
       shell: bash
       run: |
         test ! -e .third-party-ci && test ! -L .third-party-ci || exit 1
@@ -48,13 +53,21 @@ runs:
         fail-on-cache-miss: true
     - name: Select compatible units
       id: plan
+      if: inputs.download_only != 'true'
       shell: bash
       env:
         CANDIDATE_LOCK: ${{ inputs.candidate }}
         BUILD_ENV_ID: ${{ steps.identity.outputs.id }}
       run: python3 .github/scripts/third_party_cache_workflow.py plan
+    - name: Prepare bundle download
+      id: download
+      if: inputs.download_only == 'true'
+      shell: bash
+      run: |
+        mkdir -p .third-party-ci/bundles
+        python3 .github/scripts/third_party_cache_workflow.py download
     - name: Restore each eligible unit
-      if: steps.plan.outputs.transfer == 'true'
+      if: steps.plan.outputs.transfer == 'true' || steps.download.outputs.transfer == 'true'
       uses: ./.third-party-ci/restore-bundles
     - name: Verify units and populate the local cache used by setup.py
       if: steps.plan.outputs.lock != ''
