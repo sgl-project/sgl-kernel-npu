@@ -26,6 +26,7 @@ constexpr uint32_t LONG_SOURCE_MASK = LIServiceVec::LONG_SOURCE_MASK;
 constexpr int32_t INVALID_CACHE_SLOT = static_cast<int32_t>(0x80000000U);
 constexpr uint32_t MISS_KEY_BASE_BITS = 0x40000000U;
 constexpr uint32_t EVICT_CHUNK = 512U;
+static_assert((1U << PACKED_SOURCE_BITS) % EVICT_CHUNK == 0U, "One source tag per eviction chunk");
 constexpr uint32_t EVICT_PAIR_WORDS = EVICT_CHUNK * 2U;
 constexpr uint32_t EVICT_SORT_REPEATS = EVICT_CHUNK / 32U;
 // AscendC compare masks must own an aligned vector-work region.  Keep the
@@ -1488,9 +1489,10 @@ private:
                                   EVICT_CHUNK);
         PipeBarrier<PIPE_V>();
         if (longSource) {
-            // Keep the mature [slot:15 | source_low17] payload and carry
-            // only the missing source high bits in the sort-key tag.
             TagLongEvictSource(key, start, vectorCount);
+            // The eviction sum uses raw scores. Match TagLongIndex on the
+            // four route rows before comparing them with the tagged cutoffs.
+            TagLongEvictSource(scratch, start, ROUTES * EVICT_CHUNK);
         }
         ShiftLeft(slots.ReinterpretCast<uint32_t>(), slots.ReinterpretCast<uint32_t>(), PACKED_SOURCE_BITS,
                   vectorCount);
@@ -1590,6 +1592,12 @@ private:
         Select(key, invalidMask, invalidKey, key, SELMODE::VSEL_TENSOR_TENSOR_MODE, vectorCount);
         PipeBarrier<PIPE_V>();
 
+        if (longSource) {
+            TagLongEvictSource(key, start, vectorCount);
+            // As in Q4, tag the contiguous route rows only after summing.
+            TagLongEvictSource(scratch, start, routeCount * EVICT_CHUNK);
+        }
+
         // Reuse scores[0] as the running max threshold margin.  A nonnegative
         // margin means that at least one route protects this source.
         Adds(scratch, scratch, -thresholds[0], vectorCount);
@@ -1607,9 +1615,6 @@ private:
         ArithProgression<int32_t>(payload.ReinterpretCast<int32_t>(), static_cast<int32_t>(payloadStart), 1,
                                   EVICT_CHUNK);
         PipeBarrier<PIPE_V>();
-        if (longSource) {
-            TagLongEvictSource(key, start, vectorCount);
-        }
         ShiftLeft(slots.ReinterpretCast<uint32_t>(), slots.ReinterpretCast<uint32_t>(), PACKED_SOURCE_BITS,
                   vectorCount);
         PipeBarrier<PIPE_V>();
