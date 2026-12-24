@@ -22,7 +22,7 @@ def generate_data(shape):
     cache[..., :512] = (
         torch.randn(2, 128, 1, 512).to(torch.float8_e4m3fn).view(torch.uint8)
     )
-    cache[..., 512:] = torch.arange(16, dtype=torch.uint8) % 3 + 124
+    cache[..., 512:] = (torch.arange(16, dtype=torch.int32) % 3 + 124).to(torch.uint8)
     indices = (
         torch.arange(topk, dtype=torch.int32)[None, :] + positions[:, None] * 71
     ) % 256
@@ -106,6 +106,47 @@ def test_fused_flash_mla_decode(shape, norm):
             assert not sf[t].any()
         assert out[-2].view(torch.uint8).any()
     check_performance(executor, enable_perf=shape in perf_shape)
+
+
+@pytest.mark.parametrize(
+    "extra_width", [pytest.param(0, id="main-only"), pytest.param(288, id="fp4-extra")]
+)
+def test_fused_flash_mla_decode_dead_rows_and_padding(extra_width):
+    from sgl_kernel_npu.operators.attention import fused_flash_mla_decode
+
+    require_test_impl(fused_flash_mla_decode, get_test_impls()[0])
+    kwargs = generate_data((4, 64, 65, extra_width))
+    indices = kwargs["indices"][:, 0]
+    indices.fill_(-1)
+    indices[:, -1] = 5  # Valid IDs outside the prefix must be ignored.
+    indices[1, 1] = 1
+    indices[3, 1] = 3
+    kwargs["topk_length"].fill_(2)
+    kwargs["positions"] = kwargs["positions"].to(torch.int64)[:, None]
+    live_rows = kwargs["live_rows"].fill_(True)
+    live_rows[3] = False
+    kwargs["live_rows"] = live_rows[:, None]
+    if extra_width:
+        extra_indices = kwargs["extra_indices"][:, :33].contiguous()
+        extra_indices.fill_(-1)
+        extra_indices[:, -1] = 6
+        extra_indices[2, 0] = 2
+        kwargs["extra_indices"] = extra_indices
+        kwargs["extra_topk_length"].fill_(2)
+
+    executor = check_accuracy(
+        fused_flash_mla_decode,
+        kwargs=kwargs,
+        result_transform=_dequantize,
+        standard={"torch.float32": AccuracyStandard(1.1e-3, 1.01 / 8)},
+    )
+    out, sf = executor()
+    # All holes in both prefixes and explicitly dead rows zero both outputs.
+    # A nonempty prefix in either pool alone is sufficient for a live result.
+    for t in range(4):
+        active = t == 1 or (t == 2 and extra_width != 0)
+        assert bool(out[t].view(torch.uint8).any()) == active
+        assert bool(sf[t].any()) == active
 
 
 @pytest.mark.extra_checks

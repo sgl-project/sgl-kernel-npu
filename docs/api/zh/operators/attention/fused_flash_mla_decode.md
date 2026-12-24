@@ -17,7 +17,7 @@ fused_flash_mla_decode(q, k_cache, indices, topk_length, positions, cos_sin_cach
 
 ## 功能说明
 
-按需逐头做 RMS 归一化，对最后 64 维执行交错 RoPE，再对两个池的有效行做稀疏注意力。每个选中行同时作为 K 和 V。Sink 提供一个值为零的额外注意力项。输出做逆 RoPE 并按头分组。每 32 个通道除以 `2^ceil(log2(max(amax, 1e-4)/448))` 后舍入到 E4M3。空行和非活跃行的两个输出均清零。
+按需逐头做 RMS 归一化，对最后 64 维执行交错 RoPE，再对两个池的有效行做稀疏注意力。每个选中行同时作为 K 和 V。Sink 提供一个值为零的额外注意力项。输出做逆 RoPE 并按头分组。每 32 个通道除以 `2^ceil(log2(max(amax, 1e-4)/448))` 后舍入到 E4M3。当两个池的有效前缀中均无有效索引，或该行的 `live_rows` 为 False 时，两个输出均清零。
 
 ## 参数
 
@@ -27,15 +27,15 @@ fused_flash_mla_decode(q, k_cache, indices, topk_length, positions, cos_sin_cach
 | --- | --- | --- |
 | q | BF16 [T,H,512] | 未旋转的 Q，T > 0，H 为 64 或 128，每个 Token 内连续 |
 | k_cache | uint8 / int8 / E4M3 [P,B,1,528] | B > 1。512 字节 E4M3 数据后接 16 个 UE8M0 缩放因子 |
-| indices | int32 [T,K] / [T,1,K] | 物理行号或 -1 空位。K 为 64 的正整数倍 |
+| indices | int32 [T,K] / [T,1,K] | 物理行号或 -1 空位。K > 0，自动用 -1 补齐到 64 的倍数 |
 | topk_length | int32 [T] / [T,1] | 有效前缀长度，范围为 [0,K] |
-| positions | int32 / int64 [T] | 位置索引，范围为 [0,L) |
+| positions | int32 / int64 [T] / [T,1] | 位置索引，范围为 [0,L) |
 | cos_sin_cache | FP32 [L,64] | 前 32 维为余弦，后 32 维为正弦 |
 | softmax_scale | float | QK 分数乘数 |
 | sinks | FP32 [H] | 每头可选分数，默认 None |
 | extra_k_cache | uint8 / int8 / E4M3 [P2,B2,1,528 or 288] | 默认 None。B2 > 1。288 字节行采用 256 字节 E2M1（低半字节在前）和 32 个 E4M3 缩放因子 |
 | extra_indices, extra_topk_length | int32 | 默认 None。形状规则同主池，K 可不同。三个额外池参数同时提供 |
-| live_rows | bool [T] | 活跃掩码，默认 None（全部活跃） |
+| live_rows | bool [T] / [T,1] | False 时清零对应行的两个输出，默认 None |
 | enable_q_norm, rms_norm_eps | bool, float | 默认 False 和 0.0。启用归一化时需提供正 epsilon |
 | n_wv_group | int | G 整除 H，默认 8 |
 | impl | str | `auto` → `flash_mla`, `flash_mla`, `torch_native` |

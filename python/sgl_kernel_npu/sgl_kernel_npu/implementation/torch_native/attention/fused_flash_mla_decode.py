@@ -48,6 +48,7 @@ def fused_flash_mla_decode(
     extra_k_cache,
     extra_indices,
     extra_topk_length,
+    live_rows,
     enable_q_norm,
     rms_norm_eps,
     n_wv_group
@@ -79,6 +80,12 @@ def fused_flash_mla_decode(
         .to(torch.float8_e4m3fn)
     )
     packed = (exponent + 127).to(torch.uint8).view(torch.int16)
+    payload = quant.flatten(-2).view(torch.uint8)
+    dead = ~valid.any(dim=-1)
+    if live_rows is not None:
+        dead = dead | ~live_rows.cpu()
+    payload.masked_fill_(dead[:, None, None], 0)
+    packed.masked_fill_(dead[:, None, None], 0)
     # Match the Ascend provider's MN-major allocation with a 32-byte leading alignment.
     rows, num_groups, cols = packed.shape
     pitch = (rows + 15) // 16 * 16
@@ -89,5 +96,5 @@ def fused_flash_mla_decode(
         dtype=torch.int16,
     )
     sf.copy_(packed)
-    payload = quant.flatten(-2).view(torch.uint8).to(q.device).view(torch.float8_e4m3fn)
+    payload = payload.to(q.device).view(torch.float8_e4m3fn)
     return payload, sf

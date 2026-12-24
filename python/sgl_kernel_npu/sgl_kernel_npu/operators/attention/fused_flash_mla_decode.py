@@ -1,6 +1,7 @@
 """Ascend FlashMLA decode with fused rotary embeddings and packed MXFP8 output."""
 
 import torch
+from torch.nn import functional as F
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
@@ -25,6 +26,7 @@ def _decode(
     extra_k_cache,
     extra_indices,
     extra_topk_length,
+    live_rows,
     enable_q_norm,
     rms_norm_eps,
     n_wv_group,
@@ -35,13 +37,14 @@ def _decode(
     if _flash_fn is None:
         try:
             from flash_mla import fused_norm_rope_attn_rope_cast
-        except ImportError as exc:
+
+            _flash_fn = fused_norm_rope_attn_rope_cast.decode
+        except (ImportError, AttributeError) as exc:
             raise ImportError(
                 "Install FlashMLA built for Ascend with fused decode support"
             ) from exc
-        _flash_fn = fused_norm_rope_attn_rope_cast.decode
 
-    out_fp8, out_sf, _ = _flash_fn(
+    out_fp8, out_sf, lse = _flash_fn(
         enable_q_norm=enable_q_norm,
         rms_norm_eps=rms_norm_eps,
         token_positions=positions,
@@ -64,6 +67,13 @@ def _decode(
         extra_indices_in_kvcache=extra_indices,
         extra_topk_length=extra_topk_length,
     )
+    # FlashMLA returns +inf LSE for rows with no valid KV across either pool.
+    # One head is sufficient to detect these rows without scanning the indices.
+    dead = lse[:, 0] == torch.inf
+    if live_rows is not None:
+        dead = dead | ~live_rows
+    out_fp8.view(torch.int8).masked_fill_(dead[:, None, None], 0)
+    out_sf.masked_fill_(dead[:, None, None], 0)
     return out_fp8, out_sf
 
 
@@ -99,20 +109,22 @@ def _check_pool(q, cache, indices, lengths, widths):
         or indices.shape[0] != rows
         or (indices.ndim == 3 and indices.shape[1] != 1)
         or not indices.shape[-1]
-        or indices.shape[-1] % 64
         or indices.dtype != torch.int32
         or indices.device != q.device
     ):
-        raise ValueError(
-            "indices must be int32 [T,K] or [T,1,K], K a positive multiple of 64"
-        )
+        raise ValueError("indices must be int32 [T,K] or [T,1,K] with K > 0")
     if (
         lengths.shape not in ((rows,), (rows, 1))
         or lengths.dtype != torch.int32
         or lengths.device != q.device
     ):
         raise ValueError("topk lengths must be int32 [T] or [T,1]")
-    return indices.reshape(rows, -1).contiguous(), lengths.reshape(rows).contiguous()
+    indices = indices.reshape(rows, -1).contiguous()
+    # The Ascend kernel processes sparse candidates in tiles of 64.
+    padding = (-indices.size(-1)) % 64
+    if padding:
+        indices = F.pad(indices, (0, padding), value=-1)
+    return indices, lengths.reshape(rows).contiguous()
 
 
 @register_operator(_OP)
@@ -138,14 +150,16 @@ def fused_flash_mla_decode(
     """Decode BF16 queries against paged KV. Auto uses the Ascend FlashMLA wheel.
 
     q is unrotated [T,H,512]. Pass physical int32 indices [T,K], valid
-    lengths [T], int32/int64 positions [T] and FP32 [max_pos,64] cos|sin.
-    The optional second pool has independent indices and lengths. Returns
-    grouped E4M3 values and MN-major packed int16 UE8M0 scales.
+    lengths [T], int32/int64 positions [T] or [T,1] and FP32 [max_pos,64]
+    cos|sin. The optional second pool has independent indices and lengths.
+    Returns grouped E4M3 values and MN-major packed int16 UE8M0 scales.
 
     k_cache is uint8/int8/E4M3 [P,B,1,528]. extra_k_cache also accepts
     288-byte FP4 rows. Both pools use int32 indices [T,K] or [T,1,K]
     and int32 topk_length [T] or [T,1] (extra_indices, extra_topk_length
-    for the second pool). sinks is optional FP32 [H], live_rows bool [T].
+    for the second pool). Each index buffer is padded to a multiple of 64
+    with -1. sinks is optional FP32 [H]; live_rows is optional bool [T]
+    or [T,1]. Empty rows and rows marked False in live_rows return zeros.
     softmax_scale is a float applied to QK. enable_q_norm (bool) enables
     per-head RMSNorm with float rms_norm_eps. n_wv_group (int) groups
     output heads. impl is auto, flash_mla or torch_native.
@@ -167,11 +181,11 @@ def fused_flash_mla_decode(
             "n_wv_group must divide H and enabled Q norm requires positive epsilon"
         )
     if (
-        positions.shape != (rows,)
+        positions.shape not in ((rows,), (rows, 1))
         or positions.dtype not in (torch.int32, torch.int64)
         or positions.device != q.device
     ):
-        raise ValueError("positions must be int32 or int64 [T] on the query device")
+        raise ValueError("positions must be int32 or int64 [T] or [T,1]")
     if (
         cos_sin_cache.ndim != 2
         or not cos_sin_cache.shape[0]
@@ -189,38 +203,31 @@ def fused_flash_mla_decode(
     ):
         raise ValueError("sinks must be contiguous FP32 [H]")
     indices, topk_length = _check_pool(q, k_cache, indices, topk_length, (528,))
-    dead = topk_length == 0
     extra = (extra_k_cache, extra_indices, extra_topk_length)
     if any(x is not None for x in extra):
         if any(x is None for x in extra):
             raise ValueError("provide extra cache, indices and lengths together")
         extra_indices, extra_topk_length = _check_pool(q, *extra, (528, 288))
-        dead = dead & (extra_topk_length == 0)
-    if live_rows is not None:
-        if (
-            live_rows.shape != (rows,)
-            or live_rows.device != q.device
-            or live_rows.dtype != torch.bool
-        ):
-            raise ValueError("live_rows must be bool [T]")
-        dead = dead | ~live_rows
-    out_fp8, out_sf = get_impl_by_name(_OP, impl)(
+    if live_rows is not None and (
+        live_rows.shape not in ((rows,), (rows, 1))
+        or live_rows.device != q.device
+        or live_rows.dtype != torch.bool
+    ):
+        raise ValueError("live_rows must be bool [T] or [T,1]")
+    return get_impl_by_name(_OP, impl)(
         q,
         k_cache,
         indices,
         topk_length,
-        positions.to(torch.int32).contiguous(),
+        positions.reshape(rows).to(torch.int32).contiguous(),
         cos_sin_cache,
         softmax_scale=softmax_scale,
         sinks=sinks,
         extra_k_cache=extra_k_cache,
         extra_indices=extra_indices,
         extra_topk_length=extra_topk_length,
+        live_rows=None if live_rows is None else live_rows.reshape(rows),
         enable_q_norm=enable_q_norm,
         rms_norm_eps=rms_norm_eps,
         n_wv_group=n_wv_group,
     )
-    # Empty rows may carry stale exponents. Mask both outputs without a host sync.
-    out_fp8.view(torch.int8).masked_fill_(dead[:, None, None], 0)
-    out_sf.masked_fill_(dead[:, None, None], 0)
-    return out_fp8, out_sf
