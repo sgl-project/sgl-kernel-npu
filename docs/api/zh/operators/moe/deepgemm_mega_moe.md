@@ -63,6 +63,8 @@ A8W4 示例使用连续的 NPU 张量。`E` 为全局专家数，`L` 为本卡�
 
 后端原地写入 `y[T,H]`，返回 `None`。下例需要预先写入 FP8 激活 `x[T,H]`、打包的 int16 缩放因子 `x_sf[T,H/64]`、int64 专家编号 `topk_idx[T,K]` 和 FP32 路由权重 `topk_weights[T,K]`。忽略的路由填 `-1`。低延迟模式下，每卡行数不能超过容量和 4096，每个 token 的有效专家不能重复。传入 `shared_routed_post_scale=1.0` 仍会切换为 Combine 阶段加权。省略该参数时在重新量化前加权。
 
+[当前固定的实现](https://github.com/baimangmang3/DeepGEMM-Ascend-public/blob/a86a44ca72e266bc5b4ad2605da2b48f22d038b8/csrc/jit_kernels/mega_moe.hpp#L38-L55) 在单机 EP8 且 `low_latency=True` 时，28 核设备使用 MTE，默认最多用 20 核。32 核设备需要 URMA V0 和全部 32 核。所有 rank 的模式和核数必须一致。
+
 ## EP8 示例
 
 假设已初始化通信组、准备好权重对和量化输入，并预分配 BF16 输出。服务中应复用缓冲区和转换后的权重。最后一次图回放结束后再同步，依次销毁视图和根缓冲区，最后关闭通信组。后端可能继续在池中保留这块显存。
@@ -97,7 +99,7 @@ finally:
     buf.destroy()
 ```
 
-安装 `sgl-kernel-npu` 和独立 wheel 后，在仓库根目录运行[完整示例](../../../../../tests/python/operators/moe/deepgemm_mega_moe_ep8.py)。脚本构造确定性输入，逐元素检查三种系数下的 BF16 输出。
+安装 `sgl-kernel-npu` 和独立 wheel 后，在仓库根目录运行[完整示例](../../../../../tests/python/operators/moe/deepgemm_mega_moe_ep8.py)。脚本将有效路由数从 1 变到 6，给每个路由位置分配不同的权重，逐元素检查系数为 0、1、1.5 时的 BF16 输出。
 
 ```bash
 torchrun --standalone --nproc-per-node=8 tests/python/operators/moe/deepgemm_mega_moe_ep8.py --impl deep_gemm

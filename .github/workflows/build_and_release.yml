@@ -13,6 +13,7 @@ on:
       - .github/scripts/release_kernel.sh
       - .github/scripts/release_build_resources.py
       - .github/scripts/build_deepgemm.py
+      - .github/scripts/verify_deepgemm.py
       - config.ini
       - build.sh
       - setup.py
@@ -158,42 +159,8 @@ jobs:
           export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:$ASCEND_HOME_PATH/devlib"
           TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 .github/scripts/build_deepgemm.py deepgemm-src output
 
-          # Import from a clean install, outside both source trees.
-          check_dir="$(mktemp -d)"
-          python3 -m pip install --no-deps --target "$check_dir" output/sgl_deepgemm_ascend-*.whl
-          cd "$check_dir"
-          TORCH_DEVICE_BACKEND_AUTOLOAD=1 python3 - <<'PY'
-          import inspect
-          import platform
-          from importlib.metadata import version
-          from pathlib import Path
-
-          import deep_gemm as dg
-          import torch
-
-          package = Path(dg.__file__).parent
-          assert package == Path.cwd() / "deep_gemm"
-          assert dg.__version__ == version("sgl-deepgemm-ascend")
-          assert dg.__version__.endswith(".torch" + torch.__version__.split("+", 1)[0] + ".full")
-          assert dg.SymmBuffer is dg.mega.inference.SymmBuffer
-          assert callable(dg.SymmBuffer.transform_weights)
-          assert callable(dg.transform_weights_for_mega_moe)
-          for op in (
-              dg.mega_mhc, dg.bf16_mega_gate, dg.bf16_gemm_nt, dg.fp8_gemm_nt,
-              dg.fp8_fp4_gemm_nt, dg.m_grouped_fp8_gemm_nt_contiguous, dg.fp8_einsum,
-              dg.transform_sf_into_required_layout, dg.tf32_hc_prenorm_gemm,
-              dg.get_paged_mqa_logits_metadata, dg.fp8_fp4_paged_mqa_logits,
-              dg.get_paged_sparse_mqa_logits_metadata, dg.fp8_fp4_paged_sparse_mqa_logits,
-              dg.experimental.v41f_qkv_lora, dg.experimental.v41f_wv_o_proj,
-          ):
-              assert callable(op), op
-          for kernel in ("mega_mhc", "mega_moe", "mega_gate", "fp8_gemm", "mqa_logits"):
-              assert (package / "include" / "deep_gemm" / f"{kernel}.hpp").is_file()
-          for arg in ("shared_routed_post_scale", "num_ai_cores"):
-              assert arg in inspect.signature(dg.fp8_fp4_mega_moe).parameters
-              assert arg in dg._C.fp8_fp4_mega_moe.__doc__
-          print("DeepGEMM import OK", platform.machine(), dg.__version__)
-          PY
+          TORCH_DEVICE_BACKEND_AUTOLOAD=1 python3 .github/scripts/verify_deepgemm.py \
+            deepgemm-src output/sgl_deepgemm_ascend-*.whl
 
       - name: Pack up packages
         run: |

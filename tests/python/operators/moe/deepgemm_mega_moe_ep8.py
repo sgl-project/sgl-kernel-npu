@@ -47,11 +47,15 @@ def check(buf, impl):
     buf.x[:rows].view(torch.uint8).fill_(0x38)  # E4M3 1.0
     buf.x_sf[:rows].fill_(0x7F7F)
     buf.topk_idx[:rows].copy_(ids)
-    buf.topk_weights[:rows].fill_(0.125)
+    # Distinct binary fractions expose route/weight mismatches without rounding noise.
+    weights = (slots + 1) / 32
+    buf.topk_weights[:rows].copy_(weights.repeat(rows, 1))
     y = torch.empty((rows, h), dtype=torch.bfloat16, device="npu")
 
     # Each expert emits SiLU(1) * 1 rounded to E4M3, exactly 0.75.
     # The shared expert contributes once, independent of the routed scale.
+    # Only the leading active slots contribute, even when the others have weights.
+    routed_weight = weights.cumsum(0)[active - 1]
     for scale in (0.0, 1.0, 1.5):
         deepgemm_mega_moe(
             y,
@@ -63,7 +67,7 @@ def check(buf, impl):
             shared_l2_weights=shared[1],
             shared_routed_post_scale=scale,
         )
-        expected = (0.75 + 0.75 * active * 0.125 * scale).bfloat16()
+        expected = (0.75 + 0.75 * routed_weight * scale).bfloat16()
         torch.testing.assert_close(
             y.cpu(), expected[:, None].expand_as(y), rtol=0, atol=0
         )

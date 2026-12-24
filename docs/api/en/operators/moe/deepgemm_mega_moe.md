@@ -63,6 +63,8 @@ During model loading call `buf.transform_weights(gate_up, down)` once per expert
 
 The provider writes `y[T,H]` in place and returns `None`. For the example below, stage FP8 activations `x[T,H]`, packed int16 scales `x_sf[T,H/64]`, int64 expert IDs `topk_idx[T,K]` and FP32 weights `topk_weights[T,K]`. Use `-1` for ignored routes. Low latency requires unique active experts per token and at most 4096 rows per rank within capacity. Passing `shared_routed_post_scale=1.0` selects weighting at Combine even with unit scale. Omit it for weighting before requantization.
 
+For the [pinned provider](https://github.com/baimangmang3/DeepGEMM-Ascend-public/blob/a86a44ca72e266bc5b4ad2605da2b48f22d038b8/csrc/jit_kernels/mega_moe.hpp#L38-L55), single-host EP8 with `low_latency=True` uses MTE on 28-core devices and defaults to up to 20 cores. On 32-core devices this path requires URMA V0 and all 32 cores. Use the same mode and core count on every rank.
+
 ## EP8 example
 
 Assume an initialized group, weight pairs, quantized inputs and a preallocated BF16 output. In a serving loop reuse the buffer and transformed weights. Synchronize only at teardown after the last graph replay, then destroy views and the root before closing the group. The provider can keep the allocation pooled.
@@ -97,7 +99,7 @@ finally:
     buf.destroy()
 ```
 
-After installing `sgl-kernel-npu` and the standalone wheel, run the [complete example](../../../../../tests/python/operators/moe/deepgemm_mega_moe_ep8.py) from the repository root. It builds deterministic inputs and checks the BF16 output for three scales.
+After installing `sgl-kernel-npu` and the standalone wheel, run the [complete example](../../../../../tests/python/operators/moe/deepgemm_mega_moe_ep8.py) from the repository root. It varies the active route count from one to six, assigns a different weight to each slot and checks the BF16 output at scales 0, 1 and 1.5.
 
 ```bash
 torchrun --standalone --nproc-per-node=8 tests/python/operators/moe/deepgemm_mega_moe_ep8.py --impl deep_gemm
