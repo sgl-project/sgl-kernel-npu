@@ -32,7 +32,7 @@ $$
 
 | Parameter | Type | Shape | Dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- | --- |
-| `x` | `torch.Tensor` | `[..., D]` | `torch.float32`, `torch.float16`, `torch.bfloat16` | Required | At least one dimension with `D > 0`. Triton requires a contiguous NPU tensor. Leading dimensions are merged into rows using `view`. |
+| `x` | `torch.Tensor` | `[..., D]` | `torch.float32`, `torch.float16`, `torch.bfloat16` | Required | At least one dimension with `D > 0`. Triton accepts strided NPU tensors. |
 | `eps` | `float` | — | — | `1e-6` | Stability term added to the sum of squares. Use a finite, nonnegative value; a positive value avoids zero denominators for zero input. |
 | `output_dtype` | `torch.dtype` or `None` | — | `torch.float32`, `torch.float16`, `torch.bfloat16` or — | `None` | None selects x.dtype; otherwise the output is allocated with this dtype. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"` or `"torch_native"`. |
@@ -41,7 +41,7 @@ $$
 | --- | --- | --- | --- | --- |
 | `output` | `torch.Tensor` | `x.shape` | `output_dtype`, defaulting to `x.dtype` | Newly allocated output on the input device. The input is not modified. |
 
-The public entry point does not add contiguous copies. Both implementations require an input compatible with `view(-1, D)`. Triton has a feature-width limit: `D` must not exceed `65536 // x.element_size()` or it raises `RuntimeError`. The limit is based on the input dtype.
+Triton reuses contiguous inputs and copies strided inputs to contiguous storage before merging the leading dimensions. The torch_native backend requires an input compatible with `view(-1, D)`. Triton has a feature-width limit: `D` must not exceed `65536 // x.element_size()` or it raises `RuntimeError`. The limit is based on the input dtype.
 
 ## triton backend
 

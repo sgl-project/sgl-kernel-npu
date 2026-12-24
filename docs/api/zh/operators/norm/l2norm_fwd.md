@@ -32,7 +32,7 @@ $$
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `x` | `torch.Tensor` | `[..., D]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | 至少一维，`D > 0`。Triton 要求连续的 NPU tensor；前面的维度会通过 `view` 合并为行。 |
+| `x` | `torch.Tensor` | `[..., D]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | 至少一维，`D > 0`。Triton 支持非连续的 NPU 张量。 |
 | `eps` | `float` | — | — | `1e-6` | 加入平方和的稳定项，建议有限且非负；零输入应使用正数以避免零分母。 |
 | `output_dtype` | `torch.dtype` 或 `None` | — | `torch.float32`、`torch.float16`、`torch.bfloat16` 或 — | `None` | 为 None 时使用 x.dtype，否则按指定 dtype 分配输出。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
@@ -41,7 +41,7 @@ $$
 | --- | --- | --- | --- | --- |
 | `output` | `torch.Tensor` | `x.shape` | `output_dtype`，默认 `x.dtype` | 新建输出，与输入位于同一设备，不修改输入。 |
 
-公共入口不添加连续化；两个实现都需要输入可按 `view(-1, D)` 整理。Triton 存在特征宽度限制：`D` 不能超过 `65536 // x.element_size()`，超过时抛出 `RuntimeError`。此限制按输入 dtype 计算。
+Triton 在合并前面的维度前只复制非连续输入，连续输入沿用原存储。torch_native 后端要求输入可按 `view(-1, D)` 整理。Triton 存在特征宽度限制：`D` 不能超过 `65536 // x.element_size()`，超过时抛出 `RuntimeError`。此限制按输入 dtype 计算。
 
 ## triton 后端
 

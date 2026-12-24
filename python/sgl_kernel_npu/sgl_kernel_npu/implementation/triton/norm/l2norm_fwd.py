@@ -65,12 +65,12 @@ def l2norm_fwd(
     x: torch.Tensor, eps: float = 1e-6, output_dtype: Optional[torch.dtype] = None
 ):
     x_shape_og = x.shape
-    x = x.view(-1, x.shape[-1])
+    # Both kernels address rows as (D, 1). Keep contiguous inputs zero-copy.
+    x = x.contiguous().view(-1, x.shape[-1])
     if output_dtype is None:
         y = torch.empty_like(x)
     else:
         y = torch.empty_like(x, dtype=output_dtype)
-    assert y.stride(-1) == 1
     T, D = x.shape[0], x.shape[-1]
     # rstd = torch.empty((T,), dtype=torch.float32, device=x.device)
     # Less than 64KB per feature: enqueue fused kernel
