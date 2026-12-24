@@ -7,7 +7,7 @@ from sgl_kernel_npu.operators.mem_cache import move_kv_cache_rows, move_mla_kv_c
 
 from tests.python.operators.mem_cache.mem_cache_utils import check_move
 
-perf_shape = [(48, 128, 4, 128, 72)]
+perf_shape = [(48, 128, 4, 128, 72), (15, 128, 1, 256, 72)]
 
 
 @pytest.mark.parametrize("impl", ["auto", "torch_native"])
@@ -94,15 +94,32 @@ def test_page_rows_snapshot(dtype, index_dtype, count, combined):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
 @pytest.mark.parametrize(
-    "count",
+    "shape,count,padding",
     [
-        pytest.param(17, id="tile-tail", marks=pytest.mark.extra_checks),
-        pytest.param(72, id="qwen-serving-b6-d12"),
+        pytest.param(
+            (48, 3, 128, 4, 128), 17, 0, id="tile-tail", marks=pytest.mark.extra_checks
+        ),
+        pytest.param((48, 3, 128, 4, 128), 72, 0, id="qwen-serving-b6-d12"),
+        # Qwen3.5-397B full-attention layers, one local KV head and a small page pool.
+        pytest.param((15, 4, 128, 1, 256), 72, 2, id="qwen35-397b-b6-d12"),
+        pytest.param(
+            (3, 3, 128, 8, 128),
+            17,
+            0,
+            id="two-full-tiles",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            (3, 3, 128, 5, 128),
+            17,
+            0,
+            id="partial-last-tile",
+            marks=pytest.mark.extra_checks,
+        ),
     ],
 )
-def test_mha_qwen_width_across_blocks(dtype, count):
-    # Qwen3-30B-A3B dimensions and six requests * 12 slots; reduced page count.
-    layers, pages, page, heads, dim = 48, 3, 128, 4, 128
+def test_mha_qwen_width_across_blocks(dtype, shape, count, padding):
+    layers, pages, page, heads, dim = shape
     generator = torch.Generator().manual_seed(2026)
     inputs = [
         torch.randint(
@@ -118,6 +135,8 @@ def test_mha_qwen_width_across_blocks(dtype, count):
     source = torch.arange(count, dtype=torch.int64, device="cpu") + page - 1
     target = source.roll(1)
     source[0] = source[1]
+    if padding:
+        source[-padding:] = target[-padding:] = 0
     expected = [value.clone() for value in inputs]
     for value, reference in zip(inputs, expected):
         for src, dst in zip(source.tolist(), target.tolist()):
