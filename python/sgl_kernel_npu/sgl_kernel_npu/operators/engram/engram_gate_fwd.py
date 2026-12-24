@@ -268,4 +268,3 @@ def engram_gate_fwd(
         image_token_mask=image_token_mask,
         inplace=inplace,
     )
-

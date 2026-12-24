@@ -22,6 +22,27 @@ def load_f32(src: T.Ref, mask):
     return S.vld(src)
 
 
+def _select_heads_and_stages(
+    hidden_size: int,
+    x_elem_bytes: int,
+    wv_elem_bytes: int,
+    save_for_backward: bool,
+    has_value_norm: bool,
+) -> tuple[int, int] | None:
+    stats_bytes = 32 * (4 + has_value_norm) if save_for_backward else 32
+    wv_bytes = hidden_size * wv_elem_bytes if has_value_norm else 0
+    v_bytes = hidden_size * 2
+    for heads_per_task in (2, 1):
+        weight_bytes = heads_per_task * hidden_size * 4 + wv_bytes
+        x_bytes = heads_per_task * hidden_size * x_elem_bytes
+        k_bytes = heads_per_task * hidden_size * 2
+        stage_bytes = x_bytes + k_bytes + v_bytes + stats_bytes
+        num_stages = min(3, (_UB_BYTES - weight_bytes) // stage_bytes)
+        if num_stages >= 2:
+            return heads_per_task, num_stages
+    return None
+
+
 def _choose_heads_per_task(
     hidden_size: int,
     x_dtype: T.dtype,
@@ -29,20 +50,18 @@ def _choose_heads_per_task(
     save_for_backward: bool,
     has_value_norm: bool,
 ) -> tuple[int, int]:
-    stats_bytes = 32 * (4 + has_value_norm) if save_for_backward else 32
-    wv_bytes = hidden_size * wv_dtype.bytes if has_value_norm else 0
-    v_bytes = hidden_size * 2
-    for heads_per_task in (2, 1):
-        weight_bytes = heads_per_task * hidden_size * 4 + wv_bytes
-        x_bytes = heads_per_task * hidden_size * x_dtype.bytes
-        k_bytes = heads_per_task * hidden_size * 2
-        stage_bytes = x_bytes + k_bytes + v_bytes + stats_bytes
-        num_stages = min(3, (_UB_BYTES - weight_bytes) // stage_bytes)
-        if num_stages >= 2:
-            return heads_per_task, num_stages
-    raise ValueError(
-        "engram_gate_fwd TileLang kernel cannot fit in UB for the requested shape"
+    selected = _select_heads_and_stages(
+        hidden_size,
+        x_dtype.bytes,
+        wv_dtype.bytes,
+        save_for_backward,
+        has_value_norm,
     )
+    if selected is None:
+        raise ValueError(
+            "engram_gate_fwd TileLang kernel cannot fit in UB for the requested shape"
+        )
+    return selected
 
 
 def can_run_engram_gate_fwd(
@@ -56,8 +75,7 @@ def can_run_engram_gate_fwd(
 ) -> bool:
     """Metadata-only check for the TileLang inference/training kernel."""
     if not all(
-        isinstance(t, torch.Tensor)
-        for t in (hidden_states, kv, weight_xk_fused)
+        isinstance(t, torch.Tensor) for t in (hidden_states, kv, weight_xk_fused)
     ):
         return False
     if weight_value is not None and not isinstance(weight_value, torch.Tensor):
@@ -65,6 +83,15 @@ def can_run_engram_gate_fwd(
     if image_token_mask is not None and not isinstance(image_token_mask, torch.Tensor):
         return False
     if hidden_states.device.type != "npu":
+        return False
+    if (
+        kv.device != hidden_states.device
+        or weight_xk_fused.device != hidden_states.device
+    ):
+        return False
+    if weight_value is not None and weight_value.device != hidden_states.device:
+        return False
+    if image_token_mask is not None and image_token_mask.device != hidden_states.device:
         return False
     if hidden_states.dtype not in (torch.bfloat16, torch.float32):
         return False
@@ -92,7 +119,7 @@ def can_run_engram_gate_fwd(
     if hidden_states.ndim != 3 or kv.ndim != 3:
         return False
     tokens, hc_mult, hidden_size = hidden_states.shape
-    if hc_mult != 4 or hidden_size % 128 != 0:
+    if hc_mult != 4 or hidden_size <= 0 or hidden_size % 128 != 0:
         return False
     if kv.shape != (tokens, hc_mult + 1, hidden_size):
         return False
@@ -103,6 +130,21 @@ def can_run_engram_gate_fwd(
     if image_token_mask is not None and image_token_mask.shape != (tokens,):
         return False
     if save_for_backward and inplace:
+        return False
+    x_elem_bytes = 4 if hidden_states.dtype == torch.float32 else 2
+    wv_elem_bytes = (
+        4 if weight_value is not None and weight_value.dtype == torch.float32 else 2
+    )
+    if (
+        _select_heads_and_stages(
+            hidden_size,
+            x_elem_bytes,
+            wv_elem_bytes,
+            save_for_backward,
+            weight_value is not None,
+        )
+        is None
+    ):
         return False
     return True
 
@@ -227,9 +269,7 @@ def _compile_engram_gate_fwd(
                             dot_acc[acc_id] = zero
                         for chunk_group in T.serial(num_chunks // _NUM_ACCS):
                             for acc_id in T.unroll(_NUM_ACCS, explicit=True):
-                                offset = (
-                                    chunk_group * _NUM_ACCS + acc_id
-                                ) * _VEC_SIZE
+                                offset = (chunk_group * _NUM_ACCS + acc_id) * _VEC_SIZE
                                 x_f32 = load_f32(x_ub[head_id, offset], m32)
                                 k_f32 = load_f32(k_ub[head_id, offset], m32)
                                 weight_f32 = S.vld(weight_ub[head_id, offset])
@@ -243,9 +283,7 @@ def _compile_engram_gate_fwd(
                         sqrsum_k = S.vcadd(
                             S.vadd(sqrsum_k_acc[0], sqrsum_k_acc[1], m32), m32
                         )
-                        raw_dot = S.vcadd(
-                            S.vadd(dot_acc[0], dot_acc[1], m32), m32
-                        )
+                        raw_dot = S.vcadd(S.vadd(dot_acc[0], dot_acc[1], m32), m32)
                         mean_x = S.vadd(
                             S.vmul(sqrsum_x, inv_hidden_vec, m32), eps_vec, m32
                         )
@@ -305,9 +343,7 @@ def _compile_engram_gate_fwd(
                             sqrsum_v_acc[acc_id] = zero
                         for chunk_group in T.serial(num_chunks // _NUM_ACCS):
                             for acc_id in T.unroll(_NUM_ACCS, explicit=True):
-                                offset = (
-                                    chunk_group * _NUM_ACCS + acc_id
-                                ) * _VEC_SIZE
+                                offset = (chunk_group * _NUM_ACCS + acc_id) * _VEC_SIZE
                                 v_f32 = load_f32(v_ub[offset], m32)
                                 S.vmula(sqrsum_v_acc[acc_id], v_f32, v_f32, m32)
                         sqrsum_v = S.vdupv(
@@ -335,9 +371,7 @@ def _compile_engram_gate_fwd(
                             )
                     gates_f32 = S.alloc_local((heads_per_task,), T.float32)
                     for head_id in T.unroll(heads_per_task, explicit=True):
-                        gates_f32[head_id] = S.vld(
-                            gate_ub[head_id], dist="BRC_B32"
-                        )
+                        gates_f32[head_id] = S.vld(gate_ub[head_id], dist="BRC_B32")
                         if has_value_norm:
                             gates_f32[head_id] = S.vmul(
                                 gates_f32[head_id], rstd_v_f32, m32
@@ -349,9 +383,7 @@ def _compile_engram_gate_fwd(
                         if has_value_norm:
                             wv_f32 = load_f32(wv_ub[offset], m32)
                         for head_id in T.unroll(heads_per_task, explicit=True):
-                            out_f32[head_id] = load_f32(
-                                x_ub[head_id, offset], m32
-                            )
+                            out_f32[head_id] = load_f32(x_ub[head_id, offset], m32)
                         for head_id in T.unroll(heads_per_task, explicit=True):
                             if has_value_norm:
                                 S.vmula(
@@ -452,9 +484,7 @@ def _compile_engram_gate_fwd(
                     if has_value_norm and task_head_group == 0:
                         T.copy(
                             rstd_v_ub[:1],
-                            rstd_kv[
-                                token_id, hc_mult : hc_mult + 1
-                            ],
+                            rstd_kv[token_id, hc_mult : hc_mult + 1],
                         )
 
     return tilelang.compile(engram_gate_fwd_kernel_asc, target="ascend")

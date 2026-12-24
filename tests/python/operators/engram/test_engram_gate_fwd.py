@@ -5,7 +5,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
-from tests.python.utils.common import get_test_impls, make_executor, require_test_impl
+from tests.python.utils.common import get_test_impls, require_test_impl
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -61,7 +61,7 @@ def test_engram_gate_fwd(tokens, width, dtype, images):
     )
     check_performance(
         executor,
-        enable_perf=tokens in (8, 128) and width == 5120 and dtype == torch.bfloat16,
+        enable_perf=(tokens, 4, width) in PERF_SHAPES and dtype == torch.bfloat16,
     )
 
 
@@ -131,8 +131,7 @@ def test_engram_gate_fwd_graph_replay(impl):
     from sgl_kernel_npu.operators.utils.tilelang_utils import tilelang_available
 
     if impl == "tilelang" and (
-        get_hardware().generation is not Generation.ARCH35
-        or not tilelang_available()
+        get_hardware().generation is not Generation.ARCH35 or not tilelang_available()
     ):
         pytest.skip("requires TileLang-Ascend on arch35")
     hidden, kv, weight, _, eps, clamp, image_mask = generate_data(
@@ -158,12 +157,46 @@ def test_engram_gate_fwd_graph_replay(impl):
 
 
 @pytest.mark.extra_checks
+def test_engram_gate_fwd_ub_fallback():
+    from sgl_kernel_npu.operators.engram import engram_gate_fwd
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+    from sgl_kernel_npu.operators.utils.tilelang_utils import tilelang_available
+
+    if get_hardware().generation is not Generation.ARCH35 or not tilelang_available():
+        pytest.skip("requires TileLang-Ascend on arch35")
+    from sgl_kernel_npu.implementation.tilelang.engram.engram_gate_fwd import (
+        can_run_engram_gate_fwd,
+    )
+
+    hidden, kv, weight, weight_value, eps, clamp, image_mask = generate_data(
+        1, 16384, torch.bfloat16, value_norm=True
+    )
+    assert not can_run_engram_gate_fwd(
+        hidden,
+        kv,
+        weight,
+        weight_value,
+        image_mask,
+        True,
+        False,
+    )
+    check_accuracy(
+        engram_gate_fwd,
+        args=(hidden, kv, weight, weight_value, eps, clamp),
+        kwargs={
+            "save_for_backward": True,
+            "image_token_mask": image_mask,
+            "inplace": False,
+        },
+        standard=BF16_STANDARD,
+    )
+
+
+@pytest.mark.extra_checks
 def test_engram_gate_fwd_validation():
     from sgl_kernel_npu.operators.engram import engram_gate_fwd
 
-    hidden, kv, weight, _, eps, clamp, _ = generate_data(
-        2, 5120, torch.bfloat16
-    )
+    hidden, kv, weight, _, eps, clamp, _ = generate_data(2, 5120, torch.bfloat16)
     with pytest.raises(ValueError, match="shape"):
         engram_gate_fwd(hidden, kv[:, :4], weight, None, eps, clamp)
     with pytest.raises(ValueError, match="save_for_backward"):

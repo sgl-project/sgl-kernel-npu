@@ -11,7 +11,6 @@ from ...utils.device_utils import device_index_of, get_npu_core_counts
 
 _VEC_SIZE = 64
 _MAX_STAGES = 3
-_MAX_UB_BYTES = 248 * 1024
 
 
 def can_run_fused_weight(

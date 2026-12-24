@@ -93,5 +93,3 @@ def fused_weight(weight_hidden, weight_embed, *, impl="auto"):
     ):
         raise ValueError("fused_weight is inference only")
     return get_impl_by_name("engram.fused_weight", impl)(weight_hidden, weight_embed)
-
-
