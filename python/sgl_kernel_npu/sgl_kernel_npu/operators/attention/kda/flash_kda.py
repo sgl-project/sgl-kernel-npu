@@ -16,6 +16,13 @@ def _load_forward():
     ).flash_kda_inference
 
 
+@lru_cache(maxsize=1)
+def _load_metadata():
+    from ...._third_party.sgl_ops_transformer.ops import flash_kda_metadata
+
+    return flash_kda_metadata
+
+
 @register_impl(
     "attention.kda.flash_kda",
     "auto",
@@ -42,13 +49,11 @@ def _forward(q, *args, **kwargs):
     supported_generations={Generation.ARCH35},
 )
 def _metadata(cu_seqlens=None, seqused=None, **kwargs):
-    from ...._third_party.sgl_ops_transformer.ops import flash_kda_metadata
-
     ref = cu_seqlens if cu_seqlens is not None else seqused
     device = ref.device if ref is not None else torch.npu.current_device()
     # Keep the schedule versioned even when the caller runs under inference_mode.
     with torch.npu.device(device), torch.inference_mode(False):
-        return flash_kda_metadata(cu_seqlens, seqused, **kwargs)
+        return _load_metadata()(cu_seqlens, seqused, **kwargs)
 
 
 @register_operator("attention.kda.flash_kda_metadata")

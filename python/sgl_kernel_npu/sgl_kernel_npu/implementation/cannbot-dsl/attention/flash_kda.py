@@ -8,6 +8,22 @@ from ...._third_party.sgl_ops_transformer.ops.attention.flash_kda.op_dsl.arch35 
 )
 
 
+# Registry callers can omit defaults supplied by the public API.
+_LAUNCH_OPTIONS = frozenset(
+    {
+        "cu_seqlens",
+        "seqused",
+        "output_final_state",
+        "return_intermediate_states",
+        "lower_bound",
+        "scale",
+        "use_qk_l2norm_in_kernel",
+        "use_beta_sigmoid_in_kernel",
+        "allow_neg_eigval",
+    }
+)
+
+
 def _reuse_forward_schedule(metadata, spec, cu_seqlens, seqused, device, core_num):
     # Inference tensors cannot report in-place updates. Do not trust their cache.
     for tensor in (metadata, cu_seqlens, seqused):
@@ -42,7 +58,7 @@ def flash_kda_inference(
     if (
         extra
         or options.get("layout") != "TND"
-        or "seqused" not in options
+        or not _LAUNCH_OPTIONS.issubset(options)
         or not options.get("use_gate_in_kernel")
         or q.is_meta
         or torch.npu.is_current_stream_capturing()

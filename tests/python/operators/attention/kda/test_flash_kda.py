@@ -1,12 +1,14 @@
 """FlashKDA schedule reuse and eager fallback on Arch35."""
 
 from importlib import import_module
+from time import perf_counter
 from unittest.mock import patch
 
 import pytest
 import torch
 
-from tests.python.utils.common import require_test_impl
+from tests.python.utils.common import make_executor, require_test_impl
+from tests.python.utils.performance import check_performance
 
 _DSL = (
     "sgl_kernel_npu._third_party.sgl_ops_transformer.ops."
@@ -14,8 +16,31 @@ _DSL = (
 )
 
 
-@pytest.mark.parametrize("chunks", [False, True])
-@pytest.mark.parametrize("impl,tokens", [("auto", 96), ("cannbot_dsl", 4096)])
+# Profile long prefill without optional checkpoint writes.
+_PERF_SHAPES = [(4096, False)]
+
+
+def _latency_us(fn, repeats=20):
+    # Include host-side length reads and amortize the final synchronization.
+    for _ in range(5):
+        fn()
+    torch.npu.synchronize()
+    start = perf_counter()
+    for _ in range(repeats):
+        fn()
+    torch.npu.synchronize()
+    return (perf_counter() - start) * 1e6 / repeats
+
+
+@pytest.mark.parametrize("chunks", [False, True], ids=["final-only", "checkpoints"])
+@pytest.mark.parametrize(
+    "impl,tokens",
+    [
+        # Split at 65 to exercise a one-token tail after a full 64-token chunk.
+        pytest.param("auto", 96, id="auto-unaligned-65-31"),
+        pytest.param("cannbot_dsl", 4096, id="dsl-long-prefill-4096"),
+    ],
+)
 def test_flash_kda_schedule(impl, tokens, chunks):
     from sgl_kernel_npu.operators.attention.kda import flash_kda, flash_kda_metadata
 
@@ -61,13 +86,31 @@ def test_flash_kda_schedule(impl, tokens, chunks):
                 else:
                     assert states is None
             assert read.call_count == 1
+
+        if (tokens, chunks) in _PERF_SHAPES:
+            args = (q, k, v, g, beta, metadata)
+            executor = make_executor(
+                flash_kda,
+                args,
+                kwargs=options,
+                impl=impl,
+                impl_ref="ops.flash_kda",
+                accuracy_checked=True,
+            )
+            if check_performance(executor, enable_perf=False) is not None:
+                upstream = _latency_us(lambda: ops.flash_kda(*args, **options))
+                cached = _latency_us(executor)
+                print(f"End-to-end us: upstream={upstream:.2f}, cached={cached:.2f}")
+
+        with patch.object(backend, "read_lengths", wraps=backend.read_lengths) as read:
             run(metadata.clone())
-            assert read.call_count == 2
+            assert read.call_count == 1
             cu.add_(0)
             run(metadata)
-            assert read.call_count == 3
+            assert read.call_count == 2
 
 
+@pytest.mark.extra_checks
 def test_flash_kda_metadata_tensor_identity():
     from sgl_kernel_npu.operators.attention.kda import flash_kda_metadata
 
@@ -125,3 +168,45 @@ def test_flash_kda_single_token():
     assert final.dtype == torch.float32
     assert final.shape == (1, 2, 128, 128)
     torch.testing.assert_close(out, torch.full_like(q, 0.5), atol=0.01, rtol=0)
+
+
+def test_flash_kda_recurrence():
+    """Check packed sequences against an independent FP32 delta-rule recurrence."""
+    from sgl_kernel_npu.operators.attention.kda import flash_kda, flash_kda_metadata
+
+    require_test_impl(flash_kda, "auto")
+    offsets = [0, 65, 68]
+    rng = torch.Generator(device="cpu").manual_seed(1216)
+    data = torch.randn(3, 68, 2, 128, device="cpu", generator=rng)
+    q, k = torch.nn.functional.normalize(data[:2], dim=-1).bfloat16()
+    v = data[2].bfloat16()
+    expected = torch.empty_like(v, dtype=torch.float32)
+    states = torch.zeros(2, 2, 128, 128, device="cpu")
+    # Zero gate logits and A_log give exp(-softplus(0)) = 1/2.
+    # Zero beta logits give sigmoid(0) = 1/2. State is [head, value, key].
+    for state, start, end in zip(states, offsets, offsets[1:]):
+        for t in range(start, end):
+            key = k[t].float()
+            state.mul_(0.5)
+            delta = v[t].float() - (state * key[:, None, :]).sum(-1)
+            state.add_(0.5 * delta[:, :, None] * key[:, None, :])
+            expected[t] = (state * q[t].float()[:, None, :]).sum(-1)
+
+    with torch.inference_mode(False):
+        cu = torch.tensor(offsets, device="npu", dtype=torch.int32)
+    metadata = flash_kda_metadata(cu, batch_size=2, nheads_qk=2, nheads_v=2, seqlens=68)
+    out, final, _ = flash_kda(
+        q.to("npu"),
+        k.to("npu"),
+        v.to("npu"),
+        torch.zeros_like(v, device="npu"),
+        torch.zeros(68, 2, device="npu", dtype=torch.float32),
+        metadata,
+        A_log=torch.zeros(2, device="npu", dtype=torch.float32),
+        cu_seqlens=cu,
+        scale=1.0,
+        output_final_state=True,
+        use_qk_l2norm_in_kernel=False,
+    )
+    torch.testing.assert_close(out.cpu().float(), expected, atol=0.003, rtol=0.02)
+    torch.testing.assert_close(final.cpu(), states, atol=0.003, rtol=0.02)
