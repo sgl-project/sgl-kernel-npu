@@ -6,7 +6,7 @@ SGLang-Kernel-NPU provides NPU inference operators for [SGLang](https://github.c
 
 ## Build and install the operator wheel
 
-Use the **repository-root `setup.py`** to build `sgl-kernel-npu`. Start in the repository root on Linux with the CANN development toolkit, a C++17 compiler, CMake 3.20 or newer, and a Python build environment with matching PyTorch and `torch_npu`. The example uses a common toolkit location and targets **arch 2201**. For **arch 3510**, use `--arch-version 3510`.
+Use the **repository-root `setup.py`** to build `sgl-kernel-npu`. Start in the repository root on Linux with the CANN development toolkit, CMake 3.20 or newer, and a Python build environment with matching PyTorch and `torch_npu`. The host compiler must support C++17 for PyTorch versions before 2.14 and C++20 for PyTorch 2.14 or newer. The example uses a common toolkit location and targets **arch 2201**. For **arch 3510**, use `--arch-version 3510`.
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -21,6 +21,23 @@ The default arch 2201 main wheel includes all five operators from the original `
 Prebuilt packages are available on the [releases page](https://github.com/sgl-project/sgl-kernel-npu/releases). Match the archive to your NPU, CPU architecture, CANN, PyTorch and Python versions.
 
 **Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`.
+
+### Speed up wheel builds
+
+By default, `setup.py` builds third-party dependencies one at a time, then compiles native operators. If the host has CPU and memory to spare, replace the `setup.py` command above with this one. You can also use either parallel build option on its own.
+
+```bash
+python3 setup.py --arch-version 2201 -j 16 --third-party-workers 2 --overlap-native
+```
+
+- `--third-party-workers 2` runs up to two third-party builds at once.
+- `--overlap-native` compiles native operators alongside the third-party builds.
+
+This example runs up to three builds at once, **each with its own `-j 16` setting**. On hosts with limited memory, omit both options.
+
+For repeat builds, keep `build/third_party/`. `setup.py` automatically reuses matching, verified third-party artifacts and prints `Third-party cache hit` for each match. `--make-clean` preserves this directory.
+
+GitHub Actions sharing is off by default. Set the repository variable `KERNEL_THIRD_PARTY_CACHE_ENABLED=true` to let the next push to `main` populate the cache. The refresh workflow verifies a wheel before ordinary PR builds and releases can reuse those units. Missing or incompatible units build from source. Set the variable to `false` to disable sharing.
 
 ## Other packages in this repository
 

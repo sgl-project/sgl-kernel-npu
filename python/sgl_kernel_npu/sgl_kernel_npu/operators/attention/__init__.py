@@ -4,8 +4,11 @@ from .ada_block_sparse_attention import ada_block_sparse_attention
 from .attention_sinks import attention_sinks
 from .attention_sinks_prefill import attention_sinks_prefill
 from .attention_update import attention_update
+from .build_ngram_attention_mask import build_ngram_attention_mask
+from .build_qsa_fia_mask import QSAFIAMaskWorkspace, build_qsa_fia_mask
 from .compressor import compressor
 from .compressor_v2 import compressor_v2
+from .copy_qsa_fia_output import copy_qsa_fia_output
 from .fia_prep import fia_prep
 from .flash_decode_bnsd_with_gqa_share_sparse import (
     flash_decode_bnsd_with_gqa_share_sparse,
@@ -26,6 +29,10 @@ from .fused_quant_scatter_copy_sparse_flash_attention_v2 import (
 from .fused_scatter_copy_sparse_flash_attention_split import (
     fused_scatter_copy_sparse_flash_attention_split,
 )
+from .generic_block_sparse_attention import (
+    generic_block_sparse_attention,
+    generic_block_sparse_attention_metadata,
+)
 from .gqa_share_sparse_decode import gqa_share_sparse_decode
 from .kda import chunk_kda_fwd
 from .kv_quant_sparse_attn_sharedkv import kv_quant_sparse_attn_sharedkv
@@ -37,6 +44,10 @@ from .kv_quant_sparse_flash_attention_torch_npu import (
     kv_quant_sparse_flash_attention_torch_npu,
 )
 from .laser_attention import la
+from .looplm_dual_bank_sparse_attention import (
+    build_loop_window_indices,
+    looplm_dual_bank_sparse_attention,
+)
 from .mixed_quant_sparse_flash_mla import mixed_quant_sparse_flash_mla
 from .mixed_quant_sparse_flash_mla_dsl import mixed_quant_sparse_flash_mla_dsl
 from .mixed_quant_sparse_flash_mla_metadata import (
@@ -55,6 +66,7 @@ from .paged_attention_sink_prefill import paged_attention_sink_prefill
 from .paged_mtp_attention import paged_mtp_attention_decode
 from .prepare_copy_sfa_metadata import prepare_copy_sfa_metadata
 from .qsa_prefill import qsa_prefill
+from .qsa_sort_count_groups import qsa_sort_count_groups
 from .qsa_sparse_attention import qsa_sparse_attention
 from .quant_flash_attn import quant_flash_attn
 from .quant_flash_attn_metadata import quant_flash_attn_metadata
@@ -69,13 +81,17 @@ from .sparse_flash_mla_metadata import (
 )
 
 __all__ = [
+    "QSAFIAMaskWorkspace",
     "ada_block_sparse_attention",
     "attention_sinks",
     "attention_sinks_prefill",
     "attention_update",
+    "build_ngram_attention_mask",
+    "build_qsa_fia_mask",
     "chunk_kda_fwd",
     "compressor",
     "compressor_v2",
+    "copy_qsa_fia_output",
     "fia_prep",
     "flash_attention_qlens",
     "flash_decode_bnsd_with_gqa_share_sparse",
@@ -90,6 +106,8 @@ __all__ = [
     "fused_infer_attention_score_v2_get_max_workspace",
     "fused_infer_attention_score_v2_out",
     "fused_quant_scatter_copy_sparse_flash_attention_v2",
+    "generic_block_sparse_attention",
+    "generic_block_sparse_attention_metadata",
     "get_mixed_quant_sparse_flash_mla_metadata_size",
     "get_sparse_flash_mla_metadata_size",
     "gqa_share_sparse_decode",
@@ -97,7 +115,9 @@ __all__ = [
     "kv_quant_sparse_attn_sharedkv_metadata_host",
     "kv_quant_sparse_flash_attention",
     "kv_quant_sparse_flash_attention_torch_npu",
+    "build_loop_window_indices",
     "la",
+    "looplm_dual_bank_sparse_attention",
     "mixed_quant_sparse_flash_mla",
     "mixed_quant_sparse_flash_mla_dsl",
     "mixed_quant_sparse_flash_mla_metadata",
@@ -112,6 +132,7 @@ __all__ = [
     "paged_mtp_attention_decode",
     "prepare_copy_sfa_metadata",
     "qsa_prefill",
+    "qsa_sort_count_groups",
     "qsa_sparse_attention",
     "quant_flash_attn",
     "quant_flash_attn_metadata",

@@ -324,4 +324,6 @@ def kpool_assemble_softmax_rotate_write_cache(
         QUANTIZE_INT8=index_k_cache.dtype == torch.int8,
         QUANTIZE_FP8=index_k_cache.dtype == torch.float8_e4m3fn,
         BLOCK_D=triton.next_power_of_2(INDEX_HEAD_DIM),
+        # Avoid BiShengIR AutoVectorizeV2 fusion failure for the FP8 path.
+        enable_auto_vectorize_v2=False,
     )

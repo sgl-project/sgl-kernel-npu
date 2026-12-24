@@ -190,7 +190,11 @@ CATLASS_DEVICE void DispatchMxGmm1SwigluQuantFunc(
                                          epilogueParams,
                                          profile};
 
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+    MatmulKernel kernel(fusedDeepMoeInfo.aivNum);
+#else
     MatmulKernel kernel;
+#endif
     kernel(params);
 }
 

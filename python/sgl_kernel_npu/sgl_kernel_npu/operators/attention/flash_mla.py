@@ -1,4 +1,4 @@
-"""Non-official CANN 9.2.0 Flash MLA operators backed by ops-transformer."""
+"""Flash MLA operators backed by bundled bindings for CANN 9.2 and 9.3."""
 
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
@@ -12,12 +12,10 @@ _native_fn = None
 @register_impl("attention.flash_mla", "auto", supported_generations={Generation.ARCH35})
 def _auto_impl(*args, **kwargs):
     version = detect_cann_version()
-    if version != "9.2.0":
-        raise RuntimeError(
-            "flash_mla auto supports CANN 9.2.0 only; detected CANN {}".format(version)
-        )
-    return get_impl_by_name("attention.flash_mla", "cann_ops_transformers_cann920")(
-        *args, **kwargs
+    if version.startswith(("9.2.", "9.3.")):
+        return _cann_impl(*args, **kwargs)
+    raise RuntimeError(
+        f"flash_mla auto supports CANN 9.2.x and 9.3.x, detected CANN {version}"
     )
 
 
@@ -72,10 +70,8 @@ def flash_mla(
 ):
     """Compute paged MLA attention.
 
-    auto selects cann_ops_transformers_cann920 on arch35 with CANN 9.2.0.
-
-    This is a non-official operator introduced in CANN 9.2.0.
-    auto raises on other CANN releases; torch_native is not version-gated.
+    On arch35, auto selects the bundled cann_ops_transformers_cann920
+    binding on CANN 9.2.x and 9.3.x.
 
     q (Tensor): [T, N, 576] (TND), [B, S, N, 576] (BSND), or
         [B, N, S, 576] (BNSD), fp16/bf16.
@@ -131,15 +127,11 @@ def flash_mla(
 )
 def _auto_metadata(*args, **kwargs):
     version = detect_cann_version()
-    if version != "9.2.0":
-        raise RuntimeError(
-            "flash_mla_metadata auto supports CANN 9.2.0 only; detected CANN {}".format(
-                version
-            )
-        )
-    return get_impl_by_name(
-        "attention.flash_mla_metadata", "cann_ops_transformers_cann920"
-    )(*args, **kwargs)
+    if version.startswith(("9.2.", "9.3.")):
+        return _cann_metadata(*args, **kwargs)
+    raise RuntimeError(
+        f"flash_mla_metadata auto supports CANN 9.2.x and 9.3.x, detected CANN {version}"
+    )
 
 
 @register_impl(
@@ -176,10 +168,8 @@ def flash_mla_metadata(
 ):
     """Build scheduling metadata.
 
-    auto selects cann_ops_transformers_cann920 on arch35 with CANN 9.2.0.
-
-    This is a non-official operator introduced in CANN 9.2.0.
-    auto raises on other CANN releases.
+    On arch35, auto selects the bundled cann_ops_transformers_cann920
+    binding on CANN 9.2.x and 9.3.x.
 
     cache_seqlens (Tensor): int32 [B], KV lengths.
     num_heads_q/num_heads_kv (int): query/KV head counts.

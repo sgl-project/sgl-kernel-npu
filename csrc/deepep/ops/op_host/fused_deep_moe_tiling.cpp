@@ -336,6 +336,10 @@ static ge::graphStatus FusedDeepMoeTilingFuncImpl(gert::TilingContext *context)
     const gert::StorageShape *gmm1WeightStorageShape = context->GetInputShape(INPUT_GMM1_WEIGHT_INDEX);
     OPS_ERR_IF(gmm1WeightStorageShape == nullptr, OPS_LOG_E(nodeName, "gmm1Weight shape is null."),
                return ge::GRAPH_FAILED);
+    OPS_ERR_IF(gmm1WeightStorageShape->GetOriginShape().GetDimNum() < 3,
+               OPS_LOG_E(nodeName, "gmm1Weight shape dims must be >= 3, but current dim num is %lu.",
+                         gmm1WeightStorageShape->GetOriginShape().GetDimNum()),
+               return ge::GRAPH_FAILED);
     tilingData->disGmmDeqSwigluQuantGmmDeqComInfo.gmm1HLen = gmm1WeightStorageShape->GetOriginShape().GetDim(TWO_DIMS);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint32_t aicNum = ascendcPlatform.GetCoreNumAic();

@@ -6,7 +6,7 @@ SGLang-Kernel-NPU 为 [SGLang](https://github.com/sgl-project/sglang) 提供 NPU
 
 ## 构建并安装算子 wheel
 
-构建 `sgl-kernel-npu` 使用**仓库根目录的 `setup.py`**。在 Linux 上进入仓库根目录，准备 CANN 开发工具包、支持 C++17 的编译器、CMake 3.20 或更新版本，以及已安装配套 PyTorch 和 `torch_npu` 的 Python 构建环境。下例使用常见的 CANN 安装路径，目标为 **arch 2201**。如果 wheel 用于 **arch 3510**，请将构建参数改为 `--arch-version 3510`。
+构建 `sgl-kernel-npu` 使用**仓库根目录的 `setup.py`**。在 Linux 上进入仓库根目录，准备 CANN 开发工具包、CMake 3.20 或更新版本，以及已安装配套 PyTorch 和 `torch_npu` 的 Python 构建环境。PyTorch 低于 2.14 时，Host 编译器须支持 C++17。PyTorch 2.14 或更新版本需要支持 C++20 的 Host 编译器。下例使用常见的 CANN 安装路径，目标为 **arch 2201**。如果 wheel 用于 **arch 3510**，请将构建参数改为 `--arch-version 3510`。
 
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -21,6 +21,23 @@ arch 2201 的默认主 wheel 已包含原 `attentions` 插件的全部五个算�
 预编译包可从[发布页](https://github.com/sgl-project/sgl-kernel-npu/releases)下载。选择时请核对 NPU、CPU 架构，以及 CANN、PyTorch 和 Python 版本。
 
 **旧 kernel 打包方式已弃用。** `bash build.sh -a kernels` 构建旧版 `sgl-kernel-npu` wheel。不带参数运行 `bash build.sh` 默认选择 `all`。该目标在 arch 2201 上会同时构建旧 wheel 和独立包，arch 3510 不支持该目标。在同一 Python 环境安装旧 wheel 会替换已安装的现行 `sgl-kernel-npu` 包。开发新算子请使用仓库根目录的 `setup.py`。旧构建在启用 `BUILD_CATLASS_MODULE=ON` 时仍会编入 `catlass_matmul_basic`。
+
+### 加快 wheel 构建
+
+默认情况下，`setup.py` 逐个构建第三方库，全部完成后再编译仓内算子。如果 CPU 和内存有余量，可将上面的 `setup.py` 命令换成下面这条。两个并行选项也可以单独使用。
+
+```bash
+python3 setup.py --arch-version 2201 -j 16 --third-party-workers 2 --overlap-native
+```
+
+- `--third-party-workers 2` 允许最多两个第三方构建任务同时运行。
+- `--overlap-native` 让仓内算子和第三方库同时编译。
+
+上例最多同时运行三个构建任务，**每个任务都使用 `-j 16`**。内存有限时，建议省略这两个选项，沿用默认构建顺序。
+
+重复构建时，保留 `build/third_party/` 即可。`setup.py` 会自动复用构建配置匹配且校验通过的第三方产物，每命中一项就打印 `Third-party cache hit`。`--make-clean` 会保留这个目录。
+
+GitHub Actions 共享缓存默认关闭。维护者将仓库变量 `KERNEL_THIRD_PARTY_CACHE_ENABLED` 设为 `true` 后，下一次推送到 `main` 时自动生成缓存。更新任务会读回产物、组装并验证 wheel，验证通过后普通 PR 构建和正式发布就能复用。缺失或不兼容的单元会从源码补编。将变量改为 `false` 即可关闭共享。
 
 ## 仓库内的其他独立包
 

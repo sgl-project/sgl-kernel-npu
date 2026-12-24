@@ -51,7 +51,7 @@ foreach(kind IN ITEMS host cce)
     endif()
 endforeach()
 
-target_compile_features(sgl_kernel_npu PRIVATE cxx_std_17)
+sgl_target_torch_standard(sgl_kernel_npu "${torch_version}")
 target_compile_options(sgl_kernel_npu PRIVATE ${torch_flags})
 target_compile_definitions(sgl_kernel_npu PRIVATE ${host_definitions})
 target_include_directories(sgl_kernel_npu PRIVATE

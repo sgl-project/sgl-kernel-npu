@@ -32,7 +32,7 @@ $$
 
 | 参数 | 类型 | Shape | Dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- | --- |
-| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | `H > 0`；Triton 要求连续的 NPU tensor，且 `H` 为 2 的幂。 |
+| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`、`torch.float16`、`torch.bfloat16` | 必填 | `H > 0`；Triton 要求连续的 NPU tensor。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数；可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 类型 | Shape | Dtype | 描述 |
@@ -43,8 +43,9 @@ $$
 
 ## triton 后端
 
-- 使用 `l1_norm_kernel`，按行求和并归一化，写入 FP32 输出。
-- 使用 `tl.arange(0, H)`，需要 2 的幂宽度。
+- 每个 program 按原始行宽直接读取最多 8 行，逐行归一化后连续写回。行宽较大时，每个 program 处理的行数会减少。
+- 逐行求和和除法均使用 FP32。最后一个分块通过掩码跳过无效行。输入为空时直接返回，不启动 kernel。
+- 测试覆盖每个 token 选择 10 个或 13 个专家的场景，验证非 2 次幂行宽的归一化结果。
 
 ## torch_native 后端
 

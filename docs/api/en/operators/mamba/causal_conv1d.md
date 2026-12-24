@@ -52,8 +52,8 @@ capacity per slot. Input layout is token-major.
 | `weight` | `[K,D]` | Contiguous, same dtype as `x`; `K` is 2, 3 or 4. |
 | `conv_states` | `[slots,S,D]` | Contiguous, same dtype as `x`; updated in place. |
 | `bias` | `[D]` or `None` | Optional channel bias with `x.dtype`; default `None`. |
-| `query_start_loc` | `[B+1]` or `None` | Packed sequence boundaries, converted to int64. Required for 2D input; ignored for 3D input. |
-| `cache_indices` | `[B]` or `None` | Sequence-to-slot mapping, converted to int64; defaults to slot `b` for sequence `b`. |
+| `query_start_loc` | `[B+1]` or `None` | Packed sequence boundaries. Required for 2D input; ignored for 3D input. |
+| `cache_indices` | `[B]` or `None` | Sequence-to-slot mapping; defaults to slot `b` for sequence `b`. |
 | `has_initial_state` | `[B]` or `None` | Nonzero after int64 conversion makes prefill read history; defaults to no history. Ignored by update. |
 | `num_accepted_tokens` | `[B]` or `None` | Converted to int32; selects speculative history only for update with `K == 4`. |
 | `activation_mode` | `int`, default `0` | Any nonzero value enables SiLU. |
@@ -70,6 +70,10 @@ sequence boundaries. Indices, boundaries and capacity must be valid, with at
 least `K-1` history rows per live slot. Sequences should use separate cache slots.
 Padded sequences leave state unchanged and output rows uninitialized. The
 default slot mapping does not check `pad_slot_id`.
+
+For packed update, the Ascend C backend reads both index tensors directly when
+they are contiguous 1D int32 tensors. Other inputs follow the existing int64
+conversion.
 
 ## State updates
 
