@@ -45,7 +45,7 @@ def generate_data(shape, with_sinks, norm, prefix):
     if with_sinks:
         dead_rows = torch.zeros(rows, dtype=torch.bool)
         dead_rows[-1] = True  # Padding metadata can suppress an otherwise valid row.
-        kwargs["dead_rows"] = dead_rows
+        kwargs["dead_rows"] = dead_rows[:, None] if prefix else dead_rows
     if prefix:
         lengths = torch.full((rows,), topk, dtype=torch.int32)
         lengths[::2] = topk // 2 + 1
@@ -109,6 +109,8 @@ def test_fused_flash_mla_prefill(shape, with_sinks, norm, prefix):
     assert out.device == kwargs["q"].device
     data = out.view(torch.uint8).cpu()
     scales = sf.cpu()
+    # The all-masked row is not explicitly marked dead, so the provider's
+    # max_logits sentinel must clear both outputs even when sinks are enabled.
     assert not data[-2].any() and not scales[-2].any()
     if with_sinks:
         assert not data[-1].any() and not scales[-1].any()

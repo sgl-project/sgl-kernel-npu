@@ -61,9 +61,8 @@ def _prefill(
         attn_sink=sinks,
         topk_length=topk_length,
     )
-    # Prefill may leave scale bytes undefined for all-masked rows. The
-    # provider returns -inf max logits for these rows across all query heads.
-    # Checking one head avoids scanning the full sparse-index buffer.
+    # FlashMLA excludes attention sinks from max_logits and returns -inf
+    # for all-masked rows. Clear their potentially undefined scale bytes.
     dead = max_logits[:, 0] == -torch.inf
     if dead_rows is not None:
         dead = dead | dead_rows
