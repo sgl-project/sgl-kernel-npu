@@ -35,7 +35,23 @@ python3 setup.py --arch-version 2201 -j 16 --third-party-workers 2 --overlap-nat
 
 上例最多同时运行三个构建任务，**每个任务都使用 `-j 16`**。内存有限时，建议省略这两个选项，沿用默认构建顺序。
 
+如需在重复构建间复用编译结果，安装 [ccache](https://ccache.dev/) 后加上 `--ccache`（或 `--ccache /path/to/ccache`）。它会缓存主机侧 C/C++ 编译及 CANN AscendC 内核编译。开启、关闭或更换 ccache 可执行文件会原地重新配置 `build/cann` 和 `build/torch`，无需 `--make-clean`，已有的内核构建产物会保留；找不到可执行文件时会直接报错。
+
+```bash
+python3 setup.py --arch-version 2201 -j 16 --ccache
+```
+
 重复构建时，保留 `build/third_party/` 即可。`setup.py` 会自动复用构建配置匹配且校验通过的第三方产物，每命中一项就打印 `Third-party cache hit`。`--make-clean` 会保留这个目录。
+
+如果不想从源码编译第三方依赖，可在 Linux 下传入 `--bin_deps`（要求 `--artifact wheel`），直接下载与 CANN 版本、架构和源码 commit 匹配的已发布预编译包：
+
+```bash
+python3 setup.py --arch-version 2201 --bin_deps all
+```
+
+- `--bin_deps all` 对所有支持的第三方模块使用预编译二进制。`--bin_deps NAME[,NAME...]`（别名 `--bin-deps`）只对列出的模块使用，未列出的模块仍从源码编译。
+- 下载的压缩包会先校验再使用，并保存到 `build/third_party/<archive>.zip`，后续构建直接复用本地压缩包，不会重复下载。若下载失败或校验不通过，该模块会自动回退为源码编译。
+- `all` 不能和具体模块名混用，模块名必须属于本次构建计划中的第三方依赖，否则会报错并列出可选名称。
 
 GitHub Actions 共享缓存默认关闭。维护者将仓库变量 `KERNEL_THIRD_PARTY_CACHE_ENABLED` 设为 `true` 后，下一次推送到 `main` 时自动生成缓存。更新任务会读回产物、组装并验证 wheel，验证通过后普通 PR 构建和正式发布就能复用。缺失或不兼容的单元会从源码补编。将变量改为 `false` 即可关闭共享。
 

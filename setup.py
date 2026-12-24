@@ -12,7 +12,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "python/sgl_kernel_npu"))
 
-from build_tools.cann import PROJECT_ROOT, _remove_tree, build_cann, parse_operators
+from build_tools.cann import (
+    PROJECT_ROOT,
+    _remove_tree,
+    build_cann,
+    parse_operators,
+    resolve_ccache,
+)
 
 
 def arguments(argv=None):
@@ -38,6 +44,14 @@ def arguments(argv=None):
     )
     parser.add_argument(
         "-j", "--jobs", type=int, default=16, help="parallel compilation jobs"
+    )
+    parser.add_argument(
+        "--ccache",
+        nargs="?",
+        const="ccache",
+        metavar="PROGRAM",
+        help="cache CMake C/C++ compilations with ccache; infer PROGRAM from PATH "
+        "unless one is given",
     )
     third_party = parser.add_mutually_exclusive_group()
     third_party.add_argument(
@@ -83,6 +97,11 @@ def arguments(argv=None):
         help="remove this build's intermediates; used alone, clean and exit",
     )
     args = parser.parse_args(argv)
+    if args.ccache is not None:
+        try:
+            args.ccache = resolve_ccache(args.ccache)
+        except ValueError as error:
+            parser.error(str(error))
     if args.cann_version and not args.plan:
         parser.error("--cann-version is only available with --plan")
     if not args.arch_version and argv != ["--make-clean"]:
@@ -173,7 +192,11 @@ def main(argv=None):
         print(json.dumps(plan, indent=2))
         return
     native = partial(
-        build_cann, args.arch_version, args.native_operators, jobs=args.jobs
+        build_cann,
+        args.arch_version,
+        args.native_operators,
+        jobs=args.jobs,
+        ccache=args.ccache,
     )
     native_build = None
     output = PROJECT_ROOT / "output"
@@ -247,7 +270,11 @@ def main(argv=None):
         from build_tools.torch_wheel import build_torch, build_wheel
 
         package = build_torch(
-            native_build, args.arch_version, jobs=args.jobs, dependencies=dependencies
+            native_build,
+            args.arch_version,
+            jobs=args.jobs,
+            ccache=args.ccache,
+            dependencies=dependencies,
         )
         wheel = build_wheel(package)
         destination = output / wheel.name

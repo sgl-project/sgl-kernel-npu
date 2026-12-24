@@ -10,7 +10,14 @@ import zipfile
 from configparser import ConfigParser
 from pathlib import Path
 
-from build_tools.cann import PROJECT_ROOT, _cache, _remove_tree, architecture, run
+from build_tools.cann import (
+    PROJECT_ROOT,
+    _cache,
+    _remove_tree,
+    architecture,
+    resolve_ccache,
+    run,
+)
 
 
 def stage_runtime(vendor, package, source_root=PROJECT_ROOT, arch_version="2201"):
@@ -44,10 +51,18 @@ def stage_runtime(vendor, package, source_root=PROJECT_ROOT, arch_version="2201"
 
 
 def build_torch(
-    native_build, arch_version, *, jobs=None, source_root=PROJECT_ROOT, dependencies=()
+    native_build,
+    arch_version,
+    *,
+    jobs=None,
+    ccache=None,
+    source_root=PROJECT_ROOT,
+    dependencies=(),
 ):
     if native_build.vendor is None:
         raise RuntimeError("Torch requires a built and installed CANN package")
+    ccache = resolve_ccache(ccache)
+    launcher = ccache or ""
     arch_version = str(arch_version)
     source_root = Path(source_root).resolve()
     directory = native_build.directory.parent / "torch"
@@ -61,9 +76,12 @@ def build_torch(
         "SGL_CANN_VENDOR": str(native_build.vendor),
         "Python3_EXECUTABLE": sys.executable,
         "SGL_TORCH_LIBRARY_DIR": str(directory / "lib"),
+        # Compiler launchers are reconfigured in place when --ccache changes.
     }
     cached = _cache(directory)
-    if cached and any(cached.get(key) != value for key, value in expected.items()):
+    if cached and any(
+        cached.get(key, "") != value for key, value in expected.items()
+    ):
         raise RuntimeError("Torch build configuration changed; rerun with --make-clean")
     environment = {
         "python": sys.executable,
@@ -131,6 +149,8 @@ def build_torch(
             "-DSGL_HOST_OPERATORS=" + ";".join(native_build.host_operators),
             "-DSGL_CANN_VENDOR=" + str(native_build.vendor),
             "-DSGL_TORCH_LIBRARY_DIR=" + str(directory / "lib"),
+            "-DCMAKE_CXX_COMPILER_LAUNCHER=" + launcher,
+            "-DCMAKE_C_COMPILER_LAUNCHER=" + launcher,
         ],
         directory / "configure.log",
         cwd=source_root,
