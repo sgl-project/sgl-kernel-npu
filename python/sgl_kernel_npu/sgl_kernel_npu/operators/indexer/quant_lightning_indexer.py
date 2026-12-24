@@ -2,11 +2,16 @@
 
 import torch
 
+from ..utils.a3_int8 import A3_INT8_IMPL
 from ..utils.cann import detect_cann_version
+from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
-from .indexer_utils import _cann_9_1_indexer_kwargs
+from .indexer_utils import (
+    _cann_9_1_indexer_kwargs,
+    a3_int8_indexer_ops,
+    quant_indexer_ops,
+)
 
-_cann_920_fn = None
 _cann_910_fn = None
 _torch_native_fn = None
 
@@ -33,18 +38,24 @@ def _auto_quant_lightning_indexer(
 def _cann_quant_lightning_indexer(
     q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
 ):
-    global _cann_920_fn
-    cann_version = detect_cann_version()
-    if not cann_version.startswith(("9.2.", "9.3.")):
-        raise RuntimeError(
-            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
-        )
-    if _cann_920_fn is None:
-        from ..._third_party.sgl_ops_transformer_dsv4 import ops
+    ops = quant_indexer_ops(detect_cann_version(), kwargs)
+    return ops.quant_lightning_indexer(
+        q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
+    )
 
-        _cann_920_fn = ops.quant_lightning_indexer
 
-    return _cann_920_fn(q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs)
+@register_impl(
+    "indexer.quant_lightning_indexer",
+    A3_INT8_IMPL,
+    supported_generations={Generation.ARCH22},
+)
+def _a3_int8_quant_lightning_indexer(
+    q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
+):
+    ops = a3_int8_indexer_ops(quant_mode)
+    return ops.quant_lightning_indexer(
+        q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
+    )
 
 
 @register_impl("indexer.quant_lightning_indexer", "ops_transformers_cann910")
@@ -95,12 +106,18 @@ def quant_lightning_indexer(
 ):
     """Return logical compressed-KV top-k indices and optional values.
 
-    impl: auto (SDK-selected), ops_transformers_cann910, cann_ops_transformers_cann920, or torch_native.
+    With cann_ops_transformer_a3_int8, passing candidate_topk_blocks and
+    candidate_block_size also returns candidate indices and lengths.
+    Other impls: auto (SDK-selected), ops_transformers_cann910, cann_ops_transformers_cann920, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
     """
-    indices, values = get_impl_by_name("indexer.quant_lightning_indexer", impl)(
+    result = get_impl_by_name("indexer.quant_lightning_indexer", impl)(
         q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
     )
+    if impl == A3_INT8_IMPL:
+        # The upstream Python entry selects V2 (pair) or V3 (pair + blocks and lengths).
+        return result
+    indices, values = result
     return indices.to(torch.int32), (
         values
         if kwargs.get("return_value", 0)

@@ -43,13 +43,17 @@ def generation_from_arch(arch_id):
         ) from None
 
 
+def get_soc_family():
+    """Distinguish SoCs such as A2 and A3 that share an ACL architecture."""
+    import torch_npu
+
+    return torch_npu._C._npu_get_soc_version() // 10 * 10
+
+
 def _arch_from_soc():
     """Query the SoC family through torch_npu for older CANN versions."""
     try:
-        import torch_npu
-
-        soc = torch_npu._C._npu_get_soc_version()
-        return SOC_TO_ARCH[soc // 10 * 10]
+        return SOC_TO_ARCH[get_soc_family()]
     except Exception as error:
         raise HardwareDetectionError(
             f"Failed to query NPU architecture through torch_npu: {error}"

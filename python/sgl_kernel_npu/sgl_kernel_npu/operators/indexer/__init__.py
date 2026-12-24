@@ -36,6 +36,10 @@ from .quant_lightning_indexer_metadata import (
     quant_lightning_indexer_metadata,
 )
 from .quant_lightning_indexer_metadata_dsl import quant_lightning_indexer_metadata_dsl
+from .quant_sparse_lightning_indexer import (
+    quant_sparse_lightning_indexer,
+    quant_sparse_lightning_indexer_metadata,
+)
 from .quant_sparse_lightning_indexer_dsl import quant_sparse_lightning_indexer_dsl
 from .quant_sparse_lightning_indexer_metadata_dsl import (
     quant_sparse_lightning_indexer_metadata_dsl,
@@ -69,6 +73,8 @@ __all__ = [
     "mlp_lightning_indexer",
     "quant_lightning_indexer_dsl",
     "quant_lightning_indexer_metadata_dsl",
+    "quant_sparse_lightning_indexer",
+    "quant_sparse_lightning_indexer_metadata",
     "quant_sparse_lightning_indexer_dsl",
     "quant_sparse_lightning_indexer_metadata_dsl",
     "quant_lightning_indexer_metadata",

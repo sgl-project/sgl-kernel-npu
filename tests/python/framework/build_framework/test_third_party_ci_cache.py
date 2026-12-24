@@ -48,9 +48,14 @@ def make_artifacts(root, item, digest):
         write(kernel.with_suffix(".json"), "{}")
     if item["has_aicpu"]:
         cpu = vendor / "op_impl/cpu"
-        declaration = {ops[0]: {"opInfo": {"kernelSo": "libfixture.so"}}}
+        kernel_so = (
+            "libsgl_a3_int8_aicpu_kernels.so"
+            if item["name"] == "sgl_ops_transformer_a3_int8"
+            else "libfixture.so"
+        )
+        declaration = {ops[0]: {"opInfo": {"kernelSo": kernel_so}}}
         write(cpu / "config/op.json", json.dumps(declaration))
-        write(cpu / "libfixture.so", "synthetic CPU binary")
+        write(cpu / kernel_so, "synthetic CPU binary")
     license_path = unit / "source" / item["license"]
     write(license_path, "fixture license")
     write(unit / "source/build_out/unused.run", "excluded from the cache")

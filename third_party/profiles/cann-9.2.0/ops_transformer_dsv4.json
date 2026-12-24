@@ -1,10 +1,8 @@
 {
-  "_comment": "Migrated DSV4 released bindings not already supplied by the mainline profile use this pinned commit and private package. BF16 sparse MLA and the other mainline operators remain in ops_transformer.json at their original revision.",
+  "_comment": "Only one vendor may register QLI V2 and its AiCPU metadata. On arch22 the INT8 vendor also supplies the ordinary V2 pair. arch35 retains the released DSV4 provider.",
   "name": "sgl_ops_transformer_dsv4",
   "ops": {
     "arch22": [
-      "quant_lightning_indexer_v2",
-      "quant_lightning_indexer_v2_metadata",
       "mhc_pre_sinkhorn",
       "mhc_post",
       "inplace_partial_rotary_mul"
@@ -41,7 +39,30 @@
       "--vendor_name={vendor_name}"
     ]
   ],
-  "has_aicpu": true,
+  "has_aicpu": {"arch22": false, "arch35": true},
   "license": "LICENSE",
-  "builder": "ops_transformer"
+  "builder": "ops_transformer",
+  "additional_builds": [
+    {
+      "name": "sgl_ops_transformer_a3_int8",
+      "commit": "38233565698a34a89e3c0840e06918339c15d3f7",
+      "writer_commit": "5294da103c330727ae1487284d75f42389d18a97",
+      "ops": {
+        "arch22": [
+          "kv_compress_epilog",
+          "mixed_quant_sparse_flash_mla",
+          "mixed_quant_sparse_flash_mla_metadata",
+          "quant_lightning_indexer_v2",
+          "quant_lightning_indexer_v2_metadata",
+          "quant_sparse_lightning_indexer",
+          "quant_sparse_lightning_indexer_metadata"
+        ]
+      },
+      "commands": [
+        ["bash", "build.sh", "--pkg", "--soc={soc}", "--vendor_name={vendor_name}", "--ops={ops}", "-j{jobs}"],
+        ["bash", "build.sh", "--torch_extension", "--ops=kv_compress_epilog,mixed_quant_sparse_flash_mla,quant_lightning_indexer_v2,quant_sparse_lightning_indexer", "--vendor_name={vendor_name}"]
+      ],
+      "has_aicpu": true
+    }
+  ]
 }

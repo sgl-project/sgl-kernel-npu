@@ -112,8 +112,13 @@ def resolve_plan(
         builds.extend((config_path, dict(config, **build)) for build in additional)
     plan = []
     for config_path, config in builds:
+        # Metadata kernels can belong to different vendors on each architecture.
+        if isinstance(config.get("has_aicpu"), dict):
+            config["has_aicpu"] = config["has_aicpu"].get(arch_name)
         if not isinstance(config.get("has_aicpu", False), bool):
-            raise ValueError("has_aicpu must be a boolean")
+            raise ValueError(
+                f"{config_path}: has_aicpu must be a boolean for {arch_name}"
+            )
         if not re.fullmatch(r"[0-9a-f]{40}", config["commit"]):
             raise ValueError("Dependency commit must be a full SHA")
         if not re.fullmatch(r"[a-z][a-z0-9_]*", config["name"]):

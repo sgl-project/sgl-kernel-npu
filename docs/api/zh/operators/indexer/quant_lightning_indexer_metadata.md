@@ -4,6 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
+| `cann_ops_transformer_a3_int8` | 仅 A3，CANN 9.2.0 | 不支持 |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 | `ops_transformers_cann910` | 支持 | 支持 |
@@ -55,9 +56,13 @@ def quant_lightning_indexer_metadata(num_heads_q, num_heads_k, head_dim, topk, q
 | --- | --- | --- |
 | metadata | Native Tensor or ReferenceMetadata | Opaque native scheduling storage, or reference-only descriptor. Never compare bytes across implementations. |
 
+## cann_ops_transformer_a3_int8
+
+在 A3、CANN 9.2.0 上显式指定 `quant_mode=2`。除五个位置参数外，传 `batch_size`、`max_seqlen_q`、`max_seqlen_k`，并与计算共用偏移、可见长度、布局、掩码及压缩比。普通模式省略两个候选参数；源层产生候选时一起传 `candidate_topk_blocks=2048, candidate_block_size=8`。返回 1024 个 int32 的调度表，不传页表或 `return_value`。候选重排要根据本轮有效块数[另建调度表](quant_sparse_lightning_indexer.md)。
+
 ## cann_ops_transformers_cann920
 
-CANN 9.2.x 和 9.3.x 的随包 DSV4 绑定均返回 1024 个 int32 元素。旧 ABI 独立注册为 `CANN 9.1`。显式指定与当前 SDK 不符的实现会在执行前报错。
+CANN 9.2.x 和 9.3.x 的随包绑定均返回 1024 个 int32 元素。旧 ABI 独立注册为 `CANN 9.1`。显式指定与当前 SDK 不符的实现会在执行前报错。
 
 ## ops_transformers_cann910
 
