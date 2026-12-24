@@ -38,7 +38,7 @@ jobs:
       - ${{ matrix.runner_arch }}
       - cpu
     container:
-      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-ubuntu22.04-py3.12-nightly
+      image: quay.io/huangxiaojun/cann:${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-nightly
     env:
       CACHE_PROFILE: release
       # ARM64 arch 3510 keeps the previous schedule even on a partial cache hit.
@@ -102,7 +102,7 @@ jobs:
             python3 -c 'import platform; print(platform.python_version())' |
               awk -F'.' '{print $1$2}'
           )"
-          PACKAGE_NAME="sgl-kernel-npu-${{ github.event.inputs.image_version || github.run_number }}-torch${TORCH_VERSION}-py${PYTHON_VERSION}-cann${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-${{ matrix.arch }}.zip"
+          PACKAGE_NAME="sgl-kernel-npu-$(date +%Y%m%d)-torch${TORCH_VERSION}-py${PYTHON_VERSION}-cann${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-${{ matrix.arch }}.zip"
           cd output/
           zip -v "${PACKAGE_NAME}" ./*.whl
           ls -al
