@@ -9,6 +9,7 @@
  */
 
 #include "../op_kernel/chunk_kda_fwd_tiling_data.h"
+#include "arch22/chunk_kda_fwd_tiling_mixed.h"
 #include "arch35/chunk_kda_fwd_tiling_impl.h"
 #include "register/op_impl_registry.h"
 #include "tiling/platform/platform_ascendc.h"
@@ -210,7 +211,9 @@ static ge::graphStatus TilingChunkKdaFwd(gert::TilingContext *context)
                                  *store_final_state, *store_gk, *store_w, *store_u, *store_qg, *store_kg, *store_v_new,
                                  *store_h, blockDim, options, betaDataType, td);
     const uint64_t tokenHeads = static_cast<uint64_t>(*batch) * *v_heads * *seqlen;
-    const uint64_t userWorkspace = td.outputScratchOffset + 2 * tokenHeads * *v_dim * sizeof(float);
+    uint64_t userWorkspace = td.outputScratchOffset + 2 * tokenHeads * *v_dim * sizeof(float);
+    arch22::ConfigureChunkKdaFwdMixedArch22(isAscend950, td, userWorkspace);
+
     auto *workspace = context->GetWorkspaceSizes(1);
     auto *raw = context->GetRawTilingData();
     if (!workspace || !raw || raw->GetCapacity() < sizeof(td)) return ge::GRAPH_FAILED;

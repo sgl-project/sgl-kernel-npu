@@ -116,6 +116,64 @@ def generate_data(
 
 
 @pytest.mark.parametrize(
+    "lengths,output_h",
+    [
+        pytest.param([65, 63], True, id="two-seq-tail-with-h"),
+        pytest.param([128, 64, 64], False, id="three-seq-aligned-no-h"),
+        pytest.param([64, 64, 64, 64], True, id="four-seq-aligned-with-h"),
+    ],
+)
+def test_chunk_kda_fwd_total_chunks(lengths, output_h):
+    from sgl_kernel_npu.operators.attention.kda import chunk_kda_fwd
+
+    impl = get_test_impls()[0]
+    require_test_impl(chunk_kda_fwd, impl)
+    boundaries = [0]
+    for length in lengths:
+        boundaries.append(boundaries[-1] + length)
+    total_chunks = sum((length + 63) // 64 for length in lengths)
+    data = generate_data(
+        (1, sum(lengths), 4, 4, 128, 128, 64),
+        boundaries=boundaries,
+        outputs=False,
+    )
+    data["output_h"] = output_h
+    for _ in range(2):
+        expected = chunk_kda_fwd(**data, impl=impl)
+        actual = chunk_kda_fwd(**data, total_chunks=total_chunks, impl=impl)
+        for index in (0, 1, 10):
+            if expected[index] is None:
+                assert actual[index] is None
+            else:
+                torch.testing.assert_close(
+                    actual[index], expected[index], rtol=0, atol=0
+                )
+        data["initial_state"] = actual[1]
+
+
+@pytest.mark.extra_checks
+def test_chunk_kda_fwd_total_chunks_rejections():
+    from sgl_kernel_npu.operators.attention.kda import chunk_kda_fwd
+
+    impl = get_test_impls()[0]
+    require_test_impl(chunk_kda_fwd, impl)
+    data = generate_data(
+        (1, 128, 4, 4, 128, 128, 64),
+        boundaries=[0, 65, 128],
+        outputs=False,
+    )
+    with pytest.raises(RuntimeError, match="total_chunks"):
+        chunk_kda_fwd(**data, total_chunks=1, impl=impl)
+    dense_data = generate_data(
+        (1, 128, 4, 4, 128, 128, 64),
+        outputs=False,
+    )
+    for bad_chunks in (1, 3):
+        with pytest.raises(RuntimeError, match="total_chunks"):
+            chunk_kda_fwd(**dense_data, total_chunks=bad_chunks, impl=impl)
+
+
+@pytest.mark.parametrize(
     "shape",
     [
         pytest.param(perf_shape[0], id="kimi-linear-48b-a3b-tp1-prefill"),

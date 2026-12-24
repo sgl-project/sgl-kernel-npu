@@ -35,7 +35,8 @@ def _ascendc_impl(
     output_qg: bool = False,
     output_kg: bool = False,
     output_v_new: bool = False,
-    output_h: bool = False
+    output_h: bool = False,
+    total_chunks: Optional[int] = None,
 ):
     return torch.ops.npu.chunk_kda_fwd(
         q=q,
@@ -63,6 +64,7 @@ def _ascendc_impl(
         output_kg=output_kg,
         output_v_new=output_v_new,
         output_h=output_h,
+        total_chunks=total_chunks,
     )
 
 
@@ -93,7 +95,8 @@ def _torch_native_impl(
     output_qg: bool = False,
     output_kg: bool = False,
     output_v_new: bool = False,
-    output_h: bool = False
+    output_h: bool = False,
+    total_chunks: Optional[int] = None,
 ):
     global _torch_native_fn
     if _torch_native_fn is None:
@@ -128,6 +131,7 @@ def _torch_native_impl(
         output_kg=output_kg,
         output_v_new=output_v_new,
         output_h=output_h,
+        total_chunks=total_chunks,
     )
 
 
@@ -159,7 +163,8 @@ def chunk_kda_fwd(
     output_kg: bool = False,
     output_v_new: bool = False,
     output_h: bool = False,
-    impl="auto"
+    total_chunks: Optional[int] = None,
+    impl="auto",
 ):
     """Run fused per-channel KDA prefill; auto selects AscendC.
 
@@ -189,6 +194,9 @@ def chunk_kda_fwd(
         output_kg: return keys decayed to each chunk end; default False.
         output_v_new: return values corrected by the entering state; default False.
         output_h: return entering chunk states; default False.
+        total_chunks: optional precomputed total chunk count across packed
+            sequences. When supplied with ``cu_seqlens``, skips the host D2H
+            sync used to derive and validate ``total_chunks``.
         impl: "auto" (AscendC), "ascendc", or "torch_native".
 
     Returns:
@@ -239,4 +247,5 @@ def chunk_kda_fwd(
         output_kg=output_kg,
         output_v_new=output_v_new,
         output_h=output_h,
+        total_chunks=total_chunks,
     )
