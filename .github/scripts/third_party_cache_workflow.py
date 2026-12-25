@@ -192,8 +192,7 @@ def read_bundle_keys():
     if not isinstance(keys, list) or not keys:
         raise ValueError("Verified manifest has no bundle keys")
     if not all(
-        isinstance(key, str) and re.fullmatch(r"[a-f0-9]{64}", key)
-        for key in keys
+        isinstance(key, str) and re.fullmatch(r"[a-f0-9]{64}", key) for key in keys
     ):
         raise ValueError("Verified manifest has invalid bundle keys")
     if len(set(keys)) != len(keys):

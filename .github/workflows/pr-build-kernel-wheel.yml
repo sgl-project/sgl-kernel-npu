@@ -55,6 +55,7 @@ jobs:
             .third-party-ci/bundles
           include-hidden-files: true
           if-no-files-found: error
+          compression-level: 1
           retention-days: 1
           overwrite: true
         continue-on-error: true
