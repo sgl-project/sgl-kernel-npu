@@ -72,6 +72,7 @@ HOST_API at::Tensor causal_conv1d_update_impl(const at::Tensor &x, const at::Ten
                                               const at::Tensor &query_start_loc, bool activation_mode,
                                               int64_t pad_slot_id)
 {
+    SGL_LOG_DEBUG("op[causal_conv1d_update_impl] entry: x=%s: weight=%s: conv_state=%s: conv_state_indices=%s: bias=%s: num_accepted_tokens=%s", DescribeTensor(x).c_str(), DescribeTensor(weight).c_str(), DescribeTensor(conv_state).c_str(), DescribeTensor(conv_state_indices).c_str(), DescribeTensor(bias).c_str(), DescribeTensor(num_accepted_tokens).c_str());
     // Input validation
     TORCH_CHECK(x.dim() == 3, "x must be 3D tensor [batch, seq_len, dim], got shape ", x.sizes());
     TORCH_CHECK(weight.dim() == 2, "weight must be 2D tensor [width, dim], got shape ", weight.sizes());
@@ -183,6 +184,9 @@ HOST_API at::Tensor causal_conv1d_update_impl(const at::Tensor &x, const at::Ten
             tilingTensor = at::from_blob(globalTilingBuffer.data_ptr<uint8_t>() + (tilingSize * captureMap[hashValue]),
                                          tilingSize, at::kByte);
         } else if (actualCaptureNum >= MAX_CAPTURE_NUM) {
+            SGL_LOG_WARN("op[causal_conv1d_update_impl] tiling capture cache full (%u/%u), reload tiling per call "
+                         "(slow path) hash=%llu",
+                         actualCaptureNum, MAX_CAPTURE_NUM, static_cast<unsigned long long>(hashValue));
             // Overflow: no room in cache, create a one-shot device copy.
             tilingTensor = copyTilingToDevice();
         } else {

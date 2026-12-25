@@ -56,6 +56,7 @@ void CheckFitsUint32(int64_t value, const char *name)
 HOST_API void slot_map_lookup(const at::Tensor &slot_map, const at::Tensor &req_indices, const at::Tensor &topk_indices,
                               at::Tensor &token_on_device, at::Tensor &device_token_pos, int64_t block_dim)
 {
+    SGL_LOG_DEBUG("op[slot_map_lookup] entry: slot_map=%s: req_indices=%s: topk_indices=%s: token_on_device=%s: device_token_pos=%s", DescribeTensor(slot_map).c_str(), DescribeTensor(req_indices).c_str(), DescribeTensor(topk_indices).c_str(), DescribeTensor(token_on_device).c_str(), DescribeTensor(device_token_pos).c_str());
     CheckNpuTensor(slot_map, "slot_map");
     CheckNpuTensor(req_indices, "req_indices");
     CheckNpuTensor(topk_indices, "topk_indices");

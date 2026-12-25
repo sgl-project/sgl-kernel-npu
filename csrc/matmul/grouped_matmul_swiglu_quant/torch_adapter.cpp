@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_grouped_matmul_swiglu_quant.h"
 
@@ -44,6 +46,12 @@ std::tuple<at::Tensor, at::Tensor> grouped_matmul_swiglu_quant(
     const at::Tensor &x, const at::Tensor &weight, const at::Tensor &weightScale, const at::Tensor &xScale,
     const at::Tensor &groupList, double limit, const std::optional<at::Tensor> &assistance)
 {
+    SGL_LOG_DEBUG("op[grouped_matmul_swiglu_quant] entry: x=%s weight=%s weightScale=%s xScale=%s groupList=%s",
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(weight).c_str(),
+                  sglang::npu_kernel::DescribeTensor(weightScale).c_str(),
+                  sglang::npu_kernel::DescribeTensor(xScale).c_str(),
+                  sglang::npu_kernel::DescribeTensor(groupList).c_str());
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "GMM inputs must be on NPU");
     for (const auto &tensor : {weight, weightScale, xScale, groupList}) {
         TORCH_CHECK(tensor.device() == x.device(), "GMM inputs must share a device");

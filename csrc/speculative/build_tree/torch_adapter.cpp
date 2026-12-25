@@ -1,5 +1,7 @@
 // Framework bridge for the independent SglBuildTree CANN operator.
 // Five Ref arguments retain caller-owned storage; the legacy registration stays intact.
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_build_tree.h"
 #include <c10/core/DeviceGuard.h>
@@ -29,6 +31,12 @@ void build_tree(const at::Tensor &parentList, const at::Tensor &selectedIndex, c
                 const at::Tensor &retriveNextToken, const at::Tensor &retriveNextSibling, int64_t topk, int64_t depth,
                 int64_t draftTokenNum, int64_t treeMaskMode)
 {
+    SGL_LOG_DEBUG("op[build_tree_kernel_efficient] entry: parentList=%s selectedIndex=%s verifiedSeqLen=%s treeMask=%s positions=%s",
+                  sglang::npu_kernel::DescribeTensor(parentList).c_str(),
+                  sglang::npu_kernel::DescribeTensor(selectedIndex).c_str(),
+                  sglang::npu_kernel::DescribeTensor(verifiedSeqLen).c_str(),
+                  sglang::npu_kernel::DescribeTensor(treeMask).c_str(),
+                  sglang::npu_kernel::DescribeTensor(positions).c_str());
     TORCH_CHECK(treeMaskMode != 2, "QLEN_ONLY_BITPACKING is not implemented");
     TORCH_CHECK(parentList.device().type() == c10::DeviceType::PrivateUse1, "parent_list must be on an NPU");
     const c10::DeviceGuard deviceGuard(parentList.device());

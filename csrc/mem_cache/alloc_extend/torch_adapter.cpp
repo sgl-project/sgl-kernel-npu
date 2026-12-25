@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_alloc_extend.h"
 #include <array>
@@ -10,6 +12,12 @@ namespace {
 void alloc_extend(at::Tensor pre_lens, at::Tensor seq_lens, at::Tensor last_loc, at::Tensor free_pages,
                   int64_t page_size, at::Tensor out_indices, at::Tensor values)
 {
+    SGL_LOG_DEBUG("op[alloc_extend] entry: pre_lens=%s seq_lens=%s last_loc=%s free_pages=%s out_indices=%s",
+                  sglang::npu_kernel::DescribeTensor(pre_lens).c_str(),
+                  sglang::npu_kernel::DescribeTensor(seq_lens).c_str(),
+                  sglang::npu_kernel::DescribeTensor(last_loc).c_str(),
+                  sglang::npu_kernel::DescribeTensor(free_pages).c_str(),
+                  sglang::npu_kernel::DescribeTensor(out_indices).c_str());
     if (pre_lens.options().dtype() != at::kLong || seq_lens.options().dtype() != at::kLong ||
         last_loc.options().dtype() != at::kLong || free_pages.options().dtype() != at::kLong ||
         out_indices.options().dtype() != at::kLong) {

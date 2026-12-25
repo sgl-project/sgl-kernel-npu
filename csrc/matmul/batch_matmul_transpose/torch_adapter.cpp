@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_batch_matmul_transpose.h"
 #include <ATen/MemoryOverlap.h>
@@ -11,6 +13,10 @@ namespace {
 void batch_matmul_transpose(const at::Tensor &a, const at::Tensor &b, at::Tensor &c,
                             c10::optional<c10::string_view> format_mode, c10::optional<c10::string_view> quant_mode)
 {
+    SGL_LOG_DEBUG("op[batch_matmul_transpose] entry: a=%s b=%s c=%s",
+                  sglang::npu_kernel::DescribeTensor(a).c_str(),
+                  sglang::npu_kernel::DescribeTensor(b).c_str(),
+                  sglang::npu_kernel::DescribeTensor(c).c_str());
     std::string format = format_mode ? std::string(format_mode->data(), format_mode->size()) : "ND";
     std::string quant = quant_mode ? std::string(quant_mode->data(), quant_mode->size()) : "per_channel_symm";
     TORCH_CHECK(format == "ND" || format == "NZ", "format_mode must be ND or NZ, got ", format);

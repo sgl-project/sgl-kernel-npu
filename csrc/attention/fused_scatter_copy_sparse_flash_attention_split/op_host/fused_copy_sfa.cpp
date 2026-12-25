@@ -2,6 +2,7 @@
 // Licensed under the BSD 3-Clause License.
 
 #include "fused_copy_sfa.h"
+#include "torch_helper.h"
 #include <c10/core/DeviceGuard.h>
 #include <iterator>
 #include <torch_npu/csrc/core/npu/NPUStream.h>
@@ -42,6 +43,9 @@ FusedCopySfaImpl(const at::Tensor &query, const at::Tensor &query_rope, at::Tens
                  const c10::optional<at::Tensor> &request_slots, const c10::optional<at::Tensor> &req_to_token,
                  const c10::optional<at::Tensor> &resident_end, int64_t host_token_capacity, int64_t dram_rope_dev_ptr)
 {
+    SGL_LOG_DEBUG("op[fused_scatter_copy_sparse_flash_attention_split] entry: query=%s query_rope=%s hbm_ckv=%s attention_out=%s scale=%g full_visible=%d resident_refresh_tail=%d",
+                  DescribeTensor(query).c_str(), DescribeTensor(query_rope).c_str(), DescribeTensor(hbm_ckv).c_str(),
+                  DescribeTensor(attention_out).c_str(), scale_value, full_visible ? 1 : 0, resident_refresh_tail ? 1 : 0);
     const bool resident = current.has_value();
     TORCH_CHECK(resident == positions.has_value() && resident == valid.has_value() &&
                     resident == request_slots.has_value() && resident == req_to_token.has_value() &&

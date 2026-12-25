@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include <array>
 #include <c10/core/DeviceGuard.h>
@@ -47,6 +49,12 @@ namespace {
 at::Tensor cache_loc_assign(at::Tensor req_indices, at::Tensor token_pool, at::Tensor start_offset,
                             at::Tensor end_offset, at::Tensor out_cache_loc)
 {
+    SGL_LOG_DEBUG("op[cache_loc_assign] entry: req_indices=%s token_pool=%s start_offset=%s end_offset=%s out_cache_loc=%s",
+                  sglang::npu_kernel::DescribeTensor(req_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(token_pool).c_str(),
+                  sglang::npu_kernel::DescribeTensor(start_offset).c_str(),
+                  sglang::npu_kernel::DescribeTensor(end_offset).c_str(),
+                  sglang::npu_kernel::DescribeTensor(out_cache_loc).c_str());
     static auto query = reinterpret_cast<decltype(&aclnnSglCacheLocAssignGetWorkspaceSize)>(
         sgl_cann::op_api_symbol("aclnnSglCacheLocAssignGetWorkspaceSize"));
     static auto execute =
@@ -73,6 +81,12 @@ namespace {
 at::Tensor cache_loc_update(at::Tensor req_indices, at::Tensor token_pool, at::Tensor start_offset,
                             at::Tensor end_offset, at::Tensor out_cache_loc)
 {
+    SGL_LOG_DEBUG("op[cache_loc_update] entry: req_indices=%s token_pool=%s start_offset=%s end_offset=%s out_cache_loc=%s",
+                  sglang::npu_kernel::DescribeTensor(req_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(token_pool).c_str(),
+                  sglang::npu_kernel::DescribeTensor(start_offset).c_str(),
+                  sglang::npu_kernel::DescribeTensor(end_offset).c_str(),
+                  sglang::npu_kernel::DescribeTensor(out_cache_loc).c_str());
     static auto query = reinterpret_cast<decltype(&aclnnSglCacheLocUpdateGetWorkspaceSize)>(
         sgl_cann::op_api_symbol("aclnnSglCacheLocUpdateGetWorkspaceSize"));
     static auto execute =

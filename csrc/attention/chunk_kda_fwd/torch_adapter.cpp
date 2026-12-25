@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_chunk_kda_fwd.h"
 #include <array>
@@ -150,6 +152,12 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
               bool outputGk, bool outputW, bool outputU, bool outputQG, bool outputKg, bool outputVNew, bool outputH,
               const c10::optional<int64_t> &totalChunks)
 {
+    SGL_LOG_DEBUG("op[chunk_kda_fwd] entry: q=%s k=%s v=%s g=%s beta=%s",
+                  sglang::npu_kernel::DescribeTensor(q).c_str(),
+                  sglang::npu_kernel::DescribeTensor(k).c_str(),
+                  sglang::npu_kernel::DescribeTensor(v).c_str(),
+                  sglang::npu_kernel::DescribeTensor(g).c_str(),
+                  sglang::npu_kernel::DescribeTensor(beta).c_str());
     TORCH_CHECK(q.defined() && k.defined() && v.defined() && g.defined() && beta.defined(),
                 "chunk_kda_fwd: q, k, v, g and beta must be defined");
 

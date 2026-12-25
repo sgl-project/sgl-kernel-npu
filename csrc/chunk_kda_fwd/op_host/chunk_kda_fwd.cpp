@@ -327,6 +327,11 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
               bool safeGate, double lowerBound, bool useGateInKernel, bool stateVFirst, bool outputFinalState,
               bool outputGk, bool outputW, bool outputU, bool outputQG, bool outputKg, bool outputVNew, bool outputH)
 {
+    SGL_LOG_DEBUG("op[chunk_kda_fwd] entry: q=%s k=%s v=%s g=%s beta=%s layout=%s scale=%g chunkSize=%ld "
+                  "useGateInKernel=%d outputFinalState=%d",
+                  DescribeTensor(q).c_str(), DescribeTensor(k).c_str(), DescribeTensor(v).c_str(),
+                  DescribeTensor(g).c_str(), DescribeTensor(beta).c_str(), layout.c_str(), scale,
+                  static_cast<long>(chunkSize), useGateInKernel ? 1 : 0, outputFinalState ? 1 : 0);
     TORCH_CHECK(q.defined() && k.defined() && v.defined() && g.defined() && beta.defined(),
                 "chunk_kda_fwd: q, k, v, g and beta must be defined");
 

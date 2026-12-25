@@ -9,6 +9,7 @@
 // limitations under the License.
 
 #include "shm_allocator.h"
+#include "sgl_log.h"
 
 #include <atomic>
 #include <c10/util/Exception.h>
@@ -40,21 +41,35 @@ std::tuple<int64_t, int64_t> shm_allocator_create_and_register(int64_t size, int
     TORCH_CHECK(device_id >= 0, "shm_allocator_create_and_register: device_id must be non-negative, got ", device_id);
 
     std::string shm_name = ResolveName(name);
+    SGL_LOG_DEBUG("op[shm_allocator_create_and_register] entry: name=%s size=%ld device_id=%ld", shm_name.c_str(),
+                  static_cast<long>(size), static_cast<long>(device_id));
     uint64_t dev_ptr = 0;
     int ret = shm_create_and_register(shm_name.c_str(), static_cast<int>(device_id), static_cast<uint64_t>(size), 1,
                                       &dev_ptr);
+    if (ret != 0) {
+        SGL_LOG_ERROR("op[shm_allocator_create_and_register] failed: name=%s size=%ld device_id=%ld ret=%d",
+                      shm_name.c_str(), static_cast<long>(size), static_cast<long>(device_id), ret);
+    }
     TORCH_CHECK(ret == 0, "shm_allocator_create_and_register failed, ret=", ret);
 
     void *host_ptr = shm_get_host_ptr(shm_name.c_str());
     TORCH_CHECK(host_ptr != nullptr, "shm_allocator_create_and_register: host pointer is null");
+    SGL_LOG_INFO("op[shm_allocator_create_and_register] created: name=%s size=%ld device_id=%ld host_ptr=%p dev_ptr=%p",
+                 shm_name.c_str(), static_cast<long>(size), static_cast<long>(device_id), host_ptr,
+                 reinterpret_cast<void *>(dev_ptr));
     return {reinterpret_cast<int64_t>(host_ptr), static_cast<int64_t>(dev_ptr)};
 }
 
 void shm_allocator_free_all(int64_t device_id)
 {
+    SGL_LOG_DEBUG("op[shm_allocator_free_all] entry: device_id=%ld", static_cast<long>(device_id));
     TORCH_CHECK(device_id >= 0, "shm_allocator_free_all: device_id must be non-negative, got ", device_id);
     int ret = shm_free_all(static_cast<int>(device_id));
+    if (ret != 0) {
+        SGL_LOG_ERROR("op[shm_allocator_free_all] failed: device_id=%ld ret=%d", static_cast<long>(device_id), ret);
+    }
     TORCH_CHECK(ret == 0, "shm_allocator_free_all failed, ret=", ret);
+    SGL_LOG_INFO("op[shm_allocator_free_all] freed: device_id=%ld", static_cast<long>(device_id));
 }
 
 }  // namespace npu_kernel

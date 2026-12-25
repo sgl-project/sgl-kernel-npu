@@ -2,6 +2,8 @@
 // Licensed under CANN Open Software License Agreement Version 2.0.
 // Preserve the legacy Torch contract; only replace direct launch with ACLNN.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_sparse_attention_score.h"
 #include <torch/library.h>
@@ -34,6 +36,12 @@ at::Tensor sparse_attention_score(const at::Tensor &query, const at::Tensor &key
                                   const c10::optional<at::Tensor> &actual_seq_lengths_kv, int64_t num_key_value_heads,
                                   double scale_value, int64_t block_size, int64_t top_k, int64_t inner_precise)
 {
+    SGL_LOG_DEBUG("op[npu_sparse_attention_score] entry: query=%s key=%s value=%s select_idx=%s block_table=%s",
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(key).c_str(),
+                  sglang::npu_kernel::DescribeTensor(value).c_str(),
+                  sglang::npu_kernel::DescribeTensor(select_idx).c_str(),
+                  sglang::npu_kernel::DescribeTensor(block_table).c_str());
     const auto outDtype = query.scalar_type() == at::kFloat8_e4m3fn ? at::kHalf : query.scalar_type();
     auto out = at::zeros(query.sizes(), query.options().dtype(outDtype));
     const int64_t totalQ = query.size(0), numHeads = query.size(1);

@@ -42,9 +42,17 @@ HOST_API void alloc_extend(const at::Tensor &pre_lens, const at::Tensor &seq_len
                            const at::Tensor &free_pages, int64_t pages_size, at::Tensor &out_indices,
                            at::Tensor &values)
 {
+    SGL_LOG_DEBUG("op[alloc_extend] entry: pre_lens=%s seq_lens=%s last_loc=%s free_pages=%s pages_size=%ld",
+                  DescribeTensor(pre_lens).c_str(), DescribeTensor(seq_lens).c_str(),
+                  DescribeTensor(last_loc).c_str(), DescribeTensor(free_pages).c_str(), pages_size);
     if (pre_lens.options().dtype() != at::kLong || seq_lens.options().dtype() != at::kLong ||
         last_loc.options().dtype() != at::kLong || free_pages.options().dtype() != at::kLong ||
         out_indices.options().dtype() != at::kLong) {
+        SGL_LOG_ERROR("op[alloc_extend] unsupported input dtype: pre_lens=%s seq_lens=%s last_loc=%s free_pages=%s "
+                      "out_indices=%s (only int64 is supported)",
+                      c10::toString(pre_lens.scalar_type()).c_str(), c10::toString(seq_lens.scalar_type()).c_str(),
+                      c10::toString(last_loc.scalar_type()).c_str(), c10::toString(free_pages.scalar_type()).c_str(),
+                      c10::toString(out_indices.scalar_type()).c_str());
         throw std::invalid_argument("Only support int64 input dtype");
     }
     int32_t block_dim;

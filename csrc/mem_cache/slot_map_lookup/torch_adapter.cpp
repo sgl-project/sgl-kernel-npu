@@ -11,6 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_slot_map_lookup.h"
 #include <acl/acl_rt.h>
@@ -44,6 +46,12 @@ void CheckFitsUint32(int64_t value, const char *name)
 void slot_map_lookup(const at::Tensor &slot_map, const at::Tensor &req_indices, const at::Tensor &topk_indices,
                      const at::Tensor &token_on_device, const at::Tensor &device_token_pos, int64_t block_dim)
 {
+    SGL_LOG_DEBUG("op[slot_map_lookup] entry: slot_map=%s req_indices=%s topk_indices=%s token_on_device=%s device_token_pos=%s",
+                  sglang::npu_kernel::DescribeTensor(slot_map).c_str(),
+                  sglang::npu_kernel::DescribeTensor(req_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(topk_indices).c_str(),
+                  sglang::npu_kernel::DescribeTensor(token_on_device).c_str(),
+                  sglang::npu_kernel::DescribeTensor(device_token_pos).c_str());
     CheckNpuTensor(slot_map, "slot_map");
     CheckNpuTensor(req_indices, "req_indices");
     CheckNpuTensor(topk_indices, "topk_indices");

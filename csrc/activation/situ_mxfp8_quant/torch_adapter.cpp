@@ -3,6 +3,8 @@
  * Licensed under the CANN Open Software License Agreement Version 2.0.
  */
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_situ_mxfp8_quant.h"
 
@@ -16,6 +18,9 @@ namespace {
 std::tuple<at::Tensor, at::Tensor> situ_mxfp8_quant(const at::Tensor &x, const at::Tensor &group_list,
                                                     int64_t group_list_type, double beta, double linear_beta)
 {
+    SGL_LOG_DEBUG("op[situ_mxfp8_quant] entry: x=%s group_list=%s",
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(group_list).c_str());
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "x must be on an NPU");
     TORCH_CHECK(x.dim() == 2, "x must be 2D [capacity, 2 * hidden], got dim=", x.dim());
     TORCH_CHECK(x.scalar_type() == at::kBFloat16, "x must be BF16, got ", x.scalar_type());

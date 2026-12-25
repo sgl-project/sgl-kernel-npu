@@ -9,6 +9,8 @@
  * LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_causal_conv1d.h"
 #include <c10/core/DeviceGuard.h>
@@ -51,6 +53,12 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
                          const c10::optional<at::Tensor> &num_accepted_tokens, int64_t activation_mode,
                          int64_t pad_slot_id, int64_t run_mode)
 {
+    SGL_LOG_DEBUG("op[causal_conv1d] entry: x=%s weight=%s conv_states=%s bias=%s query_start_loc=%s",
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(weight).c_str(),
+                  sglang::npu_kernel::DescribeTensor(conv_states).c_str(),
+                  sglang::npu_kernel::DescribeTensor(bias).c_str(),
+                  sglang::npu_kernel::DescribeTensor(query_start_loc).c_str());
     // Keep required-input checks and metadata conversion in the Torch bridge.
     TORCH_CHECK(x.defined(), "x tensor must be defined");
     TORCH_CHECK(weight.defined(), "weight tensor must be defined");

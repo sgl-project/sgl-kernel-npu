@@ -1,3 +1,4 @@
+#include "sgl_log.h"
 #include <ATen/ATen.h>
 #include <torch/library.h>
 #include <string>

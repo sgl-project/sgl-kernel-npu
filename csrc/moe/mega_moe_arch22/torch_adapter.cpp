@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_mega_moe.h"
 #include "acl_holders.h"
@@ -202,6 +204,12 @@ std::tuple<at::Tensor, at::Tensor> sgl_mega_moe(
     int64_t topk_weights_type, int64_t combine_comm_mode, int64_t dispatch_quant_out_dtype,
     int64_t shared_expert_quant_out_dtype)
 {
+    SGL_LOG_DEBUG("op[sgl_mega_moe] entry: context=%s x=%s topk_ids=%s topk_weights=%s x_active_mask=%s",
+                  sglang::npu_kernel::DescribeTensor(context).c_str(),
+                  sglang::npu_kernel::DescribeTensor(x).c_str(),
+                  sglang::npu_kernel::DescribeTensor(topk_ids).c_str(),
+                  sglang::npu_kernel::DescribeTensor(topk_weights).c_str(),
+                  sglang::npu_kernel::DescribeTensor(x_active_mask).c_str());
     (void)activation_clamp;
     const char *soc_name = aclrtGetSocName();
     TORCH_CHECK(soc_name != nullptr && (std::string(soc_name).find("Ascend910B") != std::string::npos ||

@@ -66,6 +66,7 @@ HOST_API at::Tensor lightning_indexer(const at::Tensor &query, const at::Tensor 
                                       c10::optional<c10::string_view> layout_key, c10::optional<int64_t> sparse_count,
                                       c10::optional<int64_t> sparse_mode)
 {
+    SGL_LOG_DEBUG("op[lightning_indexer] entry: query=%s: key=%s: weights=%s", DescribeTensor(query).c_str(), DescribeTensor(key).c_str(), DescribeTensor(weights).c_str());
     using namespace LIHost;
     LightningIndexer indexer("lightning_indexer");
     auto context = std::make_shared<TilingContext>("lightning_indexer");
@@ -146,6 +147,9 @@ HOST_API at::Tensor lightning_indexer(const at::Tensor &query, const at::Tensor 
         tilingTensor = at::from_blob(globalTilingBuffer.data_ptr<uint8_t>() + (tilingSize * captureMap[hashValue]),
                                      tilingSize, at::kByte);
     } else if (actualCaptureNum >= MAX_CAPTURE_NUM) {
+        SGL_LOG_WARN("op[lightning_indexer] tiling capture cache full (%u/%u), reload tiling per call (slow path) "
+                     "hash=%llu",
+                     actualCaptureNum, MAX_CAPTURE_NUM, static_cast<unsigned long long>(hashValue));
         // For tiling hash that not exist in capture map and exceeds MAX_CAPTURE_NUM, reload its' tiling data to NPU
         static auto tilingBuffer =
             at::empty({tilingSize}, at::TensorOptions().dtype(at::kByte).device(query.options().device()));

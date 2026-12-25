@@ -631,6 +631,13 @@ std::tuple<at::Tensor &, at::Tensor &, at::Tensor &, at::Tensor &> mla_preproces
     c10::optional<c10::string_view> cache_mode, c10::optional<c10::string_view> quant_mode, at::Tensor &q_out0,
     at::Tensor &kv_cache_out0, at::Tensor &q_out1, at::Tensor &kv_cache_out1)
 {
+    SGL_LOG_DEBUG("op[mla_preprocess] entry: hiddenState=%s gamma0=%s wdqkv=%s wuq=%s cache_mode=%s quant_mode=%s",
+                  DescribeTensor(hiddenState).c_str(), DescribeTensor(gamma0).c_str(),
+                  DescribeTensor(wdqkv).c_str(), DescribeTensor(wuq).c_str(),
+                  cache_mode.has_value() ? std::string(cache_mode.value().data(), cache_mode.value().size()).c_str()
+                                         : "krope_ctkv(default)",
+                  quant_mode.has_value() ? std::string(quant_mode.value().data(), quant_mode.value().size()).c_str()
+                                         : "per_token_quant_symm(default)");
     auto cacheMode = get_op_mode(cache_mode_map, cache_mode, "krope_ctkv", "cache_mode");
     auto quantMode = get_op_mode(quant_mode_map, quant_mode, "per_token_quant_symm", "quant_mode");
     at::Tensor CtkvScale =

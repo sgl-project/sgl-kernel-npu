@@ -79,6 +79,7 @@ HOST_API void mega_chunk_gdn(const at::Tensor &q, const at::Tensor &k, const at:
                              at::Tensor &o_workspace_qs, at::Tensor &o_workspace_gated, int64_t block_dim,
                              int64_t batch_size, int64_t seq_len, int64_t total_tokens, int64_t num_matrices)
 {
+    SGL_LOG_DEBUG("op[mega_chunk_gdn] entry: q=%s: k=%s: v=%s: g=%s: beta=%s: mask_lower=%s", DescribeTensor(q).c_str(), DescribeTensor(k).c_str(), DescribeTensor(v).c_str(), DescribeTensor(g).c_str(), DescribeTensor(beta).c_str(), DescribeTensor(mask_lower).c_str());
     check_shape(q, k, v, g, beta, cu_seqlens, initial_state, has_initial_state);
     TORCH_CHECK(block_dim > 0 && block_dim <= std::numeric_limits<uint32_t>::max(), "block_dim is out of uint32 range");
     TORCH_CHECK(batch_size == cu_seqlens.numel() - 1, "batch_size must match cu_seqlens");

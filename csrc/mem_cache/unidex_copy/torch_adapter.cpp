@@ -11,6 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_unidex_copy.h"
 #include "op_kernel/unidex_copy_tiling.h"
@@ -44,6 +46,12 @@ void unidex_copy(const at::Tensor &src, const at::Tensor &dst, const at::Tensor 
                  const at::Tensor &valid_mask, int64_t src_rows, int64_t dst_rows, int64_t block_bytes,
                  int64_t max_copy, int64_t block_dim, c10::optional<int64_t> src_ptr, c10::optional<int64_t> dst_ptr)
 {
+    SGL_LOG_DEBUG("op[unidex_copy] entry: src=%s dst=%s src_index=%s dst_index=%s valid_mask=%s",
+                  sglang::npu_kernel::DescribeTensor(src).c_str(),
+                  sglang::npu_kernel::DescribeTensor(dst).c_str(),
+                  sglang::npu_kernel::DescribeTensor(src_index).c_str(),
+                  sglang::npu_kernel::DescribeTensor(dst_index).c_str(),
+                  sglang::npu_kernel::DescribeTensor(valid_mask).c_str());
     const bool useRawSrc = src_ptr.has_value();
     const bool useRawDst = dst_ptr.has_value();
 

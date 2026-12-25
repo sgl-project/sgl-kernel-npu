@@ -19,6 +19,7 @@
 #include <torch_npu/csrc/framework/utils/CalcuOpUtil.h>
 
 #include "aclnn_runtime.h"
+#include "sgl_log.h"
 
 namespace sglang::attention {
 namespace {
@@ -33,6 +34,13 @@ using ReleaseHugeMemFn = void (*)(void *, bool);
 
 void launch_rain_fusion_attention(const RainFusionAttentionArgs &args)
 {
+    SGL_LOG_DEBUG(
+        "op[rain_fusion_attention] launch: head_num=%ld block_size=%ld scale=%g mask_type=%ld inner_precise=%ld "
+        "q_layout=%s kv_layout=%s",
+        static_cast<long>(args.head_num), static_cast<long>(args.block_size), args.scale,
+        static_cast<long>(args.mask_type), static_cast<long>(args.inner_precise),
+        args.q_input_layout != nullptr ? args.q_input_layout : "null",
+        args.kv_input_layout != nullptr ? args.kv_input_layout : "null");
     static auto queryWorkspace = reinterpret_cast<decltype(&aclnnRainFusionAttentionGetWorkspaceSize)>(
         sgl_cann::op_api_symbol_with_fallback("aclnnRainFusionAttentionGetWorkspaceSize"));
     static auto execute =
@@ -55,6 +63,12 @@ void launch_rain_fusion_attention(const RainFusionAttentionArgs &args)
                                        args.q_input_layout, args.kv_input_layout, args.head_num, args.mask_type,
                                        args.scale, args.inner_precise, args.block_size, args.attention_out.get(),
                                        args.softmax_lse.get(), &workspaceSize, &executor);
+    if (status != ACL_SUCCESS) {
+        const char *detail = aclGetRecentErrMsg();
+        (void)detail;
+        SGL_LOG_ERROR("op[rain_fusion_attention] %sGetWorkspaceSize failed: status=%d detail=%s", kOpName,
+                      static_cast<int>(status), detail != nullptr ? detail : "none");
+    }
     TORCH_CHECK(status == ACL_SUCCESS, "call ", kOpName, "GetWorkspaceSize failed, detail:", aclGetRecentErrMsg());
 
     // The legacy workspace is allocated for the current NPU device type.
@@ -73,6 +87,13 @@ void launch_rain_fusion_attention(const RainFusionAttentionArgs &args)
         (void)args;
         (void)workspace;
         const auto result = execute(workspaceAddr, workspaceSize, executor, aclStream);
+        if (result != ACL_SUCCESS) {
+            const char *detail = aclGetRecentErrMsg();
+            (void)detail;
+            SGL_LOG_ERROR("op[rain_fusion_attention] %s failed: status=%d workspace=%llu detail=%s", kOpName,
+                          static_cast<int>(result), static_cast<unsigned long long>(workspaceSize),
+                          detail != nullptr ? detail : "none");
+        }
         TORCH_CHECK(result == ACL_SUCCESS, "call ", kOpName, " failed, detail:", aclGetRecentErrMsg());
         if (releaseHugeMem != nullptr) {
             releaseHugeMem(nullptr, false);

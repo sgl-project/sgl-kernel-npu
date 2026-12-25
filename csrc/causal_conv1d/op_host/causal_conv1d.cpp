@@ -262,6 +262,7 @@ HOST_API at::Tensor causal_conv1d_impl(const at::Tensor &x, const at::Tensor &we
                                        const at::Tensor &num_accepted_tokens, int64_t activation_mode,
                                        int64_t pad_slot_id, int64_t run_mode)
 {
+    SGL_LOG_DEBUG("op[causal_conv1d_impl] entry: x=%s: weight=%s: bias=%s: conv_states=%s: query_start_loc=%s: cache_indices=%s", DescribeTensor(x).c_str(), DescribeTensor(weight).c_str(), DescribeTensor(bias).c_str(), DescribeTensor(conv_states).c_str(), DescribeTensor(query_start_loc).c_str(), DescribeTensor(cache_indices).c_str());
     TORCH_CHECK(x.defined(), "x tensor must be defined");
     TORCH_CHECK(weight.defined(), "weight tensor must be defined");
     TORCH_CHECK(conv_states.defined(), "conv_states tensor must be defined");
@@ -383,6 +384,9 @@ HOST_API at::Tensor causal_conv1d_impl(const at::Tensor &x, const at::Tensor &we
             at::from_blob(globalTilingBuffer.data_ptr<uint8_t>() + (tilingSize * g_causalConv1dCaptureMap[hashValue]),
                           tilingSize, at::kByte);
     } else if (g_causalConv1dCaptureNum >= MAX_CAPTURE_NUM) {
+        SGL_LOG_WARN("op[causal_conv1d_impl] tiling capture cache full (%u/%u), reload tiling per call (slow path) "
+                     "hash=%llu",
+                     g_causalConv1dCaptureNum, MAX_CAPTURE_NUM, static_cast<unsigned long long>(hashValue));
         tilingTensor = copyTilingToDevice();
     } else {
         g_causalConv1dCaptureMap[hashValue] = g_causalConv1dCaptureNum;

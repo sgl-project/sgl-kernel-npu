@@ -1,3 +1,5 @@
+#include "sgl_log.h"
+#include "sgl_tensor_desc.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_fused_lightning_indexer_manage.h"
 #include "op_kernel/upstream/fused_lightning_indexer_manage_constants.h"
@@ -15,6 +17,12 @@ void fused_lightning_indexer_manage(const at::Tensor &index_weights, const at::T
                                     at::Tensor topk_src_ids, at::Tensor topk_dst_slots, at::Tensor topk_miss_counts,
                                     at::Tensor miss_src_ids, at::Tensor miss_dst_slots, at::Tensor miss_counts)
 {
+    SGL_LOG_DEBUG("op[fused_lightning_indexer_manage] entry: index_weights=%s query=%s index_key_cache=%s index_block_table=%s actual_seq_lengths_query=%s",
+                  sglang::npu_kernel::DescribeTensor(index_weights).c_str(),
+                  sglang::npu_kernel::DescribeTensor(query).c_str(),
+                  sglang::npu_kernel::DescribeTensor(index_key_cache).c_str(),
+                  sglang::npu_kernel::DescribeTensor(index_block_table).c_str(),
+                  sglang::npu_kernel::DescribeTensor(actual_seq_lengths_query).c_str());
     constexpr int64_t kTopK = LIMConfig::TOPK;
     constexpr int64_t kMissCapacity = LIMConfig::MISS_CAPACITY;
     constexpr int64_t kBlockSize = LIMConfig::CACHE_BLOCK_SIZE;

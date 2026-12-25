@@ -27,6 +27,7 @@ HOST_API at::Tensor softfp8_w8a16_grouped_matmul(const at::Tensor &mat1, const a
                                                  const at::Tensor &scale, const at::Tensor &groupList,
                                                  const std::string &outDType)
 {
+    SGL_LOG_DEBUG("op[softfp8_w8a16_grouped_matmul] entry: mat1=%s: mat2=%s: scale=%s: groupList=%s", DescribeTensor(mat1).c_str(), DescribeTensor(mat2).c_str(), DescribeTensor(scale).c_str(), DescribeTensor(groupList).c_str());
     constexpr int64_t kBlockSize = 128;
     at::ScalarType scalar_type = mat1.scalar_type();
 

@@ -9,6 +9,7 @@
 // limitations under the License.
 
 #include "transfer_utils.h"
+#include "torch_helper.h"
 #include <ATen/ATen.h>
 #include <torch_npu/csrc/core/npu/NPUStream.h>
 
@@ -28,6 +29,10 @@ void transfer_kv_dim_exchange(at::Tensor &device_k, at::Tensor &host_k, at::Tens
                               const at::Tensor &device_indices, const at::Tensor &host_indices, int64_t page_size,
                               int64_t direction, int64_t flags)
 {
+    SGL_LOG_DEBUG("op[transfer_kv_dim_exchange] entry: device_k=%s host_k=%s device_v=%s host_v=%s page_size=%ld direction=%ld flags=%ld",
+                  sglang::npu_kernel::DescribeTensor(device_k).c_str(), sglang::npu_kernel::DescribeTensor(host_k).c_str(), sglang::npu_kernel::DescribeTensor(device_v).c_str(),
+                  sglang::npu_kernel::DescribeTensor(host_v).c_str(), static_cast<long>(page_size), static_cast<long>(direction),
+                  static_cast<long>(flags));
     TORCH_CHECK(device_k.numel() != 0, "device_k must not be empty");
     TORCH_CHECK(host_k.numel() != 0, "host_k must not be empty");
     TORCH_CHECK(device_k.dim() == host_k.dim(), "the number of dimensions of device_k must be equal to host_k");
