@@ -13,6 +13,10 @@ inputs:
     description: Use the verified bundles artifact instead of Actions Cache
     required: false
     default: 'false'
+  download_bundles_artifact:
+    description: Download the verified bundles artifact for Refresh migration or fallback
+    required: false
+    default: 'false'
 outputs:
   lock:
     description: Digest of the manifest selected for this build
@@ -52,7 +56,9 @@ runs:
         merge-multiple: true
         path: .third-party-ci
     - name: Download the verified bundles
-      if: steps.previous.outputs.bundles_artifact_id != ''
+      if: >-
+        inputs.download_bundles_artifact == 'true' &&
+        steps.previous.outputs.bundles_artifact_id != ''
       uses: actions/download-artifact@v4
       with:
         github-token: ${{ github.token }}
@@ -60,6 +66,15 @@ runs:
         artifact-ids: ${{ steps.previous.outputs.bundles_artifact_id }}
         merge-multiple: true
         path: .third-party-ci/bundles
+      continue-on-error: true
+    - name: Report bundles artifact fallback
+      if: >-
+        inputs.download_bundles_artifact == 'true' &&
+        steps.previous.outputs.bundles_artifact_id != '' &&
+        steps.download-bundles.outcome != 'success'
+      shell: bash
+      run: |
+        echo "::warning::Verified bundles artifact download failed; continuing with per-unit Actions Cache restore."
     - name: Read back the candidate manifest
       if: inputs.candidate != ''
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
