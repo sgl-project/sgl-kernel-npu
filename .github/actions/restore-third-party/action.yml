@@ -10,7 +10,7 @@ inputs:
     required: false
     default: 'false'
   artifact_only:
-    description: Use bundles included in the verified artifact instead of Actions Cache
+    description: Use the verified bundles artifact instead of Actions Cache
     required: false
     default: 'false'
 outputs:
@@ -20,6 +20,9 @@ outputs:
   environment:
     description: Fingerprint of the installed build dependencies
     value: ${{ steps.identity.outputs.id }}
+  legacy_artifact:
+    description: True when the selected artifact needs a split-artifact migration
+    value: ${{ steps.previous.outputs.legacy_artifact || 'false' }}
 runs:
   using: composite
   steps:
@@ -46,6 +49,15 @@ runs:
         github-token: ${{ github.token }}
         run-id: ${{ steps.previous.outputs.run_id }}
         artifact-ids: ${{ steps.previous.outputs.artifact_id }}
+        merge-multiple: true
+        path: .third-party-ci
+    - name: Download the verified bundles
+      if: steps.previous.outputs.bundles_artifact_id != ''
+      uses: actions/download-artifact@v4
+      with:
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.previous.outputs.run_id }}
+        artifact-ids: ${{ steps.previous.outputs.bundles_artifact_id }}
         merge-multiple: true
         path: .third-party-ci
     - name: Read back the candidate manifest

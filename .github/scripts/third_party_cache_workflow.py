@@ -200,6 +200,36 @@ def read_bundle_keys():
     return keys
 
 
+def has_complete_bundles(transfer=None):
+    """Return whether a manifest and every named bundle are already present.
+
+    Refresh may receive a complete verified artifact from an earlier run.  In
+    that case a no-op refresh should not republish the same manifest and copy
+    the same large bundles again.  A manifest-only artifact deliberately
+    returns false so the normal migration path can materialize its bundles
+    from the durable per-unit cache.
+    """
+    transfer = TRANSFER if transfer is None else Path(transfer)
+    manifest_path = transfer / "artifacts.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+        keys = manifest.get("bundle_keys") if isinstance(manifest, dict) else None
+    except (OSError, ValueError):
+        return False
+    if not isinstance(keys, list) or not keys:
+        return False
+    for key in keys:
+        try:
+            path = bundle_path(key, transfer=Path(transfer))
+        except ValueError:
+            return False
+        if not path.is_file() or path.is_symlink():
+            return False
+    return True
+
+
 def check_bundles():
     """Require a verified manifest artifact to carry every bundle it names."""
     keys = read_bundle_keys()
@@ -461,6 +491,16 @@ def refresh():
         stage = Path(scratch) / "candidate"
         (stage / "bundles").mkdir(parents=True)
         identity, keys = pack_candidate(stage, reused, baseline=baseline)
+        migration_required = os.environ.get("LEGACY_ARTIFACT") == "true"
+        if (
+            approved
+            and not migration_required
+            and not keys
+            and identity == approved
+            and has_complete_bundles()
+        ):
+            print("All units verified. Existing complete cache is current.")
+            return
         downloaded = TRANSFER.rename(Path(scratch) / "download")
         for key in reused.values():
             source = bundle_path(key, transfer=downloaded)
