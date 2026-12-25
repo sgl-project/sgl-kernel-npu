@@ -50,6 +50,57 @@ def test_chunk_local_cumsum(length, reverse, varlen, dtype):
     )
 
 
+def generate_head_first_test_data(batch, heads, length, dtype):
+    # Distinct position-encoded values catch any head/chunk/token transposition bug.
+    return (
+        torch.arange(batch * heads * length, dtype=torch.float32)
+        .reshape(batch, heads, length)
+        .mul_(1e-3)
+        .sin_()
+        .to(dtype)
+    )
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        # Non-square H=4 vs N_CHUNKS=16 (BLOCK_T=1024) catches head/chunk/token scrambling.
+        pytest.param((2, 4, 1024), id="head-first-nonsquare-b2-h4-t1024"),
+        # Multi-block partial tail T=1001 with H=8 (BLOCK_T=512, num_blocks=2, 41-token
+        # tail chunk) exercises boundary_check=(1,) and zero-padded reverse cumsum.
+        pytest.param(
+            (2, 8, 1001),
+            id="head-first-multiblock-tail-b2-h8-t1001",
+        ),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        torch.bfloat16,
+        torch.float32,
+        pytest.param(torch.float16, marks=pytest.mark.extra_checks),
+    ],
+)
+def test_chunk_local_cumsum_head_first(shape, reverse, dtype):
+    from sgl_kernel_npu.operators.attention.gdn import chunk_local_cumsum
+
+    batch, heads, length = shape
+    g = generate_head_first_test_data(batch, heads, length, dtype)
+    executor = check_accuracy(
+        chunk_local_cumsum,
+        args=(g, 64),
+        kwargs={
+            "reverse": reverse,
+            "scale": 0.5,
+            "head_first": True,
+            "output_dtype": None,
+        },
+    )
+    check_performance(executor, enable_perf=False)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("mode", ["none", "explicit"])
 @pytest.mark.extra_checks
