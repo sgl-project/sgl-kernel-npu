@@ -20,6 +20,9 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact_ready: ${{ steps.pass-third-party.outcome == 'success' && 'true' || 'false' }}
     env:
       CANN_VERSION: ${{ inputs.cann_version }}
       NPU_HARDWARE: ${{ inputs.npu_hardware }}
@@ -35,18 +38,26 @@ jobs:
         uses: ./.github/actions/restore-third-party
         with:
           download_only: true
+          # The host runner can resolve the generated local cache action. The
+          # CANN container runner cannot, so every PR uses this bridge. Forks
+          # additionally skip direct cache restore because main cache scope is
+          # not readable from an external repository.
           artifact_only: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         continue-on-error: true
       - name: Pass bundles to the CANN container job
         if: steps.download-third-party.outcome == 'success'
+        id: pass-third-party
         uses: actions/upload-artifact@v4
         with:
           name: third-party-cache-${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ github.sha }}
-          path: .third-party-ci
+          path: |
+            .third-party-ci/artifacts.json
+            .third-party-ci/bundles
           include-hidden-files: true
           if-no-files-found: error
-          compression-level: 0
           retention-days: 1
+          overwrite: true
+        continue-on-error: true
 
   build-kernel-wheel:
     needs: prepare-third-party-cache
@@ -63,6 +74,7 @@ jobs:
     env:
       CANN_VERSION: ${{ inputs.cann_version }}
       NPU_HARDWARE: ${{ inputs.npu_hardware }}
+      THIRD_PARTY_ARTIFACT_READY: ${{ needs.prepare-third-party-cache.outputs.artifact_ready }}
       # A fork PR cannot reliably read the base repository's vars context. Use
       # the repository names to detect a cross-repository PR. The head repo's
       # `fork` property is also true for an internal PR inside a forked repo.
@@ -104,7 +116,9 @@ jobs:
           echo "Pull request base repository: ${{ github.repository }}"
           echo "Cross-repository pull request: ${{ github.event.pull_request.head.repo.full_name != github.repository }}"
       - name: Download host-restored third-party bundles
-        if: env.USE_SHARED_CACHE == 'true'
+        if: >-
+          env.USE_SHARED_CACHE == 'true' &&
+          env.THIRD_PARTY_ARTIFACT_READY == 'true'
         id: download-third-party
         uses: actions/download-artifact@v4
         with:
@@ -113,18 +127,27 @@ jobs:
           merge-multiple: true
         continue-on-error: true
       - name: Identify third-party build environment
-        if: env.USE_SHARED_CACHE == 'true'
+        if: >-
+          env.USE_SHARED_CACHE == 'true' &&
+          env.THIRD_PARTY_ARTIFACT_READY == 'true' &&
+          steps.download-third-party.outcome == 'success'
         id: cache-environment
         shell: bash
+        continue-on-error: true
         run: |
           mkdir -p .third-party-ci/bundles
           python3 .github/scripts/third_party_cache_workflow.py environment
       - name: Restore verified third-party units
         id: restore-third-party
-        if: env.USE_SHARED_CACHE == 'true'
+        if: >-
+          env.USE_SHARED_CACHE == 'true' &&
+          env.THIRD_PARTY_ARTIFACT_READY == 'true' &&
+          steps.download-third-party.outcome == 'success' &&
+          steps.cache-environment.outcome == 'success'
         shell: bash
         run: |
-          test -f .third-party-ci/artifacts.json
+          test -f .third-party-ci/artifacts.json &&
+          test ! -L .third-party-ci/artifacts.json
           lock="sha256:$(sha256sum .third-party-ci/artifacts.json | awk '{print $1}')"
           echo "lock=$lock" >> "$GITHUB_OUTPUT"
           APPROVED_LOCK="$lock" \

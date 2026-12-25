@@ -176,29 +176,43 @@ def download():
     """
     if not LOCK.is_file() or LOCK.is_symlink():
         raise ValueError("No verified manifest downloaded")
-    manifest = json.loads(LOCK.read_bytes())
-    keys = manifest.get("bundle_keys", [])
-    if not keys or len(set(keys)) != len(keys):
-        raise ValueError("Verified manifest has no unique bundle keys")
+    keys = read_bundle_keys()
     bundle_action(keys, publish=False)
     output("lock", hash_file(LOCK))
 
 
-def check_bundles():
-    """Require a verified manifest artifact to carry every bundle it names."""
+def read_bundle_keys():
+    """Read and validate the bundle list from the verified manifest."""
     if not LOCK.is_file() or LOCK.is_symlink():
         raise ValueError("No verified manifest downloaded")
     manifest = json.loads(LOCK.read_bytes())
-    keys = manifest.get("bundle_keys", [])
-    if not keys or len(set(keys)) != len(keys):
-        raise ValueError("Verified manifest has no unique bundle keys")
+    if not isinstance(manifest, dict):
+        raise ValueError("Verified manifest is not an object")
+    keys = manifest.get("bundle_keys")
+    if not isinstance(keys, list) or not keys:
+        raise ValueError("Verified manifest has no bundle keys")
+    if not all(
+        isinstance(key, str) and re.fullmatch(r"[a-f0-9]{64}", key)
+        for key in keys
+    ):
+        raise ValueError("Verified manifest has invalid bundle keys")
+    if len(set(keys)) != len(keys):
+        raise ValueError("Verified manifest has duplicate bundle keys")
+    return keys
+
+
+def check_bundles():
+    """Require a verified manifest artifact to carry every bundle it names."""
+    keys = read_bundle_keys()
     missing = [
         key
         for key in keys
         if not bundle_path(key).is_file() or bundle_path(key).is_symlink()
     ]
     if missing:
-        raise ValueError("Verified artifact is missing bundle files: " + ", ".join(missing))
+        raise ValueError(
+            "Verified artifact is missing bundle files: " + ", ".join(missing)
+        )
     output("lock", hash_file(LOCK))
 
 
@@ -452,7 +466,7 @@ def refresh():
         for key in reused.values():
             source = bundle_path(key, transfer=downloaded)
             target = bundle_path(key, transfer=stage)
-            if not source.is_file():
+            if not source.is_file() or source.is_symlink():
                 raise ValueError(f"Missing reused bundle {key}")
             shutil.copy2(source, target)
         try:
