@@ -17,8 +17,7 @@ namespace ReplaySsmArch35Regbase {
 using namespace AscendC;
 using namespace AscendC::MicroAPI;
 
-constexpr uint32_t kVecF32 = VECTOR_REG_WIDTH / sizeof(float);       // 64
-constexpr uint32_t kVecBf16 = VECTOR_REG_WIDTH / sizeof(bfloat16_t); // 128
+constexpr uint32_t kVecF32 = VECTOR_REG_WIDTH / sizeof(float);  // 64
 
 constexpr CastTrait ctBf16ToFp32Zero = {
     RegLayout::ZERO,

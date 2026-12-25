@@ -10,38 +10,19 @@
 
 #pragma once
 
-#include "tiling_data.h"
-#include "kernel_operator.h"
+#include "common.h"
 
 namespace kda_replayssm_arch22_detail {
 
 using namespace AscendC;
-
-template <typename A, typename B>
-struct IsSameType {
-    static constexpr bool value = false;
-};
-
-template <typename A>
-struct IsSameType<A, A> {
-    static constexpr bool value = true;
-};
-
-__aicore__ inline uint32_t AlignUpU32(uint32_t x, uint32_t align)
-{
-    return ((x + align - 1U) / align) * align;
-}
+using namespace replayssm_kernel_common;
 
 template <typename StateT, typename RingT>
 class FusedLinearReplaySsmDecodeKdaKernel
 {
     static constexpr bool kStateIsBf16 = IsSameType<StateT, bfloat16_t>::value;
     static constexpr bool kRingIsBf16 = IsSameType<RingT, bfloat16_t>::value;
-    static constexpr uint32_t kFp32PerBlock = 8U;
-    static constexpr uint32_t kVecFloat = 64U;
     static constexpr uint32_t kMaxCacheLen = 32U;
-    static constexpr float kL2NormEps = 1e-6f;
-    static constexpr float kSoftplusThreshold = 20.0f;
     static constexpr float kExpClampLimit = 80.0f;
 
 public:
@@ -133,24 +114,16 @@ public:
 
     __aicore__ inline void DecodeWorkIdx(uint64_t workIdx, uint64_t &iN, uint32_t &iHv) const
     {
-        const uint64_t groupIdx = workIdx / G_;
-        const uint32_t g = static_cast<uint32_t>(workIdx % G_);
-        const uint32_t iH = static_cast<uint32_t>(groupIdx / B_);
-        iN = groupIdx % B_;
-        iHv = iH * G_ + g;
+        replayssm_kernel_common::DecodeWorkIdx(workIdx, B_, G_, iN, iHv);
     }
 
     __aicore__ inline void Process()
     {
-        const uint64_t totalWork = static_cast<uint64_t>(B_) * HV_;
-        if (blockIdx_ >= totalWork || blockNum_ == 0U) {
+        uint64_t startIdx = 0ULL;
+        uint64_t endIdx = 0ULL;
+        if (!ComputePartition(static_cast<uint64_t>(B_) * HV_, blockIdx_, blockNum_, startIdx, endIdx)) {
             return;
         }
-        const uint64_t base = totalWork / blockNum_;
-        const uint64_t rem = totalWork % blockNum_;
-        const uint64_t startIdx = blockIdx_ * base + (blockIdx_ < rem ? blockIdx_ : rem);
-        const uint64_t count = base + (blockIdx_ < rem ? 1ULL : 0ULL);
-        const uint64_t endIdx = startIdx + count;
 
         PreloadParams();
 
@@ -166,14 +139,9 @@ public:
                 continue;
             }
             const int32_t wpRaw = writePosGm_.GetValue(iN);
-            const uint32_t wpU = (wpRaw > 0) ? ((static_cast<uint32_t>(wpRaw) <= maxCacheLen_)
-                                                    ? static_cast<uint32_t>(wpRaw)
-                                                    : maxCacheLen_)
-                                             : 0U;
-            bool isFlush = (wpRaw >= static_cast<int32_t>(maxCacheLen_ - 1U));
-            if (hasForceFlush_ && forceFlushGm_.GetValue(iN) != 0) {
-                isFlush = true;
-            }
+            uint32_t wpU = 0U;
+            bool isFlush = false;
+            DecodeWritePosAndFlush(wpRaw, maxCacheLen_, hasForceFlush_, forceFlushGm_, iN, wpU, isFlush);
             ProcessValidHead(iN, iHv, iH, static_cast<uint64_t>(stateIdx), wpRaw, wpU, isFlush);
         }
     }
@@ -182,10 +150,7 @@ private:
     template <typename T>
     __aicore__ inline void BindTensor(LocalTensor<T> &tensor, uint32_t elems, uint32_t &byteOffset, bool bind)
     {
-        if (bind) {
-            tensor = mainBuf_.GetWithOffset<T>(elems, byteOffset);
-        }
-        byteOffset += ((elems * static_cast<uint32_t>(sizeof(T)) + 31U) & ~31U);
+        replayssm_kernel_common::BindTensor(mainBuf_, tensor, elems, byteOffset, bind);
     }
 
     __aicore__ inline uint32_t LayoutBuffers(bool bind)
