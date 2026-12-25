@@ -147,9 +147,9 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     TORCH_CHECK(value_input.numel() > 0, "value must not be empty");
     TORCH_CHECK(sparse_indices_input.numel() > 0, "sparse_indices must not be empty");
     TORCH_CHECK(sparse_indices_input.scalar_type() == at::kInt, "sparse_indices must be int32");
-    TORCH_CHECK(key_input.scalar_type() == query_input.scalar_type() &&
-                    value_input.scalar_type() == query_input.scalar_type(),
-                "key and value dtypes must match query");
+    TORCH_CHECK(
+        key_input.scalar_type() == query_input.scalar_type() && value_input.scalar_type() == query_input.scalar_type(),
+        "key and value dtypes must match query");
     auto checkInt32 = [](const c10::optional<at::Tensor> &tensor, const char *name) {
         TORCH_CHECK(!tensor.has_value() || tensor->scalar_type() == at::kInt, name, " must be int32");
     };

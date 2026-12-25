@@ -65,7 +65,7 @@ constexpr uint32_t NUM_BYTES_FLOAT = 4;
 constexpr uint32_t NUM_BYTES_FLOAT16 = 2;
 constexpr uint32_t NUM_BYTES_BF16 = 2;
 constexpr uint32_t BYTE_BLOCK = 32;
-const uint32_t QSFA_MAX_AIC_CORE_NUM = 26; // 25 + 1 保证数组8字节对齐
+const uint32_t QSFA_MAX_AIC_CORE_NUM = 26;  // 25 + 1 保证数组8字节对齐
 
 // ------------------公共定义--------------------------
 enum class QSFALayout : uint32_t {
@@ -85,15 +85,9 @@ struct QSFATilingShapeCompareParam {
     int64_t Bn = 1;
 };
 
-enum class KvStorageMode : uint32_t {
-    BATCH_CONTINUOUS = 0,
-    PAGE_ATTENTION = 1
-};
+enum class KvStorageMode : uint32_t { BATCH_CONTINUOUS = 0, PAGE_ATTENTION = 1 };
 
-enum class QSFAPerfMode : uint32_t {
-    C_TEMPLATE_MODE = 0,
-    V_TEMPLATE_MODE
-};
+enum class QSFAPerfMode : uint32_t { C_TEMPLATE_MODE = 0, V_TEMPLATE_MODE };
 
 enum class QSFAAxis : uint32_t {
     B = 0,
@@ -102,8 +96,8 @@ enum class QSFAAxis : uint32_t {
     D = 3,
     K = 3,  // sparse_indices的K和key的D枚举值相同，表达相同位置, 最后一维
     T = 5,
-    Bn = 6, // block number
-    Bs = 7, // block size
+    Bn = 6,  // block number
+    Bs = 7,  // block size
 };
 
 struct QSFARequiredParaInfo {
@@ -185,14 +179,14 @@ BEGIN_TILING_DATA_DEF(SglKvQuantSparseFlashAttentionSingleCoreParamsMla)
 TILING_DATA_FIELD_DEF(uint32_t, usedCoreNum);
 END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(SglKvQuantSparseFlashAttentionSingleCoreParamsMlaOp,
-    SglKvQuantSparseFlashAttentionSingleCoreParamsMla)
+                           SglKvQuantSparseFlashAttentionSingleCoreParamsMla)
 
 BEGIN_TILING_DATA_DEF(SglKvQuantSparseFlashAttentionSingleCoreTensorSizeMla)
 TILING_DATA_FIELD_DEF(uint32_t, mmResUbSize);
 TILING_DATA_FIELD_DEF(uint32_t, bmm2ResUbSize);
 END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(SglKvQuantSparseFlashAttentionSingleCoreTensorSizeMlaOp,
-    SglKvQuantSparseFlashAttentionSingleCoreTensorSizeMla)
+                           SglKvQuantSparseFlashAttentionSingleCoreTensorSizeMla)
 
 BEGIN_TILING_DATA_DEF(SglKvQuantSparseFlashAttentionSplitKVParamsMla)
 TILING_DATA_FIELD_DEF(uint32_t, s2)             // S2切分份数
@@ -200,7 +194,7 @@ TILING_DATA_FIELD_DEF(uint32_t, accumOutSize)   // FD workspace
 TILING_DATA_FIELD_DEF(uint32_t, logSumExpSize)  // FD workspace
 END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(SglKvQuantSparseFlashAttentionSplitKVParamsMlaOp,
-    SglKvQuantSparseFlashAttentionSplitKVParamsMla)
+                           SglKvQuantSparseFlashAttentionSplitKVParamsMla)
 
 // 内切基本块参数
 BEGIN_TILING_DATA_DEF(SglKvQuantSparseFlashAttentionInnerSplitParams)
@@ -208,7 +202,7 @@ TILING_DATA_FIELD_DEF(uint32_t, mBaseSize)
 TILING_DATA_FIELD_DEF(uint32_t, s2BaseSize)
 END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(SglKvQuantSparseFlashAttentionInnerSplitParamsOp,
-    SglKvQuantSparseFlashAttentionInnerSplitParams)
+                           SglKvQuantSparseFlashAttentionInnerSplitParams)
 
 BEGIN_TILING_DATA_DEF(SglKvQuantSparseFlashAttentionTilingDataMla)
 TILING_DATA_FIELD_DEF_STRUCT(SglKvQuantSparseFlashAttentionBaseParamsMla, baseParams);
@@ -219,9 +213,10 @@ TILING_DATA_FIELD_DEF_STRUCT(SglKvQuantSparseFlashAttentionInnerSplitParams, inn
 END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(SglKvQuantSparseFlashAttention, SglKvQuantSparseFlashAttentionTilingDataMla)
 
-template <typename T> inline T Align(T num, T rnd)
+template <typename T>
+inline T Align(T num, T rnd)
 {
-    return (((rnd) == 0) ? 0 : (((num) + (rnd) - 1) / (rnd) * (rnd)));
+    return (((rnd) == 0) ? 0 : (((num) + (rnd)-1) / (rnd) * (rnd)));
 }
 
 static std::string QSFADataTypeToSerialString(ge::DataType type);
@@ -248,8 +243,8 @@ struct QSFATilingInfo {
     uint32_t vHeadDim = 0;
     uint32_t gSize = 0;
     uint32_t ropeHeadDim = 0;
-    uint32_t qTSize = 0; // 仅TND时生效
-    uint32_t kvTSize = 0; // 仅TND时生效
+    uint32_t qTSize = 0;   // 仅TND时生效
+    uint32_t kvTSize = 0;  // 仅TND时生效
     float scaleValue = 0;
     uint32_t innerPrecise = 0;
     uint32_t l2CacheOffFlag = 0;
@@ -270,7 +265,7 @@ struct QSFATilingInfo {
     bool isSameSeqAllKVTensor = true;
     bool isSameActualseq = true;
     uint32_t actualLenDimsKV = 0;
-    std::vector<int64_t> kvListSeqLens {};
+    std::vector<int64_t> kvListSeqLens{};
 
     uint32_t sparseMode = 0;
     bool returnSoftmaxLse = false;
@@ -302,7 +297,8 @@ struct QSFATilingInfo {
 };
 
 // ---------------算子Tiling类---------------
-class QSFAMlaTiling {
+class QSFAMlaTiling
+{
 public:
     explicit QSFAMlaTiling(gert::TilingContext *context) : context_(context) {}
     ge::graphStatus DoOpTiling(QSFATilingInfo *qsfaInfo);
@@ -381,31 +377,34 @@ private:
 };
 
 // -----------算子Tiling入参信息解析及Check类---------------
-class QSFATilingCheck {
+class QSFATilingCheck
+{
 public:
     explicit QSFATilingCheck(const QSFATilingInfo &qsfaInfo) : qsfaInfo_(qsfaInfo) {};
     ~QSFATilingCheck() = default;
     ge::graphStatus Process();
+
 private:
     void Init();
-    void LogErrorDtypeSupport(const std::vector<ge::DataType> &expectDtypeList,
-        const ge::DataType &actualDtype, const std::string &name) const;
-    ge::graphStatus CheckDtypeSupport(const gert::CompileTimeTensorDesc *qsfaDesc,
-        const std::string &name) const;
-    template <typename T> void LogErrorNumberSupport(const std::vector<T> &expectNumberList,
-        const T &actualValue, const std::string &name, const std::string subName) const;
-    template <typename T> void LogErrorDimNumSupport(const std::vector<T> &expectNumberList,
-        const T &actualValue, const std::string &name) const;
-    ge::graphStatus CheckDimNumSupport(const gert::StorageShape *shape,
-        const std::vector<size_t> &qsfaExpectDimNumList, const std::string &name) const;
-    ge::graphStatus CheckDimNumInLayoutSupport(const QSFALayout &layout,
-        const gert::StorageShape *shape, const std::string &name) const;
-    void LogErrorLayoutSupport(const std::vector<QSFALayout> &expectLayoutList,
-        const QSFALayout &actualLayout, const std::string &name) const;
-    ge::graphStatus GetExpectedShape(gert::Shape &shapeExpected,
-    const QSFATilingShapeCompareParam &param, const QSFALayout &layout) const;
-    ge::graphStatus CompareShape(QSFATilingShapeCompareParam &param,
-        const gert::Shape &shape, const QSFALayout &layout, const std::string &name) const;
+    void LogErrorDtypeSupport(const std::vector<ge::DataType> &expectDtypeList, const ge::DataType &actualDtype,
+                              const std::string &name) const;
+    ge::graphStatus CheckDtypeSupport(const gert::CompileTimeTensorDesc *qsfaDesc, const std::string &name) const;
+    template <typename T>
+    void LogErrorNumberSupport(const std::vector<T> &expectNumberList, const T &actualValue, const std::string &name,
+                               const std::string subName) const;
+    template <typename T>
+    void LogErrorDimNumSupport(const std::vector<T> &expectNumberList, const T &actualValue,
+                               const std::string &name) const;
+    ge::graphStatus CheckDimNumSupport(const gert::StorageShape *shape, const std::vector<size_t> &qsfaExpectDimNumList,
+                                       const std::string &name) const;
+    ge::graphStatus CheckDimNumInLayoutSupport(const QSFALayout &layout, const gert::StorageShape *shape,
+                                               const std::string &name) const;
+    void LogErrorLayoutSupport(const std::vector<QSFALayout> &expectLayoutList, const QSFALayout &actualLayout,
+                               const std::string &name) const;
+    ge::graphStatus GetExpectedShape(gert::Shape &shapeExpected, const QSFATilingShapeCompareParam &param,
+                                     const QSFALayout &layout) const;
+    ge::graphStatus CompareShape(QSFATilingShapeCompareParam &param, const gert::Shape &shape, const QSFALayout &layout,
+                                 const std::string &name) const;
     ge::graphStatus CheckLayoutSupport(const QSFALayout &actualLayout, const std::string &name) const;
     ge::graphStatus CheckSingleParaQuery() const;
     ge::graphStatus CheckSingleParaKey() const;
@@ -420,8 +419,8 @@ private:
     ge::graphStatus CheckSinglePara() const;
     ge::graphStatus CheckMultiParaConsistency() const;
     ge::graphStatus CheckDequantScaleNotExistence();
-    template <typename T> ge::graphStatus CheckAttrValueByMap(
-        std::map<std::string, std::pair<const T *, T>> &attrMap) const;
+    template <typename T>
+    ge::graphStatus CheckAttrValueByMap(std::map<std::string, std::pair<const T *, T>> &attrMap) const;
     ge::graphStatus CheckParaExistenceMlaAntiquant() const;
     ge::graphStatus CheckParaExistenceGqaAntiquant() const;
     ge::graphStatus CheckParaExistenceMla() const;
@@ -435,8 +434,8 @@ private:
     ge::graphStatus CheckTopK();
     ge::graphStatus CheckTopkShape();
     ge::graphStatus CheckBlockTable() const;
-    ge::graphStatus CheckDTypeConsistency(const ge::DataType &actualDtype,
-    const ge::DataType &expectDtype, const std::string &name) const;
+    ge::graphStatus CheckDTypeConsistency(const ge::DataType &actualDtype, const ge::DataType &expectDtype,
+                                          const std::string &name) const;
 
     ge::graphStatus CheckAttenOut();
     ge::graphStatus CheckAttenOutShape();
@@ -474,8 +473,8 @@ private:
     uint32_t qHeadDim_ = 0;
     uint32_t kHeadDim_ = 0;
     uint32_t vHeadDim_ = 0;
-    uint32_t qTSize_ = 0; // 仅TND时生效
-    uint32_t kvTSize_ = 0; // 仅TND时生效
+    uint32_t qTSize_ = 0;   // 仅TND时生效
+    uint32_t kvTSize_ = 0;  // 仅TND时生效
     KvStorageMode kvStorageMode_ = KvStorageMode::BATCH_CONTINUOUS;
     uint32_t sparseBlockCount_ = 0;
     int64_t sparseBlockSize_ = 0;
@@ -513,7 +512,8 @@ private:
     gert::Shape attenOutShapeCmp_{};
 };
 
-class QSFAInfoParser {
+class QSFAInfoParser
+{
 public:
     explicit QSFAInfoParser(const gert::TilingContext *context) : context_(context) {}
     ~QSFAInfoParser() = default;
@@ -579,8 +579,8 @@ public:
     uint32_t vHeadDim_ = 0;
     int32_t ropeHeadDim_ = 0;
     int64_t dSizeKV_ = 0;
-    uint32_t qTSize_ = 0; // 仅TND时生效
-    uint32_t kvTSize_ = 0; // 仅TND时生效
+    uint32_t qTSize_ = 0;   // 仅TND时生效
+    uint32_t kvTSize_ = 0;  // 仅TND时生效
     KvStorageMode kvStorageMode_ = KvStorageMode::BATCH_CONTINUOUS;
     uint32_t sparseBlockCount_ = 0;
 
@@ -613,5 +613,5 @@ public:
     gert::Shape valueShape_{};
     gert::Shape sparseIndicesShape_{};
 };
-} // namespace optiling
-#endif // SGL_KV_QUANT_SPARSE_FLASH_ATTENTION_TILING_H
+}  // namespace optiling
+#endif  // SGL_KV_QUANT_SPARSE_FLASH_ATTENTION_TILING_H

@@ -4,7 +4,7 @@
 
 | 实现 | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
-| `ascendc` | 支持（A3 已验证） | 未验证 |
+| `ascendc` | 支持（A3 已验证） | 支持（A5 INT8 和 E4M3 FP8 已验证） |
 | `torch_native` | 支持 | 支持 |
 
 ## 函数原型
@@ -83,7 +83,7 @@ LSE = maximum + log(total)
 
 ## Ascend C 后端
 
-A2/A3（arch22）使用 `torch.int8` 打包 KV。A5（arch35）用 `torch.uint8` 承载 E4M3 FP8 的字节。
+A2/A3（arch22）使用 `torch.int8` 打包 KV。A5（arch35）使用 `torch.int8` 承载 INT8，或用 `torch.uint8` 承载 E4M3 FP8 的字节。
 两个架构的内核都直接读取分页打包 KV，并可返回 softmax 统计量供框架做跨 rank LSE 合并。
 
 ## torch_native 后端
