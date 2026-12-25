@@ -53,7 +53,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
     }
 
     const c10::DeviceGuard guard(query.device());
-    auto q = hasRope ? at::cat({query, query_rope}, -1) : query.contiguous();
+    constexpr bool splitQuery = SGL_ARCH_VERSION == 3510;
+    auto q = hasRope && !splitQuery ? at::cat({query, query_rope}, -1) : query.contiguous();
     auto out = at::empty(query.sizes(), query.options());
     auto stats = [&]() {
         auto opts = query.options().dtype(at::kFloat);
@@ -73,6 +74,11 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
     auto desc = [&](size_t index, aclDataType type) {
         return sgl_cann::tensor_descriptor(keepAlive[index], type);
     };
+    std::shared_ptr<aclTensor> ropeDesc;
+    if (splitQuery && hasRope) {
+        keepAlive.emplace_back(query_rope.contiguous());
+        ropeDesc = desc(keepAlive.size() - 1, ACL_BF16);
+    }
     auto queryDesc = desc(0, ACL_BF16);
     auto keyDesc = desc(1, kvType);
     auto valueDesc = desc(1, kvType);
@@ -97,7 +103,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
     constexpr int64_t embeddedScales = 1;
     const auto status = getWorkspace(
         queryDesc.get(), keyDesc.get(), valueDesc.get(), indicesDesc.get(), nullptr, nullptr, tableDesc.get(),
-        qLenDesc.get(), kvLenDesc.get(), static_cast<float>(scale_value), quantMode, quantMode, 1,
+        qLenDesc.get(), kvLenDesc.get(), ropeDesc.get(), static_cast<float>(scale_value), quantMode, quantMode, 1,
         layoutQ.data(), layoutKv.data(), sparse_mode, INT64_MAX, INT64_MAX, attentionMode, embeddedScales,
         kSfaPackedKvQuantBlockSize, query_rope.size(2), return_softmax_lse, outDesc.get(), maxDesc.get(),
         sumDesc.get(), &bytes, &executor);
@@ -106,7 +112,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
     auto workspace = at::empty({static_cast<int64_t>(bytes)}, query.options().dtype(at::kByte));
     auto stream = c10_npu::getCurrentNPUStream().stream(false);
     std::vector<std::shared_ptr<aclTensor>> descriptors{queryDesc, keyDesc, valueDesc, indicesDesc, tableDesc,
-                                                       qLenDesc, kvLenDesc, outDesc, maxDesc, sumDesc};
+                                                       qLenDesc, kvLenDesc, outDesc, maxDesc, sumDesc, ropeDesc};
     auto launch = [keepAlive, descriptors, workspace, bytes, executor, stream, layoutQ, layoutKv]() -> int {
         auto result = execute(bytes ? workspace.data_ptr() : nullptr, bytes, executor, stream);
         TORCH_CHECK(result == ACL_SUCCESS, "QSFA execution failed: ", aclGetRecentErrMsg());

@@ -1697,6 +1697,8 @@ ge::graphStatus QSFAInfoParser::GetNpuInfo()
 
 void QSFAInfoParser::GetOptionalInputParaInfo()
 {
+    opParamInfo_.queryRope.tensor = context_->GetOptionalInputTensor(QUERY_ROPE_INPUT_INDEX);
+    opParamInfo_.queryRope.desc = context_->GetOptionalInputDesc(QUERY_ROPE_INPUT_INDEX);
     opParamInfo_.blockTable.tensor = context_->GetOptionalInputTensor(BLOCK_TABLE_INPUT_INDEX);
     opParamInfo_.actualSeqLengthsQ.tensor = context_->GetOptionalInputTensor(ACT_SEQ_LEN_Q_INPUT_INDEX);
     opParamInfo_.actualSeqLengthsQ.desc = context_->GetOptionalInputDesc(ACT_SEQ_LEN_Q_INPUT_INDEX);
@@ -1802,6 +1804,24 @@ ge::graphStatus QSFAInfoParser::GetQHeadDim()
     // 获取qHeadDim基准值
     // 以query的D维度为基准
     qHeadDim_ = GetAxisNum(queryShape_, QSFAAxis::D, qLayout_);
+    const auto &rope = opParamInfo_.queryRope;
+    const bool split = isA5_ && *opParamInfo_.ropeHeadDim == MLA_ROPE_HEAD_DIM;
+    OP_CHECK_IF(split != (rope.tensor != nullptr), OP_LOGE_WITH_INVALID_INPUT(opName_, "query_rope presence"),
+                return ge::GRAPH_FAILED);
+    if (split) {
+        const auto &shape = rope.tensor->GetStorageShape();
+        const auto rank = queryShape_.GetDimNum();
+        OP_CHECK_IF(!rope.desc || rope.desc->GetDataType() != inputQType_ || rank < 1 ||
+                        shape.GetDimNum() != rank || shape.GetDim(rank - 1) != MLA_ROPE_HEAD_DIM ||
+                        qHeadDim_ != MLA_NOPE_HEAD_DIM,
+                    OP_LOGE_WITH_INVALID_INPUT(opName_, "query_rope shape or dtype"), return ge::GRAPH_FAILED);
+        for (size_t i = 0; i + 1 < rank; ++i) {
+            OP_CHECK_IF(shape.GetDim(i) != queryShape_.GetDim(i),
+                        OP_LOGE_WITH_INVALID_INPUT(opName_, "query_rope leading dimensions"), return ge::GRAPH_FAILED);
+        }
+        // Workspace and BMM1 use the combined L1 width.
+        qHeadDim_ += MLA_ROPE_HEAD_DIM;
+    }
     return ge::GRAPH_SUCCESS;
 }
 

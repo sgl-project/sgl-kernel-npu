@@ -61,7 +61,7 @@ public:
 
     __aicore__ inline QSFAMatmulService() {};
     __aicore__ inline void InitCubeBlock(TPipe *pipe, BufferManager<BufferType::L1> *qsfaL1BufferManagerPtr,
-        __gm__ uint8_t *query, uint32_t headDim);
+        __gm__ uint8_t *query, __gm__ uint8_t *queryRope, uint32_t headDim);
     __aicore__ inline void InitCubeInput(__gm__ uint8_t *cuSeqlensQ, const ConstInfo& constInfo);
     __aicore__ inline void IterateBmm1(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> &output,
         Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &inputRightBuf,
@@ -94,6 +94,7 @@ private:
     /* =====================GM变量==================== */
     static constexpr GmFormat Q_FORMAT = GetQueryGmFormat<LAYOUT_T>();
     FaGmTensor<Q_T, Q_FORMAT, int32_t> queryGm;
+    GlobalTensor<Q_T> queryRopeGm;
 
     /* =====================运行时变量==================== */
     CubeCoordInfo coordInfo[3];
@@ -117,12 +118,15 @@ private:
 };
 
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void QSFAMatmulService<TEMPLATE_ARGS>::InitCubeBlock(
-    TPipe *pipe, BufferManager<BufferType::L1> *qsfaL1BuffMgr, __gm__ uint8_t *query, uint32_t headDim)
+    TPipe *pipe, BufferManager<BufferType::L1> *qsfaL1BuffMgr, __gm__ uint8_t *query, __gm__ uint8_t *queryRope, uint32_t headDim)
 {
     if ASCEND_IS_AIC {
         tPipe = pipe;
         qsfaL1BufferManagerPtr = qsfaL1BuffMgr;
         this->queryGm.gmTensor.SetGlobalBuffer((__gm__ Q_T *)query);
+        if constexpr (!NO_ROPE) {
+            queryRopeGm.SetGlobalBuffer((__gm__ Q_T *)queryRope);
+        }
         InitLocalBuffer(headDim);
     }
 }
@@ -167,11 +171,11 @@ QSFAMatmulService<TEMPLATE_ARGS>::InitGmTensor(__gm__ uint8_t *qsfaActualSeqLeng
 {
     if constexpr (LAYOUT_T == QSFA_LAYOUT::BSND) {
         this->queryGm.offsetCalculator.Init(constInfo.bSize, constInfo.n2Size, constInfo.gSize,
-            constInfo.s1Size, NO_ROPE ? 512 : 576);
+            constInfo.s1Size, QSFA_NOPE_DIM);
     } else {  // QSFA_LAYOUT::TND
         GlobalTensor<int32_t> actualSeqQLen;
         actualSeqQLen.SetGlobalBuffer((__gm__ int32_t *)qsfaActualSeqLengthsQ);
-        this->queryGm.offsetCalculator.Init(constInfo.n2Size, constInfo.gSize, NO_ROPE ? 512 : 576,
+        this->queryGm.offsetCalculator.Init(constInfo.n2Size, constInfo.gSize, QSFA_NOPE_DIM,
             actualSeqQLen, constInfo.actualSeqLenSize);
     }
 }
@@ -275,9 +279,14 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void QSFAMatmulService<TEMPLATE_ARGS>
         LocalTensor<Q_T> inputLeftTensor = inputLeftBuf.GetTensor<Q_T>();
         uint64_t gmOffset = this->queryGm.offsetCalculator.GetOffset(runInfo.boIdx, runInfo.n2oIdx, runInfo.goIdx,
             coordInfo[runInfo.taskIdMod3].s1Coord, 0);
-        constexpr uint32_t inputDim = NO_ROPE ? 512 : 576;
-        CopyToL1Nd2Nz<Q_T>(inputLeftTensor, this->queryGm.gmTensor[gmOffset], runInfo.mRealSize, inputDim,
-            constInfo.mm1Ka);
+        CopyToL1Nd2Nz<Q_T>(inputLeftTensor, queryGm.gmTensor[gmOffset], runInfo.mRealSize,
+            QSFA_NOPE_DIM, QSFA_NOPE_DIM);
+        if constexpr (!NO_ROPE) {
+            // Both TND and BSND store the same rows in two contiguous tensors.
+            const uint64_t ropeOffset = gmOffset / QSFA_NOPE_DIM * QSFA_ROPE_DIM;
+            CopyToL1Nd2Nz<Q_T>(inputLeftTensor[Align16Func(runInfo.mRealSize) * QSFA_NOPE_DIM],
+                queryRopeGm[ropeOffset], runInfo.mRealSize, QSFA_ROPE_DIM, QSFA_ROPE_DIM);
+        }
 
         inputLeftBuf.Set<HardEvent::MTE2_MTE1>(); // 通知
     } else { // 非S2的第一次循环直接复用Q
@@ -335,7 +344,7 @@ class QSFAMatmulServiceDummy {
 public:
     __aicore__ inline QSFAMatmulServiceDummy() {};
     __aicore__ inline void InitCubeBlock(TPipe *pipe, BufferManager<BufferType::L1> *qsfaL1BufferManagerPtr,
-        __gm__ uint8_t *query, uint32_t headDim) {}
+        __gm__ uint8_t *query, __gm__ uint8_t *queryRope, uint32_t headDim) {}
     __aicore__ inline void InitCubeInput(__gm__ uint8_t *cuSeqlensQ, const ConstInfo& constInfo) {}
     __aicore__ inline void IterateBmm1(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> &outputBuf,
         Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &inputRightBuf, RunInfo &runInfo,
