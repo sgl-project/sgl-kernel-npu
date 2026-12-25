@@ -52,6 +52,7 @@ python3 setup.py --arch-version 2201 --bin_deps all
 - `--bin_deps all` uses published binaries for every supported third-party module. `--bin_deps NAME[,NAME...]` (alias `--bin-deps`) limits them to the listed modules; unlisted modules still build from source.
 - Archives are verified before use and kept at `build/third_party/<archive>.zip`, so later builds reuse the local copy without downloading again. If an archive is unavailable or fails verification, setup falls back to a source build for that module.
 - `all` cannot be combined with module names, and module names must match entries in the build plan (otherwise setup reports the available names).
+- **This is intended for local developer use only, for quick verification. It is not suitable for release builds**
 
 GitHub Actions sharing is off by default. Set the repository variable `KERNEL_THIRD_PARTY_CACHE_ENABLED=true` to let the next push to `main` populate the cache. The refresh workflow verifies a wheel before ordinary PR builds and releases can reuse those units. Missing or incompatible units build from source. Set the variable to `false` to disable sharing.
 
