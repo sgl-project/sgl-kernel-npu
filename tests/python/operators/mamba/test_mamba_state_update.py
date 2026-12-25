@@ -94,6 +94,18 @@ def test_move_cache(shape, kda, transposed):
     "shape,dtype,first_step",
     [
         pytest.param((30, 2, 4, 16, 128, 128, 1), torch.bfloat16, 2, id="one-request"),
+        pytest.param(
+            (30, 6, 4, 16, 128, 128, 4),
+            torch.float32,
+            2,
+            id="qwen36-fp32-v128-k128",
+        ),
+        pytest.param(
+            (4, 5, 4, 4, 129, 128, 3),
+            torch.float32,
+            -1,
+            id="fp32-nonpow2-v129-k128",
+        ),
         pytest.param((18, 5, 4, 4, 64, 64, 4), torch.bfloat16, 2, id="small-batch"),
         pytest.param(
             (18, 66, 4, 4, 64, 64, 64),
@@ -255,6 +267,45 @@ def test_kimi_k31_move_cache(batch):
         (69, batch + 3, 4, 6, 128, 128, batch), transposed=True, dtype=torch.float32
     )
     _check_inplace(move_intermediate_cache_kda, args, False)
+
+
+@pytest.mark.parametrize(
+    "shape,transposed,dtype,h_block_size",
+    [
+        pytest.param(
+            (4, 6, 4, 4, 128, 256, 3),
+            True,
+            torch.float32,
+            2,
+            id="kda-fp32-k256-hb2",
+        ),
+        pytest.param(
+            (3, 6, 4, 3, 65, 129, 3),
+            True,
+            torch.bfloat16,
+            2,
+            id="kda-bf16-nonpow2-v65-k129",
+        ),
+        pytest.param(
+            (4, 6, 4, 4, 128, 128, 3),
+            False,
+            torch.float32,
+            2,
+            id="kda-fp32-contiguous-dst",
+        ),
+    ],
+)
+def test_move_cache_kda_tiled_edge_cases(shape, transposed, dtype, h_block_size):
+    from sgl_kernel_npu.operators.mamba import move_intermediate_cache_kda
+
+    args = generate_move_data(shape, transposed=transposed, dtype=dtype)
+    _check_inplace(
+        move_intermediate_cache_kda,
+        args,
+        False,
+        kwargs={"h_block_size": h_block_size},
+        exact_output=True,
+    )
 
 
 @pytest.mark.parametrize("batch", [1, 8, 32], ids=["batch-1", "batch-8", "batch-32"])
