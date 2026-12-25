@@ -22,14 +22,15 @@ struct BuildTreeTilingData {
     int64_t depth;
     int64_t draft_token_num;
     int64_t tree_mask_mode;
+    int64_t mask_size;
 
     int32_t batch_size;
-    int32_t mask_size;
-
     int32_t big_core_num;
     int32_t big_core_tile_num;
     int32_t small_core_tile_num;
 };
+
+static_assert(sizeof(BuildTreeTilingData) == 56, "BuildTreeTilingData must be 56 bytes with no padding");
 
 }  // namespace npu_kernel
 }  // namespace sglang

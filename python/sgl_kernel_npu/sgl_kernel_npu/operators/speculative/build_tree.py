@@ -48,7 +48,8 @@ def build_tree(
             excluding the root; D is draft_token_num.
         verified_seq_len: int64 Tensor [B], verified prefix lengths L_b.
         tree_mask: Mutable flat bool Tensor; FULL_MASK needs
-            D*sum(L_b)+B*D*D elements and preserves verified-prefix entries.
+            D*sum(L_b)+B*D*D elements (preserving verified-prefix entries),
+            and QLEN_ONLY needs B*D*D elements.
         positions: Mutable int64 Tensor [B*D] or [B,D], absolute positions.
         retrive_index: Mutable int64 Tensor [B,D], global node indices.
         retrive_next_token: Mutable int64 Tensor [B,D], first-child links or -1.
@@ -57,8 +58,7 @@ def build_tree(
         depth: Required positive int, candidate tree depth.
         draft_token_num: Required positive int, node count including the root.
         tree_mask_mode: Required int; 0 is FULL_MASK, 1 is QLEN_ONLY, and
-            2 (bitpacking) is unsupported. Ascend C retains the legacy
-            QLEN_ONLY row-address defect; use FULL_MASK.
+            2 (QLEN_ONLY_BITPACKING) is unsupported.
         impl: Keyword-only str, "auto" (default), "ascendc" or "torch_native".
 
     All tensors use contiguous storage on the same device (NPU for ascendc).
