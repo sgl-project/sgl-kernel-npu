@@ -93,7 +93,7 @@ def rmsnorm_bias(
     batch_size = input.shape[0]
     hidden_size = input.shape[1]
     BLOCK_SIZE = triton.next_power_of_2(hidden_size)
-    COL_BLOCK_SIZE = 1024  # 1280 # 1728
+    COL_BLOCK_SIZE = min(BLOCK_SIZE, 1024)  # 1280 # 1728
     n_rows = min(batch_size, num_vectorcore)
 
     SCALE = quant_scale is not None
