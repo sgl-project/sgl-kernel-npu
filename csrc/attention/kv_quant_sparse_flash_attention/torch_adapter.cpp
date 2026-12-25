@@ -20,8 +20,7 @@ namespace {
 std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attention(
     const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &packed_kv,
     const at::Tensor &sparse_indices, const at::Tensor &block_table, const at::Tensor &actual_seq_lengths_query,
-    const at::Tensor &actual_seq_lengths_kv, double scale_value, bool return_softmax_lse,
-    int64_t sparse_mode)
+    const at::Tensor &actual_seq_lengths_kv, double scale_value, bool return_softmax_lse, int64_t sparse_mode)
 {
     TORCH_CHECK(sparse_mode == 0 || sparse_mode == 3, "packed sparse attention requires sparse_mode 0 or 3");
     TORCH_CHECK(query.scalar_type() == at::kBFloat16 && query.dim() == 3 && query.size(2) == kSfaPackedKvLatentDim,
@@ -40,8 +39,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
                 "QSFA requires nonempty NPU query and packed KV");
     TORCH_CHECK(packed_kv.device() == query.device(), "packed KV must be on the query device");
     TORCH_CHECK(query.size(1) <= 128, "QSFA supports 1..128 query heads");
-    TORCH_CHECK(sparse_indices.dim() == 3 && sparse_indices.size(0) == query.size(0) &&
-                    sparse_indices.size(1) == 1 && sparse_indices.size(2) > 0,
+    TORCH_CHECK(sparse_indices.dim() == 3 && sparse_indices.size(0) == query.size(0) && sparse_indices.size(1) == 1 &&
+                    sparse_indices.size(2) > 0,
                 "sparse_indices must be [tokens, 1, K]");
     TORCH_CHECK(block_table.dim() == 2 && block_table.numel() && actual_seq_lengths_query.dim() == 1 &&
                     actual_seq_lengths_kv.dim() == 1 && actual_seq_lengths_query.size(0) == block_table.size(0) &&
@@ -68,12 +67,16 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
     // Each record contains mixed fields. Preserve all bytes, including the
     // BF16 RoPE and FP32 scale tail, when describing E4M3 storage to ACL.
     const auto kvType = packed_kv.scalar_type() == at::kChar ? ACL_INT8 : ACL_FLOAT8_E4M3FN;
-    std::vector<at::Tensor> keepAlive{q, packed_kv.contiguous(), sparse_indices.contiguous(),
-                                      block_table.contiguous(), actual_seq_lengths_query.contiguous(),
-                                      actual_seq_lengths_kv.contiguous(), out, maximum, sum};
-    auto desc = [&](size_t index, aclDataType type) {
-        return sgl_cann::tensor_descriptor(keepAlive[index], type);
-    };
+    std::vector<at::Tensor> keepAlive{q,
+                                      packed_kv.contiguous(),
+                                      sparse_indices.contiguous(),
+                                      block_table.contiguous(),
+                                      actual_seq_lengths_query.contiguous(),
+                                      actual_seq_lengths_kv.contiguous(),
+                                      out,
+                                      maximum,
+                                      sum};
+    auto desc = [&](size_t index, aclDataType type) { return sgl_cann::tensor_descriptor(keepAlive[index], type); };
     std::shared_ptr<aclTensor> ropeDesc;
     if (splitQuery && hasRope) {
         keepAlive.emplace_back(query_rope.contiguous());
@@ -101,18 +104,18 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
     constexpr int64_t quantMode = 2;
     constexpr int64_t attentionMode = 2;
     constexpr int64_t embeddedScales = 1;
-    const auto status = getWorkspace(
-        queryDesc.get(), keyDesc.get(), valueDesc.get(), indicesDesc.get(), nullptr, nullptr, tableDesc.get(),
-        qLenDesc.get(), kvLenDesc.get(), ropeDesc.get(), static_cast<float>(scale_value), quantMode, quantMode, 1,
-        layoutQ.data(), layoutKv.data(), sparse_mode, INT64_MAX, INT64_MAX, attentionMode, embeddedScales,
-        kSfaPackedKvQuantBlockSize, query_rope.size(2), return_softmax_lse, outDesc.get(), maxDesc.get(),
-        sumDesc.get(), &bytes, &executor);
+    const auto status =
+        getWorkspace(queryDesc.get(), keyDesc.get(), valueDesc.get(), indicesDesc.get(), nullptr, nullptr,
+                     tableDesc.get(), qLenDesc.get(), kvLenDesc.get(), ropeDesc.get(), static_cast<float>(scale_value),
+                     quantMode, quantMode, 1, layoutQ.data(), layoutKv.data(), sparse_mode, INT64_MAX, INT64_MAX,
+                     attentionMode, embeddedScales, kSfaPackedKvQuantBlockSize, query_rope.size(2), return_softmax_lse,
+                     outDesc.get(), maxDesc.get(), sumDesc.get(), &bytes, &executor);
     TORCH_CHECK(status == ACL_SUCCESS, "QSFA workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(bytes <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()), "QSFA workspace overflow");
     auto workspace = at::empty({static_cast<int64_t>(bytes)}, query.options().dtype(at::kByte));
     auto stream = c10_npu::getCurrentNPUStream().stream(false);
-    std::vector<std::shared_ptr<aclTensor>> descriptors{queryDesc, keyDesc, valueDesc, indicesDesc, tableDesc,
-                                                       qLenDesc, kvLenDesc, outDesc, maxDesc, sumDesc, ropeDesc};
+    std::vector<std::shared_ptr<aclTensor>> descriptors{queryDesc, keyDesc, valueDesc, indicesDesc, tableDesc, qLenDesc,
+                                                        kvLenDesc, outDesc, maxDesc,   sumDesc,     ropeDesc};
     auto launch = [keepAlive, descriptors, workspace, bytes, executor, stream, layoutQ, layoutKv]() -> int {
         auto result = execute(bytes ? workspace.data_ptr() : nullptr, bytes, executor, stream);
         TORCH_CHECK(result == ACL_SUCCESS, "QSFA execution failed: ", aclGetRecentErrMsg());

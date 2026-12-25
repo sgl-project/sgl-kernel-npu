@@ -13,7 +13,8 @@ inline constexpr uint32_t kNoRopePackedBytes = 528;
 #if defined(__CCE_AICORE__)
 __aicore__
 #endif
-inline constexpr bool SupportsAddressPrecomputeKv(bool isInt8, bool isFp8E4M3, bool noRope)
+    inline constexpr bool
+    SupportsAddressPrecomputeKv(bool isInt8, bool isFp8E4M3, bool noRope)
 {
     return isInt8 || (isFp8E4M3 && noRope);
 }
@@ -26,8 +27,9 @@ inline constexpr uint64_t PhysicalAddressTableBytes(uint64_t queryRows, uint64_t
 #if defined(__CCE_AICORE__)
 __aicore__
 #endif
-inline bool CanPrecomputeAddresses(int64_t blockSize, uint64_t tableWidth, uint64_t k, int64_t sparseMode,
-    bool splitG, bool noRope)
+    inline bool
+    CanPrecomputeAddresses(int64_t blockSize, uint64_t tableWidth, uint64_t k, int64_t sparseMode, bool splitG,
+                           bool noRope)
 {
     // Keep the scalar gather for split-G RoPE: the address stage did not amortize its cost in testing.
     if (splitG && !noRope) {
@@ -37,9 +39,9 @@ inline bool CanPrecomputeAddresses(int64_t blockSize, uint64_t tableWidth, uint6
         return false;
     }
     const uint64_t alignedK = (k + 127U) / 128U * 128U;
-    const uint64_t bytes = (tableWidth * sizeof(int32_t) + 511U) / 512U * 512U +
-        alignedK * (sizeof(int32_t) + sizeof(int64_t));
+    const uint64_t bytes =
+        (tableWidth * sizeof(int32_t) + 511U) / 512U * 512U + alignedK * (sizeof(int32_t) + sizeof(int64_t));
     return bytes <= 248U * 1024U;
 }
-} // namespace qsfa_a5
+}  // namespace qsfa_a5
 #endif

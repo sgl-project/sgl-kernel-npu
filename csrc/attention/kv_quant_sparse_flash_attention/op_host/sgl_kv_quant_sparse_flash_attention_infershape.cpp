@@ -22,8 +22,7 @@ using namespace ge;
 #ifdef OP_LOGE_WITH_INVALID_INPUT
 #undef OP_LOGE_WITH_INVALID_INPUT
 #endif
-#define OP_LOGE_WITH_INVALID_INPUT(opname, param) \
-    OP_LOGE(opname, "Invalid input: %s.", param)
+#define OP_LOGE_WITH_INVALID_INPUT(opname, param) OP_LOGE(opname, "Invalid input: %s.", param)
 
 namespace ops {
 constexpr size_t QUERY_INPUT_INDEX = 0;
@@ -47,7 +46,7 @@ constexpr uint32_t OUTPUT_INDEX_2 = 2;
 ge::graphStatus InferShapeSglKvQuantSparseFlashAttention(gert::InferShapeContext *context)
 {
     OP_CHECK_IF(context == nullptr, OP_LOGE_WITH_INVALID_INPUT("SglKvQuantSparseFlashAttention", "InferShapeContext"),
-               return ge::GRAPH_FAILED);
+                return ge::GRAPH_FAILED);
     const gert::Shape *queryShape = context->GetInputShape(QUERY_INPUT_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, queryShape);
     const gert::Shape *keyShape = context->GetInputShape(KEY_INPUT_INDEX);
@@ -80,16 +79,16 @@ ge::graphStatus InferShapeSglKvQuantSparseFlashAttention(gert::InferShapeContext
         attentionOutShape->SetDimNum(DIM_NUM_4);
         attentionOutShape->SetDim(DIM_INDEX_0, queryShape->GetDim(DIM_INDEX_0));
         attentionOutShape->SetDim(DIM_INDEX_1, queryShape->GetDim(DIM_INDEX_1));
-        attentionOutShape->SetDim(DIM_INDEX_2, queryShape->GetDim(DIM_INDEX_2)); // 2:dim2
-        if(queryShape->GetDim(DIM_INDEX_3) != -1){
-            attentionOutShape->SetDim(DIM_INDEX_3, queryShape->GetDim(DIM_INDEX_3) - ropeHeadDim); // 3:dim3
+        attentionOutShape->SetDim(DIM_INDEX_2, queryShape->GetDim(DIM_INDEX_2));  // 2:dim2
+        if (queryShape->GetDim(DIM_INDEX_3) != -1) {
+            attentionOutShape->SetDim(DIM_INDEX_3, queryShape->GetDim(DIM_INDEX_3) - ropeHeadDim);  // 3:dim3
         }
-    } else { // TND
+    } else {  // TND
         attentionOutShape->SetDimNum(DIM_NUM_3);
         attentionOutShape->SetDim(DIM_INDEX_0, queryShape->GetDim(DIM_INDEX_0));
         attentionOutShape->SetDim(DIM_INDEX_1, queryShape->GetDim(DIM_INDEX_1));
-        if(queryShape->GetDim(DIM_INDEX_2) != -1){
-            attentionOutShape->SetDim(DIM_INDEX_2, queryShape->GetDim(DIM_INDEX_2) - ropeHeadDim); // 2:dim2
+        if (queryShape->GetDim(DIM_INDEX_2) != -1) {
+            attentionOutShape->SetDim(DIM_INDEX_2, queryShape->GetDim(DIM_INDEX_2) - ropeHeadDim);  // 2:dim2
         }
     }
 
@@ -141,7 +140,7 @@ ge::graphStatus InferShapeSglKvQuantSparseFlashAttention(gert::InferShapeContext
 ge::graphStatus InferDataTypeSglKvQuantSparseFlashAttention(gert::InferDataTypeContext *context)
 {
     OP_CHECK_IF(context == nullptr, OP_LOGE_WITH_INVALID_INPUT("SglKvQuantSparseFlashAttention", "InferShapeContext"),
-               return ge::GRAPH_FAILED);
+                return ge::GRAPH_FAILED);
     const auto inputDataType = context->GetInputDataType(QUERY_INPUT_INDEX);
     context->SetOutputDataType(OUTPUT_INDEX_0, inputDataType);
     context->SetOutputDataType(OUTPUT_INDEX_1, ge::DT_FLOAT);
@@ -153,4 +152,4 @@ ge::graphStatus InferDataTypeSglKvQuantSparseFlashAttention(gert::InferDataTypeC
 IMPL_OP_INFERSHAPE(SglKvQuantSparseFlashAttention)
     .InferShape(InferShapeSglKvQuantSparseFlashAttention)
     .InferDataType(InferDataTypeSglKvQuantSparseFlashAttention);
-} // namespace ops
+}  // namespace ops

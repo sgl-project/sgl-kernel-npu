@@ -4,7 +4,7 @@
 
 | Implementation | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
-| `ascendc` | Supported (tested on A3) | Unverified |
+| `ascendc` | Supported (tested on A3) | Supported (A5 INT8 and E4M3 FP8) |
 | `torch_native` | Supported | Supported |
 
 ## Signature
@@ -86,8 +86,8 @@ query head count, `B` counts requests, and `K` is the Top-K capacity.
 
 ## Ascend C backend
 
-On A2/A3 (arch22), pass packed KV as `torch.int8`. On A5 (arch35), pass the
-E4M3 FP8 records as `torch.uint8` bytes. Both kernels read paged packed KV and
+On A2/A3 (arch22), pass packed KV as `torch.int8`. On A5 (arch35), use `torch.int8` for INT8 or
+store E4M3 FP8 records as `torch.uint8` bytes. Both kernels read paged packed KV and
 can return softmax statistics for cross-rank LSE merging.
 
 ## torch_native backend
