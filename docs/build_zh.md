@@ -68,6 +68,49 @@ python3 -m pytest tests/python/operators/sampler/test_apply_token_bitmask.py \
 
 wheel 文件名的构建标签包括架构、`all` 或 `custom`、实际原生算子集合的哈希；捆绑第三方库时还会加上依赖指纹。各个 wheel 的发行包名称相同，安装新的子集会替换之前的子集。更换后重新启动 Python，加载新包里的动态库。各算子支持的 `impl` 名称见 [API 索引](api/zh/API_list.md)。
 
+## DeepSeek V4.1 的 A5 运行时依赖
+
+在昇腾 950（A5，`arch35`）上，SGLang 运行下表中的 DeepSeek V4.1 算子时会直接导入相应的 Python 包。使用 `--arch-version 3510` 构建 `sgl-kernel-npu` 不会安装这些独立的 wheel。
+
+AArch64 镜像 `quay.io/ascend/sglang:cann9.3.0.P250-950-20261224.post1` 已预装下表中的版本。镜像使用 Python 3.12、`torch==2.13.0+cpu`、`torch_npu==2.13.0.post1` 和昇腾版 `tilelang==0.1.15`。
+
+| SGLang 算子路径 | 镜像中的发行包及版本 | Python 导入名 |
+| --- | --- | --- |
+| FlashMLA 稀疏 prefill 和 decode | `flash_mla==1.0.0+d19c68a` | `flash_mla` |
+| TileKernels 的 Engram 和 mHC | `tile_kernels==2.2.0` | `tile_kernels.engram`、`tile_kernels.mhc` |
+| MegaMoE、MegaGate 和 MegaMHC | `sgl-deepgemm-ascend==0.1.6+sgl.c9e670fb7ff9.torch2.13.0.full` | `deep_gemm` |
+| 索引器使用 DeepSelect 选取 top-k | `deep_select==1.1.0+e90f113.20261222.63804` | `deep_select.interface` |
+
+三个 Mega 算子共用完整版 DeepGEMM。独立的 `deep_gemm_pod` 包缺少 MegaGate。`deep-gemm` 和 `sgl-deepgemm-ascend` 都提供 `deep_gemm` 模块，请避免在同一环境中混装。
+
+检查预装包时，先加载 CANN 环境再启动 Python。以下命令只检查导入和版本。如果索引器未使用 DeepSelect，可省略对应的导入和版本查询。
+
+```bash
+source /usr/local/Ascend/cann/set_env.sh
+python3 - <<'PY'
+from importlib.metadata import version
+
+import torch_npu
+import tilelang.ascend
+from deep_gemm import bf16_mega_gate, fp8_fp4_mega_moe, mega_mhc
+from deep_select.interface import topk
+from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache
+from tile_kernels.engram import engram_gate_fwd, fused_weight
+from tile_kernels.mhc import mhc_pre_apply_mix_fwd
+
+for name in ("flash_mla", "tile_kernels", "sgl-deepgemm-ascend", "deep_select"):
+    print(name, version(name))
+PY
+```
+
+如果新环境的平台、CANN 和 Python 依赖与上述镜像一致，可将[社区提供的四个 wheel 和校验清单](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/7f90650d1b54936e31c1581a8f166c4b4356cfc7/wheels)下载到空目录，在该目录执行以下命令，再重复上面的导入检查。镜像已提供这些包时可跳过安装。
+
+```bash
+sha256sum -c SHA256SUMS &&
+python3 -m pip install --no-index --no-deps --find-links . \
+  flash_mla tile_kernels sgl-deepgemm-ascend deep_select
+```
+
 ## 可选 TileLang 后端（`arch35` 与 `arch22`）
 
 `sgl_kernel_npu/implementation/tilelang/` 下的 TileLang 算子为**纯 Python 运行时 JIT 可选后端**，不向 `setup.py` 引入硬依赖，也不改动 CMake/C++ 构建流程。算子发现阶段通过 `sgl_kernel_npu.operators.utils.tilelang_utils` 做无 `import` 副作用的环境探测；当环境未安装 TileLang 或工具链不满足时，自动回退到 `triton` 或 `torch_native`：

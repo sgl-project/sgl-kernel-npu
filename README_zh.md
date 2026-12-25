@@ -20,6 +20,8 @@ arch 2201 的默认主 wheel 已包含原 `attentions` 插件的全部五个算�
 
 预编译包可从[发布页](https://github.com/sgl-project/sgl-kernel-npu/releases)下载。选择时请核对 NPU、CPU 架构，以及 CANN、PyTorch 和 Python 版本。
 
+在昇腾 950（A5）上运行 DeepSeek V4.1 时，启用 FlashMLA、TileKernels、DeepGEMM 或 DeepSelect 前，请先核对[额外的运行时依赖](docs/build_zh.md#deepseek-v41-的-a5-运行时依赖)。
+
 **旧 kernel 打包方式已弃用。** `bash build.sh -a kernels` 构建旧版 `sgl-kernel-npu` wheel。不带参数运行 `bash build.sh` 默认选择 `all`。该目标在 arch 2201 上会同时构建旧 wheel 和独立包，arch 3510 不支持该目标。在同一 Python 环境安装旧 wheel 会替换已安装的现行 `sgl-kernel-npu` 包。开发新算子请使用仓库根目录的 `setup.py`。旧构建在启用 `BUILD_CATLASS_MODULE=ON` 时仍会编入 `catlass_matmul_basic`。
 
 ### 加快 wheel 构建

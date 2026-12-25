@@ -20,6 +20,8 @@ The default arch 2201 main wheel includes all five operators from the original `
 
 Prebuilt packages are available on the [releases page](https://github.com/sgl-project/sgl-kernel-npu/releases). Match the archive to your NPU, CPU architecture, CANN, PyTorch and Python versions.
 
+For DeepSeek V4.1 on Ascend 950 (A5), check the [additional runtime wheels](docs/build.md#deepseek-v41-runtime-wheels-for-a5) before enabling FlashMLA, TileKernels, DeepGEMM or DeepSelect.
+
 **Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`.
 
 ### Speed up wheel builds
