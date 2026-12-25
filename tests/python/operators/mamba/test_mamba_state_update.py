@@ -370,3 +370,136 @@ def test_copy_tracked_conv_states(layers, pool, win, dims, batch, pattern, nonco
     )
     monitor = layers == 48 and batch == 32 and pattern == "mixed"
     _check_inplace(copy_tracked_conv_states, args, monitor, exact_output=True)
+
+
+@pytest.mark.parametrize(
+    "shape,dtype,pattern,idx_dtypes",
+    [
+        pytest.param(
+            (30, 8, 4, 16, 128, 128, 1),
+            torch.float32,
+            "same_step",
+            (torch.int64, torch.int64),
+            id="bs1-same-step-fp32",
+        ),
+        pytest.param(
+            (18, 60, 4, 4, 64, 64, 26),
+            torch.bfloat16,
+            "mixed_steps_and_skip",
+            (torch.int32, torch.int64),
+            id="bs26-mixed-int32-int64-bf16",
+        ),
+        pytest.param(
+            (4, 20, 4, 3, 48, 48, 6),
+            torch.float32,
+            "alias_same_dst_diff_step",
+            (torch.int64, torch.int32),
+            id="unaligned-alias-write-order",
+        ),
+        pytest.param(
+            (2, 620, 4, 2, 32, 32, 300),
+            torch.bfloat16,
+            "mixed_steps_and_skip",
+            (torch.int64, torch.int64),
+            id="gt256-requests",
+        ),
+        pytest.param(
+            (3, 4, 4, 2, 32, 32, 0),
+            torch.bfloat16,
+            "same_step",
+            (torch.int64, torch.int64),
+            id="empty-batch",
+        ),
+    ],
+)
+def test_move_intermediate_cache_dual_track(shape, dtype, pattern, idx_dtypes):
+    from sgl_kernel_npu.operators.mamba import move_intermediate_cache
+
+    assert getattr(move_intermediate_cache, "supports_dual_track", False)
+    layers, pool, steps, heads, vdim, kdim, batch = shape
+    torch.manual_seed(77)
+    src = torch.randn(layers, max(batch, 1), steps, heads, vdim, kdim, dtype=dtype)
+    dst = torch.randn(layers, pool, heads, vdim, kdim, dtype=dtype)
+    perm = torch.randperm(pool)
+    dst_idx = perm[:batch].to(idx_dtypes[0])
+    trk_idx = perm[batch : 2 * batch].to(idx_dtypes[1])
+    src_idx = torch.arange(batch, dtype=idx_dtypes[0])
+
+    if pattern == "same_step":
+        last_steps = torch.full((batch,), 2, dtype=idx_dtypes[0])
+        trk_steps = torch.full((batch,), 2, dtype=idx_dtypes[1])
+    elif pattern == "alias_same_dst_diff_step":
+        # Same slot written by both dst and track with different steps: track wins.
+        trk_idx = dst_idx.to(idx_dtypes[1]).clone()
+        last_steps = torch.full((batch,), 1, dtype=idx_dtypes[0])
+        trk_steps = torch.full((batch,), 3, dtype=idx_dtypes[1])
+        if batch >= 2:
+            trk_steps[0] = -1  # track skipped -> last_step write survives
+            last_steps[1] = -1  # dst skipped -> track write survives
+    else:
+        last_steps = (torch.arange(batch) % steps).to(idx_dtypes[0])
+        trk_steps = (torch.arange(batch) % steps).to(idx_dtypes[1])
+        if batch >= 4:
+            trk_steps[1::4] = (last_steps[1::4] + 1) % steps
+            trk_steps[2::4] = -1
+            last_steps[3::4] = -1
+            trk_steps[3::4] = -1
+
+    _check_inplace(
+        move_intermediate_cache,
+        (dst, src, dst_idx, src_idx, last_steps),
+        monitor=False,
+        kwargs={
+            "track_indices_tensor": trk_idx,
+            "track_steps_tensor": trk_steps,
+        },
+        exact_output=True,
+    )
+
+
+def test_move_intermediate_cache_dual_track_validation_and_graph():
+    from sgl_kernel_npu.operators.mamba import move_intermediate_cache
+
+    src = torch.randn(2, 4, 4, 4, 32, 32, dtype=torch.float32)
+    dst = torch.zeros(2, 10, 4, 32, 32, dtype=torch.float32)
+    dst_idx = torch.tensor([0, 1, 2, 3], dtype=torch.int64)
+    trk_idx = torch.tensor([4, 5, 6, 7], dtype=torch.int64)
+    src_idx = torch.arange(4, dtype=torch.int64)
+    last_steps = torch.tensor([2, 1, -1, 3], dtype=torch.int64)
+    trk_steps = torch.tensor([2, 0, 1, -1], dtype=torch.int64)
+
+    with pytest.raises(ValueError, match="both be provided"):
+        move_intermediate_cache(
+            dst, src, dst_idx, src_idx, last_steps, track_indices_tensor=trk_idx
+        )
+
+    # Verify NPUGraph capture and replay with updated indices/steps.
+    g = torch.npu.NPUGraph()
+    with torch.npu.graph(g):
+        move_intermediate_cache(
+            dst,
+            src,
+            dst_idx,
+            src_idx,
+            last_steps,
+            track_indices_tensor=trk_idx,
+            track_steps_tensor=trk_steps,
+        )
+    dst.zero_()
+    last_steps.copy_(torch.tensor([3, 2, 1, -1], dtype=torch.int64))
+    trk_steps.copy_(torch.tensor([3, -1, 0, 2], dtype=torch.int64))
+    g.replay()
+    torch.npu.synchronize()
+
+    ref = torch.zeros_like(dst)
+    move_intermediate_cache(
+        ref,
+        src,
+        dst_idx,
+        src_idx,
+        last_steps,
+        track_indices_tensor=trk_idx,
+        track_steps_tensor=trk_steps,
+        impl="torch_native",
+    )
+    torch.testing.assert_close(dst, ref, rtol=0, atol=0)
