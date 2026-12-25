@@ -196,7 +196,6 @@ def build_fingerprint(item):
         Path(__file__),
         Path(get_adapter(item["builder"]).__file__),
         Path(__file__).with_name("cann.py"),
-        Path(__file__).with_name("third_party_package.py"),
     ]
     details = {
         "schema": 1,
