@@ -4,6 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
+| `tilelang` | 不支持 | 支持 |
 | `triton` | 不支持 | 支持 |
 | `torch_native` | 不支持 | 支持 |
 
@@ -29,11 +30,15 @@ def restore_mqa_indices(indices, blocks, block_size, *, impl="auto"):
 | `indices` | `torch.Tensor` | `[R, K]` | `int32` | 必填 | 可写的 [indexer_topk](indexer_topk.md) 输出。列连续，各行无重叠。 |
 | `blocks` | `torch.Tensor` | `[R, C]` | `int32` | 必填 | 由 [prepare_mqa_candidate_blocks](prepare_mqa_candidate_blocks.md) 生成的请求内块号，C > 0。 |
 | `block_size` | `int` | — | — | 必填 | 每块的 token 数，取 8 或 16。 |
-| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数。`"auto"` 选择 `"triton"`。 |
+| `impl` | `str` | — | — | `"auto"` | 仅限关键字参数。`"auto"` 在 TileLang-Ascend SimdVF 可用且行步长 8 元素对齐、`C <= 4096` 时选择 `"tilelang"`，否则回退 `"triton"`。 |
 
 | 返回值 | 类型 | 形状 | 数据类型 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `indices` | `torch.Tensor` | `[R, K]` | `int32` | 写入逻辑 token 位置后的原输入张量。 |
+
+## tilelang 后端
+
+在行步长 8 元素对齐且 `C <= 4096` 时，使用基于 SimdVF `vgather2` 的持久化 TileLang 内核从 UB 候选块表原地还原逻辑位置。
 
 ## triton 后端
 
