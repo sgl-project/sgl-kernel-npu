@@ -26,15 +26,24 @@ def _load_previous_states(
     stride_init_states_hdim: tl.constexpr,
     stride_init_states_dstate: tl.constexpr,
 ):
-    if HAS_INITSTATES and init_row >= 0:
-        init_ptrs = (
-            initstates_ptr
-            + init_row * stride_init_states_batch
-            + pid_h * stride_init_states_head
-            + offs_n[None, :] * stride_init_states_hdim
-            + offs_k[:, None] * stride_init_states_dstate
-        )
-        values = tl.load(init_ptrs, mask=mask, other=0.0).to(dtype)
+    # Keep the constexpr guard separate so Triton 3.2 prunes initstates_ptr=None.
+    if HAS_INITSTATES:
+        if init_row >= 0:
+            init_ptrs = (
+                initstates_ptr
+                + init_row * stride_init_states_batch
+                + pid_h * stride_init_states_head
+                + offs_n[None, :] * stride_init_states_hdim
+                + offs_k[:, None] * stride_init_states_dstate
+            )
+            values = tl.load(init_ptrs, mask=mask, other=0.0).to(dtype)
+        else:
+            state_ptrs = (
+                states_ptr
+                + offs_n[None, :] * stride_states_hdim
+                + offs_k[:, None] * stride_states_dstate
+            )
+            values = tl.load(state_ptrs, mask=mask, other=0.0).to(dtype)
     else:
         state_ptrs = (
             states_ptr
@@ -65,9 +74,9 @@ def _chunk_scan_fwd_kernel(
     batch,
     seqlen,
     nheads_ngroups_ratio,
-    chunk_size: tl.constexpr,
-    hdim: tl.constexpr,
-    dstate: tl.constexpr,
+    chunk_size,
+    hdim,
+    dstate,
     stride_cb_batch,
     stride_cb_chunk,
     stride_cb_head,
@@ -126,7 +135,8 @@ def _chunk_scan_fwd_kernel(
     pid_bc = tl.program_id(axis=1).to(tl.int64)
     pid_c = pid_bc // batch
     pid_b = pid_bc - pid_c * batch
-    pc = pid_c
+    # batch == 1 is enforced by the wrapper when initial_states is set.
+    pc = pid_bc
     if not HAS_INITSTATES:
         c_idx = pid_c
         c_off = tl.full((), 0, tl.int64)
@@ -431,7 +441,6 @@ def _chunk_scan_fwd(
     out_x = torch.empty_like(x) if z is not None else None
     if out.numel() == 0:
         return out_x
-    assert out.stride(-1) == 1
     out_x_strides = out_x.stride() if out_x is not None else (0, 0, 0, 0)
 
     BLOCK_M, BLOCK_K, num_warps = 128, 64, 4
