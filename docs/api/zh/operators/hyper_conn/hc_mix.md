@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | `tilelang` | 不支持 | 不支持 | 支持 |
 | `triton` | 支持 | 未验证 | 支持 |
+| `triton_cube` | 仅支持 Ascend910_9362 | 不支持 | 不支持 |
 | `ascendc` | 支持 | 未验证 | 不支持 |
 | `auto` | 支持 | 未验证 | 支持 |
 | `torch_native` | 支持 | 未验证 | 支持 |
@@ -47,7 +48,7 @@ out = sum_c (g[:, c, :] * x[:, c, :]) / hc
 | `hc` | `int` | — | 必填 | 正整数（`ascendc` 要求 `[1, 8]` 内 2 的幂）。 |
 | `hs` | `int` | — | 必填 | 正整数（`ascendc` 要求 `[16, 4096]` 内 16 的倍数）。 |
 | `return_extra_rows` | `int` | — | `0` | 可选仅关键字非负整数（仅 `triton` / `torch_native` 支持）。 |
-| `impl` | `str` | — | `"auto"` | 仅关键字：`auto`、`tilelang`、`triton`、`ascendc`、`torch_native`。 |
+| `impl` | `str` | — | `"auto"` | 仅关键字：`auto`、`tilelang`、`triton`、`triton_cube`、`ascendc`、`torch_native`。 |
 
 | 返回值 | 类型 | 形状 | 数据类型 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -60,6 +61,12 @@ out = sum_c (g[:, c, :] * x[:, c, :]) / hc
 ## triton 后端
 
 使用 BF16 `F.linear` 执行上下投影，并在融合 Triton 核中以 FP32 计算缩放 SiLU 与多分支加权平均。各阶段边界处 `proj = F.linear(x, down)`、缩放 SiLU 输出 `activated` 与 `gates = F.linear(activated, up)` 均会舍入为 BF16，仅缩放 SiLU 内部计算和最终加权求和保持 FP32 并在输出时舍入为 BF16。启动前检查输入元数据，支持任意正整数 `(hc, hs, low_rank)`、可选 `return_extra_rows`、graph capture 以及原地更新输入后的 replay。
+
+## triton_cube 后端
+
+可选实现 `triton_cube` 仅替换第一次投影，要求连续 BF16 ND 输入，行数为 8、16、32 或 64，
+`hc=4`、`hs=2048`、低秩维度 256，且无额外行。每个输出块使用 FP32 累加并写回 BF16。
+图回放时读取当前权重。`auto` 的选择逻辑不变。
 
 ## ascendc 后端
 
@@ -74,11 +81,13 @@ out = sum_c (g[:, c, :] * x[:, c, :]) / hc
 ```python
 import torch
 import torch_npu
-from sgl_kernel_npu.operators.hyper_conn import hc_mix
+from sgl_kernel_npu.operators.hyper_conn import can_use_hc_mix_cube, hc_mix
 
 x = torch.randn(32, 8192, device="npu", dtype=torch.bfloat16)
 down = torch.zeros(256, 8192, device="npu", dtype=torch.bfloat16)
 up = torch.zeros(8192, 256, device="npu", dtype=torch.bfloat16)
 y_auto = hc_mix(x, down, up, 4, 2048)
+if can_use_hc_mix_cube(x, down, up, 4, 2048):
+    y_cube = hc_mix(x, down, up, 4, 2048, impl="triton_cube")
 y_ascendc = hc_mix(x, down, up, 4, 2048, impl="ascendc")
 ```

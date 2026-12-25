@@ -9,6 +9,7 @@ differently. A3 means Ascend910_93 series, A2 means Ascend910B series.
 | --- | --- | --- | --- |
 | `tilelang` | Unsupported | Unsupported | Supported |
 | `triton` | Supported | Unverified | Supported |
+| `triton_cube` | Supported on Ascend910_9362 only | Unsupported | Unsupported |
 | `ascendc` | Supported | Unverified | Unsupported |
 | `auto` | Supported | Unverified | Supported |
 | `torch_native` | Supported | Unverified | Supported |
@@ -56,7 +57,7 @@ operator returns `(out, extra)` where `extra = x @ down[low_rank : low_rank + re
 | `hc` | `int` | — | Required | Positive integer (`ascendc` requires power of two in `[1, 8]`). |
 | `hs` | `int` | — | Required | Positive integer (`ascendc` requires multiple of 16 in `[16, 4096]`). |
 | `return_extra_rows` | `int` | — | `0` | Optional keyword-only non-negative integer (`triton`/`torch_native` only). |
-| `impl` | `str` | — | `"auto"` | Keyword-only: `"auto"`, `"tilelang"`, `"triton"`, `"ascendc"`, or `"torch_native"`. |
+| `impl` | `str` | — | `"auto"` | Keyword-only: `"auto"`, `"tilelang"`, `"triton"`, `"triton_cube"`, `"ascendc"`, or `"torch_native"`. |
 
 | Return | Type | Shape | Dtype | Description |
 | --- | --- | --- | --- | --- |
@@ -81,6 +82,13 @@ reduction stay in FP32 before rounding the final output to BF16. Checks input
 metadata before launch. Supports arbitrary positive `(hc, hs, low_rank)`, optional
 `return_extra_rows`, graph capture, and replay after in-place input updates.
 
+## triton_cube backend
+
+This opt-in implementation replaces the first projection for contiguous BF16 ND
+inputs with 8, 16, 32 or 64 rows, `hc=4`, `hs=2048`, low rank 256 and no extra
+rows. Each output tile accumulates in FP32 and stores BF16. Graph replay reads
+the current weights. The `auto` selection is unchanged.
+
 ## ascendc backend
 
 Runs `F.linear` projections in BF16 (accepting both ND and
@@ -98,11 +106,13 @@ Independent CPU FP64 accuracy reference.
 ```python
 import torch
 import torch_npu
-from sgl_kernel_npu.operators.hyper_conn import hc_mix
+from sgl_kernel_npu.operators.hyper_conn import can_use_hc_mix_cube, hc_mix
 
 x = torch.randn(32, 8192, device="npu", dtype=torch.bfloat16)
 down = torch.zeros(256, 8192, device="npu", dtype=torch.bfloat16)
 up = torch.zeros(8192, 256, device="npu", dtype=torch.bfloat16)
 y_auto = hc_mix(x, down, up, 4, 2048)
+if can_use_hc_mix_cube(x, down, up, 4, 2048):
+    y_cube = hc_mix(x, down, up, 4, 2048, impl="triton_cube")
 y_ascendc = hc_mix(x, down, up, 4, 2048, impl="ascendc")
 ```

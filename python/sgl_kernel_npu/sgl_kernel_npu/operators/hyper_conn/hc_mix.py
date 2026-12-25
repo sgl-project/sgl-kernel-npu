@@ -134,6 +134,50 @@ def _hc_mix_triton(x, down, up, hc, hs, return_extra_rows=0):
     return _hc_mix_triton_fn(x, down, up, hc, hs, return_extra_rows=return_extra_rows)
 
 
+def can_use_hc_mix_cube(x, down, up, hc, hs):
+    """Eligibility for the small-row A3 projection. No conversion or host copy."""
+    if (
+        (hc, hs) != (4, 2048)
+        or x.ndim != 2
+        or x.shape[0] not in (8, 16, 32, 64)
+        or x.shape[1] != 8192
+        or down.shape != (256, 8192)
+        or up.shape != (8192, 256)
+        or x.device.type != "npu"
+    ):
+        return False
+    if any(
+        t.device != x.device
+        or t.dtype != torch.bfloat16
+        or not t.is_contiguous()
+        or torch_npu.get_npu_format(t) not in (ND_FORMAT, "ND")
+        for t in (x, down, up)
+    ):
+        return False
+    try:
+        import triton
+
+        target = triton.runtime.driver.active.get_current_target()
+        return target.arch == "Ascend910_9362"
+    except (ImportError, AttributeError, RuntimeError):
+        return False
+
+
+@register_impl(
+    "hyper_conn.hc_mix",
+    "triton_cube",
+    supported_generations={Generation.ARCH22},
+)
+def _hc_mix_cube(x, down, up, hc, hs, return_extra_rows=0):
+    if return_extra_rows or not can_use_hc_mix_cube(x, down, up, hc, hs):
+        raise ValueError(
+            "triton_cube requires an eligible A3 BF16 HC mix without extra rows"
+        )
+    from ...implementation.triton.hyper_conn.hc_core import mix
+
+    return mix(x, down, up, hc, hs, use_cube=True)
+
+
 # Native CANN/ACLNN AIV kernels declare SUPPORTED_ARCHS 2201, so impl="ascendc"
 # is registered for arch22 only while auto remains on the Triton path.
 @register_impl(
@@ -197,7 +241,8 @@ def hc_mix(x, down, up, hc, hs, *, return_extra_rows=0, impl="auto"):
             (``triton`` / ``torch_native`` only). When positive, also returns
             ``extra = x @ down[low_rank : low_rank + return_extra_rows].T``.
         impl: Keyword-only backend name (``"auto"``, ``"tilelang"``,
-            ``"triton"``, ``"ascendc"``, or ``"torch_native"``).
+            ``"triton"``, ``"triton_cube"``, ``"ascendc"``, or ``"torch_native"``).
+            ``"triton_cube"`` requires ``can_use_hc_mix_cube`` and no extra rows.
 
     Returns:
         Contiguous BF16 ``[rows, hs]`` tensor, or ``(out, extra)`` of shapes

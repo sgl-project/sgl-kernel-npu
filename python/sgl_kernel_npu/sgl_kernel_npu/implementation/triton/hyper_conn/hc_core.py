@@ -400,11 +400,18 @@ def _use_pow2_arch22(tensor: torch.Tensor, hc: int, hs: int) -> bool:
     )
 
 
-def _mix_project(x, down, up, hc, out, extra_out=None, return_extra_rows: int = 0):
+def _mix_project(
+    x, down, up, hc, out, extra_out=None, return_extra_rows: int = 0, *, use_cube=False
+):
     hs = out.shape[1]
     hc_pad = _hc_pad(hc)
     lowrank = up.shape[1]
-    proj = F.linear(x, down)
+    if use_cube:
+        from .hc_cube import project
+
+        proj = project(x, down)
+    else:
+        proj = F.linear(x, down)
     extra = None
     if return_extra_rows > 0:
         extra = proj[:, lowrank : lowrank + return_extra_rows]
@@ -448,9 +455,11 @@ def _mix_project(x, down, up, hc, out, extra_out=None, return_extra_rows: int = 
     return extra
 
 
-def mix(x, down, up, hc, hs, return_extra_rows: int = 0):
+def mix(x, down, up, hc, hs, return_extra_rows: int = 0, *, use_cube=False):
     y = x.new_empty((x.shape[0], hs))
-    extra = _mix_project(x, down, up, hc, y, return_extra_rows=return_extra_rows)
+    extra = _mix_project(
+        x, down, up, hc, y, return_extra_rows=return_extra_rows, use_cube=use_cube
+    )
     if return_extra_rows > 0:
         return y, extra
     return y

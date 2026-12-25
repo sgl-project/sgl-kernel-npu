@@ -1,6 +1,6 @@
 from .attn_residual_mix import attn_res_mix_fused
 from .hc_combine import hc_combine
-from .hc_mix import hc_mix
+from .hc_mix import can_use_hc_mix_cube, hc_mix
 from .hc_post import hc_post
 from .mhc_post import mhc_post
 from .mhc_post_dpskv4 import mhc_post_dpskv4
@@ -9,6 +9,7 @@ from .mhc_pre_sinkhorn import mhc_pre_sinkhorn
 
 __all__ = [
     "attn_res_mix_fused",
+    "can_use_hc_mix_cube",
     "hc_combine",
     "hc_mix",
     "hc_post",
