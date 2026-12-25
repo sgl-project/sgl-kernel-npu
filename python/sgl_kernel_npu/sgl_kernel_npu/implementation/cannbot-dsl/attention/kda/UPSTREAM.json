@@ -1,0 +1,36 @@
+{
+  "repository": "https://gitcode.com/zwqgkd/ops-transformer.git",
+  "commit": "e292bccf230c258286804a9a7acd796ad46b5576",
+  "base": "4aaae74698d2fbc18d630807e2176df7ae95dd1f",
+  "license": "CANN Open Software License Agreement Version 2.0",
+  "files": [
+    {
+      "path": "attention/flash_kda/op_dsl/arch35/flash_kda.py",
+      "file": "flash_kda.py",
+      "sha256": "e62b59e16e7d645649a27319f0600f60432c7e127cda432587d7417b01aafbf6"
+    },
+    {
+      "path": "attention/flash_kda/op_dsl/arch35/flash_kda_metadata.py",
+      "file": "flash_kda_metadata.py",
+      "sha256": "d0c93d2fde73d684fdd2fc89bc61eee80ddfe4089fd544ba8e1370c9e078f93d"
+    },
+    {
+      "path": "attention/flash_kda/op_dsl/arch35/flash_kda_persistent.py",
+      "file": "flash_kda_persistent.py",
+      "sha256": "c84d36f1ddda2f975260341a2a9fe8c2a2a4745f47e8e959455e9748c651522a"
+    },
+    {
+      "path": "attention/flash_kda/op_dsl/arch35/flash_kda_staged.py",
+      "file": "flash_kda_staged.py",
+      "sha256": "acf558629982ab278803b6b0627ff553c319121a7790e6af13d3f49efc3b5fa5"
+    },
+    {
+      "path": "attention/flash_kda/op_dsl/arch35/flash_kda_validation.py",
+      "file": "flash_kda_validation.py",
+      "sha256": "3370c6534f56030e5bbefcb2ccee82aca0faf6066ab6483e861c8577afbb7a49"
+    }
+  ],
+  "target_arch": "3510",
+  "dsl_version": "0.8.5",
+  "target_cann_version": "9.2.0"
+}
