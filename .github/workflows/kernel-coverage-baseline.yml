@@ -1,0 +1,299 @@
+name: Kernel Coverage Baseline
+
+# 每日基线：全量采集算子模块（tests/python/operators + tests/python/framework）覆盖率，
+# 生成 test_case_map.json 并发布到 OBS，供 PR 侧精准测试下载。
+# A3 与 A5 各跑一条腿，基线按芯片分开存（obs://sglang-npu/kernel/coverage/{chip}）；
+# CANN 版本固定，避免跨环境覆盖噪声；新增 CANN 版本时在两处 matrix include 里加条目即可。
+# OBS 发布沿用 obsutil + 静态 AK/SK（OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION）：
+# 未配置这两个 secrets 时只产出 Actions artifact，不写 OBS。
+
+on:
+  schedule:
+    # UTC 20:00 = 北京时间 04:00
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+    inputs:
+      upload_obs:
+        description: 发布基线到 OBS（覆盖已有文件）
+        type: boolean
+        default: false
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/kernel-coverage-baseline.yml'
+      - 'scripts/ci/precision/collect_python_coverage.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-coverage-baseline
+  cancel-in-progress: false
+
+env:
+  GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
+  # 与 daily-test-kernels.yml 的 KERNEL_TEST_SKIP 保持一致；
+  # 采集脚本按 CANN|HARDWARE|path 全等匹配，两条腿各自只跳过自己的条目
+  KERNEL_TEST_SKIP: |
+    9.2.0|950|tests/python/operators/attention/test_paged_mtp_attention.py
+    9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py
+    9.2.0|a3|tests/python/operators/attention/test_mlaprolog_v4.py   # torch_extensions lock flake
+    9.2.0|a3|tests/python/operators/hyper_conn/test_hc_post.py
+    9.2.0|950|tests/python/operators/hyper_conn/test_hc_post.py
+    9.2.0|a3|tests/python/operators/hyper_conn/test_mhc_pre_sinkhorn.py
+    9.2.0|950|tests/python/operators/hyper_conn/test_mhc_pre_sinkhorn.py
+    9.2.0|a3|tests/python/operators/hyper_conn/test_mhc_post_dpskv4.py   # torch_extensions lock flake
+    9.2.0|a3|tests/python/operators/indexer/test_flash_prefill_bnsd_indexer.py
+    9.2.0|a3|tests/python/operators/indexer/test_flash_prefill_bnsd_with_topk_idx.py
+    9.2.0|a3|tests/python/operators/lora/test_sgemmc_expand.py
+    9.2.0|950|tests/python/operators/lora/test_sgemmc_expand.py
+    9.2.0|a3|tests/python/operators/lora/test_sgemmc_shrink.py
+    9.2.0|950|tests/python/operators/lora/test_sgemmc_shrink.py
+    9.2.0|950|tests/python/operators/mem_cache/test_kpool_assemble_softmax_rotate_write_cache.py
+    9.2.0|a3|tests/python/operators/moe/lplb/test_lplb_solve_ipm.py
+    9.2.0|950|tests/python/operators/moe/lplb/test_lplb_solve_ipm.py
+
+jobs:
+  # 注意：build 与 coverage 两个 job 的 matrix 必须保持一致
+  build-kernel-wheel:
+    name: build wheel (${{ matrix.npu_hardware }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - npu_hardware: a3
+            cann_version: '9.2.0'
+          - npu_hardware: '950'
+            cann_version: '9.2.0'
+    uses: ./.github/workflows/pr-build-kernel-wheel.yml
+    with:
+      cann_version: ${{ matrix.cann_version }}
+      npu_hardware: ${{ matrix.npu_hardware }}
+
+  coverage:
+    name: coverage (CANN ${{ matrix.cann_version }}, ${{ matrix.chip }})
+    needs: build-kernel-wheel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - npu_hardware: a3
+            cann_version: '9.2.0'
+            chip: a3
+            runner: linux-aarch64-a3-800t-2
+          - npu_hardware: '950'
+            cann_version: '9.2.0'
+            chip: a5
+            runner: linux-amd64-a5-1
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    container:
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:kernel-${{ matrix.cann_version }}-${{ matrix.chip }}-ubuntu22.04-py3.12
+    env:
+      CANN_VERSION: ${{ matrix.cann_version }}
+      NPU_HARDWARE: ${{ matrix.npu_hardware }}
+    steps:
+      - name: Clean git config
+        run: |
+          CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'
+          git config --global --unset "$CONFIG_KEY" || true
+      - name: Clean workspace
+        run: |
+          sudo rm -rf --one-file-system "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.* 2>/dev/null || true
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          clean: true
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          pip install uv
+          bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
+      - name: Download kernel wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-wheel-${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-${{ github.sha }}
+          path: .ci-wheel
+      - name: Set up test dependencies and install kernel wheel
+        run: bash scripts/prepare_kernel_tests.sh --wheel .ci-wheel/sgl_kernel_npu-*.whl
+      - name: Install MemFabric kernels
+        # 与 daily-test-kernels.yml 一致：只有 a3 镜像需要/提供 mfcli
+        if: ${{ matrix.npu_hardware == 'a3' }}
+        shell: bash
+        run: |
+          if ! command -v mfcli >/dev/null; then
+            echo "::error::mfcli is missing; install the matching MemFabric Hybrid wheel in the test image."
+            exit 1
+          fi
+
+          mfcli kernel install --soc-version A3
+      - name: Install coverage
+        run: pip install coverage
+      - name: Collect per-file coverage
+        env:
+          HCCL_BUFFSIZE: 4096
+        run: python3 scripts/ci/precision/collect_python_coverage.py --output-dir coverage-out
+      - name: Build covstub
+        run: |
+          mkdir -p covstub
+          cp -r python/sgl_kernel_npu/sgl_kernel_npu covstub/
+      - name: Validate collection
+        env:
+          MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '150' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          output = pathlib.Path("coverage-out")
+          report = json.loads((output / "collection_report.json").read_text(encoding="utf-8"))
+          minimum = int(os.environ.get("MIN_COVERAGE_CASES", "150"))
+          cases = report["test_files_with_coverage"]
+          print(
+              f"用例目录数: {cases}, 数据文件数: {report['data_files']}, "
+              f"失败用例: {len(report['failed_test_files'])}"
+          )
+          if cases < minimum:
+              print(f"::error::覆盖率用例数 {cases} 低于阈值 {minimum}，不发布基线")
+              sys.exit(1)
+          xml = output / "coverage.xml"
+          if not xml.is_file() or xml.stat().st_size == 0:
+              print("::error::coverage.xml 缺失或为空，不发布基线")
+              sys.exit(1)
+          PY
+      - name: Build test case map
+        # 固定到个人 fork 的提交（EdwardXuy/precision-test），避免上游 tag 漂移
+        uses: EdwardXuy/precision-test@0bc0b0d0c3add07edb52312fa946e2d96b499268
+        with:
+          repo: sglang-kernel
+          build-map: true
+          source-dir: ${{ github.workspace }}/covstub
+          coverage-dir: ${{ github.workspace }}/coverage-out
+          map-file: ${{ github.workspace }}/coverage-out/test_case_map.json
+      - name: Validate test case map
+        env:
+          MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '150' }}
+          MAX_EMPTY_CASES: ${{ vars.PRECISION_MAX_EMPTY_CASES || '60' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          path = pathlib.Path("coverage-out/test_case_map.json")
+          if not path.is_file() or path.stat().st_size == 0:
+              print("::error::test_case_map.json 缺失或为空，不发布基线")
+              sys.exit(1)
+
+          test_case_map = json.loads(path.read_text(encoding="utf-8"))
+          minimum = int(os.environ.get("MIN_COVERAGE_CASES", "150"))
+          if len(test_case_map) < minimum:
+              print(f"::error::map 用例数 {len(test_case_map)} 低于阈值 {minimum}，不发布基线")
+              sys.exit(1)
+
+          prefixed = sorted(
+              {
+                  name
+                  for entry in test_case_map.values()
+                  for name in entry.get("files", {})
+                  if name.startswith("sgl_kernel_npu/")
+              }
+          )
+          if prefixed:
+              print(
+                  "::error::map 文件路径残留 sgl_kernel_npu/ 前缀"
+                  f"（覆盖率应采集已安装 wheel 而非仓库源码）: {prefixed[:5]}"
+              )
+              sys.exit(1)
+
+          empty = sorted(name for name, entry in test_case_map.items() if not entry.get("files"))
+          maximum_empty = int(os.environ.get("MAX_EMPTY_CASES", "60"))
+          if len(empty) > maximum_empty:
+              print(
+                  f"::error::map 中无覆盖文件的用例 {len(empty)} 个，超过上限 {maximum_empty}"
+                  "（采集范围可能失效），不发布基线"
+              )
+              sys.exit(1)
+          if empty:
+              print(
+                  f"::warning::map 中有 {len(empty)} 个用例无覆盖文件"
+                  f"（门禁仍会运行它们，推荐阶段需按 always-run 处理）: {empty[:5]}"
+              )
+
+          lines = sum(entry.get("line_count", 0) for entry in test_case_map.values())
+          print(f"map 用例数: {len(test_case_map)}, 覆盖行合计: {lines}")
+          PY
+      - name: Package baseline
+        run: tar -czf coverage.tar.gz coverage-out covstub
+      - name: Upload baseline artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-coverage-${{ matrix.chip }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            coverage.tar.gz
+            coverage-out/test_case_map.json
+            coverage-out/collection_report.json
+            coverage-out/coverage.xml
+          retention-days: 7
+          if-no-files-found: error
+      - name: Check OBS configuration
+        id: obs
+        shell: bash
+        env:
+          OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_PRECISION }}
+          OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY_PRECISION }}
+        run: |
+          if [ -n "${OBS_ACCESS_KEY_ID:-}" ] && [ -n "${OBS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION，本次只产出 Actions artifact"
+          fi
+      - name: Publish baseline to OBS
+        # 灰度期只在 schedule / 手动 upload_obs 时写 OBS，PR 上只验证采集与建图
+        if: ${{ steps.obs.outputs.enabled == 'true' && (github.event_name == 'schedule' || inputs.upload_obs) }}
+        shell: bash
+        env:
+          OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_PRECISION }}
+          OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY_PRECISION }}
+        run: |
+          set -euo pipefail
+          OBS_ENDPOINT="obs.cn-southwest-2.myhuaweicloud.com"
+          OBS_DEST="obs://sglang-npu/kernel/coverage/${{ matrix.chip }}"
+          FILES=(coverage.tar.gz coverage-out/test_case_map.json)
+          for file in "${FILES[@]}"; do
+            test -s "$file"
+          done
+          if ! command -v obsutil >/dev/null 2>&1; then
+            case "$(uname -m)" in
+              aarch64|arm64) OBS_ARCH=arm64 ;;
+              x86_64|amd64) OBS_ARCH=amd64 ;;
+              *) echo "Unsupported obsutil architecture" >&2; exit 1 ;;
+            esac
+            curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+              "https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/obsutil_linux_${OBS_ARCH}.tar.gz" \
+              -o "$RUNNER_TEMP/obsutil.tar.gz"
+            mkdir -p "$RUNNER_TEMP/obsutil-extract" "$RUNNER_TEMP/obsutil-bin"
+            tar -xzf "$RUNNER_TEMP/obsutil.tar.gz" -C "$RUNNER_TEMP/obsutil-extract"
+            OBSUTIL="$(find "$RUNNER_TEMP/obsutil-extract" -type f -name obsutil -print -quit)"
+            test -n "$OBSUTIL"
+            install -m 0755 "$OBSUTIL" "$RUNNER_TEMP/obsutil-bin/obsutil"
+            export PATH="$RUNNER_TEMP/obsutil-bin:$PATH"
+          fi
+          obsutil config -i="$OBS_ACCESS_KEY_ID" -k="$OBS_SECRET_ACCESS_KEY" -e="$OBS_ENDPOINT"
+          for file in "${FILES[@]}"; do
+            obsutil cp "$file" "$OBS_DEST/${file##*/}" -f -acl=public-read
+          done
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Kernel coverage baseline (${{ matrix.chip }}, CANN ${{ matrix.cann_version }})"
+            echo "- commit: $GITHUB_SHA"
+            echo "- map: coverage-out/test_case_map.json"
+            echo "- report: coverage-out/collection_report.json"
+          } >> "$GITHUB_STEP_SUMMARY"
