@@ -56,6 +56,7 @@ runs:
         merge-multiple: true
         path: .third-party-ci
     - name: Download the verified bundles
+      id: download-bundles
       if: >-
         inputs.download_bundles_artifact == 'true' &&
         steps.previous.outputs.bundles_artifact_id != ''
