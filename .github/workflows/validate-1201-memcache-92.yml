@@ -1,0 +1,133 @@
+name: Validate KPool FP8 fix on CANN 9.2.0
+
+# Temporary validation for sgl-project/sgl-kernel-npu#1201
+# ("fix: avoid KPool FP8 vectorization failure", +2 lines: enable_auto_vectorize_v2=False).
+# The PR's own CI only covers CANN 9.1.0, so this workflow runs the mem_cache group on A3/A5
+# with CANN 9.2.0 + triton-ascend 3.6.0.post3 to prove the fix on 9.2.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/validate-1201-memcache-92.yml"
+      - "python/sgl_kernel_npu/sgl_kernel_npu/implementation/triton/mem_cache/kpool_assemble_softmax_rotate_write_cache.py"
+  workflow_dispatch:
+
+concurrency:
+  group: validate-1201-memcache-92-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-kernel-wheel:
+    strategy:
+      fail-fast: false
+      matrix:
+        npu_hardware: [a3, '950']
+    uses: ./.github/workflows/pr-build-kernel-wheel.yml
+    with:
+      cann_version: '9.2.0'
+      npu_hardware: ${{ matrix.npu_hardware }}
+
+  validate-memcache:
+    needs: [build-kernel-wheel]
+    name: mem_cache (${{ matrix.npu_hardware }}, CANN 9.2.0)
+    strategy:
+      fail-fast: false
+      matrix:
+        npu_hardware: [a3, '950']
+    runs-on: ${{ matrix.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
+    timeout-minutes: 120
+    container:
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:kernel-9.2.0-${{ matrix.npu_hardware == '950' && 'a5' || matrix.npu_hardware }}-ubuntu22.04-py3.12
+    env:
+      CANN_VERSION: "9.2.0"
+      NPU_HARDWARE: ${{ matrix.npu_hardware }}
+      TORCH_EXTENSIONS_DIR: /tmp/torch_extensions
+      GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
+    steps:
+      - name: Clean git config
+        shell: bash
+        run: |
+          CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'
+          git config --global --unset "$CONFIG_KEY" || true
+      - name: Clean workspace
+        shell: bash
+        run: |
+          sudo rm -rf --one-file-system "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.* 2>/dev/null || true
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          clean: true
+          submodules: recursive
+      - name: Install dependencies
+        shell: bash
+        run: |
+          pip install uv
+          bash scripts/npu_ci_install_dependency.sh --cann-version "9.2.0"
+      - name: Download kernel wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-wheel-9.2.0-${{ matrix.npu_hardware }}-${{ github.sha }}
+          path: .ci-wheel
+      - name: Set up test dependencies and install kernel wheel
+        shell: bash
+        run: bash scripts/prepare_kernel_tests.sh --wheel .ci-wheel/sgl_kernel_npu-*.whl
+      - name: Switch Triton-Ascend to 3.6.0.post3 + cann_shmem 1.9.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTAG="$(python3 -c 'import sys; print("cp"+str(sys.version_info.major)+str(sys.version_info.minor))')"
+          BASE="https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/triton-ascend/20261211215203"
+          case "$(uname -m)" in
+            aarch64)
+              TRITON_URL="${BASE}/triton_ascend-3.6.0.post3-${PYTAG}-${PYTAG}-manylinux_2_27_aarch64.manylinux_2_34_aarch64.whl"
+              SHMEM_URL="${BASE}/cann_shmem-1.9.0-${PYTAG}-${PYTAG}-linux_aarch64.whl"
+              ;;
+            x86_64)
+              TRITON_URL="${BASE}/triton_ascend-3.6.0.post3-${PYTAG}-${PYTAG}-manylinux_2_27_x86_64.manylinux_2_34_x86_64.whl"
+              SHMEM_URL="${BASE}/cann_shmem-1.9.0-${PYTAG}-${PYTAG}-linux_x86_64.whl"
+              ;;
+            *)
+              echo "Unsupported architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          pip install "${SHMEM_URL}"
+          pip install --force-reinstall --no-deps "${TRITON_URL}"
+          python3 -c 'from importlib.metadata import version; print("triton-ascend", version("triton-ascend")); import triton; print("triton", triton.__version__)'
+      - name: Install MemFabric kernels
+        shell: bash
+        run: |
+          if ! command -v mfcli >/dev/null; then
+            echo "::error::mfcli is missing; install the matching MemFabric Hybrid wheel in the test image."
+            exit 1
+          fi
+          case "$NPU_HARDWARE" in
+            a3) soc_version=A3 ;;
+            950) soc_version=A5 ;;
+            *) echo "::error::Unsupported NPU_HARDWARE: $NPU_HARDWARE"; exit 1 ;;
+          esac
+          mfcli kernel install --soc-version "$soc_version"
+      - name: Verify patched kernel is present
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import inspect
+          import sgl_kernel_npu.implementation.triton.mem_cache.kpool_assemble_softmax_rotate_write_cache as m
+          src = inspect.getsource(m)
+          print("enable_auto_vectorize_v2 present:", "enable_auto_vectorize_v2=False" in src)
+          PY
+      - name: Run KPool FP8 case + mem_cache group
+        shell: bash
+        run: |
+          set -uo pipefail
+          fails=0
+          echo "===== target file: test_kpool_assemble_softmax_rotate_write_cache.py ====="
+          python3 -m pytest tests/python/operators/mem_cache/test_kpool_assemble_softmax_rotate_write_cache.py -q || fails=$((fails+1))
+          echo "===== full mem_cache group ====="
+          python3 -m pytest tests/python/operators/mem_cache -q || fails=$((fails+1))
+          echo "TOTAL_FAILURES=${fails}"
+          if [ "${fails}" -gt 0 ]; then
+            exit 1
+          fi
