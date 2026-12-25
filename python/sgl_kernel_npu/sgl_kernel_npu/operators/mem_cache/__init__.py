@@ -5,6 +5,14 @@ from .cache_locations import cache_loc_assign, cache_loc_update
 from .checksum import adler32_strided_checksum
 from .clear_mamba_slots import clear_mamba_slots
 from .copy_rows_metadata import copy_rows_metadata
+from .dsv4_request_window_copy import (
+    commit_request_window_rows,
+    copy_request_window_rows,
+)
+from .dsv4_request_window_layout import (
+    build_direct_request_window_layout,
+    build_request_window_layout,
+)
 from .get_npu_kv_quant_path import NPU_KV_QUANT_PATH, get_npu_kv_quant_path
 from .indexer_quant_cache import indexer_quant_cache
 from .kpool_assemble_softmax_rotate_write_cache import (
@@ -43,9 +51,13 @@ __all__ = [
     "alloc_extend",
     "alloc_extend_indices",
     "assign_cache_op",
+    "build_direct_request_window_layout",
+    "build_request_window_layout",
     "cache_loc_assign",
     "cache_loc_update",
     "clear_mamba_slots",
+    "commit_request_window_rows",
+    "copy_request_window_rows",
     "copy_rows_metadata",
     "create_shm_tensor",
     "free_shm",
