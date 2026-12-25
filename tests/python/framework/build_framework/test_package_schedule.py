@@ -46,6 +46,7 @@ class PackageScheduleTest(unittest.TestCase):
         self.wheel.return_value = self.root / "sgl_kernel_npu-test.whl"
         self.wheel.return_value.write_bytes(b"complete wheel")
         self.plan = third_party.resolve_plan("9.2.0", "3510", 32)
+        self.python_deps = third_party.resolve_python_dependencies("9.2.0", "3510")
 
     def test_no_flags_keep_the_original_job_count_and_schedule(self):
         args = entry.arguments(["--arch-version", "3510"])
@@ -110,7 +111,12 @@ class PackageScheduleTest(unittest.TestCase):
         self.assertEqual(peak, 2)
         self.native.assert_called_once_with("3510", ("ALL",), jobs=32)
         self.torch.assert_called_once_with(
-            self.native_result, "3510", jobs=32, dependencies=list(range(len(names)))
+            self.native_result,
+            "3510",
+            jobs=32,
+            dependencies=list(range(len(names))),
+            cann_version="9.2.0",
+            python_dependencies=self.python_deps,
         )
         self.wheel.assert_called_once()
 
@@ -135,7 +141,12 @@ class PackageScheduleTest(unittest.TestCase):
         entry.main(BASE + ["--overlap-native"])
         self.assertEqual(entered, self.plan)
         self.torch.assert_called_once_with(
-            self.native_result, "3510", jobs=32, dependencies=self.plan
+            self.native_result,
+            "3510",
+            jobs=32,
+            dependencies=self.plan,
+            cann_version="9.2.0",
+            python_dependencies=self.python_deps,
         )
 
     def test_units_only_wait_for_all_before_native(self):
@@ -148,7 +159,12 @@ class PackageScheduleTest(unittest.TestCase):
         self.native.side_effect = native
         entry.main(BASE + ["--third-party-workers", "2"])
         self.torch.assert_called_once_with(
-            self.native_result, "3510", jobs=32, dependencies=self.plan
+            self.native_result,
+            "3510",
+            jobs=32,
+            dependencies=self.plan,
+            cann_version="9.2.0",
+            python_dependencies=self.python_deps,
         )
 
     def test_failed_unit_or_native_cannot_start_assembly(self):
@@ -183,9 +199,26 @@ class PackageScheduleTest(unittest.TestCase):
         self.torch.assert_not_called()
         entry.main(BASE + PARALLEL + ["--without-third-party"])
         self.deps.assert_not_called()
-        self.sdk.assert_not_called()
         self.torch.assert_called_once_with(
-            self.native_result, "3510", jobs=32, dependencies=[]
+            self.native_result,
+            "3510",
+            jobs=32,
+            dependencies=[],
+            cann_version="9.2.0",
+            python_dependencies=self.python_deps,
+        )
+        self.torch.reset_mock()
+        with patch.object(
+            third_party, "detect_cann_version", side_effect=RuntimeError("no sdk")
+        ):
+            entry.main(BASE + PARALLEL + ["--without-third-party"])
+        self.torch.assert_called_once_with(
+            self.native_result,
+            "3510",
+            jobs=32,
+            dependencies=[],
+            cann_version=None,
+            python_dependencies={},
         )
         with patch.object(third_party, "resolve_plan", return_value=[]):
             entry.main(BASE + PARALLEL)

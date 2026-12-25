@@ -21,6 +21,12 @@ _ADAPTERS = {"ops_transformer", "cann_recipes_infer"}
 
 # Third-party builds use a single SoC target for each architecture.
 _SOC_BY_ARCH = {"2201": "ascend910_93", "3510": "ascend950"}
+_ARCH_NAME_BY_VERSION = {"2201": "arch22", "3510": "arch35"}
+
+# Profile filename reserved for runtime Python package dependency declarations.
+_PYTHON_DEPS_FILENAME = "python_deps.json"
+_PYTHON_PACKAGE_PATTERN = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+_PYTHON_SPEC_CLAUSE_PATTERN = r"(?:==|!=|>=|<=|>|<|~=)\s*[0-9A-Za-z.*+!-]+"
 
 # SDK metadata and --cann-version select profiles by the exact X.Y.Z release.
 _CANN_VERSION_PATTERN = r"(\d+\.\d+\.\d+)(?:[-.][a-z][a-z0-9]*(?:[.-][a-z0-9]+)*)?"
@@ -68,17 +74,139 @@ def resolve_soc_version(arch_version):
         ) from None
 
 
-def resolve_plan(
-    version, arch, jobs=None, source_root=PROJECT_ROOT, *, third_party=None
-):
+def _normalize_cann_version(version):
     match = re.fullmatch(_CANN_VERSION_PATTERN, version, re.IGNORECASE)
     if not match:
         raise ValueError("Expected a CANN version, e.g. 9.3.0 or 9.3.0-beta.2")
-    version = match[1]
-    arch_name = {"2201": "arch22", "3510": "arch35"}[str(arch)]
+    return match[1]
+
+
+def _resolve_arch_name(arch):
+    try:
+        return _ARCH_NAME_BY_VERSION[str(arch)]
+    except KeyError:
+        raise ValueError(
+            f"Unsupported third-party architecture {arch!r}. Expected 2201 or 3510."
+        ) from None
+
+
+def _validate_python_spec(spec):
+    if not isinstance(spec, str) or not spec.strip():
+        raise ValueError("Python dependency spec must be a non-empty string")
+    clauses = [clause.strip() for clause in spec.split(",") if clause.strip()]
+    if not clauses or any(
+        not re.fullmatch(_PYTHON_SPEC_CLAUSE_PATTERN, clause) for clause in clauses
+    ):
+        raise ValueError("Invalid Python dependency version specifier: " + spec)
+    try:
+        from packaging.specifiers import InvalidSpecifier, SpecifierSet
+    except ImportError:
+        return
+    try:
+        SpecifierSet(spec)
+    except InvalidSpecifier as error:
+        raise ValueError(
+            "Invalid Python dependency version specifier: " + spec
+        ) from error
+
+
+def resolve_python_dependencies(version, arch, source_root=PROJECT_ROOT):
+    """Resolve pinned runtime Python dependencies for a CANN release and arch."""
+    version = _normalize_cann_version(version)
+    arch_name = _resolve_arch_name(arch)
+    root = Path(source_root) / "third_party"
+    config_path = root / "profiles" / ("cann-" + version) / _PYTHON_DEPS_FILENAME
+    if not config_path.is_file():
+        return {}
+    if root.resolve() not in config_path.resolve().parents:
+        raise ValueError("Python dependency configuration escapes third_party")
+    config = read_json(config_path)
+    if not isinstance(config, dict):
+        raise ValueError("Python dependency profile must be a JSON object")
+    if config.get("schema_version") != 1:
+        raise ValueError("Unsupported python_deps schema_version")
+    dependencies = config.get("dependencies")
+    if not isinstance(dependencies, dict):
+        raise ValueError("python_deps dependencies must be a mapping")
+
+    resolved = {}
+    for package, raw_rule in sorted(dependencies.items()):
+        if not isinstance(package, str) or not re.fullmatch(
+            _PYTHON_PACKAGE_PATTERN, package
+        ):
+            raise ValueError("Invalid Python dependency package name: " + str(package))
+        if not isinstance(raw_rule, dict):
+            raise ValueError(
+                "Python dependency entry must be a JSON object: " + package
+            )
+        _validate_python_spec(raw_rule.get("spec"))
+        arches = raw_rule.get("arch")
+        if arches is not None:
+            if (
+                not isinstance(arches, list)
+                or not arches
+                or any(
+                    not isinstance(item, str) or item not in {"arch22", "arch35"}
+                    for item in arches
+                )
+            ):
+                raise ValueError(
+                    "Python dependency arch must be a non-empty list of arch22/arch35: "
+                    + package
+                )
+            if arch_name not in arches:
+                continue
+        check_on_import = raw_rule.get("check_on_import", True)
+        warn_if_missing = raw_rule.get("warn_if_missing", True)
+        if not isinstance(check_on_import, bool) or not isinstance(
+            warn_if_missing, bool
+        ):
+            raise ValueError(
+                "check_on_import and warn_if_missing must be booleans: " + package
+            )
+        import_name = raw_rule.get("import_name")
+        if import_name is not None and (
+            not isinstance(import_name, str) or not import_name.strip()
+        ):
+            raise ValueError("import_name must be a non-empty string: " + package)
+        description = raw_rule.get("description")
+        if description is not None and not isinstance(description, str):
+            raise ValueError("description must be a string: " + package)
+        urls = raw_rule.get("urls")
+        if urls is not None and (
+            not isinstance(urls, dict)
+            or any(
+                not isinstance(key, str) or not isinstance(value, str)
+                for key, value in urls.items()
+            )
+        ):
+            raise ValueError("urls must be a string mapping: " + package)
+
+        entry = {
+            "spec": raw_rule["spec"].strip(),
+            "check_on_import": check_on_import,
+            "warn_if_missing": warn_if_missing,
+        }
+        if import_name is not None:
+            entry["import_name"] = import_name.strip()
+        if description:
+            entry["description"] = description
+        resolved[package] = entry
+    return resolved
+
+
+def resolve_plan(
+    version, arch, jobs=None, source_root=PROJECT_ROOT, *, third_party=None
+):
+    version = _normalize_cann_version(version)
+    arch_name = _resolve_arch_name(arch)
     root = Path(source_root) / "third_party"
     profile = root / "profiles" / ("cann-" + version)
-    configs = sorted(profile.glob("*.json"))
+    configs = [
+        path
+        for path in sorted(profile.glob("*.json"))
+        if path.name != _PYTHON_DEPS_FILENAME
+    ]
     if third_party is not None:
         available = {path.stem for path in configs}
         missing = set(third_party) - available
