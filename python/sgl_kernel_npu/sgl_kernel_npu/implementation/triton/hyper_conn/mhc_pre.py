@@ -246,50 +246,62 @@ def _mhc_pre_fused_kernel(
     tok = tl.program_id(0).to(tl.int64)
     col_idx = tl.arange(0, N_PAD)
     col_mask = col_idx < N
-    pre_acc = tl.zeros((N_PAD,), dtype=tl.float32)
-    post_acc = tl.zeros((N_PAD,), dtype=tl.float32)
-    comb_acc = tl.zeros((N_PAD, N_PAD), dtype=tl.float32)
-    sumsq = tl.zeros((), dtype=tl.float32)
-    # Padded columns reuse the last valid column; their results are masked out
-    # by the gate/Sinkhorn masks, and keeping every lane active avoids a
-    # single-active-lane masked load tail case.
-    col_load = tl.where(col_mask, col_idx, N - 1)
-    col_offsets = col_load.to(tl.int64) * K
-    post_col_offsets = (N + col_load).to(tl.int64) * K
     x_row = residual_ptr + tok * K
-    for k_off in tl.range(0, K, BLOCK_K):
-        k_offs = k_off + tl.arange(0, BLOCK_K)
-        k_mask = k_offs < K
-        x_tile = tl.load(x_row + k_offs, mask=k_mask, other=0.0).to(tl.float32)
-        sumsq += tl.sum(x_tile * x_tile, axis=0)
-        pre_tile = tl.load(
-            fn_ptr + col_offsets[:, None] + k_offs[None, :],
-            mask=k_mask[None, :],
-            other=0.0,
-        ).to(tl.float32)
-        pre_acc += tl.sum(pre_tile * x_tile[None, :], axis=1)
-        post_tile = tl.load(
-            fn_ptr + post_col_offsets[:, None] + k_offs[None, :],
-            mask=k_mask[None, :],
-            other=0.0,
-        ).to(tl.float32)
-        post_acc += tl.sum(post_tile * x_tile[None, :], axis=1)
-        for i in tl.range(0, N):
-            comb_offsets = (
-                (2 * N + i.to(tl.int64) * N) * K
-                + col_offsets[:, None]
-                + k_offs[None, :]
-            )
-            fn_tile = tl.load(
-                fn_ptr + comb_offsets,
+    if K == 1:
+        # K == 1 implies N == 1, D == 1 (contiguous [3, 1] fn). Scalar path
+        # avoids a BiShengIR consolidateToTail crash on [1, 1] masked subviews.
+        x_val = tl.load(x_row).to(tl.float32)
+        sumsq = x_val * x_val
+        pre_val = tl.load(fn_ptr).to(tl.float32) * x_val
+        post_val = tl.load(fn_ptr + 1).to(tl.float32) * x_val
+        comb_val = tl.load(fn_ptr + 2).to(tl.float32) * x_val
+        pre_acc = tl.where(col_mask, pre_val, 0.0)
+        post_acc = tl.where(col_mask, post_val, 0.0)
+        comb_acc = tl.where(col_mask[:, None] & col_mask[None, :], comb_val, 0.0)
+    else:
+        pre_acc = tl.zeros((N_PAD,), dtype=tl.float32)
+        post_acc = tl.zeros((N_PAD,), dtype=tl.float32)
+        comb_acc = tl.zeros((N_PAD, N_PAD), dtype=tl.float32)
+        sumsq = tl.zeros((), dtype=tl.float32)
+        # Padded columns reuse the last valid column; their results are masked
+        # out by the gate/Sinkhorn masks, and keeping every lane active avoids a
+        # single-active-lane masked load tail case.
+        col_load = tl.where(col_mask, col_idx, N - 1)
+        col_offsets = col_load.to(tl.int64) * K
+        post_col_offsets = (N + col_load).to(tl.int64) * K
+        for k_off in tl.range(0, K, BLOCK_K):
+            k_offs = k_off + tl.arange(0, BLOCK_K)
+            k_mask = k_offs < K
+            x_tile = tl.load(x_row + k_offs, mask=k_mask, other=0.0).to(tl.float32)
+            sumsq += tl.sum(x_tile * x_tile, axis=0)
+            pre_tile = tl.load(
+                fn_ptr + col_offsets[:, None] + k_offs[None, :],
                 mask=k_mask[None, :],
                 other=0.0,
             ).to(tl.float32)
-            comb_acc = tl.where(
-                col_idx[:, None] == i,
-                comb_acc + tl.sum(fn_tile * x_tile[None, :], axis=1)[None, :],
-                comb_acc,
-            )
+            pre_acc += tl.sum(pre_tile * x_tile[None, :], axis=1)
+            post_tile = tl.load(
+                fn_ptr + post_col_offsets[:, None] + k_offs[None, :],
+                mask=k_mask[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            post_acc += tl.sum(post_tile * x_tile[None, :], axis=1)
+            for i in tl.range(0, N):
+                comb_offsets = (
+                    (2 * N + i.to(tl.int64) * N) * K
+                    + col_offsets[:, None]
+                    + k_offs[None, :]
+                )
+                fn_tile = tl.load(
+                    fn_ptr + comb_offsets,
+                    mask=k_mask[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+                comb_acc = tl.where(
+                    col_idx[:, None] == i,
+                    comb_acc + tl.sum(fn_tile * x_tile[None, :], axis=1)[None, :],
+                    comb_acc,
+                )
 
     mean_sq = sumsq / K
     if EPS_OUTSIDE_SQRT:

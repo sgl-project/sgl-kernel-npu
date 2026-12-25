@@ -99,7 +99,9 @@ def fused_hc_head(
     if num_tokens == 0:
         return output
 
-    hc_block = max(1, triton.next_power_of_2(hc_mult))
+    # Keep HC_BLOCK >= 2 to avoid a BiShengIR memref.collapse_shape stride
+    # mismatch when K_TOTAL == 1, HC_BLOCK == 1, and BLOCK_K > 1.
+    hc_block = max(2, triton.next_power_of_2(hc_mult))
     block_k = bounded_tile(hc_block, _PREFERRED_BLOCK_K, _TILE_ELEMENT_BUDGET)
     block_d = bounded_tile(hc_block, _PREFERRED_BLOCK_D, _TILE_ELEMENT_BUDGET)
     _fused_hc_head_kernel[(num_tokens,)](
