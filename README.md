@@ -37,6 +37,8 @@ This example runs up to three builds at once, **each with its own `-j 16` settin
 
 For repeat builds, keep `build/third_party/`. `setup.py` automatically reuses matching, verified third-party artifacts and prints `Third-party cache hit` for each match. `--make-clean` preserves this directory.
 
+The `Publish third-party binaries` workflow keeps prebuilt third-party archives on OBS. When a push to `main` changes the effective profile of a third-party unit (its commit, operators, commands or an additional build), every Release target that builds the unit recompiles it from source, packages it as `<name>-<commit>_cann-<X.Y.Z>_<provider>_<machine>.zip` and uploads it to `https://sglang.obs.cn-north-4.myhuaweicloud.com/sgl-kernel-npu/`. Dispatch the workflow manually to publish every unit, or only the listed profile names, without waiting for a profile change.
+
 GitHub Actions sharing is off by default. Set the repository variable `KERNEL_THIRD_PARTY_CACHE_ENABLED=true` to let the next push to `main` populate the cache. The refresh workflow verifies a wheel before ordinary PR builds and releases can reuse those units. Missing or incompatible units build from source. Set the variable to `false` to disable sharing.
 
 ## Other packages in this repository

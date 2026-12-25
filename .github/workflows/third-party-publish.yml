@@ -1,0 +1,121 @@
+name: Publish third-party binaries
+
+# Rebuilds the third-party units whose profile changed on main and uploads the
+# archives to OBS, where builds fetch them as prebuilt dependencies instead of
+# compiling the third-party sources.
+on:
+  push:
+    branches: [main]
+    paths:
+      - third_party/profiles/**
+  workflow_dispatch:
+    inputs:
+      profiles:
+        description: >-
+          Profile file stems to publish for every Release target,
+          comma-separated. Leave empty to publish every unit.
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      has_targets: ${{ steps.targets.outputs.has_targets }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: targets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_AFTER: ${{ github.sha }}
+          PUBLISH_PROFILES: ${{ inputs.profiles }}
+        run: |
+          yq -o=json '.jobs.build-and-release.strategy.matrix' .github/workflows/build_and_release.yml |
+            python3 .github/scripts/third_party_publish_targets.py
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.has_targets == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    concurrency:
+      group: third-party-publish-${{ matrix.target }}
+      queue: max
+    runs-on: [self-hosted, Linux, "${{ matrix.host == 'aarch64' && 'ARM64' || 'X64' }}", cpu]
+    container:
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ matrix.image_version }}-${{ matrix.device }}-ubuntu22.04-py3.12
+    timeout-minutes: 360
+    env:
+      CANN_VERSION: ${{ matrix.cann }}
+      ARCH_VERSION: ${{ matrix.device == '950' && '3510' || '2201' }}
+      EXPECTED_HOST: ${{ matrix.host }}
+      BUILD_JOBS: >-
+        ${{ (vars.KERNEL_RELEASE_SERIAL == 'true' ||
+            (matrix.host == 'aarch64' && matrix.device == '950')) && '16' || '32' }}
+      PUBLISH_UNITS: ${{ matrix.units }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the same dependencies as Release
+        shell: bash
+        run: |
+          test ! -e build/third_party && test ! -L build/third_party || exit 1
+          bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
+      - name: Build, package and verify the changed units from source
+        shell: bash
+        run: |
+          test "$(arch)" = "$EXPECTED_HOST" || {
+            echo "::error::Expected a $EXPECTED_HOST runner, got $(arch)"; exit 1; }
+          units=()
+          IFS=',' read -r -a names <<< "$PUBLISH_UNITS"
+          for name in "${names[@]}"; do units+=(--unit "$name"); done
+          echo "Publishing ${PUBLISH_UNITS} for CANN ${CANN_VERSION} on ${EXPECTED_HOST}"
+          # The login shell provides the CANN environment, as in Release builds.
+          bash .github/scripts/release_kernel.sh python3 scripts/third_party_publish.py \
+            --cann-version "$CANN_VERSION" --arch-version "$ARCH_VERSION" \
+            --jobs "$BUILD_JOBS" "${units[@]}" --output build/third_party
+      - name: Keep the archives for the upload job
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-binaries-${{ matrix.target }}
+          path: build/third_party/*.zip
+          if-no-files-found: error
+          overwrite: true
+
+  # OBS credentials stay out of the containers that compile third-party code.
+  publish:
+    needs: [plan, build]
+    if: "!cancelled() && needs.plan.outputs.has_targets == 'true'"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: third-party-binaries-*
+          merge-multiple: true
+          path: third_party_binaries
+      - name: Upload archives to OBS
+        env:
+          OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
+          OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+          OBS_BUCKET: sglang
+          OBS_PATH: sgl-kernel-npu
+        run: |
+          pip install esdk-obs-python --quiet
+          python .github/scripts/third_party_obs_upload.py third_party_binaries
