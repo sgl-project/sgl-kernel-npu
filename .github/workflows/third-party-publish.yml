@@ -8,6 +8,19 @@ on:
     branches: [main]
     paths:
       - third_party/profiles/**
+  # Dry run from a pull request: the archives are built and kept as workflow
+  # artifacts, but the upload job is skipped and nothing reaches OBS.
+  pull_request:
+    branches: [main]
+    paths:
+      - third_party/profiles/**
+      - .github/workflows/third-party-publish.yml
+      - .github/scripts/third_party_publish_targets.py
+      - .github/scripts/third_party_obs_upload.py
+      - .github/scripts/third_party_refresh_targets.py
+      - .github/scripts/third_party_cache_workflow.py
+      - scripts/third_party_publish.py
+      - python/sgl_kernel_npu/build_tools/third_party_package.py
   workflow_dispatch:
     inputs:
       profiles:
@@ -24,7 +37,7 @@ permissions:
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
@@ -37,7 +50,8 @@ jobs:
       - id: targets
         env:
           EVENT_NAME: ${{ github.event_name }}
-          EVENT_BEFORE: ${{ github.event.before }}
+          # A pull request has no previous revision: compare against its base.
+          EVENT_BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           EVENT_AFTER: ${{ github.sha }}
           PUBLISH_PROFILES: ${{ inputs.profiles }}
         run: |
@@ -52,7 +66,8 @@ jobs:
       max-parallel: 2
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     concurrency:
-      group: third-party-publish-${{ matrix.target }}
+      # Dry runs get their own groups so they never queue behind a publish.
+      group: ${{ github.event_name == 'pull_request' && 'third-party-publish-pr-' || 'third-party-publish-' }}${{ matrix.target }}
       queue: max
     runs-on: [self-hosted, Linux, "${{ matrix.host == 'aarch64' && 'ARM64' || 'X64' }}", cpu]
     container:
@@ -96,10 +111,11 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # OBS credentials stay out of the containers that compile third-party code.
+  # OBS credentials stay out of the containers that compile third-party code,
+  # and pull request runs never upload.
   publish:
     needs: [plan, build]
-    if: "!cancelled() && needs.plan.outputs.has_targets == 'true'"
+    if: github.event_name != 'pull_request' && !cancelled() && needs.plan.outputs.has_targets == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
