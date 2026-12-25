@@ -1,0 +1,41 @@
+name: A3 test feds smoke
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/test-feds-smoke.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: linux-aarch64-a3-800i-sgl-kernel-test-feds-16
+    timeout-minutes: 15
+    container:
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann:8.5.0-a3-ubuntu22.04-py3.11
+    steps:
+      - name: Check Ascend devices and read-only cache mounts
+        shell: bash
+        run: |
+          set -euo pipefail
+          npu-smi info
+          echo "ASCEND_VISIBLE_DEVICES=${ASCEND_VISIBLE_DEVICES:-}"
+          davinci=$(ls -1 /dev/davinci* 2>/dev/null | wc -l || true)
+          echo "davinci nodes: ${davinci}"
+          test "${davinci}" -ge 16
+          test -d /root/.cache/huggingface
+          test -d /root/.cache/modelscope
+          test -d /root/.cache/log
+          if touch /root/.cache/huggingface/.rwtest 2>/dev/null; then
+            echo "huggingface unexpectedly writable" >&2
+            exit 1
+          fi
+          if touch /root/.cache/modelscope/.rwtest 2>/dev/null; then
+            echo "modelscope unexpectedly writable" >&2
+            exit 1
+          fi
+          touch /root/.cache/log/.rwtest
+          rm -f /root/.cache/log/.rwtest
+          echo "test feds smoke OK"
