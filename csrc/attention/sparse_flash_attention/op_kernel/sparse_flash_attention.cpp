@@ -145,10 +145,6 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
     // the dispatch key through the standard macro. The kernels keep receiving
     // the original tiling GM address, so the computation is unchanged.
     REGISTER_TILING_DEFAULT(SparseFlashAttentionTilingDataMla);
-    GET_TILING_DATA(tilingData, tiling);
-    const uint32_t dispatch_key = tilingData.baseParams.dispatchKey & 0xffffU;
-    const bool isBf16 = (tilingData.baseParams.dispatchKey & (1U << 16)) != 0;
-
 #define SFA_RUN(page, layout, kvLayout, mode, split, dtype)                                                          \
     RunSparseFlashAttention<0, page, layout, kvLayout, mode, split, dtype>(                                          \
         query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope, keyRope, \
@@ -178,6 +174,25 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
                 SFA_RUN(page, layout, kvLayout, 1, 1, false); \
         }                                                     \
         break
+
+#if (__CCE_AICORE__ == 310)
+    // Distinct entry points avoid fetching both split-G variants on every core.
+    // Keep these keys in sync with TilingSglSparseFlashAttention.
+    if constexpr (std::is_same_v<DTYPE_KEY, uint8_t>) {
+        if (TILING_KEY_IS(0)) {
+            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, V_TEMPLATE, 0, true);
+        } else if (TILING_KEY_IS(1)) {
+            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, V_TEMPLATE, 1, true);
+        } else if (TILING_KEY_IS(2)) {
+            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, static_cast<int>(SFATemplateMode::PACKED_CAUSAL_OUTPUT), 0,
+                    true);
+        }
+        return;
+    }
+#endif
+    GET_TILING_DATA(tilingData, tiling);
+    const uint32_t dispatch_key = tilingData.baseParams.dispatchKey & 0xffffU;
+    const bool isBf16 = (tilingData.baseParams.dispatchKey & (1U << 16)) != 0;
 
     switch (dispatch_key) {
         SFA_CASE(0U, 0, SFA_LAYOUT_BSND, SFA_LAYOUT_BSND);

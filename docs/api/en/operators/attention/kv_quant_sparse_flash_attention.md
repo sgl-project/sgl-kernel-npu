@@ -23,12 +23,13 @@ def kv_quant_sparse_flash_attention(
     scale_value,
     *,
     return_softmax_lse=True,
+    sparse_mode=0,
     impl="auto",
 ):
     ...
 ```
 
-`auto` selects `ascendc` on arch22 and arch35. The native binding used by SGLang is
+`auto` selects `ascendc` on arch22 and arch35. The three-output native binding is
 `torch.ops.npu.kv_quant_sparse_flash_attention` with the same tensors and attention options.
 
 ## Description
@@ -39,7 +40,12 @@ and four FP32 scales at byte offset 640. A scale covers 128 contiguous latent
 values. Latent multiplication is in FP32 and the result is rounded to BF16
 before attention. A RoPE0 record contains 528 bytes, with the four scales at
 byte offset 512. Pass an empty final dimension in query_rope for RoPE0.
-For causal attention, pass indices that already encode causal visibility.
+Mode 0 expects indices that already encode visibility. On arch35, mode 3
+also caps the selected count at the bottom-right causal length of each query.
+For zero-based query row `i` within a request, the limit is
+`min(K, max(0, kv_len - query_len + i + 1))`. A trailing run of `-1` may
+begin earlier, for example when draft decode reuses an indexer result.
+The selected positions must already be visible and precede any padding.
 
 ```text
 latent[d] = BF16(FP32(quantized_latent[d]) * scale[d // 128])
@@ -69,6 +75,7 @@ query head count, `B` counts requests, and `K` is the Top-K capacity.
 | `actual_seq_lengths_kv` | INT32 `[B]` | Number of valid KV tokens per request on this rank. |
 | `scale_value` | float | Score multiplier applied before softmax. |
 | `return_softmax_lse` | bool, default `True` | Keyword-only flag that controls whether to return softmax statistics. |
+| `sparse_mode` | int, default `0` | Mode 3 requires arch35 FP8 with 656-byte KV records and RoPE64. |
 | `impl` | str, default `"auto"` | Keyword-only implementation selector. |
 
 | Return | Type and shape | Description |

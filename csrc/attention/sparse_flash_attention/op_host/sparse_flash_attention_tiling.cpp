@@ -299,6 +299,14 @@ void SFAMlaTiling::SplitBalanced()
     tilingData_.innerSplitParams.set_s2BaseSize(innerSplitParams.s2BaseSize);
 
     usedCoreNum_ = aicNum_;
+    // Match the flat TND partition in InitCalcParamsEach. A group of 128 heads
+    // uses two Cube cores. Avoid scheduling groups with no query tiles.
+    if (IsPackedKv(sfaInfo_->inputKvType) && sfaInfo_->sparseMode == 3) {
+        const uint32_t group = sfaInfo_->gSize > 64 ? 2 : 1;
+        const uint32_t tasks = sfaInfo_->qTSize;
+        const uint32_t perCore = 1 + (tasks - 1) / std::max<uint32_t>(1, aicNum_ / group);
+        usedCoreNum_ = group * (1 + (tasks - 1) / perCore);
+    }
 }
 
 void SFAMlaTiling::Split()
@@ -863,7 +871,9 @@ void SFATilingCheck::SetSFAShapeCompare()
     keyShapeCmp_ = opParamInfo_.key.shape->GetStorageShape();
     valueShapeCmp_ = opParamInfo_.value.shape->GetStorageShape();
     attenOutShapeCmp_ = opParamInfo_.attenOut.shape->GetStorageShape();
-    queryRopeShapeCmp_ = opParamInfo_.queryRope.tensor->GetStorageShape();
+    if (opParamInfo_.queryRope.tensor != nullptr) {
+        queryRopeShapeCmp_ = opParamInfo_.queryRope.tensor->GetStorageShape();
+    }
     if (!IsPackedKv(inputKvType_)) {
         keyRopeShapeCmp_ = opParamInfo_.keyRope.tensor->GetStorageShape();
     }
@@ -1022,6 +1032,9 @@ ge::graphStatus SFATilingCheck::CheckSoftmaxSum()
 
 ge::graphStatus SFATilingCheck::CheckQRope()
 {
+    if (opParamInfo_.queryRope.tensor == nullptr) {
+        return ge::GRAPH_SUCCESS;
+    }
     if (ge::GRAPH_SUCCESS !=
             CheckDTypeConsistency(opParamInfo_.queryRope.desc->GetDataType(), inputQType_, QUERY_ROPE_NAME) ||
         ge::GRAPH_SUCCESS != CheckQRopeShape()) {
@@ -1092,8 +1105,9 @@ ge::graphStatus SFATilingCheck::CheckVAndKRopeShapeForPageAttention()
     shapeParams.T = kvTSize_;
     if (packedKv) {
         const auto rowBytes = keyShapeCmp_.GetDim(3);
-        OP_CHECK_IF(rowBytes != kSfaPackedKvBytes && rowBytes != kSfaPackedKvNoRopeBytes,
-                    OP_LOGE(opName_, "packed KV row must be 528 or 656 bytes"), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            rowBytes != kSfaPackedKvBytes && (rowBytes != kSfaPackedKvNoRopeBytes || *opParamInfo_.sparseMode != 0),
+            OP_LOGE(opName_, "packed KV requires 656 bytes, or 528 bytes for sparse_mode=0"), return ge::GRAPH_FAILED);
         shapeParams.D = rowBytes;
         return CompareShape(shapeParams, keyShapeCmp_, kvLayout_, KEY_NAME);
     }
@@ -1334,13 +1348,19 @@ ge::graphStatus SFATilingCheck::CheckFeatureMlaNoquant() const
 
 ge::graphStatus SFATilingCheck::CheckFeatureMla() const
 {
+    if (IsPackedKv(inputKvType_) && *opParamInfo_.sparseMode == 3) {
+        OP_CHECK_IF(opParamInfo_.actualSeqLengthsQ.tensor == nullptr ||
+                        opParamInfo_.actualSeqLengths.tensor == nullptr || sparseBlockCount_ == 0,
+                    OP_LOGE(opName_, "packed causal attention requires Q/KV lengths and a nonempty TopK dimension"),
+                    return ge::GRAPH_FAILED);
+    }
     const auto packedKvType = isA5_ ? ge::DT_UINT8 : ge::DT_INT8;
-    OP_CHECK_IF(IsPackedKv(inputKvType_) &&
-                    (inputKvType_ != packedKvType || inputQType_ != ge::DT_BF16 || qLayout_ != SFALayout::TND ||
-                     kvLayout_ != SFALayout::PA_BSND || sparseBlockSize_ != 1 || *opParamInfo_.sparseMode != 0),
+    OP_CHECK_IF(IsPackedKv(inputKvType_) && (inputKvType_ != packedKvType || inputQType_ != ge::DT_BF16 ||
+                                             qLayout_ != SFALayout::TND || kvLayout_ != SFALayout::PA_BSND ||
+                                             sparseBlockSize_ != 1 || (*opParamInfo_.sparseMode != 0 && !isA5_)),
                 OP_LOGE(opName_,
                         "packed KV requires UINT8 on A5 or INT8 on A2/A3, BF16 query, TND/PA_BSND, "
-                        "sparse_block_size=1 and sparse_mode=0"),
+                        "sparse_block_size=1 and sparse_mode=0 (or 3 for A5 with RoPE)"),
                 return ge::GRAPH_FAILED);
     return CheckFeatureMlaNoquant();
 }
@@ -1462,11 +1482,12 @@ ge::graphStatus SFAInfoParser::CheckRequiredInOutExistence() const
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(opParamInfo_.softmaxSum.desc == nullptr, OP_LOGE(opName_, "Desc of tensor softmaxSum is nullptr"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(opParamInfo_.queryRope.tensor == nullptr, OP_LOGE(opName_, "Shape of queryRope is nullptr"),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(opParamInfo_.queryRope.desc == nullptr, OP_LOGE(opName_, "Desc of queryRope is nullptr"),
-                return ge::GRAPH_FAILED);
-
+    // A5 packed FP8 also accepts CANN's combined BF16 Q. Only that format
+    // may omit the separate RoPE input.
+    if (opParamInfo_.queryRope.tensor == nullptr || opParamInfo_.queryRope.desc == nullptr) {
+        OP_CHECK_IF(opParamInfo_.key.desc->GetDataType() != ge::DT_UINT8 || opParamInfo_.queryRope.tensor != nullptr,
+                    OP_LOGE(opName_, "missing query_rope"), return ge::GRAPH_FAILED);
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1661,6 +1682,11 @@ ge::graphStatus SFAInfoParser::GetQkHeadDim()
     // 获取qkHeadDim基准值
     // 以query的D维度为基准
     qkHeadDim_ = GetAxisNum(queryShape_, SFAAxis::D, qLayout_);
+    if (opParamInfo_.queryRope.tensor == nullptr) {
+        OP_CHECK_IF(qkHeadDim_ != kSfaPackedKvDequantizedDim || *opParamInfo_.sparseMode != 3,
+                    OP_LOGE(opName_, "combined Q requires 576 channels and sparse_mode=3"), return ge::GRAPH_FAILED);
+        qkHeadDim_ = kSfaPackedKvLatentDim;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1791,6 +1817,10 @@ ge::graphStatus SFAInfoParser::GetValueHeadDim()
 
 ge::graphStatus SFAInfoParser::GetRopeHeadDim()
 {
+    if (opParamInfo_.queryRope.tensor == nullptr) {
+        ropeHeadDim_ = kSfaPackedKvRopeDim;
+        return ge::GRAPH_SUCCESS;
+    }
     if (queryShape_.GetDimNum() != queryRopeShape_.GetDimNum()) {
         OP_LOGE(opName_,
                 "The dimensions of query and query_rope should be equal, but query has dimension %zu while query_rope "
@@ -1859,7 +1889,9 @@ void SFAInfoParser::SetSFAShape()
     keyShape_ = opParamInfo_.key.shape->GetStorageShape();
     valueShape_ = opParamInfo_.value.shape->GetStorageShape();
     sparseIndicesShape_ = opParamInfo_.sparseIndices.shape->GetStorageShape();
-    queryRopeShape_ = opParamInfo_.queryRope.tensor->GetStorageShape();
+    if (opParamInfo_.queryRope.tensor != nullptr) {
+        queryRopeShape_ = opParamInfo_.queryRope.tensor->GetStorageShape();
+    }
 }
 
 ge::graphStatus SFAInfoParser::GetGSize()
@@ -2008,7 +2040,17 @@ static ge::graphStatus TilingSglSparseFlashAttention(gert::TilingContext *contex
     tilingData.SaveToBuffer(raw->GetData(), tilingSize);
     raw->SetDataSize(tilingSize);
     context->SetBlockDim(tiling.GetBlockDim());
-    context->SetTilingKey(0);
+    // Only arch35 packed FP8 has specialized device entries. A group of
+    // 128 heads always uses two Cube cores, including causal attention.
+    uint64_t key = 0;
+    if (info.isA5 && info.inputKvType == ge::DT_UINT8) {
+        if (info.gSize > 64) {
+            key = 1;
+        } else if (info.sparseMode == 3 && !info.returnSoftmaxLse) {
+            key = 2;
+        }
+    }
+    context->SetTilingKey(key);
     platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());
     workspace[0] = static_cast<uint64_t>(platform.GetLibApiWorkSpaceSize()) + tiling.GetWorkspaceSizeBytes();
     return ge::GRAPH_SUCCESS;

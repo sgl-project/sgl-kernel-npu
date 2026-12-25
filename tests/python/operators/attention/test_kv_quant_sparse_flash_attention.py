@@ -169,3 +169,83 @@ def test_kv_quant_sparse_flash_attention_rope0_graph_replay(kv_dtype):
     graph.replay()
     torch.npu.synchronize()
     torch.testing.assert_close(output, run(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("heads", [8, 64, 128])
+@pytest.mark.parametrize("return_lse", [False, True])
+def test_packed_fp8_causal_draft_and_verify(heads, return_lse):
+    """Respect both the draft's selected prefix and the verifier's causal limit."""
+    from sgl_kernel_npu.operators.attention import kv_quant_sparse_flash_attention
+
+    _require_kv_dtype(torch.uint8)
+    require_test_impl(kv_quant_sparse_flash_attention, "ascendc")
+    data = generate_data(heads, 134, (128, 134, 134, 0, 129), device="cpu")
+    # One draft row reuses the first 128 tokens. The next request has four
+    # queries with causal bounds 131..134, including an all-padding row.
+    ids = data["sparse_indices"]
+    ids[0, 0, :128] = torch.arange(128)
+    ids[4, 0, :129] = torch.arange(129)
+    data["block_table"] = data["block_table"].repeat(2, 1)
+    data["actual_seq_lengths_query"] = torch.tensor([1, 5], dtype=torch.int32)
+    data["actual_seq_lengths_kv"] = torch.tensor([134, 134], dtype=torch.int32)
+    data = {k: v.npu() if torch.is_tensor(v) else v for k, v in data.items()}
+    data.update(sparse_mode=3, return_softmax_lse=return_lse)
+    actual = kv_quant_sparse_flash_attention(**data, impl="ascendc")
+    expected = kv_quant_sparse_flash_attention(**data, impl="torch_native")
+    for result, reference in zip(actual, expected):
+        torch.testing.assert_close(result.cpu(), reference.cpu(), atol=0.02, rtol=0.03)
+    assert torch.count_nonzero(actual[0][3].cpu()) == 0
+
+
+def test_packed_fp8_causal_graph_replay():
+    """The graph must read live TND prefixes and clear skipped rows on replay."""
+    from sgl_kernel_npu.operators.attention import kv_quant_sparse_flash_attention
+
+    _require_kv_dtype(torch.uint8)
+    require_test_impl(kv_quant_sparse_flash_attention, "ascendc")
+    data = generate_data(8, 134, (128,) * 4)
+    data["block_table"] = data["block_table"].repeat(2, 1)
+    data["actual_seq_lengths_query"] = torch.tensor([2, 4], dtype=torch.int32).npu()
+    data["actual_seq_lengths_kv"] = torch.tensor([134, 134], dtype=torch.int32).npu()
+    data["sparse_indices"][..., :128] = torch.arange(128, dtype=torch.int32).npu()
+    data.update(sparse_mode=3, return_softmax_lse=False)
+
+    for _ in range(3):
+        kv_quant_sparse_flash_attention(**data)
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        output = kv_quant_sparse_flash_attention(**data)[0]
+    for prefix in ([0, 4], [1, 2], [3, 4], [0, 0]):
+        data["actual_seq_lengths_query"].copy_(torch.tensor(prefix, dtype=torch.int32))
+        graph.replay()
+        actual = output.cpu()
+        if prefix[-1]:
+            reference = kv_quant_sparse_flash_attention(**data, impl="torch_native")[0]
+            torch.testing.assert_close(
+                actual[: prefix[-1]],
+                reference[: prefix[-1]].cpu(),
+                atol=0.02,
+                rtol=0.03,
+            )
+        assert not actual[prefix[-1] :].count_nonzero()
+
+
+def test_packed_fp8_single_tile_output_rounding():
+    """The single-tile path must use the same BF16 rounding as the final cast."""
+    from sgl_kernel_npu.operators.attention import kv_quant_sparse_flash_attention
+
+    _require_kv_dtype(torch.uint8)
+    require_test_impl(kv_quant_sparse_flash_attention, "ascendc")
+    data = generate_data(8, 2, (2,), device="cpu")
+    # Equal scores give a mean exactly halfway between 1 and the next BF16.
+    data["query"].zero_()
+    data["query_rope"].zero_()
+    packed = data["packed_kv"]
+    packed[..., :512] = torch.ones(512).to(torch.float8_e4m3fn).view(torch.uint8)
+    packed[..., 640:].view(torch.float32).fill_(1.0)
+    packed[0, 1, :, 640:].view(torch.float32).fill_(1.0 + 2**-7)
+    data = {k: v.npu() if torch.is_tensor(v) else v for k, v in data.items()}
+    output = kv_quant_sparse_flash_attention(
+        **data, sparse_mode=3, return_softmax_lse=False, impl="ascendc"
+    )[0]
+    assert torch.all(output.cpu() == 1.0 + 2**-7)
