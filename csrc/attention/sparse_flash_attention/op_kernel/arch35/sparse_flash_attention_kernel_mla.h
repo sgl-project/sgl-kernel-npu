@@ -41,6 +41,7 @@ class SparseFlashAttentionKernelMla
 {
 public:
     ARGS_TRAITS;
+    static constexpr bool kCausalOutput = TEMPLATE_MODE == SFATemplateMode::PACKED_CAUSAL_OUTPUT;
 
     __aicore__ inline SparseFlashAttentionKernelMla(){};
     __aicore__ inline void Init(__gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *value,
@@ -54,6 +55,12 @@ public:
 
 private:
     __aicore__ inline void ProcessMainLoop();
+    __aicore__ inline void Prefetch(__gm__ uint8_t *ptr)
+    {
+        GlobalTensor<uint64_t> line;
+        line.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t *>(ptr));
+        DataCachePreload(line, int64_t(0));
+    }
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *value,
                                             __gm__ uint8_t *queryRope, __gm__ uint8_t *keyRope,
                                             __gm__ uint8_t *sparseIndices, __gm__ uint8_t *blockTable,
@@ -127,6 +134,12 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     __gm__ uint8_t *softmaxSum, __gm__ uint8_t *workspace, const SparseFlashAttentionTilingDataMla *__restrict tiling,
     __gm__ uint8_t *gmTiling, TPipe *tPipe)
 {
+    if constexpr (std::is_same_v<DTYPE_KEY, uint8_t>) {
+        // Overlap the initial length reads with pipeline setup.
+        if (actualSeqLengthsQ) Prefetch(actualSeqLengthsQ);
+        if (actualSeqLengths) Prefetch(actualSeqLengths);
+        if (blockTable) Prefetch(blockTable);
+    }
     fa_base_matmul::idCounterNum = 0;
     constInfo.subBlockIdx = GetSubBlockIdx();
     if ASCEND_IS_AIC {
@@ -153,18 +166,49 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
         constInfo.needInit = this->sharedParams.needInit;
         constInfo.returnSoftmaxLse = this->sharedParams.returnSoftmaxLse;
     }
-    vecBlock.CleanOutput(attentionOut, softmaxMax, softmaxSum, constInfo);
+    if constexpr (std::is_same_v<DTYPE_KEY, uint8_t>) {
+        if ASCEND_IS_AIV {
+            if (kCausalOutput || !constInfo.needInit) {
+                const uint32_t groups = GetBlockNum() >> IS_SPLIT_G;
+                const uint32_t chunk = (constInfo.s1Size + groups - 1) / groups;
+                const uint64_t t = (aicIdx >> IS_SPLIT_G) * chunk;
+                if (t < constInfo.s1Size) {
+                    Prefetch(sparseIndices + t * sharedParams.sparseBlockCount * sizeof(int32_t));
+                }
+            }
+        }
+    }
+    vecBlock.CleanOutput(attentionOut, softmaxMax, softmaxSum, sparseIndices, constInfo);
     /* cube侧不依赖sharedParams的scalar前置 */
     InitMMResBuf(workspace);
     if ASCEND_IS_AIC {
         cubeBlock.InitCubeBlock(pipe, l1BufferManager, query, queryRope);
-        /* wait kfc message */
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_S>(15);
-        auto tempTilingSSbuf = reinterpret_cast<__ssbuf__ uint32_t *>(0);  // 从ssbuf的0地址开始拷贝
-        auto tempTiling = reinterpret_cast<uint32_t *>(&sharedParams);
+        if constexpr (std::is_same_v<DTYPE_KEY, uint8_t>) {
+            // Cube receives no local tiling copy. Read the same GM address
+            // used to dispatch the packed kernel in sparse_flash_attention.cpp.
+            auto params = reinterpret_cast<const __gm__ SparseFlashAttentionTilingDataMla *>(gmTiling);
+            LoadSfaParams<true>(sharedParams, params);
+        } else {
+            /* wait kfc message */
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_S>(15);
+            auto tempTilingSSbuf = reinterpret_cast<__ssbuf__ uint32_t *>(0);  // 从ssbuf的0地址开始拷贝
+            auto tempTiling = reinterpret_cast<uint32_t *>(&sharedParams);
 #pragma unroll
-        for (int i = 0; i < sizeof(CVSharedParams) / sizeof(uint32_t); ++i, ++tempTilingSSbuf, ++tempTiling) {
-            *tempTiling = *tempTilingSSbuf;
+            for (int i = 0; i < sizeof(CVSharedParams) / sizeof(uint32_t); ++i, ++tempTilingSSbuf, ++tempTiling) {
+                *tempTiling = *tempTilingSSbuf;
+            }
+        }
+    }
+    if constexpr (std::is_same_v<DTYPE_KEY, uint8_t>) {
+        if ASCEND_IS_AIC {
+            if (kCausalOutput || !sharedParams.needInit) {
+                const uint32_t groups = GetBlockNum() >> IS_SPLIT_G;
+                const uint32_t chunk = (sharedParams.s1Size + groups - 1) / groups;
+                const uint64_t t = (aicIdx >> IS_SPLIT_G) * chunk;
+                if (t < sharedParams.s1Size) {
+                    Prefetch(sparseIndices + t * sharedParams.sparseBlockCount * sizeof(int32_t));
+                }
+            }
         }
     }
     this->ComputeConstexpr();
@@ -187,6 +231,29 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     if constexpr (IS_SPLIT_G) {
         coreNum = coreNum >> 1;
         currCoreIdx = currCoreIdx >> 1;
+    }
+    if constexpr (std::is_same_v<DTYPE_KEY, uint8_t>) {
+        if (kCausalOutput || constInfo.sparseMode == 3) {
+            // TND prefix sums map flat query tiles to requests, including empty lanes.
+            const uint32_t tokens = actualSeqQlenAddr[constInfo.bSize - 1];
+            const uint32_t perCore = (tokens + coreNum - 1) / coreNum;
+            usedCoreNum = tokens == 0 ? 0 : ((tokens + perCore - 1) / perCore) * (IS_SPLIT_G ? 2 : 1);
+            if (aicIdx >= usedCoreNum) {
+                return;
+            }
+            const uint32_t first = currCoreIdx * perCore;
+            const uint32_t last = Min(first + perCore, tokens) - 1;
+            uint32_t b = FindQueryLane(actualSeqQlenAddr, first, 0, constInfo.bSize);
+            constInfo.bN2Start = b;
+            constInfo.gS1Start = first - (b == 0 ? 0 : actualSeqQlenAddr[b - 1]);
+            while (actualSeqQlenAddr[b] <= last) {
+                ++b;
+            }
+            constInfo.bN2End = b;
+            constInfo.gS1End = last - (b == 0 ? 0 : actualSeqQlenAddr[b - 1]);
+            constInfo.s2End = 0;
+            return;
+        }
     }
     uint32_t actBatchS1 = 1;
     for (uint32_t bIdx = 0; bIdx < constInfo.bSize; bIdx++) {
@@ -416,7 +483,7 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     constInfo.cmpRatio = sharedParams.cmpRatio;
     constInfo.oriWinLeft = sharedParams.oriWinLeft;
     constInfo.oriWinRight = sharedParams.oriWinRight;
-    constInfo.sparseMode = sharedParams.oriMaskMode;
+    constInfo.sparseMode = kCausalOutput ? 3 : sharedParams.oriMaskMode;
     constInfo.s1S2 = constInfo.s1Size * constInfo.s2Size;
     constInfo.gS1 = constInfo.gSize * constInfo.s1Size;
     constInfo.n2G = constInfo.n2Size * constInfo.gSize;
@@ -474,7 +541,7 @@ template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType>::Process()
 {
     // SyncAll Cube和Vector都需要调用
-    if (this->sharedParams.needInit) {
+    if (!kCausalOutput && this->sharedParams.needInit) {
         SyncAll<false>();
     }
 
@@ -560,17 +627,21 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                     ComputeParamS1<TEMPLATE_INTF_ARGS>(runParam, this->constInfo, gS1Index, this->actualSeqQlenAddr);
                 // s1和s2有任意一个不需要算, 则continue, 如果是当前核最后一次循环，则补充计算taskIdx+2的部分
                 bool s2NoNeedCalc = ComputeS2LoopInfo<TEMPLATE_INTF_ARGS>(runParam, this->constInfo);
-                if (!s1NoNeedCalc && !s2NoNeedCalc && constInfo.sparseMode == 0 &&
-                    (sharedParams.returnSoftmaxLse || constInfo.packedKvBytes != 0)) {
-                    // Valid indices form a prefix. DCP can leave fewer selected
-                    // tokens than min(local KV length, sparse index capacity).
+                if (!s1NoNeedCalc && !s2NoNeedCalc &&
+                    (constInfo.packedKvBytes != 0 || (constInfo.sparseMode == 0 && sharedParams.returnSoftmaxLse))) {
+                    // DCP and reused draft indices can end before the causal or TopK limit.
                     int64_t queryOffset = runParam.boIdx * constInfo.s1Size;
                     if constexpr (LAYOUT_T == SFA_LAYOUT::TND) {
                         queryOffset = runParam.boIdx == 0 ? 0 : actualSeqQlenAddr[runParam.boIdx - 1];
                     }
                     int64_t indexOffset = (queryOffset + runParam.s1oIdx) * constInfo.sparseBlockCount;
-                    int64_t first = 0;
                     int64_t last = runParam.s2LineEndIdx;
+                    // The common full prefix needs just one read. Never probe an empty causal row.
+                    int64_t first = last;
+                    if (last > 0 && sparseIndicesGm.GetValue(indexOffset + last - 1) < 0) {
+                        first = 0;
+                        --last;
+                    }
                     while (first < last) {
                         int64_t middle = first + (last - first) / 2;
                         if (sparseIndicesGm.GetValue(indexOffset + middle) >= 0) {
@@ -589,7 +660,9 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                 }
                 s2LoopLimit = runParam.s2LoopEndIdx - 1;
                 if constexpr (IS_SPLIT_G) {
-                    maxS2LoopCnt -= (s2LoopLimit + 1);
+                    if (maxS2LoopCnt > 0) {
+                        maxS2LoopCnt -= (s2LoopLimit + 1);
+                    }
                 }
             } else {
                 s2LoopLimit = 0;
