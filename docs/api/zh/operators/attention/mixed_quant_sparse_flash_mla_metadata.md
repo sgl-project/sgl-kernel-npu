@@ -5,6 +5,7 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `auto` | 不支持 | 支持 |
+| `cann_ops_transformer_a3_int8` | 仅 A3，CANN 9.2.0 | 不支持 |
 | `cann_ops_transformers_cann920` | 不支持 | 支持 |
 | `ops_transformers_cann910` | 不支持 | 支持 |
 | `torch_native` | 不支持 | 支持 |
@@ -18,11 +19,11 @@ def mixed_quant_sparse_flash_mla_metadata(*, impl='auto', **kwargs):
     ...
 ```
 
-`auto` 在 CANN 9.1 上使用旧绑定，在 9.2.x 和 9.3.x 上使用随包的 `cann_ops_transformers_cann920`。执行失败时直接返回错误。
+arch35 的 `auto` 在 CANN 9.1 上使用旧绑定，在 9.2.x 和 9.3.x 上使用随包的 `cann_ops_transformers_cann920`。执行失败时直接返回错误。
 
 ## 说明
 
-仅 arch35；打包格式和 ABI 须与 mixed_quant_sparse_flash_mla 匹配。CANN 9.1 DSpark 路径由 metadata 的 `impl="auto"` 在内部选择 CPU 调度，搭配 `ascendc` 主算子。
+打包格式和 ABI 须与 mixed_quant_sparse_flash_mla 匹配。CANN 9.1 DSpark 路径由 metadata 的 `impl="auto"` 在内部选择 CPU 调度，搭配 `ascendc` 主算子。
 
 生成混合量化注意力调度信息；显式稀疏可见性对应的 vendor 窗口约定由适配器转换。
 
@@ -50,7 +51,7 @@ def mixed_quant_sparse_flash_mla_metadata(*, impl='auto', **kwargs):
 | layout_q / layout_kv | str | Reference defaults TND / PA_BBND; BSND queries also supported. |
 | return_softmax_lse | bool | Default False; unused LSE is an empty FP32 tensor. |
 | quant_mode / rope_head_dim | int / int | Mixed-quant mode 1 and 64 RoPE features in the migrated layout. |
-| num_heads_q / num_heads_k / head_dim / batch_size / max_seqlen_q | int | Native scheduling geometry; use the same values as paired compute. |
+| num_heads_q / num_heads_kv / head_dim / batch_size / max_seqlen_q | int | Native scheduling geometry; use the same values as paired compute. |
 | has_ori_kv / has_cmp_kv | bool | Whether original/compressed streams participate. |
 | cu_seqlens_q_cpu / seqused_ori_kv_cpu | CPU int32 Tensor / None | Existing host mirrors required by CANN 9.1 explicit sparse metadata; no device-to-host copy is introduced. |
 
@@ -59,6 +60,10 @@ def mixed_quant_sparse_flash_mla_metadata(*, impl='auto', **kwargs):
 | 名称 | 类型 | 约束 |
 | --- | --- | --- |
 | metadata | Native Tensor or DSV4SparseMLAMetadata | Opaque native scheduling storage, or reference-only descriptor. Never compare bytes across implementations. |
+
+## cann_ops_transformer_a3_int8
+
+A3、CANN 9.2.0 仅支持显式选择。传 `num_heads_q`、`num_heads_kv=1`、`head_dim=512`、`quant_mode=1`、`batch_size`、各流的 `max_seqlen_*` 和 `has_ori_kv` / `has_cmp_kv`。使用 `layout_q="TND"`、`layout_kv="PA_BBND"` 时，`cu_seqlens_q`、可见长度和掩码与计算保持一致。压缩流设置 `cmp_topk`；二倍压缩时传 `seqused_cmp_kv` 和 `cmp_residual_kv`。返回 1024 个 int32 的设备调度表。此接口不接收 KV、页表、稀疏位置或 `sinks`。
 
 ## cann_ops_transformers_cann920
 

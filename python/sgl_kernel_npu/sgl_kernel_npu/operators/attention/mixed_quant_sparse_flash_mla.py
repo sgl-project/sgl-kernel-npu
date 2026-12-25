@@ -2,6 +2,7 @@
 
 import torch
 
+from ..utils.a3_int8 import A3_INT8_IMPL, check_a3_int8_cache, get_a3_int8_mla_ops
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
@@ -84,6 +85,19 @@ def _cann_mixed_quant_sparse_flash_mla(q, **kwargs):
     if not kwargs.get("return_softmax_lse", False):
         lse = torch.empty(0, dtype=torch.float32, device=q.device)
     return out, lse
+
+
+@register_impl(
+    "attention.mixed_quant_sparse_flash_mla",
+    A3_INT8_IMPL,
+    supported_generations={Generation.ARCH22},
+)
+def _a3_int8_mixed_quant_sparse_flash_mla(q, *, quant_mode, **kwargs):
+    for name in ("ori_kv", "cmp_kv"):
+        if kwargs.get(name) is not None:
+            check_a3_int8_cache(name, kwargs[name])
+    ops = get_a3_int8_mla_ops(quant_mode)
+    return ops.mixed_quant_sparse_flash_mla(q, quant_mode=quant_mode, **kwargs)
 
 
 def _uses_native_sparse_inputs(kwargs):
@@ -228,9 +242,10 @@ def mixed_quant_sparse_flash_mla(
     impl="auto",
     **kwargs,
 ):
-    """Compute arch35 mixed-quant sparse attention; return output and LSE.
+    """Compute mixed-quant sparse attention; return output and LSE.
 
-    impl: auto (SDK-selected), ops_transformers_cann910, ascendc, cann_ops_transformers_cann920, or torch_native.
+    Use cann_ops_transformer_a3_int8 explicitly for A3 608B INT8 caches.
+    arch35: auto (SDK-selected), ops_transformers_cann910, ascendc, cann_ops_transformers_cann920, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
     """
     return get_impl_by_name("attention.mixed_quant_sparse_flash_mla", impl)(

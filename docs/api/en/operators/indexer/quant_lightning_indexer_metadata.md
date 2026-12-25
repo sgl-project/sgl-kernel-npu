@@ -4,6 +4,7 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
+| `cann_ops_transformer_a3_int8` | A3, CANN 9.2.0 only | unsupported |
 | `cann_ops_transformers_cann920` | supported | supported |
 | `torch_native` | supported | supported |
 | `ops_transformers_cann910` | supported | supported |
@@ -55,9 +56,13 @@ Prepare indexer scheduling from head geometry, Top-K, quantization mode and per-
 | --- | --- | --- |
 | metadata | Native Tensor or ReferenceMetadata | Opaque native scheduling storage, or reference-only descriptor. Never compare bytes across implementations. |
 
+## cann_ops_transformer_a3_int8
+
+On A3 with CANN 9.2.0 use `quant_mode=2`. In addition to the five positional arguments supply `batch_size`, `max_seqlen_q`, `max_seqlen_k` and the same offsets, visible lengths, layouts, mask and compression ratio as compute. Omit both candidate arguments for ordinary selection; for candidate generation pass `candidate_topk_blocks=2048, candidate_block_size=8` together. Returns 1024 int32 entries. Do not pass page tables or `return_value`. For rescoring, [build a separate schedule](quant_sparse_lightning_indexer.md) from the current valid block counts.
+
 ## cann_ops_transformers_cann920
 
-On CANN 9.2.x and 9.3.x, the bundled DSV4 binding returns 1024 int32 entries. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
+On CANN 9.2.x and 9.3.x, the bundled binding returns 1024 int32 entries. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
 
 ## ops_transformers_cann910
 

@@ -2,6 +2,7 @@
 
 import torch
 
+from ..utils.a3_int8 import A3_INT8_IMPL, get_a3_int8_mla_ops
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
@@ -66,6 +67,16 @@ def _cann_mixed_quant_sparse_flash_mla_metadata(**kwargs):
     if args.get("ori_mask_mode", 4) == 0:
         args.update(ori_win_left=-1, ori_win_right=-1)
     return _cann_920_fn(**args)
+
+
+@register_impl(
+    "attention.mixed_quant_sparse_flash_mla_metadata",
+    A3_INT8_IMPL,
+    supported_generations={Generation.ARCH22},
+)
+def _a3_int8_mixed_quant_sparse_flash_mla_metadata(*, quant_mode, **kwargs):
+    ops = get_a3_int8_mla_ops(quant_mode)
+    return ops.mixed_quant_sparse_flash_mla_metadata(quant_mode=quant_mode, **kwargs)
 
 
 def _uses_native_sparse_inputs(kwargs):
@@ -186,9 +197,10 @@ def _torch_mixed_quant_sparse_flash_mla_metadata(**kwargs):
 
 @register_operator("attention.mixed_quant_sparse_flash_mla_metadata")
 def mixed_quant_sparse_flash_mla_metadata(*, impl="auto", **kwargs):
-    """Build arch35 mixed-quant attention metadata.
+    """Build mixed-quant attention metadata.
 
-    impl: auto (SDK-selected), ops_transformers_cann910,
+    Use cann_ops_transformer_a3_int8 explicitly for A3 608B INT8 caches.
+    arch35: auto (SDK-selected), ops_transformers_cann910,
         cann_ops_transformers_cann920, or torch_native.
     CANN 9.1 explicit sparse inputs use CPU scheduling internally through auto.
     torch_native is an eager correctness reference, not a graph fallback.

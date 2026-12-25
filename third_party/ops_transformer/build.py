@@ -4,6 +4,7 @@ import ast
 import hashlib
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -12,6 +13,9 @@ from build_tools.cann import run
 from build_tools.third_party import extract_python, read_json, resolve_soc_version
 
 from third_party.opapi import isolate_staged_opapis
+
+_A3_INT8 = "sgl_ops_transformer_a3_int8"
+_A3_AICPU_LIBRARY = "libsgl_a3_int8_aicpu_kernels.so"
 
 
 def configure(config, jobs):
@@ -181,10 +185,17 @@ def stage_python(wheel, item, package):
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
     # Upstream's builder still contains absolute imports of the unsuffixed package.
-    # Starting with CANN 9.3, system and bundled ops overlap. Isolate Torch
-    # registrations and JIT caches only where PrivateUse1 collisions can occur.
+    # The A3 backport, like CANN 9.3, can overlap installed Torch schemas and JIT names.
     version = tuple(map(int, item["cann_version"].split(".")))
-    isolate_bindings = version >= (9, 3, 0)
+    isolate_bindings = version >= (9, 3, 0) or name == _A3_INT8
+    if name == _A3_INT8:
+        # Metadata is exported by the corresponding compute module, not a fifth JIT.
+        for op in item["ops"]:
+            if op.endswith("_metadata"):
+                continue
+            cpp = destination / "csrc/attention" / (op.removesuffix("_v2") + ".cpp")
+            if "attention." + op not in modules or not cpp.is_file():
+                raise RuntimeError(f"Missing {name} Python/JIT binding for {op}")
     namespaces = {upstream_package, "cann_ops_transformer"}
     alternatives = "|".join(map(re.escape, sorted(namespaces)))
     pattern = r"(?m)^(\s*(?:from|import)\s+)(?:" + alternatives + r")(?=[.\s])"
@@ -247,6 +258,8 @@ def inspect_vendor(vendor, item):
             library = info.get("kernelSo")
             if not library:
                 raise RuntimeError("Missing AICPU kernelSo in " + str(path))
+            if item.get("name") == _A3_INT8 and library != _A3_AICPU_LIBRARY:
+                raise RuntimeError(f"Unexpected A3 INT8 AiCPU library: {library}")
             if Path(library).name != library:
                 raise RuntimeError("Invalid AICPU library name: " + library)
             matches = list((vendor / "op_impl/cpu").rglob(library))
@@ -306,7 +319,78 @@ def _isolate_mhc_pre_sinkhorn(source):
     op.rename(source / "experimental/mhc/mhc_pre_sinkhorn_v2")
 
 
+def _prepare_a3_int8(item, source, directory):
+    """Backport only the verified arch22 kernels into this private checkout."""
+    # CANN PR 20200: the 9.2 compiler needs an explicit int32 conversion.
+    reader = source / (
+        "attention/mixed_quant_sparse_flash_mla/op_kernel/arch22/"
+        "mixed_quant_sparse_flash_mla_int8_csa_input.h"
+    )
+    data = reader.read_bytes()
+    if hashlib.sha256(data).hexdigest() != (
+        "ef77e736e65ba416407e933b997a0bdbb3c91194d45effaab879ba1fcbb68011"
+    ):
+        raise RuntimeError(f"Unexpected INT8 reader before CANN PR 20200: {reader}")
+    for expr in (b"tokenStart", b"tokenStart + count - 1U"):
+        data = data.replace(
+            b"static_cast<float>(%s)" % expr,
+            b"static_cast<float>(static_cast<int32_t>(%s))" % expr,
+        )
+    if hashlib.sha256(data).hexdigest() != (
+        "603c6f85d99da1546fb1fd402905f313694521aabb1a783cd18d9209fa162fd7"
+    ):
+        raise RuntimeError(f"Unexpected INT8 reader after CANN PR 20200: {reader}")
+    reader.write_bytes(data)
+
+    # PR 19592 is not necessarily reachable from the cloned branch heads.
+    fix = item["writer_commit"]
+    writer = "attention/kv_compress_epilog/op_kernel/arch22/kv_compress_epilog_kernel_arch22.h"
+    if not re.fullmatch(r"[0-9a-f]{40}", fix):
+        raise ValueError("writer_commit must be a full SHA")
+    if subprocess.call(["git", "cat-file", "-e", fix], cwd=source) != 0:
+        run(
+            ["git", "fetch", "--no-tags", "--depth=1", "origin", fix],
+            directory / "fetch-writer.log",
+            cwd=source,
+        )
+    blobs = subprocess.check_output(
+        ["git", "rev-parse", "HEAD:" + writer, fix + ":" + writer],
+        cwd=source,
+        text=True,
+    ).splitlines()
+    if blobs != [
+        "e017a1241ba856858c94d34507e345b1302f4570",
+        "67d1e594765e54dba1c6b2b14c334c6a32115934",
+    ]:
+        raise RuntimeError(f"Unexpected INT8 writer blobs for CANN PR 19592: {blobs}")
+    run(
+        ["git", "restore", "--source=" + fix, "--worktree", "--", writer],
+        directory / "restore-writer.log",
+        cwd=source,
+    )
+
+    # The SDK loads custom AiCPU libraries by basename across all vendors.
+    # Keep the linker output, OpDef defaults and installed declarations together.
+    paths = [
+        source / "cmake/symbol.cmake",
+        source / "common/include/common/aicpu_op_def.h",
+    ]
+    paths.extend(
+        source / "attention" / op / "op_kernel_aicpu" / (op + "_aicpu.json")
+        for op in item["ops"]
+        if op.endswith("_metadata")
+    )
+    for path in paths:
+        original = b"libtransformer_aicpu_kernels.so"
+        data = path.read_bytes()
+        if data.count(original) != 1:
+            raise RuntimeError(f"Unexpected AiCPU library declaration: {path}")
+        path.write_bytes(data.replace(original, _A3_AICPU_LIBRARY.encode()))
+
+
 def build(item, source, directory):
+    if item["name"] == _A3_INT8:
+        _prepare_a3_int8(item, source, directory)
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
     for index, command in enumerate(item["commands"]):

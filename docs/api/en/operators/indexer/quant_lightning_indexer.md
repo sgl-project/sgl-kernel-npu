@@ -4,6 +4,7 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
+| `cann_ops_transformer_a3_int8` | A3, CANN 9.2.0 only | unsupported |
 | `cann_ops_transformers_cann920` | supported | supported |
 | `torch_native` | supported | supported |
 | `ops_transformers_cann910` | supported | supported |
@@ -56,11 +57,15 @@ Causal TND queries and PA_BBND keys; arch22 tests use INT8 with FP16 scales/weig
 | Name | Type | Contract |
 | --- | --- | --- |
 | indices | int32 Tensor | [T,1,topk] logical compressed-key positions, -1 padding. |
-| values | FP32 Tensor | Optional selected scores; empty when return_value=0. |
+| values | Tensor | Optional selected scores; empty when return_value=0. |
+
+## cann_ops_transformer_a3_int8
+
+A3, CANN 9.2.0 only. Use `quant_mode=2`, INT8 Q/K and FP16 weights and dequantization scales; `PA_BBND` uses `[pages,page_size,1]` key scales. Without candidate arguments the result is `(indices, values)`. Passing both `candidate_topk_blocks=2048` and `candidate_block_size=8` yields `(indices, values, blocks, lengths)`: `blocks` holds `int32 [T,1,2048]` logical block IDs with -1 padding and `lengths` holds `int32 [T,1]` valid block counts. Send both to [sparse rescoring](quant_sparse_lightning_indexer.md). `values` retains the CANN BF16 dtype and is empty by default. Supply identical candidate arguments to [metadata](quant_lightning_indexer_metadata.md) and compute. `auto` keeps the ordinary two-result interface.
 
 ## cann_ops_transformers_cann920
 
-Uses the bundled DSV4 binding on CANN 9.2.x and 9.3.x. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
+CANN 9.2.0 arch22 uses the ordinary V2 binding from the same vendor as above. Other targets retain the DSV4 binding. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
 
 ## ops_transformers_cann910
 

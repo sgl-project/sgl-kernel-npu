@@ -2,6 +2,7 @@
 
 import torch
 
+from ..utils.a3_int8 import A3_INT8_IMPL, check_a3_int8_cache, get_a3_int8_ops
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
@@ -46,6 +47,23 @@ def _cann_kv_compress_epilog(cache, x, slot_mapping, **kwargs):
         _cann_920_fn = ops.kv_compress_epilog
 
     _cann_920_fn(cache.view(torch.uint8), x, slot_mapping, **kwargs)
+    return cache
+
+
+@register_impl(
+    "mem_cache.kv_compress_epilog",
+    A3_INT8_IMPL,
+    supported_generations={Generation.ARCH22},
+)
+def _a3_int8_kv_compress_epilog(cache, x, slot_mapping, **kwargs):
+    if kwargs["quant_mode"] != "int8_bf16" or kwargs["quant_group_size"] != 64:
+        raise ValueError(
+            "A3 INT8 KV requires quant_mode='int8_bf16' and quant_group_size=64"
+        )
+    check_a3_int8_cache("kv_compress_cache", cache)
+    get_a3_int8_ops().kv_compress_epilog(
+        cache.view(torch.uint8), x, slot_mapping, **kwargs
+    )
     return cache
 
 
@@ -124,7 +142,8 @@ def kv_compress_epilog(
     Omitted/string quant_mode selects the DSV4 SDK-specific 608B/640B encoding
     with 64-element groups and 448+64 input width, returning the mutated cache.
 
-    impl: auto (SDK-selected), ascendc, cann_ops_transformers_cann920, or torch_native.
+    Use cann_ops_transformer_a3_int8 explicitly for A3 int8_bf16 caches.
+    Other impls: auto (SDK-selected), ascendc, cann_ops_transformers_cann920, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
     """
     cache = kv_compress_cache
@@ -146,6 +165,16 @@ def kv_compress_epilog(
         )
     if round_scale_flag is not None or layout is not None:
         raise ValueError("round_scale_flag and layout require an integer quant_mode")
+    if impl == A3_INT8_IMPL:
+        return get_impl_by_name("mem_cache.kv_compress_epilog", impl)(
+            cache,
+            x,
+            slot_mapping,
+            quant_group_size=quant_group_size,
+            quant_mode=quant_mode,
+            round_scale=round_scale,
+            x_scale=x_scale,
+        )
     from .get_npu_kv_quant_path import (
         CANN_9_1_NPU_KV_QUANT_PATH,
         NPU_KV_QUANT_PATH,

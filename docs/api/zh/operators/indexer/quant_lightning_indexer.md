@@ -4,6 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
+| `cann_ops_transformer_a3_int8` | 仅 A3，CANN 9.2.0 | 不支持 |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 | `ops_transformers_cann910` | 支持 | 支持 |
@@ -56,11 +57,15 @@ def quant_lightning_indexer(q, k, weights, q_scale, k_scale, topk, quant_mode, *
 | 名称 | 类型 | 约束 |
 | --- | --- | --- |
 | indices | int32 Tensor | [T,1,topk] logical compressed-key positions, -1 padding. |
-| values | FP32 Tensor | Optional selected scores; empty when return_value=0. |
+| values | Tensor | Optional selected scores; empty when return_value=0. |
+
+## cann_ops_transformer_a3_int8
+
+仅 A3、CANN 9.2.0。使用 `quant_mode=2`，Q/K 为 INT8，权重和反量化 scale 为 FP16；`PA_BBND` 的 `k_scale` 为 `[pages,page_size,1]`。不传候选参数时返回 `(indices, values)`。同时传 `candidate_topk_blocks=2048` 和 `candidate_block_size=8` 时返回 `(indices, values, blocks, lengths)`，其中 `blocks` 是 `int32 [T,1,2048]` 逻辑块号（无效项为 -1），`lengths` 是 `int32 [T,1]` 有效块数。二者一起传给[稀疏重排](quant_sparse_lightning_indexer.md)。`values` 保留 CANN 的 BF16 类型，默认是空张量。计算与[调度](quant_lightning_indexer_metadata.md)须使用相同候选参数；`auto` 仍只提供普通两返回接口。
 
 ## cann_ops_transformers_cann920
 
-CANN 9.2.x 和 9.3.x 均调用随包的 DSV4 绑定。旧 ABI 独立注册为 `CANN 9.1`。显式指定与当前 SDK 不符的实现会在执行前报错。
+CANN 9.2.0 的 arch22 使用与上述实现同包的普通 V2 绑定；其他路径仍使用 DSV4 绑定。旧 ABI 独立注册为 `CANN 9.1`。显式指定与当前 SDK 不符的实现会在执行前报错。
 
 ## ops_transformers_cann910
 

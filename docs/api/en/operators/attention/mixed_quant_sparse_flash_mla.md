@@ -4,6 +4,7 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
+| `cann_ops_transformer_a3_int8` | A3, CANN 9.2.0 only | unsupported |
 | `cann_ops_transformers_cann920` | unsupported | supported |
 | `ops_transformers_cann910` | unsupported | supported |
 | `ascendc` | unsupported | supported |
@@ -18,11 +19,11 @@ def mixed_quant_sparse_flash_mla(q, *, quant_mode=1, rope_head_dim=64, cmp_ratio
     ...
 ```
 
-`auto` uses the original bindings on CANN 9.1 and the bundled `cann_ops_transformers_cann920` on CANN 9.2.x and 9.3.x. Execution failures propagate to the caller.
+On arch35, `auto` uses the original bindings on CANN 9.1 and the bundled `cann_ops_transformers_cann920` on CANN 9.2.x and 9.3.x. Execution failures propagate to the caller.
 
 ## Description
 
-arch35 only. The migrated layout has 448 NoPE and 64 RoPE features. Reader and writer must use the same SDK-selected packing.
+The migrated layout has 448 NoPE and 64 RoPE features. Reader and writer must use the same SDK-selected packing.
 
 Dequantize each 64-value NoPE group as `K = payload × scale`, concatenate the unquantized RoPE tail, then apply sparse attention. CANN 9.1 rows are 640 bytes with E8M0 scales; released rows are 608 bytes with BF16 scales.
 
@@ -31,7 +32,7 @@ Dequantize each 64-value NoPE group as `K = payload × scale`, concatenate the u
 | Name | Type | Default | Contract |
 | --- | --- | --- | --- |
 | q | Tensor | required | [T,H,D] TND or [B,S,H,D] BSND; NPU in production |
-| quant_mode | int / str | 1 | Indexer 1=FP8, 2=INT8; packed KV None selects SDK format |
+| quant_mode | int | 1 | Packed KV attention: 1 (both A3 INT8 and arch35 FP8) |
 | rope_head_dim | int | 64 | 64 RoPE features in the migrated mixed-quant layout |
 | cmp_ratio | int | 1 | Compression ratio for compressed-KV visibility |
 | softmax_scale | float | 1.0 | Multiplier on QK logits before softmax |
@@ -62,6 +63,10 @@ Dequantize each 64-value NoPE group as `K = payload × scale`, concatenate the u
 | --- | --- | --- |
 | out | Tensor | Query token/head geometry with KV value width, query activation dtype. |
 | lse | FP32 Tensor | Per-query/head LSE if requested, otherwise empty. |
+
+## cann_ops_transformer_a3_int8
+
+A3, CANN 9.2.0 only. Use BF16 `q`, `quant_mode=1` and `rope_head_dim=64`. The [matching writer](../mem_cache/kv_compress_epilog.md) produces `ori_kv` and optional `cmp_kv` as `int8 [pages,page_size,1,608]`. Do not substitute same-width FP8 rows. Use the [matching schedule](mixed_quant_sparse_flash_mla_metadata.md); pass page tables, sparse positions, `sinks` and `softmax_scale` to compute only.
 
 ## cann_ops_transformers_cann920
 
