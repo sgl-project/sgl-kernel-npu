@@ -9,7 +9,11 @@
 | `tilelang` | 未实现 | 未实现 |
 | `ascendc` | 未实现 | 未实现 |
 
-默认 `impl="auto"` 与 `triton` 注册到同一入口。注册成功不代表所有芯片均已完成验证。
+在 A3（`Ascend910_93*`）上，`impl="auto"` 可用一次 Triton 启动完成逐行归约，不分配候选缓冲区。
+该路径要求 8–128 行、16384–131072 列、全宽 FP32 偏置、FP32 或 BF16 基础 logits 以及 FP32 步精度。
+仅限本地贪心步骤（`has_sampled_rows=False`、词表偏移为零、无 gather、无 logits 写回、无外部噪声、
+无 fold、softcap 或词表上限）。其他调用和显式 `impl="triton"` 保留原两阶段选择路径。
+注册成功不代表所有芯片均已完成验证。
 
 ## 函数原型
 
@@ -24,7 +28,7 @@ def markov_sample_step_triton(
     ...
 ```
 
-为兼容上游调用，接口接受额外关键字参数，无论取值都忽略，不传给后端。
+额外关键字参数不传给后端。非 `None` 的 `fold`、`softcap` 或 `vocab_limit` 会禁用快捷路径，但不会执行对应变换。
 
 ## 功能说明
 

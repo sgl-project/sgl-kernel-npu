@@ -1,12 +1,17 @@
 """Public markov_sample_step_triton operator and backend registration."""
 
+from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
 _torch_native_fn = None
 
 
-@register_impl("sample.markov_sample_step_triton", "auto")
+@register_impl(
+    "sample.markov_sample_step_triton",
+    "auto",
+    supported_generations={Generation.ARCH35},
+)
 @register_impl("sample.markov_sample_step_triton", "triton")
 def _triton_impl(**kwargs):
     global _triton_fn
@@ -17,6 +22,15 @@ def _triton_impl(**kwargs):
 
         _triton_fn = markov_sample_step_triton
     return _triton_fn(**kwargs)
+
+
+@register_impl(
+    "sample.markov_sample_step_triton",
+    "auto",
+    supported_generations={Generation.ARCH22},
+)
+def _auto_arch22(**kwargs):
+    return _triton_impl(allow_local_greedy=True, **kwargs)
 
 
 @register_impl("sample.markov_sample_step_triton", "torch_native")
@@ -51,6 +65,14 @@ def markov_sample_step_triton(
     **kwargs,
 ):
     """Dispatch to the selected backend, ignoring extra keyword arguments."""
+    if (
+        impl == "auto"
+        and has_sampled_rows is False
+        and any(
+            kwargs.get(name) is not None for name in ("softcap", "vocab_limit", "fold")
+        )
+    ):
+        impl = "triton"
     return get_impl_by_name("sample.markov_sample_step_triton", impl)(
         base_logits=base_logits,
         bias=bias,

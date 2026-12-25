@@ -27,6 +27,18 @@ def _maximum_with_nan(a, b):
 
 
 @triton.jit
+def _load_tile(
+    base, columns, width: tl.constexpr, bias, bias_stride: tl.constexpr, row
+):
+    valid = columns < width
+    values = tl.load(base + columns, valid, float("-inf"))
+    if bias is not None:
+        offsets = row.to(tl.int64) * bias_stride + columns
+        values = values.to(tl.float32) + tl.load(bias + offsets, valid, 0)
+    return values
+
+
+@triton.jit
 def _row_argmax_kernel(
     X,
     OUT,
@@ -35,6 +47,8 @@ def _row_argmax_kernel(
     ROWS: tl.constexpr,
     TILES: tl.constexpr,
     TILE: tl.constexpr,
+    bias=None,
+    bias_stride: tl.constexpr = 0,
 ):
     for row in range(tl.program_id(0), ROWS, tl.num_programs(0)):
         base = X + row.to(tl.int64) * SX
@@ -43,16 +57,16 @@ def _row_argmax_kernel(
         for tile in range(TILES):
             start = tile * TILE
             off = start + tl.arange(0, TILE)
-            v = tl.load(base + off, off < N, float("-inf"))
-            cur = tl.reduce(v, 0, _maximum_with_nan)
+            values = _load_tile(base, off, N, bias, bias_stride, row)
+            cur = tl.reduce(values, 0, _maximum_with_nan)
             # NaN is maximal, matching torch.argmax, and only the first is taken;
             # Explicit propagation avoids relying on backend-specific max defaults.
             take = (cur > best) | ((cur != cur) & (best == best))  # noqa: PLR0124
             best_start = tl.where(take, start, best_start)
             best = tl.where(take, cur, best)
         idx = best_start + tl.arange(0, TILE)
-        w = tl.load(base + idx, idx < N, float("-inf"))
-        sel = tl.where(best != best, w != w, w == best)  # noqa: PLR0124
+        values = _load_tile(base, idx, N, bias, bias_stride, row)
+        sel = tl.where(best != best, values != values, values == best)  # noqa: PLR0124
         tl.store(OUT + row, tl.min(tl.where(sel, idx, N), 0).to(tl.int64))
 
 
