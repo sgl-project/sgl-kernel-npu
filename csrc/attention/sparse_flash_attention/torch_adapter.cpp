@@ -10,16 +10,16 @@
 #include "op_kernel/sparse_flash_attention_tiling_data.h"
 
 #include <c10/core/DeviceGuard.h>
+#include <c10/util/ScopeExit.h>
 #include <torch/library.h>
+#include <torch_npu/csrc/core/npu/NPUWorkspaceAllocator.h>
 #include <torch_npu/csrc/framework/utils/OpPreparation.h>
-#include <torch_npu/csrc/core/npu/NPUGraphsUtils.h>
 
-#include <algorithm>
 #include <array>
 #include <limits>
 #include <string>
 #include <tuple>
-#include <vector>
+#include <utility>
 
 namespace {
 
@@ -48,6 +48,36 @@ aclDataType ToAclType(const at::Tensor &tensor)
     }
 }
 
+// Snapshot metadata before enqueueing. The caller may resize or transpose a
+// tensor before RunOpApiV2 builds its ACLNN descriptor on the queue thread.
+struct TensorView {
+    c10::Storage storage;
+    at::DimVector sizes;
+    at::DimVector strides;
+    void *data = nullptr;
+    aclDataType dtype = ACL_DT_UNDEFINED;
+
+    void set(const at::Tensor &tensor)
+    {
+        storage = tensor.storage();
+        sizes = tensor.sizes();
+        strides = tensor.strides();
+        data = tensor.data_ptr();
+        dtype = ToAclType(tensor);
+    }
+
+    aclTensor *descriptor() const
+    {
+        if (dtype == ACL_DT_UNDEFINED) {
+            return nullptr;
+        }
+        auto *desc = aclCreateTensor(sizes.data(), sizes.size(), dtype, strides.data(), 0, ACL_FORMAT_ND, sizes.data(),
+                                     sizes.size(), data);
+        TORCH_CHECK(desc, "aclCreateTensor failed: ", aclGetRecentErrMsg());
+        return desc;
+    }
+};
+
 void CheckTensor(const at::Tensor &tensor, const at::Tensor &query, const char *name)
 {
     TORCH_CHECK(tensor.device().type() == query.device().type() && tensor.device().index() == query.device().index(),
@@ -68,6 +98,12 @@ c10::optional<at::Tensor> ContiguousOptional(const c10::optional<at::Tensor> &te
         return c10::nullopt;
     }
     return tensor->contiguous();
+}
+
+// The ACLNN descriptors below use ACL_FORMAT_ND, including the LSE outputs.
+at::Tensor EmptyND(at::IntArrayRef shape, const at::TensorOptions &options)
+{
+    return at_npu::native::OpPreparation::apply_tensor_without_format(shape, options);
 }
 
 std::tuple<at::Tensor, at::Tensor, at::Tensor> MakeOutputs(const at::Tensor &query, const at::Tensor &key,
@@ -92,7 +128,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> MakeOutputs(const at::Tensor &que
     if (query_layout == "TND") {
         TORCH_CHECK(query.dim() == kTndDimensions, "query must be 3D for TND layout, but got ", query.dim(),
                     " dimensions");
-        attention_out = at::empty(query.sizes(), query.options());
+        attention_out = EmptyND(query.sizes(), query.options());
         if (return_softmax_lse) {
             TORCH_CHECK(key.dim() >= kTndDimensions,
                         "key must have at least 3 dimensions when return_softmax_lse is enabled");
@@ -100,13 +136,13 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> MakeOutputs(const at::Tensor &que
             TORCH_CHECK(kv_heads > 0 && query.size(1) % kv_heads == 0,
                         "query head count must be divisible by KV head count");
             const std::array<int64_t, 3> softmax_shape = {kv_heads, query.size(0), query.size(1) / kv_heads};
-            softmax_max = at::empty(softmax_shape, query.options().dtype(at::kFloat));
-            softmax_sum = at::empty(softmax_shape, query.options().dtype(at::kFloat));
+            softmax_max = EmptyND(softmax_shape, query.options().dtype(at::kFloat));
+            softmax_sum = EmptyND(softmax_shape, query.options().dtype(at::kFloat));
         }
     } else {
         TORCH_CHECK(query.dim() == kBsndDimensions, "query must be 4D for BSND layout, but got ", query.dim(),
                     " dimensions");
-        attention_out = at::empty(query.sizes(), query.options());
+        attention_out = EmptyND(query.sizes(), query.options());
         if (return_softmax_lse) {
             TORCH_CHECK(key.dim() >= kBsndDimensions,
                         "key must have at least 4 dimensions when return_softmax_lse is enabled");
@@ -115,36 +151,18 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> MakeOutputs(const at::Tensor &que
                         "query head count must be divisible by KV head count");
             const std::array<int64_t, 4> softmax_shape = {query.size(0), kv_heads, query.size(1),
                                                           query.size(2) / kv_heads};
-            softmax_max = at::empty(softmax_shape, query.options().dtype(at::kFloat));
-            softmax_sum = at::empty(softmax_shape, query.options().dtype(at::kFloat));
+            softmax_max = EmptyND(softmax_shape, query.options().dtype(at::kFloat));
+            softmax_sum = EmptyND(softmax_shape, query.options().dtype(at::kFloat));
         }
     }
 
     if (!return_softmax_lse) {
         // Keep a valid data pointer for ACLNN while exposing the legacy empty output.
-        softmax_max = at::empty({1}, query.options().dtype(at::kFloat)).narrow(0, 0, 0);
-        softmax_sum = at::empty({1}, query.options().dtype(at::kFloat)).narrow(0, 0, 0);
+        softmax_max = EmptyND({1}, query.options().dtype(at::kFloat)).narrow(0, 0, 0);
+        softmax_sum = EmptyND({1}, query.options().dtype(at::kFloat)).narrow(0, 0, 0);
     }
     return {attention_out, softmax_max, softmax_sum};
 }
-
-// A bounded per-thread eager cache for changing batches. Queued callbacks keep
-// the old plan alive on a shape or stream change. Never cache user buffers.
-struct PackedPlan {
-    std::vector<int64_t> sizes;
-    aclrtStream stream;
-    int device;
-    double scale;
-    std::vector<std::shared_ptr<aclTensor>> descriptors;
-    uint64_t workspace;
-    aclOpExecutor *executor = nullptr;
-    ~PackedPlan()
-    {
-        if (executor) {
-            aclDestroyAclOpExecutor(executor);
-        }
-    }
-};
 
 std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     const at::Tensor &query, const at::Tensor &key, const at::Tensor &value, const at::Tensor &sparse_indices,
@@ -152,7 +170,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     const c10::optional<at::Tensor> &actual_seq_lengths_query, const c10::optional<at::Tensor> &actual_seq_lengths_kv,
     const c10::optional<at::Tensor> &query_rope, const c10::optional<at::Tensor> &key_rope, int64_t sparse_block_size,
     c10::string_view layout_query, c10::string_view layout_kv, int64_t sparse_mode, int64_t pre_tokens,
-    int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse, bool packedKv, bool onlyOutput = false)
+    int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse, bool packedKv)
 {
     const auto query_input = query.contiguous();
     const auto key_input = key.contiguous();
@@ -192,20 +210,19 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     CheckOptionalTensor(query_rope_input, query_input, "query_rope");
     CheckOptionalTensor(key_rope_input, query_input, "key_rope");
 
-    const std::string query_layout(layout_query);
-    const std::string kv_layout(layout_kv);
+    std::string query_layout(layout_query);
+    std::string kv_layout(layout_kv);
     const c10::DeviceGuard deviceGuard(query_input.device());
-    auto emptyND = [](at::IntArrayRef shape, const at::TensorOptions &options) {
-        return at_npu::native::OpPreparation::apply_tensor_without_format(shape, options);
-    };
     at::Tensor attention_out, softmax_max, softmax_sum;
-    if (onlyOutput) {
+    if (packedKv && !return_softmax_lse &&
+        (sparse_mode == 3 || (key_input.scalar_type() == at::kByte && key_input.size(3) == kSfaPackedKvNoRopeBytes))) {
         auto options = query_input.options();
-        attention_out = emptyND({query_input.size(0), query_input.size(1), kSfaPackedKvLatentDim}, options);
+        attention_out = EmptyND({query_input.size(0), query_input.size(1), kSfaPackedKvLatentDim}, options);
+        softmax_max = EmptyND({0}, options.dtype(at::kFloat));
+        softmax_sum = EmptyND({0}, options.dtype(at::kFloat));
     } else {
         std::tie(attention_out, softmax_max, softmax_sum) =
-            MakeOutputs(packedKv && !query_rope_input ? query_input.narrow(-1, 0, kSfaPackedKvLatentDim) : query_input,
-                        key_input, query_layout, kv_layout, return_softmax_lse);
+            MakeOutputs(query_input, key_input, query_layout, kv_layout, return_softmax_lse);
     }
 
     static auto workspaceQuery = reinterpret_cast<decltype(&aclnnSglSparseFlashAttentionGetWorkspaceSize)>(
@@ -213,168 +230,77 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     static auto execute = reinterpret_cast<decltype(&aclnnSglSparseFlashAttention)>(
         sgl_cann::op_api_symbol("aclnnSglSparseFlashAttention"));
 
-    // Only the fixed causal FP8 contract is cacheable. All inputs are contiguous,
-    // and the layout, ACL types and attributes other than scale are fixed.
-    constexpr size_t maxPlans = 64;
-    static thread_local std::vector<std::shared_ptr<PackedPlan>> plans;
+    using MemFn = void (*)(void *, bool);
+    static const auto init =
+        reinterpret_cast<int (*)(void *, bool)>(sgl_cann::try_op_api_symbol("InitHugeMemThreadLocal"));
+    static const auto uninit = reinterpret_cast<MemFn>(sgl_cann::try_op_api_symbol("UnInitHugeMemThreadLocal"));
+    static const auto release = reinterpret_cast<MemFn>(sgl_cann::try_op_api_symbol("ReleaseHugeMem"));
     auto aclStream = c10_npu::getCurrentNPUStream().stream(false);
-    const bool cacheable = onlyOutput && !c10_npu::isStreamCapturingMayInitCtx(aclStream);
-    // All eager commands on one stream are ordered. Share only private
-    // scratch space across these launches, never inputs or output storage.
-    auto scratch = [&](uint64_t bytes) {
-        static thread_local aclrtStream owner = nullptr;
-        static thread_local at::Tensor buffer;
-        auto options = query_input.options().dtype(at::kByte);
-        auto size = static_cast<int64_t>(bytes);
-        if (!cacheable) return at::empty({size}, options);
-        if (!buffer.defined() || owner != aclStream || buffer.device() != query_input.device() ||
-            buffer.numel() < size) {
-            buffer = emptyND({size}, options);
-            owner = aclStream;
+    auto optionalPtr = [](const c10::optional<at::Tensor> &t) { return t ? &*t : nullptr; };
+    const at::Tensor *args[] = {&query_input,
+                                &key_input,
+                                &value_input,
+                                &sparse_indices_input,
+                                optionalPtr(block_table_input),
+                                optionalPtr(actual_seq_lengths_query_input),
+                                optionalPtr(actual_seq_lengths_kv_input),
+                                optionalPtr(query_rope_input),
+                                optionalPtr(key_rope_input),
+                                &attention_out,
+                                &softmax_max,
+                                &softmax_sum};
+    constexpr size_t numArgs = std::size(args);
+    auto views = std::make_shared<std::array<TensorView, numArgs>>();
+    for (size_t i = 0; i < numArgs; ++i) {
+        if (args[i]) {
+            (*views)[i].set(*args[i]);
         }
-        return buffer;
-    };
-    std::vector<int64_t> sizes;
-    std::vector<at::Tensor> args;
-    if (cacheable) {
-        args = {query_input,
-                key_input,
-                value_input,
-                sparse_indices_input,
-                *block_table_input,
-                *actual_seq_lengths_query_input,
-                *actual_seq_lengths_kv_input,
-                query_rope_input.value_or(at::Tensor()),
-                at::Tensor(),
-                attention_out};
-        sizes.reserve(64);
-        for (const auto &t : args) {
-            sizes.push_back(t.defined() ? t.dim() : -1);
-            if (t.defined()) {
-                sizes.insert(sizes.end(), t.sizes().begin(), t.sizes().end());
-                sizes.insert(sizes.end(), t.strides().begin(), t.strides().end());
-            }
+    }
+
+    // Scope ACLNN temporary allocations to one submission on the queue thread.
+    auto launch = [=]() mutable -> int {
+        const bool useArena = init && uninit && release;
+        if (useArena) {
+            init(nullptr, false);
         }
-        const auto hit = std::find_if(plans.begin(), plans.end(), [&](const auto &entry) {
-            return entry->stream == aclStream && entry->device == query_input.get_device() &&
-                   entry->scale == scale_value && entry->sizes == sizes;
-        });
-        if (hit != plans.end()) {
-            if (hit != plans.begin()) std::rotate(plans.begin(), hit, hit + 1);
-            const auto &plan = plans.front();
-            auto workspace = scratch(plan->workspace);
-            // Rebind inside the queue, after the preceding launch has consumed its addresses.
-            auto launch = [active = plan, owned = std::make_shared<std::vector<at::Tensor>>(std::move(args)), workspace,
-                           aclStream]() -> int {
-                const auto &args = *owned;
-                // ACLNN inputs 0..8 include both optional RoPE tensors.
-                // Only the attention output is materialized on a cache hit.
-                constexpr size_t inputs = 9;
-                for (size_t i = 0; i < args.size(); i++) {
-                    if (!args[i].defined()) continue;
-                    auto *desc = active->descriptors[i].get();
-                    auto *ptr = args[i].data_ptr();
-                    int status = i < inputs ? aclSetInputTensorAddr(active->executor, i, desc, ptr)
-                                            : aclSetOutputTensorAddr(active->executor, i - inputs, desc, ptr);
-                    TORCH_CHECK(status == ACL_SUCCESS, "Packed SFA rebind ", i, " failed ", status, " ",
-                                aclGetRecentErrMsg());
+        std::array<aclTensor *, numArgs> desc{};
+        auto cleanup = c10::make_scope_exit([&] {
+            for (auto *tensor : desc) {
+                if (tensor) {
+                    aclDestroyTensor(tensor);
                 }
-                auto status = execute(active->workspace ? workspace.data_ptr() : nullptr, active->workspace,
-                                      active->executor, aclStream);
-                TORCH_CHECK(status == ACL_SUCCESS, "Packed SFA repeat failed ", status, " ", aclGetRecentErrMsg());
-                return status;
-            };
-            at_npu::native::OpCommand::RunOpApiV2("aclnnSglSparseFlashAttention", launch);
-            return {attention_out, softmax_max, softmax_sum};
+            }
+            if (useArena) {
+                release(nullptr, false);
+                uninit(nullptr, false);
+            }
+        });
+        for (size_t i = 0; i < desc.size(); ++i) {
+            desc[i] = (*views)[i].descriptor();
         }
-    }
+        uint64_t workspaceSize = 0;
+        aclOpExecutor *executor = nullptr;
+        const auto &[query, key, value, sparse, blockTable, queryLens, keyLens, queryRope, keyRope, output, softmaxMax,
+                     softmaxSum] = desc;
+        const auto status =
+            workspaceQuery(query, key, value, sparse, blockTable, queryLens, keyLens, queryRope, keyRope,
+                           static_cast<float>(scale_value), sparse_block_size, query_layout.data(), kv_layout.data(),
+                           sparse_mode, pre_tokens, next_tokens, attention_mode, return_softmax_lse, output, softmaxMax,
+                           softmaxSum, &workspaceSize, &executor);
+        TORCH_CHECK(status == ACL_SUCCESS, "sparse_flash_attention workspace query failed: ", aclGetRecentErrMsg());
+        TORCH_CHECK(workspaceSize <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
+                    "ACLNN workspace size exceeds the Tensor allocation limit");
 
-    if (onlyOutput) {
-        softmax_max = emptyND({0}, query_input.options().dtype(at::kFloat));
-        softmax_sum = emptyND({0}, query_input.options().dtype(at::kFloat));
-    }
-    auto descriptor = [](const at::Tensor &tensor) { return sgl_cann::tensor_descriptor(tensor, ToAclType(tensor)); };
-    auto optionalDescriptor = [&descriptor](const c10::optional<at::Tensor> &tensor) -> std::shared_ptr<aclTensor> {
-        if (!tensor.has_value()) {
-            return {};
+        at::Tensor workspace;
+        if (workspaceSize) {
+            workspace = at_npu::native::allocate_workspace(workspaceSize, aclStream);
         }
-        return descriptor(*tensor);
-    };
-
-    auto queryDesc = descriptor(query_input);
-    auto keyDesc = descriptor(key_input);
-    auto valueDesc = descriptor(value_input);
-    auto sparseIndicesDesc = descriptor(sparse_indices_input);
-    auto blockTableDesc = optionalDescriptor(block_table_input);
-    auto actualSeqLengthsQueryDesc = optionalDescriptor(actual_seq_lengths_query_input);
-    auto actualSeqLengthsKvDesc = optionalDescriptor(actual_seq_lengths_kv_input);
-    auto queryRopeDesc = optionalDescriptor(query_rope_input);
-    auto keyRopeDesc = optionalDescriptor(key_rope_input);
-    auto attentionOutDesc = descriptor(attention_out);
-    auto softmaxMaxDesc = descriptor(softmax_max);
-    auto softmaxSumDesc = descriptor(softmax_sum);
-
-    // The generated ACLNN interface exposes string attributes as mutable
-    // char*, so keep writable copies of the exact layout names.
-    std::string layoutQueryString(query_layout);
-    std::string layoutKvString(kv_layout);
-    uint64_t workspaceSize = 0;
-    aclOpExecutor *executor = nullptr;
-    const auto status =
-        workspaceQuery(queryDesc.get(), keyDesc.get(), valueDesc.get(), sparseIndicesDesc.get(), blockTableDesc.get(),
-                       actualSeqLengthsQueryDesc.get(), actualSeqLengthsKvDesc.get(), queryRopeDesc.get(),
-                       keyRopeDesc.get(), static_cast<float>(scale_value), sparse_block_size, layoutQueryString.data(),
-                       layoutKvString.data(), sparse_mode, pre_tokens, next_tokens, attention_mode, return_softmax_lse,
-                       attentionOutDesc.get(), softmaxMaxDesc.get(), softmaxSumDesc.get(), &workspaceSize, &executor);
-    TORCH_CHECK(status == ACL_SUCCESS, "sparse_flash_attention workspace query failed: ", aclGetRecentErrMsg());
-    TORCH_CHECK(workspaceSize <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
-                "ACLNN workspace size exceeds the Tensor allocation limit");
-
-    auto workspace = scratch(workspaceSize);
-
-    std::vector<at::Tensor> tensors{query_input,   key_input,   value_input, sparse_indices_input,
-                                    attention_out, softmax_max, softmax_sum, workspace};
-    for (const auto *tensor : {&block_table_input, &actual_seq_lengths_query_input, &actual_seq_lengths_kv_input,
-                               &query_rope_input, &key_rope_input}) {
-        if (tensor->has_value()) {
-            tensors.push_back(**tensor);
-        }
-    }
-
-    std::vector<std::shared_ptr<aclTensor>> descriptors{queryDesc,
-                                                        keyDesc,
-                                                        valueDesc,
-                                                        sparseIndicesDesc,
-                                                        blockTableDesc,
-                                                        actualSeqLengthsQueryDesc,
-                                                        actualSeqLengthsKvDesc,
-                                                        queryRopeDesc,
-                                                        keyRopeDesc,
-                                                        attentionOutDesc,
-                                                        softmaxMaxDesc,
-                                                        softmaxSumDesc};
-    std::shared_ptr<PackedPlan> active;
-    if (cacheable) {
-        auto rc = aclSetAclOpExecutorRepeatable(executor);
-        TORCH_CHECK(rc == ACL_SUCCESS, "Packed SFA repeatable failed ", rc, " ", aclGetRecentErrMsg());
-        active = std::make_shared<PackedPlan>();
-        active->executor = executor;
-        active->sizes = std::move(sizes);
-        active->stream = aclStream;
-        active->device = query_input.get_device();
-        active->scale = scale_value;
-        active->descriptors = descriptors;
-        active->workspace = workspaceSize;
-        if (plans.size() == maxPlans) plans.pop_back();
-        plans.insert(plans.begin(), active);
-    }
-    auto launch = [active, tensors, descriptors, layoutQueryString, layoutKvString, workspace, workspaceSize, executor,
-                   aclStream]() -> int {
-        const auto result = execute(workspaceSize ? workspace.data_ptr() : nullptr, workspaceSize, executor, aclStream);
+        const auto result =
+            execute(workspaceSize ? workspace.storage().data_ptr().get() : nullptr, workspaceSize, executor, aclStream);
         TORCH_CHECK(result == ACL_SUCCESS, "sparse_flash_attention ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSparseFlashAttention", launch);
+    at_npu::native::OpCommand::RunOpApiV2("aclnnSglSparseFlashAttention", std::move(launch));
     return {attention_out, softmax_max, softmax_sum};
 }
 
@@ -392,81 +318,52 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_sparse_flash_attention(
                                        attention_mode, return_softmax_lse, false);
 }
 
-std::tuple<at::Tensor, at::Tensor, at::Tensor>
-packed_impl(const at::Tensor &query, const c10::optional<at::Tensor> &query_rope, const at::Tensor &packed_kv,
-            const at::Tensor &sparse_indices, const at::Tensor &block_table, const at::Tensor &actual_seq_lengths_query,
-            const at::Tensor &actual_seq_lengths_kv, double scale_value, bool return_softmax_lse, int64_t sparse_mode,
-            bool onlyOutput)
+std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attention(
+    const at::Tensor &query, const at::Tensor &query_rope, const at::Tensor &packed_kv,
+    const at::Tensor &sparse_indices, const at::Tensor &block_table, const at::Tensor &actual_seq_lengths_query,
+    const at::Tensor &actual_seq_lengths_kv, double scale_value, bool return_softmax_lse, int64_t sparse_mode)
 {
     const bool fp8 =
         packed_kv.scalar_type() == at::kByte || (sparse_mode == 3 && packed_kv.scalar_type() == at::kFloat8_e4m3fn);
     TORCH_CHECK(query.device().type() == c10::DeviceType::PrivateUse1, "Expected NPU query");
-    if (!query_rope.has_value()) {
-        TORCH_CHECK(sparse_mode == 3 && query.scalar_type() == at::kBFloat16 && query.dim() == 3 &&
-                        query.size(2) == kSfaPackedKvDequantizedDim && fp8 && packed_kv.dim() == 4 &&
-                        packed_kv.size(2) == 1 && packed_kv.size(3) == kSfaPackedKvBytes,
-                    "Combined Q requires BF16 [tokens, heads, 576], FP8 KV656 and mode 3");
-        return sparse_flash_attention_impl(query, packed_kv, packed_kv, sparse_indices, scale_value, block_table,
-                                           actual_seq_lengths_query, actual_seq_lengths_kv, c10::nullopt, c10::nullopt,
-                                           1, "TND", "PA_BSND", sparse_mode, INT64_MAX, INT64_MAX, 2,
-                                           return_softmax_lse, true, onlyOutput);
-    }
     TORCH_CHECK(query.scalar_type() == at::kBFloat16 && query.dim() == 3 && query.size(2) == kSfaPackedKvLatentDim,
                 "packed sparse attention requires BF16 query [tokens, heads, ", kSfaPackedKvLatentDim, "]");
-    TORCH_CHECK(query_rope->dim() == 3 && query_rope->size(0) == query.size(0) &&
-                    query_rope->size(1) == query.size(1) &&
-                    (query_rope->size(2) == 0 || query_rope->size(2) == kSfaPackedKvRopeDim),
+    TORCH_CHECK(query_rope.dim() == 3 && query_rope.size(0) == query.size(0) && query_rope.size(1) == query.size(1) &&
+                    (query_rope.size(2) == 0 || query_rope.size(2) == kSfaPackedKvRopeDim),
                 "query_rope must match query with a last dimension of 0 or ", kSfaPackedKvRopeDim);
-    TORCH_CHECK(query_rope->scalar_type() == query.scalar_type() && query_rope->device() == query.device(),
+    TORCH_CHECK(query_rope.scalar_type() == query.scalar_type() && query_rope.device() == query.device(),
                 "query_rope dtype and device must match query");
-    const bool hasRope = query_rope->size(2) != 0;
+    const bool hasRope = query_rope.size(2) != 0;
     TORCH_CHECK(sparse_mode == 0 || (sparse_mode == 3 && hasRope && fp8),
                 "packed sparse_mode=3 requires FP8 KV with RoPE on A5");
     const auto rowBytes = hasRope ? kSfaPackedKvBytes : kSfaPackedKvNoRopeBytes;
     TORCH_CHECK((fp8 || packed_kv.scalar_type() == at::kChar) && packed_kv.dim() == 4 && packed_kv.size(2) == 1 &&
                     packed_kv.size(3) == rowBytes,
                 "packed KV must be uint8 (E4M3) or int8 [pages, page_size, 1, ", rowBytes, "]");
-    // The Cube consumes separate latent and RoPE tensors. Synthesize only the query-side zeros here.
     const c10::DeviceGuard deviceGuard(query.device());
-    const auto ropeInput =
-        hasRope ? *query_rope : at::zeros({query.size(0), query.size(1), kSfaPackedKvRopeDim}, query.options());
-    return sparse_flash_attention_impl(query, packed_kv, packed_kv, sparse_indices, scale_value, block_table,
-                                       actual_seq_lengths_query, actual_seq_lengths_kv, ropeInput, c10::nullopt, 1,
-                                       "TND", "PA_BSND", sparse_mode, INT64_MAX, INT64_MAX, 2, return_softmax_lse, true,
-                                       onlyOutput);
-}
-
-std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attention(
-    const at::Tensor &q, const c10::optional<at::Tensor> &rope, const at::Tensor &kv, const at::Tensor &ids,
-    const at::Tensor &table, const at::Tensor &qlens, const at::Tensor &lens, double scale, bool lse, int64_t mode)
-{
-    return packed_impl(q, rope, kv, ids, table, qlens, lens, scale, lse, mode, false);
-}
-
-at::Tensor kv_quant_sparse_flash_attention_causal(const at::Tensor &q, const c10::optional<at::Tensor> &rope,
-                                                  const at::Tensor &kv, const at::Tensor &ids, const at::Tensor &table,
-                                                  const at::Tensor &qlens, const at::Tensor &lens, double scale)
-{
-    // A split of a single Q576 allocation can be consumed without either copy.
-    if (rope && !q.is_contiguous() && !rope->is_contiguous() && q.dim() == 3 && rope->dim() == 3 &&
-        q.scalar_type() == at::kBFloat16 && rope->scalar_type() == q.scalar_type() && q.size(2) == 512 &&
-        rope->size(2) == 64 && q.size(0) == rope->size(0) && q.size(1) == rope->size(1) &&
-        q.strides() == rope->strides() && q.stride(2) == 1 && q.stride(1) == 576 && q.stride(0) == q.size(1) * 576 &&
-        q.storage_offset() + 512 == rope->storage_offset() && q.is_alias_of(*rope)) {
-        auto combined = q.as_strided({q.size(0), q.size(1), 576}, q.strides());
-        return std::get<0>(packed_impl(combined, c10::nullopt, kv, ids, table, qlens, lens, scale, false, 3, true));
+    auto q = query;
+    c10::optional<at::Tensor> rope = query_rope;
+    if (!hasRope) {
+        // The Cube consumes separate latent and RoPE tensors even with 528-byte KV.
+        rope = at::zeros({query.size(0), query.size(1), kSfaPackedKvRopeDim}, query.options());
+    } else if (sparse_mode == 3 && !return_softmax_lse && query.strides() == query_rope.strides() &&
+               query.stride(2) == 1 && query.stride(1) == kSfaPackedKvDequantizedDim &&
+               query.stride(0) == query.size(1) * kSfaPackedKvDequantizedDim &&
+               query.storage_offset() + kSfaPackedKvLatentDim == query_rope.storage_offset() &&
+               query.is_alias_of(query_rope)) {
+        // Adjacent views of a contiguous Q576 can share the same Cube load.
+        q = query.as_strided({query.size(0), query.size(1), kSfaPackedKvDequantizedDim}, query.strides());
+        rope = c10::nullopt;
     }
-    return std::get<0>(packed_impl(q, rope, kv, ids, table, qlens, lens, scale, false, 3, true));
+    return sparse_flash_attention_impl(q, packed_kv, packed_kv, sparse_indices, scale_value, block_table,
+                                       actual_seq_lengths_query, actual_seq_lengths_kv, rope, c10::nullopt, 1, "TND",
+                                       "PA_BSND", sparse_mode, INT64_MAX, INT64_MAX, 2, return_softmax_lse, true);
 }
 
 }  // namespace
 
 TORCH_LIBRARY_FRAGMENT(npu, m)
 {
-    m.def(
-        "kv_quant_sparse_flash_attention_causal(Tensor query, Tensor? query_rope, Tensor packed_kv, Tensor "
-        "sparse_indices, Tensor "
-        "block_table, Tensor actual_seq_lengths_query, Tensor actual_seq_lengths_kv, float scale_value) -> Tensor");
     m.def(
         "sgl_sparse_flash_attention(Tensor query, Tensor key, Tensor value, Tensor sparse_indices, "
         "float scale_value, *, Tensor? block_table=None, Tensor? actual_seq_lengths_query=None, "
@@ -476,14 +373,13 @@ TORCH_LIBRARY_FRAGMENT(npu, m)
         "int attention_mode=2, bool return_softmax_lse=False) "
         "-> (Tensor attention_out, Tensor softmax_max, Tensor softmax_sum)");
     m.def(
-        "kv_quant_sparse_flash_attention(Tensor query, Tensor? query_rope, Tensor packed_kv, "
+        "kv_quant_sparse_flash_attention(Tensor query, Tensor query_rope, Tensor packed_kv, "
         "Tensor sparse_indices, Tensor block_table, Tensor actual_seq_lengths_query, "
         "Tensor actual_seq_lengths_kv, float scale_value, *, bool return_softmax_lse=True, int sparse_mode=0) "
         "-> (Tensor, Tensor, Tensor)");
 }
 TORCH_LIBRARY_IMPL(npu, PrivateUse1, m)
 {
-    m.impl("kv_quant_sparse_flash_attention_causal", &kv_quant_sparse_flash_attention_causal);
     m.impl("sgl_sparse_flash_attention", &sgl_sparse_flash_attention);
     m.impl("kv_quant_sparse_flash_attention", &sgl_kv_quant_sparse_flash_attention);
 }

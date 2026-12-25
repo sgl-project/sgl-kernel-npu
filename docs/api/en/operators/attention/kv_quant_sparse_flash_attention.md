@@ -68,7 +68,7 @@ query head count, `B` counts requests, and `K` is the Top-K capacity.
 | --- | --- | --- |
 | `query` | BF16 `[T, H, 512]` | TND query latent. `H` is 1–64 or 128. |
 | `query_rope` | BF16 `[T, H, 64]` or `[T, H, 0]` | Query RoPE. |
-| `packed_kv` | INT8 or UINT8 `[pages, page_size, 1, 656 or 528]` | PA_BSND packed KV with one KV head. Page size is a positive multiple of 16 up to 1024. |
+| `packed_kv` | INT8, UINT8 or FP8 E4M3FN `[pages, page_size, 1, 656 or 528]` | PA_BSND packed KV with one KV head. Page size is a positive multiple of 16 up to 1024. |
 | `sparse_indices` | INT32 `[T, 1, K]` | Selected logical positions in each request, followed by `-1` padding. |
 | `block_table` | INT32 `[B, max_pages]` | Maps logical pages to physical pages. |
 | `actual_seq_lengths_query` | INT32 `[B]` | Cumulative query lengths without a leading zero. |
@@ -121,5 +121,17 @@ table = torch.tensor([[0]], dtype=torch.int32, device=device)
 lengths = torch.tensor([1], dtype=torch.int32, device=device)
 out, maximum, total = kv_quant_sparse_flash_attention(
     query, query_rope, packed, indices, table, lengths, lengths, 1 / 24, impl="ascendc"
+)
+```
+
+For causal attention on A5 with RoPE64, pass the latent and RoPE tensors
+directly. Mode 3 accepts either E4M3FN storage or its UINT8 byte view.
+With statistics disabled, the last two results are empty FP32 tensors.
+
+```python
+out, _, _ = kv_quant_sparse_flash_attention(
+    query, query_rope, packed, indices, table, lengths, lengths, 1 / 24,
+    sparse_mode=3,
+    return_softmax_lse=False,
 )
 ```

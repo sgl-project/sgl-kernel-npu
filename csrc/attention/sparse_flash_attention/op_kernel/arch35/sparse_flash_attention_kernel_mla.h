@@ -232,28 +232,26 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
         coreNum = coreNum >> 1;
         currCoreIdx = currCoreIdx >> 1;
     }
-    if constexpr (std::is_same_v<DTYPE_KEY, uint8_t>) {
-        if (kCausalOutput || constInfo.sparseMode == 3) {
-            // TND prefix sums map flat query tiles to requests, including empty lanes.
-            const uint32_t tokens = actualSeqQlenAddr[constInfo.bSize - 1];
-            const uint32_t perCore = (tokens + coreNum - 1) / coreNum;
-            usedCoreNum = tokens == 0 ? 0 : ((tokens + perCore - 1) / perCore) * (IS_SPLIT_G ? 2 : 1);
-            if (aicIdx >= usedCoreNum) {
-                return;
-            }
-            const uint32_t first = currCoreIdx * perCore;
-            const uint32_t last = Min(first + perCore, tokens) - 1;
-            uint32_t b = FindQueryLane(actualSeqQlenAddr, first, 0, constInfo.bSize);
-            constInfo.bN2Start = b;
-            constInfo.gS1Start = first - (b == 0 ? 0 : actualSeqQlenAddr[b - 1]);
-            while (actualSeqQlenAddr[b] <= last) {
-                ++b;
-            }
-            constInfo.bN2End = b;
-            constInfo.gS1End = last - (b == 0 ? 0 : actualSeqQlenAddr[b - 1]);
-            constInfo.s2End = 0;
+    if constexpr (IsPackedCausal<TEMPLATE_MODE>) {
+        // TND prefix sums map flat query tiles to requests, including empty lanes.
+        const uint32_t tokens = actualSeqQlenAddr[constInfo.bSize - 1];
+        const uint32_t perCore = (tokens + coreNum - 1) / coreNum;
+        usedCoreNum = tokens == 0 ? 0 : ((tokens + perCore - 1) / perCore) * (IS_SPLIT_G ? 2 : 1);
+        if (aicIdx >= usedCoreNum) {
             return;
         }
+        const uint32_t first = currCoreIdx * perCore;
+        const uint32_t last = Min(first + perCore, tokens) - 1;
+        uint32_t b = FindQueryLane(actualSeqQlenAddr, first, 0, constInfo.bSize);
+        constInfo.bN2Start = b;
+        constInfo.gS1Start = first - (b == 0 ? 0 : actualSeqQlenAddr[b - 1]);
+        while (actualSeqQlenAddr[b] <= last) {
+            ++b;
+        }
+        constInfo.bN2End = b;
+        constInfo.gS1End = last - (b == 0 ? 0 : actualSeqQlenAddr[b - 1]);
+        constInfo.s2End = 0;
+        return;
     }
     uint32_t actBatchS1 = 1;
     for (uint32_t bIdx = 0; bIdx < constInfo.bSize; bIdx++) {
@@ -483,7 +481,7 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     constInfo.cmpRatio = sharedParams.cmpRatio;
     constInfo.oriWinLeft = sharedParams.oriWinLeft;
     constInfo.oriWinRight = sharedParams.oriWinRight;
-    constInfo.sparseMode = kCausalOutput ? 3 : sharedParams.oriMaskMode;
+    constInfo.sparseMode = IsPackedCausal<TEMPLATE_MODE> ? 3 : sharedParams.oriMaskMode;
     constInfo.s1S2 = constInfo.s1Size * constInfo.s2Size;
     constInfo.gS1 = constInfo.gSize * constInfo.s1Size;
     constInfo.n2G = constInfo.n2Size * constInfo.gSize;
@@ -635,12 +633,13 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                         queryOffset = runParam.boIdx == 0 ? 0 : actualSeqQlenAddr[runParam.boIdx - 1];
                     }
                     int64_t indexOffset = (queryOffset + runParam.s1oIdx) * constInfo.sparseBlockCount;
+                    int64_t first = 0;
                     int64_t last = runParam.s2LineEndIdx;
-                    // The common full prefix needs just one read. Never probe an empty causal row.
-                    int64_t first = last;
-                    if (last > 0 && sparseIndicesGm.GetValue(indexOffset + last - 1) < 0) {
-                        first = 0;
-                        --last;
+                    if constexpr (IsPackedCausal<TEMPLATE_MODE>) {
+                        // A full prefix needs one read. Never probe an empty causal row.
+                        if (last > 0 && sparseIndicesGm.GetValue(indexOffset + last - 1) >= 0) {
+                            first = last;
+                        }
                     }
                     while (first < last) {
                         int64_t middle = first + (last - first) / 2;
@@ -660,7 +659,7 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                 }
                 s2LoopLimit = runParam.s2LoopEndIdx - 1;
                 if constexpr (IS_SPLIT_G) {
-                    if (maxS2LoopCnt > 0) {
+                    if constexpr (!IsPackedCausal<TEMPLATE_MODE>) {
                         maxS2LoopCnt -= (s2LoopLimit + 1);
                     }
                 }

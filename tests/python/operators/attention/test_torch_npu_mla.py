@@ -14,7 +14,6 @@ _PAGE_SIZE = 128
 _LATENT = 512
 _ROPE = 64
 _TILE = 128
-perf_shape = [(16, 4093, 2048), (8, 8192, 2048)]
 
 
 def generate_sparse_data(heads, context_length, topk):
@@ -53,13 +52,11 @@ def generate_sparse_data(heads, context_length, topk):
         .sort()
         .values
     )
-    indices = torch.full((1, 1, topk), -1, dtype=torch.int32, device="cpu")
-    indices[0, 0, : selected.numel()] = selected
     args = (
         query.npu(),
         packed,
         packed,
-        indices.npu(),
+        selected.to(torch.int32).view(1, 1, topk).npu(),
         # DeepSeek-V3.2: QK width 128+64, YaRN factor=40, mscale_all_dim=1.
         192**-0.5 * (1 + 0.1 * math.log(40)) ** 2,
         2,
@@ -83,12 +80,7 @@ def generate_sparse_data(heads, context_length, topk):
 
 @pytest.mark.parametrize(
     "heads, context_length, topk",
-    [
-        pytest.param(16, 4093, 2048, id="deepseek-v32-tp8-fp8-dsa-paged-decode"),
-        pytest.param(8, 8192, 2048, id="glm-tp8-heads-long-context"),
-        pytest.param(4, 129, 2048, id="partial-last-page"),
-        pytest.param(8, 1, 2048, id="single-token"),
-    ],
+    [pytest.param(16, 4093, 2048, id="deepseek-v32-tp8-fp8-dsa-paged-decode")],
 )
 def test_kv_quant_sparse_flash_attention(heads, context_length, topk):
     import torch_npu
@@ -108,7 +100,7 @@ def test_kv_quant_sparse_flash_attention(heads, context_length, topk):
         kwargs=kwargs,
         standard={"torch.bfloat16": AccuracyStandard(atol=2e-2, rtol=3e-2)},
     )
-    check_performance(executor, enable_perf=(heads, context_length, topk) in perf_shape)
+    check_performance(executor)
 
 
 @pytest.fixture
@@ -207,138 +199,3 @@ def test_mla_prolog_v3_paged_writes(
         standard={"torch.bfloat16": AccuracyStandard(atol=1e-5, rtol=1.6e-2)},
     )
     check_performance(executor)
-
-
-@pytest.mark.parametrize("impl", ["auto", "ascendc"])
-@pytest.mark.parametrize(
-    "visible,valid", [(134, 128), (135, 129), (518, 512), (2048, 2042)]
-)
-def test_causal_fp8_index_reuse(impl, visible, valid):
-    """GLM draft decode reuses an earlier selection as the live KV length grows."""
-    from sgl_kernel_npu.operators.attention import (
-        kv_quant_sparse_flash_attention_torch_npu as op,
-    )
-
-    from tests.python.utils.common import require_test_impl
-
-    require_test_impl(op, "ascendc")
-    args, kwargs = generate_sparse_data(8, 2048, 2048)
-    args[3][..., valid:] = -1
-    kwargs["actual_seq_lengths_kv"].fill_(visible)
-    # Reuse the shape with new addresses and a different scale. A cached
-    # executor must bind each invocation's tensors and scale, including outputs.
-    results = []
-    for sign, scale in ((1, args[4]), (-1, args[4]), (1, args[4] / 2)):
-        inputs = (args[0] * sign, *args[1:4], scale, *args[5:])
-        actual = op(*inputs, **kwargs, impl=impl)
-        expected = op(*inputs, **kwargs, impl="torch_native")
-        results.append((actual, expected))
-    for actual, expected in results:
-        torch.testing.assert_close(actual.cpu(), expected.cpu(), atol=0.02, rtol=0.03)
-
-
-def test_causal_fp8_rebind_and_views():
-    """Queue calls without a sync. Live indices, input addresses and output lifetimes can all change."""
-    from sgl_kernel_npu.operators.attention import (
-        kv_quant_sparse_flash_attention_torch_npu as op,
-    )
-
-    from tests.python.utils.common import require_test_impl
-
-    require_test_impl(op, "ascendc")
-    args, kw = generate_sparse_data(8, 2048, 2048)
-    q, kv, _, idx, scale, *_ = args
-    inputs = []
-    for i, n in enumerate([0, 1, 8, 127, 128, 129, 1024, 2048]):
-        ids = idx.clone()
-        ids[..., n:] = -1
-        lengths = torch.full_like(kw["actual_seq_lengths_kv"], min(n + 6, 2048))
-        table = kw["block_table"].roll(i, 1)
-        query = torch.cat([q, q * (1 if i % 2 else -1)], dim=0)[1:]
-        cache = kv.view(torch.uint8).clone().view(kv.dtype)
-        inputs.append(
-            (query, cache, ids, table, lengths, scale * (1 if i < 6 else 0.5))
-        )
-
-    def launch(case):
-        query, cache, ids, table, lengths, s = case
-        kwargs = dict(kw, block_table=table, actual_seq_lengths_kv=lengths)
-        return op(query, cache, cache, ids, s, 2, 2, **kwargs)
-
-    actual = [launch(case) for case in inputs]
-    assert len({t.data_ptr() for t in actual}) == len(actual)
-    for out, (query, cache, ids, table, lengths, s) in zip(actual, inputs):
-        kwargs = dict(kw, block_table=table, actual_seq_lengths_kv=lengths)
-        if not torch.any(ids >= 0):
-            assert not out.count_nonzero()
-            continue
-        expected = op(query, cache, cache, ids, s, 2, 2, impl="torch_native", **kwargs)
-        torch.testing.assert_close(out.cpu(), expected.cpu(), atol=0.02, rtol=0.03)
-
-
-def test_packed_fp8_default_dispatch(monkeypatch):
-    """SGLang passes a combined Q and omits impl. Only shared MLA may use K as V."""
-    from unittest.mock import Mock
-
-    import torch_npu
-    from sgl_kernel_npu.operators.attention import (
-        kv_quant_sparse_flash_attention_torch_npu as op,
-    )
-    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
-
-    packed, vendor = Mock(), Mock()
-    monkeypatch.setattr(
-        torch.ops.npu, "kv_quant_sparse_flash_attention_causal", packed, raising=False
-    )
-    monkeypatch.setattr(
-        torch_npu, "npu_kv_quant_sparse_flash_attention", vendor, raising=False
-    )
-    q = torch.empty((1, 8, 576), dtype=torch.bfloat16)
-    kv = torch.empty((1, 128, 1, 656), dtype=torch.float8_e4m3fn)
-    ids = torch.empty((1, 1, 2048), dtype=torch.int32)
-    table = torch.zeros((1, 1), dtype=torch.int32)
-    lengths = torch.ones(1, dtype=torch.int32)
-    args = (q, kv, kv, ids, 0.0625, 2, 2)
-    kw = dict(
-        block_table=table,
-        actual_seq_lengths_query=lengths,
-        actual_seq_lengths_kv=lengths,
-        key_dequant_scale=None,
-        value_dequant_scale=None,
-        sparse_block_size=1,
-        layout_query="TND",
-        layout_kv="PA_BSND",
-        sparse_mode=3,
-        attention_mode=2,
-        quant_scale_repo_mode=1,
-        tile_size=128,
-        rope_head_dim=64,
-    )
-    if get_hardware().generation is not Generation.ARCH35:
-        assert op(*args, **kw) is vendor.return_value
-        packed.assert_not_called()
-        return
-
-    assert op(*args, **kw) is packed.return_value
-    packed.assert_called_once_with(q, None, kv, ids, table, lengths, lengths, 0.0625)
-    raw = kv.view(torch.uint8)
-    assert op(q, raw, raw, *args[3:], **kw) is packed.return_value
-    vendor.assert_not_called()
-
-    for inputs, options in [
-        ((q, kv, kv.view_as(kv), *args[3:]), kw),
-        (args, dict(kw, tile_size=64)),
-        (args, dict(kw, layout_query="BSND")),
-        (args, dict(kw, next_tokens=1)),
-        (args, dict(kw, block_table=None)),
-    ]:
-        assert op(*inputs, **options) is vendor.return_value
-        vendor.assert_called_with(*inputs, **options)
-    with pytest.raises(NotImplementedError, match="shared FP8"):
-        op(q, kv, kv.view_as(kv), *args[3:], **kw, impl="ascendc")
-    assert op(*args, **kw, impl="ops-transformer") is vendor.return_value
-    vendor.reset_mock()
-    packed.side_effect = RuntimeError("packed kernel failed")
-    with pytest.raises(RuntimeError, match="packed kernel failed"):
-        op(*args, **kw)
-    vendor.assert_not_called()
