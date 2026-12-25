@@ -69,7 +69,9 @@ class ActivationTest(unittest.TestCase):
         self.addCleanup(api.stop)
 
     def test_newest_run_then_newest_artifact_within_that_run(self):
-        older = dict(self.manifest_artifact, id=90, workflow_run=dict(self.source, id=1))
+        older = dict(
+            self.manifest_artifact, id=90, workflow_run=dict(self.source, id=1)
+        )
         latest = dict(self.manifest_artifact, id=22)
         self.artifacts.extend([older, latest])
         older_bundles = dict(
