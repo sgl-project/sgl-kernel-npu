@@ -122,31 +122,50 @@ class PublishTargetsTest(unittest.TestCase):
 
     def test_comment_only_change_publishes_nothing(self):
         self.profiles[AFTER][OPS_TRANSFORMER]["_comment"] = "edited"
+        self.profiles[AFTER][OPS_TRANSFORMER]["additional_builds"][0][
+            "_comment"
+        ] = "new"
         self.assertEqual(self.plan(), {})
 
-    def test_commit_change_rebuilds_only_that_unit_on_every_matching_target(self):
+    def test_commit_change_rebuilds_every_unit_of_that_file(self):
         self.profiles[AFTER][OPS_TRANSFORMER]["commit"] = "c" * 40
         self.assertEqual(
             self.plan(),
             {
-                "9.2.0-a3-x86_64": "sgl_ops_transformer",
-                "9.2.0-a3-aarch64": "sgl_ops_transformer",
-                "9.2.0-950-x86_64": "sgl_ops_transformer",
-                "9.2.0-950-aarch64": "sgl_ops_transformer",
+                target: "sgl_ops_transformer,sgl_ops_transformer_experimental"
+                for target in (
+                    "9.2.0-a3-x86_64",
+                    "9.2.0-a3-aarch64",
+                    "9.2.0-950-x86_64",
+                    "9.2.0-950-aarch64",
+                )
             },
         )
 
-    def test_additional_build_change_selects_only_the_extra_unit(self):
+    def test_additional_build_change_also_rebuilds_the_base_unit(self):
         self.profiles[AFTER][OPS_TRANSFORMER]["additional_builds"][0]["commit"] = (
             "d" * 40
         )
         self.assertEqual(
-            set(self.plan().values()), {"sgl_ops_transformer_experimental"}
+            set(self.plan().values()),
+            {"sgl_ops_transformer,sgl_ops_transformer_experimental"},
+        )
+
+    def test_new_unit_in_a_profile_republishes_the_whole_file(self):
+        self.profiles[AFTER][OPS_TRANSFORMER]["additional_builds"].append(
+            dict(EXTRA_UNIT, name="sgl_ops_transformer_dsv4", commit="f" * 40)
+        )
+        self.assertEqual(
+            self.plan()["9.2.0-a3-x86_64"],
+            "sgl_ops_transformer,sgl_ops_transformer_dsv4,sgl_ops_transformer_experimental",
         )
 
     def test_operator_change_republishes_the_same_archive_name(self):
         self.profiles[AFTER][OPS_TRANSFORMER]["ops"]["arch35"] = ["op_a", "op_c"]
-        self.assertEqual(set(self.plan().values()), {"sgl_ops_transformer"})
+        self.assertEqual(
+            set(self.plan().values()),
+            {"sgl_ops_transformer,sgl_ops_transformer_experimental"},
+        )
 
     def test_units_without_operators_for_a_board_skip_that_board(self):
         self.profiles[AFTER][RECIPES]["commit"] = "e" * 40
@@ -158,15 +177,18 @@ class PublishTargetsTest(unittest.TestCase):
             },
         )
 
-    def test_two_changed_units_share_one_build_per_target(self):
+    def test_two_changed_files_share_one_build_per_target(self):
         self.profiles[AFTER][OPS_TRANSFORMER]["commit"] = "c" * 40
         self.profiles[AFTER][RECIPES]["commit"] = "e" * 40
         plan = self.plan()
         self.assertEqual(
             plan["9.2.0-950-aarch64"],
-            "sgl_cann_recipes_infer,sgl_ops_transformer",
+            "sgl_cann_recipes_infer,sgl_ops_transformer,sgl_ops_transformer_experimental",
         )
-        self.assertEqual(plan["9.2.0-a3-x86_64"], "sgl_ops_transformer")
+        self.assertEqual(
+            plan["9.2.0-a3-x86_64"],
+            "sgl_ops_transformer,sgl_ops_transformer_experimental",
+        )
         self.assertEqual(len(plan), 4)
 
     def test_missing_history_publishes_every_unit(self):
@@ -207,7 +229,10 @@ class PublishTargetsTest(unittest.TestCase):
         self.profiles[AFTER][OPS_TRANSFORMER]["commit"] = "b" * 40
         plan = self.plan(before=BEFORE, event="pull_request")
         self.assertEqual(len(plan), 4)
-        self.assertEqual(plan["9.2.0-a3-x86_64"], "sgl_ops_transformer")
+        self.assertEqual(
+            plan["9.2.0-a3-x86_64"],
+            "sgl_ops_transformer,sgl_ops_transformer_experimental",
+        )
 
     def test_pull_request_without_profile_changes_builds_every_unit(self):
         plan = self.plan(before=BEFORE, event="pull_request")
