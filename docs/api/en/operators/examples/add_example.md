@@ -9,7 +9,7 @@
 
 `auto` is an alias of `aicpu`, not a separate implementation. Install a wheel
 built for the device architecture and including `add_example` in its `--ops`
-selection. See the [build instructions](../../../../../python/sgl_kernel_npu/README.md#building-and-installing-aicpu-operators).
+selection. See the [build instructions](../../../../build.md#aicpu).
 
 ## Signature
 

@@ -29,6 +29,7 @@ def chain_speculative_sampling(
     threshold_single=1.0,
     threshold_acc=1.0,
     deterministic=True,
+    block_verification=False,
     *,
     impl="auto",
 ):
@@ -46,6 +47,14 @@ def chain_speculative_sampling(
 `target_probs[b,a]`，发生拒绝时为
 `max(target_probs[b,a] - draft_probs[b,a], 0)`。选择累计权重严格大于
 `uniform_samples_for_final_sampling[b] * sum(weights)` 的第一个 token。
+
+置 `block_verification=True` 时，改用分块验证替代逐 token 扫描：先对整条链
+计算逐前缀接受概率乘积
+`r_i = min(r_{i-1} * target_probs[b,i-1,x_i] / draft_probs[b,i-1,x_i], 1)`，
+再通过反向扫描、复用同一组 `uniform_samples` 选出最长可接受前缀；修正 token
+从 `max(r_tau * target_probs[b,a] - draft_probs[b,a], 0)` 采样，其中 `r_tau`
+为被接受块的前缀乘积。残差计算中非概率的草稿值（NaN、正负无穷、负数或大于 1）
+按 0 处理。
 
 ## 参数与返回值
 
@@ -67,6 +76,7 @@ def chain_speculative_sampling(
 | `draft_probs` | `[B,R,V]`，float32 | 同一词表上的草稿概率，允许额外行。 |
 | `threshold_single`、`threshold_acc` | float，默认 `1.0` | 忽略的兼容参数，不改变接受条件。 |
 | `deterministic` | bool，默认 `True` | 忽略的兼容参数；算子内部不生成随机数。 |
+| `block_verification` | bool，默认 `False` | 启用分块验证，替代线性 Leviathan/Chen 扫描，详见功能说明。 |
 | `impl` | str，默认 `"auto"` | 可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 返回 `None`。调用方分配并初始化三只输出缓冲，未写位置保留初值。各输出的

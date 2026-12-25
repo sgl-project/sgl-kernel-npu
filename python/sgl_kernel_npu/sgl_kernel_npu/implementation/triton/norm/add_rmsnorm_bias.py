@@ -35,7 +35,9 @@ def add_rmsnorm_bias_kernel(
     cols = tl.arange(0, BLOCK_SIZE)
     valid_mask = cols < hidden_size
     norm_weight_values = tl.load(norm_weight_ptr + cols, mask=valid_mask, other=0.0)
-    input_offsets = row_start * hidden_size + cols
+    norm_bias_values = tl.load(norm_bias_ptr + cols, mask=valid_mask, other=0.0)
+    row_stride = row_step.to(tl.int64) * hidden_size
+    input_offsets = row_start.to(tl.int64) * hidden_size + cols
     for i in tl.range(row_start, batch_size, row_step):
         # add
         buffered_values = tl.load(input_ptr + input_offsets, mask=valid_mask, other=0.0)
@@ -51,10 +53,10 @@ def add_rmsnorm_bias_kernel(
         buffered_values = buffered_values * reciprocal_std
         buffered_values = buffered_values * norm_weight_values
         # bias
-        norm_bias_values = tl.load(norm_bias_ptr + cols, mask=valid_mask, other=0.0)
         buffered_values = buffered_values + norm_bias_values
         if SCALE:
             block_cols = tl.arange(0, COL_BLOCK_SIZE)
+            row_base = i.to(tl.int64) * hidden_size
             for block_offset in range(0, hidden_size, COL_BLOCK_SIZE):
                 col_indices = block_offset + block_cols
                 valid_mask2 = col_indices < hidden_size
@@ -75,14 +77,14 @@ def add_rmsnorm_bias_kernel(
                     tl.int8, overflow_mode="saturate"
                 )
                 tl.store(
-                    output_ptr + i * hidden_size + col_indices,
+                    output_ptr + row_base + col_indices,
                     block_buffered_values,
                     mask=valid_mask2,
                 )
         else:
             tl.store(output_ptr + input_offsets, buffered_values, mask=valid_mask)
 
-        input_offsets += row_step * hidden_size
+        input_offsets += row_stride
 
 
 def add_rmsnorm_bias(

@@ -180,7 +180,8 @@ def chunk_kda_fwd(
     output_qg: bool = False,
     output_kg: bool = False,
     output_v_new: bool = False,
-    output_h: bool = False
+    output_h: bool = False,
+    total_chunks: Optional[int] = None,
 ):
     batch, tokens, heads, values, kd, vd, bounds, chunks = _check_inputs(
         q,
@@ -200,6 +201,8 @@ def chunk_kda_fwd(
         use_gate_in_kernel,
         state_v_first,
     )
+    if total_chunks is not None and total_chunks != chunks:
+        raise RuntimeError("chunk_kda_fwd: total_chunks does not match cu_seqlens")
     rank3 = layout in ("TND", "NTD")
     query, key, value, gate, betas = [
         _sequence_first(t, layout).float() for t in (q, k, v, g, beta)

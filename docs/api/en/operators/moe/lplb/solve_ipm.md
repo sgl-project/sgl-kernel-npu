@@ -8,11 +8,11 @@
 | `triton_cann920` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
-`triton_cann920` requires CANN 9.2.x; selecting it explicitly on another release raises `RuntimeError`.
+`triton_cann920` requires CANN 9.2.x or 9.3.x. Selecting it explicitly on another release raises `RuntimeError`.
 
 ## Signature
 
-`auto` selects `triton_cann920` on CANN 9.2.x and `triton` on other releases.
+On CANN 9.2.x and 9.3.x (including 9.3.0), `auto` selects `triton_cann920`. On other releases it selects `triton`.
 
 ```python
 from sgl_kernel_npu.operators.moe import solve_ipm
@@ -54,7 +54,7 @@ All tensors must be on the same NPU device and contiguous.
 | `c` | Tensor | `Required` | Float32 [NV] objective coefficients; the last entry is the large penalty that removes the sink variable. |
 | `num_iters` | int | `5` | Number of barrier iterations; `0` returns the all-`0.5` sentinel. |
 | `result` | Tensor \| None | `None` | Optional writable float32 [NV] output buffer. A fresh tensor is allocated when omitted. |
-| `impl` | str | `'auto'` | auto selects triton_cann920 on CANN 9.2.x and triton otherwise; explicit backend selection. |
+| `impl` | str | `'auto'` | `auto` selects `triton_cann920` on CANN 9.2.x and 9.3.x, or `triton` otherwise. You can also specify a backend. |
 
 | Return | Type | Description |
 | --- | --- | --- |
@@ -69,8 +69,8 @@ All tensors must be on the same NPU device and contiguous.
 
 ## triton_cann920 backend
 
-- Same algorithm and contract as `triton`, but the forward and backward elimination sweeps are fully unrolled with `tl.static_range` and the launcher is cached, which is cheap to compile on CANN 9.2.x.
-- `auto` selects this backend on CANN 9.2.x; an explicit request on another release is rejected before launch.
+- Same algorithm and contract as `triton`, but the forward and backward elimination sweeps stay rolled with `tl.range` and the launcher is cached. Unrolling the 48-step sweeps with `tl.static_range` makes Triton-Ascend compilation of the 48x82 production shape take tens of minutes instead of a few seconds.
+- `auto` selects this backend on CANN 9.2.x and 9.3.x. Other releases reject explicit requests before launch.
 - The same resident and broadcast tile budget checks run before launch.
 
 ## torch_native backend

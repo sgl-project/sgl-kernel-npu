@@ -1,0 +1,40 @@
+name: PR Test - Build Framework (CPU)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+    paths:
+      - 'tests/python/framework/build_framework/**'
+      - 'setup.py'
+      - 'python/sgl_kernel_npu/build_tools/**'
+      - 'third_party/*.py'
+      - 'third_party/profiles/**'
+      - 'third_party/*/build.py'
+      - 'scripts/third_party_ci_cache.py'
+      - '.github/scripts/third_party_*.py'
+      - '.github/workflows/pr-test-build-framework.yml'
+      - '.github/workflows/third-party-refresh*.yml'
+      - '.github/actions/*third-party*/action.yml'
+      - '.github/actions/publish-cache-entry/action.yml'
+      - '.github/workflows/build_and_release.yml'
+      - '.github/workflows/pr-build-kernel-wheel.yml'
+      - 'scripts/prepare_kernel_tests.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build-framework:
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Test packaging and third-party cache
+        run: python -B -m unittest discover -s tests/python/framework/build_framework -v
