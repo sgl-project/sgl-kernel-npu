@@ -1,5 +1,7 @@
 """Public selective state update."""
 
+import torch
+
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
@@ -46,7 +48,6 @@ def _triton_impl(
     disable_state_update=False,
     intermediate_states_buffer=None,
     cache_steps=None,
-    retrieve_parent_token=None,
     intermediate_state_indices=None,
 ):
     if not 1 <= state.shape[-1] <= 128:
@@ -217,12 +218,16 @@ def selective_state_update(
         raise ValueError("dt_bias must be [heads, dim]")
     if z is not None and z.shape != x.shape:
         raise ValueError("z must match x")
-    if state_batch_indices is not None and state_batch_indices.shape != (batch,):
-        raise ValueError("state_batch_indices must be [batch]")
-    if intermediate_state_indices is not None and intermediate_state_indices.shape != (
-        batch,
-    ):
-        raise ValueError("intermediate_state_indices must be [batch]")
+    if state_batch_indices is not None:
+        if state_batch_indices.shape != (batch,):
+            raise ValueError("state_batch_indices must be [batch]")
+        if state_batch_indices.dtype not in (torch.int32, torch.int64):
+            raise TypeError("state_batch_indices must have dtype int32 or int64")
+    if intermediate_state_indices is not None:
+        if intermediate_state_indices.shape != (batch,):
+            raise ValueError("intermediate_state_indices must be [batch]")
+        if intermediate_state_indices.dtype not in (torch.int32, torch.int64):
+            raise TypeError("intermediate_state_indices must have dtype int32 or int64")
     if (heads, dim) != (xheads, xdim) or A.shape != (heads, dim, dstate):
         raise ValueError("state, x and A dimensions must match")
     if dt.shape != x.shape or out.shape != x.shape:
@@ -273,6 +278,5 @@ def selective_state_update(
         disable_state_update=disable_state_update,
         intermediate_states_buffer=intermediate_states_buffer,
         cache_steps=cache_steps,
-        retrieve_parent_token=retrieve_parent_token,
         intermediate_state_indices=intermediate_state_indices,
     )

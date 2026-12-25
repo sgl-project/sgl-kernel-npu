@@ -751,6 +751,9 @@ def test_rejects_invalid_metadata_before_dispatch():
     ):
         with pytest.raises(ValueError, match=name):
             call(**{name: value})
+    for name in ("state_batch_indices", "intermediate_state_indices"):
+        with pytest.raises(TypeError, match=name):
+            call(**{name: slots.float()})
     for axis in (1, 2, 3):
         with pytest.raises(ValueError, match="positive"):
             call(state=state.narrow(axis, 0, 0))
