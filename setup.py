@@ -157,9 +157,18 @@ def main(argv=None):
 
         print(json.dumps(plan, indent=2))
         return
-    if cann_version is not None:
-        # Validate python_deps.json before starting long native/third-party builds.
-        resolve_python_dependencies(cann_version, args.arch_version)
+    python_dependencies = {}
+    if args.artifact == "wheel":
+        if cann_version is None:
+            try:
+                cann_version = detect_cann_version()
+            except RuntimeError:
+                cann_version = None
+        if cann_version is not None:
+            # Validate python_deps.json before starting long native/third-party builds.
+            python_dependencies = resolve_python_dependencies(
+                cann_version, args.arch_version
+            )
     native = partial(
         build_cann, args.arch_version, args.native_operators, jobs=args.jobs
     )
@@ -197,7 +206,12 @@ def main(argv=None):
         from build_tools.torch_wheel import build_torch, build_wheel
 
         package = build_torch(
-            native_build, args.arch_version, jobs=args.jobs, dependencies=dependencies
+            native_build,
+            args.arch_version,
+            jobs=args.jobs,
+            dependencies=dependencies,
+            cann_version=cann_version,
+            python_dependencies=python_dependencies,
         )
         wheel = build_wheel(package)
         destination = output / wheel.name

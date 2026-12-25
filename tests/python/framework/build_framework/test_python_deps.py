@@ -195,16 +195,50 @@ class PythonDependencyCheckTest(unittest.TestCase):
             ("0.8.0+local", "==0.8.0", True),
             ("0.8.1", "==0.8.0", False),
             ("0.8.1", "==0.8.*", True),
+            ("0.8.0rc1", "==0.8.*", True),
+            ("0.8.1", "!=0.8.*", False),
+            ("0.9.0", "!=0.8.*", True),
+            ("0.8.0rc1", "==0.8.0", False),
+            ("0.8.0rc1", ">=0.8.0", False),
+            ("0.8.0rc1", "<0.8.0", True),
+            ("0.8.0.dev0", "==0.8.0", False),
+            ("0.8.0.dev0", "<0.8.0rc1", True),
+            ("0.8.0.post1", "==0.8.0", False),
+            ("0.8.0.post1", ">0.8.0", True),
             ("0.8.2", ">=0.8.0,<0.9.0", True),
             ("0.9.0", ">=0.8.0,<0.9.0", False),
             ("0.8.5", "~=0.8.0", True),
+            ("0.8.0rc1", "~=0.8.0", False),
             ("0.9.0", "~=0.8.0", False),
+            ("0.9.0.dev0", "~=0.8.0", False),
         )
         for installed, spec, expected in cases:
             with self.subTest(installed=installed, spec=spec):
                 self.assertIs(
                     dep_check._fallback_version_matches(installed, spec), expected
                 )
+
+    def test_dep_check_malformed_spec_warns_without_raising(self):
+        manifest = {
+            "schema_version": 1,
+            "cann_version": "9.2.0",
+            "arch_version": "3510",
+            "python_dependencies": {
+                "cannbot-dsl": {"spec": "not-a-valid-spec"},
+            },
+        }
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            issues = dep_check.check_python_dependencies(
+                manifest,
+                version_getter=lambda pkg, _imp=None: (
+                    "0.8.0" if pkg == "cannbot-dsl" else None
+                ),
+            )
+        self.assertEqual(issues, [])
+        self.assertEqual(len(caught), 1)
+        self.assertIs(caught[0].category, UserWarning)
+        self.assertIn("invalid Python dependency specifier", str(caught[0].message))
 
     def test_import_sgl_kernel_npu_warns_on_cannbot_dsl_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp_dir:

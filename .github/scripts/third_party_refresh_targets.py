@@ -42,6 +42,8 @@ def profiles(ref):
         if not match:
             continue
         sdk, stem = match.groups()
+        if stem == "python_deps":
+            continue
         base = json.loads(git("cat-file", "blob", f"{ref}:{path}"))
         base.pop("_comment", None)
         overrides = base.pop("additional_builds", [])

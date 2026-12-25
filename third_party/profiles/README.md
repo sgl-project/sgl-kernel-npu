@@ -51,7 +51,7 @@ Each key under `dependencies` is the Python distribution name queried via `impor
 | `spec` | Yes | `string` | — | PEP 440 version specifier (supports `==`, `!=`, `>=`, `<=`, `>`, `<`, `~=`, wildcards like `==0.8.*`, and comma-separated clauses like `>=0.8.0,<0.9.0`). |
 | `import_name` | No | `string` | `null` | Python module import name when it differs from the distribution name (for example, distribution `cannbot-dsl` vs. import `cannbotdsl`). Used as a fallback lookup name in `importlib.metadata.version()` and for readability. |
 | `arch` | No | `list[string]` | All architectures | Target architectures to which this dependency applies (`"arch22"` for `--arch-version 2201`, `"arch35"` for `--arch-version 3510`). Entries that do not match the build architecture are filtered out at wheel build time so wheels for other architectures do not emit unrelated warnings. Omit to apply to all architectures. |
-| `check_on_import` | No | `boolean` | `true` | Whether to validate this dependency automatically on `import sgl_kernel_npu`. Entries with `false` are skipped on import but still checked by the manual diagnostic command. |
+| `check_on_import` | No | `boolean` | `true` | Whether to validate this dependency automatically on `import sgl_kernel_npu`. Set to `false` to disable automatic import-time validation for an entry. |
 | `warn_if_missing` | No | `boolean` | `true` | Controls behavior when the package is not installed in the Python environment. If `true`, emit a `UserWarning` when missing or mismatched; if `false`, stay silent when missing and warn only when an installed version violates `spec`. |
 | `description` | No | `string` | `""` | Human-readable detail printed under the package entry in the warning message (e.g., affected operators and recommended installation/upgrade guidance). |
 | `urls` | No | `object` | `null` | Optional architecture-to-URL string mapping (e.g., `{"aarch64": "...", "x86_64": "..."}`) reserved for external/CI installers of non-PyPI wheels. Validated at build time, but omitted from the wheel's `_build_manifest.json`. |
@@ -62,8 +62,3 @@ Each key under `dependencies` is the Python distribution name queried via `impor
 
 1. **Build time**: `setup.py` resolves `python_deps.json` for the detected CANN release and target architecture, then embeds the filtered rules into `sgl_kernel_npu/_build_manifest.json`.
 2. **Import time**: `import sgl_kernel_npu` validates all entries with `check_on_import: true` via `sgl_kernel_npu._dep_check` and emits a `UserWarning` if any dependency is missing (when `warn_if_missing: true`) or has a version mismatch.
-3. **Manual check**: Run the built-in diagnostic command to inspect all entries (including those with `check_on_import: false`):
-
-```bash
-python3 -m sgl_kernel_npu._dep_check
-```
