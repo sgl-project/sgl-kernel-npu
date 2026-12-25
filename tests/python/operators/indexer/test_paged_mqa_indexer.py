@@ -68,6 +68,106 @@ def test_prepare_and_restore(block_size):
     assert data[:, -1].tolist() == [0, 0, -1]
 
 
+@pytest.mark.parametrize("block_size", [8, 16])
+@pytest.mark.parametrize("impl", ["auto", "triton", "tilelang"])
+def test_restore_mqa_indices_aligned_and_replay(block_size, impl):
+    from sgl_kernel_npu.operators.indexer import restore_mqa_indices
+
+    if impl == "tilelang":
+        from sgl_kernel_npu.operators.utils.tilelang_utils import tilelang_available
+
+        if not tilelang_available():
+            pytest.skip("requires TileLang-Ascend on arch35")
+
+    b = block_size
+    candidates = torch.tensor(
+        [[9, 7, -1, 2147483647, 2, 5, 0, 4]], dtype=torch.int32, device="npu"
+    )
+    backing = torch.full((1, 16), 77, dtype=torch.int32, device="npu")
+    ids = backing[:, :8]
+    # Warm up before graph capture so JIT compilation stays outside capture.
+    ids.copy_(torch.tensor([[0, 1, b, 2 * b, -1, 8 * b, 7 * b, 3 * b]]))
+    restore_mqa_indices(ids, candidates, b, impl=impl)
+    torch.npu.synchronize()
+
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        out = restore_mqa_indices(ids, candidates, b, impl=impl)
+
+    for first_block in (4, 11):
+        candidates[0, 0] = first_block
+        raw = torch.tensor(
+            [[0, 1, b, 2 * b, -1, 8 * b, 7 * b, 3 * b]],
+            dtype=torch.int32,
+            device="npu",
+        )
+        ids.copy_(raw)
+        graph.replay()
+        expected = restore_mqa_indices(raw.clone(), candidates, b, impl="torch_native")
+        assert out.data_ptr() == ids.data_ptr()
+        torch.testing.assert_close(out, expected, rtol=0, atol=0)
+        assert backing[:, 8:].tolist() == [[77] * 8]
+
+
+@pytest.mark.extra_checks
+def test_restore_mqa_indices_tilelang_validation_and_fallback(monkeypatch):
+    from sgl_kernel_npu.operators.indexer import restore_mqa_indices
+
+    unaligned_blocks = torch.tensor([[2, 5, 9]], dtype=torch.int32, device="npu")
+    unaligned_ids = torch.tensor([[0, 8, 16]], dtype=torch.int32, device="npu")
+    # auto falls back to Triton cleanly on unaligned strides.
+    expected = restore_mqa_indices(
+        unaligned_ids.clone(), unaligned_blocks, 8, impl="torch_native"
+    )
+    torch.testing.assert_close(
+        restore_mqa_indices(unaligned_ids.clone(), unaligned_blocks, 8, impl="auto"),
+        expected,
+        rtol=0,
+        atol=0,
+    )
+    # Explicit tilelang rejects unaligned strides or disabled TileLang.
+    with pytest.raises((ValueError, RuntimeError)):
+        restore_mqa_indices(unaligned_ids.clone(), unaligned_blocks, 8, impl="tilelang")
+
+    monkeypatch.setenv("SGL_NPU_DISABLE_TILELANG", "1")
+    aligned_blocks = torch.arange(8, dtype=torch.int32, device="npu").unsqueeze(0)
+    aligned_ids = torch.arange(8, dtype=torch.int32, device="npu").unsqueeze(0)
+    with pytest.raises(RuntimeError):
+        restore_mqa_indices(aligned_ids.clone(), aligned_blocks, 8, impl="tilelang")
+    torch.testing.assert_close(
+        restore_mqa_indices(aligned_ids.clone(), aligned_blocks, 8, impl="auto"),
+        restore_mqa_indices(aligned_ids.clone(), aligned_blocks, 8, impl="torch_native"),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.parametrize("block_size", [8, 16])
+@pytest.mark.parametrize("rows,topk_tokens,topk_blocks", [(0, 8, 8), (32, 2048, 1024)])
+def test_restore_mqa_indices_tilelang_shapes(block_size, rows, topk_tokens, topk_blocks):
+    from sgl_kernel_npu.operators.indexer import restore_mqa_indices
+    from sgl_kernel_npu.operators.utils.tilelang_utils import tilelang_available
+
+    if not tilelang_available():
+        pytest.skip("requires TileLang-Ascend on arch35")
+
+    blocks = torch.randint(
+        0, 16384, (rows, topk_blocks), dtype=torch.int32, device="npu"
+    )
+    if rows:
+        blocks[:, -1] = 2147483647
+    ids = torch.randint(
+        -2,
+        topk_blocks * block_size + 4,
+        (rows, topk_tokens),
+        dtype=torch.int32,
+        device="npu",
+    )
+    expected = restore_mqa_indices(ids.clone(), blocks, block_size, impl="torch_native")
+    actual = restore_mqa_indices(ids.clone(), blocks, block_size, impl="tilelang")
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 @pytest.mark.extra_checks
 def test_paged_mqa_replay_with_empty_requests():
     from sgl_kernel_npu.operators.indexer import prepare_paged_mqa_rows
