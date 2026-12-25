@@ -9,7 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.performance import check_performance
 
 BLOCK = 128
@@ -139,6 +139,44 @@ def test_packed(batch, q_heads, seq_lens):
         packed=True,
         perf=True,
     )
+
+
+def test_packed_graph_replay_mixed_lengths():
+    from sgl_kernel_npu.operators.indexer import flash_decode_bnsd_with_topk_idx
+
+    groups = [
+        (1,) * 8,
+        tuple(range(2041, 2049)),
+        tuple(range(2042, 2050)),
+        tuple(range(3493, 3501)),
+    ]
+    lengths = tuple(length for group in groups for length in group)
+    kwargs = build_inputs(
+        batch=4, q_heads=8, seq_lens=lengths, max_seqlen=6144, packed=True
+    )
+    kwargs.update(
+        score_blocks_per_chunk=8,
+        score_max_chunks=64,
+        runtime_score_short_max_blocks=256,
+        runtime_score_short_chunks=16,
+        sanitize_page_ids=True,
+    )
+    execute = check_accuracy(flash_decode_bnsd_with_topk_idx, kwargs=kwargs)
+    execute()
+    torch.npu.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        _, actual = execute()
+
+    for ordering in (groups, groups[::-1]):
+        current = [length for group in ordering for length in group]
+        kwargs["seq_lens"].copy_(torch.tensor(current, dtype=torch.int32))
+        graph.replay()
+        if execute.accuracy_checked:
+            _, expected = flash_decode_bnsd_with_topk_idx(
+                **kwargs, impl=execute.impl_ref
+            )
+            assert_accuracy(actual, expected)
 
 
 @pytest.mark.extra_checks
