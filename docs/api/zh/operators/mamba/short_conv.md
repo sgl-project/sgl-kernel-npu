@@ -9,7 +9,7 @@
 
 ## 签名
 
-`auto` → `triton`.
+`auto` → `triton`。
 
 ```python
 from sgl_kernel_npu.operators.mamba import short_conv
@@ -20,25 +20,25 @@ def short_conv(conv_input, weight, dilation, *, single_token=False, impl="auto")
 
 ## 说明
 
-PLE 深度卷积：输入为 [B,10240,9+W]，W=1..4，权重为 [10240,1,4]，两者使用相同 BF16/FP16 类型。dilation 必须为 3。输出连续 [B,W,10240]；single_token=True 只允许 W=1，输出 [B,10240]。状态更新和 SiLU 由框架负责。
+通用膨胀深度一维短卷积：输入为 `[B, C, (K-1)*dilation + W]`（`C >= 1`、`W >= 1`），权重为 `[C, 1, K]`（`K >= 1`），两者使用相同 BF16/FP16 类型；`dilation` 为正整数。输出连续 `[B, W, C]`；`single_token=True` 要求 `W == 1`，输出 `[B, C]`。状态更新和 SiLU 由框架负责。
 
-所有张量位于同一 NPU，输入不修改；零行返回空输出。
+所有张量位于同一 NPU，输入不修改；零 batch 返回空输出。
 
-`out[b,t,c] = sum_j conv_input[b,c,t+3*j] * weight[c,0,j]`，j=0..3。乘积在 FP32 中累加，最后转换为输入类型。
+`out[b, t, c] = sum_j conv_input[b, c, t + dilation * j] * weight[c, 0, j]`，`j = 0..K-1`。乘积在 FP32 中累加，最后转换为输入类型。
 
 ## 参数与返回值
 
 | 参数 | 类型 | 形状 / 类型 | 默认值 | 约束 |
 | --- | --- | --- | --- | --- |
-| `conv_input` | Tensor | [B,10240,9+W], BF16/FP16 | required | 连续 NPU 张量；W=1..4。 |
-| `weight` | Tensor | [10240,1,4], conv_input.dtype | required | 同设备连续张量。 |
-| `dilation` | int | — | required | 必须为 3。 |
-| `single_token` | bool | — | False | 仅 W=1；去掉 token 维。 |
-| `impl` | str | — | "auto" | 仅关键字参数：auto、triton、torch_native。 |
+| `conv_input` | Tensor | [B, C, (K-1)*dilation + W], BF16/FP16 | required | 连续 NPU 张量；`C >= 1`、`W >= 1`。 |
+| `weight` | Tensor | [C, 1, K], `conv_input.dtype` | required | 同设备连续张量；`K >= 1`。 |
+| `dilation` | int | — | required | 正整数（`>= 1`）。 |
+| `single_token` | bool | — | False | 仅 `W == 1`；去掉 token 维。 |
+| `impl` | str | — | "auto" | 仅关键字参数：`auto`、`triton`、`torch_native`。 |
 
 | 返回值 | 类型 | 形状 | 类型 | 设备 / 布局 |
 | --- | --- | --- | --- | --- |
-| `output` | Tensor | [B,W,10240] or [B,10240] | conv_input.dtype | 输入设备；新分配的连续张量。 |
+| `output` | Tensor | `[B, W, C]` 或 `[B, C]` | `conv_input.dtype` | 输入设备；新分配的连续张量。 |
 
 ## triton
 
@@ -55,7 +55,7 @@ import torch
 import torch_npu
 from sgl_kernel_npu.operators.mamba import short_conv
 
-x = torch.randn(1, 10240, 13, device="npu", dtype=torch.bfloat16)
-w = torch.randn(10240, 1, 4, device="npu", dtype=x.dtype)
+x = torch.randn(1, 8192, 13, device="npu", dtype=torch.bfloat16)
+w = torch.randn(8192, 1, 4, device="npu", dtype=x.dtype)
 y = short_conv(x, w, 3, impl="auto")
 ```

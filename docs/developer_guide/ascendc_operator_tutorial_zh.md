@@ -45,7 +45,7 @@ sgl_register_operator(
 )
 ```
 
-- `EXECUTION_UNIT` 选择执行单元：`AICORE`、`AICPU` 或 `HOST`。
+- ELU 使用 `EXECUTION_UNIT AICORE`。`AICORE`、`AICPU`、`HOST` 和 `CCE` 各自接受的字段见 [`csrc` 算子的 CMake 声明](csrc_operator_cmake_zh.md)。
 - `CANN_OP_TYPE` 是 GE 与生成的 ACLNN 接口使用的算子类型（`SglElu` 会生成
   `aclnnSglElu*` 和 `aclnn_sgl_elu.h`）。
 - `SUPPORTED_ARCHS` 将算子限定为真正验证过的架构。`2201` 对应

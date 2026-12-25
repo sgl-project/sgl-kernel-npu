@@ -10,7 +10,7 @@
 The Ascend C Kernel is declared for arch22 only, so `ascendc` is not available on
 arch35. `auto` is an alias of `ascendc`, not a separate implementation, and does
 not fall back when the Ascend C operator is missing. Install a wheel built for the matching
-architecture with `--ops elu`; see [build instructions](../../../../../python/sgl_kernel_npu/README.md).
+architecture with `--ops elu`; see [build instructions](../../../../build.md).
 
 ## Signature
 

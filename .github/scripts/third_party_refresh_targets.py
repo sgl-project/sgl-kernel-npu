@@ -1,0 +1,162 @@
+"""Choose Release targets from a push, without importing either revision's builders."""
+
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+from functools import cache
+from itertools import product
+from zipfile import ZipFile
+
+from third_party_activation import api, latest
+from third_party_cache_workflow import output
+
+SHARED = {
+    "python/sgl_kernel_npu/build_tools/cann.py",
+    "python/sgl_kernel_npu/build_tools/third_party.py",
+    "scripts/third_party_ci_cache.py",
+    ".github/scripts/third_party_cache_workflow.py",
+    ".github/workflows/build_and_release.yml",
+    ".github/workflows/third-party-refresh-target.yml",
+    "scripts/npu_ci_install_dependency.sh",
+    ".github/scripts/release_kernel.sh",
+}
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def profiles(ref):
+    # Compare effective per-architecture inputs, including deleted units and
+    # additional_builds. Only the actual container can decide exact cache hits.
+    inputs = {}
+    paths = git("ls-tree", "-rz", "--name-only", ref, "--", "third_party/profiles")
+    for raw in paths.split(b"\0"):
+        path = os.fsdecode(raw)
+        match = re.fullmatch(
+            r"third_party/profiles/cann-(\d+\.\d+\.\d+)/([^/]+)\.json", path
+        )
+        if not match:
+            continue
+        sdk, stem = match.groups()
+        base = json.loads(git("cat-file", "blob", f"{ref}:{path}"))
+        base.pop("_comment", None)
+        overrides = base.pop("additional_builds", [])
+        for extra in [{}, *overrides]:
+            unit = {**base, **extra}
+            for board, arch in (("a3", "arch22"), ("950", "arch35")):
+                ops = unit["ops"].get(arch)
+                if ops:
+                    # Recipes uses insertion order to build its kernel list.
+                    entry = (
+                        unit.get("builder", stem),
+                        json.dumps({**unit, "ops": ops}),
+                    )
+                    inputs.setdefault((sdk, board), []).append(entry)
+    return inputs
+
+
+def affected(names, before, after):
+    if not names or not before or before == "0" * 40:
+        return names
+    if not all(re.fullmatch("[0-9a-f]{40}", ref) for ref in (before, after)):
+        raise ValueError("Expected two Git commit IDs")
+    try:
+        git("cat-file", "-e", before + "^{commit}")
+    except subprocess.CalledProcessError:
+        print("::warning::Previous revision unavailable. Checking all enabled targets.")
+        return names
+    raw = git(
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        before,
+        after,
+        "--",
+    )
+    changed = set(map(os.fsdecode, raw.split(b"\0")))
+    if SHARED & changed:
+        return names
+    selected = set()
+    if any(path.startswith("third_party/") for path in changed):
+        old, new = profiles(before), profiles(after)
+        for name in names:
+            target = tuple(name.split("-")[:2])
+            units = new.get(target, [])
+            if old.get(target, []) != units or any(
+                f"third_party/{builder}/build.py" in changed for builder, _ in units
+            ):
+                selected.add(name)
+    return sorted(selected)
+
+
+def targets(matrix):
+    versions = {
+        entry["cann_version"]: entry["image_version"]
+        for entry in matrix["include"]
+        if "image_version" in entry
+    }
+    return {
+        f"{sdk}-{board}-{host}": dict(
+            target=f"{sdk}-{board}-{host}",
+            cann=sdk,
+            device=board,
+            host=host,
+            image_version=versions[sdk],
+        )
+        for sdk, board, host in product(
+            matrix["cann_version"], matrix["npu_hardware"], matrix["arch"]
+        )
+    }
+
+
+@cache
+def available_bundles():
+    """List only this cache family on main, once per planning job."""
+    prefix = "sgl-ci-tp-bundle-v3-"
+    keys = set()
+    page = 1
+    while True:
+        entries = api(
+            f"actions/caches?ref=refs/heads/main&key={prefix}&per_page=100&page={page}"
+        )["actions_caches"]
+        keys.update(entry["key"].removeprefix(prefix) for entry in entries)
+        if len(entries) < 100:
+            return keys
+        page += 1
+
+
+def needs_repair(name):
+    previous = latest(name)
+    if not previous:
+        return True
+    # A manifest can outlive its bundles. Read only the small verified JSON.
+    _, artifact_id = previous
+    archive = api(f"actions/artifacts/{artifact_id}/zip", binary=True)
+    with ZipFile(io.BytesIO(archive)) as zf:
+        keys = json.loads(zf.read("artifacts.json")).get("bundle_keys")
+    return not keys or not available_bundles().issuperset(keys)
+
+
+def main():
+    available = targets(json.load(sys.stdin))
+    selected = affected(
+        sorted(available), os.getenv("EVENT_BEFORE"), os.getenv("EVENT_AFTER", "")
+    )
+    # Also bootstrap on the first main push after opting in, even if the
+    # change is unrelated. Do not start compiler jobs for healthy targets.
+    rows = [
+        row for name, row in available.items() if name in selected or needs_repair(name)
+    ]
+    output("matrix", json.dumps({"include": rows}))
+    output("has_targets", "true" if rows else "false")
+
+
+if __name__ == "__main__":
+    main()

@@ -7,11 +7,10 @@
 | 目的 | 当前入口 |
 |---|---|
 | 贡献流程与双语 API 结构 | [贡献指南](<../../../../docs/developer_guide/contribution_guide_zh.md>) |
-| 构建选项、包安装 | [构建安装说明](<../../../../python/sgl_kernel_npu/README.md>)、[根 setup.py](<../../../../setup.py>) |
+| 构建选项、包安装 | [构建安装说明](<../../../../docs/build_zh.md>)、[根 setup.py](<../../../../setup.py>) |
 | 注册和架构选择 | [registry](<../../../../python/sgl_kernel_npu/sgl_kernel_npu/operators/utils/registry.py>), [generation](<../../../../python/sgl_kernel_npu/sgl_kernel_npu/operators/utils/generation.py>) |
 | 测试 CLI、精度、性能约定 | [测试说明](<../../../../tests/python/README.md>)、[测试工具目录](<../../../../tests/python/utils>) |
 | 审查准则 | [PR review Skill](<../../pr-review/SKILL.md>) |
-| 旧代码背景 | [Legacy 指南](<../../../../docs/developer_guide/contribution_guide_legacy.md>)，其中集中式绑定和 unittest 描述不作为新贡献模板 |
 
 ## SFA 的完整链路
 

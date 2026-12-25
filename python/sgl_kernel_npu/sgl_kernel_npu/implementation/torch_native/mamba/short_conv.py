@@ -5,7 +5,8 @@ import torch.nn.functional as F
 
 def short_conv(conv_input, weight, dilation, *, single_token=False):
     batch, channels, time = conv_input.shape
-    width = time - 9
+    state_len = (weight.shape[2] - 1) * dilation
+    width = time - state_len
     if batch == 0:
         return conv_input.new_empty(
             (0, channels) if single_token else (0, width, channels)

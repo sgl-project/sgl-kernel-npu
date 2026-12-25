@@ -21,6 +21,7 @@ def chunk_kda_fwd(
     state_v_first=False, output_final_state=True,
     output_gk=False, output_w=False, output_u=False,
     output_qg=False, output_kg=False, output_v_new=False, output_h=False,
+    total_chunks=None,
     impl="auto",
 ):
     ...
@@ -52,6 +53,7 @@ Compute the fused Kimi Delta Attention (KDA) prefill pipeline with per-channel r
 | state_v_first | bool | scalar | Default False. Select [V,K] instead of [K,V] for initial/final/chunk state presentations. |
 | output_final_state | bool | scalar | Default True. Return final state in tuple slot 1. |
 | output_gk / output_w / output_u / output_qg / output_kg / output_v_new / output_h | bool | scalar | Each defaults to False; omitted outputs occupy None slots, without changing tuple length. |
+| total_chunks | int / None | scalar >= ceil(T / chunk_size) | Optional CPU-precomputed total chunk count. When supplied with cu_seqlens, skips the per-call cu_seqlens D2H sync (caller is responsible for matching cu_seqlens). Without cu_seqlens, must equal ceil(T / chunk_size). |
 | impl | str | auto / ascendc / torch_native | Keyword-only; default auto selects ascendc. |
 
 ## Returns
