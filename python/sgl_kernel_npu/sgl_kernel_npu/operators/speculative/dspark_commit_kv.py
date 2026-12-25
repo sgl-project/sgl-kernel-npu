@@ -92,3 +92,6 @@ def dspark_commit_kv(
     return get_impl_by_name(_OP, impl)(
         x, weight, weight_scale, gamma, cos, sin, slots, caches, eps
     )
+
+
+dspark_commit_kv.supports_shared_rope = True
