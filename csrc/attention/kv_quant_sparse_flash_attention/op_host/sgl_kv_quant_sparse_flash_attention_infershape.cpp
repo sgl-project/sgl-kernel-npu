@@ -28,6 +28,7 @@ using namespace ge;
 namespace ops {
 constexpr size_t QUERY_INPUT_INDEX = 0;
 constexpr size_t KEY_INPUT_INDEX = 1;
+constexpr size_t QUERY_ROPE_INPUT_INDEX = 9;
 constexpr uint32_t LAYOUT_QUERY_ATTR_INDEX = 4;
 constexpr uint32_t LAYOUT_KV_ATTR_INDEX = 5;
 constexpr uint32_t ROPE_HEAD_DIM_ATTR_INDEX = 12;
@@ -69,7 +70,7 @@ ge::graphStatus InferShapeSglKvQuantSparseFlashAttention(gert::InferShapeContext
     std::string inputLayoutKvPtrStr = std::string(inputLayoutKvPtr);
     const auto *ropeDim = attrs->GetAttrPointer<int64_t>(ROPE_HEAD_DIM_ATTR_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, ropeDim);
-    const int64_t ropeHeadDim = *ropeDim;
+    const int64_t ropeHeadDim = context->GetOptionalInputShape(QUERY_ROPE_INPUT_INDEX) ? 0 : *ropeDim;
     const bool *lse_flag = attrs->GetAttrPointer<bool>(RETURN_SOFTMAX_LSE_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, lse_flag);
     bool return_softmax_lse = (lse_flag != nullptr) ? *lse_flag : false;

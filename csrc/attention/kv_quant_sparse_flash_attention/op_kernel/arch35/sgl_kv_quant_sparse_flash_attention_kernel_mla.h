@@ -41,7 +41,7 @@ public:
     ARGS_TRAITS;
 
     __aicore__ inline SglKvQuantSparseFlashAttentionMla(){};
-    __aicore__ inline void Init(__gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *value,
+    __aicore__ inline void Init(__gm__ uint8_t *query, __gm__ uint8_t *queryRope, __gm__ uint8_t *key, __gm__ uint8_t *value,
                                 __gm__ uint8_t *sparseIndices, __gm__ uint8_t* keyScale,
                                 __gm__ uint8_t* valueScale, __gm__ uint8_t *blockTable,
                                 __gm__ uint8_t *actualSeqLengthsQ, __gm__ uint8_t *actualSeqLengths,
@@ -114,7 +114,7 @@ private:
 
 template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SglKvQuantSparseFlashAttentionMla<CubeBlockType, VecBlockType>::Init(
-    __gm__ uint8_t *query,
+    __gm__ uint8_t *query, __gm__ uint8_t *queryRope,
     __gm__ uint8_t *key, __gm__ uint8_t *value,
     __gm__ uint8_t *sparseIndices, __gm__ uint8_t* keyScale,
     __gm__ uint8_t* valueScale, __gm__ uint8_t *blockTable, __gm__ uint8_t *actualSeqLengthsQ,
@@ -161,7 +161,7 @@ __aicore__ inline void SglKvQuantSparseFlashAttentionMla<CubeBlockType, VecBlock
     // Both cores must use the effective dimension before assigning buffer offsets.
     InitMMResBufL1();
     if ASCEND_IS_AIC {
-        cubeBlock.InitCubeBlock(pipe, &l1BufferManager, query, NO_ROPE ? 512 : 576);
+        cubeBlock.InitCubeBlock(pipe, &l1BufferManager, query, queryRope, NO_ROPE ? 512 : 576);
     }
     this->InitGlobalBuffer(query, key, value, sparseIndices, blockTable, actualSeqLengthsQ, actualSeqLengths,
         workspace, tiling, tPipe); // gm设置
