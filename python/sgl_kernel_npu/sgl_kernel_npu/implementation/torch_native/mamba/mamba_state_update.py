@@ -12,23 +12,23 @@ def move_intermediate_cache(
     track_indices_tensor=None,
     track_steps_tensor=None,
 ):
-    assert len(dst_indices_tensor) == len(last_steps_tensor), (
-        "Destination indices lengths must match"
-    )
-    assert len(src_indices_tensor) == len(last_steps_tensor), (
-        "Source indices lengths must match"
-    )
+    assert len(dst_indices_tensor) == len(
+        last_steps_tensor
+    ), "Destination indices lengths must match"
+    assert len(src_indices_tensor) == len(
+        last_steps_tensor
+    ), "Source indices lengths must match"
     if (track_indices_tensor is None) != (track_steps_tensor is None):
         raise ValueError(
             "track_indices_tensor and track_steps_tensor must both be provided or both be None"
         )
     if track_indices_tensor is not None:
-        assert len(track_indices_tensor) == len(last_steps_tensor), (
-            "Track indices lengths must match"
-        )
-        assert len(track_steps_tensor) == len(last_steps_tensor), (
-            "Track steps lengths must match"
-        )
+        assert len(track_indices_tensor) == len(
+            last_steps_tensor
+        ), "Track indices lengths must match"
+        assert len(track_steps_tensor) == len(
+            last_steps_tensor
+        ), "Track steps lengths must match"
     valid = last_steps_tensor >= 0
     dst = dst_indices_tensor[valid].long()
     src = src_indices_tensor[valid].long()
@@ -57,12 +57,12 @@ def move_intermediate_cache_kda(
     last_steps_tensor,
     h_block_size=1,
 ):
-    assert len(dst_indices_tensor) == len(last_steps_tensor), (
-        "Destination indices lengths must match"
-    )
-    assert len(src_indices_tensor) == len(last_steps_tensor), (
-        "Source indices lengths must match"
-    )
+    assert len(dst_indices_tensor) == len(
+        last_steps_tensor
+    ), "Destination indices lengths must match"
+    assert len(src_indices_tensor) == len(
+        last_steps_tensor
+    ), "Source indices lengths must match"
     valid = last_steps_tensor >= 0
     ssm_states[:, dst_indices_tensor[valid].long()] = intermediate_state_cache[
         :, src_indices_tensor[valid].long(), last_steps_tensor[valid].long()

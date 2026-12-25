@@ -213,23 +213,23 @@ def move_intermediate_cache(
         int(ssm_states.stride()[0]),
         int(ssm_states.stride()[1]),
     )
-    assert len(dst_indices_tensor) == len(last_steps_tensor), (
-        "Destination indices lengths must match"
-    )
-    assert len(src_indices_tensor) == len(last_steps_tensor), (
-        "Source indices lengths must match"
-    )
+    assert len(dst_indices_tensor) == len(
+        last_steps_tensor
+    ), "Destination indices lengths must match"
+    assert len(src_indices_tensor) == len(
+        last_steps_tensor
+    ), "Source indices lengths must match"
     if (track_indices_tensor is None) != (track_steps_tensor is None):
         raise ValueError(
             "track_indices_tensor and track_steps_tensor must both be provided or both be None"
         )
     if track_indices_tensor is not None:
-        assert len(track_indices_tensor) == len(last_steps_tensor), (
-            "Track indices lengths must match"
-        )
-        assert len(track_steps_tensor) == len(last_steps_tensor), (
-            "Track steps lengths must match"
-        )
+        assert len(track_indices_tensor) == len(
+            last_steps_tensor
+        ), "Track indices lengths must match"
+        assert len(track_steps_tensor) == len(
+            last_steps_tensor
+        ), "Track steps lengths must match"
 
     num_requests = len(dst_indices_tensor)
     if num_requests == 0 or L == 0:
@@ -403,12 +403,12 @@ def move_intermediate_cache_kda(
         int(dst_strides[3]),
         int(dst_strides[4]),
     )
-    assert len(dst_indices_tensor) == len(last_steps_tensor), (
-        "Destination indices lengths must match"
-    )
-    assert len(src_indices_tensor) == len(last_steps_tensor), (
-        "Source indices lengths must match"
-    )
+    assert len(dst_indices_tensor) == len(
+        last_steps_tensor
+    ), "Destination indices lengths must match"
+    assert len(src_indices_tensor) == len(
+        last_steps_tensor
+    ), "Source indices lengths must match"
 
     if len(dst_indices_tensor) == 0:
         return ssm_states
