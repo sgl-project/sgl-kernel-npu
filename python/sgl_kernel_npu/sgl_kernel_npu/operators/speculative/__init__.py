@@ -1,4 +1,5 @@
 from .build_ragged_verify_window import build_ragged_verify_window_triton
+from .build_ring_commit_inject_layout import build_ring_commit_inject_layout_triton
 from .build_tree import build_tree
 from .chain_speculative_sampling import chain_speculative_sampling
 from .reconstruct_indices_from_tree_mask import reconstruct_indices_from_tree_mask
@@ -8,6 +9,7 @@ from .verify_tree_greedy import verify_tree_greedy
 
 __all__ = [
     "build_ragged_verify_window_triton",
+    "build_ring_commit_inject_layout_triton",
     "build_tree",
     "chain_speculative_sampling",
     "reconstruct_indices_from_tree_mask",
