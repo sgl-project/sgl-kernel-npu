@@ -127,7 +127,7 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ needs.locate-third-party-cache.outputs.run_id }}
           artifact-ids: ${{ needs.locate-third-party-cache.outputs.bundles_artifact_id }}
-          path: .third-party-ci
+          path: .third-party-ci/bundles
           merge-multiple: true
         continue-on-error: true
       - name: Verify downloaded third-party bundles

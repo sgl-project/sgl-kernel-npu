@@ -59,7 +59,7 @@ runs:
         run-id: ${{ steps.previous.outputs.run_id }}
         artifact-ids: ${{ steps.previous.outputs.bundles_artifact_id }}
         merge-multiple: true
-        path: .third-party-ci
+        path: .third-party-ci/bundles
     - name: Read back the candidate manifest
       if: inputs.candidate != ''
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
