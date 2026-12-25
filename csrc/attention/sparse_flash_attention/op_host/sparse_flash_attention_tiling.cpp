@@ -2040,15 +2040,15 @@ static ge::graphStatus TilingSglSparseFlashAttention(gert::TilingContext *contex
     tilingData.SaveToBuffer(raw->GetData(), tilingSize);
     raw->SetDataSize(tilingSize);
     context->SetBlockDim(tiling.GetBlockDim());
-    // Only arch35 packed FP8 has specialized device entries. A group of
-    // 128 heads always uses two Cube cores, including causal attention.
+    // Match the TND paged V template selected by GenTilingKey. The two
+    // entries in each pair differ only in whether the head group is split.
     uint64_t key = 0;
-    if (info.isA5 && info.inputKvType == ge::DT_UINT8) {
-        if (info.gSize > 64) {
-            key = 1;
-        } else if (info.sparseMode == 3 && !info.returnSoftmaxLse) {
-            key = 2;
-        }
+    const uint64_t split = info.gSize > 64;
+    if (info.isA5 && info.inputKvType == ge::DT_UINT8 && info.sparseMode == 3) {
+        key = (info.returnSoftmaxLse ? 5 : 3) + split;
+    } else if (info.isA5 && tiling.GetTilingKey() ==
+                                GET_TPL_TILING_KEY(0U, 1U, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, V_TEMPLATE, split)) {
+        key = 1 + split;
     }
     context->SetTilingKey(key);
     platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());

@@ -248,6 +248,32 @@ def test_sparse_flash_attention_grouped_heads(dtype):
     check_accuracy(sparse_flash_attention, kwargs=data, standard=_STANDARD)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+def test_sparse_flash_attention_dcp_verify_split_heads(dtype):
+    """DCP verify expands each query into its own row, including the 128-head split."""
+    from sgl_kernel_npu.operators.attention import sparse_flash_attention
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation != Generation.ARCH35:
+        pytest.skip("The split-head TND entry is specific to Ascend 950")
+    data = generate_data(
+        dtype,
+        heads=128,
+        tokens=8,
+        kv_len=512,
+        selected=257,
+        capacity=2048,
+        return_softmax_lse=True,
+    )
+    data["actual_seq_lengths_query"] = torch.arange(
+        1, 9, device="npu", dtype=torch.int32
+    )
+    data["actual_seq_lengths_kv"] = data["actual_seq_lengths_kv"].repeat(8)
+    data["block_table"] = data["block_table"].repeat(8, 1)
+    data["sparse_indices"][0, 0, 1:].fill_(-1)
+    check_accuracy(sparse_flash_attention, kwargs=data, standard=_STANDARD)
+
+
 @pytest.mark.parametrize("heads", [16, 32, 64, 128])
 def test_sparse_flash_attention_cce_backend(heads):
     """Raw CCE backend vs the ascendc baseline under the fixed DSA contract.

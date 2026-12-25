@@ -127,7 +127,7 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>:
     if ASCEND_IS_AIC {
         tPipe = pipe;
         this->queryGm.gmTensor.SetGlobalBuffer((__gm__ Q_T *)query);
-        combinedQ = std::is_same_v<DTYPE_KEY, uint8_t> && queryRope == nullptr;
+        combinedQ = IsPackedCausal<TEMPLATE_MODE> && queryRope == nullptr;
         if (!combinedQ) {
             this->queryRopeGm.gmTensor.SetGlobalBuffer((__gm__ Q_T *)queryRope);
         }
@@ -240,8 +240,7 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>:
 
     inputRightBuf.WaitCrossCore();
     // Causal FP8 tiles arrive in L1 already in NZ order.
-    if (!std::is_same_v<DTYPE_KEY, uint8_t> ||
-        (TEMPLATE_MODE != SFATemplateMode::PACKED_CAUSAL_OUTPUT && constInfo.sparseMode != 3)) {
+    if constexpr (!IsPackedCausal<TEMPLATE_MODE>) {
         SetFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
         WaitFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
         LocalTensor<Q_T> dst = inputRightBuf.GetTensor<Q_T>();

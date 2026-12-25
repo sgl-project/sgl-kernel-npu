@@ -151,10 +151,6 @@ public:
     __aicore__ inline void ProcessVec2(mm2ResPos &bmm2ResBuf, RunInfo &runInfo, ConstInfo &constInfo);
 
 private:
-    __aicore__ inline bool UsesCausalKv(const ConstInfo &info) const
-    {
-        return kCausalOutput || (kPackedKv && info.sparseMode == 3);
-    }
     __aicore__ inline void ProcessSparseKv(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &outputL1,
                                            Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> &v0ResGm,
                                            const RunInfo &runInfo, ConstInfo &constInfo, int32_t startPos);
@@ -614,7 +610,7 @@ __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::CopyOutKvUb2Gm(
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::CalSparseCalSize(const RunInfo &runInfo, ConstInfo &constInfo)
 {
-    if (IS_SPLIT_G && !UsesCausalKv(constInfo)) {
+    if constexpr (IS_SPLIT_G && !IsPackedCausal<TEMPLATE_MODE>) {
         uint32_t aicIdx = constInfo.aivIdx >> 1U;
         uint32_t v0S2SizeFirstCore = CeilDiv(runInfo.s2RealSize, 2);
         uint32_t v0S2SizeSecondCore = runInfo.s2RealSize - v0S2SizeFirstCore;
@@ -639,7 +635,7 @@ __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::CalSparseCalSize(const R
     } else {
         // Align the second start to a whole DMA tile when both vectors have work.
         const uint32_t n = runInfo.s2RealSize;
-        const uint32_t split = UsesCausalKv(constInfo) && n > 16 ? ((n + 31) / 32) * 16 : ((n + 3) / 4) * 2;
+        const uint32_t split = IsPackedCausal<TEMPLATE_MODE> && n > 16 ? ((n + 31) / 32) * 16 : ((n + 3) / 4) * 2;
         const uint32_t mid = split < n ? split : n;
         sparseS2Start = GetSubBlockIdx() == 0 ? 0 : mid;
         sparseS2End = GetSubBlockIdx() == 0 ? mid : n;
@@ -657,12 +653,12 @@ SFAVectorService<TEMPLATE_ARGS>::ProcessVec0(Buffer<BufferType::L1, SyncType::CR
 
     CalSparseCalSize(runInfo, constInfo);
     ProcessSparseKv(outputL1, v0ResGm, runInfo, constInfo, startPos);
-    if (IS_SPLIT_G && !UsesCausalKv(constInfo)) {
+    if constexpr (IS_SPLIT_G && !IsPackedCausal<TEMPLATE_MODE>) {
         CrossCoreSetFlag<0, PIPE_MTE3>(15);
         CrossCoreWaitFlag<0, PIPE_MTE3>(15);
     }
     outputL1.SetCrossCore();
-    if (!UsesCausalKv(constInfo)) {
+    if constexpr (!IsPackedCausal<TEMPLATE_MODE>) {
         v0ResGm.SetCrossCore();
     }
 }
@@ -675,11 +671,9 @@ SFAVectorService<TEMPLATE_ARGS>::ProcessSparseKv(Buffer<BufferType::L1, SyncType
     if (sparseCalSize == 0) {
         return;
     }
-    if constexpr (kPackedKv) {
-        if (UsesCausalKv(constInfo)) {
-            ProcessCausalKv(outputL1.GetTensor<Q_T>(), runInfo, constInfo);
-            return;
-        }
+    if constexpr (IsPackedCausal<TEMPLATE_MODE>) {
+        ProcessCausalKv(outputL1.GetTensor<Q_T>(), runInfo, constInfo);
+        return;
     }
     bool meetEnd = false;
     int64_t s2Start = sparseS2Start;
@@ -849,8 +843,8 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     LocalTensor<T> mmRes = bmm2ResBuf.template GetTensor<T>();
 
     WaitFlag<HardEvent::MTE3_V>(mte3ToVAttnOutId);
-    if constexpr (kPackedKv) {
-        if (UsesCausalKv(constInfo) && runInfo.s2LoopLimit == 0) {
+    if constexpr (IsPackedCausal<TEMPLATE_MODE>) {
+        if (runInfo.s2LoopLimit == 0) {
             auto sums = softmaxSumBuf[runInfo.multiCoreIdxMod2].template Get<float>();
             NormalizePackedTile<OUTPUT_T>((__ubuf__ OUTPUT_T *)vec2ResUb.GetPhyAddr(),
                                           (__ubuf__ float *)mmRes.GetPhyAddr(), (__ubuf__ float *)sums.GetPhyAddr(),
@@ -898,7 +892,7 @@ __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::Bmm2DataCopyOut(RunInfo 
     int64_t dSizeAligned64 = (int64_t)dTemplateAlign64;
 
     attenOut.SetAddr(vec2ResUb.address_);
-    if (!UsesCausalKv(constInfo) || runInfo.s2LoopLimit != 0) {
+    if (!IsPackedCausal<TEMPLATE_MODE> || runInfo.s2LoopLimit != 0) {
         Cast(attenOut, vec2ResUb, RoundMode::CAST_ROUND, vec2CalcSize);
     }
     SetFlag<HardEvent::V_MTE3>(vToMte3AttnOutId);
@@ -978,7 +972,7 @@ SFAVectorService<TEMPLATE_ARGS>::CleanOutput(__gm__ uint8_t *attentionOut, __gm_
         this->softmaxMaxGm.SetGlobalBuffer((__gm__ float *)(softmaxMax));
         if (!kCausalOutput && constInfo.needInit == 1) {
             InitOutputSingleCore(constInfo);
-        } else if constexpr (kPackedKv) {
+        } else if constexpr (kCausalOutput) {
             // Only empty TND rows skip the pipeline. The other rows overwrite
             // their entire output, so they need neither a clear nor a barrier.
             const auto &base = tilingData->baseParams;
@@ -1086,11 +1080,12 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     tPipe->InitBuffer(lseBuf, 512);      // lseBuf内存申请512B
     lseUb = this->lseBuf.template Get<float>();
 
-    tPipe->InitBuffer(stage0OutBuf[0], 576 * (kPackedKv ? 17 : 16) * sizeof(KV_T));
-    tPipe->InitBuffer(stage0OutBuf[1], 576 * (kPackedKv ? 17 : 16) * sizeof(KV_T));
+    tPipe->InitBuffer(stage0OutBuf[0], 576 * (IsPackedCausal<TEMPLATE_MODE> ? 17 : 16) * sizeof(KV_T));
+    tPipe->InitBuffer(stage0OutBuf[1], 576 * (IsPackedCausal<TEMPLATE_MODE> ? 17 : 16) * sizeof(KV_T));
     if constexpr (kPackedKv) {
         // The final masked rotary load reads one 256-byte register starting at byte 512.
-        constexpr uint32_t bytes = packedKvStride * 15 + kSfaPackedKvLatentDim + 256;
+        constexpr uint32_t bytes =
+            IsPackedCausal<TEMPLATE_MODE> ? packedKvStride * 15 + kSfaPackedKvLatentDim + 256 : packedKvStride * 16;
         tPipe->InitBuffer(packedKvBuf[0], bytes);
         tPipe->InitBuffer(packedKvBuf[1], bytes);
         packedVToMte3 = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();

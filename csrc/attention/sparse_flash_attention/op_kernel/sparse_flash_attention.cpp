@@ -176,17 +176,29 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
         break
 
 #if (__CCE_AICORE__ == 310)
-    // Distinct entry points avoid fetching both split-G variants on every core.
-    // Keep these keys in sync with TilingSglSparseFlashAttention.
+    // Non-packed TND uses the same V template for both mask modes.
+    // Packed causal attention has its own keys, including split heads.
+    constexpr bool bf16 = !std::is_same_v<DTYPE_KEY, half>;
+    if (TILING_KEY_IS(1)) {
+        SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, V_TEMPLATE, 0, bf16);
+    } else if (TILING_KEY_IS(2)) {
+        SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, V_TEMPLATE, 1, bf16);
+    }
     if constexpr (std::is_same_v<DTYPE_KEY, uint8_t>) {
-        if (TILING_KEY_IS(0)) {
-            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, V_TEMPLATE, 0, true);
-        } else if (TILING_KEY_IS(1)) {
-            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, V_TEMPLATE, 1, true);
-        } else if (TILING_KEY_IS(2)) {
-            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, static_cast<int>(SFATemplateMode::PACKED_CAUSAL_OUTPUT), 0,
-                    true);
+        constexpr auto output = static_cast<int>(SFATemplateMode::PACKED_CAUSAL_OUTPUT);
+        constexpr auto lse = static_cast<int>(SFATemplateMode::PACKED_CAUSAL_LSE);
+        if (TILING_KEY_IS(3)) {
+            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, output, 0, true);
+        } else if (TILING_KEY_IS(4)) {
+            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, output, 1, true);
+        } else if (TILING_KEY_IS(5)) {
+            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, lse, 0, true);
+        } else if (TILING_KEY_IS(6)) {
+            SFA_RUN(1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND, lse, 1, true);
         }
+        return;
+    }
+    if (!TILING_KEY_IS(0)) {
         return;
     }
 #endif

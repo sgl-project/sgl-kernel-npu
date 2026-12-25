@@ -63,7 +63,7 @@ LSE = maximum + log(total)
 | --- | --- | --- |
 | `query` | BF16 `[T, H, 512]` | TND 查询 latent。`H` 为 1～64 或 128。 |
 | `query_rope` | BF16 `[T, H, 64]` 或 `[T, H, 0]` | 查询 RoPE。 |
-| `packed_kv` | INT8 或 UINT8 `[pages, page_size, 1, 656 或 528]` | PA_BSND 打包 KV，只有一个 KV 头。页大小为不超过 1024 的正 16 倍数。 |
+| `packed_kv` | INT8、UINT8 或 FP8 E4M3FN `[pages, page_size, 1, 656 或 528]` | PA_BSND 打包 KV，只有一个 KV 头。页大小为不超过 1024 的正 16 倍数。 |
 | `sparse_indices` | INT32 `[T, 1, K]` | 每个请求中选中的逻辑位置，尾部用 `-1` 填充。 |
 | `block_table` | INT32 `[B, max_pages]` | 从逻辑页映射到物理页。 |
 | `actual_seq_lengths_query` | INT32 `[B]` | 查询长度的累加值，无开头的零。 |
@@ -114,5 +114,16 @@ table = torch.tensor([[0]], dtype=torch.int32, device=device)
 lengths = torch.tensor([1], dtype=torch.int32, device=device)
 out, maximum, total = kv_quant_sparse_flash_attention(
     query, query_rope, packed, indices, table, lengths, lengths, 1 / 24, impl="ascendc"
+)
+```
+
+A5 的 RoPE64 因果注意力可直接传入分开的 query 和 query_rope。
+模式 3 接受 E4M3FN 缓存或其 UINT8 字节视图。关闭统计量后，后两个返回值是空的 FP32 张量。
+
+```python
+out, _, _ = kv_quant_sparse_flash_attention(
+    query, query_rope, packed, indices, table, lengths, lengths, 1 / 24,
+    sparse_mode=3,
+    return_softmax_lse=False,
 )
 ```

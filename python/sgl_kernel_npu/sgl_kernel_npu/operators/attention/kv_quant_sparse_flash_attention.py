@@ -57,6 +57,7 @@ def kv_quant_sparse_flash_attention(
     656-byte KV rows, or [T, H, 0] for 528-byte rows. The latter store
     only the quantized latent followed by four FP32 scales at byte offset 512.
     Ascend C uses int8 on A2/A3 and uint8 carrying E4M3 bytes on A5.
+    Mode 3 also accepts torch.float8_e4m3fn storage on A5.
     Both use [pages, page_size, 1, row_bytes].
     sparse_indices is int32 [T, 1, K] with trailing -1 padding.
     block_table is int32 [B, max_pages]. actual_seq_lengths_query and
