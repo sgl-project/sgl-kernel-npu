@@ -100,6 +100,12 @@ def generate_bias(experts=EXPERTS, *, mode="normal", seed=7):
         return bias
     if mode == "neg_inf":
         return torch.full((experts,), float("-inf"), dtype=torch.float32, device="npu")
+    if mode == "pos_inf":
+        bias = torch.zeros(experts, dtype=torch.float32, device="npu")
+        for idx in (5, 20, 40):
+            if idx < experts:
+                bias[idx] = float("inf")
+        return bias
     if mode == "partial_neg_inf":
         # Fewer finite entries than topk; remaining picks are ids 4..9.
         bias = torch.full((experts,), float("-inf"), dtype=torch.float32, device="npu")
@@ -362,6 +368,82 @@ def test_block_t_boundaries(tokens, experts, topk, expected):
     assert (
         _block_t(tokens, triton.next_power_of_2(experts), triton.next_power_of_2(topk))
         == expected
+    )
+
+
+HYBRID_EDGE_CASES = [
+    # (tokens, experts, routers, topk, dtype, renormalize, mode, bias_mode, padded, extra)
+    (64, 512, 2, 10, torch.bfloat16, True, "normal", "normal", False, False),
+    (128, 512, 2, 4, torch.float32, True, "normal", "normal", False, False),
+    (128, 512, 2, 4, torch.float32, False, "normal", "normal", False, False),
+    (128, 512, 2, 10, torch.float32, True, "normal", "partial_neg_inf", False, False),
+    (128, 512, 2, 10, torch.float32, False, "zero", "zero", False, False),
+    (128, 129, 3, 7, torch.float32, True, "normal", "normal", True, False),
+    (128, 512, 2, 10, torch.float32, True, "normal", "neg_inf", False, True),
+    (128, 512, 2, 10, torch.float32, True, "neg_inf", "zero", False, True),
+    (64, 512, 2, 10, torch.float32, True, "normal", "pos_inf", False, True),
+    (73, 513, 2, 10, torch.bfloat16, False, "normal", "normal", True, True),
+    (64, 128, 2, 128, torch.float32, True, "normal", "partial_neg_inf", False, True),
+    (64, 4096, 1, 4096, torch.float32, True, "normal", "normal", False, True),
+]
+
+
+@pytest.mark.parametrize(
+    "tokens,experts,routers,topk,dtype,renormalize,mode,bias_mode,padded",
+    [
+        pytest.param(
+            tokens,
+            experts,
+            routers,
+            topk,
+            dtype,
+            renormalize,
+            mode,
+            bias_mode,
+            padded,
+            id=(
+                f"t{tokens}-e{experts}-r{routers}-k{topk}-"
+                f"{'bf16' if dtype == torch.bfloat16 else 'fp32'}-"
+                f"{'renorm' if renormalize else 'raw'}-{mode}-{bias_mode}"
+                f"{'-pad' if padded else ''}"
+            ),
+            marks=pytest.mark.extra_checks if extra else (),
+        )
+        for (
+            tokens,
+            experts,
+            routers,
+            topk,
+            dtype,
+            renormalize,
+            mode,
+            bias_mode,
+            padded,
+            extra,
+        ) in HYBRID_EDGE_CASES
+    ],
+)
+def test_hybrid_sort_path_edges(
+    tokens, experts, routers, topk, dtype, renormalize, mode, bias_mode, padded, request
+):
+    """Hybrid argsort + UB-gather path matches reference on boundary shapes."""
+    width = routers * experts
+    logits = generate_logits(
+        tokens, experts=experts, routers=routers, mode=mode, dtype=dtype
+    )
+    if padded:
+        buf = torch.randn(tokens, width + 17, dtype=dtype, device="npu")
+        buf[:, :width] = logits
+        logits = buf[:, :width]
+    bias = generate_bias(experts=experts, mode=bias_mode)
+    scale = generate_scale(experts=experts, mode="nonuniform")
+    from sgl_kernel_npu.operators.moe import multi_router_topk
+
+    run_case(
+        multi_router_topk,
+        (logits, bias, scale, topk, renormalize),
+        request,
+        kwargs=dict(num_routers=routers),
     )
 
 
