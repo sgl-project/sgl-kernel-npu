@@ -42,8 +42,15 @@ def generate_data(batch_size, request_length, prefix_length, mode):
             9,
             dtype=torch.int32,
         )
-        tokens = torch.arange(batch_size * request_length, dtype=torch.int32) % 17
-        ignore = [9, 10] if mode == "ignore" else []
+        # Tokens never repeat across tiles, so a tile overwritten with tokens from
+        # another tile of the same request is detected for any tile size.
+        tokens = (torch.arange(batch_size * request_length) % 10007).to(torch.int32)
+        if mode == "ignore":
+            ignore = [9, 10]
+            tokens[0::3] = 10
+            tokens[2::3] = 9
+        else:
+            ignore = []
 
     written = torch.zeros_like(table, dtype=torch.bool)
     for row, column, length in zip(rows, columns, lengths):
@@ -74,6 +81,18 @@ def generate_data(batch_size, request_length, prefix_length, mode):
         pytest.param(1, 2048, 16, "empty_ignore", id="longcat2-chunked-prefill"),
         pytest.param(1, 1, 0, "empty_ignore", id="edge-single-token"),
         pytest.param(3, 7, 3, "ignore", id="edge-odd-length-preserve-unwritten-ignore"),
+        # Several tiles per request (ubFactor is 6080 on a 192 KiB UB device and 7872
+        # on a 248 KiB one), so each double-buffered slot is reused while the copy of
+        # the earlier tile on it may still be in flight. The last tile is not a
+        # multiple of 8 elements.
+        pytest.param(40, 32769, 0, "empty_ignore", id="longcat2-multi-tile-prefill"),
+        pytest.param(40, 32769, 0, "ignore", id="longcat2-multi-tile-prefill-ignore"),
+        pytest.param(
+            128, 32769, 0, "empty_ignore", id="longcat2-multi-tile-prefill-batch-128"
+        ),
+        pytest.param(
+            128, 32769, 0, "ignore", id="longcat2-multi-tile-prefill-batch-128-ignore"
+        ),
     ],
 )
 def test_update_oe_token_table(batch_size, request_length, prefix_length, mode):
