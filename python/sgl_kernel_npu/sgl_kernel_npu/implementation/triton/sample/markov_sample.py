@@ -16,8 +16,8 @@ from sgl_kernel_npu.implementation.triton.utils.triton_utils import (
 
 # A 1024-word tile keeps the live Philox and reduction vectors within UB.
 _BLOCK = 1024
-# Without Philox temporaries, larger tiles reduce the number of partials on A3.
-_PRECOMPUTED_BLOCK = 4096
+# Without Philox temporaries, larger tiles reduce the number of partials.
+_LARGE_BLOCK = 4096
 _NO_INDEX = tl.constexpr(2147483647)
 # 2**-32: maps a 32-bit Philox word to a uniform in (0, 1].
 _UNIFORM_SCALE = tl.constexpr(2.3283064365386963e-10)
@@ -206,14 +206,15 @@ def _launch_partial(
     exp_noise=None,
     vocab_start=0,
     select=True,
+    large_greedy_tile=False,
 ):
     # Returns the [rows, parts * 2] (value, index bits) candidates of each block.
     rows, padded = base_logits.shape
     # The padded width fixes the transport shape on every rank; WIDTH masks padding.
     block = (
-        _BLOCK
-        if exp_noise is None
-        else min(_PRECOMPUTED_BLOCK, triton.next_power_of_2(padded))
+        min(_LARGE_BLOCK, triton.next_power_of_2(padded))
+        if exp_noise is not None or large_greedy_tile
+        else _BLOCK
     )
     parts = triton.cdiv(padded, block)
     assert parts > 0
@@ -343,6 +344,13 @@ def markov_sample_step_triton(
         step_dtype=step_dtype,
         has_sampled_rows=has_sampled_rows,
         exp_noise=exp_noise,
+        # Keep the per-shard candidate layout and the logits-writing path unchanged.
+        large_greedy_tile=(
+            has_sampled_rows is False
+            and gather is None
+            and logits_out is None
+            and base_logits.shape[1] >= 65536
+        ),
     )
     if gather is not None and logits_out is not None:
         local = torch.empty(
