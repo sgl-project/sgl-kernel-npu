@@ -25,17 +25,18 @@ jobs:
           davinci=$(ls -1 /dev/davinci* 2>/dev/null | wc -l || true)
           echo "davinci nodes: ${davinci}"
           test "${davinci}" -ge 16
-          test -d /root/.cache/huggingface
-          test -d /root/.cache/modelscope
-          test -d /root/.cache/log
-          if touch /root/.cache/huggingface/.rwtest 2>/dev/null; then
-            echo "huggingface unexpectedly writable" >&2
-            exit 1
-          fi
-          if touch /root/.cache/modelscope/.rwtest 2>/dev/null; then
-            echo "modelscope unexpectedly writable" >&2
-            exit 1
-          fi
-          touch /root/.cache/log/.rwtest
-          rm -f /root/.cache/log/.rwtest
-          echo "test feds smoke OK"
+          for d in huggingface modelscope tests .cache datasets sgl_eval; do
+            test -d "/root/.cache/$d"
+            grep -q " /root/.cache/$d " /proc/mounts
+          done
+          for d in huggingface modelscope; do
+            if touch "/root/.cache/$d/.rwtest-$$" 2>/dev/null; then
+              echo "$d unexpectedly writable" >&2
+              exit 1
+            fi
+          done
+          for d in tests .cache datasets sgl_eval; do
+            touch "/root/.cache/$d/.rwtest-$$"
+            rm -f "/root/.cache/$d/.rwtest-$$"
+          done
+          echo "test feds smoke OK (sglang 6-dir mounts)"
