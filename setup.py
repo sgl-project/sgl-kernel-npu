@@ -226,20 +226,6 @@ def main(argv=None):
             bin_deps = frozenset(args.bin_deps)
 
     dependencies = []
-    if plan:
-        from build_tools.cann import architecture
-        from build_tools.third_party_package import package_dependencies
-
-        hardware = architecture(args.arch_version)["provider"]
-
-        def package_built(results):
-            # Binary downloads keep their verified archive in place.
-            package_dependencies(
-                [result for result in results if not result.get("binary")],
-                hardware,
-                PROJECT_ROOT / "build/third_party",
-            )
-
     if plan and (args.third_party_workers > 1 or args.overlap_native):
         # A native build may now fail before all dependencies have finished.
         prepare_output()
@@ -249,13 +235,8 @@ def main(argv=None):
             partial(build_dependencies, bin_deps=bin_deps),
             native if args.overlap_native else None,
         )
-        package_built(dependencies)
     else:
-        if plan:
-            for item in plan:
-                built = build_dependencies([item], bin_deps=bin_deps)
-                package_built(built)
-                dependencies.extend(built)
+        dependencies = build_dependencies(plan, bin_deps=bin_deps) if plan else []
         prepare_output()
 
     if native_build is None:

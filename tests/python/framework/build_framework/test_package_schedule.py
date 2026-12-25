@@ -11,7 +11,7 @@ import unittest
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[4]
 SPEC = importlib.util.spec_from_file_location("kernel_package_entry", ROOT / "setup.py")
@@ -101,12 +101,8 @@ class PackageScheduleTest(unittest.TestCase):
             lambda *a: calls.append("wheel") or self.wheel.return_value
         )
         entry.main(BASE)
-        self.assertEqual(
-            calls, ["third-party"] * len(self.plan) + ["native", "torch", "wheel"]
-        )
-        self.deps.assert_has_calls(
-            [call([item], bin_deps=()) for item in self.plan]
-        )
+        self.assertEqual(calls, ["third-party", "native", "torch", "wheel"])
+        self.deps.assert_called_once_with(self.plan, bin_deps=())
         self.native.assert_called_once_with("3510", ("ALL",), jobs=32, ccache=None)
         self.assertEqual(
             (self.root / "output/sgl_kernel_npu-test.whl").read_bytes(),
