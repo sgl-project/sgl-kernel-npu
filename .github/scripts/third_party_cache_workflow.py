@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -163,6 +164,85 @@ def plan():
     print(f"Eligible third-party units: {len(keys)}/{len(units)}")
     bundle_action(keys, publish=False)
     output("lock", expected)
+
+
+def download():
+    """Expand a verified manifest into the cache restore steps.
+
+    This mode is used by a host-side preparation job. It only needs the
+    manifest artifact, so it does not import CANN or recompute the build
+    environment. The container build job performs those checks before it
+    activates any restored unit.
+    """
+    if not LOCK.is_file() or LOCK.is_symlink():
+        raise ValueError("No verified manifest downloaded")
+    keys = read_bundle_keys()
+    bundle_action(keys, publish=False)
+    output("lock", hash_file(LOCK))
+
+
+def read_bundle_keys():
+    """Read and validate the bundle list from the verified manifest."""
+    if not LOCK.is_file() or LOCK.is_symlink():
+        raise ValueError("No verified manifest downloaded")
+    manifest = json.loads(LOCK.read_bytes())
+    if not isinstance(manifest, dict):
+        raise ValueError("Verified manifest is not an object")
+    keys = manifest.get("bundle_keys")
+    if not isinstance(keys, list) or not keys:
+        raise ValueError("Verified manifest has no bundle keys")
+    if not all(
+        isinstance(key, str) and re.fullmatch(r"[a-f0-9]{64}", key) for key in keys
+    ):
+        raise ValueError("Verified manifest has invalid bundle keys")
+    if len(set(keys)) != len(keys):
+        raise ValueError("Verified manifest has duplicate bundle keys")
+    return keys
+
+
+def has_complete_bundles(transfer=None):
+    """Return whether a manifest and every named bundle are already present.
+
+    Refresh may receive a complete verified artifact from an earlier run.  In
+    that case a no-op refresh should not republish the same manifest and copy
+    the same large bundles again.  A manifest-only artifact deliberately
+    returns false so the normal migration path can materialize its bundles
+    from the durable per-unit cache.
+    """
+    transfer = TRANSFER if transfer is None else Path(transfer)
+    manifest_path = transfer / "artifacts.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+        keys = manifest.get("bundle_keys") if isinstance(manifest, dict) else None
+    except (OSError, ValueError):
+        return False
+    if not isinstance(keys, list) or not keys:
+        return False
+    for key in keys:
+        try:
+            path = bundle_path(key, transfer=Path(transfer))
+        except ValueError:
+            return False
+        if not path.is_file() or path.is_symlink():
+            return False
+    return True
+
+
+def check_bundles():
+    """Require a verified manifest artifact to carry every bundle it names."""
+    keys = read_bundle_keys()
+    missing = [
+        key
+        for key in keys
+        if not bundle_path(key).is_file() or bundle_path(key).is_symlink()
+    ]
+    if missing:
+        raise ValueError(
+            "Verified artifact is missing bundle files: " + ", ".join(missing)
+        )
+    output("lock", hash_file(LOCK))
 
 
 def bundle(action, source, destination):
@@ -411,10 +491,23 @@ def refresh():
         stage = Path(scratch) / "candidate"
         (stage / "bundles").mkdir(parents=True)
         identity, keys = pack_candidate(stage, reused, baseline=baseline)
-        if not keys and identity == approved:
-            print("All units verified. No cache update needed.")
+        migration_required = os.environ.get("LEGACY_ARTIFACT") == "true"
+        if (
+            approved
+            and not migration_required
+            and not keys
+            and identity == approved
+            and has_complete_bundles()
+        ):
+            print("All units verified. Existing complete cache is current.")
             return
         downloaded = TRANSFER.rename(Path(scratch) / "download")
+        for key in reused.values():
+            source = bundle_path(key, transfer=downloaded)
+            target = bundle_path(key, transfer=stage)
+            if not source.is_file() or source.is_symlink():
+                raise ValueError(f"Missing reused bundle {key}")
+            shutil.copy2(source, target)
         try:
             stage.rename(TRANSFER)
         except OSError:
@@ -431,6 +524,8 @@ if __name__ == "__main__":
         "identity": identity,
         "environment": environment,
         "plan": plan,
+        "download": download,
+        "check-bundles": check_bundles,
         "restore": restore,
         "refresh": refresh,
         "verify-restored": verified_units,

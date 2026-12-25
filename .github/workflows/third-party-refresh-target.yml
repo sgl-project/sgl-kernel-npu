@@ -64,6 +64,7 @@ jobs:
         env:
           APPROVED_LOCK: ${{ steps.previous.outputs.lock }}
           BUILD_ENV_ID: ${{ steps.previous.outputs.environment }}
+          LEGACY_ARTIFACT: ${{ steps.previous.outputs.legacy_artifact }}
         run: python3 .github/scripts/third_party_cache_workflow.py refresh
       - name: Publish new or repaired bundles
         if: steps.increment.outputs.transfer == 'true'
@@ -105,8 +106,22 @@ jobs:
         if: steps.smoke.outputs.verified == needs.build.outputs.lock && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
-          name: sgl-ci-tp-verified-v3-${{ inputs.target }}
+          name: sgl-ci-tp-manifest-v3-${{ inputs.target }}
           path: .third-party-ci/artifacts.json
           include-hidden-files: true
           if-no-files-found: error
+          compression-level: 1
+          retention-days: 90
+          overwrite: true
+      - name: Publish the verified bundles for subsequent workflows
+        if: steps.smoke.outputs.verified == needs.build.outputs.lock && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sgl-ci-tp-bundles-v3-${{ inputs.target }}
+          path: .third-party-ci/bundles
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 1
+          # The durable per-unit copies remain in Actions Cache.
+          retention-days: 90
           overwrite: true
