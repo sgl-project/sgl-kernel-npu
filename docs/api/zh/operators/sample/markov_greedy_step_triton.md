@@ -45,7 +45,7 @@ def markov_greedy_step_triton(
 
 ## triton 后端
 
-使用 Torch 线性投影和 Triton 加法归约。当前 batch 为 16 至 31 时，投影后使用 Torch 加法和 argmax。
+使用 Torch 线性投影与 `markov_greedy_add_argmax_triton` 融合加法归约。对于中批量大词表场景（`16 <= B < num_vectorcore` 且 `V >= 16384`），使用 4 路 split-row Triton kernel 打满向量核并行度后归并最大值。
 
 ## torch_native 后端
 

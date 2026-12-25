@@ -32,7 +32,7 @@ contains NaNs, the first NaN is selected.
 
 | Parameter | Type | Shape / dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- |
-| `x` | `torch.Tensor` | `[B, V]`, `torch.float32` | Required | NPU input with `V > 0` and unit column stride. `B` may be zero; rows may have a larger stride. |
+| `x` | `torch.Tensor` | `[B, V]`, `torch.float32` / `torch.bfloat16` / `torch.float16` | Required | NPU input with `V > 0` and unit column stride. `B` may be zero; rows may have a larger stride. |
 | `impl` | `str` | - | `"auto"` | `"auto"`, `"triton"`, or `"torch_native"`. |
 
 | Return value | Type | Shape / dtype | Description |
@@ -42,7 +42,7 @@ contains NaNs, the first NaN is selected.
 ## triton backend
 
 Reduces each row using a tiled Triton kernel. The input must be two-dimensional,
-FP32 and have unit column stride.
+FP32/BF16/FP16 and have unit column stride.
 
 ## torch_native backend
 

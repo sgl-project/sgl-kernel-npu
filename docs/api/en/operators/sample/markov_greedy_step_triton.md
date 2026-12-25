@@ -54,9 +54,10 @@ implementation.
 
 ## triton backend
 
-Uses the Torch linear projection and a Triton add-and-reduce path. For batch
-sizes from 16 through 31, the current implementation uses Torch addition and
-argmax after the projection.
+Uses the Torch linear projection followed by `markov_greedy_add_argmax_triton`.
+For mid-sized batches (`16 <= B < num_vectorcore`) with large vocabularies
+(`V >= 16384`), a 4-way split-row Triton kernel saturates vector cores before
+combining partial maxima.
 
 ## torch_native backend
 

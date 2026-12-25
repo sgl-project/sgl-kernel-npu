@@ -1,5 +1,7 @@
 """Torch implementation of DSpark Markov sampling, adapted from SGLang."""
 
+import math
+
 import torch
 
 
@@ -69,6 +71,8 @@ def markov_sample_step_torch(
     logits_out=None,
     has_sampled_rows=None,
     exp_noise=None,
+    softcap=None,
+    vocab_limit=None,
 ):
     # None draws the noise for every row: reading the temperatures on the
     # host would break a graph capture.
@@ -93,9 +97,31 @@ def markov_sample_step_torch(
         assert exp_noise.device == base_logits.device
         assert exp_noise.dtype == torch.float32 and exp_noise.stride(1) == 1
     rows, width = bias.shape
-    value = base_logits.to(torch.float32, copy=True)
+    # Explicit clone avoids in-place mutation of FP32 base_logits on torch_npu
+    # builds where .to(torch.float32, copy=True) aliases matching-dtype inputs.
+    value = (
+        base_logits.clone()
+        if base_logits.dtype == torch.float32
+        else base_logits.float()
+    )
     value[:, :width] += bias.float()
     value = value.to(step_dtype).float()
+    if softcap is not None:
+        if (
+            isinstance(softcap, bool)
+            or not isinstance(softcap, (int, float))
+            or not math.isfinite(softcap)
+            or softcap <= 0
+        ):
+            raise ValueError(
+                "softcap must be None (disabled) or a finite positive number, "
+                f"got {softcap!r}"
+            )
+        softcap = float(softcap)
+        value = (torch.tanh(value / softcap) * softcap).to(step_dtype).float()
+    if vocab_limit is not None:
+        columns = vocab_start + torch.arange(value.shape[1], device=value.device)
+        value[:, columns >= vocab_limit] = float("-inf")
     if gather is not None and logits_out is not None:
         full = gather_logits(value.to(step_dtype))[:, : logits_out.shape[1]]
         return markov_sample_step_torch(
@@ -109,6 +135,7 @@ def markov_sample_step_torch(
             logits_out=logits_out,
             has_sampled_rows=has_sampled_rows,
             exp_noise=exp_noise,
+            vocab_limit=vocab_limit,
         )
     padded = base_logits.shape[1]
     device = base_logits.device
@@ -136,10 +163,13 @@ def markov_sample_step_torch(
         safe_temperatures = torch.where(sampled, temperatures, 1.0)[:, None]
         noised = value / safe_temperatures - torch.log(exp_noise)
         keys = torch.where(sampled[:, None], noised, value)
+    effective_width = width
+    if vocab_limit is not None:
+        effective_width = min(width, max(0, vocab_limit - vocab_start))
     cols = torch.arange(padded, device=device)
-    keys = torch.where(cols[None, :] < width, keys, -torch.inf)
+    keys = torch.where(cols[None, :] < effective_width, keys, -torch.inf)
 
-    if width == 0:
+    if effective_width == 0:
         local_values = torch.full((rows,), -torch.inf, device=device)
         local_indices = torch.full(
             (rows,), 2147483647, dtype=torch.int32, device=device
