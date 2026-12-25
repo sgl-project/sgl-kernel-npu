@@ -44,11 +44,15 @@ public:
         this->values_gm.SetGlobalBuffer((__gm__ int64_t *)values_in);
 
         this->total_size_aligned = ceil_div(this->batch_size * sizeof(int64_t), byteAlign) * byteAlign;
-        this->pipe.InitBuffer(this->input_que, BUFFER_NUM, this->total_size_aligned * 3);
     }
     __aicore__ inline void Process()
     {
         for (int32_t task_id = this->core_id; task_id < this->batch_size; task_id += this->total_block_num) {
+            // Queue buffers are initialized per task because Compute allocates
+            // task-sized scratch queues. Reset the pipe to avoid accumulating
+            // UB allocations across loop iterations.
+            this->pipe.Reset();
+            this->pipe.InitBuffer(this->input_que, BUFFER_NUM, this->total_size_aligned * 3);
             CopyIn();
             Compute(task_id);
             CopyOut();
@@ -58,21 +62,23 @@ public:
 private:
     __aicore__ inline void CopyIn()
     {
-        // pad align copy
+        // total_size_aligned is measured in bytes, while LocalTensor indexing is in elements.
+        const uint32_t input_stride = this->total_size_aligned / sizeof(int64_t);
         AscendC::LocalTensor<int64_t> pre_lens_ub = this->input_que.AllocTensor<int64_t>();
         AscendC::DataCopyExtParams copyParams{1, static_cast<uint32_t>(this->batch_size * sizeof(int64_t)), 0, 0, 0};
         AscendC::DataCopyPadExtParams<int64_t> padParams{true, 0, 0, 0};
 
         AscendC::DataCopyPad(pre_lens_ub, this->pre_lens_gm, copyParams, padParams);
-        AscendC::DataCopyPad(pre_lens_ub[this->total_size_aligned], this->seq_lens_gm, copyParams, padParams);
-        AscendC::DataCopyPad(pre_lens_ub[this->total_size_aligned * 2], this->last_loc_gm, copyParams, padParams);
+        AscendC::DataCopyPad(pre_lens_ub[input_stride], this->seq_lens_gm, copyParams, padParams);
+        AscendC::DataCopyPad(pre_lens_ub[input_stride * 2], this->last_loc_gm, copyParams, padParams);
         this->input_que.EnQue(pre_lens_ub);
     }
     __aicore__ inline void Compute(int64_t task_id)
     {
         AscendC::LocalTensor<int64_t> pre_lens_ub = input_que.DeQue<int64_t>();
-        AscendC::LocalTensor<int64_t> seq_lens_ub = pre_lens_ub[this->total_size_aligned];
-        AscendC::LocalTensor<int64_t> last_loc_ub = pre_lens_ub[this->total_size_aligned * 2];
+        const uint32_t input_stride = this->total_size_aligned / sizeof(int64_t);
+        AscendC::LocalTensor<int64_t> seq_lens_ub = pre_lens_ub[input_stride];
+        AscendC::LocalTensor<int64_t> last_loc_ub = pre_lens_ub[input_stride * 2];
 
         int64_t extend_lens_sum = 0;
         int64_t num_new_pages_sum = 0;
