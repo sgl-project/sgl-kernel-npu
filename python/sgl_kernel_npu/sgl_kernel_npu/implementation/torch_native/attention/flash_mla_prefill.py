@@ -110,9 +110,7 @@ def fused_flash_mla_prefill(
         output = _rotate(torch.bmm(prob, keys[..., :head_dim_v]), cos_block, -sin_block)
 
         groups = output.reshape(end - start, n_wv_group, -1, 32)
-        exponent = torch.ceil(
-            torch.log2(groups.abs().amax(-1).clamp_min(1e-4) / 448.0)
-        )
+        exponent = torch.ceil(torch.log2(groups.abs().amax(-1).clamp_min(1e-4) / 448.0))
         quant = (
             (groups / torch.exp2(exponent[..., None]))
             .clamp(-448.0, 448.0)

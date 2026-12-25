@@ -1,6 +1,5 @@
 import pytest
 import torch
-
 from sgl_kernel_npu.operators.attention import (
     flash_mla_sparse_prefill,
     fused_flash_mla_prefill,

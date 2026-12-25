@@ -35,7 +35,9 @@ def _dequant_rows(raw_rows: torch.Tensor, fmt) -> torch.Tensor:
         lut = torch.tensor(_FP4_E2M1_LUT, dtype=torch.float32, device=raw_rows.device)
         lo = lut[(val_u8 & 0x0F).long()]
         hi = lut[((val_u8 >> 4) & 0x0F).long()]
-        vals = torch.stack((lo, hi), dim=-1).view(n, fmt.num_scales, fmt.elements_per_sf)
+        vals = torch.stack((lo, hi), dim=-1).view(
+            n, fmt.num_scales, fmt.elements_per_sf
+        )
     else:
         vals = (
             val_u8.view(torch.float8_e4m3fn)
@@ -66,7 +68,9 @@ def load_paged_kv_cache(
     fmt = resolve_paged_kv_format(kv_cache, kv_format)
     device = load_segments.device
     if out is None:
-        out = torch.empty((total_k, fmt.num_elements), dtype=torch.bfloat16, device=device)
+        out = torch.empty(
+            (total_k, fmt.num_elements), dtype=torch.bfloat16, device=device
+        )
     if load_segments.shape[0] == 0 or total_k == 0:
         return out
 

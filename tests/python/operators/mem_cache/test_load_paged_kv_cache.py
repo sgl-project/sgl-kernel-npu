@@ -1,6 +1,5 @@
 import pytest
 import torch
-
 from sgl_kernel_npu.operators.mem_cache import load_paged_kv_cache
 
 
@@ -37,7 +36,9 @@ def _make_random_kv_cache(num_blocks: int, block_size: int, row_bytes: int, devi
             .to(torch.float8_e4m3fn)
             .view(torch.uint8)
         )
-        exps = torch.randint(120, 134, (num_blocks, block_size, 1, 16), dtype=torch.uint8, device=device)
+        exps = torch.randint(
+            120, 134, (num_blocks, block_size, 1, 16), dtype=torch.uint8, device=device
+        )
         raw[..., :512] = vals
         raw[..., 512:528] = exps
     elif row_bytes == 288:
