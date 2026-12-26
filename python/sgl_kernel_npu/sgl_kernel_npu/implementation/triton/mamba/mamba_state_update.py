@@ -20,7 +20,49 @@ import triton.language as tl
 from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 
-@triton.jit
+def _compute_flat_copy_block_size(total_elems: int, elem_size: int) -> int:
+    """Compute a 1D power-of-2 block size that fits comfortably inside Ascend UB.
+
+    Caps the single-buffer payload at <= 16 KiB and <= 8192 elements so that
+    double-buffered payload + 1D int32 offsets + 1D mask stay <= 72 KiB
+    (< 40% of the 192 KiB Ascend 910B/910C AIV Unified Buffer) for any
+    (H, V, K) shape and dtype.
+    """
+    max_elems = min(8192, max(256, 16384 // max(1, elem_size)))
+    max_elems = 1 << (max_elems.bit_length() - 1)
+    return min(max_elems, triton.next_power_of_2(max(32, total_elems)))
+
+
+def _compute_kda_block_sizes(v_dim: int, k_dim: int, elem_size: int) -> tuple[int, int]:
+    """Compute 2D (BLOCK_V, BLOCK_K) tile sizes bounded within Ascend UB.
+
+    Caps the 2D tile at <= 16 KiB payload and <= 4096 elements so that
+    double-buffered payload + 2D src/dst offset tensors + in-UB transpose
+    scratchpad + 2D mask stay well below the 192 KiB Ascend AIV Unified
+    Buffer for any (V, K) and dtype. For 128x128 states this selects a
+    symmetric (64, 64) tile (256B FP32 / 128B BF16 contiguous bursts on
+    both source K and transposed destination V).
+    """
+    max_elems = min(4096, max(256, 16384 // max(1, elem_size)))
+    max_elems = 1 << (max_elems.bit_length() - 1)
+    v_pow2 = triton.next_power_of_2(max(16, v_dim))
+    k_pow2 = triton.next_power_of_2(max(16, k_dim))
+    block_v = min(64, max_elems, v_pow2)
+    block_k = min(128, max(1, max_elems // block_v), k_pow2)
+    return block_v, block_k
+
+
+@triton.jit(
+    do_not_specialize=[
+        "layer_stride",
+        "size_stride",
+        "draft_stride",
+        "dst_layer_stride",
+        "dst_size_stride",
+        "total_elems",
+        "num_layers",
+    ]
+)
 def move_cache_dynamic_last_kernel_h_block(
     dst_cache_ptr,
     src_cache_ptr,
@@ -32,58 +74,47 @@ def move_cache_dynamic_last_kernel_h_block(
     draft_stride,
     dst_layer_stride,
     dst_size_stride,
-    h_dim,
-    dim_v,
-    dim_k,
+    total_elems,
     num_layers,
-    H_BLOCK_SIZE: tl.constexpr,
-    BLOCK_V: tl.constexpr,  # Block size for dim_v
-    BLOCK_K: tl.constexpr,  # Block size for dim_k
+    BLOCK_SIZE: tl.constexpr,
 ):
     valid_id = tl.program_id(0)
 
     # Load actual indices
-    dst_idx_val = tl.load(dst_indices_ptr + valid_id)
-    src_idx_val = tl.load(src_indices_ptr + valid_id)
-    last_step_val = tl.load(last_steps_ptr + valid_id)
+    dst_idx_val = tl.load(dst_indices_ptr + valid_id).to(tl.int64)
+    src_idx_val = tl.load(src_indices_ptr + valid_id).to(tl.int64)
+    last_step_val = tl.load(last_steps_ptr + valid_id).to(tl.int64)
     if last_step_val < 0:
         return
-    h_offsets = tl.arange(0, H_BLOCK_SIZE)
-    v_offsets = tl.arange(0, BLOCK_V)
-    k_offsets = tl.arange(0, BLOCK_K)
+
+    layer_stride_i64 = tl.cast(layer_stride, tl.int64)
+    size_stride_i64 = tl.cast(size_stride, tl.int64)
+    draft_stride_i64 = tl.cast(draft_stride, tl.int64)
+    dst_layer_stride_i64 = tl.cast(dst_layer_stride, tl.int64)
+    dst_size_stride_i64 = tl.cast(dst_size_stride, tl.int64)
+    offs = tl.arange(0, BLOCK_SIZE)
 
     # Read the layer stride from the grid to avoid specializing on the batch size.
     for l in range(tl.program_id(1), num_layers, tl.num_programs(1)):
-        src_base_addr = (
+        l_i64 = tl.cast(l, tl.int64)
+        src_addr = (
             src_cache_ptr
-            + tl.cast(l, tl.int64) * layer_stride
-            + tl.cast(src_idx_val, tl.int64) * size_stride
+            + l_i64 * layer_stride_i64
+            + src_idx_val * size_stride_i64
+            + last_step_val * draft_stride_i64
         )
         dst_base_addr = (
             dst_cache_ptr
-            + tl.cast(l, tl.int64) * dst_layer_stride
-            + tl.cast(dst_idx_val, tl.int64) * dst_size_stride
+            + l_i64 * dst_layer_stride_i64
+            + dst_idx_val * dst_size_stride_i64
         )
-        src_addr = src_base_addr + tl.cast(last_step_val, tl.int64) * draft_stride
 
-        # Process h dimension in blocks
-        for h_start in range(0, h_dim, H_BLOCK_SIZE):
-            h_real = h_start + h_offsets
-            h_mask = h_real < h_dim
-
-            v_mask = v_offsets < dim_v
-            k_mask = k_offsets < dim_k
-
-            mask = h_mask[:, None, None] & v_mask[None, :, None] & k_mask[None, None, :]
-
-            linear_offset = (
-                h_real[:, None, None] * dim_v * dim_k
-                + v_offsets[None, :, None] * dim_k
-                + k_offsets[None, None, :]
-            )
-
-            src_block = tl.load(src_addr + linear_offset, mask=mask, other=0)
-            tl.store(dst_base_addr + linear_offset, src_block, mask=mask)
+        # Copy the physically contiguous H * V * K state slice in UB-safe 1D chunks.
+        for off0 in range(0, total_elems, BLOCK_SIZE):
+            idx = off0 + offs
+            mask = idx < total_elems
+            src_block = tl.load(src_addr + idx, mask=mask)
+            tl.store(dst_base_addr + idx, src_block, mask=mask)
 
 
 def move_intermediate_cache(
@@ -103,8 +134,10 @@ def move_intermediate_cache(
         dst_indices_tensor: Valid destination indices tensor
         src_indices_tensor: Valid source indices tensor
         last_steps_tensor: Last steps tensor
-        h_block_size: Block size for h dimension processing
+        h_block_size: Retained for backward API compatibility; chunk sizing is
+            computed automatically from dtype and state extent to stay within UB.
     """
+    del h_block_size
     L, S, D, H, V, K = intermediate_state_cache.shape
 
     strides = intermediate_state_cache.stride()
@@ -124,8 +157,19 @@ def move_intermediate_cache(
     ), "Source indices lengths must match"
 
     num_requests = len(dst_indices_tensor)
-    if num_requests == 0 or L == 0:
+    total_elems = H * V * K
+    if num_requests == 0 or L == 0 or total_elems == 0:
         return ssm_states
+
+    if not dst_indices_tensor.is_contiguous():
+        dst_indices_tensor = dst_indices_tensor.contiguous()
+    if not src_indices_tensor.is_contiguous():
+        src_indices_tensor = src_indices_tensor.contiguous()
+    if not last_steps_tensor.is_contiguous():
+        last_steps_tensor = last_steps_tensor.contiguous()
+
+    elem_size = max(ssm_states.element_size(), intermediate_state_cache.element_size())
+    block_size = _compute_flat_copy_block_size(total_elems, elem_size)
 
     # Split the layer loop only when spare vector cores can cover another
     # program for every request. Large batches keep one program per request.
@@ -144,19 +188,26 @@ def move_intermediate_cache(
         draft_stride=draft_stride,
         dst_layer_stride=dst_layer_stride,
         dst_size_stride=dst_size_stride,
-        h_dim=H,
-        dim_v=V,
-        dim_k=K,
+        total_elems=total_elems,
         num_layers=L,
-        H_BLOCK_SIZE=h_block_size,  # Process 2 h elements per block
-        BLOCK_V=triton.next_power_of_2(V),  # Block size for dim_v
-        BLOCK_K=triton.next_power_of_2(K),  # Block size for dim_k
+        BLOCK_SIZE=block_size,
     )
 
     return ssm_states
 
 
-@triton.jit
+@triton.jit(
+    do_not_specialize=[
+        "layer_stride",
+        "size_stride",
+        "draft_stride",
+        "dst_layer_stride",
+        "dst_size_stride",
+        "dst_h_stride",
+        "h_dim",
+        "dim_v",
+    ]
+)
 def move_cache_dynamic_last_kernel_h_block_kda(
     dst_cache_ptr,
     src_cache_ptr,
@@ -174,7 +225,6 @@ def move_cache_dynamic_last_kernel_h_block_kda(
     h_dim,
     dim_v,
     dim_k,
-    H_BLOCK_SIZE: tl.constexpr,
     BLOCK_V: tl.constexpr,
     BLOCK_K: tl.constexpr,
 ):
@@ -182,58 +232,60 @@ def move_cache_dynamic_last_kernel_h_block_kda(
 
     On NPU the temporal state (dst) is transposed (-1, -2), so its
     (H, V, K) layout differs from the source. This kernel indexes the
-    destination through its real per-element strides and splits dim_v
-    into BLOCK_V-sized chunks to keep the on-chip tile within budget.
+    destination through its real per-element strides and tiles both dim_v
+    and dim_k into UB-bounded 2D chunks per head.
     """
     valid_id = tl.program_id(0)
     pid_layer = tl.program_id(1)
 
-    dst_idx_val = tl.load(dst_indices_ptr + valid_id)
-    src_idx_val = tl.load(src_indices_ptr + valid_id)
-    last_step_val = tl.load(last_steps_ptr + valid_id)
+    dst_idx_val = tl.load(dst_indices_ptr + valid_id).to(tl.int64)
+    src_idx_val = tl.load(src_indices_ptr + valid_id).to(tl.int64)
+    last_step_val = tl.load(last_steps_ptr + valid_id).to(tl.int64)
     if last_step_val < 0:
         return
-    h_offsets = tl.arange(0, H_BLOCK_SIZE)
-    k_offsets = tl.arange(0, BLOCK_K)
 
-    src_base_addr = (
+    pid_layer_i64 = tl.cast(pid_layer, tl.int64)
+    src_addr = (
         src_cache_ptr
-        + tl.cast(pid_layer, tl.int64) * layer_stride
-        + tl.cast(src_idx_val, tl.int64) * size_stride
+        + pid_layer_i64 * tl.cast(layer_stride, tl.int64)
+        + src_idx_val * tl.cast(size_stride, tl.int64)
+        + last_step_val * tl.cast(draft_stride, tl.int64)
     )
     dst_base_addr = (
         dst_cache_ptr
-        + tl.cast(pid_layer, tl.int64) * dst_layer_stride
-        + tl.cast(dst_idx_val, tl.int64) * dst_size_stride
+        + pid_layer_i64 * tl.cast(dst_layer_stride, tl.int64)
+        + dst_idx_val * tl.cast(dst_size_stride, tl.int64)
     )
-    src_addr = src_base_addr + tl.cast(last_step_val, tl.int64) * draft_stride
+    src_h_stride = tl.cast(dim_v, tl.int64) * tl.cast(dim_k, tl.int64)
+    dst_h_stride_i64 = tl.cast(dst_h_stride, tl.int64)
+    v_range = tl.arange(0, BLOCK_V)
+    k_range = tl.arange(0, BLOCK_K)
 
-    for h_start in range(0, h_dim, H_BLOCK_SIZE):
-        h_real = h_start + h_offsets
-        h_mask = h_real < h_dim
-        k_mask = k_offsets < dim_k
+    for h in range(0, h_dim):
+        h_i64 = tl.cast(h, tl.int64)
+        src_h_addr = src_addr + h_i64 * src_h_stride
+        dst_h_addr = dst_base_addr + h_i64 * dst_h_stride_i64
 
         for v_start in range(0, dim_v, BLOCK_V):
-            v_offsets = v_start + tl.arange(0, BLOCK_V)
+            v_offsets = v_start + v_range
             v_mask = v_offsets < dim_v
 
-            mask = h_mask[:, None, None] & v_mask[None, :, None] & k_mask[None, None, :]
+            for k_start in range(0, dim_k, BLOCK_K):
+                k_offsets = k_start + k_range
+                k_mask = k_offsets < dim_k
 
-            # src is contiguous in (H, V, K) -> flat offset.
-            src_linear_offset = (
-                h_real[:, None, None] * dim_v * dim_k
-                + v_offsets[None, :, None] * dim_k
-                + k_offsets[None, None, :]
-            )
-            # dst uses its real per-element strides.
-            dst_linear_offset = (
-                h_real[:, None, None] * dst_h_stride
-                + v_offsets[None, :, None] * dst_v_stride
-                + k_offsets[None, None, :] * dst_k_stride
-            )
+                mask = v_mask[:, None] & k_mask[None, :]
 
-            src_block = tl.load(src_addr + src_linear_offset, mask=mask, other=0)
-            tl.store(dst_base_addr + dst_linear_offset, src_block, mask=mask)
+                # src is contiguous in (H, V, K) -> flat offset within head.
+                src_linear_offset = v_offsets[:, None] * dim_k + k_offsets[None, :]
+                # dst uses its real per-element strides within head.
+                dst_linear_offset = (
+                    v_offsets[:, None] * dst_v_stride
+                    + k_offsets[None, :] * dst_k_stride
+                )
+
+                src_block = tl.load(src_h_addr + src_linear_offset, mask=mask)
+                tl.store(dst_h_addr + dst_linear_offset, src_block, mask=mask)
 
 
 def move_intermediate_cache_kda(
@@ -247,11 +299,12 @@ def move_intermediate_cache_kda(
     """Move intermediate cache to SSM states (KDA-transposed-dst aware).
 
     Compared with ``move_intermediate_cache``, this variant preserves the
-    destination (H, V, K) per-element strides and tiles dim_v in 64-wide
-    chunks. Required when the SSM temporal state is not contiguous in the
-    (V, K) plane -- e.g. Kimi-K3 on Ascend where the cache is transposed
-    (-1, -2).
+    destination (H, V, K) per-element strides and tiles both dim_v and
+    dim_k into UB-bounded 2D chunks. Required when the SSM temporal state
+    is not contiguous in the (V, K) plane -- e.g. Kimi-K3 on Ascend where
+    the cache is transposed (-1, -2).
     """
+    del h_block_size
     L, S, D, H, V, K = intermediate_state_cache.shape
 
     strides = intermediate_state_cache.stride()
@@ -274,11 +327,22 @@ def move_intermediate_cache_kda(
         last_steps_tensor
     ), "Source indices lengths must match"
 
-    if len(dst_indices_tensor) == 0:
+    num_requests = len(dst_indices_tensor)
+    if num_requests == 0 or L == 0 or H == 0 or V == 0 or K == 0:
         return ssm_states
 
+    if not dst_indices_tensor.is_contiguous():
+        dst_indices_tensor = dst_indices_tensor.contiguous()
+    if not src_indices_tensor.is_contiguous():
+        src_indices_tensor = src_indices_tensor.contiguous()
+    if not last_steps_tensor.is_contiguous():
+        last_steps_tensor = last_steps_tensor.contiguous()
+
+    elem_size = max(ssm_states.element_size(), intermediate_state_cache.element_size())
+    block_v, block_k = _compute_kda_block_sizes(V, K, elem_size)
+
     # Each program copies one request's state for one layer.
-    grid = (len(dst_indices_tensor), L)
+    grid = (num_requests, L)
 
     move_cache_dynamic_last_kernel_h_block_kda[grid](
         dst_cache_ptr=ssm_states,
@@ -297,9 +361,8 @@ def move_intermediate_cache_kda(
         h_dim=H,
         dim_v=V,
         dim_k=K,
-        H_BLOCK_SIZE=h_block_size,
-        BLOCK_V=64,
-        BLOCK_K=triton.next_power_of_2(K),
+        BLOCK_V=block_v,
+        BLOCK_K=block_k,
     )
 
     return ssm_states

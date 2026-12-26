@@ -6,6 +6,7 @@ import torch
 from sgl_kernel_npu.mamba.mamba_state_update_triton import (
     conv_state_rollback,
     move_intermediate_cache,
+    move_intermediate_cache_kda,
 )
 
 device = "npu"
@@ -141,6 +142,8 @@ def test_conv_state_rollback_updates_noncontiguous_view_in_place():
             (18, 100, 4, 4, 64, 64, 50, torch.bfloat16),
             (36, 229, 4, 8, 128, 128, 229, torch.bfloat16),
             (18, 100, 4, 4, 64, 64, 100, torch.bfloat16),
+            (30, 6, 4, 16, 128, 128, 4, torch.float32),
+            (4, 6, 4, 4, 129, 128, 3, torch.float32),
         ]
     ],
 )
@@ -266,3 +269,45 @@ def test_move_intermediate_cache_mask_and_physical_layout():
 
     assert torch.equal(dst_storage, expected_storage)
     assert torch.all(dst_storage[:, dst_indices[1].long()] == -7)
+
+
+@pytest.mark.parametrize(
+    ("V", "K", "transposed", "dtype"),
+    [
+        pytest.param(128, 256, True, torch.float32, id="kda-fp32-k256-transposed"),
+        pytest.param(65, 129, True, torch.bfloat16, id="kda-bf16-nonpow2-transposed"),
+        pytest.param(128, 128, False, torch.float32, id="kda-fp32-contiguous"),
+    ],
+)
+@torch.no_grad
+def test_legacy_move_intermediate_cache_kda(
+    V: int, K: int, transposed: bool, dtype: torch.dtype
+):
+    """Legacy entrypoint exposes UB-safe KDA copy for transposed and contiguous dst."""
+    L, S, D, H = 2, 5, 4, 3
+    torch.manual_seed(1238)
+    src_cache = torch.randn(L, S, D, H, V, K, device=device, dtype=dtype)
+    if transposed:
+        dst_storage = torch.randn(L, S + 2, H, K, V, device=device, dtype=dtype)
+        dst_cache = dst_storage.transpose(-1, -2)
+    else:
+        dst_cache = torch.randn(L, S + 2, H, V, K, device=device, dtype=dtype)
+    expected = dst_cache.clone()
+
+    dst_indices = torch.tensor([0, 3, 5], device=device, dtype=torch.int32)
+    src_indices = torch.tensor([1, 2, 4], device=device, dtype=torch.int32)
+    last_steps = torch.tensor([2, -1, 0], device=device, dtype=torch.int32)
+    valid = last_steps >= 0
+    expected[:, dst_indices[valid].long()] = src_cache[
+        :, src_indices[valid].long(), last_steps[valid].long()
+    ]
+
+    move_intermediate_cache_kda(
+        dst_cache,
+        src_cache,
+        dst_indices,
+        src_indices,
+        last_steps,
+        h_block_size=2,
+    )
+    assert torch.equal(dst_cache, expected)
