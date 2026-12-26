@@ -82,10 +82,10 @@ def move_intermediate_cache(
 ):
     """Copies each selected speculative snapshot into the persistent SSM cache across all layers.
 
-    Requests with a negative step leave their destination untouched. When both
+    A negative step skips only its corresponding write. When both
     ``track_indices_tensor`` and ``track_steps_tensor`` are provided, each
-    request also commits its radix checkpoint snapshot in the same launch,
-    reading ``intermediate_state_cache`` once whenever
+    request also commits its radix checkpoint snapshot. Triton fuses both
+    writes into one launch, reading ``intermediate_state_cache`` once whenever
     ``track_steps_tensor[i] == last_steps_tensor[i] >= 0``. Within each head
     this interface copies physical contiguous V*K storage; use
     ``move_intermediate_cache_kda`` for a logically transposed destination.
@@ -95,9 +95,11 @@ def move_intermediate_cache(
         intermediate_state_cache (Tensor): Floating [layers,pool,steps,H,V,K], contiguous inside H/V/K. Default: Required.
         dst_indices_tensor (Tensor): Integer [requests] destination slots, distinct for concurrent requests. Default: Required.
         src_indices_tensor (Tensor): Integer [requests] source slots. Default: Required.
-        last_steps_tensor (Tensor): Integer [requests] snapshot step; negative skips the request. Default: Required.
+        last_steps_tensor (Tensor): Integer [requests] snapshot step; negative skips the main write. Default: Required.
         h_block_size (int): Head tiling size; does not change mathematical results. Default: 2.
-        track_indices_tensor (Tensor | None): Optional integer [requests] checkpoint destination slots. Default: None.
+        track_indices_tensor (Tensor | None): Optional integer [requests] checkpoint destination slots,
+            distinct from all other requests’ main and checkpoint slots. Within a
+            request the checkpoint write follows the main write. Default: None.
         track_steps_tensor (Tensor | None): Optional integer [requests] checkpoint snapshot steps; negative skips tracking. Default: None.
         impl (str): auto selects triton; explicit backend selection. Default: 'auto'.
 

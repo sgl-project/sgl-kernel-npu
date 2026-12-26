@@ -242,6 +242,9 @@ def move_intermediate_cache(
 
     if track_indices_tensor is not None:
         elements = H * V * K
+        # Cap each vector tile at 64 KiB for FP32 (32 KiB for BF16)
+        # to bound local buffer use. Split a slot only if each program
+        # gets at least 16 tiles on average to amortize scheduling overhead.
         block_size = min(16384, triton.next_power_of_2(h_block_size * V * K))
         slot_splits = max(
             1, min(vector_cores // (num_requests * L), elements // (16 * block_size))

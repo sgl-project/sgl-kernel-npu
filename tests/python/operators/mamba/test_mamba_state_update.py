@@ -64,7 +64,9 @@ def _check_inplace(operator, args, monitor, *, kwargs=None, exact_output=False):
         assert actual.stride() == args[0].stride()
         assert_accuracy(args[1:], reference[1:], standard=exact)
         executor.accuracy_checked = True
-    check_performance(executor, enable_perf=monitor)
+    # An empty batch launches no kernels and produces no profiler trace.
+    if monitor is not None:
+        check_performance(executor, enable_perf=monitor)
 
 
 @pytest.mark.parametrize(
@@ -448,7 +450,7 @@ def test_move_intermediate_cache_dual_track(shape, dtype, pattern, idx_dtypes):
     _check_inplace(
         move_intermediate_cache,
         (dst, src, dst_idx, src_idx, last_steps),
-        monitor=False,
+        monitor=(batch == 26) if batch else None,
         kwargs={
             "track_indices_tensor": trk_idx,
             "track_steps_tensor": trk_steps,
