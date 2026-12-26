@@ -96,9 +96,7 @@ def test_build_ring_commit_inject_layout_standard(bs, stride, ring_stride):
 
     kwargs = generate_standard_test_data(bs, stride, ring_stride)
     executor = check_accuracy(build_ring_commit_inject_layout_triton, kwargs=kwargs)
-    check_performance(
-        executor, enable_perf=(bs, stride, ring_stride) in perf_shapes
-    )
+    check_performance(executor, enable_perf=(bs, stride, ring_stride) in perf_shapes)
 
 
 @pytest.mark.parametrize(
@@ -334,7 +332,9 @@ def test_build_ring_commit_inject_layout_validation():
 
     device = torch.get_default_device()
     d = generate_standard_test_data(4, 6, 128)
-    inputs = {k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in d.items()}
+    inputs = {
+        k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in d.items()
+    }
 
     with pytest.raises(ValueError, match="ring_stride"):
         build_ring_commit_inject_layout_triton(

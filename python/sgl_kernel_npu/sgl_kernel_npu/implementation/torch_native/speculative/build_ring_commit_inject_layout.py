@@ -47,11 +47,7 @@ def build_ring_commit_inject_layout_triton(
     else:
         if state_slots is not None:
             raise ValueError("state_slots must be None when positions is None")
-        if (
-            req_pool_indices is None
-            or prefix_lens is None
-            or block_pos_offsets is None
-        ):
+        if req_pool_indices is None or prefix_lens is None or block_pos_offsets is None:
             raise ValueError(
                 "req_pool_indices, prefix_lens, and block_pos_offsets are required "
                 "when positions is None"
@@ -94,7 +90,10 @@ def build_ring_commit_inject_layout_triton(
         ].to(torch.int64)
         pos_i64 = positions_2d.reshape(-1)
         slot_i64 = (
-            req_pool_indices.to(torch.int64).view(-1, 1).expand(bs, stride_i).reshape(-1)
+            req_pool_indices.to(torch.int64)
+            .view(-1, 1)
+            .expand(bs, stride_i)
+            .reshape(-1)
         )
         out_positions = pos_i64
 
