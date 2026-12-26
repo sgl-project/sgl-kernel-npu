@@ -5,6 +5,7 @@ from .cache_locations import cache_loc_assign, cache_loc_update
 from .checksum import adler32_strided_checksum
 from .clear_mamba_slots import clear_mamba_slots
 from .copy_rows_metadata import copy_rows_metadata
+from .gather_strided_block_table import gather_strided_block_table
 from .get_npu_kv_quant_path import NPU_KV_QUANT_PATH, get_npu_kv_quant_path
 from .indexer_quant_cache import indexer_quant_cache
 from .kpool_assemble_softmax_rotate_write_cache import (
@@ -38,6 +39,7 @@ from .store_kv_cache_prefix_valid import store_kv_cache_prefix_valid
 from .unidex_copy import unidex_copy_inplace
 
 __all__ = [
+    "gather_strided_block_table",
     "NPU_KV_QUANT_PATH",
     "adler32_strided_checksum",
     "alloc_extend",
