@@ -92,3 +92,33 @@ def test_rmsnorm_bias(
     )
     enable_perf = shape in perf_shape and dtype == torch.float16 and mode == "quantized"
     check_performance(executor, enable_perf=enable_perf)
+
+@pytest.mark.parametrize("hidden_size", [1, 64, 512, 1024, 2048])
+def test_rmsnorm_bias_col_block_size_in_bounds(hidden_size, monkeypatch):
+    """COL_BLOCK_SIZE must not exceed BLOCK_SIZE in either Triton entrypoint."""
+    from sgl_kernel_npu.implementation.triton.norm import rmsnorm_bias as triton_mod
+    from sgl_kernel_npu.norm import rmsnorm_bias as legacy_mod
+
+    for mod in (triton_mod, legacy_mod):
+        captured = {}
+
+        def _fake_launcher(grid):
+            def _run(*args):
+                captured["block_size"] = args[9]
+                captured["col_block_size"] = args[10]
+
+            return _run
+
+        monkeypatch.setattr(
+            mod,
+            "rmsnorm_bias_kernel",
+            type("_StubKernel", (), {"__getitem__": staticmethod(_fake_launcher)})(),
+        )
+        x = torch.empty((2, hidden_size), dtype=torch.bfloat16)
+        w = torch.empty((hidden_size,), dtype=torch.bfloat16)
+        b = torch.empty((hidden_size,), dtype=torch.bfloat16)
+        scale = torch.ones((hidden_size,), dtype=torch.float32)
+        offset = torch.zeros((hidden_size,), dtype=torch.float32)
+        mod.rmsnorm_bias(x, w, b, 1e-6, scale, offset)
+        assert captured["col_block_size"] <= captured["block_size"]
+        assert captured["block_size"] % captured["col_block_size"] == 0
