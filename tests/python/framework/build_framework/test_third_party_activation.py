@@ -130,7 +130,13 @@ class RefreshTest(unittest.TestCase):
     def plan(self, missing=()):
         outputs = {}
         with (
-            patch.dict(os.environ, EVENT_BEFORE=BEFORE, EVENT_AFTER=SOURCE),
+            patch.dict(
+                os.environ,
+                EVENT_BEFORE=BEFORE,
+                EVENT_AFTER=SOURCE,
+                CACHE_ENABLED="true",
+                PUBLISH_PROFILES="",
+            ),
             patch.object(sys, "stdin", io.StringIO(json.dumps(self.matrix))),
             patch.object(
                 planner, "needs_repair", side_effect=lambda name: name in missing
@@ -172,7 +178,10 @@ class RefreshTest(unittest.TestCase):
             if command == "cat-file" and args[0] == "blob":
                 ops = ["old"] if args[1].startswith(BEFORE) else ["new"]
                 return json.dumps(
-                    {"ops": {"arch22": ["unchanged"], "arch35": ops}}
+                    {
+                        "name": "sgl_ops_transformer_dsv4",
+                        "ops": {"arch22": ["unchanged"], "arch35": ops},
+                    }
                 ).encode()
             self.assertEqual((command, *args), ("cat-file", "-e", BEFORE + "^{commit}"))
 

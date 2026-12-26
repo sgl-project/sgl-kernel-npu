@@ -146,18 +146,114 @@ def needs_repair(name):
     return not keys or not available_bundles().issuperset(keys)
 
 
+def without_comments(value):
+    if isinstance(value, dict):
+        return {k: without_comments(v) for k, v in value.items() if k != "_comment"}
+    if isinstance(value, list):
+        return [without_comments(v) for v in value]
+    return value
+
+
+def profile_files(ref):
+    """Profile files with their comment-free content, keyed by path."""
+    files = {}
+    paths = git("ls-tree", "-rz", "--name-only", ref, "--", "third_party/profiles")
+    for raw in paths.split(b"\0"):
+        path = os.fsdecode(raw)
+        if not re.fullmatch(
+            r"third_party/profiles/cann-\d+\.\d+\.\d+/[^/]+\.json", path
+        ):
+            continue
+        if path.endswith("/python_deps.json"):
+            continue
+        files[path] = without_comments(
+            json.loads(git("cat-file", "blob", f"{ref}:{path}"))
+        )
+    return files
+
+
+def publication(before, after, available, selected, wanted=""):
+    """Units to publish per target: every unit of a changed profile file, or of a
+    builder whose build.py changed. Archive names carry only the commit, so any
+    other change to a file has to republish all of its units as well."""
+    units = []
+    for path, content in profile_files(after).items():
+        stem = path.rsplit("/", 1)[1][: -len(".json")]
+        if wanted and stem not in wanted:
+            continue
+        for extra in [{}, *content.get("additional_builds", [])]:
+            unit = {**content, **extra}
+            units.append((path, unit.get("builder", stem), unit))
+    if len(selected) == len(available):
+        # Missing history or a shared toolchain change: republish everything.
+        files, builders = None, None
+    else:
+        changed = set(
+            map(
+                os.fsdecode,
+                git(
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    before,
+                    after,
+                    "--",
+                ).split(b"\0"),
+            )
+        )
+        new_files = profile_files(after)
+        old_files = profile_files(before)
+        files = {
+            path
+            for path in old_files.keys() | new_files.keys()
+            if old_files.get(path) != new_files.get(path)
+        }
+        builders = {
+            builder
+            for _, builder, _ in units
+            if f"third_party/{builder}/build.py" in changed
+        }
+    plan = {}
+    for name in selected:
+        sdk, board, _ = name.split("-")
+        arch = {"a3": "arch22", "950": "arch35"}[board]
+        names = [
+            unit["name"]
+            for path, builder, unit in units
+            if path.startswith(f"third_party/profiles/cann-{sdk}/")
+            and unit["ops"].get(arch)
+            and (files is None or path in files or builder in builders)
+        ]
+        if names:
+            plan[name] = ",".join(sorted(names))
+    return plan
+
+
 def main():
     available = targets(json.load(sys.stdin))
-    selected = affected(
-        sorted(available), os.getenv("EVENT_BEFORE"), os.getenv("EVENT_AFTER", "")
+    names = sorted(available)
+    before, after = os.getenv("EVENT_BEFORE"), os.getenv("EVENT_AFTER", "")
+    cache = os.getenv("CACHE_ENABLED") == "true"
+    selected = affected(names, before, after)
+    publish = publication(
+        before, after, available, selected, os.getenv("PUBLISH_PROFILES", "")
     )
-    # Also bootstrap on the first main push after opting in, even if the
-    # change is unrelated. Do not start compiler jobs for healthy targets.
-    rows = [
-        row for name, row in available.items() if name in selected or needs_repair(name)
-    ]
+    rows = []
+    for name in names:
+        # Bootstrap on the first main push after opting in, even if the change
+        # is unrelated, and repair evicted bundles. Healthy targets stay idle.
+        refresh = cache and (name in selected or needs_repair(name))
+        units = publish.get(name, "")
+        if refresh or units:
+            rows.append({**available[name], "refresh": refresh, "publish_units": units})
     output("matrix", json.dumps({"include": rows}))
     output("has_targets", "true" if rows else "false")
+    output(
+        "has_publish", "true" if any(row["publish_units"] for row in rows) else "false"
+    )
 
 
 if __name__ == "__main__":

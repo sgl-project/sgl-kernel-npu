@@ -54,6 +54,8 @@ python3 setup.py --arch-version 2201 --bin_deps all
 - `all` 不能和具体模块名混用，模块名必须属于本次构建计划中的第三方依赖，否则会报错并列出可选名称。
 - **本工具仅供开发人员在本地快速验证使用，不适用于发布版本构建。**
 
+同一个刷新工作流还负责把三方预编译包发布到 OBS。当推送到 `main` 的改动修改了 `third_party/profiles/` 下的 profile 文件（忽略 `_comment` 改动）、某个 builder 的 `build.py` 或共享的工具链文件时，受影响的每个单元都会在每个 Release 目标上重新编译，打包为 `<name>-<commit>_cann-<X.Y.Z>_<provider>_<machine>.zip` 并上传到 `https://sglang.obs.cn-north-4.myhuaweicloud.com/sgl-kernel-npu/`，同名归档会被直接覆盖。也可以手动触发该工作流：`profiles` 填写 profile 文件名则只发布这些文件，留空则发布全部。
+
 GitHub Actions 共享缓存默认关闭。维护者将仓库变量 `KERNEL_THIRD_PARTY_CACHE_ENABLED` 设为 `true` 后，下一次推送到 `main` 时自动生成缓存。更新任务会读回产物、组装并验证 wheel，验证通过后普通 PR 构建和正式发布就能复用。缺失或不兼容的单元会从源码补编。将变量改为 `false` 即可关闭共享。
 
 ## 仓库内的其他独立包
