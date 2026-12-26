@@ -42,7 +42,7 @@ def grouped_gemma_rmsnorm(
 ```
 
 `can_use_grouped_gemma_rmsnorm(x, weight, group_size)` is retained in the same
-module to check the legacy `4x2560` shape contract.
+module to check the `4x2048` and `4x2560` fused shapes.
 
 ## Description
 

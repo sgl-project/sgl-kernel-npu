@@ -35,6 +35,16 @@ def architecture(arch_version, source_root=PROJECT_ROOT):
     return architectures[str(arch_version)]
 
 
+def resolve_ccache(program):
+    """Resolve an optional ccache executable; None disables compiler caching."""
+    if program is None:
+        return None
+    resolved = shutil.which(str(program))
+    if not resolved:
+        raise ValueError("ccache executable not found: " + str(program))
+    return str(Path(resolved).resolve())
+
+
 def run(command, log_path, *, cwd=None, env=None):
     command = [str(value) for value in command]
     display = " ".join(shlex.quote(value) for value in command)
@@ -123,6 +133,7 @@ def build_cann(
     native_operators=("ALL",),
     *,
     jobs=None,
+    ccache=None,
     source_root=PROJECT_ROOT,
     build_root=None,
 ):
@@ -130,6 +141,8 @@ def build_cann(
     compute_units = architecture(arch_version, source_root)["compute_units"]
     if jobs is not None and jobs < 1:
         raise ValueError("--jobs must be positive")
+    ccache = resolve_ccache(ccache)
+    launcher = ccache or ""
     source_root = Path(source_root).resolve()
     build_root = Path(build_root) if build_root is not None else source_root / "build"
     if build_root.is_symlink():
@@ -152,11 +165,12 @@ def build_cann(
         "SGL_ARCH_VERSION": str(arch_version),
         "SGL_NATIVE_OPERATORS": ";".join(native_operators),
         "SGL_CANN_SDK_ROOT": sdk,
+        # Compiler launchers are reconfigured in place when --ccache changes.
     }
     cached = _cache(directory)
     if directory.is_symlink():
         raise RuntimeError("Refusing a symlinked CANN directory: {}".format(directory))
-    if cached and any(cached.get(k) != v for k, v in expected.items()):
+    if cached and any(cached.get(k, "") != v for k, v in expected.items()):
         raise RuntimeError("Build configuration changed; rerun with --make-clean")
     directory.mkdir(parents=True, exist_ok=True)
     command = [
@@ -170,7 +184,11 @@ def build_cann(
         # HOST compilation must discover Torch in this build Python environment.
         "-DPython3_EXECUTABLE=" + sys.executable,
         "-DSGL_CANN_BUILD_STAGE=KERNEL",
+        "-DCMAKE_CXX_COMPILER_LAUNCHER=" + launcher,
+        "-DCMAKE_C_COMPILER_LAUNCHER=" + launcher,
     ]
+    if ccache:
+        print("CCACHE: " + ccache, flush=True)
     run(command, directory / "configure.log", cwd=source_root, env=env)
     cann_operators = _selection(directory)
     host_operators = _selection(directory, "selected-host-operators.txt")

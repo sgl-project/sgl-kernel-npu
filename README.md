@@ -35,7 +35,24 @@ python3 setup.py --arch-version 2201 -j 16 --third-party-workers 2 --overlap-nat
 
 This example runs up to three builds at once, **each with its own `-j 16` setting**. On hosts with limited memory, omit both options.
 
+To reuse compiler results across rebuilds, install [ccache](https://ccache.dev/) and add `--ccache` (or `--ccache /path/to/ccache`). It caches host C/C++ compilations and CANN AscendC kernel compilations. Toggling or switching the ccache executable reconfigures `build/cann` and `build/torch` in place without `--make-clean`, so existing kernel build outputs are kept. If the executable is missing, setup stops with an error.
+
+```bash
+python3 setup.py --arch-version 2201 -j 16 --ccache
+```
+
 For repeat builds, keep `build/third_party/`. `setup.py` automatically reuses matching, verified third-party artifacts and prints `Third-party cache hit` for each match. `--make-clean` preserves this directory.
+
+To skip compiling third-party dependencies from source, pass `--bin_deps` on Linux (requires `--artifact wheel`). Setup downloads the published archive for the matching CANN version, architecture and source commit instead:
+
+```bash
+python3 setup.py --arch-version 2201 --bin_deps all
+```
+
+- `--bin_deps all` uses published binaries for every supported third-party module. `--bin_deps NAME[,NAME...]` (alias `--bin-deps`) limits them to the listed modules; unlisted modules still build from source.
+- Archives are verified before use and kept at `build/third_party/<archive>.zip`, so later builds reuse the local copy without downloading again. If an archive is unavailable or fails verification, setup falls back to a source build for that module.
+- `all` cannot be combined with module names, and module names must match entries in the build plan (otherwise setup reports the available names).
+- **This is intended for local developer use only, for quick verification. It is not suitable for release builds**
 
 ## Other packages in this repository
 

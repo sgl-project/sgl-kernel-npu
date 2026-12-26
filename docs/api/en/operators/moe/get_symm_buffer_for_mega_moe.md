@@ -46,7 +46,7 @@ Defaults in the parameter table refer to the pinned provider linked below. The p
 
 ## cann_ops_transformer backend
 
-Original operator documentation: [ops-transformer MegaMoE](https://gitcode.com/cann/ops-transformer/blob/be9c0b2766e827b523c4a2b8728e738d470b5a36/mc2/mega_moe/docs/torchapi_mega_moe.md). This pinned source describes provider signatures, defaults, quantization formulas and layout restrictions; use the documentation matching the installed provider version.
+Original operator documentation: [ops-transformer MegaMoE](https://gitcode.com/cann/ops-transformer/blob/e833181cec603620c2b167ce05e842e9cadf85b3/mc2/mega_moe/docs/torchapi_mega_moe.md). This pinned source describes provider signatures, defaults, quantization formulas and layout restrictions; use the documentation matching the installed provider version.
 
 A3 coverage includes BF16, W8A8 and W4A8; A5 includes MXFP8 E4M3/E5M2, MXFP4 E2M1 and MXFP8-W4. A5 uses platform-specific weight layouts and ND E8M0 scales. FP4 storage must follow provider packing rules; A8W4-FP uses FRACTAL_NZ_C0_32. A3 weights cannot be reused directly on A5.
 
