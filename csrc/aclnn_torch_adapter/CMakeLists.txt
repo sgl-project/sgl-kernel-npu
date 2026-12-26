@@ -53,7 +53,7 @@ endforeach()
 
 sgl_target_torch_standard(sgl_kernel_npu "${torch_version}")
 target_compile_options(sgl_kernel_npu PRIVATE ${torch_flags})
-target_compile_definitions(sgl_kernel_npu PRIVATE ${host_definitions} SGL_ARCH_VERSION=${SGL_ARCH_VERSION})
+target_compile_definitions(sgl_kernel_npu PRIVATE ${host_definitions})
 target_include_directories(sgl_kernel_npu PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${torch_npu_root}/include" "${sdk}/include"
     ${Python3_INCLUDE_DIRS})
