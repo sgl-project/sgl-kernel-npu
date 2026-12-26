@@ -1,13 +1,15 @@
-"""CANN non-quantized FlashAttention."""
+"""CANN non-quantized FlashAttention and an independent PyTorch reference."""
 
 from typing import Optional, Tuple
 
 import torch
 
+from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _cann_fn = None
+_torch_native_fn = None
 
 
 @register_impl(
@@ -20,11 +22,26 @@ _cann_fn = None
 )
 def _cann_impl(*args, **kwargs):
     global _cann_fn
+    version = detect_cann_version()
+    if not version.startswith("9.2."):
+        raise RuntimeError(f"flash_attn requires CANN 9.2.x, detected CANN {version}")
     if _cann_fn is None:
         from cann_ops_transformer.ops import flash_attn
 
         _cann_fn = flash_attn
     return _cann_fn(*args, **kwargs)
+
+
+@register_impl(
+    "attention.flash_attn", "torch_native", supported_generations={Generation.ARCH35}
+)
+def _torch_native_impl(*args, **kwargs):
+    global _torch_native_fn
+    if _torch_native_fn is None:
+        from ...implementation.torch_native.attention.flash_attn import flash_attn
+
+        _torch_native_fn = flash_attn
+    return _torch_native_fn(*args, **kwargs)
 
 
 @register_operator("attention.flash_attn")
@@ -58,10 +75,12 @@ def flash_attn(
     q, k, and v use the specified CANN layouts. Paged KV layouts require
     block_table and per-request length information. Pass metadata built by
     flash_attn_metadata using the same head counts, lengths, layouts and mask
-    settings. auto selects the CANN implementation.
+    settings. auto and cann_ops_transformer require CANN 9.2.x.
 
-    Returns the attention output and the upstream FP32 softmax LSE tensor.
-    CANN determines the second tensor's shape when LSE is disabled.
+    torch_native computes a CPU FP32 reference for TND queries and output,
+    PA_BBND or PA_BNBD KV and mask modes 0/3. It does not need metadata.
+    Returns the attention output and the FP32 softmax LSE tensor.
+    With LSE disabled, torch_native and CANN 9.2 B069 return an empty FP32 tensor.
     """
     impl_fn = get_impl_by_name("attention.flash_attn", impl)
     return impl_fn(

@@ -4,6 +4,7 @@ from typing import Optional
 
 import torch
 
+from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
@@ -20,6 +21,11 @@ _cann_fn = None
 )
 def _cann_impl(*args, **kwargs):
     global _cann_fn
+    version = detect_cann_version()
+    if not version.startswith("9.2."):
+        raise RuntimeError(
+            f"flash_attn_metadata requires CANN 9.2.x, detected CANN {version}"
+        )
     if _cann_fn is None:
         from cann_ops_transformer.ops import flash_attn_metadata
 
@@ -52,7 +58,8 @@ def flash_attn_metadata(
 
     The lengths, layouts and masking attributes must match the subsequent
     attention call. The CANN implementation consumes the length tensors
-    directly and determines the schedule shape. auto selects CANN.
+    directly and determines the schedule shape. Both auto and the explicit
+    cann_ops_transformer backend require CANN 9.2.x.
     """
     impl_fn = get_impl_by_name("attention.flash_attn_metadata", impl)
     return impl_fn(

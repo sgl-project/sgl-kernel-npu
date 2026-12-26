@@ -1,37 +1,29 @@
-"""Ascend 950 FlashAttention parity and independent FP32 attention checks."""
+"""Ascend 950 FlashAttention accuracy and separate attention/schedule profiles."""
 
 import math
+import sys
 from itertools import accumulate
+from unittest.mock import Mock
 
 import pytest
 import torch
 
 pytest.importorskip("torch_npu")
 from sgl_kernel_npu.operators.attention import flash_attn, flash_attn_metadata
+from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
+from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.common import get_skip_acc_check, make_executor
+from tests.python.utils.performance import check_performance
+from tests.python.utils.standards import AccuracyStandard
 
-def _reference(q, k, v, q_lens, kv_lens, page_table, mask_mode):
-    page_size = k.shape[1]
-    group_size = q.shape[1] // k.shape[2]
-    scale = q.shape[-1] ** -0.5
-    outputs = []
-    start = 0
-    for q_len, kv_len, pages in zip(q_lens, kv_lens, page_table):
-        indices = pages[: math.ceil(kv_len / page_size)]
-        query = q[start : start + q_len].float().transpose(0, 1)
-        key = k[indices].flatten(0, 1)[:kv_len].float().transpose(0, 1)
-        value = v[indices].flatten(0, 1)[:kv_len].float().transpose(0, 1)
-        key = key.repeat_interleave(group_size, dim=0)
-        value = value.repeat_interleave(group_size, dim=0)
-        scores = (query @ key.transpose(-1, -2)) * scale
-        if mask_mode == 3:
-            q_pos = torch.arange(q_len, device="cpu")[:, None]
-            kv_pos = torch.arange(kv_len, device="cpu")[None, :]
-            scores = scores.masked_fill(kv_pos > q_pos + kv_len - q_len, -torch.inf)
-        outputs.append((scores.softmax(dim=-1) @ value).transpose(0, 1))
-        start += q_len
-    return torch.cat(outputs).to(q.dtype)
+# (local Q heads, KV heads, head dimension, Q lengths, KV lengths, dtype).
+perf_shape = [
+    (24, 4, 256, (128,), (128,), torch.bfloat16),
+    (24, 4, 256, (1, 1), (257, 33), torch.bfloat16),
+    (8, 2, 128, (1,), (65,), torch.float16),
+]
 
 
 @pytest.mark.parametrize(
@@ -66,7 +58,6 @@ def _reference(q, k, v, q_lens, kv_lens, page_table, mask_mode):
     ],
 )
 def test_flash_attn(
-    impl_pair,
     num_heads_q,
     num_heads_kv,
     head_dim,
@@ -78,6 +69,8 @@ def test_flash_attn(
 ):
     if get_hardware().generation != Generation.ARCH35:
         pytest.skip("FlashAttention requires arch35")
+    if not detect_cann_version().startswith("9.2."):
+        pytest.skip("The CANN FlashAttention integration requires CANN 9.2.x")
     upstream = pytest.importorskip("cann_ops_transformer.ops")
     if not all(
         hasattr(upstream, name) for name in ("flash_attn", "flash_attn_metadata")
@@ -107,20 +100,19 @@ def test_flash_attn(
     k = torch.randn(kv_shape, generator=generator, dtype=dtype, device="cpu")
     v = torch.randn(kv_shape, generator=generator, dtype=dtype, device="cpu")
     q_npu, k_npu, v_npu = (tensor.to(device) for tensor in (q, k, v))
-    attributes = dict(
-        cu_seqlens_q=torch.tensor(
+    attributes = {
+        "cu_seqlens_q": torch.tensor(
             [0, *accumulate(q_lens)], dtype=torch.int32, device=device
         ),
-        seqused_kv=torch.tensor(kv_lens, dtype=torch.int32, device=device),
-        max_seqlen_q=max(q_lens),
-        mask_mode=mask_mode,
-        layout_q="TND",
-        layout_kv="PA_BBND",
-        layout_out="TND",
-    )
+        "seqused_kv": torch.tensor(kv_lens, dtype=torch.int32, device=device),
+        "max_seqlen_q": max(q_lens),
+        "mask_mode": mask_mode,
+        "layout_q": "TND",
+        "layout_kv": "PA_BBND",
+        "layout_out": "TND",
+    }
     metadata_args = (num_heads_q, num_heads_kv, head_dim)
     metadata = flash_attn_metadata(*metadata_args, **attributes)
-    direct_metadata = upstream.flash_attn_metadata(*metadata_args, **attributes)
     kwargs = dict(
         block_table=table.to(device),
         attn_mask=(
@@ -133,20 +125,98 @@ def test_flash_attn(
         **attributes,
     )
     args = (q_npu, k_npu, v_npu)
-    actual, lse = flash_attn(*args, metadata=metadata, impl=impl_pair[0], **kwargs)
-    expected, expected_lse = upstream.flash_attn(
-        *args, metadata=direct_metadata, **kwargs
+    # Compare the public backends independently of the CANN parity check.
+    executor = check_accuracy(
+        flash_attn,
+        args=args,
+        kwargs=dict(metadata=metadata, **kwargs),
+        standard={
+            # Preserve the previous BF16 tolerance and use the shared FP16 default.
+            "torch.bfloat16": AccuracyStandard(atol=0.008, rtol=0.015),
+            # CANN and the reference use different FP32 reduction orders for LSE.
+            "torch.float32": AccuracyStandard(atol=1e-3, rtol=1e-3),
+        },
     )
-    # Consume the schedules and compare the tensors they produce.
-    torch.testing.assert_close(actual.cpu(), expected.cpu(), rtol=0, atol=0)
-    torch.testing.assert_close(lse.cpu(), expected_lse.cpu(), rtol=0, atol=0)
+    # Check opaque schedules through their consumer before profiling either API.
+    checked = get_skip_acc_check() is not True
+    if checked:
+        direct_metadata = upstream.flash_attn_metadata(*metadata_args, **attributes)
+        expected = upstream.flash_attn(*args, metadata=direct_metadata, **kwargs)
+        for impl in ("auto", "cann_ops_transformer"):
+            actual = flash_attn(*args, metadata=metadata, impl=impl, **kwargs)
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+            if not return_lse:
+                torch.testing.assert_close(
+                    actual[1],
+                    torch.empty(0, dtype=torch.float32, device=device),
+                    rtol=0,
+                    atol=0,
+                )
+
+    # The attention executor reuses the prepared schedule. Only this second
+    # executor measures schedule generation, which has no torch_native backend.
+    metadata_executor = make_executor(
+        flash_attn_metadata,
+        args=metadata_args,
+        kwargs=attributes,
+        impl="auto",
+        impl_ref="direct_cann_consumer",
+        accuracy_checked=checked,
+    )
+    shape = (num_heads_q, num_heads_kv, head_dim, q_lens, kv_lens, dtype)
+    check_performance(executor, enable_perf=shape in perf_shape)
+    check_performance(metadata_executor, enable_perf=shape in perf_shape)
+
+
+@pytest.mark.parametrize("impl", ["auto", "cann_ops_transformer"])
+@pytest.mark.parametrize("operator", [flash_attn, flash_attn_metadata])
+def test_flash_attn_cann_version(monkeypatch, operator, impl):
+    if get_hardware().generation != Generation.ARCH35:
+        pytest.skip("FlashAttention requires arch35")
+    module = sys.modules[operator.__module__]
+    backend = Mock()
+    monkeypatch.setattr(module, "_cann_fn", backend)
+    args = (24, 4, 256) if operator is flash_attn_metadata else (None, None, None)
+    for version in ("9.1.0", "9.3.0", "9.20.0"):
+        monkeypatch.setattr(module, "detect_cann_version", Mock(return_value=version))
+        with pytest.raises(RuntimeError, match=r"requires CANN 9\.2\.x"):
+            operator(*args, impl=impl)
+    backend.assert_not_called()
+    monkeypatch.setattr(module, "detect_cann_version", lambda: "9.2.1")
+    assert operator(*args, impl=impl) is backend.return_value
+    backend.assert_called_once()
+
+
+@pytest.mark.parametrize("layout_kv", ["PA_BBND", "PA_BNBD"])
+def test_flash_attn_torch_native(layout_kv):
+    if get_skip_acc_check():
+        pytest.skip("Independent numerical checks disabled by --skip-acc-check")
+    if get_hardware().generation != Generation.ARCH35:
+        pytest.skip("FlashAttention requires arch35")
+    # Logical keys [0, 1, 2] span pages [1, 0]. The last slot is padding.
+    q = torch.tensor([[[1], [-1]], [[1], [-1]]], dtype=torch.float16)
+    k = torch.tensor([2, 99, 0, 1], dtype=q.dtype).reshape(2, 2, 1, 1)
+    v = torch.tensor([4, 99, 1, 2], dtype=q.dtype).reshape_as(k)
+    if layout_kv == "PA_BNBD":
+        k, v = k.transpose(1, 2), v.transpose(1, 2)
+    kwargs = {
+        "block_table": torch.tensor([[1, 0]], dtype=torch.int32),
+        "cu_seqlens_q": torch.tensor([0, 2], dtype=torch.int32),
+        "cu_seqlens_kv": torch.tensor([0, 3], dtype=torch.int32),
+        "layout_q": "TND",
+        "layout_out": "TND",
+        "layout_kv": layout_kv,
+        "softmax_scale": math.log(2),
+        "mask_mode": 3,
+        "impl": "torch_native",
+    }
+    output, lse = flash_attn(q, k, v, return_softmax_lse=True, **kwargs)
+    # With one prefix token, head 0 has weights [1, 2] then [1, 2, 4].
+    # Head 1 has their reciprocals.
+    expected = q.new_tensor([[[5 / 3], [4 / 3]], [[3], [12 / 7]]])
+    torch.testing.assert_close(output, expected)
     torch.testing.assert_close(
-        actual.cpu(),
-        _reference(q, k, v, q_lens, kv_lens, table, mask_mode),
-        rtol=0.015,
-        atol=0.008,
+        lse, torch.tensor([[3.0, 7.0], [1.5, 1.75]], dtype=torch.float32).log()
     )
-    explicit, _ = flash_attn(
-        *args, metadata=metadata, impl="cann_ops_transformer", **kwargs
-    )
-    torch.testing.assert_close(explicit.cpu(), actual.cpu(), rtol=0, atol=0)
+    _, placeholder = flash_attn(q, k, v, **kwargs)
+    torch.testing.assert_close(placeholder, torch.empty(0, dtype=torch.float32))
