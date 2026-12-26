@@ -4,10 +4,11 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
+| `triton` | 支持 | 不支持 |
 | `tilelang` | 不支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-默认的 `impl="auto"` 在 arch35 上优先使用支持 SimdVF 的 TileLang-Ascend。若 TileLang 不可用或已禁用，或设备为 arch22，则使用 `torch_native`。
+默认的 `impl="auto"` 在 arch22 上使用 Triton，在 arch35 上优先使用支持 SimdVF 的 TileLang-Ascend；若 arch35 上 TileLang 不可用或已禁用，则回退到 `torch_native`。
 
 ## 函数签名
 
@@ -24,7 +25,7 @@
 | `logits` | torch.Tensor | [R, W] | BF16 | 必填 | NPU 张量，行内连续，行间允许有间隔。 |
 | `lengths` | torch.Tensor | [R] | INT32 | 必填 | 同一张 NPU 上的连续张量。调用方须保证每行长度在 [0, W] 内。 |
 | `block_size` | int | — | — | 必填 | 8 或 16 |
-| `impl` | str | — | — | `"auto"` | 仅限关键字传参，也可指定 `tilelang` 或 `torch_native`。 |
+| `impl` | str | — | — | `"auto"` | 仅限关键字传参，也可指定 `triton`、`tilelang` 或 `torch_native`。 |
 
 ## 返回值
 
