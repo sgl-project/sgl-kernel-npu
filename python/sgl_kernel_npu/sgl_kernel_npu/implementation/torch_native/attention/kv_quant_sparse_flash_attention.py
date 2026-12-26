@@ -16,6 +16,7 @@ def kv_quant_sparse_flash_attention(
     scale_value,
     *,
     return_softmax_lse=True,
+    sparse_mode=0,
 ):
     """Decode the packed MLA record and round the weights before multiplying by V."""
     packed = packed_kv.detach().cpu()
@@ -42,7 +43,7 @@ def kv_quant_sparse_flash_attention(
         key_rope=rope,
         layout_query="TND",
         layout_kv="PA_BSND",
-        sparse_mode=0,
+        sparse_mode=sparse_mode,
         return_softmax_lse=return_softmax_lse,
         round_weights_to_bf16=True,
     )

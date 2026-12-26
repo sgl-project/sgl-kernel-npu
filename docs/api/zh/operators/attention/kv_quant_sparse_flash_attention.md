@@ -23,6 +23,7 @@ def kv_quant_sparse_flash_attention(
     scale_value,
     *,
     return_softmax_lse=True,
+    sparse_mode=0,
     impl="auto",
 ):
     ...
@@ -38,7 +39,11 @@ RoPE64 的每条 KV 记录依次存放 512 字节 INT8 或 E4M3 FP8 latent、128
 以及从第 640 字节开始的四个 FP32 scale。每个 scale 对应连续的 128 个
 latent 元素。latent 在 FP32 中乘 scale，再舍入到 BF16 后参与 Attention。
 RoPE0 的 KV 行长为 528 字节，四个 scale 从字节偏移 512 开始，query_rope 的末维为空。
-计算因果注意力时，传入已经按可见范围筛选的索引。
+默认使用 `sparse_mode=0`，传入已经按可见范围筛选的索引，适用于 DCP 本地索引。
+模式 3 使用右对齐因果掩码。可见索引排在最前面，之后可以有未来位置，末尾再用 `-1` 填充。
+
+按需构建时请显式选择 `kv_quant_sparse_flash_attention`。
+单独构建 `sparse_flash_attention` 只注册非量化 SFA。
 
 ```text
 latent[d] = BF16(FP32(quantized_latent[d]) * scale[d // 128])
@@ -58,7 +63,7 @@ LSE = maximum + log(total)
 
 | 参数 | 类型与形状 | 说明 |
 | --- | --- | --- |
-| `query` | BF16 `[T, H, 512]` | TND 查询 latent。`H` 为 1～64 或 128。 |
+| `query` | BF16 `[T, H, 512]` | TND 查询 latent。`H` 为 1～128。 |
 | `query_rope` | BF16 `[T, H, 64]` 或 `[T, H, 0]` | 查询 RoPE。 |
 | `packed_kv` | INT8 或 UINT8 `[pages, page_size, 1, 656 或 528]` | PA_BSND 打包 KV，只有一个 KV 头。页大小为不超过 1024 的正 16 倍数。 |
 | `sparse_indices` | INT32 `[T, 1, K]` | 每个请求中选中的逻辑位置，尾部用 `-1` 填充。 |
@@ -67,6 +72,7 @@ LSE = maximum + log(total)
 | `actual_seq_lengths_kv` | INT32 `[B]` | 每个请求在本 rank 的有效 KV token 数。 |
 | `scale_value` | float | Softmax 前的分数缩放系数。 |
 | `return_softmax_lse` | bool，默认 `True` | 仅限关键字，用于控制是否返回 softmax 统计量。 |
+| `sparse_mode` | int，默认 `0` | `0` 使用预过滤索引，`3` 应用右对齐因果掩码。 |
 | `impl` | str，默认 `"auto"` | 仅限关键字的实现选择。 |
 
 | 返回值 | 类型与形状 | 说明 |
@@ -77,7 +83,7 @@ LSE = maximum + log(total)
 
 ## Ascend C 后端
 
-A2/A3（arch22）使用 `torch.int8` 打包 KV。A5（arch35）用 `torch.uint8` 承载 E4M3 FP8 的字节。
+A2/A3（arch22）使用 `torch.int8` 打包 KV。A5（arch35）使用 `torch.int8` 承载 INT8，或用 `torch.uint8` 承载 E4M3 FP8 的字节。
 两个架构的内核都直接读取分页打包 KV，并可返回 softmax 统计量供框架做跨 rank LSE 合并。
 
 ## torch_native 后端
