@@ -62,7 +62,6 @@ def check(buf, impl):
             *routed,
             buf,
             impl=impl,
-            low_latency=True,
             shared_l1_weights=shared[0],
             shared_l2_weights=shared[1],
             shared_routed_post_scale=scale,

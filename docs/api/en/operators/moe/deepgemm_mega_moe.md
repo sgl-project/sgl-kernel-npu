@@ -27,7 +27,7 @@ The standalone wheel ships the full upstream `deep_gemm` API, including MegaMoE,
 
 ## deep_gemm_pod
 
-Select `impl="deep_gemm_pod"` for the separate [POD namespace](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/c9e670fb7ff92e1be6aaf1075f301b6ae701d6e5/docs/megamoe-pod-inference.md). It can coexist with a full DeepGEMM installation. Use the same implementation on every rank for allocation, views and execution. Neither entry point falls back to another provider.
+Select `impl="deep_gemm_pod"` for the separate [POD namespace](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/e6f54c1d3b4e3884c92ce3e4b5725abbfcaa51b3/docs/megamoe-pod-inference.md). It can coexist with a full DeepGEMM installation. Use the same implementation on every rank for allocation, views and execution. Neither entry point falls back to another provider.
 
 ## Parameters and return values
 
@@ -57,13 +57,15 @@ With post-scaling, Combine computes the weighted sum of valid expert outputs, ro
 
 Call collectively on the initialized HCCL expert group before graph capture. Pass the global expert count, local token capacity, routes per token, hidden size and expert intermediate size. The result is the provider's native `SymmBuffer`. Use `base=root` for a compatible view on the same group. Views share storage. Use them sequentially and refill the inputs each time.
 
-During model loading call `buf.transform_weights(gate_up, down)` once per expert set. Each argument is a pair of weight data and packed scales. For A8W4, use packed FP4 in int8 for routed experts and FP8 E4M3 for the shared expert, with two E8M0 scales per int16. See the [provider layouts and options](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/c9e670fb7ff92e1be6aaf1075f301b6ae701d6e5/deep_gemm/mega/inference.py#L194-L267).
+During model loading call `buf.transform_weights(gate_up, down)` once per expert set. Each argument is a pair of weight data and packed scales. For A8W4, use packed FP4 in int8 for routed experts and FP8 E4M3 for the shared expert, with two E8M0 scales per int16. See the [provider layouts and options](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/e6f54c1d3b4e3884c92ce3e4b5725abbfcaa51b3/deep_gemm/mega/inference.py#L194-L267).
 
 ## Execution
 
 The provider writes `y[T,H]` in place and returns `None`. For the example below, stage FP8 activations `x[T,H]`, packed int16 scales `x_sf[T,H/64]`, int64 expert IDs `topk_idx[T,K]` and FP32 weights `topk_weights[T,K]`. Use `-1` for ignored routes. Low latency requires unique active experts per token and at most 4096 rows per rank within capacity. Passing `shared_routed_post_scale=1.0` selects weighting at Combine even with unit scale. Omit it for weighting before requantization.
 
-For the [pinned provider](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/c9e670fb7ff92e1be6aaf1075f301b6ae701d6e5/csrc/jit_kernels/mega_moe.hpp#L38-L55), single-host EP8 with `low_latency=True` uses MTE on 28-core devices and defaults to up to 20 cores. On 32-core devices this path requires URMA V0 and all 32 cores. Use the same mode and core count on every rank.
+On a single host with EP8 and one HCCL network layer, omit `low_latency` to use MTE automatically. No layer override is needed.
+
+For the [pinned provider](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/e6f54c1d3b4e3884c92ce3e4b5725abbfcaa51b3/csrc/jit_kernels/mega_moe.hpp#L38-L55), single-host EP8 with `low_latency=True` uses MTE on 28-core devices and defaults to up to 20 cores. On 32-core devices this path requires URMA V0 and all 32 cores. Use the same mode and core count on every rank.
 
 ## EP8 example
 
@@ -90,7 +92,7 @@ try:
     buf.topk_idx[:rows].copy_(ids)
     buf.topk_weights[:rows].copy_(weights)
     deepgemm_mega_moe(
-        y, *routed, buf, impl=impl, low_latency=True,
+        y, *routed, buf, impl=impl,
         shared_l1_weights=shared[0], shared_l2_weights=shared[1],
         shared_routed_post_scale=1.0,
     )

@@ -27,7 +27,7 @@ sgl_kernel_npu.operators.moe.deepgemm_mega_moe(y, l1_weights, l2_weights, sym_bu
 
 ## deep_gemm_pod
 
-使用 `impl="deep_gemm_pod"` 显式选择[上游 POD 包](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/c9e670fb7ff92e1be6aaf1075f301b6ae701d6e5/docs/megamoe-pod-inference.md)，允许与完整版 DeepGEMM 共存。所有 rank 创建缓冲区、创建视图和执行计算时应选择同一实现。两个接口都不会自动切换后端。
+使用 `impl="deep_gemm_pod"` 显式选择[上游 POD 包](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/e6f54c1d3b4e3884c92ce3e4b5725abbfcaa51b3/docs/megamoe-pod-inference.md)，允许与完整版 DeepGEMM 共存。所有 rank 创建缓冲区、创建视图和执行计算时应选择同一实现。两个接口都不会自动切换后端。
 
 ## 参数和返回值
 
@@ -57,13 +57,15 @@ A8W4 示例使用连续的 NPU 张量。`E` 为全局专家数，`L` 为本卡�
 
 在捕图前，由已初始化的 HCCL 专家并行组的所有 rank 按相同顺序调用。依次传入通信组、全局专家数、每卡最大 token 数、每个 token 选择的专家数、隐藏维度和专家中间维度。返回后端原生的 `SymmBuffer`。同一通信组可用 `base=root` 创建兼容的视图。视图共享存储，需串行使用，每次调用前重新填入数据。
 
-加载模型时分别为路由专家和共享专家调用一次 `buf.transform_weights(gate_up, down)`。两个参数都是权重与打包后的缩放因子组成的二元组。下面的 A8W4 示例中，路由专家用 int8 打包 FP4，共享专家使用 FP8 E4M3。每两个 E8M0 缩放因子打包到一个 int16。详见[权重布局及可选参数](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/c9e670fb7ff92e1be6aaf1075f301b6ae701d6e5/deep_gemm/mega/inference.py#L194-L267)。
+加载模型时分别为路由专家和共享专家调用一次 `buf.transform_weights(gate_up, down)`。两个参数都是权重与打包后的缩放因子组成的二元组。下面的 A8W4 示例中，路由专家用 int8 打包 FP4，共享专家使用 FP8 E4M3。每两个 E8M0 缩放因子打包到一个 int16。详见[权重布局及可选参数](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/e6f54c1d3b4e3884c92ce3e4b5725abbfcaa51b3/deep_gemm/mega/inference.py#L194-L267)。
 
 ## 执行计算
 
 后端原地写入 `y[T,H]`，返回 `None`。下例需要预先写入 FP8 激活 `x[T,H]`、打包的 int16 缩放因子 `x_sf[T,H/64]`、int64 专家编号 `topk_idx[T,K]` 和 FP32 路由权重 `topk_weights[T,K]`。忽略的路由填 `-1`。低延迟模式下，每卡行数不能超过容量和 4096，每个 token 的有效专家不能重复。传入 `shared_routed_post_scale=1.0` 仍会切换为 Combine 阶段加权。省略该参数时在重新量化前加权。
 
-[当前固定的实现](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/c9e670fb7ff92e1be6aaf1075f301b6ae701d6e5/csrc/jit_kernels/mega_moe.hpp#L38-L55) 在单机 EP8 且 `low_latency=True` 时，28 核设备使用 MTE，默认最多用 20 核。32 核设备需要 URMA V0 和全部 32 核。所有 rank 的模式和核数必须一致。
+单机 EP8 只有一层 HCCL 网络时，省略 `low_latency` 即可自动使用 MTE，无需指定网络层。
+
+[当前固定的实现](https://github.com/AkiYangDev/DeepGEMM-Ascend/blob/e6f54c1d3b4e3884c92ce3e4b5725abbfcaa51b3/csrc/jit_kernels/mega_moe.hpp#L38-L55) 在单机 EP8 且 `low_latency=True` 时，28 核设备使用 MTE，默认最多用 20 核。32 核设备需要 URMA V0 和全部 32 核。所有 rank 的模式和核数必须一致。
 
 ## EP8 示例
 
@@ -90,7 +92,7 @@ try:
     buf.topk_idx[:rows].copy_(ids)
     buf.topk_weights[:rows].copy_(weights)
     deepgemm_mega_moe(
-        y, *routed, buf, impl=impl, low_latency=True,
+        y, *routed, buf, impl=impl,
         shared_l1_weights=shared[0], shared_l2_weights=shared[1],
         shared_routed_post_scale=1.0,
     )

@@ -131,7 +131,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: AkiYangDev/DeepGEMM-Ascend
-          ref: c9e670fb7ff92e1be6aaf1075f301b6ae701d6e5
+          ref: e6f54c1d3b4e3884c92ce3e4b5725abbfcaa51b3
           path: deepgemm-src
           submodules: true
           persist-credentials: false
