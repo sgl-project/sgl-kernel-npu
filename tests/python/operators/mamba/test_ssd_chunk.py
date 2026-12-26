@@ -266,8 +266,20 @@ def chain(case, impl):
     return out, varlen_states, states
 
 
-@pytest.mark.parametrize("dims_key", ["nano_tp1", "super_tp1"])
-@pytest.mark.parametrize("K", [128, pytest.param(256, marks=pytest.mark.extra_checks)])
+@pytest.mark.parametrize(
+    "dims_key",
+    [
+        pytest.param("nano_tp1", id="nano-tp1"),
+        pytest.param("super_tp1", id="super-tp1"),
+    ],
+)
+@pytest.mark.parametrize(
+    "K",
+    [
+        pytest.param(128, id="k128"),
+        pytest.param(256, id="k256", marks=pytest.mark.extra_checks),
+    ],
+)
 def test_chunk_state_fwd(dims_key, K):
     """Lengths K-1 / K / K+1 packed in one row, plus a long request."""
     from sgl_kernel_npu.operators.mamba import ssd_chunk_state_fwd
@@ -283,8 +295,14 @@ def test_chunk_state_fwd(dims_key, K):
 
 
 @pytest.mark.extra_checks
-@pytest.mark.parametrize("dims_key", ["super_tp2"])
-@pytest.mark.parametrize("K", [128, pytest.param(256, marks=pytest.mark.extra_checks)])
+@pytest.mark.parametrize("dims_key", [pytest.param("super_tp2", id="super-tp2")])
+@pytest.mark.parametrize(
+    "K",
+    [
+        pytest.param(128, id="k128"),
+        pytest.param(256, id="k256", marks=pytest.mark.extra_checks),
+    ],
+)
 def test_chunk_state_fwd_multichunk(dims_key, K):
     """A request spanning multiple chunks."""
     if get_skip_acc_check():
@@ -328,10 +346,23 @@ def test_chunk_state_fwd_interleaved_projection():
 
 
 @pytest.mark.parametrize(
-    "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
+    "dims_key",
+    [
+        pytest.param("nano_tp1", id="nano-tp1", marks=pytest.mark.extra_checks),
+        pytest.param("super_tp2", id="super-tp2"),
+    ],
 )
-@pytest.mark.parametrize("K", [128, pytest.param(256, marks=pytest.mark.extra_checks)])
-@pytest.mark.parametrize("with_init", [False, True])
+@pytest.mark.parametrize(
+    "K",
+    [
+        pytest.param(128, id="k128"),
+        pytest.param(256, id="k256", marks=pytest.mark.extra_checks),
+    ],
+)
+@pytest.mark.parametrize(
+    "with_init",
+    [pytest.param(False, id="cold"), pytest.param(True, id="warm")],
+)
 def test_chunk_state_varlen(dims_key, K, with_init):
     """K-1/K/K+1 requests; warm prefixes take per-request initial states."""
     from sgl_kernel_npu.operators.mamba import (
@@ -365,12 +396,33 @@ def test_chunk_state_varlen(dims_key, K, with_init):
 
 
 @pytest.mark.parametrize(
-    "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
+    "dims_key",
+    [
+        pytest.param("nano_tp1", id="nano-tp1", marks=pytest.mark.extra_checks),
+        pytest.param("super_tp2", id="super-tp2"),
+    ],
 )
-@pytest.mark.parametrize("K", [128, pytest.param(256, marks=pytest.mark.extra_checks)])
-@pytest.mark.parametrize("flags", ["plain", "dz", "packed_init"])
 @pytest.mark.parametrize(
-    "out_dtype", [BF16, pytest.param(FP32, marks=pytest.mark.extra_checks)]
+    "K",
+    [
+        pytest.param(128, id="k128"),
+        pytest.param(256, id="k256", marks=pytest.mark.extra_checks),
+    ],
+)
+@pytest.mark.parametrize(
+    "flags",
+    [
+        pytest.param("plain", id="plain"),
+        pytest.param("dz", id="dz"),
+        pytest.param("packed_init", id="packed-init"),
+    ],
+)
+@pytest.mark.parametrize(
+    "out_dtype",
+    [
+        pytest.param(BF16, id="out-bf16"),
+        pytest.param(FP32, id="out-fp32", marks=pytest.mark.extra_checks),
+    ],
 )
 def test_chunk_scan_fwd(dims_key, K, flags, out_dtype):
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd, ssd_chunk_state_fwd
@@ -432,16 +484,43 @@ def _rms_ratio(actual, expected):
 @pytest.mark.parametrize(
     "dims_key,K,lens,with_init",
     [
-        ("super_tp2", 256, [255, 256, 257], False),
-        ("super_tp2", 256, [300, 100, 512], True),
         pytest.param(
-            "nano_tp1", 256, [128, 700, 228], True, marks=pytest.mark.extra_checks
+            "super_tp2",
+            256,
+            [255, 256, 257],
+            False,
+            id="super-tp2-k256-boundary-cold",
         ),
         pytest.param(
-            "super_tp2", 128, [127, 128, 129, 383], True, marks=pytest.mark.extra_checks
+            "super_tp2",
+            256,
+            [300, 100, 512],
+            True,
+            id="super-tp2-k256-warm-300-100-512",
         ),
         pytest.param(
-            "super_tp1", 128, [512, 512], False, marks=pytest.mark.extra_checks
+            "nano_tp1",
+            256,
+            [128, 700, 228],
+            True,
+            id="nano-tp1-k256-warm-multichunk",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            "super_tp2",
+            128,
+            [127, 128, 129, 383],
+            True,
+            id="super-tp2-k128-warm-boundary-long",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            "super_tp1",
+            128,
+            [512, 512],
+            False,
+            id="super-tp1-k128-cold-aligned-512x2",
+            marks=pytest.mark.extra_checks,
         ),
     ],
 )
@@ -506,9 +585,11 @@ def test_chain_vs_token_recurrence(dims_key, K, lens, with_init):
 @pytest.mark.parametrize(
     "warm,strided_metadata",
     [
-        pytest.param(False, False, marks=pytest.mark.extra_checks),
-        pytest.param(True, False, marks=pytest.mark.extra_checks),
-        (True, True),
+        pytest.param(
+            False, False, id="cold-contiguous", marks=pytest.mark.extra_checks
+        ),
+        pytest.param(True, False, id="warm-contiguous", marks=pytest.mark.extra_checks),
+        pytest.param(True, True, id="warm-strided-metadata"),
     ],
 )
 def test_packed_scan_with_padded_output(warm, strided_metadata):
@@ -570,7 +651,11 @@ def test_packed_scan_with_padded_output(warm, strided_metadata):
 
 
 @pytest.mark.parametrize(
-    "empty_request", [pytest.param(False, marks=pytest.mark.extra_checks), True]
+    "empty_request",
+    [
+        pytest.param(False, id="no-gap", marks=pytest.mark.extra_checks),
+        pytest.param(True, id="with-empty-request-gap"),
+    ],
 )
 def test_warm_packed_scan_uses_seq_idx_with_gap(empty_request):
     if get_skip_acc_check():
@@ -621,9 +706,9 @@ def test_warm_packed_scan_uses_seq_idx_with_gap(empty_request):
 @pytest.mark.parametrize(
     "warm,dstate",
     [
-        pytest.param(False, 32, marks=pytest.mark.extra_checks),
-        pytest.param(False, 160, marks=pytest.mark.extra_checks),
-        (True, 160),
+        pytest.param(False, 32, id="cold-dstate32", marks=pytest.mark.extra_checks),
+        pytest.param(False, 160, id="cold-dstate160", marks=pytest.mark.extra_checks),
+        pytest.param(True, 160, id="warm-dstate160"),
     ],
 )
 def test_packed_scan_request_start_and_state_tiles(warm, dstate):
@@ -696,9 +781,16 @@ def test_cold_packed_scan_full_chunk_and_tail():
 
 
 @pytest.mark.parametrize(
-    "strided_inputs", [pytest.param(False, marks=pytest.mark.extra_checks), True]
+    "strided_inputs",
+    [
+        pytest.param(False, id="contiguous-inputs", marks=pytest.mark.extra_checks),
+        pytest.param(True, id="strided-inputs"),
+    ],
 )
-@pytest.mark.parametrize("state_dtype", [BF16, FP32])
+@pytest.mark.parametrize(
+    "state_dtype",
+    [pytest.param(BF16, id="state-bf16"), pytest.param(FP32, id="state-fp32")],
+)
 def test_varlen_tracking_bounds_and_mixed_state_dtypes(strided_inputs, state_dtype):
     if get_skip_acc_check():
         pytest.skip("accuracy checks disabled")
@@ -728,7 +820,13 @@ def test_varlen_tracking_bounds_and_mixed_state_dtypes(strided_inputs, state_dty
 
 
 @pytest.mark.extra_checks
-@pytest.mark.parametrize("states_in_fp32", [False, True])
+@pytest.mark.parametrize(
+    "states_in_fp32",
+    [
+        pytest.param(False, id="state-input-dtype"),
+        pytest.param(True, id="state-fp32"),
+    ],
+)
 def test_chunk_state_output_contract(states_in_fp32):
     if get_skip_acc_check():
         pytest.skip("accuracy checks disabled")
@@ -773,9 +871,9 @@ def test_chunk_state_output_contract(states_in_fp32):
 @pytest.mark.parametrize(
     "residual",
     [
-        pytest.param("none", marks=pytest.mark.extra_checks),
-        "head",
-        pytest.param("feature", marks=pytest.mark.extra_checks),
+        pytest.param("none", id="residual-none", marks=pytest.mark.extra_checks),
+        pytest.param("head", id="residual-head"),
+        pytest.param("feature", id="residual-feature", marks=pytest.mark.extra_checks),
     ],
 )
 def test_dense_warm_scan_uses_chunk_entry_states(residual):
