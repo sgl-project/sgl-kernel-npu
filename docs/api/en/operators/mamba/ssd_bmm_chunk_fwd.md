@@ -45,11 +45,11 @@ Tensors reside on the same NPU. Ordinary strided views are supported with the la
 
 ## triton backend
 
-Copies input layouts with neither a unit-stride feature dimension nor a unit-stride sequence dimension before running the tiled dot.
+Copies input layouts with neither a unit-stride feature dimension nor a unit-stride sequence dimension before running the tiled dot. With `causal=True`, only the lower triangle including the diagonal is guaranteed to be defined; tiles wholly above the diagonal may be skipped.
 
 ## torch_native backend
 
-Computes the dense blocks with PyTorch. For causal calls, compare the lower triangle including the diagonal.
+Computes the full dense block with PyTorch; all entries are defined even when `causal=True`.
 
 ## Example
 

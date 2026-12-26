@@ -45,11 +45,11 @@ def ssd_bmm_chunk_fwd(
 
 ## triton 后端
 
-输入的 token 维和 feature 维均为非单位 stride 时，在 tiled 点积前连续化。
+输入的 token 维和 feature 维均为非单位 stride 时，在 tiled 点积前连续化。启用 `causal=True` 时，仅保证对角线和下三角有定义，完全位于对角线上方的 tile 可能被跳过。
 
 ## torch_native 后端
 
-用 PyTorch 计算完整矩阵块。核对 causal 调用时比较含对角线的下三角。
+用 PyTorch 计算完整矩阵块；即使启用 `causal=True`，整个块的所有元素均有定义。
 
 ## 示例
 
