@@ -21,6 +21,7 @@ from .lightning_indexer import lightning_indexer
 from .lightning_indexer_ratio4_prefill import lightning_indexer_ratio4_prefill
 from .lightning_indexer_v2 import lightning_indexer_v2
 from .lightning_indexer_v2_metadata import lightning_indexer_v2_metadata
+from .longcat_lsa import load_longcat_lsa, longcat_lsa, prepare_longcat_lsa
 from .mlp_lightning_indexer import mlp_lightning_indexer
 from .pack_pool_key_indexer_indices import pack_pool_key_indexer_indices
 from .pool_key_indexer import pool_key_indexer
@@ -43,6 +44,9 @@ from .quant_sparse_lightning_indexer_metadata_dsl import (
 from .sparse_lightning_indexer import sparse_lightning_indexer
 
 __all__ = [
+    "longcat_lsa",
+    "load_longcat_lsa",
+    "prepare_longcat_lsa",
     "lightning_indexer",
     "lightning_indexer_ratio4_prefill",
     "lightning_indexer_v2",

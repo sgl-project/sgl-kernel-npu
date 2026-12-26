@@ -51,6 +51,17 @@ def test_fused_split_qk_norm_production(
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+def test_longcat_joined_projection():
+    from sgl_kernel_npu.operators.norm import fused_split_qk_norm
+
+    case = generate_test_data((16, 1536, 512, 64))
+    suffix = case["fused_qkv_a_proj_out"]
+    joined = torch.cat((torch.randn_like(suffix[:, :128]), suffix), dim=1)
+    case["fused_qkv_a_proj_out"] = joined[:, 128:]
+    executor = check_accuracy(fused_split_qk_norm, kwargs=case)
+    check_performance(executor)
+
+
 # Supplementary checks are excluded by the repository's default marker expression.
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(

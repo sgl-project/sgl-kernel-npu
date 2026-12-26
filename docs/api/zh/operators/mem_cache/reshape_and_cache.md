@@ -5,6 +5,7 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `ascend-transformer-boost` | 支持 | 支持 |
+| `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
 ## 函数原型
@@ -33,7 +34,7 @@ def reshape_and_cache(
 | `key`, `value` | Tensor | [T, Hkv, D] 在示例中, FP16 | 必传 | 与目标缓存同卡的 T 个缓存行。 |
 | `key_cache`, `value_cache` | Tensor | [P, L, Hkv, D] 在 ND 布局下, 输入 dtype | 必传 | 由调用方分配的分页目标缓存，原地更新。 |
 | `slot_indices` | Tensor | [T], INT32 在示例中 | 必传 | 各输入行对应的物理槽位。 |
-| `impl` | str | - | `"auto"` | `auto`, `ascend-transformer-boost`, `torch_native`. |
+| `impl` | str | - | `"auto"` | `auto`, `ascend-transformer-boost`, `triton`, `torch_native`. |
 
 | 返回值 | 类型 | 形状 / dtype | 说明 |
 | --- | --- | --- | --- |
@@ -42,6 +43,10 @@ def reshape_and_cache(
 ## ascend-transformer-boost 后端
 
 调用 `torch_npu._npu_reshape_and_cache`。形状、dtype 和布局组合以已安装的 SDK 为准。 要求 SDK 提供 ATB 私有 reshape-and-cache 入口。 [TorchNPU 参考](https://github.com/Ascend/op-plugin/blob/255eb455f9e569df3a617eb39685d91400400299/op_plugin/config/atb_ops.yaml) [Ascend Transformer Boost 源码](https://gitcode.com/cann/ascend-transformer-boost)
+
+## triton 后端
+
+使用 `impl="triton"` 将 BF16 MLA 缓存写入两个独立张量。`key` 为形状 [T, 1, 512] 的压缩 KV，`value` 为形状 [T, 1, 64] 的旋转位置编码后的 K。输入行可有间隔，末维步长必须为 1。两个目标张量均连续，形状分别为 [P, L, 1, 512] 和 [P, L, 1, 64]。同卡 INT32 或 INT64 有效槽位需互不重复且在范围内，负数填充槽位会跳过。每个程序一次写入一个 token 的两段缓存。
 
 ## torch_native 后端
 

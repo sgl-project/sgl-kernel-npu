@@ -44,7 +44,7 @@ $$
 
 | Parameter | Type | Shape | Dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- | --- |
-| `fused_qkv_a_proj_out` | Tensor | [N,Rq+Rkv+Dr] | floating | required | Contiguous latent projection. |
+| `fused_qkv_a_proj_out` | Tensor | [N,Rq+Rkv+Dr] | floating | required | Unit last stride and row stride at least Rq+Rkv+Dr. Supports a slice after an Indexer K prefix. |
 | `q_a_layernorm` | object | weight/bias: at least Rq | floating | required | Exposes weight and optional bias, on the input device. |
 | `kv_a_layernorm` | object | weight/bias: at least Rkv | floating | required | Exposes weight and optional independent bias, on the input device. |
 | `q_lora_rank` | int | — | — | required | Positive Rq, excluding bool. |

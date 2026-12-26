@@ -151,6 +151,7 @@
 | [tree_speculative_sampling_target_only](operators/speculative/tree_speculative_sampling_target_only.md) | `triton`、`torch_native` |
 | [verify_tree_greedy](operators/speculative/verify_tree_greedy.md) | `triton`、`torch_native` |
 | [build_ragged_verify_window_triton](operators/speculative/build_ragged_verify_window_triton.md) | `triton`、`torch_native` |
+| [stage_draft_inputs](operators/speculative/stage_draft_inputs.md) | `triton`, `torch_native` |
 | [reconstruct_indices_from_tree_mask](operators/speculative/reconstruct_indices_from_tree_mask.md) | `triton`、`torch_native` |
 | [verify_ngram_tree_greedy](operators/speculative/verify_ngram_tree_greedy.md) | `triton`、`torch_native` |
 | [markov_greedy_step_triton](operators/sample/markov_greedy_step_triton.md) | `triton`、`torch_native` |
@@ -167,6 +168,7 @@
 | [quant_sparse_lightning_indexer_dsl](operators/indexer/quant_sparse_lightning_indexer_dsl.md) | `cannbot_dsl`, `torch_native` |
 | [quant_sparse_lightning_indexer_metadata_dsl](operators/indexer/quant_sparse_lightning_indexer_metadata_dsl.md) | `cannbot_dsl` |
 | [expand_causal_seqlens](operators/indexer/expand_causal_seqlens.md) | `triton`, `torch_native` |
+| [longcat_lsa](operators/indexer/longcat_lsa.md) | `ascendc`, `torch_native` |
 | [expand_kpool_group_and_tail_to_topk](operators/indexer/expand_kpool_group_and_tail_to_topk.md) | `triton`, `torch_native` |
 | [kpool_indexer_prepare_decode_input](operators/indexer/kpool_indexer_prepare_decode_input.md) | `triton`, `torch_native` |
 | [build_pooled_page_table](operators/indexer/build_pooled_page_table.md) | `torch_native` |
@@ -273,6 +275,8 @@
 | [top_k_top_p_renorm_prob](operators/sample/top_k_top_p_renorm_prob.md) | `triton`, `torch_native` |
 | [top_p_renorm_prob](operators/sample/top_p_renorm_prob.md) | `triton`, `torch_native` |
 | [zero_experts_compute_identity](operators/moe/zero_experts_compute_identity.md) | `triton`, `torch_native` |
+| [longcat_inverse](operators/moe/longcat_inverse.md) | `triton`, `torch_native` |
+| [longcat_swiglu_quant](operators/moe/longcat_swiglu_quant.md) | `triton`, `torch_native` |
 | [flash_prefill_bnsd_blockq_sparse_fia](operators/attention/flash_prefill_bnsd_blockq_sparse_fia.md) | `triton`, `torch_native` |
 | [gemma_rmsnorm](operators/norm/gemma_rmsnorm.md) | `torch_npu`, `torch_native` |
 | [lp_prep](operators/moe/lplb/lp_prep.md) | `triton`, `torch_native` |

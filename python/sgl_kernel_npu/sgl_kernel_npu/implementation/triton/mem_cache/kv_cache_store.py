@@ -156,3 +156,65 @@ def store_kv_cache_prefix_valid(
         PREFIX_WIDTH=prefix_width,
         BLOCK=block,
     )
+
+
+@triton.jit
+def _store_mla_cache_kernel(
+    latent,
+    rope,
+    latent_cache,
+    rope_cache,
+    slots,
+    capacity,
+    LATENT_STRIDE: tl.constexpr,
+    ROPE_STRIDE: tl.constexpr,
+):
+    row = tl.program_id(0)
+    slot = tl.load(slots + row).to(tl.int64)
+    # Skip padding and never let a malformed slot address another allocation.
+    if (slot >= 0) & (slot < capacity):
+        x = tl.arange(0, 512)
+        y = tl.arange(0, 64)
+        kv = tl.load(latent + row * LATENT_STRIDE + x)
+        pe = tl.load(rope + row * ROPE_STRIDE + y)
+        tl.store(latent_cache + slot * 512 + x, kv)
+        tl.store(rope_cache + slot * 64 + y, pe)
+
+
+def store_mla_cache(key, value, key_cache, value_cache, slot_indices):
+    """Scatter one latent and one rotated key per token into separate ND pages."""
+    if slot_indices.ndim != 1 or slot_indices.dtype not in (torch.int32, torch.int64):
+        raise ValueError("slot_indices must be a vector of int32 or int64")
+    rows = slot_indices.numel()
+    if key.shape != (rows, 1, 512) or value.shape != (rows, 1, 64):
+        raise ValueError("expected MLA rows [T, 1, 512] and [T, 1, 64]")
+    if (
+        key_cache.ndim != 4
+        or key_cache.shape[2:] != (1, 512)
+        or value_cache.shape != (*key_cache.shape[:2], 1, 64)
+    ):
+        raise ValueError("expected matching [pages, page_size, 1, 512/64] caches")
+    if (
+        any(
+            t.device != slot_indices.device or t.dtype != torch.bfloat16
+            for t in (key, value, key_cache, value_cache)
+        )
+        or key.device.type != "npu"
+    ):
+        raise ValueError("BF16 data and slot_indices must share one NPU")
+    if key.stride(-1) != 1 or value.stride(-1) != 1:
+        raise ValueError("the last dimension of each source row must be contiguous")
+    if not (key_cache.is_contiguous() and value_cache.is_contiguous()):
+        raise ValueError("MLA cache pages must be contiguous")
+    if rows == 0:
+        return
+    _store_mla_cache_kernel[(rows,)](
+        key,
+        value,
+        key_cache,
+        value_cache,
+        slot_indices.contiguous(),
+        key_cache.size(0) * key_cache.size(1),
+        key.stride(0),
+        value.stride(0),
+    )

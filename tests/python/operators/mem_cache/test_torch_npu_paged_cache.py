@@ -80,3 +80,57 @@ def test_kv_rmsnorm_rope_cache_paged(positions):
         standard={"torch.bfloat16": AccuracyStandard(atol=0.015625, rtol=0.015625)},
     )
     check_performance(executor)
+
+
+@pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
+def test_longcat_mla_cache_write(index_dtype):
+    from sgl_kernel_npu.operators.mem_cache import reshape_and_cache
+
+    # Non-adjacent slots, a page boundary, negative padding and the final slot.
+    slots = torch.tensor(
+        [511, 0, 127, 128, 253, -1, 257, 6, 302, 17, 94, 65, 234, 445, 32, 33],
+        dtype=index_dtype,
+    )
+    packed = torch.randn(16, 1, 576, dtype=torch.bfloat16)
+    key, value = packed.split((512, 64), dim=-1)
+    executor = check_accuracy(
+        reshape_and_cache,
+        kwargs=dict(
+            key=key,
+            value=value,
+            key_cache=torch.full((4, 128, 1, 512), -1, dtype=key.dtype),
+            value_cache=torch.full((4, 128, 1, 64), 2, dtype=key.dtype),
+            slot_indices=slots,
+        ),
+        impl="triton",
+        impl_ref="torch_native",
+        mutable_kwargs=("key_cache", "value_cache"),
+        standard={"torch.bfloat16": AccuracyStandard(atol=0, rtol=0)},
+    )
+    check_performance(executor)
+
+
+@pytest.mark.extra_checks
+def test_longcat_mla_cache_validation():
+    from sgl_kernel_npu.operators.mem_cache import reshape_and_cache
+
+    key = torch.empty((1, 1, 512), dtype=torch.bfloat16)
+    value = torch.empty((1, 1, 64), dtype=key.dtype)
+    latent = torch.zeros((2, 128, 1, 512), dtype=key.dtype)
+    rope = torch.zeros((2, 128, 1, 64), dtype=key.dtype)
+    slots = torch.zeros(1, dtype=torch.int32)
+    reshape_and_cache(key[:0], value[:0], latent, rope, slots[:0], impl="triton")
+    assert not latent.count_nonzero() and not rope.count_nonzero()
+    with pytest.raises(ValueError, match="slot_indices"):
+        reshape_and_cache(key, value, latent, rope, slots.float(), impl="triton")
+    with pytest.raises(ValueError, match="matching"):
+        reshape_and_cache(key, value, latent, rope[:1], slots, impl="triton")
+    with pytest.raises(ValueError, match="contiguous"):
+        reshape_and_cache(
+            key,
+            torch.empty(1, 1, 128, dtype=key.dtype)[..., ::2],
+            latent,
+            rope,
+            slots,
+            impl="triton",
+        )
