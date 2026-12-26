@@ -720,9 +720,10 @@ def flash_decode_bnsd_with_gqa_share_sparse(
     if single_chunk:
         o_partial = out.view(1, batch_size, num_q_heads, head_dim)
     else:
+        # Keep the partials in FP32 until the LSE-weighted merge to avoid rounding twice.
         o_partial = torch.empty(
             (num_topk_chunks, batch_size, num_q_heads, head_dim),
-            dtype=q.dtype,
+            dtype=torch.float32,
             device=q.device,
         )
     # lse_partial is always written by the kernel; unused on the single-chunk path
