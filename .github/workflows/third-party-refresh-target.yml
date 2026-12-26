@@ -58,8 +58,6 @@ jobs:
           bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
       - uses: ./.github/actions/restore-third-party
         id: previous
-        with:
-          download_bundles_artifact: 'true'
       - id: increment
         name: Compile only missing units and export a complete manifest
         shell: bash

@@ -734,6 +734,54 @@ class CacheWorkflowTests(unittest.TestCase):
                 output.assert_called_once_with("transfer", "true")
                 output.reset_mock()
 
+    def test_has_complete_bundles_requires_all_regular_bundle_files(self):
+        keys = ["a" * 64, "b" * 64]
+        with tempfile.TemporaryDirectory() as tmp:
+            transfer = Path(tmp)
+            self.workflow.TRANSFER = transfer
+            write(
+                transfer / "artifacts.json",
+                json.dumps({"bundle_keys": keys}),
+            )
+            self.assertFalse(self.workflow.has_complete_bundles(transfer))
+
+            for key in keys:
+                write(transfer / "bundles" / f"{key}.zip", key)
+            self.assertTrue(self.workflow.has_complete_bundles(transfer))
+
+            (transfer / "bundles" / f"{keys[0]}.zip").unlink()
+            (transfer / "bundles" / f"{keys[0]}.zip").symlink_to(
+                transfer / "bundles" / f"{keys[1]}.zip"
+            )
+            self.assertFalse(self.workflow.has_complete_bundles(transfer))
+
+    def test_check_bundles_rejects_missing_and_symlink_files(self):
+        keys = ["c" * 64]
+        with tempfile.TemporaryDirectory() as tmp:
+            transfer = Path(tmp)
+            lock = transfer / "artifacts.json"
+            write(lock, json.dumps({"bundle_keys": keys}))
+            self.workflow.TRANSFER = transfer
+            self.workflow.LOCK = lock
+            bundle_path = lambda key: transfer / "bundles" / f"{key}.zip"
+            with (
+                mock.patch.object(
+                    self.workflow, "bundle_path", side_effect=bundle_path
+                ),
+                mock.patch.object(self.workflow, "output") as output,
+            ):
+                with self.assertRaisesRegex(ValueError, "missing bundle files"):
+                    self.workflow.check_bundles()
+
+                write(bundle_path(keys[0]), "bundle")
+                self.workflow.check_bundles()
+                output.assert_called_once_with("lock", self.workflow.hash_file(lock))
+
+                Path(bundle_path(keys[0])).unlink()
+                Path(bundle_path(keys[0])).symlink_to(lock)
+                with self.assertRaisesRegex(ValueError, "missing bundle files"):
+                    self.workflow.check_bundles()
+
     def test_verification_requires_exact_setup_hits(self):
         with (
             tempfile.TemporaryDirectory() as tmp,

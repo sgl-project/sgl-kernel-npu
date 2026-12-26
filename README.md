@@ -37,8 +37,6 @@ This example runs up to three builds at once, **each with its own `-j 16` settin
 
 For repeat builds, keep `build/third_party/`. `setup.py` automatically reuses matching, verified third-party artifacts and prints `Third-party cache hit` for each match. `--make-clean` preserves this directory.
 
-GitHub Actions sharing is off by default. Set the repository variable `KERNEL_THIRD_PARTY_CACHE_ENABLED=true` to let the next push to `main` populate the cache. The refresh workflow verifies a wheel before ordinary PR builds and releases can reuse those units. Missing or incompatible units build from source. Set the variable to `false` to disable sharing.
-
 ## Other packages in this repository
 
 These components produce separate wheels in `output/`. Run the command for the component you need from the repository root.

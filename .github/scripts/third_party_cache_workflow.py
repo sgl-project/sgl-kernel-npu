@@ -166,21 +166,6 @@ def plan():
     output("lock", expected)
 
 
-def download():
-    """Expand a verified manifest into the cache restore steps.
-
-    This mode is used by a host-side preparation job. It only needs the
-    manifest artifact, so it does not import CANN or recompute the build
-    environment. The container build job performs those checks before it
-    activates any restored unit.
-    """
-    if not LOCK.is_file() or LOCK.is_symlink():
-        raise ValueError("No verified manifest downloaded")
-    keys = read_bundle_keys()
-    bundle_action(keys, publish=False)
-    output("lock", hash_file(LOCK))
-
-
 def read_bundle_keys():
     """Read and validate the bundle list from the verified manifest."""
     if not LOCK.is_file() or LOCK.is_symlink():
@@ -524,7 +509,6 @@ if __name__ == "__main__":
         "identity": identity,
         "environment": environment,
         "plan": plan,
-        "download": download,
         "check-bundles": check_bundles,
         "restore": restore,
         "refresh": refresh,

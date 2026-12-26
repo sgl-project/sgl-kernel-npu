@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
-      ready: ${{ steps.locate.outcome == 'success' && steps.locate.outputs.artifact_id != '' && 'true' || 'false' }}
+      ready: ${{ steps.locate.outcome == 'success' && steps.locate.outputs.artifact_id != '' && steps.locate.outputs.bundles_artifact_id != '' && 'true' || 'false' }}
       run_id: ${{ steps.locate.outputs.run_id }}
       manifest_artifact_id: ${{ steps.locate.outputs.artifact_id }}
       bundles_artifact_id: ${{ steps.locate.outputs.bundles_artifact_id }}
