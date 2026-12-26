@@ -13,6 +13,8 @@ import torch
 import triton
 import triton.language as tl
 
+from ...utils.device_utils import is_arch35
+
 
 def _next_power_of_2(x: int) -> int:
     return 1 << (int(x) - 1).bit_length()
@@ -551,9 +553,25 @@ def _merge_topk_append_local_kernel(
     BLOCK_SIZE_CANDIDATES: tl.constexpr,
     GUARDED: tl.constexpr,
     RUN_SHORT: tl.constexpr,
+    PACKED_SHORTCUT: tl.constexpr = False,
 ):
     pid_b = tl.program_id(0)
     pid_h = tl.program_id(1)
+    if PACKED_SHORTCUT:
+        # Mirror the score kernel's decision for the whole packed request.
+        # A pack straddling the TopK boundary still needs score ordering.
+        lanes = tl.arange(0, 8)
+        pack_base = seq_lens_ptr + pid_b * stride_sl_b
+        seq = tl.load(pack_base + lanes * stride_sl_h).to(tl.int32)
+        if tl.max(seq, axis=0) <= topk * block_size:
+            length = tl.load(pack_base + pid_h * stride_sl_h).to(tl.int32)
+            count = tl.cdiv(length, block_size)
+            ranks = tl.arange(0, 16)
+            ptr = out_ptr + pid_h * stride_out_h + pid_b * stride_out_b
+            tl.store(ptr + ranks * stride_out_t, tl.where(ranks < count, ranks, -1))
+            # Even an empty row has the original forced local page.
+            tl.store(ptr + topk * stride_out_t, tl.where(length > 0, -1, 0))
+            return
     if GUARDED:
         seq_len = tl.load(seq_lens_ptr + pid_b * stride_sl_b + pid_h * stride_sl_h)
         nb = tl.cdiv(seq_len, block_size)
@@ -600,6 +618,7 @@ def _merge_topk_append_local(
     stride_sl_b: int,
     stride_sl_h: int,
     num_blocks: int,
+    packed_shortcut: bool = False,
 ) -> torch.Tensor:
     """Fused merge+append (single launch). Returns [QH, B, topk+1] int32."""
     num_score_chunks, num_q_heads, batch_size, _ = candidate_scores.shape
@@ -634,6 +653,7 @@ def _merge_topk_append_local(
         BLOCK_SIZE_CANDIDATES=_next_power_of_2(num_score_chunks * topk),
         GUARDED=False,
         RUN_SHORT=False,
+        PACKED_SHORTCUT=packed_shortcut,
         num_warps=1,
         num_stages=1,
     )
@@ -1597,20 +1617,56 @@ def flash_decode_bnsd_with_topk_idx(
             assert runtime_score_short_chunks > 0
             assert runtime_score_short_chunks <= num_score_chunks
             assert (runtime_score_short_chunks & (runtime_score_short_chunks - 1)) == 0
+        # Keep every candidate in logical page order for tied TopK scores.
+        # Larger batches already have enough independent packs, while smaller
+        # ones benefit from splitting the same work across several programs.
+        programs_per_pack = {4: 4, 8: 4, 32: 2, 64: 1}.get(batch_size)
+        wide_scores = (
+            packed_seq_lens
+            and fused_append_local
+            and use_direct_page_lookup
+            and programs_per_pack is not None
+            and q.dtype == torch.bfloat16
+            and init_blocks == local_blocks == 0
+            and num_q_heads == 8
+            and num_kv_heads == 1
+            and head_dim == 128
+            and block_size == 128
+            and topk == 16
+            and num_score_chunks == 16
+            and topk < max_seqblock <= num_score_chunks * topk
+            and max_num_blocks is not None
+            and max_num_blocks >= topk
+            and runtime_score_short_chunks == num_score_chunks
+            and is_arch35()
+        )
+        if wide_scores:
+            # Both length classes already use the same logical chunk count.
+            use_runtime_adaptive_score_chunks = False
+        score_programs = programs_per_pack if wide_scores else num_score_chunks
+        row_width = num_score_chunks * topk // score_programs
+        candidate_shape = (
+            (num_q_heads, batch_size, score_programs, row_width)
+            if wide_scores
+            else (score_programs, num_q_heads, batch_size, topk)
+        )
         candidate_scores = torch.full(
-            (num_score_chunks, num_q_heads, batch_size, topk),
+            candidate_shape,
             float("-inf"),
             dtype=torch.float32,
             device=q.device,
         )
         candidate_indices = torch.full(
-            (num_score_chunks, num_q_heads, batch_size, topk),
+            candidate_shape,
             -1,
             dtype=torch.int32,
             device=q.device,
         )
+        if wide_scores:
+            candidate_scores = candidate_scores.permute(2, 0, 1, 3)
+            candidate_indices = candidate_indices.permute(2, 0, 1, 3)
         _decode_bnsd_score_topk_chunk_kernel[
-            (batch_size * num_score_chunks, num_kv_heads)
+            (batch_size * score_programs, num_kv_heads)
         ](
             q,
             k_cache_bnsd,
@@ -1629,7 +1685,7 @@ def flash_decode_bnsd_with_topk_idx(
             sm_scale,
             init_blocks,
             local_blocks,
-            num_score_chunks,
+            score_programs,
             q.stride(0),
             q.stride(1),
             q.stride(2),
@@ -1666,6 +1722,18 @@ def flash_decode_bnsd_with_topk_idx(
             num_warps=_SCORE_CHUNK_NW,
             num_stages=_SCORE_CHUNK_NS,
         )
+        if wide_scores:
+            # The merge expects [chunks, heads, batch, topk]. Both views
+            # preserve the order of pages without moving candidate data.
+            def merge_view(tensor):
+                return (
+                    tensor.permute(1, 2, 0, 3)
+                    .view(num_q_heads, batch_size, num_score_chunks, topk)
+                    .permute(2, 0, 1, 3)
+                )
+
+            candidate_scores = merge_view(candidate_scores)
+            candidate_indices = merge_view(candidate_indices)
         if fused_append_local:
             assert max_num_blocks is not None and max_num_blocks > 0
             if use_runtime_adaptive_score_chunks:
@@ -1691,6 +1759,7 @@ def flash_decode_bnsd_with_topk_idx(
                     stride_sl_b,
                     stride_sl_h,
                     max_num_blocks,
+                    packed_shortcut=wide_scores,
                 )
         elif use_runtime_adaptive_score_chunks:
             topk_indices = _merge_bnsd_score_topk_candidates_adaptive(
