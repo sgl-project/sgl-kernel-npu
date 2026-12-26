@@ -403,6 +403,36 @@ def split_qkv_rmsnorm_rope(
         k_bias,
         is_neox_style,
     )
+    return _launch_split_qkv_rmsnorm_rope(
+        input,
+        sin,
+        cos,
+        q_hidden_size,
+        kv_hidden_size,
+        head_dim,
+        eps,
+        q_weight,
+        k_weight,
+        q_bias,
+        k_bias,
+        is_neox_style,
+    )
+
+
+def _launch_split_qkv_rmsnorm_rope(
+    input,
+    sin,
+    cos,
+    q_hidden_size,
+    kv_hidden_size,
+    head_dim,
+    eps,
+    q_weight,
+    k_weight,
+    q_bias,
+    k_bias,
+    is_neox_style,
+):
     assert input.device.type == "npu", "Triton requires NPU input"
     if input.shape[0] == 0:
         return tuple(
@@ -730,6 +760,32 @@ def split_qkvgate_gemma_rmsnorm_rope(
         q_weight,
         k_weight,
     )
+    return _launch_split_qkvgate_gemma_rmsnorm_rope(
+        input,
+        sin,
+        cos,
+        q_hidden_size,
+        kv_hidden_size,
+        head_dim,
+        rope_dim,
+        eps,
+        q_weight,
+        k_weight,
+    )
+
+
+def _launch_split_qkvgate_gemma_rmsnorm_rope(
+    input,
+    sin,
+    cos,
+    q_hidden_size,
+    kv_hidden_size,
+    head_dim,
+    rope_dim,
+    eps,
+    q_weight,
+    k_weight,
+):
     assert input.device.type == "npu", "Triton requires NPU input"
     if input.shape[0] == 0:
         return tuple(
