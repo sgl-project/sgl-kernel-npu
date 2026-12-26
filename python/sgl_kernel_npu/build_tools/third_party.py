@@ -433,7 +433,7 @@ def build_dependencies(plan, source_root=PROJECT_ROOT, bin_deps=()):
         with (cache / (fingerprint + ".lock")).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             result = None
-            fingerprint_gen_flag = True
+            fingerprint_gen_flag = False
 
             # bin deps mode, for local building
             if item["builder"] in _BINARY_BUILDERS and (
@@ -448,10 +448,10 @@ def build_dependencies(plan, source_root=PROJECT_ROOT, bin_deps=()):
                 result = _load_cached(record_path, root, item, fingerprint)
                 if result is not None:
                     print("Third-party cache hit: " + item["name"], flush=True)
-                    fingerprint_gen_flag = False
                 else:
                     print("Third-party cache miss: " + item["name"], flush=True)
                     result = _build_dependency(item, root)
+                    fingerprint_gen_flag = True
 
             if fingerprint_gen_flag:
                 record = {
