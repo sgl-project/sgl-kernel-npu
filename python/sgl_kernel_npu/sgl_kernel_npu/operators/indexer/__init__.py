@@ -18,6 +18,7 @@ from .fused_quant_lightning_indexer_manage_full_visible import (
     fused_quant_lightning_indexer_manage_full_visible,
 )
 from .indexer_prologue_k_dsl import indexer_prologue_k_dsl
+from .indexer_topk import indexer_topk
 from .kpool_indexer_prepare_decode_input import kpool_indexer_prepare_decode_input
 from .lightning_indexer import lightning_indexer
 from .lightning_indexer_ratio4_prefill import lightning_indexer_ratio4_prefill
@@ -25,6 +26,12 @@ from .lightning_indexer_v2 import lightning_indexer_v2
 from .lightning_indexer_v2_metadata import lightning_indexer_v2_metadata
 from .mlp_lightning_indexer import mlp_lightning_indexer
 from .pack_pool_key_indexer_indices import pack_pool_key_indexer_indices
+from .paged_mqa_logits import (
+    paged_mqa_logits,
+    paged_mqa_logits_metadata,
+    paged_sparse_mqa_logits,
+    paged_sparse_mqa_logits_metadata,
+)
 from .pool_key_indexer import pool_key_indexer
 from .prepare_mqa_candidate_blocks import prepare_mqa_candidate_blocks
 from .prepare_paged_mqa_rows import prepare_paged_mqa_rows
@@ -72,6 +79,11 @@ __all__ = [
     "fused_quant_lightning_indexer_manage_full_visible",
     "kpool_indexer_prepare_decode_input",
     "pack_pool_key_indexer_indices",
+    "indexer_topk",
+    "paged_mqa_logits",
+    "paged_mqa_logits_metadata",
+    "paged_sparse_mqa_logits",
+    "paged_sparse_mqa_logits_metadata",
     "pool_key_indexer",
     "prepare_mqa_candidate_blocks",
     "prepare_paged_mqa_rows",
