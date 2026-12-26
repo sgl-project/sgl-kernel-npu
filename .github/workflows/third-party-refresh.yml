@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      profiles:
+        description: Profile file names to publish, comma-separated. Empty publishes every profile.
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -12,12 +18,12 @@ permissions:
 jobs:
   plan:
     if: >-
-      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
-      vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true'
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
       has_targets: ${{ steps.targets.outputs.has_targets }}
+      has_publish: ${{ steps.targets.outputs.has_publish }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -28,6 +34,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           EVENT_BEFORE: ${{ github.event.before }}
           EVENT_AFTER: ${{ github.sha }}
+          CACHE_ENABLED: ${{ vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' }}
+          PUBLISH_PROFILES: ${{ inputs.profiles }}
         run: |
           yq -o=json '.jobs.build-and-release.strategy.matrix' .github/workflows/build_and_release.yml |
             python3 .github/scripts/third_party_refresh_targets.py
@@ -50,3 +58,29 @@ jobs:
       device: ${{ matrix.device }}
       host: ${{ matrix.host }}
       image_version: ${{ matrix.image_version }}
+      refresh: ${{ matrix.refresh }}
+      publish_units: ${{ matrix.publish_units }}
+
+  # OBS credentials stay out of the containers that compile third-party code.
+  publish:
+    needs: [plan, refresh]
+    if: needs.plan.outputs.has_publish == 'true' && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: third-party-binaries-*
+          merge-multiple: true
+          path: third_party_binaries
+      - name: Upload archives to OBS
+        env:
+          OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
+          OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+          OBS_BUCKET: sglang
+          OBS_PATH: sgl-kernel-npu
+        run: |
+          pip install esdk-obs-python --quiet
+          python .github/scripts/third_party_obs_upload.py third_party_binaries
