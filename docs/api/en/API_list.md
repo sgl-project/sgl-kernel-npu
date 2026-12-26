@@ -244,7 +244,7 @@ installation steps; see
 | [copy_qsa_fia_output](operators/attention/copy_qsa_fia_output.md) | `triton`, `torch_native` |
 | [qsa_sort_count_groups](operators/attention/qsa_sort_count_groups.md) | `triton`, `torch_native` |
 | [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `torch_native` |
-| [hc_mix](operators/hyper_conn/hc_mix.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `torch_native` |
+| [hc_mix](operators/hyper_conn/hc_mix.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `triton_cube` (Ascend910_9362), `torch_native` |
 | [hc_combine](operators/hyper_conn/hc_combine.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `torch_native` |
 | [situ](operators/activation/situ.md) | `triton`, `torch_native` |
 | [swiglu_quant](operators/activation/swiglu_quant.md) | `triton`, `torch_native` |
