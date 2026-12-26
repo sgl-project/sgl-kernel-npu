@@ -206,6 +206,7 @@ ALLOC_EXTEND_CASES = [
     pytest.param(
         [0, 15, 16], [17, 18, 48], [-1, 159, 175], 100, 16, id="page-16-mixed"
     ),
+    pytest.param([80], [132], [207], 100, 128, id="byte-offset-layout"),
 ]
 
 
