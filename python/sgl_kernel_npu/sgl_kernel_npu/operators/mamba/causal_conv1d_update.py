@@ -72,7 +72,9 @@ def _triton_impl(
             )
 
             _decode_fn = causal_conv1d_update_decode
-        out = _decode_fn(x, conv_state, weight, bias, activation, conv_state_indices)
+        out = _decode_fn(
+            x, conv_state, weight, bias, activation, conv_state_indices, pad_slot_id
+        )
         return out.squeeze(-1) if unsqueeze else out
 
     if _triton_fn is None:
@@ -162,10 +164,10 @@ def causal_conv1d_update(
         bias (Tensor or None): Optional [channels] convolution bias. Default: None.
         activation (str, bool or None): None disables activation; silu/swish enables SiLU. Update also accepts bool. Default: None.
         cache_seqlens (Tensor or None): Reserved [batch] metadata; this path does not implement circular-cache indexing. Default: None.
-        conv_state_indices (Tensor or None): Integer [batch] state slot mapping. Default: None.
+        conv_state_indices (Tensor or None): Integer [batch] state slot mapping. For ordinary decode, auto/triton use the first B slots when None. Default: None.
         num_accepted_tokens (Tensor or None): Integer [batch]; speculative history starts at accepted_count-1. Default: None.
         intermediate_conv_window (Tensor or None): Writable [pool,steps,channels,width-1] per-step history. Default: None.
-        pad_slot_id (int or None): Padding slot sentinel; update Triton path skips matching requests. Default: -1.
+        pad_slot_id (int or None): Padding slot sentinel. Ordinary decode with auto/triton skips state updates for matching explicit indices; output for padded rows is unspecified. None disables masking. Explicit torch_native ordinary decode uses indices directly, so -1 selects the last slot. Default: -1.
         metadata (object or None): Reserved and unused. Default: None.
         validate_data (bool): Enable the existing update metadata assertions. Default: False.
         impl (str): auto selects triton; explicit backend selection. Default: 'auto'.
