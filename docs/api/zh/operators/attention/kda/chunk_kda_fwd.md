@@ -21,6 +21,7 @@ def chunk_kda_fwd(
     state_v_first=False, output_final_state=True,
     output_gk=False, output_w=False, output_u=False,
     output_qg=False, output_kg=False, output_v_new=False, output_h=False,
+    total_chunks=None,
     impl="auto",
 ):
     ...
@@ -52,6 +53,7 @@ def chunk_kda_fwd(
 | state_v_first | bool | 标量 | 默认 False；为 True 时，初始、最终和 chunk 状态的最后两维使用 [V,K]。 |
 | output_final_state | bool | 标量 | 默认 True；在返回元组的位置 1 返回最终状态。 |
 | output_gk / output_w / output_u / output_qg / output_kg / output_v_new / output_h | bool | 标量 | 默认均为 False；未请求的输出位置为 None，元组长度不变。 |
+| total_chunks | int / None | 标量 >= ceil(T / chunk_size) | 可选的 CPU 预计算总 chunk 数。配合 cu_seqlens 传入时跳过每次调用的 cu_seqlens D2H 同步（由调用方保证与 cu_seqlens 一致）；未传 cu_seqlens 时须等于 ceil(T / chunk_size)。 |
 | impl | str | auto / ascendc / torch_native | 仅限关键字传入；默认 auto 选择 ascendc。 |
 
 ## 返回值

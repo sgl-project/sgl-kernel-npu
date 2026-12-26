@@ -176,12 +176,15 @@ def main(argv=None):
         build_dependencies,
         detect_cann_version,
         resolve_plan,
+        resolve_python_dependencies,
     )
 
     plan = []
+    cann_version = None
     if not args.without_third_party and args.artifact == "wheel":
+        cann_version = args.cann_version or detect_cann_version()
         plan = resolve_plan(
-            args.cann_version or detect_cann_version(),
+            cann_version,
             args.arch_version,
             args.jobs,
             third_party=args.third_party,
@@ -191,6 +194,18 @@ def main(argv=None):
 
         print(json.dumps(plan, indent=2))
         return
+    python_dependencies = {}
+    if args.artifact == "wheel":
+        if cann_version is None:
+            try:
+                cann_version = detect_cann_version()
+            except RuntimeError:
+                cann_version = None
+        if cann_version is not None:
+            # Validate python_deps.json before starting long native/third-party builds.
+            python_dependencies = resolve_python_dependencies(
+                cann_version, args.arch_version
+            )
     native = partial(
         build_cann,
         args.arch_version,
@@ -256,6 +271,8 @@ def main(argv=None):
             jobs=args.jobs,
             ccache=args.ccache,
             dependencies=dependencies,
+            cann_version=cann_version,
+            python_dependencies=python_dependencies,
         )
         wheel = build_wheel(package)
         destination = output / wheel.name
