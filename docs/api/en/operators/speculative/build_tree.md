@@ -45,10 +45,10 @@ index `b*D+i`. Child links follow increasing node indices.
 | `retrive_index` | int64 `[B,D]` | Mutable global node indices. |
 | `retrive_next_token` | int64 `[B,D]` | Mutable first-child index, or `-1` if absent. |
 | `retrive_next_sibling` | int64 `[B,D]` | Mutable next-sibling index, or `-1` if absent. |
-| `topk` | Required `int` | Candidate count per step. |
-| `depth` | Required `int` | Candidate tree depth. |
-| `draft_token_num` | Required `int` | Draft node count, including the root. |
-| `tree_mask_mode` | Required `int` | `0` selects FULL_MASK; see modes below. |
+| `topk` | Required positive `int` | Candidate count per step (`> 0`). |
+| `depth` | Required positive `int` | Candidate tree depth (`> 0`). |
+| `draft_token_num` | Required positive `int` | Draft node count, including the root (`> 0`). |
+| `tree_mask_mode` | Required `int` | `0` selects FULL_MASK, `1` selects QLEN_ONLY; see modes below. |
 | `impl` | `str`, default `"auto"` | Keyword-only; `auto`, `ascendc` or `torch_native`. |
 
 | Return value | Type | Description |
@@ -63,10 +63,10 @@ sufficient capacity. Output buffers must not overlap.
 - `0` (FULL_MASK): concatenates each request's `[D,L_b+D]` mask, totaling
   `D*sum(L_b)+B*D*D` elements. Only the last `D` columns of each row are written;
   the caller initializes verified-prefix columns, which remain unchanged.
-- `1` (QLEN_ONLY): a flat `[B,D,D]` mask. The `ascendc` backend retains a legacy row-address
-  defect that can overwrite incorrect rows or exceed the buffer; use FULL_MASK.
-  `torch_native` uses correct per-node row addresses.
-- `2` (QLEN_ONLY_BITPACKING): not implemented; raises an error.
+- `1` (QLEN_ONLY): a flat `[B,D,D]` mask storing each request's `[D,D]` draft-token
+  attention rows in row-major order, totaling `B*D*D` elements.
+- `2` (QLEN_ONLY_BITPACKING): not implemented; raises an error. Other mode values
+  are unsupported.
 
 ## ascendc backend
 
@@ -74,6 +74,7 @@ sufficient capacity. Output buffers must not overlap.
   general strided semantics are unsupported.
 - Writes the five caller-owned outputs in place without contiguous copies
   or additional copyback.
+- Requires `draft_token_num` to fit within per-core Unified Buffer capacity.
 
 ## torch_native backend
 

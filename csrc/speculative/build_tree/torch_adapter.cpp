@@ -4,6 +4,7 @@
 #include "aclnn_sgl_build_tree.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
+#include <algorithm>
 #include <limits>
 #include <vector>
 
@@ -16,7 +17,7 @@ std::shared_ptr<aclTensor> raw_pointer_descriptor(const at::Tensor &tensor, aclD
     int64_t stride = 1;
     for (int64_t dim = tensor.dim(); dim-- > 0;) {
         strides[dim] = stride;
-        stride *= tensor.size(dim);
+        stride *= std::max<int64_t>(tensor.size(dim), 1);
     }
     auto *desc = aclCreateTensor(tensor.sizes().data(), tensor.dim(), dtype, strides.data(), 0, ACL_FORMAT_ND,
                                  tensor.sizes().data(), tensor.dim(), tensor.data_ptr());
@@ -30,6 +31,9 @@ void build_tree(const at::Tensor &parentList, const at::Tensor &selectedIndex, c
                 int64_t draftTokenNum, int64_t treeMaskMode)
 {
     TORCH_CHECK(treeMaskMode != 2, "QLEN_ONLY_BITPACKING is not implemented");
+    TORCH_CHECK(treeMaskMode == 0 || treeMaskMode == 1, "Unsupported tree_mask_mode: ", treeMaskMode);
+    TORCH_CHECK(topk > 0 && depth > 0 && draftTokenNum > 0,
+                "topk, depth, and draft_token_num must be positive integers");
     TORCH_CHECK(parentList.device().type() == c10::DeviceType::PrivateUse1, "parent_list must be on an NPU");
     const c10::DeviceGuard deviceGuard(parentList.device());
     std::vector<at::Tensor> tensors{parentList, selectedIndex, verifiedSeqLen,   treeMask,

@@ -42,10 +42,10 @@ def build_tree(
 | `retrive_index` | int64 `[B,D]` | 原地写入全局节点索引。 |
 | `retrive_next_token` | int64 `[B,D]` | 原地写入首个子节点索引，无子节点为 `-1`。 |
 | `retrive_next_sibling` | int64 `[B,D]` | 原地写入下一个兄弟节点索引，无兄弟节点为 `-1`。 |
-| `topk` | `int`，必填 | 每步候选数量。 |
-| `depth` | `int`，必填 | 候选树深度。 |
-| `draft_token_num` | `int`，必填 | 包含根节点的 draft 节点数。 |
-| `tree_mask_mode` | `int`，必填 | `0` 为 FULL_MASK；其他模式见下文。 |
+| `topk` | 正整数，必填 | 每步候选数量（`> 0`）。 |
+| `depth` | 正整数，必填 | 候选树深度（`> 0`）。 |
+| `draft_token_num` | 正整数，必填 | 包含根节点的 draft 节点数（`> 0`）。 |
+| `tree_mask_mode` | `int`，必填 | `0` 为 FULL_MASK，`1` 为 QLEN_ONLY；详见下文掩码模式。 |
 | `impl` | `str`，默认 `"auto"` | 仅限关键字，可选 `auto`、`ascendc`、`torch_native`。 |
 
 | 返回值 | 类型 | 说明 |
@@ -59,14 +59,14 @@ def build_tree(
 
 - `0`（FULL_MASK）：顺次拼接每条请求的 `[D,L_b+D]` 掩码，总长度为
   `D*sum(L_b)+B*D*D`。只写每行最后 `D` 列，已验证前缀列由调用方初始化并保持不变。
-- `1`（QLEN_ONLY）：掩码为展平的 `[B,D,D]`。当前 `ascendc` 后端保留旧行地址问题，
-  可能覆盖错误行或越界；请使用 FULL_MASK。`torch_native` 按正确逐节点行地址计算。
-- `2`（QLEN_ONLY_BITPACKING）：未实现，调用时报错。
+- `1`（QLEN_ONLY）：展平的 `[B,D,D]` 掩码，按行主序保存每条请求的 `[D,D]` draft 节点注意力行，总长度为 `B*D*D`。
+- `2`（QLEN_ONLY_BITPACKING）：未实现，调用时报错；其他模式值均不支持。
 
 ## ascendc 后端
 
 - 要求所有 Tensor 位于同一 NPU，按连续物理存储读取，不支持一般 stride 语义。
 - 原地写入调用方提供的五个输出，不创建连续副本或额外回写。
+- 要求 `draft_token_num` 满足单核 Unified Buffer 容量限制。
 
 ## torch_native 后端
 
