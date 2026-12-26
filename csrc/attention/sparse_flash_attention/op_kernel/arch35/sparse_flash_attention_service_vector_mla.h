@@ -105,6 +105,8 @@ private:
                                              int64_t s2StartIdx, const RunInfo &runInfo, ConstInfo &constInfo);
     __aicore__ inline uint32_t CopyInKvSparse(LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t token0Idx,
                                               int64_t token1Idx, const RunInfo &runInfo, ConstInfo &constInfo);
+    __aicore__ inline uint32_t TryCopyContiguousKv(LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t indexOffset,
+                                                  uint32_t available, const RunInfo &runInfo, ConstInfo &constInfo);
     __aicore__ inline uint32_t CopyInPackedKv(LocalTensor<uint8_t> kvInUb, int64_t startRow, int64_t token0Idx,
                                               int64_t token1Idx, const RunInfo &runInfo, ConstInfo &constInfo);
     __aicore__ inline void DequantizePackedKv(LocalTensor<Q_T> output, LocalTensor<uint8_t> input, uint32_t rows,
@@ -298,6 +300,48 @@ SFAVectorService<TEMPLATE_ARGS>::CopyInKvSparse(LocalTensor<KV_T> kvInUb, int64_
     return (keyOffset0 > -1) + (keyOffset1 > -1);
 }
 
+TEMPLATES_DEF_NO_DEFAULT __aicore__ inline uint32_t SFAVectorService<TEMPLATE_ARGS>::TryCopyContiguousKv(
+    LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t indexOffset, uint32_t available, const RunInfo &runInfo,
+    ConstInfo &constInfo)
+{
+    const int64_t first = sparseIndicesGm.GetValue(indexOffset);
+    if (first < 0) {
+        return 0;
+    }
+    // A run must stay on one physical page and preserve the order of every native pair.
+    const uint32_t rowsOnPage = blockSize - static_cast<uint32_t>(first) % blockSize;
+    const uint32_t limit = Min(available, rowsOnPage);
+    uint32_t rows = 0;
+    for (; rows + 4 <= limit; rows += 4) {
+        const int64_t address = indexOffset + rows;
+        const int64_t expected = first + rows;
+        if ((rows != 0 && sparseIndicesGm.GetValue(address) != expected) ||
+            sparseIndicesGm.GetValue(address + 1) != expected + 1 ||
+            sparseIndicesGm.GetValue(address + 2) != expected + 2 ||
+            sparseIndicesGm.GetValue(address + 3) != expected + 3) {
+            break;
+        }
+    }
+    if (rows == 0) {
+        return 0;
+    }
+
+    const int64_t keyOffset = GetkeyOffset(first, runInfo, constInfo);
+    if (keyOffset < 0) {
+        return 0;
+    }
+    DataCopyExtParams copy{};
+    DataCopyPadExtParams<KV_T> pad{};
+    copy.blockCount = rows;
+    copy.blockLen = 512 * sizeof(KV_T);
+    copy.dstStride = 64 * sizeof(KV_T) / BUFFER_SIZE_BYTE_32B;
+    DataCopyPad(kvInUb[startRow * 576], keyGm[keyOffset * 512], copy, pad);
+    copy.blockLen = 64 * sizeof(KV_T);
+    copy.dstStride = 512 * sizeof(KV_T) / BUFFER_SIZE_BYTE_32B;
+    DataCopyPad(kvInUb[startRow * 576 + 512], keyRopeGm[keyOffset * 64], copy, pad);
+    return rows;
+}
+
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline uint32_t
 SFAVectorService<TEMPLATE_ARGS>::CopyInPackedKv(LocalTensor<uint8_t> kvInUb, int64_t startRow, int64_t token0Idx,
                                                 int64_t token1Idx, const RunInfo &runInfo, ConstInfo &constInfo)
@@ -482,6 +526,16 @@ SFAVectorService<TEMPLATE_ARGS>::ProcessSparseKv(Buffer<BufferType::L1, SyncType
     if (sparseCalSize == 0) {
         return;
     }
+    constexpr bool canCoalesce = isPa && !IS_SPLIT_G && !kPackedKv &&
+                                 LAYOUT_T == SFA_LAYOUT::BSND && std::is_same_v<KV_T, bfloat16_t>;
+    // Wider head groups need separate baseline-vs-candidate validation.
+    const bool coalesce = canCoalesce && constInfo.gSize <= 8 && constInfo.sparseMode == 3 && constInfo.sparseBlockSize == 1 &&
+                          constInfo.dSizeNope == 512 && constInfo.dSizeRope == 64 && blockSize > 0 &&
+                          runInfo.s2StartIdx == 0;
+    const int64_t tileStart = runInfo.s2LoopCount * constInfo.s2BaseSize;
+    const int64_t indexBase =
+        (runInfo.boIdx * constInfo.s1Size + runInfo.s1oIdx) * constInfo.sparseBlockCount + tileStart;
+    const int64_t indexEnd = Min(sparseS2End, static_cast<int64_t>(constInfo.sparseBlockCount) - tileStart);
     bool meetEnd = false;
     int64_t s2Start = sparseS2Start;
     int64_t s2 = sparseS2Start;
@@ -499,6 +553,18 @@ SFAVectorService<TEMPLATE_ARGS>::ProcessSparseKv(Buffer<BufferType::L1, SyncType
         }
         WaitFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[pingPong]);
         while (dealRow < Min(16, sparseCalSize) && s2 < sparseS2End) {  // 拷贝满16行或者遇到-1
+            if constexpr (canCoalesce) {
+                if (coalesce && s2 + 4 <= indexEnd && dealRow + 4 <= 16) {
+                    const uint32_t available = Min(16 - dealRow, indexEnd - s2);
+                    const uint32_t copied =
+                        TryCopyContiguousKv(stage0OutUb, dealRow, indexBase + s2, available, runInfo, constInfo);
+                    if (copied != 0) {
+                        dealRow += copied;
+                        s2 += copied;
+                        continue;
+                    }
+                }
+            }
             GetRealCmpS2Idx(token0Idx, token1Idx, s2, runInfo, constInfo);
             s2 += 2;  // 每次搬运2行
             if (token0Idx == -1 && token1Idx == -1) {
