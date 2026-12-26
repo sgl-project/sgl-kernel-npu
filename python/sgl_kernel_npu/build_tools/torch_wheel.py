@@ -10,7 +10,14 @@ import zipfile
 from configparser import ConfigParser
 from pathlib import Path
 
-from build_tools.cann import PROJECT_ROOT, _cache, _remove_tree, architecture, run
+from build_tools.cann import (
+    PROJECT_ROOT,
+    _cache,
+    _remove_tree,
+    architecture,
+    resolve_ccache,
+    run,
+)
 
 
 def stage_runtime(vendor, package, source_root=PROJECT_ROOT, arch_version="2201"):
@@ -44,10 +51,20 @@ def stage_runtime(vendor, package, source_root=PROJECT_ROOT, arch_version="2201"
 
 
 def build_torch(
-    native_build, arch_version, *, jobs=None, source_root=PROJECT_ROOT, dependencies=()
+    native_build,
+    arch_version,
+    *,
+    jobs=None,
+    ccache=None,
+    source_root=PROJECT_ROOT,
+    dependencies=(),
+    cann_version=None,
+    python_dependencies=None,
 ):
     if native_build.vendor is None:
         raise RuntimeError("Torch requires a built and installed CANN package")
+    ccache = resolve_ccache(ccache)
+    launcher = ccache or ""
     arch_version = str(arch_version)
     source_root = Path(source_root).resolve()
     directory = native_build.directory.parent / "torch"
@@ -61,9 +78,10 @@ def build_torch(
         "SGL_CANN_VENDOR": str(native_build.vendor),
         "Python3_EXECUTABLE": sys.executable,
         "SGL_TORCH_LIBRARY_DIR": str(directory / "lib"),
+        # Compiler launchers are reconfigured in place when --ccache changes.
     }
     cached = _cache(directory)
-    if cached and any(cached.get(key) != value for key, value in expected.items()):
+    if cached and any(cached.get(key, "") != value for key, value in expected.items()):
         raise RuntimeError("Torch build configuration changed; rerun with --make-clean")
     environment = {
         "python": sys.executable,
@@ -89,9 +107,35 @@ def build_torch(
         source_root,
         arch_version,
     )
-    from build_tools.third_party import stage_dependencies
+    from build_tools.third_party import (
+        detect_cann_version,
+        resolve_python_dependencies,
+        stage_dependencies,
+    )
 
     third_party = stage_dependencies(dependencies, package)
+    if cann_version is None:
+        cann_version = next(
+            (
+                item.get("cann_version")
+                for item in third_party
+                if item.get("cann_version")
+            ),
+            None,
+        )
+    if cann_version is None:
+        try:
+            cann_version = detect_cann_version()
+        except RuntimeError:
+            cann_version = None
+    if python_dependencies is None:
+        python_dependencies = (
+            resolve_python_dependencies(
+                cann_version, arch_version, source_root=source_root
+            )
+            if cann_version
+            else {}
+        )
     if native_build.cann_operators:
         (package / "_cann/selected-operators.txt").write_text(
             "\n".join(native_build.cann_operators) + "\n"
@@ -115,7 +159,10 @@ def build_torch(
             else []
         ),
         "third_party": third_party,
+        "python_dependencies": python_dependencies,
     }
+    if cann_version:
+        manifest["cann_version"] = cann_version
     (package / "_build_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     run(
         [
@@ -131,6 +178,8 @@ def build_torch(
             "-DSGL_HOST_OPERATORS=" + ";".join(native_build.host_operators),
             "-DSGL_CANN_VENDOR=" + str(native_build.vendor),
             "-DSGL_TORCH_LIBRARY_DIR=" + str(directory / "lib"),
+            "-DCMAKE_CXX_COMPILER_LAUNCHER=" + launcher,
+            "-DCMAKE_C_COMPILER_LAUNCHER=" + launcher,
         ],
         directory / "configure.log",
         cwd=source_root,
