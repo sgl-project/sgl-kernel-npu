@@ -74,6 +74,8 @@ class PackageScheduleTest(unittest.TestCase):
             jobs=32,
             ccache="/opt/ccache",
             dependencies=[],
+            cann_version="9.2.0",
+            python_dependencies=self.python_deps,
         )
 
         with patch.object(
