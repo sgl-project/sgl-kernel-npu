@@ -2,10 +2,11 @@ import torch
 import triton
 import triton.language as tl
 
-_BLOCK = 256
+_BLOCK_R = 16
+_MAX_BLOCK_C = 64
 
 
-@triton.jit(do_not_specialize=["ring_stride", "stride", "n"])
+@triton.jit(do_not_specialize=["ring_stride", "stride", "bs"])
 def _ring_commit_inject_layout_kernel(
     slots_ptr,
     positions_base_ptr,
@@ -15,32 +16,39 @@ def _ring_commit_inject_layout_kernel(
     positions_ptr,
     ring_stride,
     stride,
-    n,
-    BLOCK: tl.constexpr,
+    bs,
+    BLOCK_R: tl.constexpr,
+    BLOCK_C: tl.constexpr,
     PRECOMPUTED_POSITIONS: tl.constexpr = False,
+    IS_POW2_RING: tl.constexpr = False,
 ):
-    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    mask = offs < n
-    r = offs // stride
-    c = offs % stride
+    r = tl.program_id(0) * BLOCK_R + tl.arange(0, BLOCK_R)
+    c = tl.program_id(1) * BLOCK_C + tl.arange(0, BLOCK_C)
+    r_mask = r < bs
+    c_mask = c < stride
+    mask = r_mask[:, None] & c_mask[None, :]
+    offs = r[:, None] * stride + c[None, :]
 
     if PRECOMPUTED_POSITIONS:
         pos = tl.load(positions_base_ptr + offs, mask=mask, other=0).to(tl.int64)
         slot = tl.load(slots_ptr + offs, mask=mask, other=0).to(tl.int64)
     else:
-        prefix = tl.load(positions_base_ptr + r, mask=mask, other=0).to(tl.int64)
-        pos_off = tl.load(block_pos_offsets_ptr + c, mask=mask, other=0).to(tl.int64)
-        slot = tl.load(slots_ptr + r, mask=mask, other=0).to(tl.int64)
-        pos = prefix + pos_off
+        prefix = tl.load(positions_base_ptr + r, mask=r_mask, other=0).to(tl.int64)
+        pos_off = tl.load(block_pos_offsets_ptr + c, mask=c_mask, other=0).to(tl.int64)
+        slot = tl.load(slots_ptr + r, mask=r_mask, other=0).to(tl.int64)[:, None]
+        pos = prefix[:, None] + pos_off[None, :]
 
-    commit_len = tl.load(commit_lens_ptr + r, mask=mask, other=0).to(tl.int64)
-    committed = mask & (c.to(tl.int64) < commit_len)
+    commit_len = tl.load(commit_lens_ptr + r, mask=r_mask, other=0).to(tl.int64)
+    committed = mask & (c[None, :].to(tl.int64) < commit_len[:, None])
 
-    ring_offset = pos % ring_stride
-    # Match torch.remainder for negative sentinel positions as well as live positions.
-    ring_offset = tl.where(ring_offset < 0, ring_offset + ring_stride, ring_offset)
+    if IS_POW2_RING:
+        ring_offset = pos & (ring_stride - 1)
+    else:
+        ring_offset = pos % ring_stride
+        # Match torch.remainder for negative sentinel positions without int64 tl.where.
+        ring_offset = ring_offset + (ring_offset < 0).to(tl.int64) * ring_stride
     loc = slot * ring_stride + ring_offset
-    swa = tl.where(committed, loc, -1).to(tl.int32)
+    swa = tl.where(committed, loc.to(tl.int32), -1)
     tl.store(swa_loc_ptr + offs, swa, mask=mask)
     if not PRECOMPUTED_POSITIONS:
         tl.store(positions_ptr + offs, pos, mask=mask)
@@ -133,8 +141,11 @@ def build_ring_commit_inject_layout_triton(
     if precomputed:
         if n == 0:
             return swa_loc, positions
+        block_c = min(triton.next_power_of_2(stride_i), _MAX_BLOCK_C)
+        is_pow2_ring = (ring_stride_i & (ring_stride_i - 1)) == 0
+        grid = (triton.cdiv(bs, _BLOCK_R), triton.cdiv(stride_i, block_c))
         positions_c = positions.contiguous()
-        _ring_commit_inject_layout_kernel[(triton.cdiv(n, _BLOCK),)](
+        _ring_commit_inject_layout_kernel[grid](
             state_slots.contiguous(),
             positions_c,
             positions_c,
@@ -143,16 +154,21 @@ def build_ring_commit_inject_layout_triton(
             positions_c,
             ring_stride_i,
             stride_i,
-            n,
-            BLOCK=_BLOCK,
+            bs,
+            BLOCK_R=_BLOCK_R,
+            BLOCK_C=block_c,
             PRECOMPUTED_POSITIONS=True,
+            IS_POW2_RING=is_pow2_ring,
         )
         return swa_loc, positions
 
     out_positions = torch.empty((n,), dtype=torch.int64, device=device)
     if n == 0:
         return swa_loc, out_positions
-    _ring_commit_inject_layout_kernel[(triton.cdiv(n, _BLOCK),)](
+    block_c = min(triton.next_power_of_2(stride_i), _MAX_BLOCK_C)
+    is_pow2_ring = (ring_stride_i & (ring_stride_i - 1)) == 0
+    grid = (triton.cdiv(bs, _BLOCK_R), triton.cdiv(stride_i, block_c))
+    _ring_commit_inject_layout_kernel[grid](
         req_pool_indices.contiguous(),
         prefix_lens.contiguous(),
         block_pos_offsets[:stride_i].contiguous(),
@@ -161,8 +177,10 @@ def build_ring_commit_inject_layout_triton(
         out_positions,
         ring_stride_i,
         stride_i,
-        n,
-        BLOCK=_BLOCK,
+        bs,
+        BLOCK_R=_BLOCK_R,
+        BLOCK_C=block_c,
         PRECOMPUTED_POSITIONS=False,
+        IS_POW2_RING=is_pow2_ring,
     )
     return swa_loc, out_positions

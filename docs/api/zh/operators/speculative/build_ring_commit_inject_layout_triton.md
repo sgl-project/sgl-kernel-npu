@@ -62,7 +62,7 @@ def build_ring_commit_inject_layout_triton(
 
 ## triton 后端
 
-将 `arange`、`broadcast`、`mul`、`remainder`、`add`、`lt`、`fill`、`where` 与 `cast` 融合为单次 `AI_VECTOR_CORE` Triton kernel 启动，配置 `do_not_specialize=["ring_stride", "stride", "n"]` 及编译期 `PRECOMPUTED_POSITIONS` 特化分支。
+将 `arange`、`broadcast`、`mul`、`remainder`、`add`、`lt`、`fill`、`where` 与 `cast` 融合为单次 2D 分块 `AI_VECTOR_CORE` Triton kernel 启动，配置 `do_not_specialize=["ring_stride", "stride", "bs"]`、编译期 `PRECOMPUTED_POSITIONS` 特化分支以及针对 2 的幂 `ring_stride` 的位与快速路径（`IS_POW2_RING`）。
 
 ## torch_native 后端
 

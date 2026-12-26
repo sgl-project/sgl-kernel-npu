@@ -75,9 +75,10 @@ Supports two mutually exclusive modes:
 ## triton backend
 
 Fuses `arange`, `broadcast`, `mul`, `remainder`, `add`, `lt`, `fill`, `where`,
-and `cast` into a single `AI_VECTOR_CORE` Triton kernel launch with
-`do_not_specialize=["ring_stride", "stride", "n"]` and compile-time
-`PRECOMPUTED_POSITIONS` specialization.
+and `cast` into a single 2D-tiled `AI_VECTOR_CORE` Triton kernel launch with
+`do_not_specialize=["ring_stride", "stride", "bs"]`, compile-time
+`PRECOMPUTED_POSITIONS` specialization, and a bitmask fast path (`IS_POW2_RING`)
+for power-of-two `ring_stride`.
 
 ## torch_native backend
 
