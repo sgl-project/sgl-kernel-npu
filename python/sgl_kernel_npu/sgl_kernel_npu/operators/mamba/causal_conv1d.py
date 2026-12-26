@@ -119,7 +119,8 @@ def causal_conv1d(
     """Return y and update conv_states in place; auto selects ascendc.
 
     Args:
-        x: Contiguous BF16/FP16 Tensor [T,D] or [B,L,D], token-major inputs.
+        x: Contiguous BF16/FP16 Tensor [T,D] or [B,L,D]. AscendC packed prefill
+            also accepts unit inner stride and a row pitch aligned to 16 elements.
         weight: Contiguous Tensor [K,D], same dtype as x; K is 2, 3 or 4.
         conv_states: Mutable contiguous Tensor [slots,S,D], same dtype as x;
             each live slot holds at least K-1 history rows.
@@ -163,3 +164,6 @@ def causal_conv1d(
         pad_slot_id,
         run_mode,
     )
+
+
+causal_conv1d.supports_strided_prefill = True

@@ -112,6 +112,7 @@ def layer_norm_fwd(
 ):
     """Grouped LayerNorm or RMSNorm with optional affine bias and gating.
 
+    z may be [rows, hidden] or [tokens, heads, hidden] with rows = tokens * heads.
     x is [rows, hidden]; group_size defaults to hidden and must divide it.
     When norm_before_gate is True, gate the affine-normalized output; otherwise
     gate x before computing normalization statistics. Use activation="sigmoid"
@@ -127,7 +128,10 @@ def layer_norm_fwd(
     assert x.stride(-1) == 1
     if z is not None:
         assert z.stride(-1) == 1
-        assert z.shape == (rows, hidden)
+        if z.ndim == 3:
+            assert z.shape[0] * z.shape[1] == rows and z.shape[2] == hidden
+        else:
+            assert z.shape == (rows, hidden)
     assert weight.shape == (hidden,)
     assert weight.stride(-1) == 1
     if bias is not None:
@@ -159,3 +163,4 @@ def layer_norm_fwd(
 # TODO: Drop this marker and SGLang's check once SGLang requires a kernel version
 # with sigmoid gating.
 layer_norm_fwd.supports_sigmoid_gate = True
+layer_norm_fwd.supports_strided_z = True

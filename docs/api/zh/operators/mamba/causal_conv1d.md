@@ -46,7 +46,7 @@ y[t,d] = u[t,d]                              activation_mode == 0
 
 | 参数 | Shape / 类型 | 说明 |
 | --- | --- | --- |
-| `x` | `[T,D]` 或 `[B,L,D]` | 连续 BF16 或 FP16。 |
+| `x` | `[T,D]` 或 `[B,L,D]` | BF16 或 FP16。除 AscendC 变长预填充支持带行间隔的输入外，需连续。 |
 | `weight` | `[K,D]` | 连续，dtype 与 `x` 相同；`K` 为 2、3 或 4。 |
 | `conv_states` | `[slots,S,D]` | 连续，dtype 与 `x` 相同；原地回写状态。 |
 | `bias` | `[D]` 或 `None` | 可选通道偏置，dtype 与 `x` 相同，默认 `None`。 |
@@ -84,7 +84,7 @@ Ascend C 后端会直接读取。其他输入沿用 int64 转换。
 
 ## ascendc 后端
 
-- 要求所有 Tensor 位于同一 NPU，`x`、`weight` 和 `conv_states` 连续。
+- 要求所有 Tensor 位于同一 NPU，`weight` 和 `conv_states` 连续。仅在二维变长预填充（run_mode=0）时，`x` 还支持步长为 `[pitch, 1]` 的视图，其中 pitch 不小于 D 且为 16 个元素的整数倍。其余模式要求 `x` 连续。
 - 可选 bias 和元数据按 dtype 转换后的物理连续区间读取，不按逻辑 stride 重排；
   调用方应提供容量充足的连续缓冲。
 

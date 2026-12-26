@@ -1,9 +1,4 @@
-"""Triton implementation of the GDN gate preprocessing.
-
-The kernel body is a byte-for-byte copy of the legacy
-``sgl_kernel_npu/fla/fused_gdn_gating.py::fused_gdn_gating_kernel``; only the
-``get_device_properties`` import and the wrapper assertions are new.
-"""
+"""Triton GDN gate preprocessing for dense and row-strided projections."""
 
 import torch
 import triton
@@ -34,6 +29,8 @@ def fused_gdn_gating_kernel(
     b,
     dt_bias,
     seq_len,
+    stride_a,
+    stride_b,
     NUM_HEADS,
     NUM_BATCHES,
     beta,
@@ -64,8 +61,12 @@ def fused_gdn_gating_kernel(
             mask = head_mask[None, :] & (batch_off[:, None] < NUM_BATCHES)
 
             blk_A_log = tl.load(A_log + head_off, mask=head_mask)
-            blk_a = tl.load(a + off, mask=mask)
-            blk_b = tl.load(b + off, mask=mask)
+            blk_a = tl.load(
+                a + batch_off[:, None] * stride_a + head_off[None, :], mask=mask
+            )
+            blk_b = tl.load(
+                b + batch_off[:, None] * stride_b + head_off[None, :], mask=mask
+            )
             blk_bias = tl.load(dt_bias + head_off, mask=head_mask)
 
             x = blk_a.to(tl.float32) + blk_bias.to(tl.float32)[None, :]
@@ -90,13 +91,12 @@ def fused_gdn_gating(A_log, a, b, dt_bias, beta=1.0, threshold=20.0):
     batch, num_heads = a.shape
     seq_len = 1
 
-    # New: reject inputs the contiguous-layout kernel cannot represent.
     assert (
         b.shape == a.shape
     ), f"b shape {tuple(b.shape)} must match a shape {tuple(a.shape)}"
     assert (
-        a.is_contiguous() and b.is_contiguous()
-    ), f"a and b must be contiguous; got strides {a.stride()} and {b.stride()}"
+        a.stride(1) == b.stride(1) == 1
+    ), f"a and b head dimensions must be contiguous; got strides {a.stride()} and {b.stride()}"
     assert (
         A_log.numel() == num_heads
     ), f"A_log must have {num_heads} elements, got {A_log.numel()}"
@@ -107,6 +107,9 @@ def fused_gdn_gating(A_log, a, b, dt_bias, beta=1.0, threshold=20.0):
     num_cores = get_device_properties()[1]
 
     BLK_HEADS = 8
+    # Process adjacent heads together when A and B share a packed projection.
+    if not (a.is_contiguous() and b.is_contiguous()):
+        BLK_HEADS = min(32, triton.next_power_of_2(num_heads))
     COL_ITER = triton.cdiv(num_heads, BLK_HEADS)
 
     elem_size = a.element_size()
@@ -144,6 +147,8 @@ def fused_gdn_gating(A_log, a, b, dt_bias, beta=1.0, threshold=20.0):
         b,
         dt_bias,
         seq_len,
+        a.stride(0),
+        b.stride(0),
         num_heads,
         batch,
         beta,

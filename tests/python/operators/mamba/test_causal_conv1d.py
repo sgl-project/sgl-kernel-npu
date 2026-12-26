@@ -512,3 +512,34 @@ def test_causal_conv1d_packed_update_indices(tokens_per_seq, indices):
     y_ref = causal_conv1d(**reference, impl=impl_ref)
     y = causal_conv1d(**actual, impl=impl)
     check_result(y, actual, y_ref, reference, original, f"{impl}-vs-{impl_ref}")
+
+
+@pytest.mark.parametrize("case_index", [2, 3, 6])
+def test_strided_packed_prefill(case_index):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d
+
+    impl, impl_ref = get_test_impls()
+    if impl not in ("auto", "ascendc"):
+        pytest.skip("Pitched prefill rows are an AscendC feature")
+    require_distinct_impls(causal_conv1d, impl, impl_ref)
+    original = generate_test_data(case_index)
+    if case_index == 2:
+        # Cross token tiles and keep the next sequence shorter than the kernel.
+        lengths = [2049, 1, 2]
+        original["x"] = torch.randn(
+            sum(lengths), original["x"].size(1), dtype=original["x"].dtype, device="cpu"
+        )
+        original["query_start_loc"] = torch.tensor(
+            [0, *lengths], dtype=torch.int32, device="cpu"
+        ).cumsum(0, dtype=torch.int32)
+    actual = clone_test_data(original, "npu")
+    reference = clone_test_data(original, "npu")
+    tokens, dim = original["x"].shape
+    projection = actual["x"].new_full((tokens, dim + 128), float("nan"))
+    actual["x"] = projection[:, 16 : 16 + dim]
+    actual["x"].copy_(reference["x"])
+    for _ in range(3):
+        y_ref = causal_conv1d(**reference, impl=impl_ref)
+        y = causal_conv1d(**actual, impl=impl)
+        assert y.is_contiguous()
+        check_result(y, actual, y_ref, reference, original, "strided-prefill")

@@ -35,6 +35,7 @@ inline constexpr int64_t ResolveFnExecutionPlan(int64_t baseDimCnt)
 
 struct CausalConv1dTilingData {
     int64_t dim;
+    int64_t inputRowStride;
     int64_t cuSeqlen;
     int64_t seqLen;
     int64_t inputMode;

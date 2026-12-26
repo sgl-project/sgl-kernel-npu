@@ -93,3 +93,15 @@ def test_rejects_unsupported_inputs(case, match):
         dt_bias = torch.zeros(heads + 1, dtype=torch.float32)
     with pytest.raises(AssertionError, match=match):
         fused_gdn_gating(A_log, a, b, dt_bias, impl="triton")
+
+
+@pytest.mark.parametrize("heads", [8, 16, 32, 48, 64])
+def test_packed_ba_views(heads):
+    from sgl_kernel_npu.operators.attention.gdn import fused_gdn_gating
+
+    ba = torch.randn(129, heads * 2, dtype=torch.bfloat16, device="npu")
+    b, a = ba.chunk(2, dim=-1)
+    args = (torch.randn(heads, device="npu"), a, b, torch.randn(heads, device="npu"))
+    expected = fused_gdn_gating(*args, impl="torch_native")
+    actual = fused_gdn_gating(*args, impl="triton")
+    torch.testing.assert_close(actual, expected)

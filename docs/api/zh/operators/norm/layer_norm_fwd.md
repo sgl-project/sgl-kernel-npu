@@ -60,7 +60,7 @@ def layer_norm_fwd(
 | `weight` | `torch.Tensor` | `[N]` | 浮点 | 必填 | 与 x 同设备、末维 stride 为 1 的逐通道乘法权重。 |
 | `bias` | `torch.Tensor` 或 `None` | `[N]` 或 — | 浮点或 — | 必填，可传 `None` | 可选逐通道偏置；存在时与 x 同设备，末维 stride 为 1。 |
 | `eps` | `float` | — | — | 必填 | 加到每组方差或均方的稳定项；建议有限正数。 |
-| `z` | `torch.Tensor` 或 `None` | `[M, N]` 或 — | 浮点或 — | `None` | 门控输入；存在时与 x 同设备，末维 stride 为 1。此入口要求二维同 shape 的 z。 |
+| `z` | `torch.Tensor` 或 `None` | `[M, N]`, `[T, H, N]` 或 — | 浮点或 — | `None` | 门控输入；存在时与 x 同设备，末维 stride 为 1。三维门控输入需要满足 T × H = M，允许 Token 和 Head 各自使用独立步长。 |
 | `out` | `torch.Tensor` 或 `None` | `[M, N]` 或 — | 浮点或 — | `None` | 可复用输出缓冲区；与 x 同设备，末维 stride 为 1，建议与 x dtype 相同。提供时写入并返回该对象，否则新建输出。 |
 | `group_size` | `int` 或 `None` | — | — | `None` | 正整数，必须整除 N；None 表示 N。组宽不能超过 `65536 // x.element_size()`。 |
 | `norm_before_gate` | `bool` | — | — | `True` | True：归一化、仿射后门控；False：对门控后的输入归一化。 |

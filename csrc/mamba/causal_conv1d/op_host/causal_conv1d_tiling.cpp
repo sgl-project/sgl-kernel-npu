@@ -255,6 +255,11 @@ ge::graphStatus TilingCausalConv1d(gert::TilingContext *context)
     ComputeTilingData(dim, cuSeqlen, seqLen, batch, inputMode, width, state.GetDim(1), state.GetDim(0), activationMode,
                       padSlotId, hasBias, hasCacheIndices, hasInitialState, hasNumAccept, dtype == ge::DT_BF16,
                       maxAivCore, runMode, tilingData);
+    const auto *stride = attrs ? attrs->GetAttrPointer<int64_t>(3) : nullptr;
+    tilingData.inputRowStride = stride && *stride ? *stride : dim;
+    if (tilingData.inputRowStride != dim &&
+        (inputMode != 0 || runMode != 0 || tilingData.inputRowStride < dim || tilingData.inputRowStride % 16 != 0))
+        return ge::GRAPH_FAILED;
     tilingData.useInt32Indices = queryInt32;
     const int64_t totalBlocks = runMode == CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE
                                     ? tilingData.batch * tilingData.baseDimCnt

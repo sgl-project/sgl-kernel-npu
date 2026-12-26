@@ -24,6 +24,8 @@ def _layer_norm_fwd_1pass_kernel_npu(
     Rstd,  # pointer to the 1/std
     stride_x_row,  # how much to increase the pointer when moving by 1 row
     stride_y_row,
+    stride_z_token,
+    Z_HEADS: tl.constexpr,
     stride_z_row,
     M,  # number of rows in X
     N,  # number of columns in X
@@ -69,7 +71,14 @@ def _layer_norm_fwd_1pass_kernel_npu(
 
         # Load Z if needed
         if HAS_Z:
-            z_ptrs = Z + rows[:, None] * stride_z_row + cols[None, :] + group * N
+            if Z_HEADS:
+                # A tile never crosses the gap between two projection rows.
+                token = row_block_start // Z_HEADS
+                head = row_block_start % Z_HEADS + tl.arange(0, BLOCK_M)
+                z_off = token * stride_z_token + head * stride_z_row
+            else:
+                z_off = rows * stride_z_row
+            z_ptrs = Z + z_off[:, None] + cols[None, :] + group * N
             z = tl.load(z_ptrs, mask=row_mask[:, None] & col_mask[None, :]).to(
                 tl.float32
             )
@@ -154,6 +163,11 @@ def layer_norm_fwd(
 
     # Choose BLOCK_M: e.g., 16, 32, 64 — depends on NPU vector core capacity
     BLOCK_M = 48
+    z_heads = z.shape[1] if z is not None and z.ndim == 3 else 0
+    if z_heads:
+        BLOCK_M = min(z_heads, BLOCK_M)
+        while z_heads % BLOCK_M:
+            BLOCK_M -= 1
     _, num_vectorcore = get_device_properties()
     num_blocks_m = min(triton.cdiv(M, BLOCK_M), num_vectorcore)
 
@@ -169,7 +183,9 @@ def layer_norm_fwd(
         rstd,
         x.stride(0),
         out.stride(0),
-        z.stride(0) if z is not None else 0,
+        z.stride(0) if z is not None and z.ndim == 3 else 0,
+        z_heads,
+        z.stride(-2) if z is not None else 0,
         M,
         group_size,
         eps,

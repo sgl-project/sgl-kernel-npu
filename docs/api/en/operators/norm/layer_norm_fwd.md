@@ -60,7 +60,7 @@ With sigmoid gating, both backends round an intermediate value before continuing
 | `weight` | `torch.Tensor` | `[N]` | Floating point | Required | Per-channel multiplier on x's device, with last-dimension stride 1. |
 | `bias` | `torch.Tensor` or `None` | `[N]` or — | Floating point or — | Required; may be `None` | Optional per-channel bias on x's device, with last-dimension stride 1. |
 | `eps` | `float` | — | — | Required | Stability term added to each group's variance or mean square. A finite positive value is recommended. |
-| `z` | `torch.Tensor` or `None` | `[M, N]` or — | Floating point or — | `None` | Optional gate input on x's device, with last-dimension stride 1. This entry point requires a two-dimensional z matching x's shape. |
+| `z` | `torch.Tensor` or `None` | `[M, N]`, `[T, H, N]` or — | Floating point or — | `None` | Optional gate input on x's device, with last-dimension stride 1. For a 3D gate, T × H must equal M. Token and head strides are independent. |
 | `out` | `torch.Tensor` or `None` | `[M, N]` or — | Floating point or — | `None` | Reusable output on x's device, with last-dimension stride 1; preferably x.dtype. When provided, it is written and returned by identity. Otherwise a new output is allocated. |
 | `group_size` | `int` or `None` | — | — | `None` | Positive divisor of N. None selects N. Must not exceed `65536 // x.element_size()`. |
 | `norm_before_gate` | `bool` | — | — | `True` | True gates after normalization and affine transformation; False normalizes the gated input. |
