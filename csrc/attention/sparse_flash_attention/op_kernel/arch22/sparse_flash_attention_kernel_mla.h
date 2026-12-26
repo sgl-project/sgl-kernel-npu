@@ -43,6 +43,8 @@ struct TempLoopInfo {
     int32_t nextTokensPerBatch = 0;
 
     uint64_t actS1Size = 1ULL;  // TND场景下当前Batch循环处理的S1轴的大小
+    uint64_t actQPrefixSum = 0ULL;
+    uint64_t actKVPrefixSum = 0ULL;
     uint32_t tndCoreStartKVSplitPos;
     bool tndIsS2SplitCore;
 
@@ -80,6 +82,7 @@ private:
     static constexpr bool PAGE_ATTENTION = SFAT::pageAttention;
     static constexpr int TEMPLATE_MODE = SFAT::templateMode;
     static constexpr bool FLASH_DECODE = SFAT::flashDecode;
+    static constexpr bool HAS_ROPE = SFAT::hasRope;
     static constexpr SFA_LAYOUT LAYOUT_T = SFAT::layout;
     static constexpr SFA_LAYOUT KV_LAYOUT_T = SFAT::kvLayout;
 
@@ -103,8 +106,42 @@ private:
     static constexpr uint64_t kvHeadNum = 1ULL;
     static constexpr uint64_t headDim = 512ULL;
     static constexpr uint64_t headDimAlign = 512ULL;
-    static constexpr uint64_t headDimRope = 64ULL;
+    static constexpr uint64_t headDimRope = HAS_ROPE ? 64ULL : 0ULL;
+    static constexpr uint64_t kKvMergeHeadStride = HAS_ROPE ? 576ULL : 512ULL;
+    static constexpr uint64_t kS2WorkspaceStride = 544ULL;
+    static constexpr uint64_t kS2TailAbsorbMax = 32ULL;
     static constexpr uint32_t msdIterNum = 2U;
+
+    __aicore__ inline bool CanAbsorbS2Tail() const
+    {
+        return (TEMPLATE_MODE == V_TEMPLATE) && (constInfo.mBaseSize <= 64U) && (constInfo.s2BaseSize == 512U);
+    }
+
+    __aicore__ inline uint32_t CalcS2SplitNum(uint64_t curActualSeqLen) const
+    {
+        if (curActualSeqLen == 0ULL) {
+            return 0U;
+        }
+        if (likely(constInfo.s2BaseSize == 512ULL)) {
+            uint32_t splitNum = static_cast<uint32_t>((curActualSeqLen + 511ULL) >> 9);
+            if (CanAbsorbS2Tail() && curActualSeqLen > 512ULL) {
+                uint64_t rem = curActualSeqLen & 511ULL;
+                if (rem > 0ULL && rem <= kS2TailAbsorbMax) {
+                    splitNum -= 1U;
+                }
+            }
+            return splitNum;
+        }
+        uint32_t splitNum =
+            static_cast<uint32_t>((curActualSeqLen + constInfo.s2BaseSize - 1ULL) / constInfo.s2BaseSize);
+        if (CanAbsorbS2Tail() && curActualSeqLen > constInfo.s2BaseSize) {
+            uint64_t rem = curActualSeqLen % constInfo.s2BaseSize;
+            if (rem > 0ULL && rem <= kS2TailAbsorbMax) {
+                splitNum -= 1U;
+            }
+        }
+        return splitNum;
+    }
 
     static constexpr uint32_t dbWorkspaceRatio = PRELOAD_NUM;
 
@@ -333,6 +370,17 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::GetActualSeqLen(uint32_t b
 {
     tempLoopInfo.curActualSeqLenOri = GetActualSeqLenKV(bIdx);
     tempLoopInfo.actS1Size = GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx);
+    if constexpr (LAYOUT_T == SFA_LAYOUT::TND) {
+        tempLoopInfo.actQPrefixSum = (bIdx == 0) ? 0ULL : static_cast<uint64_t>(actualSeqLengthsQGm.GetValue(bIdx - 1));
+    } else {
+        tempLoopInfo.actQPrefixSum = static_cast<uint64_t>(bIdx) * constInfo.qSeqSize;
+    }
+    if constexpr (KV_LAYOUT_T == SFA_LAYOUT::TND) {
+        tempLoopInfo.actKVPrefixSum =
+            (bIdx == 0) ? 0ULL : static_cast<uint64_t>(actualSeqLengthsKVGm.GetValue(bIdx - 1));
+    } else {
+        tempLoopInfo.actKVPrefixSum = static_cast<uint64_t>(bIdx) * constInfo.kvSeqSize;
+    }
 }
 
 template <typename SFAT>
@@ -488,8 +536,10 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::Init(
 
     if constexpr (TEMPLATE_MODE == V_TEMPLATE) {
         // s2  d+rope bufNum
-        kvMergeGm_.SetGlobalBuffer((__gm__ KV_T *)(workspace + offset + aiCoreIdx * 512 * 576 * 4 * sizeof(KV_T)));
-        offset += GetBlockNum() * 512 * 576 * 4 * sizeof(KV_T);
+        kvMergeGm_.SetGlobalBuffer(
+            (__gm__ KV_T *)(workspace + offset +
+                            aiCoreIdx * kS2WorkspaceStride * kKvMergeHeadStride * 4 * sizeof(KV_T)));
+        offset += GetBlockNum() * kS2WorkspaceStride * kKvMergeHeadStride * 4 * sizeof(KV_T);
 
         kvValidSizeGm_.SetGlobalBuffer(
             (__gm__ int32_t *)(workspace + offset + (aiCoreIdx * 2) * 128 * 4 * sizeof(int32_t)));
@@ -530,79 +580,316 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::Init(
 template <typename SFAT>
 __aicore__ inline void SparseFlashAttentionMla<SFAT>::InitCalcParamsEach()
 {
-    // 计算总的基本块
-    uint32_t totalBaseNum = 0;
-    uint32_t s1GBaseSize = constInfo.gSize;
-    uint32_t actBatchS2 = 1;
-    uint32_t coreNum = GetBlockNum();
-    uint32_t currCoreIdx = aiCoreIdx;
-    uint32_t actBatchS1 = 1;
+    // Causal-weighted core partitioning by per-token s2 split count
+    const uint32_t coreNum = GetBlockNum();
+    const uint32_t currCoreIdx = aiCoreIdx;
+    if (constInfo.sparseMode != 3) {
+        uint64_t totalTokens = 0ULL;
+        for (uint32_t bIdx = 0; bIdx < constInfo.batchSize; bIdx++) {
+            uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
+            if (actBatchS1 < constInfo.qSeqSize) {
+                constInfo.needInit = true;
+            }
+            totalTokens += static_cast<uint64_t>(actBatchS1);
+        }
+        totalTokens *= constInfo.kvHeadNum;
+        if (totalTokens == 0ULL || coreNum == 0U || currCoreIdx >= coreNum) {
+            usedCoreNum = 0U;
+            return;
+        }
+        const uint64_t avgTokens =
+            (totalTokens + static_cast<uint64_t>(coreNum) - 1ULL) / static_cast<uint64_t>(coreNum);
+        const uint64_t coreStartTok = static_cast<uint64_t>(currCoreIdx) * avgTokens;
+        if (coreStartTok >= totalTokens) {
+            usedCoreNum = currCoreIdx;
+            return;
+        }
+        uint64_t coreEndTok = coreStartTok + avgTokens;
+        if (coreEndTok > totalTokens) {
+            coreEndTok = totalTokens;
+        }
+        uint64_t cumTok = 0ULL;
+        bool hasWork = false;
+        uint32_t startBN2 = 0U;
+        uint32_t startGS1 = 0U;
+        uint32_t endBN2 = 0U;
+        uint32_t endGS1 = 0U;
+        for (uint32_t bN2Idx = 0; bN2Idx < constInfo.batchSize * constInfo.kvHeadNum; bN2Idx++) {
+            uint32_t bIdx = bN2Idx / constInfo.kvHeadNum;
+            uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
+            if (actBatchS1 == 0U) {
+                continue;
+            }
+            uint64_t batchTok = static_cast<uint64_t>(actBatchS1);
+            if (cumTok + batchTok > coreStartTok && cumTok < coreEndTok) {
+                uint64_t firstOff = (coreStartTok <= cumTok) ? 0ULL : (coreStartTok - cumTok);
+                uint64_t lastOff = coreEndTok - 1ULL - cumTok;
+                if (lastOff >= batchTok) {
+                    lastOff = batchTok - 1ULL;
+                }
+                if (firstOff <= lastOff) {
+                    if (!hasWork) {
+                        startBN2 = bN2Idx;
+                        startGS1 = static_cast<uint32_t>(firstOff);
+                        hasWork = true;
+                    }
+                    endBN2 = bN2Idx;
+                    endGS1 = static_cast<uint32_t>(lastOff);
+                }
+            }
+            cumTok += batchTok;
+            if (cumTok >= coreEndTok) {
+                break;
+            }
+        }
+        if (!hasWork) {
+            usedCoreNum = currCoreIdx;
+            return;
+        }
+        constInfo.bN2Start = startBN2;
+        constInfo.gS1Start = startGS1;
+        constInfo.bN2End = endBN2;
+        constInfo.gS1End = endGS1;
+        constInfo.s2Start = 0U;
+        constInfo.s2End = 0U;
+        constInfo.coreStartKVSplitPos = 0U;
+        return;
+    }
+
+    const uint64_t sparseMaxLen =
+        static_cast<uint64_t>(constInfo.sparseBlockCount) * static_cast<uint64_t>(constInfo.sparseBlockSize);
+    uint64_t totalWeight = 0ULL;
+    uint64_t totalTokens = 0ULL;
+    uint64_t firstTokW = 0ULL;
+    bool hasVaryingWeight = false;
+
     for (uint32_t bIdx = 0; bIdx < constInfo.batchSize; bIdx++) {
-        uint32_t actBatchS1 = GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx);
+        uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
         if (actBatchS1 < constInfo.qSeqSize) {
             constInfo.needInit = true;
         }
-        totalBaseNum += actBatchS1 * actBatchS2;
-    }
-    uint32_t avgBaseNum = 1;
-    if (totalBaseNum > coreNum) {
-        avgBaseNum = (totalBaseNum + coreNum - 1) / coreNum;
-    } else {
-        usedCoreNum = totalBaseNum;
-    }
-    if (aiCoreIdx >= usedCoreNum) {
-        return;
-    }
-    // 计算当前核的基本块
-    uint32_t accumBaseNum = 0;  // 当前累积的基本块数
-    uint32_t targetBaseNum = 0;
-    uint32_t lastValidBIdx = 0;
-    uint32_t lastValidactBatchS1 = 0;
-    bool setStart = false;
-    targetBaseNum = (currCoreIdx + 1) * avgBaseNum;  // 计算当前的目标权重
-    uint32_t targetStartBaseNum = targetBaseNum - avgBaseNum;
-    for (uint32_t bN2Idx = 0; bN2Idx < constInfo.batchSize * constInfo.kvHeadNum; bN2Idx++) {
-        uint32_t bIdx = bN2Idx / constInfo.kvHeadNum;
-        actBatchS1 = GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx);
-        for (uint32_t s1GIdx = 0; s1GIdx < actBatchS1; s1GIdx++) {
-            accumBaseNum += 1;
-            if (!setStart && accumBaseNum >= targetStartBaseNum) {
-                constInfo.bN2Start = bN2Idx;
-                constInfo.gS1Start = s1GIdx;
-                setStart = true;
-            }
-            if (accumBaseNum >= targetBaseNum) {
-                // 更新当前核的End分核信息
-                constInfo.bN2End = bN2Idx;
-                constInfo.gS1End = s1GIdx;
-                constInfo.s2End = 0;
-                constInfo.coreStartKVSplitPos = 0;
-                if (aiCoreIdx != 0) {
-                    GetAxisStartIdx(constInfo.bN2Start, constInfo.gS1Start, 0);
+        if (actBatchS1 == 0U) {
+            continue;
+        }
+        totalTokens += static_cast<uint64_t>(actBatchS1);
+        uint64_t curKvOri = static_cast<uint64_t>(GetActualSeqLenKV(bIdx));
+        if (constInfo.sparseMode == 3) {
+            int64_t nextTok = static_cast<int64_t>(curKvOri) - static_cast<int64_t>(actBatchS1);
+            int64_t firstSatOffset = static_cast<int64_t>(sparseMaxLen) - (nextTok + 1LL);
+            if (firstSatOffset <= 0LL) {
+                uint32_t w = CalcS2SplitNum(sparseMaxLen);
+                uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                if (firstTokW == 0ULL) {
+                    firstTokW = tokW;
+                } else if (tokW != firstTokW) {
+                    hasVaryingWeight = true;
                 }
-                return;
+                totalWeight += static_cast<uint64_t>(actBatchS1) * tokW;
+            } else {
+                uint32_t rampEnd = (firstSatOffset >= static_cast<int64_t>(actBatchS1))
+                                       ? actBatchS1
+                                       : static_cast<uint32_t>(firstSatOffset);
+                for (uint32_t s1GIdx = 0; s1GIdx < rampEnd; s1GIdx++) {
+                    int64_t thr = nextTok + static_cast<int64_t>(s1GIdx) + 1LL;
+                    uint64_t effKv = (thr <= 0LL) ? 0ULL : static_cast<uint64_t>(thr);
+                    uint32_t w = CalcS2SplitNum(effKv);
+                    uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                    if (firstTokW == 0ULL) {
+                        firstTokW = tokW;
+                    } else if (tokW != firstTokW) {
+                        hasVaryingWeight = true;
+                    }
+                    totalWeight += tokW;
+                }
+                if (rampEnd < actBatchS1) {
+                    uint32_t w = CalcS2SplitNum(sparseMaxLen);
+                    uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                    if (firstTokW == 0ULL) {
+                        firstTokW = tokW;
+                    } else if (tokW != firstTokW) {
+                        hasVaryingWeight = true;
+                    }
+                    totalWeight += static_cast<uint64_t>(actBatchS1 - rampEnd) * tokW;
+                }
             }
-        }
-        if ((actBatchS1 > 0) && (actBatchS2 > 0)) {
-            lastValidBIdx = bIdx;
-            lastValidactBatchS1 = actBatchS1;
+        } else {
+            uint64_t effKv = (curKvOri > sparseMaxLen) ? sparseMaxLen : curKvOri;
+            uint32_t w = CalcS2SplitNum(effKv);
+            uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+            if (firstTokW == 0ULL) {
+                firstTokW = tokW;
+            } else if (tokW != firstTokW) {
+                hasVaryingWeight = true;
+            }
+            totalWeight += static_cast<uint64_t>(actBatchS1) * tokW;
         }
     }
-    if (!setStart) {
-        constInfo.bN2Start = lastValidBIdx;
-        constInfo.gS1Start = lastValidactBatchS1 - 1;
-    }
-    if (accumBaseNum < targetBaseNum) {
-        // 更新最后一个核的End分核信息
-        constInfo.bN2End = lastValidBIdx;
-        constInfo.gS1End = lastValidactBatchS1 - 1;
-        constInfo.s2End = 0;
-        constInfo.coreStartKVSplitPos = 0;
-        if (aiCoreIdx != 0) {
-            GetAxisStartIdx(constInfo.bN2Start, constInfo.gS1Start, 0);
-        }
+    totalWeight *= constInfo.kvHeadNum;
+    totalTokens *= constInfo.kvHeadNum;
+
+    if (totalWeight == 0ULL || totalTokens == 0ULL || coreNum == 0U || currCoreIdx >= coreNum) {
+        usedCoreNum = 0U;
         return;
     }
+
+    bool hasWork = false;
+    uint32_t startBN2 = 0U;
+    uint32_t startGS1 = 0U;
+    uint32_t endBN2 = 0U;
+    uint32_t endGS1 = 0U;
+
+    if (!hasVaryingWeight) {
+        const uint64_t avgTokens =
+            (totalTokens + static_cast<uint64_t>(coreNum) - 1ULL) / static_cast<uint64_t>(coreNum);
+        const uint64_t coreStartTok = static_cast<uint64_t>(currCoreIdx) * avgTokens;
+        if (coreStartTok >= totalTokens) {
+            usedCoreNum = currCoreIdx;
+            return;
+        }
+        uint64_t coreEndTok = coreStartTok + avgTokens;
+        if (coreEndTok > totalTokens) {
+            coreEndTok = totalTokens;
+        }
+        uint64_t cumTok = 0ULL;
+        for (uint32_t bN2Idx = 0; bN2Idx < constInfo.batchSize * constInfo.kvHeadNum; bN2Idx++) {
+            uint32_t bIdx = bN2Idx / constInfo.kvHeadNum;
+            uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
+            if (actBatchS1 == 0U) {
+                continue;
+            }
+            uint64_t batchTok = static_cast<uint64_t>(actBatchS1);
+            if (cumTok + batchTok > coreStartTok && cumTok < coreEndTok) {
+                uint64_t firstOff = (coreStartTok <= cumTok) ? 0ULL : (coreStartTok - cumTok);
+                uint64_t lastOff = coreEndTok - 1ULL - cumTok;
+                if (lastOff >= batchTok) {
+                    lastOff = batchTok - 1ULL;
+                }
+                if (firstOff <= lastOff) {
+                    if (!hasWork) {
+                        startBN2 = bN2Idx;
+                        startGS1 = static_cast<uint32_t>(firstOff);
+                        hasWork = true;
+                    }
+                    endBN2 = bN2Idx;
+                    endGS1 = static_cast<uint32_t>(lastOff);
+                }
+            }
+            cumTok += batchTok;
+            if (cumTok >= coreEndTok) {
+                break;
+            }
+        }
+    } else {
+        const uint64_t coreStartW = (totalWeight * static_cast<uint64_t>(currCoreIdx)) / static_cast<uint64_t>(coreNum);
+        const uint64_t coreEndW =
+            (totalWeight * static_cast<uint64_t>(currCoreIdx + 1U)) / static_cast<uint64_t>(coreNum);
+        if (coreStartW >= coreEndW) {
+            usedCoreNum = currCoreIdx;
+            return;
+        }
+
+        uint64_t cumW = 0ULL;
+        for (uint32_t bN2Idx = 0; bN2Idx < constInfo.batchSize * constInfo.kvHeadNum; bN2Idx++) {
+            uint32_t bIdx = bN2Idx / constInfo.kvHeadNum;
+            uint32_t actBatchS1 = static_cast<uint32_t>(GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx));
+            if (actBatchS1 == 0U) {
+                continue;
+            }
+            uint64_t curKvOri = static_cast<uint64_t>(GetActualSeqLenKV(bIdx));
+            if (constInfo.sparseMode == 3) {
+                int64_t nextTok = static_cast<int64_t>(curKvOri) - static_cast<int64_t>(actBatchS1);
+                int64_t firstSatOffset = static_cast<int64_t>(sparseMaxLen) - (nextTok + 1LL);
+                uint32_t rampEnd = 0U;
+                if (firstSatOffset > 0LL) {
+                    rampEnd = (firstSatOffset >= static_cast<int64_t>(actBatchS1))
+                                  ? actBatchS1
+                                  : static_cast<uint32_t>(firstSatOffset);
+                }
+                for (uint32_t s1GIdx = 0; s1GIdx < rampEnd; s1GIdx++) {
+                    int64_t thr = nextTok + static_cast<int64_t>(s1GIdx) + 1LL;
+                    uint64_t effKv = (thr <= 0LL) ? 0ULL : static_cast<uint64_t>(thr);
+                    uint32_t w = CalcS2SplitNum(effKv);
+                    uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                    if (cumW >= coreStartW && cumW < coreEndW) {
+                        if (!hasWork) {
+                            startBN2 = bN2Idx;
+                            startGS1 = s1GIdx;
+                            hasWork = true;
+                        }
+                        endBN2 = bN2Idx;
+                        endGS1 = s1GIdx;
+                    }
+                    cumW += tokW;
+                    if (cumW >= coreEndW) {
+                        break;
+                    }
+                }
+                if (cumW < coreEndW && rampEnd < actBatchS1) {
+                    uint32_t w = CalcS2SplitNum(sparseMaxLen);
+                    uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                    uint64_t satCount = static_cast<uint64_t>(actBatchS1 - rampEnd);
+                    uint64_t satW = satCount * tokW;
+                    if (cumW + satW > coreStartW && cumW < coreEndW) {
+                        uint64_t firstOff = (coreStartW <= cumW) ? 0ULL : ((coreStartW - cumW + tokW - 1ULL) / tokW);
+                        uint64_t lastOff = (coreEndW - 1ULL - cumW) / tokW;
+                        if (lastOff >= satCount) {
+                            lastOff = satCount - 1ULL;
+                        }
+                        if (firstOff <= lastOff) {
+                            if (!hasWork) {
+                                startBN2 = bN2Idx;
+                                startGS1 = rampEnd + static_cast<uint32_t>(firstOff);
+                                hasWork = true;
+                            }
+                            endBN2 = bN2Idx;
+                            endGS1 = rampEnd + static_cast<uint32_t>(lastOff);
+                        }
+                    }
+                    cumW += satW;
+                }
+            } else {
+                uint64_t effKv = (curKvOri > sparseMaxLen) ? sparseMaxLen : curKvOri;
+                uint32_t w = CalcS2SplitNum(effKv);
+                uint64_t tokW = (w > 0U ? static_cast<uint64_t>(w) : 1ULL);
+                uint64_t batchW = static_cast<uint64_t>(actBatchS1) * tokW;
+                if (cumW + batchW > coreStartW && cumW < coreEndW) {
+                    // First token idx where cumW + idx * tokW >= coreStartW
+                    uint64_t firstIdx = (coreStartW <= cumW) ? 0ULL : ((coreStartW - cumW + tokW - 1ULL) / tokW);
+                    // Last token idx where cumW + idx * tokW < coreEndW
+                    uint64_t lastIdx = (coreEndW - 1ULL - cumW) / tokW;
+                    if (lastIdx >= static_cast<uint64_t>(actBatchS1)) {
+                        lastIdx = static_cast<uint64_t>(actBatchS1 - 1U);
+                    }
+                    if (firstIdx <= lastIdx) {
+                        if (!hasWork) {
+                            startBN2 = bN2Idx;
+                            startGS1 = static_cast<uint32_t>(firstIdx);
+                            hasWork = true;
+                        }
+                        endBN2 = bN2Idx;
+                        endGS1 = static_cast<uint32_t>(lastIdx);
+                    }
+                }
+                cumW += batchW;
+            }
+            if (cumW >= coreEndW) {
+                break;
+            }
+        }
+    }
+
+    if (!hasWork) {
+        usedCoreNum = currCoreIdx;
+        return;
+    }
+
+    constInfo.bN2Start = startBN2;
+    constInfo.gS1Start = startGS1;
+    constInfo.bN2End = endBN2;
+    constInfo.gS1End = endGS1;
+    constInfo.s2Start = 0U;
+    constInfo.s2End = 0U;
+    constInfo.coreStartKVSplitPos = 0U;
 }
 
 template <typename SFAT>
@@ -662,20 +949,10 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::CalcParams(uint32_t loop, 
     }
     info.isLastS2Loop = s2LoopIdx == tempLoopInfo.s2LoopTimes - 1;
     info.bn2IdxInCurCore = tempLoopInfo.bn2IdxInCurCore - 1;
-    uint64_t actualSeqQPrefixSum;
-    if constexpr (LAYOUT_T == SFA_LAYOUT::TND) {
-        actualSeqQPrefixSum = (info.bIdx <= 0) ? 0 : actualSeqLengthsQGm.GetValue(info.bIdx - 1);
-    } else {
-        actualSeqQPrefixSum = (info.bIdx <= 0) ? 0 : info.bIdx * constInfo.qSeqSize;
-    }
+    uint64_t actualSeqQPrefixSum = tempLoopInfo.actQPrefixSum;
     info.tndBIdxOffsetForQ = actualSeqQPrefixSum * constInfo.qHeadNum * headDim;
 
-    uint64_t actualSeqKVPrefixSum;
-    if constexpr (KV_LAYOUT_T == SFA_LAYOUT::TND) {
-        actualSeqKVPrefixSum = (info.bIdx <= 0) ? 0 : actualSeqLengthsKVGm.GetValue(info.bIdx - 1);
-    } else {
-        actualSeqKVPrefixSum = (info.bIdx <= 0) ? 0 : info.bIdx * constInfo.kvSeqSize;
-    }
+    uint64_t actualSeqKVPrefixSum = tempLoopInfo.actKVPrefixSum;
     info.tndBIdxOffsetForKV = actualSeqKVPrefixSum * constInfo.kvHeadNum * headDim;
 
     if (info.isFirstSInnerLoop) {
@@ -686,27 +963,27 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::CalcParams(uint32_t loop, 
         uint64_t tndBIdxRopeOffsetForK = actualSeqKVPrefixSum * constInfo.kvHeadNum * headDimRope;
         tensorBCoreOffset = info.tndBIdxOffsetForKV + info.n2Idx * headDim;
         tensorBRopeCoreOffset = tndBIdxRopeOffsetForK + info.n2Idx * headDimRope;
+        uint64_t s1TokenIdx = info.gS1Idx / constInfo.gSize;
         if (constInfo.sparseMode == 3) {
-            threshold = static_cast<int64_t>(tempLoopInfo.nextTokensPerBatch) + info.gS1Idx / constInfo.gSize + 1;
+            threshold = static_cast<int64_t>(tempLoopInfo.nextTokensPerBatch) + s1TokenIdx + 1;
         } else {
             threshold = tempLoopInfo.curActualSeqLenOri;
         }
         if constexpr (LAYOUT_T == SFA_LAYOUT::BSND) {  // B,S1,N2 K
             topKBaseOffset = info.bIdx * constInfo.qSeqSize * constInfo.kvHeadNum * constInfo.sparseBlockCount +
-                             info.gS1Idx / constInfo.gSize * constInfo.kvHeadNum * constInfo.sparseBlockCount +
+                             s1TokenIdx * constInfo.kvHeadNum * constInfo.sparseBlockCount +
                              info.n2Idx * constInfo.sparseBlockCount;
         } else if (LAYOUT_T == SFA_LAYOUT::TND) {  // T N2 K
-            topKBaseOffset = info.tndBIdxOffsetForQ / constInfo.gSize / constInfo.headDim * constInfo.kvHeadNum *
-                                 constInfo.sparseBlockCount +
-                             info.n2Idx * constInfo.sparseBlockCount +
-                             info.gS1Idx / constInfo.gSize * constInfo.kvHeadNum * constInfo.sparseBlockCount;
+            topKBaseOffset = (actualSeqQPrefixSum + s1TokenIdx) * constInfo.kvHeadNum * constInfo.sparseBlockCount +
+                             info.n2Idx * constInfo.sparseBlockCount;
         } else {  // B N2 S1 K
             topKBaseOffset = info.bIdx * constInfo.kvHeadNum * constInfo.qSeqSize * constInfo.sparseBlockCount +
                              info.n2Idx * constInfo.qSeqSize * constInfo.sparseBlockCount +
-                             info.gS1Idx / constInfo.gSize * constInfo.sparseBlockCount;
+                             s1TokenIdx * constInfo.sparseBlockCount;
         }
     }
     info.topKBaseOffset = topKBaseOffset;
+    info.topkQueryIdx = actualSeqQPrefixSum;
     info.threshold = threshold;
     info.tensorAOffset = tensorACoreOffset;
     info.tensorARopeOffset = tensorARopeCoreOffset;
@@ -721,10 +998,11 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::CalcParams(uint32_t loop, 
     // 计算实际基本块size
     if constexpr (TEMPLATE_MODE == V_TEMPLATE) {
         if (tempLoopInfo.curActualSeqLen > sInnerOffsetDataSize) {
-            info.actualSingleProcessSInnerSize = tempLoopInfo.curActualSeqLen - sInnerOffsetDataSize;
-            info.actualSingleProcessSInnerSize = info.actualSingleProcessSInnerSize > constInfo.s2BaseSize
-                                                     ? constInfo.s2BaseSize
-                                                     : info.actualSingleProcessSInnerSize;
+            uint64_t rem = tempLoopInfo.curActualSeqLen - sInnerOffsetDataSize;
+            uint64_t maxSingle = (info.isLastS2Loop && CanAbsorbS2Tail())
+                                     ? static_cast<uint64_t>(constInfo.s2BaseSize + kS2TailAbsorbMax)
+                                     : static_cast<uint64_t>(constInfo.s2BaseSize);
+            info.actualSingleProcessSInnerSize = (rem > maxSingle) ? maxSingle : rem;
         } else {
             info.actualSingleProcessSInnerSize = 0;
         }
@@ -824,8 +1102,7 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::ProcessBalance()
             if (tempLoopInfo.curActSeqLenIsZero) {
                 DealActSeqLenIsZero(tempLoopInfo.bIdx, gS1LoopIdx, tempLoopInfo.n2Idx);
             }
-            int s2SplitNum =
-                (tempLoopInfo.curActualSeqLen + constInfo.s2BaseSize - 1) / constInfo.s2BaseSize;  // S2切分份数
+            int s2SplitNum = static_cast<int>(CalcS2SplitNum(tempLoopInfo.curActualSeqLen));  // S2切分份数
             bool isEnd = (bN2LoopIdx == constInfo.bN2End) && (gS1LoopIdx == constInfo.gS1End);
             tempLoopInfo.s2LoopTimes = s2SplitNum;
             // 分核修改后需要打开
