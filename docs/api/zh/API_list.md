@@ -85,6 +85,7 @@
 | [lightning_indexer_v2_metadata](operators/indexer/lightning_indexer_v2_metadata.md) | `cann_ops_transformers_cann920` |
 | [sparse_lightning_indexer](operators/indexer/sparse_lightning_indexer.md) | `cann_ops_transformers_cann920`, `torch_native` |
 | [flash_mla](operators/attention/flash_mla.md) | `cann_ops_transformers_cann920`、`torch_native` |
+| [fused_flash_mla_prefill](operators/attention/fused_flash_mla_prefill.md) | `flash_mla`（ARCH35）、`torch_native` |
 | [flash_mla_metadata](operators/attention/flash_mla_metadata.md) | `cann_ops_transformers_cann920` |
 | [generic_block_sparse_attention](operators/attention/generic_block_sparse_attention.md) | `cann_ops_transformer`、`torch_native` |
 | [generic_block_sparse_attention_metadata](operators/attention/generic_block_sparse_attention_metadata.md) | `cann_ops_transformer` |

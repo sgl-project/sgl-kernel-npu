@@ -15,6 +15,7 @@ from .flash_decode_bnsd_with_gqa_share_sparse import (
 )
 from .flash_mla import flash_mla, flash_mla_metadata
 from .flash_prefill_bnsd_blockq_sparse_fia import flash_prefill_bnsd_blockq_sparse_fia
+from .fused_flash_mla_prefill import fused_flash_mla_prefill
 from .fused_infer_attention_score import (
     fused_infer_attention_score,
     fused_infer_attention_score_get_max_workspace,
@@ -97,6 +98,7 @@ __all__ = [
     "flash_mla",
     "flash_mla_metadata",
     "flash_prefill_bnsd_blockq_sparse_fia",
+    "fused_flash_mla_prefill",
     "fused_scatter_copy_sparse_flash_attention_split",
     "fused_infer_attention_score",
     "fused_infer_attention_score_get_max_workspace",
