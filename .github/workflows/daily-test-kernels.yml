@@ -79,9 +79,9 @@ jobs:
         run: |
           # 9.3.0 基础镜像不含 kernel-* 打包镜像预装的两个包，按 CANN 9.3.0 配套版本补装：
           # cannbot-dsl（DSL 算子用例依赖）与 MemFabric（mem_cache 用例依赖）
-          if ! python3 -m pip show cannbot-dsl >/dev/null 2>&1; then
-            pip install --no-cache-dir cannbot-dsl==0.8.0
-          fi
+          # cannbot-dsl 按 third_party/profiles/cann-9.3.0/python_deps.json（#1298）固定 0.8.5；
+          # 不用 pip show 守卫，避免基础镜像自带其它版本时 pin 失效。
+          pip install --no-cache-dir cannbot-dsl==0.8.5
           if ! command -v mfcli >/dev/null 2>&1; then
             pip install --no-cache-dir "memfabric-hybrid==1.5.0.dev20261220" -i https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/
           fi
