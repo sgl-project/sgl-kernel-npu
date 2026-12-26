@@ -54,8 +54,6 @@ python3 setup.py --arch-version 2201 --bin_deps all
 - `all` cannot be combined with module names, and module names must match entries in the build plan (otherwise setup reports the available names).
 - **This is intended for local developer use only, for quick verification. It is not suitable for release builds**
 
-GitHub Actions sharing is off by default. Set the repository variable `KERNEL_THIRD_PARTY_CACHE_ENABLED=true` to let the next push to `main` populate the cache. The refresh workflow verifies a wheel before ordinary PR builds and releases can reuse those units. Missing or incompatible units build from source. Set the variable to `false` to disable sharing.
-
 ## Other packages in this repository
 
 These components produce separate wheels in `output/`. Run the command for the component you need from the repository root.

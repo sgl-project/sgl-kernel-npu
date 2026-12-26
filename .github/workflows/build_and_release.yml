@@ -14,11 +14,6 @@ on:
       - .github/scripts/release_build_resources.py
       - config.ini
       - build.sh
-      - setup.py
-      - python/sgl_kernel_npu/build_tools/**
-      - third_party/profiles/**
-      - third_party/*/build.py
-      - scripts/npu_ci_install_dependency.sh
 
 jobs:
   build-and-release:

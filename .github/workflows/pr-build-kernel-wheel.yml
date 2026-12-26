@@ -11,7 +11,44 @@ on:
         type: string
 
 jobs:
+  locate-third-party-cache:
+    if: >-
+      github.event_name == 'pull_request' &&
+      (vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' ||
+       github.event.pull_request.head.repo.full_name != github.repository)
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      ready: ${{ steps.locate.outcome == 'success' && steps.locate.outputs.artifact_id != '' && steps.locate.outputs.bundles_artifact_id != '' && 'true' || 'false' }}
+      run_id: ${{ steps.locate.outputs.run_id }}
+      manifest_artifact_id: ${{ steps.locate.outputs.artifact_id }}
+      bundles_artifact_id: ${{ steps.locate.outputs.bundles_artifact_id }}
+    env:
+      CANN_VERSION: ${{ inputs.cann_version }}
+      NPU_HARDWARE: ${{ inputs.npu_hardware }}
+      EXPECTED_HOST: ${{ inputs.npu_hardware == '950' && 'x86_64' || 'aarch64' }}
+    steps:
+      - name: Checkout cache helper
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Locate verified main artifacts
+        id: locate
+        shell: bash
+        env:
+          TARGET: ${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ inputs.npu_hardware == '950' && 'x86_64' || 'aarch64' }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
+        run: python3 .github/scripts/third_party_activation.py
+        continue-on-error: true
+
   build-kernel-wheel:
+    needs: locate-third-party-cache
+    if: ${{ always() && !cancelled() }}
     cache-mode: read
     permissions:
       contents: read
@@ -24,7 +61,16 @@ jobs:
     env:
       CANN_VERSION: ${{ inputs.cann_version }}
       NPU_HARDWARE: ${{ inputs.npu_hardware }}
-      USE_SHARED_CACHE: ${{ github.event_name == 'pull_request' && vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' && 'true' || 'false' }}
+      # A fork PR cannot reliably read the base repository's vars context. Use
+      # the repository names to detect a cross-repository PR. The head repo's
+      # `fork` property is also true for an internal PR inside a forked repo.
+      # Fork PRs may read verified main-branch bundles, but never publish them.
+      # KERNEL_THIRD_PARTY_CACHE_ENABLED still gates trusted PRs.
+      # KERNEL_THIRD_PARTY_CACHE_ENABLED=false does not disable fork reads
+      # because the variable may be unavailable in that context. A restore
+      # failure is reported, and the build below falls back to the existing
+      # cold-build path.
+      USE_SHARED_CACHE: ${{ github.event_name == 'pull_request' && (vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' || github.event.pull_request.head.repo.full_name != github.repository) && 'true' || 'false' }}
       EXPECTED_HOST: ${{ inputs.npu_hardware == '950' && 'x86_64' || 'aarch64' }}
       ARCH_VERSION: ${{ inputs.npu_hardware == '950' && '3510' || '2201' }}
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
@@ -33,11 +79,11 @@ jobs:
         run: |
           CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'
           git config --global --unset "$CONFIG_KEY" || true
-      - name: Clean workspace
-        run: |
-          sudo rm -rf --one-file-system "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.* 2>/dev/null || true
+      # actions/checkout already cleans the repository. Removing .github and
+      # .git manually before checkout breaks local composite-action lookup on
+      # the container runner.
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
           clean: true
@@ -49,10 +95,87 @@ jobs:
           if [ "$USE_SHARED_CACHE" = true ]; then
             bash scripts/prepare_kernel_tests.sh --dependencies-only
           fi
-      - name: Restore verified third-party units
-        if: env.USE_SHARED_CACHE == 'true'
-        uses: ./.github/actions/restore-third-party
+      - name: Report third-party cache mode
+        run: |
+          echo "Third-party shared cache: $USE_SHARED_CACHE"
+          echo "Pull request head repository: ${{ github.event.pull_request.head.repo.full_name || 'none' }}"
+          echo "Pull request base repository: ${{ github.repository }}"
+          echo "Cross-repository pull request: ${{ github.event.pull_request.head.repo.full_name != github.repository }}"
+      - name: Download main verified manifest in the container job
+        if: >-
+          env.USE_SHARED_CACHE == 'true' &&
+          needs.locate-third-party-cache.outputs.ready == 'true'
+        id: download-third-party
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ needs.locate-third-party-cache.outputs.run_id }}
+          artifact-ids: ${{ needs.locate-third-party-cache.outputs.manifest_artifact_id }}
+          path: .third-party-ci
+          merge-multiple: true
         continue-on-error: true
+      - name: Download main verified bundles in the container job
+        if: >-
+          env.USE_SHARED_CACHE == 'true' &&
+          needs.locate-third-party-cache.outputs.ready == 'true'
+        id: download-bundles
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ needs.locate-third-party-cache.outputs.run_id }}
+          artifact-ids: ${{ needs.locate-third-party-cache.outputs.bundles_artifact_id }}
+          path: .third-party-ci/bundles
+          merge-multiple: true
+        continue-on-error: true
+      - name: Verify downloaded third-party bundles
+        if: >-
+          env.USE_SHARED_CACHE == 'true' &&
+          needs.locate-third-party-cache.outputs.ready == 'true' &&
+          steps.download-third-party.outcome == 'success' &&
+          steps.download-bundles.outcome == 'success'
+        id: check-third-party
+        shell: bash
+        run: python3 .github/scripts/third_party_cache_workflow.py check-bundles
+        continue-on-error: true
+      - name: Identify third-party build environment
+        if: >-
+          env.USE_SHARED_CACHE == 'true' &&
+          needs.locate-third-party-cache.outputs.ready == 'true' &&
+          steps.check-third-party.outcome == 'success'
+        id: cache-environment
+        shell: bash
+        continue-on-error: true
+        run: |
+          mkdir -p .third-party-ci/bundles
+          python3 .github/scripts/third_party_cache_workflow.py environment
+      - name: Restore verified third-party units
+        id: restore-third-party
+        if: >-
+          env.USE_SHARED_CACHE == 'true' &&
+          needs.locate-third-party-cache.outputs.ready == 'true' &&
+          steps.check-third-party.outcome == 'success' &&
+          steps.cache-environment.outcome == 'success'
+        shell: bash
+        run: |
+          test -f .third-party-ci/artifacts.json &&
+          test ! -L .third-party-ci/artifacts.json
+          lock="sha256:$(sha256sum .third-party-ci/artifacts.json | awk '{print $1}')"
+          echo "lock=$lock" >> "$GITHUB_OUTPUT"
+          APPROVED_LOCK="$lock" \
+          BUILD_ENV_ID="${{ steps.cache-environment.outputs.id }}" \
+            python3 .github/scripts/third_party_cache_workflow.py restore
+        # Cache availability must not block a PR. The following build step
+        # falls back to a cold third-party build when download or restore fails.
+        continue-on-error: true
+      - name: Report third-party cache restore result
+        # Keep the diagnostic after ordinary failures, but do not prolong a
+        # cancelled run while the runner is being released.
+        if: ${{ !cancelled() }}
+        run: |
+          echo "Third-party restore outcome: ${{ steps.restore-third-party.outcome || 'skipped' }}"
+          echo "Third-party manifest: ${{ steps.restore-third-party.outputs.lock || 'none' }}"
       - name: Build and install kernel wheel
         run: |
           if [ "$USE_SHARED_CACHE" = true ]; then
