@@ -1,5 +1,7 @@
 """Compare both outputs and modified state with independent inputs."""
 
+from unittest.mock import patch
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -17,15 +19,21 @@ from tests.python.utils.standards import AccuracyStandard
 
 # Qwen3-Next TP4: 4 key heads, 8 value heads, K=V=128.
 # Batch 16 is a synthetic decode load, not a captured production batch.
-perf_shape = [(16, 4, 8, 128)]
+# Qwen3.5-397B TP8 splits the packed convolution output into Q, K and V.
+perf_shape = [(16, 4, 8, 128), (8, 2, 8, 128)]
 
 
-def generate_test_data(shape, varlen, normalize, dtype):
+def generate_test_data(shape, varlen, normalize, dtype, packed=False):
     count, heads, value_heads, dim = shape
     token_shape = (1, count) if varlen else (count, 1)
-    q = torch.randn(*token_shape, heads, dim, dtype=dtype)
-    k = torch.randn_like(q)
-    v = torch.randn(*token_shape, value_heads, dim, dtype=dtype)
+    if packed:
+        widths = (heads * dim, heads * dim, value_heads * dim)
+        mixed = torch.randn(count, sum(widths), dtype=dtype)
+        q, k, v = (x.view(*token_shape, -1, dim) for x in mixed.split(widths, dim=-1))
+    else:
+        q = torch.randn(*token_shape, heads, dim, dtype=dtype)
+        k = torch.randn_like(q)
+        v = torch.randn(*token_shape, value_heads, dim, dtype=dtype)
     a = torch.randn(count, value_heads, dtype=dtype)
     b = torch.randn_like(a)
     A_log = torch.randn(value_heads, dtype=torch.float32)
@@ -39,17 +47,22 @@ def generate_test_data(shape, varlen, normalize, dtype):
 
 
 @pytest.mark.parametrize(
-    "shape",
-    [(4, 2, 4, 64), (16, 4, 8, 128)],
-    ids=["edge-dim64", "qwen3-next-tp4-decode"],
+    "shape,packed",
+    [
+        pytest.param((4, 2, 4, 64), False, id="edge-dim64"),
+        pytest.param((16, 4, 8, 128), False, id="qwen3-next-tp4-decode"),
+        pytest.param((8, 2, 8, 128), True, id="qwen35-397b-tp8-packed"),
+    ],
 )
 @pytest.mark.parametrize("varlen", [False, True])
 @pytest.mark.parametrize("normalize", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_fused_gdn_decode(shape, varlen, normalize, dtype):
+def test_fused_gdn_decode(shape, packed, varlen, normalize, dtype):
     from sgl_kernel_npu.operators.attention.gdn import fused_gdn_decode
 
-    args, kwargs, state, indices = generate_test_data(shape, varlen, normalize, dtype)
+    args, kwargs, state, indices = generate_test_data(
+        shape, varlen, normalize, dtype, packed
+    )
 
     # Retain the uniform 0.04 tolerances from the initial manual migration checks.
     # These overrides have not been justified by a separate error analysis.
@@ -87,8 +100,35 @@ def test_fused_gdn_decode(shape, varlen, normalize, dtype):
     check_performance(
         executor,
         enable_perf=(
-            shape in perf_shape and dtype == torch.bfloat16 and not varlen and normalize
+            shape in perf_shape
+            and dtype == torch.bfloat16
+            and varlen == packed
+            and normalize
         ),
         warmup=warmup,
         active=active,
     )
+
+
+@pytest.mark.parametrize("varlen", [False, True])
+def test_decode_keeps_packed_views(varlen):
+    from sgl_kernel_npu.implementation.triton.attention.gdn import (
+        fused_gdn_decode as backend,
+    )
+    from sgl_kernel_npu.operators.attention.gdn import fused_gdn_decode
+
+    args, kwargs, state, indices = generate_test_data(
+        (8, 2, 8, 128), varlen, True, torch.bfloat16, packed=True
+    )
+    # Output comparisons alone cannot detect a copy at the kernel boundary.
+    with patch.object(
+        backend, "_fused_sigmoid_gating_delta_rule_update_decode_kernel"
+    ) as kernel:
+        fused_gdn_decode(*args, state, indices, impl="triton", **kwargs)
+    launch = kernel.__getitem__.return_value
+    launch.assert_called_once()
+    inputs = launch.call_args.kwargs
+    for name, view in zip(("q", "k", "v"), args[5:8]):
+        assert not view.is_contiguous()
+        assert inputs[name] is view
+        assert inputs[name.upper() + "_STEP"] == view.stride(1 if varlen else 0)
