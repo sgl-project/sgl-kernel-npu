@@ -93,7 +93,7 @@ def flash_kda_inference(
 
 def _launch(inputs, spec, template, core_num, options):
     q, k, v, g, beta, metadata, initial, a_log, bias = inputs
-    batch, _, heads, tokens, _ = spec
+    batch, heads, tokens = spec.batch, spec.n_v, spec.length
     dim = dsl.SUPPORTED_HEAD_DIM
     staged = dsl.staged
     persistent = template == dsl.TEMPLATE_PERSISTENT
@@ -151,7 +151,9 @@ def _launch(inputs, spec, template, core_num, options):
     workspace = staged.allocate_stage1_workspace(1, 1, dsl.WORKSPACE_SLOTS, dim, ref=q)
     exchange = staged.allocate_qk_exchange_workspace(active_block_num=core_num, ref=q)
     kernel = dsl._get_compiled_kernel(
-        template, g.dtype == torch.float32, beta.dtype == torch.float32
+        template,
+        gate_fp32=g.dtype == torch.float32,
+        beta_fp32=beta.dtype == torch.float32,
     )
     kernel(
         k_view,

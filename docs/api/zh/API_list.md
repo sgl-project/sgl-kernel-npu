@@ -7,6 +7,8 @@
 | [swiglu](operators/activation/swiglu.md) | `ops-nn`, `torch_native` |
 | [attention_update](operators/attention/attention_update.md) | `ops-transformer`, `torch_native` |
 | [build_ngram_attention_mask](operators/attention/build_ngram_attention_mask.md) | `triton`、`torch_native` |
+| [flash_attn](operators/attention/flash_attn.md) | `cann_ops_transformer`, `torch_native` |
+| [flash_attn_metadata](operators/attention/flash_attn_metadata.md) | `cann_ops_transformer` |
 | [flash_attention_qlens](operators/attention/flash_attention_qlens.md) | `ascend-transformer-boost`, `torch_native` |
 | [fused_infer_attention_score](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |
 | [fused_infer_attention_score_out](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |
@@ -41,6 +43,7 @@
 | [dynamic_dual_level_mx_quant](operators/quant/dynamic_dual_level_mx_quant.md) | `ops-nn`, `torch_native` |
 | [dynamic_mx_quant](operators/quant/dynamic_mx_quant.md) | `ops-nn`, `torch_native` |
 | [dynamic_quant](operators/quant/dynamic_quant.md) | `ops-nn`, `torch_native` |
+| [fake_quant_compressed_kv](operators/quant/fake_quant_compressed_kv.md) | `triton`, `torch_native` |
 | [interleave_rope](operators/rope/interleave_rope.md) | `ops-transformer`, `torch_native` |
 | [mrope](operators/rope/mrope.md) | `ops-transformer`, `torch_native` |
 | [rotary_mul](operators/rope/rotary_mul.md) | `ops-transformer`, `torch_native` |
@@ -142,6 +145,7 @@
 | [fused_sigmoid_mul](operators/activation/fused_sigmoid_mul.md) | `triton`、`torch_native` |
 | [gate_multiply](operators/elementwise/gate_multiply.md) | `triton`、`torch_native` |
 | [fused_sigmoid_mul_broadcast](operators/activation/fused_sigmoid_mul_broadcast.md) | `triton`、`torch_native` |
+| [fused_gate_sigmoid_mul_add](operators/activation/fused_gate_sigmoid_mul_add.md) | `triton`、`torch_native` |
 | [silu_mul](operators/diffusion/silu_mul.md) | `triton`、`torch_native` |
 | [row_argmax](operators/sample/row_argmax.md) | `triton`、`torch_native` |
 | [div_argmax](operators/sample/div_argmax.md) | `triton`、`torch_native` |
@@ -234,16 +238,16 @@
 | [qsa_mqa_paged](operators/indexer/qsa_mqa_paged.md) | `triton`, `torch_native` |
 | [qsa_topk](operators/indexer/qsa_topk.md) | `triton`, `torch_native` |
 | [expand_qsa_blocks](operators/indexer/expand_qsa_blocks.md) | `triton`, `torch_native` |
-| [qsa_sparse_attention](operators/attention/qsa_sparse_attention.md) | `triton`, `torch_native` |
+| [qsa_sparse_attention](operators/attention/qsa_sparse_attention.md) | `tilelang` (ARCH35), `triton`, `torch_native` |
 | [qsa_rmsnorm_mrope](operators/norm/qsa_rmsnorm_mrope.md) | `triton`, `torch_native` |
 | [qsa_compress_group_slots](operators/indexer/qsa_compress_group_slots.md) | `triton`, `torch_native` |
 | [qsa_store_cache_rows](operators/mem_cache/qsa_store_cache_rows.md) | `triton`, `torch_native` |
 | [build_qsa_fia_mask](operators/attention/build_qsa_fia_mask.md) | `triton`, `torch_native` |
 | [copy_qsa_fia_output](operators/attention/copy_qsa_fia_output.md) | `triton`, `torch_native` |
 | [qsa_sort_count_groups](operators/attention/qsa_sort_count_groups.md) | `triton`, `torch_native` |
-| [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
-| [hc_mix](operators/hyper_conn/hc_mix.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
-| [hc_combine](operators/hyper_conn/hc_combine.md) | `ascendc` (ARCH22), `triton`, `torch_native` |
+| [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `torch_native` |
+| [hc_mix](operators/hyper_conn/hc_mix.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `torch_native` |
+| [hc_combine](operators/hyper_conn/hc_combine.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `torch_native` |
 | [situ](operators/activation/situ.md) | `triton`, `torch_native` |
 | [swiglu_quant](operators/activation/swiglu_quant.md) | `triton`, `torch_native` |
 | [swiglu_oai](operators/activation/swiglu_oai.md) | `triton`, `torch_native` |

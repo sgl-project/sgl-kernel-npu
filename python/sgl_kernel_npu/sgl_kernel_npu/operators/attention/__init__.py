@@ -10,6 +10,8 @@ from .compressor import compressor
 from .compressor_v2 import compressor_v2
 from .copy_qsa_fia_output import copy_qsa_fia_output
 from .fia_prep import fia_prep
+from .flash_attn import flash_attn
+from .flash_attn_metadata import flash_attn_metadata
 from .flash_decode_bnsd_with_gqa_share_sparse import (
     flash_decode_bnsd_with_gqa_share_sparse,
 )
@@ -92,6 +94,8 @@ __all__ = [
     "compressor_v2",
     "copy_qsa_fia_output",
     "fia_prep",
+    "flash_attn",
+    "flash_attn_metadata",
     "flash_attention_qlens",
     "flash_decode_bnsd_with_gqa_share_sparse",
     "flash_kda",

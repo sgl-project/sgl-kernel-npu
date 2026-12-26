@@ -1,0 +1,52 @@
+name: Refresh third-party caches
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      has_targets: ${{ steps.targets.outputs.has_targets }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: targets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_AFTER: ${{ github.sha }}
+        run: |
+          yq -o=json '.jobs.build-and-release.strategy.matrix' .github/workflows/build_and_release.yml |
+            python3 .github/scripts/third_party_refresh_targets.py
+
+  refresh:
+    needs: plan
+    if: needs.plan.outputs.has_targets == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    concurrency:
+      group: third-party-refresh-${{ matrix.target }}
+      queue: max
+    cache-mode: write
+    uses: ./.github/workflows/third-party-refresh-target.yml
+    with:
+      target: ${{ matrix.target }}
+      cann: ${{ matrix.cann }}
+      device: ${{ matrix.device }}
+      host: ${{ matrix.host }}
+      image_version: ${{ matrix.image_version }}

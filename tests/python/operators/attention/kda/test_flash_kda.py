@@ -34,14 +34,22 @@ def _latency_us(fn, repeats=20):
 
 @pytest.mark.parametrize("chunks", [False, True], ids=["final-only", "checkpoints"])
 @pytest.mark.parametrize(
-    "impl,tokens",
+    "impl,tokens,gate_dtype",
     [
         # Split at 65 to exercise a one-token tail after a full 64-token chunk.
-        pytest.param("auto", 96, id="auto-unaligned-65-31"),
-        pytest.param("cannbot_dsl", 4096, id="dsl-long-prefill-4096"),
+        pytest.param("auto", 96, torch.bfloat16, id="auto-unaligned-65-31"),
+        pytest.param("cannbot_dsl", 4096, torch.bfloat16, id="dsl-long-prefill-4096"),
+        # The Arch35 kernel consumes FP32 gates without a BF16 round trip.
+        pytest.param(
+            "cannbot_dsl",
+            96,
+            torch.float32,
+            id="dsl-fp32-gate",
+            marks=pytest.mark.extra_checks,
+        ),
     ],
 )
-def test_flash_kda_schedule(impl, tokens, chunks):
+def test_flash_kda_schedule(impl, tokens, gate_dtype, chunks):
     from sgl_kernel_npu.operators.attention.kda import flash_kda, flash_kda_metadata
 
     require_test_impl(flash_kda, impl)
@@ -56,7 +64,8 @@ def test_flash_kda_schedule(impl, tokens, chunks):
             cu, batch_size=2, nheads_qk=2, nheads_v=2, seqlens=tokens, impl=impl
         )
         assert not metadata.is_inference()
-        q, k, v, g = torch.randn(4, tokens, 2, 128, device="npu", dtype=torch.bfloat16)
+        q, k, v = torch.randn(3, tokens, 2, 128, device="npu", dtype=torch.bfloat16)
+        g = torch.randn(tokens, 2, 128, device="npu", dtype=gate_dtype)
         beta = torch.randn(tokens, 2, device="npu", dtype=torch.float32)
         options = dict(
             cu_seqlens=cu,

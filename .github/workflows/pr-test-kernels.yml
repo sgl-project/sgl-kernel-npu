@@ -16,17 +16,36 @@ on:
       - "tests/__init__.py"
       - "pytest.ini"
       - "build.sh"
+      - "setup.py"
+      - "config.ini"
+      - "include/**/*.h"
+      - "include/**/*.hpp"
       - "cmake/**"
+      - "scripts/npu_ci_install_dependency.sh"
       - "scripts/prepare_kernel_tests.sh"
+      - "scripts/third_party_ci_cache.py"
+      - "third_party/__init__.py"
+      - "third_party/opapi.py"
+      - "third_party/profiles/**"
+      - "third_party/*/build.py"
+      - "third_party/cann_recipes_infer/**"
+      - "third_party/ops_transformer/**"
       - "scripts/run_kernel_tests.sh"
       - "scripts/install_tilelang.sh"
       - "scripts/smoke_test_tilelang_add.py"
+      - "third_party/pto-isa"
       - "third_party/pto-isa/**"
+      - "third_party/catlass"
       - "third_party/catlass/**"
       - ".gitmodules"
       - ".github/workflows/pr-test-kernels.yml"
       - ".github/workflows/pr-test-kernel-group.yml"
       - ".github/workflows/pr-build-kernel-wheel.yml"
+      - ".github/scripts/third_party_cache_bundle.py"
+      - ".github/scripts/third_party_cache_workflow.py"
+      - ".github/scripts/third_party_activation.py"
+      - ".github/actions/publish-cache-entry/action.yml"
+      - ".github/actions/restore-third-party/action.yml"
   workflow_dispatch:
 
 concurrency:
@@ -122,7 +141,15 @@ jobs:
                   if not raw_path:
                       continue
                   path = os.fsdecode(raw_path)
-                  if path.startswith(("csrc/deepep/", "tests/python/sgl_kernel_npu/")):
+                  # CPU tests in a mixed PR must not expand its device test selection.
+                  if path.startswith((
+                      "csrc/deepep/",
+                      "tests/python/sgl_kernel_npu/",
+                      "tests/python/framework/build_framework/",
+                  )) or path in {
+                      ".github/workflows/pr-test-build-framework.yml",
+                      ".github/scripts/third_party_refresh_targets.py",
+                  }:
                       continue
                   group = next(
                       (group for group, directory in directories.items()
@@ -142,6 +169,9 @@ jobs:
           PY
 
   build-kernel-wheel:
+    permissions:
+      contents: read
+      actions: read
     needs: get-changed-files
     if: ${{ !cancelled() && needs.get-changed-files.outputs.has_tests == 'true' }}
     strategy:

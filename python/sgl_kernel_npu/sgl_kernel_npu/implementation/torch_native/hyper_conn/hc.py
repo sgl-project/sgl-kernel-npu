@@ -3,6 +3,8 @@
 Explicit reference only: host transfers are outside capture.
 """
 
+import math
+
 import torch
 
 
@@ -32,11 +34,74 @@ def _ref_hc(op, args, hc, hs):
     return result
 
 
-def mix(x, down, up, hc, hs):
-    return _ref_hc("mix", (x, down, up), hc, hs).to(x.device)
+def mix(x, down, up, hc, hs, return_extra_rows: int = 0):
+    lowrank = up.shape[1]
+    y = _ref_hc("mix", (x, down[:lowrank], up), hc, hs).to(x.device)
+    if return_extra_rows > 0:
+        extra = (
+            (
+                x.detach().cpu().double()
+                @ down[lowrank : lowrank + return_extra_rows].detach().cpu().double().T
+            )
+            .to(torch.bfloat16)
+            .to(x.device)
+        )
+        return y, extra
+    return y
 
 
-def combine(block, residual, normed, weight, hc, hs):
-    return _ref_hc("combine", (block, residual, normed, weight), hc, hs).to(
-        block.device
-    )
+def combine(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
+    if norm_weight is not None:
+        if (
+            not isinstance(norm_weight, torch.Tensor)
+            or norm_weight.ndim != 1
+            or norm_weight.shape != (hc * hs,)
+            or norm_weight.dtype != torch.bfloat16
+            or norm_weight.device != block.device
+            or not norm_weight.is_contiguous()
+        ):
+            raise ValueError(
+                f"norm_weight must be contiguous 1D bfloat16 tensor of shape ({hc * hs},) on {block.device}"
+            )
+        if not (
+            isinstance(norm_eps, (int, float))
+            and not isinstance(norm_eps, bool)
+            and math.isfinite(norm_eps)
+            and norm_eps > 0
+        ):
+            raise ValueError(
+                f"norm_eps must be a positive finite float, got {norm_eps!r}"
+            )
+    if precomputed_gates is not None:
+        rows = block.shape[0]
+        b_cpu = block.detach().cpu().double()
+        r_cpu = residual.detach().cpu().double().reshape(rows, hc, hs)
+        g_cpu = precomputed_gates.detach().cpu().double() / hc
+        gate = 2.0 / (1.0 + torch.exp(-g_cpu))
+        combined = (
+            (r_cpu + gate[:, :, None] * b_cpu[:, None, :]).flatten(1).to(torch.bfloat16)
+        )
+    else:
+        combined = _ref_hc("combine", (block, residual, normed, weight), hc, hs)
+    if norm_weight is None:
+        return combined.to(block.device)
+    nw = norm_weight.detach().cpu().double().reshape(1, hc, hs) + 1.0
+    rows = combined.shape[0]
+    normed_out = torch.empty_like(combined)
+    for start in range(0, rows, 64):
+        stop = min(rows, start + 64)
+        x = combined[start:stop].double().reshape(-1, hc, hs)
+        var = (x * x).mean(dim=-1, keepdim=True)
+        y = (x * torch.rsqrt(var + float(norm_eps)) * nw).flatten(1)
+        normed_out[start:stop] = y.to(torch.bfloat16)
+    return combined.to(block.device), normed_out.to(block.device)

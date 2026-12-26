@@ -1,4 +1,4 @@
-"""Public grouped Gemma RMSNorm with Triton default and explicit Ascend C backend."""
+"""Public grouped Gemma RMSNorm with TileLang (arch35), Triton, and Ascend C backends."""
 
 import math
 from typing import Optional
@@ -7,14 +7,26 @@ import torch
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
+from ..utils.tilelang_utils import tilelang_arch35_api_ready
 
+_grouped_gemma_rmsnorm_tilelang_mod = None
 _triton_fn = None
 _torch_native_fn = None
+SUPPORTS_GENERAL_SHAPES = True
 
-# Unified Buffer sizing caps the group width, which must also fill whole
-# 16-byte BF16 copies.
+# Unified Buffer sizing caps the group width for the explicit Ascend C backend,
+# which must also fill whole 16-byte BF16 copies.
 MAX_GROUP_SIZE = 4096
 GROUP_SIZE_ALIGNMENT = 8
+
+
+def _get_tilelang_mod():
+    global _grouped_gemma_rmsnorm_tilelang_mod
+    if _grouped_gemma_rmsnorm_tilelang_mod is None:
+        from ...implementation.tilelang.norm import grouped_gemma_rmsnorm as mod
+
+        _grouped_gemma_rmsnorm_tilelang_mod = mod
+    return _grouped_gemma_rmsnorm_tilelang_mod
 
 
 def _tensors_overlap(a: torch.Tensor, b: torch.Tensor) -> bool:
@@ -43,7 +55,7 @@ def _tensors_overlap(a: torch.Tensor, b: torch.Tensor) -> bool:
     return a_begin < b_end and b_begin < a_end
 
 
-def _check_inputs(x, weight, group_size, eps, out=None):
+def _check_inputs(x, weight, group_size, eps, out=None, *, is_ascendc: bool = False):
     """Reject inputs outside the operator contract before any kernel launch."""
     if not isinstance(x, torch.Tensor) or not isinstance(weight, torch.Tensor):
         raise ValueError("grouped_gemma_rmsnorm requires BF16 x and weight tensors")
@@ -61,13 +73,9 @@ def _check_inputs(x, weight, group_size, eps, out=None):
         raise ValueError("group_size must be an integer or None")
     else:
         width = group_size
-    if (
-        width <= 0
-        or width > MAX_GROUP_SIZE
-        or width % GROUP_SIZE_ALIGNMENT
-        or x.shape[-1] == 0
-        or x.shape[-1] % width
-    ):
+    if width <= 0 or x.shape[-1] == 0 or x.shape[-1] % width:
+        raise ValueError("group size must be positive and divide x's last dimension")
+    if is_ascendc and (width > MAX_GROUP_SIZE or width % GROUP_SIZE_ALIGNMENT):
         raise ValueError(
             "group size must be a multiple of 8 up to 4096 and divide x's last dimension"
         )
@@ -103,17 +111,17 @@ def _check_inputs(x, weight, group_size, eps, out=None):
 
 
 def can_use_grouped_gemma_rmsnorm(x, weight, group_size) -> bool:
-    """Check whether the fused kernel can normalize these input rows in four groups."""
+    """Check for four BF16 groups of width 2048 or 2560 with per-branch weights."""
     return (
         isinstance(x, torch.Tensor)
         and isinstance(weight, torch.Tensor)
         and x.device.type == "npu"
         and weight.device == x.device
         and type(group_size) is int
-        and group_size == 2560
+        and group_size in (2048, 2560)
         and x.ndim == 2
-        and x.shape[1] == 10240
-        and weight.shape == (10240,)
+        and x.shape[1] == 4 * group_size
+        and weight.shape == (4 * group_size,)
         and x.dtype == weight.dtype == torch.bfloat16
         and x.is_contiguous()
         and weight.is_contiguous()
@@ -123,7 +131,37 @@ def can_use_grouped_gemma_rmsnorm(x, weight, group_size) -> bool:
 @register_impl(
     "norm.grouped_gemma_rmsnorm",
     "auto",
-    supported_generations={Generation.ARCH22, Generation.ARCH35},
+    supported_generations={Generation.ARCH35},
+)
+def _grouped_gemma_rmsnorm_auto_arch35(x, weight, group_size, eps, out=None):
+    effective_group_size = x.shape[-1] if group_size is None else group_size
+    if out is None and tilelang_arch35_api_ready():
+        mod = _get_tilelang_mod()
+        if mod.can_run_grouped_gemma_rmsnorm(x, weight, effective_group_size, eps):
+            return mod.grouped_gemma_rmsnorm(x, weight, effective_group_size, eps)
+    return _triton_impl(x, weight, group_size, eps, out=out)
+
+
+@register_impl(
+    "norm.grouped_gemma_rmsnorm",
+    "tilelang",
+    supported_generations={Generation.ARCH35},
+)
+def _grouped_gemma_rmsnorm_tilelang(x, weight, group_size, eps, out=None):
+    effective_group_size = x.shape[-1] if group_size is None else group_size
+    result = _get_tilelang_mod().grouped_gemma_rmsnorm(
+        x, weight, effective_group_size, eps
+    )
+    if out is not None:
+        out.copy_(result)
+        return out
+    return result
+
+
+@register_impl(
+    "norm.grouped_gemma_rmsnorm",
+    "auto",
+    supported_generations={Generation.ARCH22},
 )
 @register_impl(
     "norm.grouped_gemma_rmsnorm",
@@ -132,19 +170,15 @@ def can_use_grouped_gemma_rmsnorm(x, weight, group_size) -> bool:
 )
 def _triton_impl(x, weight, group_size, eps, out=None):
     global _triton_fn
-    effective_group_size = x.shape[-1] if group_size is None else group_size
-    if not can_use_grouped_gemma_rmsnorm(x, weight, effective_group_size):
-        raise ValueError(
-            "Expected contiguous BF16 x[R,10240] and weight[10240] "
-            "on the same NPU with group_size=2560"
-        )
     if _triton_fn is None:
         from ...implementation.triton.norm.grouped_gemma_rmsnorm import (
             grouped_gemma_rmsnorm,
         )
 
         _triton_fn = grouped_gemma_rmsnorm
-    result = _triton_fn(x, weight, effective_group_size, eps)
+    if x.numel() == 0 and out is not None:
+        return out
+    result = _triton_fn(x, weight, group_size, eps)
     if out is not None:
         out.copy_(result)
         return out
@@ -199,13 +233,13 @@ def grouped_gemma_rmsnorm(
 ) -> torch.Tensor:
     """RMS-normalize fixed-width groups and scale by ``1 + weight``.
 
-    The default ``impl="auto"`` selects Triton on both ``arch22`` and
-    ``arch35`` (fixed ``x[R, 10240], weight[10240], group_size=2560``).
-    Explicit ``impl="ascendc"`` selects the arch22 CANN/ACLNN AIV kernel, which
-    supports general group widths (multiples of 8 up to 4096), shared or
-    per-branch cycling weights, 2-D/3-D contiguous inputs, and zero-copy
-    pre-allocated ``out`` buffers. ``torch_native`` is an independent CPU FP64
-    reference.
+    ``impl="auto"`` prefers TileLang on ``arch35`` when alignment and layout
+    constraints are satisfied and otherwise selects the generalized single-pass
+    Triton kernel on both ``arch22`` and ``arch35``. Explicit ``impl="ascendc"``
+    selects the arch22 CANN/ACLNN AIV kernel, which supports widths that are
+    multiples of 8 up to 4096, shared or per-branch cycling weights, 2-D/3-D
+    contiguous inputs, and zero-copy pre-allocated ``out`` buffers.
+    ``torch_native`` is an independent CPU FP64 reference.
 
     Args:
         x: Contiguous BF16 NPU input [..., N] with at least two dimensions.
@@ -213,13 +247,18 @@ def grouped_gemma_rmsnorm(
             W is a positive multiple of group_size. The weight period in groups
             (``W // group_size``) must divide the total number of groups
             (``x.numel() // group_size``).
-        group_size: Group width, a multiple of 8 from 8 to 4096 dividing N.
-            None uses N.
+        group_size: Positive group width dividing N (multiple of 8 up to 4096
+            for ``impl="ascendc"``). None uses N.
         eps: Positive finite float32 stability term.
         out: Optional contiguous BF16 output matching x's shape and device,
             with no storage overlap with x or weight.
         impl: Backend name.
     """
-    _check_inputs(x, weight, group_size, eps, out)
     impl_fn = get_impl_by_name("norm.grouped_gemma_rmsnorm", impl)
+    _check_inputs(
+        x, weight, group_size, eps, out, is_ascendc=(impl_fn is _ascendc_impl)
+    )
     return impl_fn(x, weight, group_size, eps, out)
+
+
+grouped_gemma_rmsnorm.SUPPORTS_GENERAL_SHAPES = True
