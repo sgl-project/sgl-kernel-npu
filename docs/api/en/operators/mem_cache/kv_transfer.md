@@ -86,6 +86,8 @@ Build the CANN operator with `python3 setup.py --arch-version 2201 --ops kv_exch
 
 For MemFabric, create a `memfabric_hybrid.offload.Offload` instance, initialize `Scene.LOCAL` with `alloc_size == reserve_size`, publish it with `host_memory.set_memfabric_pool`, allocate Host buffers with `pool.empty`, and call `host_memory.register_host_memory` once per full allocation before passing its views to the transfer APIs. For ACL, allocate CPU tensors and call `host_memory.register_acl_host_memory` once per full allocation.
 
+For per-pool ACL teardown, stop submitting transfers and call `host_memory.unregister_acl_host_memory(tensor)` once per registration on the original allocation. Interior views do not release the pool. The helper removes the lookup entry immediately, fences outstanding work on observed streams and retries deferred releases on later registration, release or shutdown. Keep captured graph inputs registered through the last replay. Fully covered ranges share an owned registration. Partial overlaps are rejected. Borrowed mappings remain externally owned. Storage finalization is a fallback. Reserve `uninitialize_host_memory()` for process-wide teardown.
+
 ## memfabric_aicpu
 
 The four APIs accept explicit `impl="memfabric_aicpu"` in wheels containing

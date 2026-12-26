@@ -45,22 +45,20 @@ class HostMemoryMapping(NamedTuple):
 class _AclRegistration:
     host_ptr: int
     nbytes: int
-    registered_nbytes: int
     mapping: HostMemoryMapping
     storage_ref: Optional[weakref.ref] = None
     finalizer: Optional[weakref.finalize] = None
     used_streams: Dict[int, Any] = field(default_factory=dict)
-    inflight_events: Dict[int, Any] = field(default_factory=dict)
     active: bool = True
 
 
 @dataclass
 class _PendingAclUnregister:
-    reg_ptr: Optional[int]
     registered_nbytes: int
     base_dev_ptr: int
-    events: Dict[int, Any]
-    keepalive: Any
+    fences: List[Any] = field(default_factory=list)
+    keepalives: List[Any] = field(default_factory=list)
+    reclaimable: bool = True
 
 
 _LOCK = threading.RLock()
@@ -68,11 +66,11 @@ _LOCK = threading.RLock()
 # Registered blocks: (base_hva, nbytes, HostMemoryMapping). The table also
 # resolves interior tensor views to device pointer + byte offset.
 _G_MAPPINGS: List[Tuple[int, int, HostMemoryMapping]] = []
-_ACL_REGISTRATIONS: List[_AclRegistration] = []
+_ACL_REGISTRATIONS: Dict[int, _AclRegistration] = {}
 # Owned ACL base registrations: registered_host_ptr -> [refcount, registered_nbytes, base_dev_ptr].
 _OWNED_ACL_REFS: Dict[int, List[int]] = {}
 # Deferred unregistrations waiting on in-flight NPU events or retry after failure.
-_PENDING_ACL_UNREGISTERS: List[_PendingAclUnregister] = []
+_PENDING_ACL_UNREGISTERS: Dict[int, _PendingAclUnregister] = {}
 
 
 def _lookup_mapping_entry(
@@ -82,12 +80,7 @@ def _lookup_mapping_entry(
         with _LOCK:
             for reg_ptr, nbytes, mapping in reversed(_G_MAPPINGS):
                 if reg_ptr <= host_ptr < reg_ptr + nbytes:
-                    acl_entry = None
-                    if mapping.kind == "acl":
-                        for entry in reversed(_ACL_REGISTRATIONS):
-                            if entry.active and entry.mapping is mapping:
-                                acl_entry = entry
-                                break
+                    acl_entry = _ACL_REGISTRATIONS.get(id(mapping))
                     return mapping, reg_ptr, acl_entry
     return None, 0, None
 
@@ -298,55 +291,38 @@ def _record_used_stream(entry: Optional[_AclRegistration]) -> None:
             entry.used_streams[stream_key] = stream
 
 
-def _event_done(event: Any) -> bool:
+def _fence_done(fence: Any, synchronize: bool) -> bool:
+    """A failed query or wait cannot establish that the transfer finished."""
     try:
-        return bool(event.query())
-    except Exception:
-        return True
+        if fence.query():
+            return True
+        if synchronize:
+            fence.synchronize()
+            return True
+    except Exception as exc:
+        logger.warning("ACL host transfer fence failed, deferring release: %s", exc)
+    return False
 
 
-def _sync_events(events: Dict[int, Any]) -> None:
-    for ev in events.values():
-        try:
-            if not _event_done(ev):
-                ev.synchronize()
-        except Exception:
-            pass
-
-
-def _collect_pending_events(
-    streams: Dict[int, Any],
-    existing_events: Dict[int, Any],
-    *,
-    synchronize: bool,
-) -> Dict[int, Any]:
-    """Fence busy streams after queued transfers; sync when ``synchronize`` is True."""
-    npu_mod, cur_stream = _get_active_npu_stream()
-    if cur_stream is not None:
-        streams[getattr(cur_stream, "npu_stream", id(cur_stream))] = cur_stream
-
-    events = {k: v for k, v in existing_events.items() if not _event_done(v)}
-    if synchronize:
-        _sync_events(events)
-        events.clear()
-        for stream in streams.values():
+def _collect_pending_fences(streams: Dict[int, Any], synchronize: bool) -> List[Any]:
+    npu_mod, current = _get_active_npu_stream()
+    if current is not None:
+        streams[getattr(current, "npu_stream", id(current))] = current
+    fences = []
+    for stream in streams.values():
+        if _fence_done(stream, synchronize):
+            continue
+        # The stream itself is a conservative retry fence if recording fails.
+        if not synchronize and npu_mod is not None:
             try:
-                if not stream.query():
-                    stream.synchronize()
-            except Exception:
-                pass
-        return events
-
-    for stream_key, stream in streams.items():
-        try:
-            if not stream.query():
-                if npu_mod is not None:
-                    ev = npu_mod.Event()
-                    ev.record(stream)
-                    events[stream_key] = ev
-        except Exception:
-            pass
-    return events
+                event = npu_mod.Event()
+                event.record(stream)
+                fences.append(event)
+                continue
+            except Exception as exc:
+                logger.warning("Cannot record ACL host transfer event: %s", exc)
+        fences.append(stream)
+    return fences
 
 
 def _unregister_acl_ptr(acl_rt, reg_ptr: int) -> bool:
@@ -368,52 +344,35 @@ def _ranges_overlap(start_a: int, size_a: int, start_b: int, size_b: int) -> boo
     return start_a < start_b + size_b and start_b < start_a + size_a
 
 
+def _finish_release_unlocked(base: int, item: _PendingAclUnregister) -> None:
+    # A base has one fence list across all aliases, including earlier releases.
+    if item.fences:
+        return
+    if base not in _OWNED_ACL_REFS:
+        try:
+            acl_rt = _load_acl_rt()
+        except Exception as exc:
+            logger.warning("aclrtHostUnregister unavailable: %s", exc)
+            return
+        if not _unregister_acl_ptr(acl_rt, base):
+            return
+    del _PENDING_ACL_UNREGISTERS[base]
+
+
 def _flush_pending_acl_unregisters(
     *,
     synchronize: bool = False,
     overlap_range: Optional[Tuple[int, int]] = None,
 ) -> None:
-    """Retry deferred unregistrations once their in-flight NPU events complete."""
+    """Keep each base visible until all fences and the final unregister succeed."""
     with _LOCK:
-        if not _PENDING_ACL_UNREGISTERS:
-            return
-        pending = list(_PENDING_ACL_UNREGISTERS)
-        _PENDING_ACL_UNREGISTERS.clear()
-
-    try:
-        acl_rt = _load_acl_rt()
-    except Exception as exc:  # depends on the CANN install
-        logger.warning("aclrtHostUnregister unavailable: %s", exc)
-        acl_rt = None
-
-    still_pending: List[_PendingAclUnregister] = []
-    for item in pending:
-        must_sync = synchronize and (
-            overlap_range is None
-            or (
-                item.reg_ptr is not None
-                and _ranges_overlap(
-                    item.reg_ptr,
-                    item.registered_nbytes,
-                    overlap_range[0],
-                    overlap_range[1],
-                )
-            )
-        )
-        if must_sync:
-            _sync_events(item.events)
-            item.events = {}
-        else:
-            item.events = {k: v for k, v in item.events.items() if not _event_done(v)}
-            if item.events:
-                still_pending.append(item)
+        for base, item in list(_PENDING_ACL_UNREGISTERS.items()):
+            if overlap_range and not _ranges_overlap(
+                base, item.registered_nbytes, *overlap_range
+            ):
                 continue
-        if item.reg_ptr is not None and not _unregister_acl_ptr(acl_rt, item.reg_ptr):
-            still_pending.append(item)
-
-    if still_pending:
-        with _LOCK:
-            _PENDING_ACL_UNREGISTERS.extend(still_pending)
+            item.fences = [f for f in item.fences if not _fence_done(f, synchronize)]
+            _finish_release_unlocked(base, item)
 
 
 def _find_covering_owned_acl_unlocked(
@@ -426,37 +385,13 @@ def _find_covering_owned_acl_unlocked(
     return None
 
 
-def _reclaim_pending_covering_acl_unlocked(
-    reg_ptr: int, reg_nbytes: int
-) -> Optional[Tuple[int, int, int]]:
-    reg_end = reg_ptr + reg_nbytes
-    for idx, item in enumerate(_PENDING_ACL_UNREGISTERS):
-        if (
-            item.reg_ptr is not None
-            and not item.events
-            and item.reg_ptr <= reg_ptr
-            and reg_end <= item.reg_ptr + item.registered_nbytes
-        ):
-            _PENDING_ACL_UNREGISTERS.pop(idx)
-            _OWNED_ACL_REFS[item.reg_ptr] = [
-                1,
-                item.registered_nbytes,
-                item.base_dev_ptr,
-            ]
-            return item.reg_ptr, item.registered_nbytes, item.base_dev_ptr
-    return None
-
-
 def _remove_mapping_unlocked(entry: _AclRegistration) -> None:
     for idx in range(len(_G_MAPPINGS) - 1, -1, -1):
         _, _, mapping = _G_MAPPINGS[idx]
         if mapping is entry.mapping:
             _G_MAPPINGS.pop(idx)
             break
-    for idx in range(len(_ACL_REGISTRATIONS) - 1, -1, -1):
-        if _ACL_REGISTRATIONS[idx] is entry:
-            _ACL_REGISTRATIONS.pop(idx)
-            break
+    _ACL_REGISTRATIONS.pop(id(entry.mapping), None)
 
 
 def _release_acl_entry(
@@ -466,83 +401,33 @@ def _release_acl_entry(
     synchronize: bool = False,
 ) -> bool:
     """Detach and unregister one ACL entry; return True if it was active."""
-    base_reg_nbytes = entry.registered_nbytes
-    base_dev_ptr = entry.mapping.device_ptr - (
-        entry.host_ptr - entry.mapping.registered_host_ptr
-    )
     with _LOCK:
         if not entry.active:
             return False
         entry.active = False
-        finalizer = entry.finalizer
-        entry.finalizer = None
         _remove_mapping_unlocked(entry)
-        if finalizer is not None:
-            finalizer.detach()
+        if entry.finalizer is not None:
+            entry.finalizer.detach()
+            entry.finalizer = None
         if not entry.mapping.owned:
             return True
-        reg_ptr = entry.mapping.registered_host_ptr
-        streams = dict(entry.used_streams)
-        existing_events = dict(entry.inflight_events)
+        base = entry.mapping.registered_host_ptr
+        info = _OWNED_ACL_REFS[base]
+        item = _PENDING_ACL_UNREGISTERS.setdefault(
+            base, _PendingAclUnregister(info[1], info[2])
+        )
+        item.fences.extend(_collect_pending_fences(entry.used_streams, synchronize))
         entry.used_streams.clear()
-        entry.inflight_events.clear()
-        ref_info = _OWNED_ACL_REFS.get(reg_ptr)
-        still_referenced = False
-        if ref_info is not None:
-            base_reg_nbytes = ref_info[1]
-            base_dev_ptr = ref_info[2]
-            ref_info[0] -= 1
-            if ref_info[0] > 0:
-                still_referenced = True
-            else:
-                del _OWNED_ACL_REFS[reg_ptr]
-
-    events = _collect_pending_events(streams, existing_events, synchronize=synchronize)
-    if still_referenced:
-        if events:
-            with _LOCK:
-                _PENDING_ACL_UNREGISTERS.append(
-                    _PendingAclUnregister(
-                        reg_ptr=None,
-                        registered_nbytes=0,
-                        base_dev_ptr=0,
-                        events=events,
-                        keepalive=storage_keepalive,
-                    )
-                )
+        if storage_keepalive is None:
+            # A GC callback cannot preserve the old virtual address binding.
+            item.reclaimable = False
+        else:
+            item.keepalives.append(storage_keepalive)
+        info[0] -= 1
+        if not info[0]:
+            del _OWNED_ACL_REFS[base]
+        _finish_release_unlocked(base, item)
         return True
-
-    if events:
-        with _LOCK:
-            _PENDING_ACL_UNREGISTERS.append(
-                _PendingAclUnregister(
-                    reg_ptr=reg_ptr,
-                    registered_nbytes=base_reg_nbytes,
-                    base_dev_ptr=base_dev_ptr,
-                    events=events,
-                    keepalive=storage_keepalive,
-                )
-            )
-        return True
-
-    try:
-        acl_rt = _load_acl_rt()
-    except Exception as exc:  # depends on the CANN install
-        logger.warning("aclrtHostUnregister unavailable: %s", exc)
-        acl_rt = None
-
-    if not _unregister_acl_ptr(acl_rt, reg_ptr):
-        with _LOCK:
-            _PENDING_ACL_UNREGISTERS.append(
-                _PendingAclUnregister(
-                    reg_ptr=reg_ptr,
-                    registered_nbytes=base_reg_nbytes,
-                    base_dev_ptr=base_dev_ptr,
-                    events={},
-                    keepalive=storage_keepalive,
-                )
-            )
-    return True
 
 
 def _on_acl_storage_finalized(entry: _AclRegistration) -> None:
@@ -559,49 +444,43 @@ def _register_acl_host_block(host_ptr: int, nbytes: int) -> Optional[HostMemoryM
     """
     if host_ptr <= 0 or nbytes <= 0:
         return None
-    _flush_pending_acl_unregisters(synchronize=False)
     registered_host_ptr, registered_nbytes, offset = _aligned_range(host_ptr, nbytes)
-    with _LOCK:
-        has_pending_overlap = any(
-            item.reg_ptr is not None
-            and _ranges_overlap(
-                item.reg_ptr,
-                item.registered_nbytes,
-                registered_host_ptr,
-                registered_nbytes,
-            )
-            for item in _PENDING_ACL_UNREGISTERS
-        )
-    if has_pending_overlap:
-        _flush_pending_acl_unregisters(
-            synchronize=True,
-            overlap_range=(registered_host_ptr, registered_nbytes),
-        )
+    _flush_pending_acl_unregisters(synchronize=False)
+    _flush_pending_acl_unregisters(
+        synchronize=True, overlap_range=(registered_host_ptr, registered_nbytes)
+    )
+    for base, item in list(_PENDING_ACL_UNREGISTERS.items()):
+        if not _ranges_overlap(
+            base, item.registered_nbytes, registered_host_ptr, registered_nbytes
+        ):
+            continue
+        if (
+            item.fences
+            or not item.reclaimable
+            or not item.keepalives
+            or registered_host_ptr < base
+            or registered_host_ptr + registered_nbytes > base + item.registered_nbytes
+        ):
+            raise RuntimeError("ACL host registration overlaps a pending release")
+        # Only an explicit release with live storage can safely reuse a mapping.
+        del _PENDING_ACL_UNREGISTERS[base]
+        _OWNED_ACL_REFS[base] = [0, item.registered_nbytes, item.base_dev_ptr]
 
-    with _LOCK:
-        covering = _find_covering_owned_acl_unlocked(
-            registered_host_ptr, registered_nbytes
+    covering = _find_covering_owned_acl_unlocked(registered_host_ptr, registered_nbytes)
+    if covering is not None:
+        base, info = covering
+        info[0] += 1
+        return HostMemoryMapping(
+            device_ptr=info[2] + (host_ptr - base),
+            registered_host_ptr=base,
+            owned=True,
+            kind="acl",
         )
-        if covering is not None:
-            base, info = covering
-            info[0] += 1
-            return HostMemoryMapping(
-                device_ptr=info[2] + (host_ptr - base),
-                registered_host_ptr=base,
-                owned=True,
-                kind="acl",
-            )
-        reclaimed = _reclaim_pending_covering_acl_unlocked(
-            registered_host_ptr, registered_nbytes
-        )
-        if reclaimed is not None:
-            base, _, base_dev_ptr = reclaimed
-            return HostMemoryMapping(
-                device_ptr=base_dev_ptr + (host_ptr - base),
-                registered_host_ptr=base,
-                owned=True,
-                kind="acl",
-            )
+    if any(
+        _ranges_overlap(base, info[1], registered_host_ptr, registered_nbytes)
+        for base, info in _OWNED_ACL_REFS.items()
+    ):
+        raise RuntimeError("ACL host registration partially overlaps an owned range")
 
     try:
         acl_rt = _load_acl_rt()
@@ -652,8 +531,7 @@ def _register_acl_host_block(host_ptr: int, nbytes: int) -> Optional[HostMemoryM
         registered_host_ptr,
         dev_ptr,
     )
-    with _LOCK:
-        _OWNED_ACL_REFS[registered_host_ptr] = [1, registered_nbytes, int(dev_ptr)]
+    _OWNED_ACL_REFS[registered_host_ptr] = [1, registered_nbytes, int(dev_ptr)]
     return HostMemoryMapping(
         device_ptr=int(dev_ptr) + offset,
         registered_host_ptr=registered_host_ptr,
@@ -679,31 +557,31 @@ def register_acl_host_memory(tensor: torch.Tensor) -> HostMemoryMapping:
     if nbytes <= 0:
         raise RuntimeError("register_acl_host_memory: tensor must be non-empty")
 
-    mapping = _register_acl_host_block(host_ptr, nbytes)
-    if mapping is None:
-        raise RuntimeError(
-            f"aclrtHostRegister failed for {hex(host_ptr)} ({nbytes} bytes); "
-            "host memory is not device-mapped and transfers would read "
-            "stale data"
-        )
-    _, registered_nbytes, _ = _aligned_range(host_ptr, nbytes)
-    entry = _AclRegistration(
-        host_ptr=host_ptr,
-        nbytes=nbytes,
-        registered_nbytes=registered_nbytes,
-        mapping=mapping,
-    )
-    storage = tensor.untyped_storage()
-    try:
-        entry.storage_ref = weakref.ref(storage)
-        entry.finalizer = weakref.finalize(storage, _on_acl_storage_finalized, entry)
-    except TypeError:
-        entry.finalizer = weakref.finalize(tensor, _on_acl_storage_finalized, entry)
-    # Interior views resolve against the tensor base pointer through the
-    # table, so store the tensor range, not the page-aligned range.
     with _LOCK:
+        mapping = _register_acl_host_block(host_ptr, nbytes)
+        if mapping is None:
+            raise RuntimeError(
+                f"aclrtHostRegister failed for {hex(host_ptr)} ({nbytes} bytes); "
+                "host memory is not device-mapped and transfers would read "
+                "stale data"
+            )
+        entry = _AclRegistration(
+            host_ptr=host_ptr,
+            nbytes=nbytes,
+            mapping=mapping,
+        )
+        storage = tensor.untyped_storage()
+        try:
+            entry.storage_ref = weakref.ref(storage)
+            entry.finalizer = weakref.finalize(
+                storage, _on_acl_storage_finalized, entry
+            )
+        except TypeError:
+            entry.finalizer = weakref.finalize(tensor, _on_acl_storage_finalized, entry)
+        # Interior views resolve against the tensor base pointer through the
+        # table, so store the tensor range, not the page-aligned range.
         _G_MAPPINGS.append((host_ptr, nbytes, mapping))
-        _ACL_REGISTRATIONS.append(entry)
+        _ACL_REGISTRATIONS[id(mapping)] = entry
     return mapping
 
 
@@ -722,7 +600,7 @@ def unregister_acl_host_memory(tensor: torch.Tensor) -> bool:
     storage = tensor.untyped_storage()
     target_entry: Optional[_AclRegistration] = None
     with _LOCK:
-        for entry in reversed(_ACL_REGISTRATIONS):
+        for entry in reversed(_ACL_REGISTRATIONS.values()):
             if entry.active and entry.host_ptr == host_ptr and entry.nbytes == nbytes:
                 target_entry = entry
                 break
@@ -771,7 +649,7 @@ def resolve_host_dva(tensor: torch.Tensor) -> int:
 def _cleanup_acl_mappings(*, synchronize: bool = True) -> None:
     """Unregister all active and pending owned ACL mappings."""
     with _LOCK:
-        entries = [e for e in _ACL_REGISTRATIONS if e.active]
+        entries = [e for e in _ACL_REGISTRATIONS.values() if e.active]
     for entry in entries:
         storage = entry.storage_ref() if entry.storage_ref is not None else None
         _release_acl_entry(entry, storage_keepalive=storage, synchronize=synchronize)
