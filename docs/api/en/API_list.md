@@ -173,6 +173,16 @@
 | [kpool_indexer_prepare_decode_input](operators/indexer/kpool_indexer_prepare_decode_input.md) | `triton`, `torch_native` |
 | [build_pooled_page_table](operators/indexer/build_pooled_page_table.md) | `torch_native` |
 | [candidate_block_max](operators/indexer/candidate_block_max.md) | `tilelang` (ARCH35), `torch_native` |
+| [compressed_index_rope](operators/indexer/compressed_index_rope.md) | `triton` (ARCH35), `torch_native` |
+| [fused_index_qw](operators/indexer/fused_index_qw.md) | `tilelang` (ARCH35), `torch_native` |
+| [prepare_paged_mqa_rows](operators/indexer/prepare_paged_mqa_rows.md) | `triton` (ARCH35), `torch_native` |
+| [paged_mqa_logits_metadata](operators/indexer/paged_mqa_logits_metadata.md) | `deepgemm` (ARCH35), `torch_native` (ARCH35) |
+| [paged_mqa_logits](operators/indexer/paged_mqa_logits.md) | `deepgemm` (ARCH35), `torch_native` (ARCH35) |
+| [paged_sparse_mqa_logits_metadata](operators/indexer/paged_sparse_mqa_logits_metadata.md) | `deepgemm` (ARCH35), `torch_native` (ARCH35) |
+| [paged_sparse_mqa_logits](operators/indexer/paged_sparse_mqa_logits.md) | `deepgemm` (ARCH35), `torch_native` (ARCH35) |
+| [indexer_topk](operators/indexer/indexer_topk.md) | `deepselect` (ARCH35), `torch_native` (ARCH35) |
+| [prepare_mqa_candidate_blocks](operators/indexer/prepare_mqa_candidate_blocks.md) | `triton` (ARCH35), `torch_native` |
+| [restore_mqa_indices](operators/indexer/restore_mqa_indices.md) | `triton` (ARCH35), `torch_native` |
 | [adler32_strided_checksum](operators/mem_cache/checksum.md) | `triton`, `torch_native` |
 | [kpool_assemble_softmax_rotate_write_cache](operators/mem_cache/kpool_assemble_softmax_rotate_write_cache.md) | `triton`, `torch_native` |
 | [kpool_decode_update_and_maybe_write_cache](operators/mem_cache/kpool_decode_update_and_maybe_write_cache.md) | `triton`, `torch_native` |
