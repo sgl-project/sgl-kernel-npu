@@ -37,7 +37,7 @@ python3 setup.py --arch-version 2201 -j 16 --third-party-workers 2 --overlap-nat
 
 重复构建时，保留 `build/third_party/` 即可。`setup.py` 会自动复用构建配置匹配且校验通过的第三方产物，每命中一项就打印 `Third-party cache hit`。`--make-clean` 会保留这个目录。
 
-`Publish third-party binaries` 工作流负责维护 OBS 上的第三方预编译包：当推送到 `main` 的改动修改了 `third_party/profiles/` 下的某个 JSON 文件（commit、算子列表、命令或新增单元；仅改注释不算）时，所有会构建该文件所定义单元的 Release 目标都会从源码重新编译这些单元，按 `<name>-<commit>_cann-<X.Y.Z>_<provider>_<machine>.zip` 打包并上传到 `https://sglang.obs.cn-north-4.myhuaweicloud.com/sgl-kernel-npu/`。也可以手动触发该工作流，立即发布全部单元或指定的 profile，无需等待配置变更。修改 profile 或该工作流相关文件的 Pull Request 会以演练（dry run）方式触发它：只构建并把归档作为 artifact 附在运行记录中，不会上传。
+`Publish third-party binaries` 工作流负责维护 OBS 上的第三方预编译包：当推送到 `main` 的改动修改了 `third_party/profiles/` 下的某个 JSON 文件（commit、算子列表、命令或新增单元；仅改注释不算）时，所有会构建该文件所定义单元的 Release 目标都会从源码重新编译这些单元，按 `<name>-<commit>_cann-<X.Y.Z>_<provider>_<machine>.zip` 打包并上传到 `https://sglang.obs.cn-north-4.myhuaweicloud.com/sgl-kernel-npu/`。也可以手动触发该工作流，立即发布全部单元或指定的 profile，无需等待配置变更。
 
 GitHub Actions 共享缓存默认关闭。维护者将仓库变量 `KERNEL_THIRD_PARTY_CACHE_ENABLED` 设为 `true` 后，下一次推送到 `main` 时自动生成缓存。更新任务会读回产物、组装并验证 wheel，验证通过后普通 PR 构建和正式发布就能复用。缺失或不兼容的单元会从源码补编。将变量改为 `false` 即可关闭共享。
 

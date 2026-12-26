@@ -6,10 +6,6 @@ operators or commands, a new unit), every unit the file defines is rebuilt by
 every Release target that builds it and uploaded under the same deterministic
 name that prebuilt-dependency downloads are addressed by. Comment-only edits
 are ignored.
-
-A ``pull_request`` run is a dry run: it builds what the pull request would
-publish once merged, or every unit when it changes no profile, and the upload
-job is skipped by the workflow.
 """
 
 import json
@@ -126,11 +122,6 @@ def main():
         }
         if wanted and not chosen:
             print("::warning::No profile matches " + ", ".join(sorted(wanted)))
-    elif os.getenv("EVENT_NAME") == "pull_request":
-        chosen = selected(os.getenv("EVENT_BEFORE"), after)
-        if not chosen:
-            print("No profile changed in this pull request. Building every unit.")
-            chosen = units(after)
     else:
         chosen = selected(os.getenv("EVENT_BEFORE"), after)
     rows = plan(available, chosen)

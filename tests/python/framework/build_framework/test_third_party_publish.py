@@ -225,20 +225,6 @@ class PublishTargetsTest(unittest.TestCase):
         self.assertEqual(len(plan), 8)
         self.assertIn("sgl_cann_recipes_infer", plan["9.2.0-950-aarch64"])
 
-    def test_pull_request_dry_run_builds_what_it_would_publish(self):
-        self.profiles[AFTER][OPS_TRANSFORMER]["commit"] = "b" * 40
-        plan = self.plan(before=BEFORE, event="pull_request")
-        self.assertEqual(len(plan), 4)
-        self.assertEqual(
-            plan["9.2.0-a3-x86_64"],
-            "sgl_ops_transformer,sgl_ops_transformer_experimental",
-        )
-
-    def test_pull_request_without_profile_changes_builds_every_unit(self):
-        plan = self.plan(before=BEFORE, event="pull_request")
-        self.assertEqual(len(plan), 8)
-        self.assertIn("sgl_cann_recipes_infer", plan["9.2.0-950-aarch64"])
-
 
 class ArchiveVerificationTest(unittest.TestCase):
     item = dict(
