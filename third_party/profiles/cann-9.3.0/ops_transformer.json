@@ -5,11 +5,12 @@
     "arch22": ["lightning_indexer_v2", "lightning_indexer_v2_metadata", "sparse_lightning_indexer", "sparse_flash_mla", "sparse_flash_mla_metadata", "mhc_pre_sinkhorn", "pool_key_indexer", "sgl_mega_moe"],
     "arch35": ["flash_mla", "flash_mla_metadata", "mhc_pre_sinkhorn", "pool_key_indexer", "lightning_indexer_v2", "lightning_indexer_v2_metadata", "sgl_mega_moe"]
   },
+  "python_only_ops": {"arch35": ["flash_kda"]},
   "repository": "https://gitcode.com/cann/ops-transformer.git",
   "commit": "e833181cec603620c2b167ce05e842e9cadf85b3",
   "commands": [
     ["bash", "build.sh", "--pkg", "--soc={soc}", "--vendor_name={vendor_name}", "--ops={ops}", "-j{jobs}"],
-    ["bash", "build.sh", "--torch_extension", "--ops={ops}", "--vendor_name={vendor_name}"]
+    ["bash", "build.sh", "--torch_extension", "--ops={python_ops}", "--vendor_name={vendor_name}"]
   ],
   "has_aicpu": true,
   "isolate_bindings": true,
@@ -17,6 +18,7 @@
   "additional_builds": [
     {
       "name": "sgl_ops_transformer_experimental",
+      "python_only_ops": {},
       "commit": "53f5c56996be158b52579d9cdd484b54a38dfb64",
       "ops": {
         "arch22": ["compressor_v2", "mhc_pre_sinkhorn_v2"],

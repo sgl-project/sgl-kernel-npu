@@ -23,7 +23,12 @@ def configure(config, jobs):
     config["python_bindings"] = config.get("python_bindings", True)
     if not isinstance(config["python_bindings"], bool):
         raise ValueError("python_bindings must be a boolean")
+    # DSL-only operators have Python bindings but no native vendor binary.
+    arch = {"2201": "arch22", "3510": "arch35"}[str(config["arch_version"])]
+    extra_ops = config.get("python_only_ops", {}).get(arch, [])
+    config["python_ops"] = [*config["ops"], *extra_ops]
     values = dict(config, jobs=jobs or 8)
+    values["python_ops"] = ",".join(config["python_ops"])
     values["ops"] = ",".join(config["ops"])
     config["commands"] = [
         [arg.format(**values) for arg in command] for command in config["commands"]
@@ -178,15 +183,19 @@ def stage_python(wheel, item, package):
         upstream_package = "cann_ops_transformer"
     extract_python(wheel, upstream_package, destination)
     ops_root = destination / "ops"
+    python_ops = item.get("python_ops", item["ops"])
     modules = sorted(
         ".".join(path.parent.relative_to(ops_root).parts)
         for path in ops_root.glob("*/*/__init__.py")
-        if path.parent.name in item["ops"]
+        if path.parent.name in python_ops
     )
     if not modules:
         modules = sorted(
-            path.stem for path in ops_root.glob("*.py") if path.stem in item["ops"]
+            path.stem for path in ops_root.glob("*.py") if path.stem in python_ops
         )
+    missing = set(python_ops) - set(item["ops"]) - {m.split(".")[-1] for m in modules}
+    if missing:
+        raise RuntimeError(f"Missing Python-only bindings: {sorted(missing)}")
     if not modules:
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
@@ -378,7 +387,9 @@ def _filter_torch_extension_command(source, item, command):
     if "--torch_extension" not in command:
         return command
     experimental = "--experimental" in command
-    ops = _torch_extension_ops(source, item["ops"], experimental=experimental)
+    ops = _torch_extension_ops(
+        source, item.get("python_ops", item["ops"]), experimental=experimental
+    )
     if not ops:
         raise RuntimeError("No selected torch_extension bindings found upstream")
     return [

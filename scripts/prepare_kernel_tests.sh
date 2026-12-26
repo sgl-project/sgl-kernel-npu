@@ -140,6 +140,15 @@ else:
 )"
 echo "Optional TileLang runtime status: ${TILELANG_STATUS}"
 
+# Match the wheel's runtime dependency in both PR and daily Ascend 950 jobs.
+if [[ "${NPU_HARDWARE:-}" == 950 && "${CANN_VERSION:-}" =~ ^9\.[23]\.0$ ]]; then
+    DSL_SPEC=$(python3 -c 'import json, sys
+with open(sys.argv[1]) as profile:
+    print(json.load(profile)["dependencies"]["cannbot-dsl"]["spec"])' \
+        "third_party/profiles/cann-${CANN_VERSION}/python_deps.json")
+    uv pip install "cannbot-dsl${DSL_SPEC}"
+fi
+
 # Install other test dependencies
 uv pip install expecttest einops pytest packaging ninja
 

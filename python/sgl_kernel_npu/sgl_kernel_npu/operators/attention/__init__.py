@@ -36,7 +36,7 @@ from .generic_block_sparse_attention import (
     generic_block_sparse_attention_metadata,
 )
 from .gqa_share_sparse_decode import gqa_share_sparse_decode
-from .kda import chunk_kda_fwd
+from .kda import chunk_kda_fwd, flash_kda, flash_kda_metadata
 from .kv_quant_sparse_attn_sharedkv import kv_quant_sparse_attn_sharedkv
 from .kv_quant_sparse_attn_sharedkv_metadata import (
     kv_quant_sparse_attn_sharedkv_metadata_host,
@@ -98,6 +98,8 @@ __all__ = [
     "flash_attn_metadata",
     "flash_attention_qlens",
     "flash_decode_bnsd_with_gqa_share_sparse",
+    "flash_kda",
+    "flash_kda_metadata",
     "flash_mla",
     "flash_mla_metadata",
     "flash_prefill_bnsd_blockq_sparse_fia",

@@ -38,6 +38,23 @@ def _sample_manifest(*, warn_if_missing=True):
 
 
 class PythonDependencyProfileTest(unittest.TestCase):
+    def test_flash_kda_is_python_only_on_arch35(self):
+        for version in ("9.2.0", "9.3.0"):
+            for arch in ("2201", "3510"):
+                plan = resolve_plan(version, arch, third_party=["ops_transformer"])
+                for item in plan:
+                    with self.subTest(version=version, arch=arch, name=item["name"]):
+                        expected = (
+                            arch == "3510" and item["name"] == "sgl_ops_transformer"
+                        )
+                        self.assertNotIn("flash_kda", item["ops"])
+                        self.assertEqual("flash_kda" in item["python_ops"], expected)
+                        for cmd in item["commands"]:
+                            self.assertEqual(
+                                "flash_kda" in " ".join(cmd),
+                                expected and "--torch_extension" in cmd,
+                            )
+
     def test_resolve_plan_ignores_python_deps_profile(self):
         for version in ("9.1.0", "9.2.0", "9.3.0"):
             for arch in ("2201", "3510"):
@@ -56,7 +73,7 @@ class PythonDependencyProfileTest(unittest.TestCase):
 
     def test_resolve_python_deps_arch35_includes_cannbot_dsl(self):
         cases = (
-            ("9.2.0", "==0.8.0"),
+            ("9.2.0", "==0.8.5"),
             ("9.3.0", "==0.8.5"),
             ("9.3.0-beta.2", "==0.8.5"),
         )
@@ -129,7 +146,7 @@ class PythonDependencyProfileTest(unittest.TestCase):
 class PythonDependencyCheckTest(unittest.TestCase):
     def test_dep_check_matching_version_no_warning(self):
         manifest = _sample_manifest()
-        for installed in ("0.8.0", "0.8.0+git1234"):
+        for installed in ("0.8.5", "0.8.5+git1234"):
             with self.subTest(installed=installed):
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always")
@@ -159,11 +176,11 @@ class PythonDependencyCheckTest(unittest.TestCase):
         message = str(caught[0].message)
         self.assertIn("cannbot-dsl", message)
         self.assertIn("installed 0.7.0", message)
-        self.assertIn("expected ==0.8.0", message)
+        self.assertIn("expected ==0.8.5", message)
         self.assertIn("CANN 9.2.0, arch 3510", message)
         self.assertIn("Affected operators may fail to load", message)
         self.assertIn("Required by arch35 *_dsl operators", message)
-        self.assertIn("pip install 'cannbot-dsl==0.8.0'", message)
+        self.assertIn("pip install 'cannbot-dsl==0.8.5'", message)
 
     def test_dep_check_missing_package_respects_warn_if_missing(self):
         with warnings.catch_warnings(record=True) as caught:
@@ -176,9 +193,9 @@ class PythonDependencyCheckTest(unittest.TestCase):
         self.assertEqual(issues[0]["status"], "missing")
         self.assertEqual(len(caught), 1)
         message = str(caught[0].message)
-        self.assertIn("not installed, expected ==0.8.0", message)
+        self.assertIn("not installed, expected ==0.8.5", message)
         self.assertIn("Required by arch35 *_dsl operators", message)
-        self.assertIn("pip install 'cannbot-dsl==0.8.0'", message)
+        self.assertIn("pip install 'cannbot-dsl==0.8.5'", message)
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")

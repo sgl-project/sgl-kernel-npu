@@ -23,12 +23,12 @@ Example (`cann-9.2.0/python_deps.json`):
   "schema_version": 1,
   "dependencies": {
     "cannbot-dsl": {
-      "spec": "==0.8.0",
+      "spec": "==0.8.5",
       "import_name": "cannbotdsl",
       "arch": ["arch35"],
       "check_on_import": true,
       "warn_if_missing": true,
-      "description": "Required by arch35 *_dsl operators (attention/indexer DSL backends). Install a compatible version, e.g. pip install 'cannbot-dsl==0.8.0'."
+      "description": "Required by arch35 *_dsl operators (attention/indexer DSL backends). Install a compatible version, e.g. pip install 'cannbot-dsl==0.8.5'."
     }
   }
 }
