@@ -46,7 +46,6 @@ constexpr uint32_t ATTENTION_PIPELINE_STAGE_COUNT = 3;
 constexpr uint32_t MIN_QUERY_HEAD_COUNT = 8;
 constexpr uint32_t MAX_QUERY_HEAD_COUNT = 128;
 constexpr uint32_t SPLIT_HEAD_PARTITION_SIZE = MAX_QUERY_HEAD_COUNT / 2;
-constexpr uint32_t MAX_BLOCKS_PER_REQUEST = 2048;
 
 static_assert(QUERY_DIM == ATTENTION_OUTPUT_DIM + ROPE_DIM,
               "query dimension must contain the latent and RoPE dimensions");

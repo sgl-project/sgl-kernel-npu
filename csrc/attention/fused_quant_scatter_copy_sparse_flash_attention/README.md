@@ -53,8 +53,11 @@ graph can switch between fused miss gather and request-level union copy.
 
 HBM/DRAM tables are `[B, pages_per_request]`; each entry is a physical block ID,
 not an implicit contiguous-request offset. Rows may therefore be randomized or
-share physical DRAM pages. They have at most 2048 pages per request, so the
-effective source capacity is at most 262144 tokens at page size 128.
+share physical DRAM pages. The caller supplies the HBM and DRAM widths
+independently. The HBM table covers resident slots and the DRAM table covers
+logical source IDs, including those beyond the first 2048 pages. Both tables
+require a positive width. The HBM width times 128 and the DRAM width must
+fit in uint32.
 For a padded TND request, keep the positive query width and set the KV
 length, cache size and miss counts to zero, with `-1` slots. With this
 contract the kernel initializes the output and skips attention for the
