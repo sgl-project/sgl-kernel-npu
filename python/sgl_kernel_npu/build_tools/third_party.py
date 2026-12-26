@@ -537,7 +537,12 @@ def _extract_binary(archive, destination, stem):
 
 def _load_remote(item, root, source_root=PROJECT_ROOT):
     """Try a local or published binary archive; return None for source builds."""
-    directory = Path(tempfile.mkdtemp(prefix=item["name"] + "-", dir=root))
+    directory = Path(root) / (item["name"] + "-bin_deps")
+    if directory.is_symlink() or directory.is_file():
+        directory.unlink()
+    elif directory.exists():
+        shutil.rmtree(directory)
+    directory.mkdir(parents=True)
     try:
         hardware = architecture(item["arch_version"], source_root)["provider"]
         stem = artifact_stem(item, hardware)
