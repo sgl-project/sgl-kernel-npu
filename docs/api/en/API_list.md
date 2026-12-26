@@ -143,6 +143,7 @@
 | [fused_sigmoid_mul_broadcast](operators/activation/fused_sigmoid_mul_broadcast.md) | `triton`, `torch_native` |
 | [fused_gate_sigmoid_mul_add](operators/activation/fused_gate_sigmoid_mul_add.md) | `triton`, `torch_native` |
 | [silu_mul](operators/diffusion/silu_mul.md) | `triton`, `torch_native` |
+| [minimax_h3 (DiT & VAE suite)](operators/diffusion/minimax_h3.md) | `tilelang` (ARCH35), `torch_native` |
 | [row_argmax](operators/sample/row_argmax.md) | `triton`, `torch_native` |
 | [div_argmax](operators/sample/div_argmax.md) | `triton`, `torch_native` |
 | [build_tree](operators/speculative/build_tree.md) | `ascendc`, `torch_native` |
