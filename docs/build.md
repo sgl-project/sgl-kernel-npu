@@ -68,6 +68,49 @@ python3 -m pytest tests/python/operators/sampler/test_apply_token_bitmask.py \
 
 The wheel build tag contains the architecture, `all` or `custom`, a hash of the resolved native IDs and, when present, a fingerprint of the bundled dependencies. These wheels share one distribution name. Installing a different selection replaces the previous one. Restart Python after switching to load the new shared library. See the [API index](api/en/API_list.md) for the implementation names each operator accepts.
 
+## DeepSeek V4.1 runtime wheels for A5
+
+On Ascend 950 (A5, `arch35`), SGLang imports the following packages directly for the indicated DeepSeek V4.1 paths. Building `sgl-kernel-npu` with `--arch-version 3510` does not install these external wheels.
+
+The AArch64 image `quay.io/ascend/sglang:cann9.3.0.P250-950-20261224.post1` already includes these versions. It uses Python 3.12, `torch==2.13.0+cpu`, `torch_npu==2.13.0.post1` and the Ascend build of `tilelang==0.1.15`.
+
+| SGLang path | Distribution and version in this image | Python import |
+| --- | --- | --- |
+| FlashMLA sparse prefill and decode | `flash_mla==1.0.0+d19c68a` | `flash_mla` |
+| TileKernels Engram and mHC | `tile_kernels==2.2.0` | `tile_kernels.engram`, `tile_kernels.mhc` |
+| MegaMoE, MegaGate and MegaMHC | `sgl-deepgemm-ascend==0.1.6+sgl.c9e670fb7ff9.torch2.13.0.full` | `deep_gemm` |
+| Indexer top-k with DeepSelect | `deep_select==1.1.0+e90f113.20261222.63804` | `deep_select.interface` |
+
+Use the full DeepGEMM wheel for all three Mega operators. The separate `deep_gemm_pod` package lacks MegaGate. Avoid installing `deep-gemm` alongside `sgl-deepgemm-ascend` because both provide `deep_gemm`.
+
+To check the preinstalled packages, load the CANN environment before starting Python. This checks imports and versions only. Omit the DeepSelect import and version query if your indexer does not use it.
+
+```bash
+source /usr/local/Ascend/cann/set_env.sh
+python3 - <<'PY'
+from importlib.metadata import version
+
+import torch_npu
+import tilelang.ascend
+from deep_gemm import bf16_mega_gate, fp8_fp4_mega_moe, mega_mhc
+from deep_select.interface import topk
+from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache
+from tile_kernels.engram import engram_gate_fwd, fused_weight
+from tile_kernels.mhc import mhc_pre_apply_mix_fwd
+
+for name in ("flash_mla", "tile_kernels", "sgl-deepgemm-ascend", "deep_select"):
+    print(name, version(name))
+PY
+```
+
+For a fresh environment with the same platform, CANN and Python dependencies, download the four [community wheels and their checksums](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/7f90650d1b54936e31c1581a8f166c4b4356cfc7/wheels) into an empty directory. Run the following there, then repeat the import check. Skip installation if the image already provides these packages.
+
+```bash
+sha256sum -c SHA256SUMS &&
+python3 -m pip install --no-index --no-deps --find-links . \
+  flash_mla tile_kernels sgl-deepgemm-ascend deep_select
+```
+
 ## Optional TileLang backends (`arch35` and `arch22`)
 
 TileLang operator implementations under `sgl_kernel_npu/implementation/tilelang/` are **optional pure-Python runtime-JIT backends** with no hard dependency in `setup.py` and no CMake/C++ build changes. Operator discovery probes the environment without importing `tilelang` via `sgl_kernel_npu.operators.utils.tilelang_utils` and falls back to `triton` or `torch_native` when unavailable:
