@@ -86,6 +86,97 @@ def move_cache_dynamic_last_kernel_h_block(
             tl.store(dst_base_addr + linear_offset, src_block, mask=mask)
 
 
+@triton.jit
+def move_cache_dual_last_kernel(
+    dst_cache_ptr,
+    src_cache_ptr,
+    dst_indices_ptr,
+    src_indices_ptr,
+    last_steps_ptr,
+    track_indices_ptr,
+    track_steps_ptr,
+    layer_stride,
+    size_stride,
+    draft_stride,
+    dst_layer_stride,
+    dst_size_stride,
+    elements,
+    num_layers,
+    BLOCK_SIZE: tl.constexpr,
+    ALIGNED: tl.constexpr,
+):
+    req = tl.program_id(0)
+    src_idx = tl.load(src_indices_ptr + req)
+    dst_idx = tl.load(dst_indices_ptr + req)
+    last_step = tl.load(last_steps_ptr + req)
+    track_idx = tl.load(track_indices_ptr + req)
+    track_step = tl.load(track_steps_ptr + req)
+
+    do_dst = last_step >= 0
+    do_track = track_step >= 0
+    if not (do_dst | do_track):
+        return
+    same_step = (do_dst & do_track) & (last_step == track_step)
+
+    for layer_idx in range(tl.program_id(1), num_layers, tl.num_programs(1)):
+        src_base = (
+            src_cache_ptr
+            + tl.cast(layer_idx, tl.int64) * layer_stride
+            + tl.cast(src_idx, tl.int64) * size_stride
+        )
+        dst_base = dst_cache_ptr + tl.cast(layer_idx, tl.int64) * dst_layer_stride
+        if same_step:
+            src_addr = src_base + tl.cast(last_step, tl.int64) * draft_stride
+            dst1_addr = dst_base + tl.cast(dst_idx, tl.int64) * dst_size_stride
+            dst2_addr = dst_base + tl.cast(track_idx, tl.int64) * dst_size_stride
+            for start in range(
+                tl.program_id(2) * BLOCK_SIZE,
+                elements,
+                tl.num_programs(2) * BLOCK_SIZE,
+            ):
+                offsets = start + tl.arange(0, BLOCK_SIZE)
+                if ALIGNED:
+                    values = tl.load(src_addr + offsets)
+                    tl.store(dst1_addr + offsets, values)
+                    tl.store(dst2_addr + offsets, values)
+                else:
+                    mask = offsets < elements
+                    values = tl.load(src_addr + offsets, mask=mask, other=0)
+                    tl.store(dst1_addr + offsets, values, mask=mask)
+                    tl.store(dst2_addr + offsets, values, mask=mask)
+        else:
+            if do_dst:
+                src_addr = src_base + tl.cast(last_step, tl.int64) * draft_stride
+                dst1_addr = dst_base + tl.cast(dst_idx, tl.int64) * dst_size_stride
+                for start in range(
+                    tl.program_id(2) * BLOCK_SIZE,
+                    elements,
+                    tl.num_programs(2) * BLOCK_SIZE,
+                ):
+                    offsets = start + tl.arange(0, BLOCK_SIZE)
+                    if ALIGNED:
+                        tl.store(dst1_addr + offsets, tl.load(src_addr + offsets))
+                    else:
+                        mask = offsets < elements
+                        values = tl.load(src_addr + offsets, mask=mask, other=0)
+                        tl.store(dst1_addr + offsets, values, mask=mask)
+            if do_track:
+                src_addr = src_base + tl.cast(track_step, tl.int64) * draft_stride
+                dst2_addr = dst_base + tl.cast(track_idx, tl.int64) * dst_size_stride
+                for start in range(
+                    tl.program_id(2) * BLOCK_SIZE,
+                    elements,
+                    tl.num_programs(2) * BLOCK_SIZE,
+                ):
+                    offsets = start + tl.arange(0, BLOCK_SIZE)
+                    if ALIGNED:
+                        tl.store(dst2_addr + offsets, tl.load(src_addr + offsets))
+                    else:
+                        mask = offsets < elements
+                        values = tl.load(src_addr + offsets, mask=mask, other=0)
+                        tl.store(dst2_addr + offsets, values, mask=mask)
+
+
 def move_intermediate_cache(
     ssm_states,
     intermediate_state_cache,
@@ -93,6 +184,9 @@ def move_intermediate_cache(
     src_indices_tensor,
     last_steps_tensor,
     h_block_size=2,
+    *,
+    track_indices_tensor=None,
+    track_steps_tensor=None,
 ):
     """
     Move intermediate cache to SSM states using Triton kernel.
@@ -104,6 +198,8 @@ def move_intermediate_cache(
         src_indices_tensor: Valid source indices tensor
         last_steps_tensor: Last steps tensor
         h_block_size: Block size for h dimension processing
+        track_indices_tensor: Optional checkpoint destination indices tensor
+        track_steps_tensor: Optional checkpoint step indices tensor
     """
     L, S, D, H, V, K = intermediate_state_cache.shape
 
@@ -113,8 +209,9 @@ def move_intermediate_cache(
         int(strides[1]),
         int(strides[2]),
     )
-    dst_layer_stride, dst_size_stride = int(ssm_states.stride()[0]), int(
-        ssm_states.stride()[1]
+    dst_layer_stride, dst_size_stride = (
+        int(ssm_states.stride()[0]),
+        int(ssm_states.stride()[1]),
     )
     assert len(dst_indices_tensor) == len(
         last_steps_tensor
@@ -122,6 +219,17 @@ def move_intermediate_cache(
     assert len(src_indices_tensor) == len(
         last_steps_tensor
     ), "Source indices lengths must match"
+    if (track_indices_tensor is None) != (track_steps_tensor is None):
+        raise ValueError(
+            "track_indices_tensor and track_steps_tensor must both be provided or both be None"
+        )
+    if track_indices_tensor is not None:
+        assert len(track_indices_tensor) == len(
+            last_steps_tensor
+        ), "Track indices lengths must match"
+        assert len(track_steps_tensor) == len(
+            last_steps_tensor
+        ), "Track steps lengths must match"
 
     num_requests = len(dst_indices_tensor)
     if num_requests == 0 or L == 0:
@@ -131,6 +239,37 @@ def move_intermediate_cache(
     # program for every request. Large batches keep one program per request.
     _, vector_cores = get_device_properties()
     layer_splits = min(L, max(1, vector_cores // num_requests))
+
+    if track_indices_tensor is not None:
+        elements = H * V * K
+        # Cap each vector tile at 64 KiB for FP32 (32 KiB for BF16)
+        # to bound local buffer use. Split a slot only if each program
+        # gets at least 16 tiles on average to amortize scheduling overhead.
+        block_size = min(16384, triton.next_power_of_2(h_block_size * V * K))
+        slot_splits = max(
+            1, min(vector_cores // (num_requests * L), elements // (16 * block_size))
+        )
+        grid = (num_requests, layer_splits, slot_splits)
+        move_cache_dual_last_kernel[grid](
+            dst_cache_ptr=ssm_states,
+            src_cache_ptr=intermediate_state_cache,
+            dst_indices_ptr=dst_indices_tensor,
+            src_indices_ptr=src_indices_tensor,
+            last_steps_ptr=last_steps_tensor,
+            track_indices_ptr=track_indices_tensor,
+            track_steps_ptr=track_steps_tensor,
+            layer_stride=layer_stride,
+            size_stride=size_stride,
+            draft_stride=draft_stride,
+            dst_layer_stride=dst_layer_stride,
+            dst_size_stride=dst_size_stride,
+            elements=elements,
+            num_layers=L,
+            BLOCK_SIZE=block_size,
+            ALIGNED=elements % block_size == 0,
+        )
+        return ssm_states
+
     grid = (num_requests, layer_splits)
 
     move_cache_dynamic_last_kernel_h_block[grid](
