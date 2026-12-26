@@ -1,0 +1,5 @@
+{
+  "_comment": "Pinned Python runtime dependencies for CANN 9.1.0. CANNBot-DSL operators target CANN 9.2.0+ on arch35.",
+  "schema_version": 1,
+  "dependencies": {}
+}

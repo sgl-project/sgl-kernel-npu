@@ -111,17 +111,17 @@ def _check_inputs(x, weight, group_size, eps, out=None, *, is_ascendc: bool = Fa
 
 
 def can_use_grouped_gemma_rmsnorm(x, weight, group_size) -> bool:
-    """Check whether inputs match the legacy 4x2560 fused shape."""
+    """Check for four BF16 groups of width 2048 or 2560 with per-branch weights."""
     return (
         isinstance(x, torch.Tensor)
         and isinstance(weight, torch.Tensor)
         and x.device.type == "npu"
         and weight.device == x.device
         and type(group_size) is int
-        and group_size == 2560
+        and group_size in (2048, 2560)
         and x.ndim == 2
-        and x.shape[1] == 10240
-        and weight.shape == (10240,)
+        and x.shape[1] == 4 * group_size
+        and weight.shape == (4 * group_size,)
         and x.dtype == weight.dtype == torch.bfloat16
         and x.is_contiguous()
         and weight.is_contiguous()
