@@ -2,11 +2,9 @@
 
 ``_gqa_share_sparse_decode_bnsd_kernel`` computes split-topk sparse attention
 over the selected KV blocks with online softmax and GQA head sharing;
-``_merge_topk_attn_out_bnsd_kernel`` reduces the split partials. Both kernels,
-their heuristics and the launch configuration are carried over unchanged from
-``attention/gqa_share_sparse_attention.py``. The native AscendC path is adapted
-in the operator layer, so this module is pure Triton and imports no legacy
-module.
+``_merge_topk_attn_out_bnsd_kernel`` reduces the split partials. The A5
+single-chunk path bounds the loop by the last selected page for short rows.
+The native AscendC path is adapted in the operator layer.
 """
 
 from __future__ import annotations
@@ -17,6 +15,8 @@ from typing import Optional
 import torch
 import triton
 import triton.language as tl
+
+from ...utils.device_utils import is_arch35
 
 
 def _floor_power_of_2(x: int) -> int:
@@ -179,6 +179,7 @@ def _gqa_share_sparse_decode_bnsd_kernel(
     # Hoist the chunk's topk-idx load + page-id gather into a vectorized prologue,
     # breaking the per-step idx->page->K load dependency chain.
     PREFETCH_IDX: tl.constexpr,
+    TRIM_EMPTY_TAIL: tl.constexpr,
     HAS_SINK: tl.constexpr,
     USE_DIRECT_PAGE_LOOKUP: tl.constexpr,
     SANITIZE_PAGE_IDS: tl.constexpr,
@@ -196,7 +197,7 @@ def _gqa_share_sparse_decode_bnsd_kernel(
     seq_len = tl.minimum(tl.load(seq_lens + pid_b).to(tl.int32), max_kv_len)
 
     # TopK list base for this KV head and request.
-    # Iterate the fixed topk range and mask out -1 entries (tl.sum >= 0 is buggy on Ascend).
+    # Keep holes in place, including any before a forced local page.
     idx_base = idx_ptr + pid_kh * stride_ti_h + pid_b * stride_ti_b
 
     chunk_start_topk = pid_c * CHUNK_SIZE_T
@@ -277,7 +278,19 @@ def _gqa_share_sparse_decode_bnsd_kernel(
                     other=0,
                 ).to(tl.int64)
             phys_pf32 = phys_pf.to(tl.int32)
-        for step in tl.range(CHUNK_SIZE_T):
+        if TRIM_EMPTY_TAIL:
+            # Scan all remaining slot IDs, including the forced local page
+            # after any holes. Keep at least two steps on the NPU backend.
+            # Long rows skip the scan and retain the original loop width.
+            short_row = seq_len <= (max_topk - 1) * block_size
+            limit = tl.where(short_row & (seq_len > 0), max_topk, 2)
+            steps = tl.where(short_row, 2, CHUNK_SIZE_T)
+            for pos_t in tl.range(2, limit):
+                value = tl.load(idx_base + pos_t * stride_ti_t).to(tl.int32)
+                steps = tl.where(value >= 0, pos_t + 1, steps)
+        else:
+            steps = CHUNK_SIZE_T
+        for step in tl.range(steps):
             if PREFETCH_IDX:
                 # Dynamic register-vector index via where+sum ([T] int ops).
                 logical_block = tl.sum(
@@ -790,6 +803,21 @@ def flash_decode_bnsd_with_gqa_share_sparse(
         NUM_TOPK_CHUNKS=num_topk_chunks,
         CHUNK_SIZE_T=chunk_size_topk,
         BLOCKS_PER_STEP=blocks_per_step,
+        TRIM_EMPTY_TAIL=(
+            use_direct_page_lookup
+            and not prefetch_idx
+            and sink is None
+            and single_chunk
+            and blocks_per_step == 1
+            and max_topk == 17
+            and block_size == 128
+            and batch_size in (8, 32, 64, 256, 512)
+            and num_q_heads == 8
+            and num_kv_heads == 1
+            and head_dim == 128
+            and q.dtype == torch.bfloat16
+            and is_arch35()
+        ),
         PREFETCH_IDX=prefetch_idx and blocks_per_step == 1,
         HAS_SINK=sink is not None,
         USE_DIRECT_PAGE_LOOKUP=use_direct_page_lookup,
