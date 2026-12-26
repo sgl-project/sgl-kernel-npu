@@ -18,8 +18,13 @@ Both providers record into the same table so the AIV kv_exchange kernel
 resolves interior tensor views of either kind of block by byte offset.
 """
 
+import atexit
 import logging
-from typing import List, NamedTuple, Optional, Tuple
+import mmap
+import threading
+import weakref
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import torch
 
@@ -36,17 +41,53 @@ class HostMemoryMapping(NamedTuple):
     kind: str = "memfabric"
 
 
+@dataclass
+class _AclRegistration:
+    host_ptr: int
+    nbytes: int
+    mapping: HostMemoryMapping
+    storage_ref: Optional[weakref.ref] = None
+    finalizer: Optional[weakref.finalize] = None
+    used_streams: Dict[int, Any] = field(default_factory=dict)
+    active: bool = True
+
+
+@dataclass
+class _PendingAclUnregister:
+    registered_nbytes: int
+    base_dev_ptr: int
+    fences: List[Any] = field(default_factory=list)
+    keepalives: List[Any] = field(default_factory=list)
+    reclaimable: bool = True
+
+
+_LOCK = threading.RLock()
+
 # Registered blocks: (base_hva, nbytes, HostMemoryMapping). The table also
 # resolves interior tensor views to device pointer + byte offset.
 _G_MAPPINGS: List[Tuple[int, int, HostMemoryMapping]] = []
+_ACL_REGISTRATIONS: Dict[int, _AclRegistration] = {}
+# Owned ACL base registrations: registered_host_ptr -> [refcount, registered_nbytes, base_dev_ptr].
+_OWNED_ACL_REFS: Dict[int, List[int]] = {}
+# Deferred unregistrations waiting on in-flight NPU events or retry after failure.
+_PENDING_ACL_UNREGISTERS: Dict[int, _PendingAclUnregister] = {}
+
+
+def _lookup_mapping_entry(
+    host_ptr: int,
+) -> Tuple[Optional[HostMemoryMapping], int, Optional[_AclRegistration]]:
+    if host_ptr:
+        with _LOCK:
+            for reg_ptr, nbytes, mapping in reversed(_G_MAPPINGS):
+                if reg_ptr <= host_ptr < reg_ptr + nbytes:
+                    acl_entry = _ACL_REGISTRATIONS.get(id(mapping))
+                    return mapping, reg_ptr, acl_entry
+    return None, 0, None
 
 
 def _lookup_mapping(host_ptr: int) -> Tuple[Optional[HostMemoryMapping], int]:
-    if host_ptr:
-        for reg_ptr, nbytes, mapping in reversed(_G_MAPPINGS):
-            if reg_ptr <= host_ptr < reg_ptr + nbytes:
-                return mapping, reg_ptr
-    return None, 0
+    mapping, reg_ptr, _ = _lookup_mapping_entry(host_ptr)
+    return mapping, reg_ptr
 
 
 def _load_offload():
@@ -155,7 +196,8 @@ def register_host_memory(tensor: torch.Tensor) -> HostMemoryMapping:
         raise RuntimeError("register_host_memory: tensor must be non-empty")
 
     mapping = _register_host_block(host_ptr, nbytes)
-    _G_MAPPINGS.append((host_ptr, nbytes, mapping))
+    with _LOCK:
+        _G_MAPPINGS.append((host_ptr, nbytes, mapping))
     return mapping
 
 
@@ -178,8 +220,6 @@ def register_host_memory(tensor: torch.Tensor) -> HostMemoryMapping:
 #     the device VA space, so acl-registered blocks coexist with MF blocks
 #     in the same table and the AIV kv_exchange kernel dereferences either.
 # ---------------------------------------------------------------------------
-
-import mmap
 
 # aclrtHostRegisterType: map the host range into the device address space.
 ACL_HOST_REGISTER_MAPPED = 0
@@ -215,6 +255,185 @@ def _get_device_pointer(acl_rt, host_ptr: int) -> Optional[int]:
     return None
 
 
+def _get_active_npu_stream() -> Tuple[Any, Any]:
+    """Return ``(torch.npu, current_stream)`` when NPU is initialized and not capturing."""
+    try:
+        npu_mod = getattr(torch, "npu", None)
+        if (
+            npu_mod is None
+            or not npu_mod.is_available()
+            or not npu_mod.is_initialized()
+        ):
+            return None, None
+        is_capturing = getattr(npu_mod, "is_current_stream_capturing", None)
+        if is_capturing is not None and is_capturing():
+            return None, None
+        return npu_mod, npu_mod.current_stream()
+    except Exception:
+        return None, None
+
+
+def _record_used_stream(entry: Optional[_AclRegistration]) -> None:
+    """Record the current NPU stream on an ACL entry without creating an Event.
+
+    Because lookup_host_dva/resolve_host_dva runs before the transfer kernel is
+    enqueued on the stream, recording an Event here would order before the
+    kernel. Instead we remember the stream and fence it at unregister time.
+    """
+    if entry is None:
+        return
+    _, stream = _get_active_npu_stream()
+    if stream is None:
+        return
+    stream_key = getattr(stream, "npu_stream", id(stream))
+    with _LOCK:
+        if entry.active:
+            entry.used_streams[stream_key] = stream
+
+
+def _fence_done(fence: Any, synchronize: bool) -> bool:
+    """A failed query or wait cannot establish that the transfer finished."""
+    try:
+        if fence.query():
+            return True
+        if synchronize:
+            fence.synchronize()
+            return True
+    except Exception as exc:
+        logger.warning("ACL host transfer fence failed, deferring release: %s", exc)
+    return False
+
+
+def _collect_pending_fences(streams: Dict[int, Any], synchronize: bool) -> List[Any]:
+    npu_mod, current = _get_active_npu_stream()
+    if current is not None:
+        streams[getattr(current, "npu_stream", id(current))] = current
+    fences = []
+    for stream in streams.values():
+        if _fence_done(stream, synchronize):
+            continue
+        # The stream itself is a conservative retry fence if recording fails.
+        if not synchronize and npu_mod is not None:
+            try:
+                event = npu_mod.Event()
+                event.record(stream)
+                fences.append(event)
+                continue
+            except Exception as exc:
+                logger.warning("Cannot record ACL host transfer event: %s", exc)
+        fences.append(stream)
+    return fences
+
+
+def _unregister_acl_ptr(acl_rt, reg_ptr: int) -> bool:
+    """Call aclrtHostUnregister on an owned base pointer; return True on success."""
+    if acl_rt is None:
+        return False
+    try:
+        ret = acl_rt.host_unregister(reg_ptr)
+    except Exception as exc:  # depends on the CANN install
+        logger.warning("aclrtHostUnregister unavailable: %s", exc)
+        return False
+    if ret != 0:
+        logger.warning("aclrtHostUnregister failed for %#x: ret=%s", reg_ptr, ret)
+        return False
+    return True
+
+
+def _ranges_overlap(start_a: int, size_a: int, start_b: int, size_b: int) -> bool:
+    return start_a < start_b + size_b and start_b < start_a + size_a
+
+
+def _finish_release_unlocked(base: int, item: _PendingAclUnregister) -> None:
+    # A base has one fence list across all aliases, including earlier releases.
+    if item.fences:
+        return
+    if base not in _OWNED_ACL_REFS:
+        try:
+            acl_rt = _load_acl_rt()
+        except Exception as exc:
+            logger.warning("aclrtHostUnregister unavailable: %s", exc)
+            return
+        if not _unregister_acl_ptr(acl_rt, base):
+            return
+    del _PENDING_ACL_UNREGISTERS[base]
+
+
+def _flush_pending_acl_unregisters(
+    *,
+    synchronize: bool = False,
+    overlap_range: Optional[Tuple[int, int]] = None,
+) -> None:
+    """Keep each base visible until all fences and the final unregister succeed."""
+    with _LOCK:
+        for base, item in list(_PENDING_ACL_UNREGISTERS.items()):
+            if overlap_range and not _ranges_overlap(
+                base, item.registered_nbytes, *overlap_range
+            ):
+                continue
+            item.fences = [f for f in item.fences if not _fence_done(f, synchronize)]
+            _finish_release_unlocked(base, item)
+
+
+def _find_covering_owned_acl_unlocked(
+    reg_ptr: int, reg_nbytes: int
+) -> Optional[Tuple[int, List[int]]]:
+    reg_end = reg_ptr + reg_nbytes
+    for base, info in _OWNED_ACL_REFS.items():
+        if base <= reg_ptr and reg_end <= base + info[1]:
+            return base, info
+    return None
+
+
+def _remove_mapping_unlocked(entry: _AclRegistration) -> None:
+    for idx in range(len(_G_MAPPINGS) - 1, -1, -1):
+        _, _, mapping = _G_MAPPINGS[idx]
+        if mapping is entry.mapping:
+            _G_MAPPINGS.pop(idx)
+            break
+    _ACL_REGISTRATIONS.pop(id(entry.mapping), None)
+
+
+def _release_acl_entry(
+    entry: _AclRegistration,
+    *,
+    storage_keepalive: Any = None,
+    synchronize: bool = False,
+) -> bool:
+    """Detach and unregister one ACL entry; return True if it was active."""
+    with _LOCK:
+        if not entry.active:
+            return False
+        entry.active = False
+        _remove_mapping_unlocked(entry)
+        if entry.finalizer is not None:
+            entry.finalizer.detach()
+            entry.finalizer = None
+        if not entry.mapping.owned:
+            return True
+        base = entry.mapping.registered_host_ptr
+        info = _OWNED_ACL_REFS[base]
+        item = _PENDING_ACL_UNREGISTERS.setdefault(
+            base, _PendingAclUnregister(info[1], info[2])
+        )
+        item.fences.extend(_collect_pending_fences(entry.used_streams, synchronize))
+        entry.used_streams.clear()
+        if storage_keepalive is None:
+            # A GC callback cannot preserve the old virtual address binding.
+            item.reclaimable = False
+        else:
+            item.keepalives.append(storage_keepalive)
+        info[0] -= 1
+        if not info[0]:
+            del _OWNED_ACL_REFS[base]
+        _finish_release_unlocked(base, item)
+        return True
+
+
+def _on_acl_storage_finalized(entry: _AclRegistration) -> None:
+    _release_acl_entry(entry, storage_keepalive=None, synchronize=True)
+
+
 def _register_acl_host_block(host_ptr: int, nbytes: int) -> Optional[HostMemoryMapping]:
     """Map ``[host_ptr, host_ptr + nbytes)`` into the device address space.
 
@@ -226,6 +445,43 @@ def _register_acl_host_block(host_ptr: int, nbytes: int) -> Optional[HostMemoryM
     if host_ptr <= 0 or nbytes <= 0:
         return None
     registered_host_ptr, registered_nbytes, offset = _aligned_range(host_ptr, nbytes)
+    _flush_pending_acl_unregisters(synchronize=False)
+    _flush_pending_acl_unregisters(
+        synchronize=True, overlap_range=(registered_host_ptr, registered_nbytes)
+    )
+    for base, item in list(_PENDING_ACL_UNREGISTERS.items()):
+        if not _ranges_overlap(
+            base, item.registered_nbytes, registered_host_ptr, registered_nbytes
+        ):
+            continue
+        if (
+            item.fences
+            or not item.reclaimable
+            or not item.keepalives
+            or registered_host_ptr < base
+            or registered_host_ptr + registered_nbytes > base + item.registered_nbytes
+        ):
+            raise RuntimeError("ACL host registration overlaps a pending release")
+        # Only an explicit release with live storage can safely reuse a mapping.
+        del _PENDING_ACL_UNREGISTERS[base]
+        _OWNED_ACL_REFS[base] = [0, item.registered_nbytes, item.base_dev_ptr]
+
+    covering = _find_covering_owned_acl_unlocked(registered_host_ptr, registered_nbytes)
+    if covering is not None:
+        base, info = covering
+        info[0] += 1
+        return HostMemoryMapping(
+            device_ptr=info[2] + (host_ptr - base),
+            registered_host_ptr=base,
+            owned=True,
+            kind="acl",
+        )
+    if any(
+        _ranges_overlap(base, info[1], registered_host_ptr, registered_nbytes)
+        for base, info in _OWNED_ACL_REFS.items()
+    ):
+        raise RuntimeError("ACL host registration partially overlaps an owned range")
+
     try:
         acl_rt = _load_acl_rt()
 
@@ -275,6 +531,7 @@ def _register_acl_host_block(host_ptr: int, nbytes: int) -> Optional[HostMemoryM
         registered_host_ptr,
         dev_ptr,
     )
+    _OWNED_ACL_REFS[registered_host_ptr] = [1, registered_nbytes, int(dev_ptr)]
     return HostMemoryMapping(
         device_ptr=int(dev_ptr) + offset,
         registered_host_ptr=registered_host_ptr,
@@ -300,17 +557,60 @@ def register_acl_host_memory(tensor: torch.Tensor) -> HostMemoryMapping:
     if nbytes <= 0:
         raise RuntimeError("register_acl_host_memory: tensor must be non-empty")
 
-    mapping = _register_acl_host_block(host_ptr, nbytes)
-    if mapping is None:
-        raise RuntimeError(
-            f"aclrtHostRegister failed for {hex(host_ptr)} ({nbytes} bytes); "
-            "host memory is not device-mapped and transfers would read "
-            "stale data"
+    with _LOCK:
+        mapping = _register_acl_host_block(host_ptr, nbytes)
+        if mapping is None:
+            raise RuntimeError(
+                f"aclrtHostRegister failed for {hex(host_ptr)} ({nbytes} bytes); "
+                "host memory is not device-mapped and transfers would read "
+                "stale data"
+            )
+        entry = _AclRegistration(
+            host_ptr=host_ptr,
+            nbytes=nbytes,
+            mapping=mapping,
         )
-    # Interior views resolve against the tensor base pointer through the
-    # table, so store the tensor range, not the page-aligned range.
-    _G_MAPPINGS.append((host_ptr, nbytes, mapping))
+        storage = tensor.untyped_storage()
+        try:
+            entry.storage_ref = weakref.ref(storage)
+            entry.finalizer = weakref.finalize(
+                storage, _on_acl_storage_finalized, entry
+            )
+        except TypeError:
+            entry.finalizer = weakref.finalize(tensor, _on_acl_storage_finalized, entry)
+        # Interior views resolve against the tensor base pointer through the
+        # table, so store the tensor range, not the page-aligned range.
+        _G_MAPPINGS.append((host_ptr, nbytes, mapping))
+        _ACL_REGISTRATIONS[id(mapping)] = entry
     return mapping
+
+
+def unregister_acl_host_memory(tensor: torch.Tensor) -> bool:
+    """Unregister a previously ACL-registered CPU tensor and drop its mapping.
+
+    Safe to call on interior views (no-op), borrowed mappings (drops the table
+    entry without calling aclrtHostUnregister), or already-unregistered tensors.
+    If an async NPU transfer is still in flight or aclrtHostUnregister fails,
+    the underlying storage is kept alive until unregistration completes.
+    """
+    if not tensor.is_cpu:
+        return False
+    host_ptr = tensor.data_ptr()
+    nbytes = tensor.numel() * tensor.element_size()
+    storage = tensor.untyped_storage()
+    target_entry: Optional[_AclRegistration] = None
+    with _LOCK:
+        for entry in reversed(_ACL_REGISTRATIONS.values()):
+            if entry.active and entry.host_ptr == host_ptr and entry.nbytes == nbytes:
+                target_entry = entry
+                break
+    if target_entry is None:
+        _flush_pending_acl_unregisters(synchronize=False)
+        return False
+    _flush_pending_acl_unregisters(synchronize=False)
+    return _release_acl_entry(
+        target_entry, storage_keepalive=storage, synchronize=False
+    )
 
 
 def lookup_host_dva(tensor: torch.Tensor) -> int:
@@ -321,9 +621,10 @@ def lookup_host_dva(tensor: torch.Tensor) -> int:
     memory (e.g. resolve through ``get_dva`` on the Offload instance).
     """
     host_ptr = tensor.data_ptr() if tensor.is_cpu else 0
-    mapping, reg_ptr = _lookup_mapping(host_ptr)
+    mapping, reg_ptr, acl_entry = _lookup_mapping_entry(host_ptr)
     if mapping is None:
         return 0
+    _record_used_stream(acl_entry)
     return int(mapping.device_ptr + (host_ptr - reg_ptr))
 
 
@@ -345,39 +646,40 @@ def resolve_host_dva(tensor: torch.Tensor) -> int:
     return dva
 
 
+def _cleanup_acl_mappings(*, synchronize: bool = True) -> None:
+    """Unregister all active and pending owned ACL mappings."""
+    with _LOCK:
+        entries = [e for e in _ACL_REGISTRATIONS.values() if e.active]
+    for entry in entries:
+        storage = entry.storage_ref() if entry.storage_ref is not None else None
+        _release_acl_entry(entry, storage_keepalive=storage, synchronize=synchronize)
+    _flush_pending_acl_unregisters(synchronize=synchronize)
+
+
 def uninitialize_host_memory() -> None:
     """Release every owned mapping and invalidate the mapping table."""
     global _MF_POOL
-    acl_mappings = [mapping for _, _, mapping in _G_MAPPINGS if mapping.kind == "acl"]
-    if acl_mappings:
-        try:
-            acl_rt = _load_acl_rt()
-        except Exception as exc:  # depends on the CANN install
-            logger.warning("aclrtHostUnregister unavailable: %s", exc)
-            acl_rt = None
-        if acl_rt is not None:
-            for mapping in acl_mappings:
-                # Borrowed mappings (e.g. torch_npu pinned-memory allocator
-                # registrations) are left untouched; only owned ones go.
-                if not mapping.owned:
-                    continue
-                try:
-                    ret = acl_rt.host_unregister(mapping.registered_host_ptr)
-                except Exception as exc:  # depends on the CANN install
-                    logger.warning("aclrtHostUnregister unavailable: %s", exc)
-                    continue
-                if ret != 0:
-                    logger.warning(
-                        "aclrtHostUnregister failed for %#x: ret=%s",
-                        mapping.registered_host_ptr,
-                        ret,
-                    )
-    has_mf = any(mapping.kind == "memfabric" for _, _, mapping in _G_MAPPINGS)
+    _cleanup_acl_mappings(synchronize=True)
+    with _LOCK:
+        has_mf = any(mapping.kind == "memfabric" for _, _, mapping in _G_MAPPINGS)
     try:
         if has_mf:
             _uninitialize_memfabric()
     finally:
-        _G_MAPPINGS.clear()
-        # Drop the published pool so a later register/lookup cannot reach a
-        # stale, uninitialized Offload instance.
-        _MF_POOL = None
+        with _LOCK:
+            _G_MAPPINGS.clear()
+            _ACL_REGISTRATIONS.clear()
+            # Drop the published pool so a later register/lookup cannot reach a
+            # stale, uninitialized Offload instance.
+            _MF_POOL = None
+
+
+def _atexit_cleanup() -> None:
+    try:
+        if _ACL_REGISTRATIONS or _PENDING_ACL_UNREGISTERS:
+            _cleanup_acl_mappings(synchronize=True)
+    except Exception:
+        pass
+
+
+atexit.register(_atexit_cleanup)
