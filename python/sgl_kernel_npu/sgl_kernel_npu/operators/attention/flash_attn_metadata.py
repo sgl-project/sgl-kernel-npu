@@ -21,6 +21,7 @@ _cann_fn = None
 )
 def _cann_impl(*args, **kwargs):
     global _cann_fn
+    # TODO: Add support for CANN 9.3 in a follow-up.
     version = detect_cann_version()
     if not version.startswith("9.2."):
         raise RuntimeError(

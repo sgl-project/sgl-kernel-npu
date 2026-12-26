@@ -12,9 +12,10 @@ pytest.importorskip("torch_npu")
 from sgl_kernel_npu.operators.attention import flash_attn, flash_attn_metadata
 from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+from sgl_kernel_npu.operators.utils.registry import list_impls
 
 from tests.python.utils.accuracy import check_accuracy
-from tests.python.utils.common import get_skip_acc_check, make_executor
+from tests.python.utils.common import get_skip_acc_check, get_test_impls, make_executor
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -112,7 +113,11 @@ def test_flash_attn(
         "layout_out": "TND",
     }
     metadata_args = (num_heads_q, num_heads_kv, head_dim)
-    metadata = flash_attn_metadata(*metadata_args, **attributes)
+    selected_impl, _ = get_test_impls()
+    metadata_impl = (
+        selected_impl if selected_impl in list_impls(flash_attn_metadata) else "auto"
+    )
+    metadata = flash_attn_metadata(*metadata_args, impl=metadata_impl, **attributes)
     kwargs = dict(
         block_table=table.to(device),
         attn_mask=(
@@ -143,7 +148,10 @@ def test_flash_attn(
         direct_metadata = upstream.flash_attn_metadata(*metadata_args, **attributes)
         expected = upstream.flash_attn(*args, metadata=direct_metadata, **kwargs)
         for impl in ("auto", "cann_ops_transformer"):
-            actual = flash_attn(*args, metadata=metadata, impl=impl, **kwargs)
+            actual_metadata = flash_attn_metadata(
+                *metadata_args, impl=impl, **attributes
+            )
+            actual = flash_attn(*args, metadata=actual_metadata, impl=impl, **kwargs)
             torch.testing.assert_close(actual, expected, rtol=0, atol=0)
             if not return_lse:
                 torch.testing.assert_close(
@@ -159,7 +167,7 @@ def test_flash_attn(
         flash_attn_metadata,
         args=metadata_args,
         kwargs=attributes,
-        impl="auto",
+        impl=metadata_impl,
         impl_ref="direct_cann_consumer",
         accuracy_checked=checked,
     )
