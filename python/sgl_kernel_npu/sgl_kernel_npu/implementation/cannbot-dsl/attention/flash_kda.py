@@ -7,7 +7,6 @@ from ...._third_party.sgl_ops_transformer.ops.attention.flash_kda.op_dsl.arch35 
     flash_kda as dsl,
 )
 
-
 # Registry callers can omit defaults supplied by the public API.
 _LAUNCH_OPTIONS = frozenset(
     {
