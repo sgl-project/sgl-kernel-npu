@@ -127,7 +127,7 @@ jobs:
 
       # MegaMoE PR #65 plus 28/32-core dispatch for MegaMHC and V4.1 projections.
       - name: Checkout DeepGEMM-Ascend
-        if: matrix.npu_hardware == '950' && matrix.cann_version == '9.3.0'
+        if: matrix.npu_hardware == '950'
         uses: actions/checkout@v6
         with:
           repository: AkiYangDev/DeepGEMM-Ascend
@@ -137,7 +137,7 @@ jobs:
           persist-credentials: false
 
       - name: Build and verify standalone DeepGEMM wheel
-        if: matrix.npu_hardware == '950' && matrix.cann_version == '9.3.0'
+        if: matrix.npu_hardware == '950'
         run: |
           set -eo pipefail
           apt-get install -y libdw-dev

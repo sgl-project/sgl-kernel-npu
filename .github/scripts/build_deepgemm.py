@@ -1,4 +1,4 @@
-"""Build the complete pinned DeepGEMM-Ascend package for SGLang without either setup.py."""
+"""Build the pinned DeepGEMM-Ascend wheel without invoking either setup.py."""
 
 import ast
 import os
@@ -15,8 +15,25 @@ from setuptools import Distribution, Extension, find_packages
 from torch.utils.cpp_extension import include_paths
 
 
+def omit_syrk(csrc, package):
+    # CANN 9.2 has neither the SYRK header nor the runtime symbols. Work on
+    # staged files so the stub generator and compiler see the same bindings.
+    header = csrc / "apis/aclnn.hpp"
+    code = header.read_text()
+    start = code.index("static void batched_syrk(")
+    end = code.index("\n}\n", start) + len("\n}\n")
+    header.write_text(
+        "".join(
+            line
+            for line in (code[:start] + code[end:]).splitlines(keepends=True)
+            if "aclnn_gemm_syrk.h" not in line and 'm.def("batched_syrk"' not in line
+        )
+    )
+    init = package / "__init__.py"
+    init.write_text(init.read_text().replace("batched_syrk, ", ""))
+
+
 def stage_package(source, revision):
-    # Use the same Python modules, bindings and JIT headers as the full source build.
     sys.path.insert(0, str(source))
     from scripts.generate_pyi import generate_pyi_file
 
@@ -24,7 +41,14 @@ def stage_package(source, revision):
     shutil.copytree(
         source / package, package, ignore=shutil.ignore_patterns("__pycache__")
     )
-    generate_pyi_file("_C", source / "csrc/apis", package)
+    csrc = source / "csrc"
+    variant = "full"
+    cann = Path(os.environ["ASCEND_HOME_PATH"])
+    if not (cann / "include/aclnnop/aclnn_gemm_syrk.h").is_file():
+        csrc = shutil.copytree(csrc, Path.cwd() / "csrc")
+        omit_syrk(csrc, package)
+        variant = "cann92.nosyrk"
+    generate_pyi_file("_C", csrc / "apis", package)
     init = (package / "__init__.py").read_text()
     # Separate wheels and DeepJIT caches built against different PyTorch releases.
     upstream_version = next(
@@ -32,7 +56,7 @@ def stage_package(source, revision):
     )
     version = ast.literal_eval(upstream_version.split("=", 1)[1].strip())
     torch_version = torch.__version__.split("+", 1)[0]
-    version = f"{version}+sgl.{revision[:12]}.torch{torch_version}.full"
+    version = f"{version}+sgl.{revision[:12]}.torch{torch_version}.{variant}"
     (package / "__init__.py").write_text(
         init.replace(upstream_version, f'__version__ = "{version}"', 1)
     )
@@ -42,7 +66,7 @@ def stage_package(source, revision):
         "magic_enum": source / "third-party/magic_enum",
     }.items():
         shutil.copy2(repo / "LICENSE", package / f"LICENSE-{name}")
-    return version
+    return version, csrc
 
 
 def stage_deep_jit(source):
@@ -60,13 +84,13 @@ def stage_deep_jit(source):
     return [str(overlay), str(include)]
 
 
-def extension(source):
+def extension(source, csrc):
     cann = Path(os.environ["ASCEND_HOME_PATH"])
     npu = Path(find_spec("torch_npu").origin).parent
     torch_lib = Path(torch.__file__).parent / "lib"
     return Extension(
         "deep_gemm._C",
-        sources=[str(source / "csrc/python_api.cpp")],
+        sources=[str(csrc / "python_api.cpp")],
         include_dirs=[
             str(cann / "include"),
             str(npu / "include"),
@@ -113,7 +137,7 @@ def build(source, output):
         ["git", "-C", source, "rev-parse", "HEAD"], text=True
     ).strip()
     print(f"Building DeepGEMM-Ascend at {revision}", flush=True)
-    version = stage_package(source, revision)
+    version, csrc = stage_package(source, revision)
     dist = Distribution(
         {
             "script_name": __file__,
@@ -122,7 +146,7 @@ def build(source, output):
             "packages": find_packages(include=["deep_gemm", "deep_gemm.*"]),
             "install_requires": ["tilelang"],
             "package_data": {"deep_gemm": ["_C.pyi", "LICENSE-*", "include/**/*"]},
-            "ext_modules": [extension(source)],
+            "ext_modules": [extension(source, csrc)],
         }
     )
     dist.get_command_obj("bdist_wheel").dist_dir = str(output)

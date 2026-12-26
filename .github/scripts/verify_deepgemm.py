@@ -1,6 +1,7 @@
 """Check the installed DeepGEMM wheel on a release runner without an NPU."""
 
 import inspect
+import os
 import platform
 import subprocess
 import sys
@@ -31,7 +32,14 @@ def verify_install(source, target):
     assert Path(dg._C.__file__).parent == package
     assert dg.__version__ == version("sgl-deepgemm-ascend")
     torch_version = torch.__version__.split("+", 1)[0]
-    assert dg.__version__.endswith(f".torch{torch_version}.full")
+    has_syrk = os.environ["CANN_VERSION"] != "9.2.0"
+    variant = "full" if has_syrk else "cann92.nosyrk"
+    assert dg.__version__.endswith(f".torch{torch_version}.{variant}")
+    stubs = (package / "_C.pyi").read_text()
+    for name, expected in (("batched_syrk", has_syrk), ("batched_symm", True)):
+        assert hasattr(dg._C, name) == expected, name
+        assert hasattr(dg, name) == expected, name
+        assert (f"def {name}(" in stubs) == expected, name
     verify_headers(source, package)
 
     for op in (

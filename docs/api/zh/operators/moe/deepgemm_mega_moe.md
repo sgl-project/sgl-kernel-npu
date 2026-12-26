@@ -21,9 +21,14 @@ sgl_kernel_npu.operators.moe.deepgemm_mega_moe(y, l1_weights, l2_weights, sym_bu
 
 ## deep_gemm
 
-独立 wheel 提供上游的完整 `deep_gemm` 接口，包括 MegaMoE、MegaMHC、MegaGate、GEMM、Einsum、分页 MQA 和实验投影。本文的两个封装只负责 MegaMoE。使用带 `.full` 后缀的构建，安装与 Ascend 匹配的 TileLang（CI 使用 `tilelang==0.1.15`）。
+默认的 `auto` 会选择 `deep_gemm`。请从匹配 CANN 版本和 CPU 架构的 Ascend 950 发布压缩包中安装独立的 `sgl-deepgemm-ascend` wheel。同一环境中只安装一个提供 `deep_gemm` 的包。以下两种构建均配套 PyTorch 2.13.0 和 TileLang 0.1.15。
 
-`auto` 选择 `deep_gemm`。下方示例使用独立的 `sgl-deepgemm-ascend` wheel。请按容器内的 PyTorch 版本选择对应后缀。例如，`torch==2.13.0+cpu` 对应 `.torch2.13.0.full`。同一环境中只安装一个提供 `deep_gemm` 的包。
+| CANN | wheel 版本后缀 | 算子范围 |
+| --- | --- | --- |
+| 9.2.0 | `.torch2.13.0.cann92.nosyrk` | 仅移除 `batched_syrk` |
+| 9.3.0.P250 | `.torch2.13.0.full` | 完整接口 |
+
+即使只调用 MegaMoE，完整包也会在导入时加载 `aclnnGemmSyrk`。CANN 9.2 缺少该符号。两个版本都包含 MegaMoE、MegaGate、MegaMHC、GEMM、Einsum、分页 MQA 和实验投影。本文的两个封装只负责 MegaMoE。
 
 ## deep_gemm_pod
 

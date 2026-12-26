@@ -21,9 +21,14 @@ sgl_kernel_npu.operators.moe.deepgemm_mega_moe(y, l1_weights, l2_weights, sym_bu
 
 ## deep_gemm
 
-The standalone wheel ships the full upstream `deep_gemm` API, including MegaMoE, MegaMHC, MegaGate, GEMM, einsum, paged MQA and experimental projections. The two wrappers on this page cover MegaMoE. Choose a build ending in `.full` and install an Ascend-compatible TileLang (CI uses `tilelang==0.1.15`).
+The default `auto` selects `deep_gemm`. Install the standalone `sgl-deepgemm-ascend` wheel from the Ascend 950 ZIP matching your CANN version and CPU architecture. Use only one package that provides `deep_gemm`. Both builds below use PyTorch 2.13.0 and TileLang 0.1.15.
 
-`auto` selects `deep_gemm`. The example below uses the standalone `sgl-deepgemm-ascend` wheel. Match its PyTorch suffix to the runtime in your container. For example, `.torch2.13.0.full` matches `torch==2.13.0+cpu`. Only one installed distribution should provide `deep_gemm`.
+| CANN | Wheel version suffix | Available operators |
+| --- | --- | --- |
+| 9.2.0 | `.torch2.13.0.cann92.nosyrk` | All bindings except `batched_syrk` |
+| 9.3.0.P250 | `.torch2.13.0.full` | All bindings |
+
+The full wheel requires `aclnnGemmSyrk` at import time, even when calling only MegaMoE. CANN 9.2 lacks this symbol. Both builds include MegaMoE, MegaGate, MegaMHC, GEMM, einsum, paged MQA and experimental projections. The two wrappers on this page cover MegaMoE.
 
 ## deep_gemm_pod
 
