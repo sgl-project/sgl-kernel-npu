@@ -38,7 +38,13 @@ public:
         gc.SetGlobalBuffer((__gm__ int32_t *)c);
         GlobalTensor<int64_t> rq;
         rq.SetGlobalBuffer((__gm__ int64_t *)req);
-        tableOffset = static_cast<uint64_t>(rq.GetValue(0)) * tiling.tableStride;
+        const uint64_t request = static_cast<uint64_t>(rq.GetValue(0));
+        if (request > tiling.maxTableRow) {
+            length = 0;
+            tableOffset = 0;
+        } else {
+            tableOffset = request * tiling.tableStride;
+        }
     }
     __aicore__ inline bool IsLinear(LocalTensor<int32_t> data, int32_t first, uint32_t n)
     {
@@ -116,7 +122,7 @@ public:
             SetFlag<HardEvent::MTE2_S>(0);
             WaitFlag<HardEvent::MTE2_S>(0);
             for (uint32_t sub = 0; sub < queries;) {
-                const bool shared16 = cc.GetValue(1) != 0;
+                const bool shared16 = sub == 0 && queries == 16 && cc.GetValue(1) != 0;
                 const bool shared8 = sub % 8 == 0 && sub + 7 < queries && cc.GetValue(2 + sub / 8) != 0;
                 const bool shared4 = sub % 4 == 0 && sub + 3 < queries && cc.GetValue(4 + sub / 4) != 0;
                 const bool shared2 = sub % 2 == 0 && sub + 1 < queries && cc.GetValue(8 + sub / 2) != 0;

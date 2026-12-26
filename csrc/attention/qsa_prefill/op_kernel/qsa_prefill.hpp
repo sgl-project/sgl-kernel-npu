@@ -164,8 +164,8 @@ public:
             uint32_t qToken = taskIdx / kvHeads_;
             uint32_t kvHeadIdx = taskIdx % kvHeads_;
             uint32_t originalRow = qToken * 16;
-            bool shared16 = gSelectNumIdx.GetValue(originalRow * 16 + 1) != 0;
             uint32_t queries = min(static_cast<uint32_t>(16), maxQSeqlen_ - originalRow);
+            const bool shared16 = queries == 16 && gSelectNumIdx.GetValue(originalRow * 16 + 1) != 0;
             uint32_t step = 1;
             for (uint32_t sub = 0; sub < queries; sub += step) {
                 bool shared8 =

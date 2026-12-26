@@ -6,7 +6,11 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("torch_npu")
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
-from tests.python.utils.common import require_distinct_impls, require_test_impl
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    require_distinct_impls,
+    require_test_impl,
+)
 from tests.python.utils.performance import check_performance
 
 # Production-like prefill chunks selected for performance collection. The
@@ -324,6 +328,8 @@ def test_qsa_prefill_queued_multi_launch(shapes, impl_pair):
     """
     from sgl_kernel_npu.operators.attention import qsa_prefill
 
+    if get_skip_acc_check() is True:
+        pytest.skip("Accuracy checks disabled")
     impl, impl_ref = impl_pair
     require_distinct_impls(qsa_prefill, impl, impl_ref)
     calls = []
@@ -372,6 +378,8 @@ def test_qsa_prefill_graph_replay(shape, replay_mode, impl_pair):
     """
     from sgl_kernel_npu.operators.attention import qsa_prefill
 
+    if get_skip_acc_check() is True:
+        pytest.skip("Accuracy checks disabled")
     impl, impl_ref = impl_pair
     require_distinct_impls(qsa_prefill, impl, impl_ref)
     length = 257
@@ -423,6 +431,8 @@ def test_qsa_prefill_shards_reconstruct_global_attention(global_heads, tp, impl_
     """
     from sgl_kernel_npu.operators.attention import qsa_prefill
 
+    if get_skip_acc_check() is True:
+        pytest.skip("Accuracy checks disabled")
     impl, impl_ref = impl_pair
     require_distinct_impls(qsa_prefill, impl, impl_ref)
     rows, length = 17, 257

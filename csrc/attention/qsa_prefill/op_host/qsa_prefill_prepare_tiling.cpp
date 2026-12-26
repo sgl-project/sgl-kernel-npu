@@ -83,6 +83,9 @@ ge::graphStatus TilingQsaPrefillPrepare(gert::TilingContext *context)
     tilingData.cap = static_cast<uint32_t>(capacity);
     tilingData.outWidth = static_cast<uint32_t>(kOutWidth);
     tilingData.reserved = 0;
+    // The adapter flattens the padded table. Bound the full read before multiplying by stride.
+    tilingData.maxTableRow =
+        tableStride == 0 ? std::numeric_limits<int64_t>::max() : (t.GetDim(0) - length) / tableStride;
 
     auto *raw = context->GetRawTilingData();
     auto *workspace = context->GetWorkspaceSizes(1);

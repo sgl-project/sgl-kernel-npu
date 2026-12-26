@@ -30,7 +30,7 @@ TAIL_MERGE_GRID = 256
 def _pack(
     Q, B, C, QQ, R, H: tl.constexpr, KV: tl.constexpr, WRITE_Q: tl.constexpr = True
 ):
-    p = tl.program_id(0)
+    p = tl.program_id(0).to(tl.int64)
     kv = tl.program_id(1)
     part = tl.program_id(2)
     if WRITE_Q:
@@ -119,6 +119,7 @@ def _tail_merge(
     H: tl.constexpr,
     KV: tl.constexpr,
     GROUP_P2: tl.constexpr,
+    TABLE_ROWS,
 ):
     kv = tl.program_id(1)
     d = tl.arange(0, 256)
@@ -133,16 +134,19 @@ def _tail_merge(
     h = tl.arange(0, GROUP_P2)
     valid_head = h < group
     req = tl.load(REQ).to(tl.int64)
-    for row in range(tl.program_id(0), R, GRID):
+    valid_req = (req >= 0) & (req < TABLE_ROWS)
+    req = tl.where(valid_req, req, 0)
+    for i in range(tl.program_id(0), R, GRID):
+        row = i.to(tl.int64)
         head = kv * group + h
         visible = BASE + row.to(tl.int32) + 1
         rem = ((visible % 4) + 4) % 4
         pos = visible - rem + t
-        valid = (t < rem) & (pos >= 0) & (pos < LENGTH)
+        valid = valid_req & (t < rem) & (pos >= 0) & (pos < LENGTH)
         safe_pos = tl.where(valid, pos, 0)
         slot = tl.load(T + req * STRIDE + safe_pos, valid, other=-1)
         valid = valid & (slot >= 0) & (slot < CAP)
-        slot = tl.where(valid, slot, 0)
+        slot = tl.where(valid, slot, 0).to(tl.int64)
         q = tl.load(
             Q + (row * H + head[:, None]) * 256 + d[None, :],
             valid_head[:, None],
@@ -241,6 +245,7 @@ def merge_causal_tail(
         q.shape[1],
         k.shape[1],
         triton.next_power_of_2(q.shape[1] // k.shape[1]),
+        request_table.shape[0],
         enable_fp_fusion=False,
     )
     return out

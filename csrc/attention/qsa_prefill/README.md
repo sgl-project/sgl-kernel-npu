@@ -57,8 +57,8 @@ produced by that implementation, not hand-written run descriptors.
 6. Keep `PRE_LAUNCH=2` with three GM workspace stages and the existing CrossCore
    pipeline.
 7. Both operators launch through CANN's generated ACLNN interfaces via
-   `OpCommand::RunOpApi`, with `record_stream` and captured tensor/descriptor
-   lifetimes protecting asynchronous launches and NPU graph replay.
+   `OpCommand::RunOpApi`. The launch callbacks capture tensors and ACL
+   descriptors to keep them alive through command submission.
 
 The QSA policies are distinct specializations of shared attention
 infrastructure in `csrc/attention/sparse_attention_score/op_kernel`, so the
@@ -76,5 +76,5 @@ python3 -m pytest tests/python/operators/attention/test_qsa_prefill.py \
   --skip-acc-check=false --enable-perf=false -v -rs
 python3 -m pytest tests/python/operators/attention/test_qsa_prefill.py \
   -m "" --skip-acc-check=false --enable-perf=false -v -rs
-python3 benchmark/attention/bench_qsa_prefill.py --rows 128 4621 16384 --iterations 20
+python3 -m pytest tests/python/operators/attention/test_qsa_prefill.py -k 4621 -v
 ```

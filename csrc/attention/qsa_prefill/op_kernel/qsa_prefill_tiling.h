@@ -18,9 +18,10 @@ struct SglQsaPrefillPrepareTilingData {
     uint32_t cap;
     uint32_t outWidth;
     uint32_t reserved;
+    uint64_t maxTableRow;
 };
 
-static_assert(sizeof(SglQsaPrefillPrepareTilingData) == 32, "SglQsaPrefillPrepareTilingData layout mismatch");
+static_assert(sizeof(SglQsaPrefillPrepareTilingData) == 40, "SglQsaPrefillPrepareTilingData layout mismatch");
 
 struct SglQsaPrefillRunsTilingData {
     uint64_t mm1OutSize;

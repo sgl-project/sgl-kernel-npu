@@ -108,10 +108,6 @@ def _native_launch(q, k, v, blocks, request_table, request_row, length, base, sc
     and the physical run preparation are CANN/ACLNN Ascend C operators. No
     device-to-host metadata read happens here.
     """
-    if length == 0 or q.shape[0] == 0:
-        # Without visible tokens every row's output is zero, and no packed-Q
-        # write is queued against storage the caller may reuse.
-        return torch.zeros_like(q)
     pack_queries, merge_causal_tail = _pack_and_merge()
     packed, counts = pack_queries(q, blocks, k.shape[1])
     starts, runs, counts = torch.ops.npu.qsa_prefill_prepare(
@@ -134,6 +130,8 @@ def _native_launch(q, k, v, blocks, request_table, request_row, length, base, sc
     "attention.qsa_prefill", "ascendc", supported_generations={Generation.ARCH22}
 )
 def _ascendc_impl(q, k, v, blocks, request_table, request_row, length, base, scale):
+    if length == 0 or q.shape[0] == 0:
+        return torch.zeros_like(q)
     heads, kv_heads = q.shape[1], k.shape[1]
     if (heads, kv_heads) in NATIVE_HEAD_LAYOUTS:
         return _native_launch(
