@@ -74,7 +74,7 @@ floating 指 float16、bfloat16 或 float32；参与运算的 tensor 须与输�
 
 ## triton 后端
 
-保留 split_qkvgate_gemma_rmsnorm_rope_kernel。沿用原 wrapper 的限制，head_dim 必须为 2 的幂。每列处理一个 KV head 及对应 Q/gate 组；必选模型用例使用 D=256、R=64 的部分 RoPE。空 token 输入不启动 kernel。
+采用单遍持久化 Q/gate/K/V 融合 kernel（`split_qkvgate_gemma_rmsnorm_rope_kernel`），原生 dtype 直接分离写回 gate，并按 UB 预算自适应列分组或针对窄 TP 宽度启用多行持久化 kernel。沿用原 wrapper 的限制，`head_dim` 必须为 2 的幂；必选模型用例使用 D=256、R=64 的部分 RoPE。空 token 输入不启动 kernel。
 
 原 `sgl_kernel_npu.norm` 脚本保持不变；这里的输入检查属于迁移后的实现。
 

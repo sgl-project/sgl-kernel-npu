@@ -77,7 +77,7 @@ floating 指 float16、bfloat16 或 float32；参与运算的 tensor 须与输�
 
 ## triton 后端
 
-保留 split_qkv_rmsnorm_rope_kernel 及按 KV head 划分的列 grid。Q/K 归一化与 RoPE 使用 FP32，在写输出时转换 dtype，不增加中间激活类型转换。空 token 输入不启动 kernel。
+采用单遍持久化 Q/K/V 融合 kernel，并按 UB 预算自适应列分组（`split_qkv_rmsnorm_rope_kernel`）或针对窄 TP 宽度的 NeoX 场景启用多行持久化 kernel。Q/K 归一化与 RoPE 使用 FP32，在写输出时转换 dtype，不增加中间激活类型转换。空 token 输入不启动 kernel。
 
 原 `sgl_kernel_npu.norm` 脚本保持不变；这里的输入检查属于迁移后的实现。
 

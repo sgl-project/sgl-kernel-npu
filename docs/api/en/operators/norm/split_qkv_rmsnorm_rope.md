@@ -78,7 +78,7 @@ No input tensor, weight or bias is modified. Each backend validates metadata wit
 
 ## triton backend
 
-Retains split_qkv_rmsnorm_rope_kernel and its per-KV-head column grid. Q/K normalization and RoPE are FP32; casts occur at output storage. No intermediate activation cast is added. Empty token batches avoid a launch.
+Uses a single-pass persistent Q/K/V kernel with UB-safe adaptive column grouping (`split_qkv_rmsnorm_rope_kernel`) and a multi-row persistent kernel for narrow NeoX TP layouts. Q/K normalization and RoPE are FP32; casts occur at output storage. No intermediate activation cast is added. Empty token batches avoid a launch.
 
 The original script under `sgl_kernel_npu.norm` is unchanged. The checks documented here belong to the migrated implementation.
 
