@@ -281,3 +281,5 @@ installation steps; see
 | [lp_post](operators/moe/lplb/lp_post.md) | `triton`, `torch_native` |
 | [solve_ipm](operators/moe/lplb/solve_ipm.md) | `triton`, `triton_cann920`, `torch_native` |
 | [dispatch_probability](operators/moe/lplb/dispatch_probability.md) | `triton`, `triton_cann920`, `torch_native` |
+| [engram_gate_fwd](operators/engram/engram_gate_fwd.md) | `tilelang`, `torch_native` |
+| [fused_weight](operators/engram/fused_weight.md) | `tilelang`, `torch_native` |

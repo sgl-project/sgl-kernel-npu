@@ -13,6 +13,7 @@ case "$TEST_GROUP" in
     mamba) TEST_DIRS=("$TEST_ROOT/operators/mamba") ;;
     moe) TEST_DIRS=("$TEST_ROOT/operators/moe") ;;
     embedding) TEST_DIRS=("$TEST_ROOT/operators/embedding") ;;
+    engram) TEST_DIRS=("$TEST_ROOT/operators/engram") ;;
     data_move) TEST_DIRS=("$TEST_ROOT/operators/data_move") ;;
     activation) TEST_DIRS=("$TEST_ROOT/operators/activation") ;;
     diffusion)          TEST_DIRS=("$TEST_ROOT/operators/diffusion") ;;

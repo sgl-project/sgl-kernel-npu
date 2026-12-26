@@ -63,6 +63,7 @@ jobs:
       mamba: ${{ steps.select.outputs.mamba }}
       moe: ${{ steps.select.outputs.moe }}
       embedding: ${{ steps.select.outputs.embedding }}
+      engram: ${{ steps.select.outputs.engram }}
       data_move: ${{ steps.select.outputs.data_move }}
       activation: ${{ steps.select.outputs.activation }}
       diffusion: ${{ steps.select.outputs.diffusion }}
@@ -104,6 +105,7 @@ jobs:
               "mamba": "tests/python/operators/mamba/",
               "moe": "tests/python/operators/moe/",
               "embedding": "tests/python/operators/embedding/",
+              "engram": "tests/python/operators/engram/",
               "data_move": "tests/python/operators/data_move/",
               "activation": "tests/python/operators/activation/",
               "diffusion": "tests/python/operators/diffusion/",
@@ -489,6 +491,21 @@ jobs:
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
 
+  test-engram-ops:
+    needs: [get-changed-files, build-kernel-wheel]
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.engram == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        npu_hardware: [a3, '950']
+        cann_version: *cann_versions
+    uses: ./.github/workflows/pr-test-kernel-group.yml
+    with:
+      group: engram
+      cann_version: ${{ matrix.cann_version }}
+      npu_hardware: ${{ matrix.npu_hardware }}
+      timeout_minutes: 240
+
   test-matmul-ops:
     needs: [get-changed-files, build-kernel-wheel]
     if: ${{ !cancelled() && needs.get-changed-files.outputs.matmul == 'true' }}
@@ -559,6 +576,7 @@ jobs:
       - test-moe-ops
       - test-matmul-ops
       - test-embedding-ops
+      - test-engram-ops
       - test-data_move-ops
       - test-activation-ops
       - test-diffusion-ops
