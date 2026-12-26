@@ -53,13 +53,21 @@ def _argmax_prob_kernel(
             )
             chunk_max = tl.max(x, axis=0)
             new_m = tl.maximum(m, chunk_max)
-            s = s * tl.exp(m - new_m) + tl.sum(tl.exp(x - new_m), axis=0)
+            # A chunk that is entirely -inf (grammar / top-k masking) leaves
+            # new_m at -inf, and (-inf) - (-inf) is NaN, which would poison s
+            # for every finite chunk after it. Compare against 0 there instead:
+            # exp(-inf) = 0 keeps the sum untouched, and the first finite chunk
+            # rescales it back onto the true recurrence.
+            safe_m = tl.where(new_m == float("-inf"), 0.0, new_m)
+            s = s * tl.exp(m - safe_m) + tl.sum(tl.exp(x - safe_m), axis=0)
             chunk_arg = tl.argmax(x, axis=0).to(tl.int64) + start
             # Strict >: a tie keeps the earlier index, matching torch.argmax.
             arg = tl.where(chunk_max > m, chunk_arg, arg)
             m = new_m
         tl.store(argmax_ptr + row, arg)
-        tl.store(prob_ptr + row, 1.0 / s)
+        # A row with no finite logit has s == 0; torch.softmax gives NaN there
+        # (0/0), not +inf.
+        tl.store(prob_ptr + row, tl.where(s > 0.0, 1.0 / s, float("nan")))
 
 
 @lru_cache(maxsize=1)
