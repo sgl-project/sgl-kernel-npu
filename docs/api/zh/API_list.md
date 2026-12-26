@@ -196,6 +196,13 @@
 | [sgemmc_expand](operators/lora/sgemmc_expand.md) | `ascendc`、`torch_native` |
 | [sgemmc_shrink](operators/lora/sgemmc_shrink.md) | `ascendc`、`torch_native` |
 | [flatten_patches](operators/multimodal/flatten_patches.md) | `torch_native` |
+| [split_qkv_rope](operators/multimodal/split_qkv_rope.md) | `triton`, `torch_native` |
+| [transpose_vision_groups](operators/multimodal/transpose_vision_groups.md) | `triton`, `torch_native` |
+| [packed_silu_mul](operators/multimodal/packed_silu_mul.md) | `triton`, `torch_native` |
+| [resample_rows_u8](operators/multimodal/resample_rows_u8.md) | `triton`, `torch_native` |
+| [add_residual_square](operators/multimodal/add_residual_square.md) | `triton`, `torch_native` |
+| [add_rmsnorm](operators/multimodal/add_rmsnorm.md) | `triton`, `torch_native` |
+| [rmsnorm_from_mean_square](operators/multimodal/rmsnorm_from_mean_square.md) | `triton`, `torch_native` |
 | [flash_decode_bnsd_with_topk_idx](operators/indexer/flash_decode_bnsd_with_topk_idx.md) | `triton`、`torch_native` |
 | [mega_moe](operators/moe/mega_moe.md) | `ascendc` (ARCH22), `cann_ops_transformer` |
 | [get_symm_buffer_for_mega_moe](operators/moe/get_symm_buffer_for_mega_moe.md) | `cann_ops_transformer` |
