@@ -121,7 +121,7 @@ def test_acl_interior_view_keeps_storage_alive_and_unregister_is_noop(fake_acl):
 
 
 def test_acl_duplicate_and_same_page_refcounting(fake_acl):
-    buf = torch.empty(mmap.PAGESIZE, dtype=torch.uint8, device="cpu")
+    buf = torch.frombuffer(mmap.mmap(-1, mmap.PAGESIZE), dtype=torch.uint8)
     t1 = buf[:256]
     t2 = buf[512:768]
     m1 = hm.register_acl_host_memory(t1)
@@ -172,28 +172,101 @@ def test_acl_gc_finalizer_runs_before_storage_munmap(fake_acl):
     del mm, t
     gc.collect()
     assert m.registered_host_ptr not in fake_acl.active
-    assert events[0] == "acl_unregister"
+    assert events == ["acl_unregister", "mm_collected"]
 
 
-def test_acl_async_inflight_event_defers_unregister_and_keeps_storage(fake_acl):
-    class _FakeEvent:
-        def __init__(self):
-            self.done = False
-            self.synced = False
+@pytest.fixture
+def busy_stream(monkeypatch):
+    class Stream:
+        done = False
+        synced = False
+        error = None
 
         def query(self):
+            if self.error == "query":
+                raise RuntimeError("query failed")
             return self.done
 
         def synchronize(self):
+            if self.error == "sync":
+                raise RuntimeError("sync failed")
             self.synced = True
             self.done = True
 
+        def record(self, stream):
+            assert stream is self
+
+        def Event(self):
+            return self
+
+    stream = Stream()
+    monkeypatch.setattr(hm, "_get_active_npu_stream", lambda: (stream, stream))
+    return stream
+
+
+def test_acl_shared_base_waits_for_first_stream(fake_acl, busy_stream, monkeypatch):
+    buf = torch.frombuffer(mmap.mmap(-1, mmap.PAGESIZE), dtype=torch.uint8)
+    a, b = buf[:64], buf[128:192]
+    base = hm.register_acl_host_memory(a).registered_host_ptr
+    hm.register_acl_host_memory(b)
+    hm.resolve_host_dva(a)
+    assert hm.unregister_acl_host_memory(a)
+    monkeypatch.setattr(hm, "_get_active_npu_stream", lambda: (None, None))
+    assert hm.unregister_acl_host_memory(b)
+    assert fake_acl.unregister_calls == []
+    busy_stream.done = True
+    hm._flush_pending_acl_unregisters()
+    assert fake_acl.unregister_calls == [base]
+
+
+@pytest.mark.parametrize("error", ["query", "sync"])
+def test_acl_failed_fence_blocks_reuse(fake_acl, busy_stream, error):
+    t = torch.frombuffer(mmap.mmap(-1, mmap.PAGESIZE), dtype=torch.uint8)
+    m = hm.register_acl_host_memory(t)
+    hm.resolve_host_dva(t)
+    busy_stream.error = error
+    assert hm.unregister_acl_host_memory(t)
+    with pytest.raises(RuntimeError, match="pending release"):
+        hm.register_acl_host_memory(t)
+    assert fake_acl.unregister_calls == []
+    busy_stream.error = None
+    assert hm.register_acl_host_memory(t).device_ptr != m.device_ptr
+
+
+def test_acl_gc_failure_blocks_stale_reclaim(fake_acl):
+    mm = mmap.mmap(-1, mmap.PAGESIZE)
+    t = torch.frombuffer(mm, dtype=torch.uint8)
+    m = hm.register_acl_host_memory(t)
+    fake_acl.fail_unregister_always.add(m.registered_host_ptr)
+    del t
+    gc.collect()
+    new = torch.frombuffer(mm, dtype=torch.uint8)
+    with pytest.raises(RuntimeError, match="pending release"):
+        hm.register_acl_host_memory(new)
+    fake_acl.fail_unregister_always.clear()
+    assert hm.register_acl_host_memory(new).device_ptr != m.device_ptr
+
+
+def test_acl_partial_overlap_rejected(fake_acl):
+    buf = torch.frombuffer(mmap.mmap(-1, 3 * mmap.PAGESIZE), dtype=torch.uint8)
+    mid = buf[mmap.PAGESIZE : 2 * mmap.PAGESIZE]
+    m = hm.register_acl_host_memory(mid)
+    for overlap in (buf, buf[mmap.PAGESIZE :], buf[: 2 * mmap.PAGESIZE]):
+        with pytest.raises(RuntimeError, match="partially overlaps"):
+            hm.register_acl_host_memory(overlap)
+    assert len(fake_acl.register_calls) == 1
+    assert hm.resolve_host_dva(mid) == m.device_ptr
+
+
+def test_acl_async_inflight_event_defers_unregister_and_keeps_storage(
+    fake_acl, busy_stream
+):
     t = torch.empty(4096, dtype=torch.uint8, device="cpu")
     storage_ref = weakref.ref(t.untyped_storage())
     m = hm.register_acl_host_memory(t)
 
-    ev = _FakeEvent()
-    hm._ACL_REGISTRATIONS[-1].inflight_events[1] = ev
+    ev = busy_stream
+    hm.resolve_host_dva(t)
 
     assert hm.unregister_acl_host_memory(t) is True
     del t
@@ -369,25 +442,13 @@ def test_acl_side_stream_async_deferral(fake_acl, monkeypatch):
     assert storage_ref() is None
 
 
-def test_acl_reregister_during_pending_or_failed_unregister(fake_acl):
-    class _FakeEvent:
-        def __init__(self):
-            self.done = False
-            self.synced = False
-
-        def query(self):
-            return self.done
-
-        def synchronize(self):
-            self.synced = True
-            self.done = True
-
+def test_acl_reregister_during_pending_or_failed_unregister(fake_acl, busy_stream):
     # (a) Pending async event: re-registering the same range syncs & unregisters first.
     mm = mmap.mmap(-1, mmap.PAGESIZE)
     t = torch.frombuffer(mm, dtype=torch.uint8, count=mmap.PAGESIZE)
     m1 = hm.register_acl_host_memory(t)
-    ev = _FakeEvent()
-    hm._ACL_REGISTRATIONS[-1].inflight_events[7] = ev
+    ev = busy_stream
+    hm.resolve_host_dva(t)
     assert hm.unregister_acl_host_memory(t) is True
     assert m1.registered_host_ptr in fake_acl.active
 
@@ -443,7 +504,6 @@ def test_acl_real_npu_reuse_coexist_and_reclaim():
     if not hasattr(torch, "npu") or not torch.npu.is_available():
         pytest.skip("NPU not available")
 
-    torch.npu.set_device(0)
     hm.uninitialize_host_memory()
     try:
         # Two pools active simultaneously; release A, B stays mapped.
