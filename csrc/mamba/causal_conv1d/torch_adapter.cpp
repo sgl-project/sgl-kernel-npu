@@ -67,12 +67,19 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
 
     TORCH_CHECK(x.is_contiguous(), "x must be contiguous");
     TORCH_CHECK(weight.is_contiguous(), "weight must be contiguous");
-    TORCH_CHECK(conv_states.is_contiguous(), "conv_states must be contiguous");
+    const bool stridedState = !conv_states.is_contiguous();
+    const int64_t slotSize = conv_states.size(1) * conv_states.size(2);
+    const int64_t slotStride = stridedState ? conv_states.stride(0) : slotSize;
+    TORCH_CHECK(
+        !stridedState || (run_mode == 0 && conv_states.stride(2) == 1 && conv_states.stride(1) == conv_states.size(2) &&
+                          slotStride >= slotSize && slotStride % 16 == 0),
+        "conv_states must be contiguous or have dense prefill slots with an aligned, non-overlapping stride");
 
     int64_t dim = (x.dim() == 2) ? x.size(1) : x.size(2);
     int64_t width = weight.size(0);
     TORCH_CHECK(weight.size(1) == dim, "weight.shape[1] must equal dim");
     TORCH_CHECK(conv_states.size(2) == dim, "conv_states.shape[2] must equal dim");
+    TORCH_CHECK(conv_states.size(1) >= width - 1, "conv_states must hold at least width - 1 rows");
     TORCH_CHECK(width >= 2 && width <= 4, "Only support width in [2,4]");
 
     int64_t inputMode = (x.dim() == 2) ? 0 : 1;
@@ -117,7 +124,9 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
     const auto aclDtype = dtype == at::kBFloat16 ? ACL_BF16 : ACL_FLOAT16;
     auto xDesc = sgl_cann::tensor_descriptor(x, aclDtype);
     auto weightDesc = sgl_cann::tensor_descriptor(weight, aclDtype);
-    auto stateDesc = sgl_cann::tensor_descriptor(conv_states, aclDtype);
+    // Keep the view's starting pointer. ACLNN must not repack the mutable state.
+    auto stateDesc = stridedState ? raw_pointer_descriptor(conv_states, aclDtype)
+                                  : sgl_cann::tensor_descriptor(conv_states, aclDtype);
     auto biasDesc = hasBias ? raw_pointer_descriptor(biasTensor, aclDtype) : std::shared_ptr<aclTensor>{};
     const auto indexDtype = useInt32Indices ? ACL_INT32 : ACL_INT64;
     auto queryDesc = hasQuery ? raw_pointer_descriptor(queryTensor, indexDtype) : std::shared_ptr<aclTensor>{};
@@ -129,7 +138,7 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
     aclOpExecutor *executor = nullptr;
     const auto status = queryWorkspace(xDesc.get(), weightDesc.get(), stateDesc.get(), biasDesc.get(), queryDesc.get(),
                                        cacheDesc.get(), initialDesc.get(), acceptedDesc.get(), activation_mode,
-                                       pad_slot_id, run_mode, yDesc.get(), &workspaceSize, &executor);
+                                       pad_slot_id, run_mode, slotStride, yDesc.get(), &workspaceSize, &executor);
     TORCH_CHECK(status == ACL_SUCCESS, "CausalConv1d workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(workspaceSize <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
                 "ACLNN workspace size exceeds the Tensor allocation limit");

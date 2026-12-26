@@ -48,7 +48,7 @@ y[t,d] = u[t,d]                              activation_mode == 0
 | --- | --- | --- |
 | `x` | `[T,D]` 或 `[B,L,D]` | 连续 BF16 或 FP16。 |
 | `weight` | `[K,D]` | 连续，dtype 与 `x` 相同；`K` 为 2、3 或 4。 |
-| `conv_states` | `[slots,S,D]` | 连续，dtype 与 `x` 相同；原地回写状态。 |
+| `conv_states` | `[slots,S,D]` | dtype 与 `x` 相同，原地回写。预填充布局见下文。 |
 | `bias` | `[D]` 或 `None` | 可选通道偏置，dtype 与 `x` 相同，默认 `None`。 |
 | `query_start_loc` | `[B+1]` 或 `None` | 拼接序列边界。2D 输入必填；3D 输入忽略。 |
 | `cache_indices` | `[B]` 或 `None` | 序列到缓存槽的映射；默认序列 `b` 使用槽 `b`。 |
@@ -84,7 +84,8 @@ Ascend C 后端会直接读取。其他输入沿用 int64 转换。
 
 ## ascendc 后端
 
-- 要求所有 Tensor 位于同一 NPU，`x`、`weight` 和 `conv_states` 连续。
+- 要求所有 Tensor 位于同一 NPU，`x` 和 `weight` 连续。
+- 预填充（`run_mode=0`）支持 `pool[:, -(K - 1):, :]` 等步长为 `[pitch, D, 1]` 的视图，pitch 不小于 S × D，且为 16 个元素的整数倍。每槽至少有 K − 1 行，仅更新选中槽位在视图内的前 K − 1 行。更新模式仍要求状态连续。
 - 可选 bias 和元数据按 dtype 转换后的物理连续区间读取，不按逻辑 stride 重排；
   调用方应提供容量充足的连续缓冲。
 
