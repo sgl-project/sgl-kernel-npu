@@ -1,5 +1,6 @@
 // Torch bridge for the independent RGDR CANN operator. Legacy direct launch is retained.
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_recurrent_gated_delta_rule.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
@@ -147,7 +148,7 @@ at::Tensor recurrent_gated_delta_rule(const at::Tensor &mix_qkv, const at::Tenso
         TORCH_CHECK(result == ACL_SUCCESS, "RGDR ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglRecurrentGatedDeltaRule", launch);
+    EXEC_OP_API_CMD("aclnnSglRecurrentGatedDeltaRule", launch);
     return out;
 }
 }  // namespace

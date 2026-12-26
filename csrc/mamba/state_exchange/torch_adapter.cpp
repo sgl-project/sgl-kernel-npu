@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_state_exchange.h"
 #include "op_kernel/state_exchange_tiling.h"
 
@@ -204,7 +205,7 @@ void state_exchange_submit(const at::Tensor &device_indices, const at::Tensor &h
         TORCH_CHECK(result == ACL_SUCCESS, "State exchange ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglStateExchange", launch);
+    EXEC_OP_API_CMD("aclnnSglStateExchange", launch);
 }
 
 }  // namespace

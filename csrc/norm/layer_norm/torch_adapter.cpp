@@ -6,6 +6,7 @@
 // tensor spans and rank-derived formats.
 
 #include "layer_norm.h"
+#include "../../utils/sgl_log.h"
 
 #include <ATen/ATen.h>
 #include <acl/acl.h>
@@ -41,6 +42,9 @@ sglang::norm::AclTensorPtr ToAclTensor(const at::Tensor &tensor)
     }
     const auto scalarType = tensor.scalar_type();
     const aclDataType aclType = kAtenToAclType[static_cast<int64_t>(scalarType)];
+    if (aclType == ACL_DT_UNDEFINED) {
+        SGL_LOG_ERROR("ConvertType: unsupported dtype %s", c10::toString(scalarType));
+    }
     TORCH_CHECK(aclType != ACL_DT_UNDEFINED, c10::toString(scalarType), " has not been supported");
     const auto itemSize = tensor.itemsize();
     TORCH_CHECK(itemSize != 0, "When ConvertType, tensor item size of cannot be zero.");

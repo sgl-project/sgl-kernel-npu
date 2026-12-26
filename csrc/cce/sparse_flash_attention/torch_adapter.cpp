@@ -4,6 +4,8 @@
 #ifdef SGL_CPP_CCE_SPARSE_FLASH_ATTENTION
 
 #include <ATen/ATen.h>
+
+#include "../../utils/torch_helper.h"
 #include <acl/acl.h>
 #include <c10/core/DeviceGuard.h>
 #include <cmath>
@@ -37,6 +39,10 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_npu(const 
                                                                           const at::Tensor &indices, double scale)
 {
     const auto device = query.device();
+    SGL_LOG_DEBUG("cce sparse_flash_attention entry: batch=%zd seq=%zd heads=%d",
+                  (ssize_t)(query.defined() ? query.size(0) : -1),
+                  (ssize_t)(query.defined() && query.dim() > 1 ? query.size(1) : -1),
+                  (int)(query.defined() && query.dim() > 2 ? query.size(2) : -1));
     TORCH_CHECK(device.type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
     TORCH_CHECK(query.dim() == 4 && query.size(0) >= 1 && query.size(1) > 0 && query.size(1) <= 8192,
                 "query must have shape [B,SQ,H,512], 1<=SQ<=8192");
@@ -68,6 +74,9 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_npu(const 
     const auto status = cce_launch_sfa(query.data_ptr(), queryRope.data_ptr(), latent.data_ptr(), keyRope.data_ptr(),
                                        indices.data_ptr(), output.data_ptr(), maximum.data_ptr(), sum.data_ptr(), heads,
                                        tokens, groups, stream);
+    if (status != ACL_SUCCESS) {
+        SGL_LOG_ERROR("CCE sparse_flash_attention launch failed: %ld", (long)status);
+    }
     TORCH_CHECK(status == ACL_SUCCESS, "sparse flash attention kernel launch failed: ", status);
     return {output, maximum, sum};
 }

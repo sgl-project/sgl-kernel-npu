@@ -1,4 +1,5 @@
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_swiglu_group_quant.h"
 #include <torch/library.h>
 #include <torch_npu/csrc/core/npu/NPUGraphsUtils.h>
@@ -135,7 +136,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> swiglu_group_quant(
         TORCH_CHECK(stream.stream() != nullptr, "swiglu_group_quant: failed to drain the host task queue");
         launch();
     } else {
-        at_npu::native::OpCommand::RunOpApi("aclnnSglSwigluGroupQuant", launch);
+        EXEC_OP_API_CMD("aclnnSglSwigluGroupQuant", launch);
     }
     return outputs;
 }

@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_add_example.h"
 #include <c10/core/DeviceGuard.h>
 #include <limits>
@@ -46,7 +47,7 @@ at::Tensor add_example(const at::Tensor &x1, const at::Tensor &x2)
         TORCH_CHECK(result == ACL_SUCCESS, "AddExample ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglAddExample", launch);
+    EXEC_OP_API_CMD("aclnnSglAddExample", launch);
     return y;
 }
 }  // namespace

@@ -1,4 +1,5 @@
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_assign_cache.h"
 #include <acl/acl_rt.h>
 #include <array>
@@ -76,7 +77,7 @@ bool assign_cache_op(at::Tensor dst, at::Tensor src, at::Tensor dst_start, at::T
         TORCH_CHECK(result == ACL_SUCCESS, "AssignCache execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglAssignCache", launch);
+    EXEC_OP_API_CMD("aclnnSglAssignCache", launch);
     return true;
 }
 }  // namespace

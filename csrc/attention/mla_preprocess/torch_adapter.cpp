@@ -5,6 +5,7 @@
 // mirrors the legacy Host wrapper; all computation remains in the copied kernel.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_mla_preprocess.h"
 
 #include <c10/core/DeviceGuard.h>
@@ -214,7 +215,7 @@ std::tuple<at::Tensor &, at::Tensor &, at::Tensor &, at::Tensor &> sgl_mla_prepr
         TORCH_CHECK(result == ACL_SUCCESS, "mla_preprocess ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglMlaPreprocess", launch);
+    EXEC_OP_API_CMD("aclnnSglMlaPreprocess", launch);
 
     return std::forward_as_tuple(q_out0, kv_cache_out0, q_out1, kv_cache_out1);
 }

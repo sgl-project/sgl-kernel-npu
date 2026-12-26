@@ -3,6 +3,7 @@
 // contract; computation remains in the separately copied native implementation.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_chunk_gated_delta_rule.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
@@ -119,7 +120,7 @@ chunk_gated_delta_rule(const at::Tensor &query, const at::Tensor &key, const at:
         TORCH_CHECK(result == ACL_SUCCESS, "CGDR ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglChunkGatedDeltaRule", launch);
+    EXEC_OP_API_CMD("aclnnSglChunkGatedDeltaRule", launch);
     return std::make_tuple(out, finalState);
 }
 }  // namespace
