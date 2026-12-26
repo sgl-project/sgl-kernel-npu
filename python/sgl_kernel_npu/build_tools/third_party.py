@@ -439,7 +439,9 @@ def build_dependencies(plan, source_root=PROJECT_ROOT, bin_deps=()):
             if item["builder"] in _BINARY_BUILDERS and (
                 binary_modules is None or item["name"] in binary_modules
             ):
-                print("Third-party binary built ahead used: " + item["name"], flush=True)
+                print(
+                    "Third-party binary built ahead used: " + item["name"], flush=True
+                )
                 result = _load_remote(item, root, source_root)
 
             if result is None:
@@ -451,7 +453,7 @@ def build_dependencies(plan, source_root=PROJECT_ROOT, bin_deps=()):
                     print("Third-party cache miss: " + item["name"], flush=True)
                     result = _build_dependency(item, root)
 
-            if fingerprint_gen_flag:                
+            if fingerprint_gen_flag:
                 record = {
                     "fingerprint": fingerprint,
                     "inputs": details,
@@ -521,7 +523,10 @@ def _extract_binary(archive, destination, stem):
         if stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
             link = data.decode("utf-8")
             link_target = (target.parent / link).resolve()
-            if resolved_root != link_target and resolved_root not in link_target.parents:
+            if (
+                resolved_root != link_target
+                and resolved_root not in link_target.parents
+            ):
                 raise ValueError("External binary archive symlink: " + info.filename)
             if target.is_symlink() or target.exists():
                 target.unlink()
@@ -562,7 +567,9 @@ def _load_remote(item, root, source_root=PROJECT_ROOT):
         # The installed directory name is assigned by CANN, not by vendor_name.
         installed = [path for path in vendors.iterdir() if path.is_dir()]
         if len(installed) != 1 or installed[0].is_symlink():
-            raise RuntimeError("Binary archive must contain exactly one vendor directory")
+            raise RuntimeError(
+                "Binary archive must contain exactly one vendor directory"
+            )
         vendor = installed[0]
         license_path = base / "LICENSE"
         if not license_path.is_file() or not license_path.stat().st_size:
@@ -574,7 +581,9 @@ def _load_remote(item, root, source_root=PROJECT_ROOT):
             if not wheels:
                 wheels = sorted(path for path in base.rglob("*.whl") if path.is_file())
             if len(wheels) != 1:
-                raise RuntimeError("Binary archive must contain exactly one Python wheel")
+                raise RuntimeError(
+                    "Binary archive must contain exactly one Python wheel"
+                )
             wheel = wheels[0]
         get_adapter(item["builder"]).inspect_vendor(vendor, item)
         if downloaded is not None:

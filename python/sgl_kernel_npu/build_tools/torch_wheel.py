@@ -81,9 +81,7 @@ def build_torch(
         # Compiler launchers are reconfigured in place when --ccache changes.
     }
     cached = _cache(directory)
-    if cached and any(
-        cached.get(key, "") != value for key, value in expected.items()
-    ):
+    if cached and any(cached.get(key, "") != value for key, value in expected.items()):
         raise RuntimeError("Torch build configuration changed; rerun with --make-clean")
     environment = {
         "python": sys.executable,

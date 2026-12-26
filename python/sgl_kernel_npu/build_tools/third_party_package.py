@@ -21,7 +21,6 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-
 _MACHINE_ALIASES = {"amd64": "x86_64", "arm64": "aarch64"}
 
 
@@ -78,7 +77,9 @@ def package_dependency(result, hardware, output_dir):
     )
     os.close(descriptor)
     try:
-        with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        with zipfile.ZipFile(
+            temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=6
+        ) as archive:
             _add_tree(archive, vendors, stem + "/vendors")
             archive.write(license_path, stem + "/" + license_path.name)
             for wheel in wheels:

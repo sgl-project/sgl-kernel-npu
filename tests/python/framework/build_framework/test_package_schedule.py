@@ -36,9 +36,7 @@ class PackageScheduleTest(unittest.TestCase):
             patch.object(third_party, "detect_cann_version", return_value="9.2.0")
         )
         self.deps = stack(patch.object(third_party, "build_dependencies"))
-        self.package = stack(
-            patch.object(third_party_package, "package_dependencies")
-        )
+        self.package = stack(patch.object(third_party_package, "package_dependencies"))
         self.native = stack(patch.object(entry, "build_cann"))
         self.torch = stack(patch.object(torch_wheel, "build_torch"))
         self.wheel = stack(patch.object(torch_wheel, "build_wheel"))
@@ -66,9 +64,7 @@ class PackageScheduleTest(unittest.TestCase):
         self.assertEqual(args.ccache, "/opt/ccache")
 
         with patch.object(entry, "resolve_ccache", return_value="/opt/ccache"):
-            entry.main(
-                BASE + ["--without-third-party", "--ccache", "/opt/ccache"]
-            )
+            entry.main(BASE + ["--without-third-party", "--ccache", "/opt/ccache"])
         self.native.assert_called_once_with(
             "3510", ("ALL",), jobs=32, ccache="/opt/ccache"
         )
@@ -90,10 +86,9 @@ class PackageScheduleTest(unittest.TestCase):
 
     def test_serial_build_assembles_in_order(self):
         calls = []
-        self.deps.side_effect = (
-            lambda plan, **kw: calls.append("third-party")
-            or [{"config": item} for item in plan]
-        )
+        self.deps.side_effect = lambda plan, **kw: calls.append("third-party") or [
+            {"config": item} for item in plan
+        ]
         self.native.side_effect = (
             lambda *a, **kw: calls.append("native") or self.native_result
         )
