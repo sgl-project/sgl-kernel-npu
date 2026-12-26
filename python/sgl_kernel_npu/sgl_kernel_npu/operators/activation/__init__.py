@@ -6,6 +6,7 @@ from .fused_sigmoid_mul_broadcast import (
     fused_gate_sigmoid_mul_add,
     fused_sigmoid_mul_broadcast,
 )
+from .gathered_shards_to_fp32 import gathered_shards_to_fp32
 from .geglu import geglu
 from .situ import situ
 from .situ_and_mul import situ_and_mul
@@ -23,6 +24,7 @@ __all__ = [
     "fused_sigmoid_mul",
     "fused_sigmoid_mul_broadcast",
     "fused_gate_sigmoid_mul_add",
+    "gathered_shards_to_fp32",
     "situ",
     "situ_and_mul",
     "situ_mxfp8_quant",
