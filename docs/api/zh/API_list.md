@@ -25,6 +25,8 @@
 | [fused_lightning_indexer_manage](operators/indexer/fused_lightning_indexer_manage.md) | `ascendc`, `torch_native` |
 | [lightning_indexer](operators/indexer/lightning_indexer.md) | `ops-transformer`, `torch_native` |
 | [dual_level_quant_matmul](operators/matmul/dual_level_quant_matmul.md) | `ops-nn`, `torch_native` |
+| [gemm_nt](operators/matmul/gemm_nt.md) | `deep_gemm`, `torch_native` |
+| [einsum_bhr_hdr](operators/matmul/einsum_bhr_hdr.md) | `deep_gemm`, `torch_native` |
 | [quant_matmul](operators/matmul/quant_matmul.md) | `ops-nn`, `torch_native` |
 | [transpose_quant_batchmatmul](operators/matmul/transpose_quant_batchmatmul.md) | `ops-nn`, `torch_native` |
 | [weight_quant_batchmatmul](operators/matmul/weight_quant_batchmatmul.md) | `ops-nn`, `torch_native` |
@@ -48,6 +50,7 @@
 | [top_k_top_p](operators/sampler/top_k_top_p.md) | `ops-nn`, `torch_native` |
 | [moe_gating_top_k](operators/moe/moe_gating_top_k.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
 | [grouped_matmul_swiglu_quant](operators/moe/grouped_matmul_swiglu_quant.md) | `ascendc`, `torch_native` |
+| [bf16_mega_gate](operators/moe/bf16_mega_gate.md) | `deep_gemm`, `torch_native` |
 | [inplace_partial_rotary_mul](operators/rope/inplace_partial_rotary_mul.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
 | [mhc_post_dpskv4](operators/hyper_conn/mhc_post_dpskv4.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
 | [mhc_pre_dpskv4](operators/hyper_conn/mhc_pre_dpskv4.md) | `cann_ops_transformers_cann920`, `cann_ops_transformers_cann920_v2`, `cann_recipes_infer_cann910`, `cann_recipes_infer_cann920`, `torch_native` |
@@ -65,6 +68,8 @@
 | [update_oe_token_table](operators/embedding/update_oe_token_table.md) | `ascendc`、`torch_native` |
 | [mapped_engram_gather](operators/embedding/mapped_engram_gather.md) | `triton`、`torch_native` |
 | [mlp_lightning_indexer](operators/indexer/mlp_lightning_indexer.md) | `ascendc`、`torch_native` |
+| [mqa_logits](operators/indexer/mqa_logits.md) | `deep_gemm`、`torch_native` |
+| [paged_mqa_logits](operators/indexer/paged_mqa_logits.md) | `deep_gemm`、`torch_native` |
 | [chunk_kda_fwd](operators/attention/kda/chunk_kda_fwd.md) | `ascendc`, `torch_native` |
 | [chunk_fwd_o](operators/attention/gdn/chunk_o.md) | `triton`, `torch_native` |
 | [transfer_kv_dim_exchange](operators/data_move/transfer_kv_dim_exchange.md) | `aclrt`, `torch_native` |

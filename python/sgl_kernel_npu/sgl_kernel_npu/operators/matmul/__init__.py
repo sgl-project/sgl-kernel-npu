@@ -1,5 +1,6 @@
 from .batch_matmul_transpose import batch_matmul_transpose
 from .dual_level_quant_matmul import dual_level_quant_matmul
+from .gemm_nt import einsum_bhr_hdr, gemm_nt
 from .quant_matmul import quant_matmul
 from .softfp8_w8a16_grouped_matmul import softfp8_w8a16_grouped_matmul
 from .softfp8_w8a16_matmul import softfp8_w8a16_matmul
@@ -9,6 +10,8 @@ from .weight_quant_batchmatmul import weight_quant_batchmatmul
 __all__ = [
     "batch_matmul_transpose",
     "dual_level_quant_matmul",
+    "einsum_bhr_hdr",
+    "gemm_nt",
     "quant_matmul",
     "softfp8_w8a16_grouped_matmul",
     "softfp8_w8a16_matmul",

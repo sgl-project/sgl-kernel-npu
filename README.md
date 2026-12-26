@@ -47,6 +47,7 @@ These components produce separate wheels in `output/`. Run the command for the c
 | --- | --- | --- |
 | [DeepEP](python/deep_ep/README.md) | Token dispatch and combine across experts for MoE models. See the component guide for its build prerequisites and target selection. | `bash build.sh -a deepep` |
 | [Torch Memory Saver](contrib/torch_memory_saver/README.md) | Pause and resume NPU allocations made inside a PyTorch region. | `bash build.sh -a memory-saver` |
+| [DeepGEMM-Ascend](python/deep_gemm/README.md) | Build optional arch35 kernels from this checkout. | `bash build.sh -a deepgemm` |
 
 See the [DeepEP performance tables](python/deep_ep/README.md#deepep-ascend-performance) for the benchmark results and test conditions.
 

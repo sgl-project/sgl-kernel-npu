@@ -22,6 +22,7 @@ from .lightning_indexer_ratio4_prefill import lightning_indexer_ratio4_prefill
 from .lightning_indexer_v2 import lightning_indexer_v2
 from .lightning_indexer_v2_metadata import lightning_indexer_v2_metadata
 from .mlp_lightning_indexer import mlp_lightning_indexer
+from .mqa_logits import mqa_logits, paged_mqa_logits
 from .pack_pool_key_indexer_indices import pack_pool_key_indexer_indices
 from .pool_key_indexer import pool_key_indexer
 from .prepare_pool_key_indexer_inputs import prepare_pool_key_indexer_inputs
@@ -67,6 +68,8 @@ __all__ = [
     "pool_key_indexer",
     "prepare_pool_key_indexer_inputs",
     "mlp_lightning_indexer",
+    "mqa_logits",
+    "paged_mqa_logits",
     "quant_lightning_indexer_dsl",
     "quant_lightning_indexer_metadata_dsl",
     "quant_sparse_lightning_indexer_dsl",
