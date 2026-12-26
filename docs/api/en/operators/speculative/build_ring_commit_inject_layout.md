@@ -1,4 +1,4 @@
-# build_ring_commit_inject_layout_triton
+# build_ring_commit_inject_layout
 
 ## Hardware support
 
@@ -14,9 +14,9 @@ currently verified status.
 ## Signature
 
 ```python
-from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout_triton
+from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout
 
-def build_ring_commit_inject_layout_triton(
+def build_ring_commit_inject_layout(
     *,
     commit_lens,
     stride,
@@ -92,14 +92,14 @@ import torch
 import torch_npu
 
 from sgl_kernel_npu.operators import list_impls
-from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout_triton
+from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout
 
 req_pool_indices = torch.tensor([1, 3], device="npu", dtype=torch.int32)
 prefix_lens = torch.tensor([62, 128], device="npu", dtype=torch.int32)
 block_pos_offsets = torch.arange(6, device="npu", dtype=torch.int32)
 commit_lens = torch.tensor([4, 2], device="npu", dtype=torch.int32)
 
-print(list_impls(build_ring_commit_inject_layout_triton))  # ['auto', 'torch_native', 'triton']
+print(list_impls(build_ring_commit_inject_layout))  # ['auto', 'torch_native', 'triton']
 common = dict(
     req_pool_indices=req_pool_indices,
     prefix_lens=prefix_lens,
@@ -108,9 +108,9 @@ common = dict(
     stride=6,
     ring_stride=64,
 )
-out_default = build_ring_commit_inject_layout_triton(**common)
-out_triton = build_ring_commit_inject_layout_triton(**common, impl="triton")
-out_native = build_ring_commit_inject_layout_triton(**common, impl="torch_native")
+out_default = build_ring_commit_inject_layout(**common)
+out_triton = build_ring_commit_inject_layout(**common, impl="triton")
+out_native = build_ring_commit_inject_layout(**common, impl="torch_native")
 for d, t, n in zip(out_default, out_triton, out_native):
     assert torch.equal(d, t) and torch.equal(t, n)
 ```

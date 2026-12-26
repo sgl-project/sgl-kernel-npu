@@ -54,7 +54,7 @@ def _ring_commit_inject_layout_kernel(
         tl.store(positions_ptr + offs, pos, mask=mask)
 
 
-def build_ring_commit_inject_layout_triton(
+def build_ring_commit_inject_layout(
     *,
     commit_lens: torch.Tensor,
     stride: int,

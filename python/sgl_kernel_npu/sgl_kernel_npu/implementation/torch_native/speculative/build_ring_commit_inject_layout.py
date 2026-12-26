@@ -1,7 +1,7 @@
 import torch
 
 
-def build_ring_commit_inject_layout_triton(
+def build_ring_commit_inject_layout(
     *,
     commit_lens: torch.Tensor,
     stride: int,

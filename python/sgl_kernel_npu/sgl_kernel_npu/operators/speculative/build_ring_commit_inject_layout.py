@@ -1,4 +1,4 @@
-"""Public build_ring_commit_inject_layout_triton operator and backend registration."""
+"""Public build_ring_commit_inject_layout operator and backend registration."""
 
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
@@ -6,33 +6,33 @@ _triton_fn = None
 _torch_native_fn = None
 
 
-@register_impl("speculative.build_ring_commit_inject_layout_triton", "auto")
-@register_impl("speculative.build_ring_commit_inject_layout_triton", "triton")
+@register_impl("speculative.build_ring_commit_inject_layout", "auto")
+@register_impl("speculative.build_ring_commit_inject_layout", "triton")
 def _triton_impl(**kwargs):
     global _triton_fn
     if _triton_fn is None:
         from ...implementation.triton.speculative.build_ring_commit_inject_layout import (
-            build_ring_commit_inject_layout_triton,
+            build_ring_commit_inject_layout,
         )
 
-        _triton_fn = build_ring_commit_inject_layout_triton
+        _triton_fn = build_ring_commit_inject_layout
     return _triton_fn(**kwargs)
 
 
-@register_impl("speculative.build_ring_commit_inject_layout_triton", "torch_native")
+@register_impl("speculative.build_ring_commit_inject_layout", "torch_native")
 def _torch_native_impl(**kwargs):
     global _torch_native_fn
     if _torch_native_fn is None:
         from ...implementation.torch_native.speculative.build_ring_commit_inject_layout import (
-            build_ring_commit_inject_layout_triton,
+            build_ring_commit_inject_layout,
         )
 
-        _torch_native_fn = build_ring_commit_inject_layout_triton
+        _torch_native_fn = build_ring_commit_inject_layout
     return _torch_native_fn(**kwargs)
 
 
-@register_operator("speculative.build_ring_commit_inject_layout_triton")
-def build_ring_commit_inject_layout_triton(
+@register_operator("speculative.build_ring_commit_inject_layout")
+def build_ring_commit_inject_layout(
     *,
     commit_lens,
     stride,
@@ -84,7 +84,7 @@ def build_ring_commit_inject_layout_triton(
         ``positions`` is ``torch.int64`` of shape ``[B * stride]`` in standard
         mode or the passed-in ``positions`` tensor in precomputed mode.
     """
-    return get_impl_by_name("speculative.build_ring_commit_inject_layout_triton", impl)(
+    return get_impl_by_name("speculative.build_ring_commit_inject_layout", impl)(
         commit_lens=commit_lens,
         stride=stride,
         ring_stride=ring_stride,

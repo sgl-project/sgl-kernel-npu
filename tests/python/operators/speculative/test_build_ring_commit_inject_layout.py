@@ -90,12 +90,10 @@ def generate_precomputed_test_data(bs, stride, ring_stride, *, dtype=torch.int64
     ],
 )
 def test_build_ring_commit_inject_layout_standard(bs, stride, ring_stride):
-    from sgl_kernel_npu.operators.speculative import (
-        build_ring_commit_inject_layout_triton,
-    )
+    from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout
 
     kwargs = generate_standard_test_data(bs, stride, ring_stride)
-    executor = check_accuracy(build_ring_commit_inject_layout_triton, kwargs=kwargs)
+    executor = check_accuracy(build_ring_commit_inject_layout, kwargs=kwargs)
     check_performance(executor, enable_perf=(bs, stride, ring_stride) in perf_shapes)
 
 
@@ -107,12 +105,10 @@ def test_build_ring_commit_inject_layout_standard(bs, stride, ring_stride):
     ],
 )
 def test_build_ring_commit_inject_layout_precomputed(bs, stride, ring_stride):
-    from sgl_kernel_npu.operators.speculative import (
-        build_ring_commit_inject_layout_triton,
-    )
+    from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout
 
     kwargs = generate_precomputed_test_data(bs, stride, ring_stride)
-    executor = check_accuracy(build_ring_commit_inject_layout_triton, kwargs=kwargs)
+    executor = check_accuracy(build_ring_commit_inject_layout, kwargs=kwargs)
     check_performance(executor, enable_perf=False)
 
 
@@ -132,9 +128,7 @@ def test_build_ring_commit_inject_layout_precomputed(bs, stride, ring_stride):
 def test_build_ring_commit_inject_layout_contract(
     backend, mode, dtype, bs, stride, ring_stride
 ):
-    from sgl_kernel_npu.operators.speculative import (
-        build_ring_commit_inject_layout_triton,
-    )
+    from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout
 
     if mode == "standard":
         kwargs = generate_standard_test_data(bs, stride, ring_stride, dtype=dtype)
@@ -149,8 +143,8 @@ def test_build_ring_commit_inject_layout_contract(
         k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in kwargs.items()
     }
 
-    expected = build_ring_commit_inject_layout_triton(**ref_inputs, impl="torch_native")
-    actual = build_ring_commit_inject_layout_triton(**inputs, impl=backend)
+    expected = build_ring_commit_inject_layout(**ref_inputs, impl="torch_native")
+    actual = build_ring_commit_inject_layout(**inputs, impl=backend)
 
     assert len(actual) == 2
     assert actual[0].dtype == torch.int32
@@ -164,9 +158,7 @@ def test_build_ring_commit_inject_layout_contract(
 @pytest.mark.extra_checks
 @pytest.mark.parametrize("backend", ["triton", "torch_native"])
 def test_build_ring_commit_inject_layout_non_contiguous(backend):
-    from sgl_kernel_npu.operators.speculative import (
-        build_ring_commit_inject_layout_triton,
-    )
+    from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout
 
     device = torch.get_default_device()
     bs, stride, ring_stride = 10, 6, 77
@@ -181,14 +173,14 @@ def test_build_ring_commit_inject_layout_non_contiguous(backend):
     }
     assert not std_inputs["prefix_lens"].is_contiguous()
 
-    ref_std = build_ring_commit_inject_layout_triton(
+    ref_std = build_ring_commit_inject_layout(
         **{
             k: v.cpu() if isinstance(v, torch.Tensor) else v
             for k, v in std_inputs.items()
         },
         impl="torch_native",
     )
-    got_std = build_ring_commit_inject_layout_triton(**std_inputs, impl=backend)
+    got_std = build_ring_commit_inject_layout(**std_inputs, impl=backend)
     for out, ref in zip(got_std, ref_std):
         assert torch.equal(out.cpu(), ref.cpu())
 
@@ -203,23 +195,21 @@ def test_build_ring_commit_inject_layout_non_contiguous(backend):
         "ring_stride": ring_stride,
     }
     assert not pre_inputs["positions"].is_contiguous()
-    ref_pre = build_ring_commit_inject_layout_triton(
+    ref_pre = build_ring_commit_inject_layout(
         **{
             k: v.cpu() if isinstance(v, torch.Tensor) else v
             for k, v in pre_inputs.items()
         },
         impl="torch_native",
     )
-    got_pre = build_ring_commit_inject_layout_triton(**pre_inputs, impl=backend)
+    got_pre = build_ring_commit_inject_layout(**pre_inputs, impl=backend)
     for out, ref in zip(got_pre, ref_pre):
         assert torch.equal(out.cpu(), ref.cpu())
 
 
 @pytest.mark.extra_checks
 def test_build_ring_commit_inject_layout_npu_graph_replay():
-    from sgl_kernel_npu.operators.speculative import (
-        build_ring_commit_inject_layout_triton,
-    )
+    from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout
 
     device = torch.get_default_device()
     if device.type != "npu":
@@ -234,7 +224,7 @@ def test_build_ring_commit_inject_layout_npu_graph_replay():
     commit = d1["commit_lens"].to(device)
 
     # Warmup compile outside graph capture
-    build_ring_commit_inject_layout_triton(
+    build_ring_commit_inject_layout(
         req_pool_indices=req_pool,
         prefix_lens=prefix,
         block_pos_offsets=offsets,
@@ -248,7 +238,7 @@ def test_build_ring_commit_inject_layout_npu_graph_replay():
     stream = torch.npu.Stream()
     g_std = torch.npu.NPUGraph()
     with torch.npu.graph(g_std, stream=stream):
-        got_swa, got_pos = build_ring_commit_inject_layout_triton(
+        got_swa, got_pos = build_ring_commit_inject_layout(
             req_pool_indices=req_pool,
             prefix_lens=prefix,
             block_pos_offsets=offsets,
@@ -264,7 +254,7 @@ def test_build_ring_commit_inject_layout_npu_graph_replay():
     g_std.replay()
     torch.npu.synchronize()
 
-    ref_swa, ref_pos = build_ring_commit_inject_layout_triton(
+    ref_swa, ref_pos = build_ring_commit_inject_layout(
         req_pool_indices=req_pool.cpu(),
         prefix_lens=prefix.cpu(),
         block_pos_offsets=offsets.cpu(),
@@ -282,7 +272,7 @@ def test_build_ring_commit_inject_layout_npu_graph_replay():
     positions = d2["positions"].to(device)
     commit2 = d2["commit_lens"].to(device)
 
-    build_ring_commit_inject_layout_triton(
+    build_ring_commit_inject_layout(
         state_slots=slots,
         positions=positions,
         commit_lens=commit2,
@@ -294,7 +284,7 @@ def test_build_ring_commit_inject_layout_npu_graph_replay():
 
     g_pre = torch.npu.NPUGraph()
     with torch.npu.graph(g_pre, stream=stream):
-        got_pre_swa, _ = build_ring_commit_inject_layout_triton(
+        got_pre_swa, _ = build_ring_commit_inject_layout(
             state_slots=slots,
             positions=positions,
             commit_lens=commit2,
@@ -313,7 +303,7 @@ def test_build_ring_commit_inject_layout_npu_graph_replay():
     g_pre.replay()
     torch.npu.synchronize()
 
-    ref_pre_swa, _ = build_ring_commit_inject_layout_triton(
+    ref_pre_swa, _ = build_ring_commit_inject_layout(
         state_slots=slots.cpu(),
         positions=positions.cpu(),
         commit_lens=commit2.cpu(),
@@ -326,9 +316,7 @@ def test_build_ring_commit_inject_layout_npu_graph_replay():
 
 @pytest.mark.extra_checks
 def test_build_ring_commit_inject_layout_validation():
-    from sgl_kernel_npu.operators.speculative import (
-        build_ring_commit_inject_layout_triton,
-    )
+    from sgl_kernel_npu.operators.speculative import build_ring_commit_inject_layout
 
     device = torch.get_default_device()
     d = generate_standard_test_data(4, 6, 128)
@@ -337,20 +325,16 @@ def test_build_ring_commit_inject_layout_validation():
     }
 
     with pytest.raises(ValueError, match="ring_stride"):
-        build_ring_commit_inject_layout_triton(
-            **{**inputs, "ring_stride": 0}, impl="triton"
-        )
+        build_ring_commit_inject_layout(**{**inputs, "ring_stride": 0}, impl="triton")
     with pytest.raises(ValueError, match="stride"):
-        build_ring_commit_inject_layout_triton(
-            **{**inputs, "stride": -1}, impl="triton"
-        )
+        build_ring_commit_inject_layout(**{**inputs, "stride": -1}, impl="triton")
     with pytest.raises(ValueError, match="block_pos_offsets"):
-        build_ring_commit_inject_layout_triton(
+        build_ring_commit_inject_layout(
             **{**inputs, "block_pos_offsets": inputs["block_pos_offsets"][:2]},
             impl="triton",
         )
     with pytest.raises(ValueError, match="prefix_lens"):
-        build_ring_commit_inject_layout_triton(
+        build_ring_commit_inject_layout(
             **{**inputs, "prefix_lens": inputs["prefix_lens"][:2]},
             impl="triton",
         )
