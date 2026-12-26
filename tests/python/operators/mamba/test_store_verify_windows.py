@@ -1,0 +1,103 @@
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    make_executor,
+    require_distinct_impls,
+    require_test_impl,
+)
+from tests.python.utils.performance import check_performance
+
+# Qwen3.8-Flash-Next PLE: 4 HC streams of 2560 channels, four verify steps.
+perf_shape = [(1, 10240), (32, 10240)]
+
+
+def generate_data(shape, cache_dtype, index_dtype):
+    rows, channels = shape
+    source = torch.randn(rows, channels, 13, dtype=torch.bfloat16)
+    valid = torch.arange(rows * 4).remainder(3) != 0
+    # The extra slots and fifth step must retain their original values.
+    cache = torch.full((rows + 2, 5, channels, 9), 7, dtype=cache_dtype)
+    destinations = None
+    if index_dtype is not None:
+        destinations = torch.arange(rows, 0, -1, dtype=index_dtype)
+    return source, valid, cache, 4, destinations
+
+
+@pytest.mark.parametrize(
+    "shape,cache_dtype,index_dtype",
+    [
+        pytest.param(shape, torch.float32, torch.int64, id=f"verify-bs{shape[0]}")
+        for shape in perf_shape
+    ]
+    + [
+        pytest.param((1, 128), torch.bfloat16, None, id="one-channel-tile"),
+        pytest.param((5, 256), torch.float32, torch.int32, id="mapped-int32"),
+        pytest.param((5, 256), torch.bfloat16, None, id="direct-bf16"),
+        pytest.param((0, 128), torch.float32, None, id="empty-batch"),
+    ],
+)
+def test_store_verify_windows(shape, cache_dtype, index_dtype):
+    from sgl_kernel_npu.operators.mamba import store_verify_windows
+
+    args = generate_data(shape, cache_dtype, index_dtype)
+    executor = make_executor(store_verify_windows, args=args)
+    if get_skip_acc_check():
+        require_test_impl(store_verify_windows, executor.impl)
+    else:
+        require_distinct_impls(store_verify_windows, executor.impl, executor.impl_ref)
+        source, valid, cache, width, destinations = args
+        # The operator returns None. Compare independent caches, including padding.
+        expected = cache.clone()
+        store_verify_windows(
+            source, valid, expected, width, destinations, impl=executor.impl_ref
+        )
+        assert executor() is None
+        assert torch.equal(cache, expected)
+        executor.accuracy_checked = True
+    check_performance(executor, enable_perf=shape in perf_shape)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("channels,width", [(127, 4), (128, 3)])
+def test_unsupported_verify_layout(channels, width):
+    from sgl_kernel_npu.operators.mamba.store_verify_windows import (
+        can_use_store_verify_windows,
+        store_verify_windows,
+    )
+
+    args = (
+        torch.zeros(1, channels, 9 + width, dtype=torch.bfloat16),
+        torch.ones(width, dtype=torch.bool),
+        torch.zeros(1, 4, channels, 9),
+        width,
+        None,
+    )
+    assert not can_use_store_verify_windows(*args)
+    require_test_impl(store_verify_windows, "triton")
+    with pytest.raises(ValueError, match="Expected source"):
+        store_verify_windows(*args, impl="triton")
+
+
+@pytest.mark.extra_checks
+def test_verify_cache_strides():
+    from sgl_kernel_npu.operators.mamba.store_verify_windows import (
+        can_use_store_verify_windows,
+    )
+
+    source, valid, cache, width, _ = generate_data((2, 128), torch.float32, None)
+
+    def supported(view):
+        return can_use_store_verify_windows(source, valid, view, width, None)
+
+    assert supported(cache)
+    assert supported(cache[:, :4])  # Padding between slots.
+    assert supported(cache.transpose(0, 1))
+    assert not supported(cache[:1].expand_as(cache))
+    assert not supported(cache[:, :1].expand_as(cache))
+
+    slot, step, *inner = cache.stride()
+    assert not supported(cache.as_strided(cache.shape, (slot - 1, step, *inner)))
+    assert not supported(cache.as_strided(cache.shape, (slot, step - 1, *inner)))
