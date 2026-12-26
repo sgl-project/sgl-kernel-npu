@@ -659,13 +659,10 @@ class AlltoAllNormalCommStrategy(NormalEPCommStrategy):
                 global_tokens_indices.size(0), 1
             )
             if use_quant != -1:
-                dynamic_scale_after_all2all = (
-                    dynamic_scale_after_all2all.reshape(
-                        dynamic_scale_after_all2all.size(0), -1, 2
-                    )
-                    if quant_mode != "int8"
-                    else dynamic_scale_after_all2all
-                )
+                scale = dynamic_scale_after_all2all
+                if quant_mode != "int8":
+                    # Pair MX scales within each row, even when this rank receives none.
+                    scale = scale.flatten(1).unflatten(1, (-1, 2))
                 (
                     dispatch_out,
                     reversed_global_mapping,
@@ -674,7 +671,7 @@ class AlltoAllNormalCommStrategy(NormalEPCommStrategy):
                 ) = torch_npu.npu_moe_init_routing_v2(
                     global_input_tokens,
                     global_tokens_indices,
-                    scale=dynamic_scale_after_all2all,
+                    scale=scale,
                     expert_num=num_local_experts,
                     expert_tokens_num_flag=True,
                     active_expert_range=[0, num_local_experts],
