@@ -3,7 +3,6 @@
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
-_decode_fn = None
 _torch_native_fn = None
 
 
@@ -23,7 +22,7 @@ def _triton_impl(
     metadata=None,
     validate_data=False,
 ):
-    global _decode_fn, _triton_fn
+    global _triton_fn
     if validate_data:
         assert cache_seqlens is None
         assert pad_slot_id is not None
@@ -65,16 +64,6 @@ def _triton_impl(
         if intermediate_conv_window is not None
         else (0, 0, 0, 0)
     )
-    if cache_seqlens is None and num_accepted_tokens is None:
-        if _decode_fn is None:
-            from ...implementation.torch_native.mamba.causal_conv1d_update import (
-                causal_conv1d_update_decode,
-            )
-
-            _decode_fn = causal_conv1d_update_decode
-        out = _decode_fn(x, conv_state, weight, bias, activation, conv_state_indices)
-        return out.squeeze(-1) if unsqueeze else out
-
     if _triton_fn is None:
         from ...implementation.triton.mamba.causal_conv1d_update import (
             causal_conv1d_update,
@@ -153,7 +142,7 @@ def causal_conv1d_update(
     *,
     impl="auto",
 ):
-    """Updates depthwise convolution history for decode or speculative multi-token execution. Decode without acceptance metadata returns a new output. The speculative path writes the output into x and can also save a history window after each token. The state layout is [pool,channels,history].
+    """Updates depthwise convolution history for decode or speculative multi-token execution. The Triton backend writes the output into x in-place for both decode and speculative paths and can also save a history window after each token. The torch_native decode path returns a new tensor while skipping padded requests. The state layout is [pool,channels,history].
 
     Args:
         x (Tensor): Floating [B,C] or [B,C,T] for update; [C,total_tokens] or [B,C,T] for prefill. Default: Required.
@@ -165,13 +154,13 @@ def causal_conv1d_update(
         conv_state_indices (Tensor or None): Integer [batch] state slot mapping. Default: None.
         num_accepted_tokens (Tensor or None): Integer [batch]; speculative history starts at accepted_count-1. Default: None.
         intermediate_conv_window (Tensor or None): Writable [pool,steps,channels,width-1] per-step history. Default: None.
-        pad_slot_id (int or None): Padding slot sentinel; update Triton path skips matching requests. Default: -1.
+        pad_slot_id (int or None): Padding slot sentinel; both Triton and torch_native skip matching requests without modifying conv_state. Default: -1.
         metadata (object or None): Reserved and unused. Default: None.
         validate_data (bool): Enable the existing update metadata assertions. Default: False.
         impl (str): auto selects triton; explicit backend selection. Default: 'auto'.
 
     Returns:
-        Output with x shape/dtype; updates conv_state and optional intermediate windows, and writes x on the speculative path.
+        Output with x shape/dtype; updates conv_state and optional intermediate windows, and writes x in-place on the Triton path.
     """
     return get_impl_by_name("mamba.causal_conv1d_update", impl)(
         x,
