@@ -4,7 +4,7 @@
 
 | Implementation | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
-| `ascendc` | Supported (tested on A3) | Supported (A5 INT8 and E4M3 FP8) |
+| `ascendc` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
 ## Signature
