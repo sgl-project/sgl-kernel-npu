@@ -38,7 +38,24 @@ def ssd_bmm_chunk_fwd(
     """Compute chunk-local products of [B, L, F] or [B, L, G, F] inputs.
 
     Mismatched request IDs are masked. With causal=True, tiles strictly above
-    the diagonal may be skipped. The default implementation is Triton.
+    the diagonal may be skipped.
+
+    Args:
+        a (torch.Tensor): Floating-point tensor of shape [B, L, F] or [B, L, G, F].
+        b (torch.Tensor): Floating-point tensor with the same shape as ``a``.
+        chunk_size (int): Positive physical chunk length K.
+        seq_idx (torch.Tensor, optional): Integer request IDs of shape [B, L]
+            on the same device as ``a``. Default: None.
+        causal (bool): Fifth positional argument; if True, tiles wholly above
+            the diagonal may be skipped. Default: False.
+        output_dtype (torch.dtype, optional): Sixth positional argument; dtype
+            of the output tensor. Defaults to ``a.dtype``.
+        impl (str): Backend implementation: "auto", "triton", or "torch_native".
+            "auto" selects Triton. Default: "auto".
+
+    Returns:
+        torch.Tensor: Chunk-local products of shape [B, C, K, K] or
+            [B, C, G, K, K], where C = ceil(L / K).
     """
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")

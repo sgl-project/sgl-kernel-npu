@@ -180,6 +180,8 @@ def _state_passing_fwd(
     states = states.contiguous()
     if initial_states is not None:
         initial_states = initial_states.contiguous()
+    # Cap at 8192 elements (32 KiB FP32 per vector tile) so state and scratch
+    # tensors stay within A3's 192 KiB vector-core UB budget.
     block_size = min(8192, triton.next_power_of_2(dim))
     grid = (triton.cdiv(dim, block_size), batch, nheads)
     with torch.get_device_module(states.device).device(states.device.index):

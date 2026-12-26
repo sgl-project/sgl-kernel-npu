@@ -2,14 +2,14 @@
 
 Transform the token step sizes and compute the cumulative state decay used by Mamba2 SSD.
 
-## Hardware Support
+## Hardware support
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
-## Function Signature
+## Signature
 
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
@@ -33,7 +33,7 @@ def ssd_chunk_cumsum_fwd(
 
 Compute `u = clamp(softplus(dt + dt_bias), lo, hi)` in FP32. Apply softplus only when enabled. For each head and physical chunk, return the prefix sum of `A * u`. Padded tokens have zero `u`, so the prefix sum stays at the final valid token's value.
 
-## Parameters
+## Parameters and return value
 
 Tensors reside on the same NPU. Ordinary strided views are supported.
 
@@ -47,18 +47,17 @@ Tensors reside on the same NPU. Ordinary strided views are supported.
 | `dt_limit` | pair of floats | `(0.0, +inf)` | Lower and upper clamp bounds |
 | `impl` | str | `auto` | `auto`, `triton`, or `torch_native` |
 
-## Return values
 
 | Return | Shape and type | Description |
 | --- | --- | --- |
 | `dA_cumsum` | `[B, H, C, K]` FP32 | Cumulative decay |
 | `dt_out` | `[B, H, C, K]` FP32 | Transformed step sizes |
 
-## Triton backend
+## triton backend
 
 Uses a power-of-two token tile and masks stores beyond the logical chunk length.
 
-## Torch-native backend
+## torch_native backend
 
 Uses PyTorch softplus, padding and cumsum on the input device.
 

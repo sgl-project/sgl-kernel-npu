@@ -164,6 +164,9 @@ def _bmm_chunk_fwd(a, b, chunk_size, seq_idx=None, causal=False, output_dtype=No
             else tl.float32
         )
     )
+    # 16-bit operands use 128x128x64 tiles with 4 warps to cut program count
+    # and launch overhead; FP32 operands halve tile dims (64x64x32, 2 warps)
+    # to keep the wider operands and accumulator within the UB budget.
     if dot_dtype in (tl.bfloat16, tl.float16):
         block_m = block_n = 128
         block_k = 64

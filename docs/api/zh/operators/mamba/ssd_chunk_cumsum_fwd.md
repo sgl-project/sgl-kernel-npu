@@ -2,14 +2,14 @@
 
 变换逐 token 的步长，并计算 Mamba2 SSD 所需的累计状态衰减。
 
-## 硬件支持
+## 芯片支持
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-## 函数签名
+## 函数原型
 
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_chunk_cumsum_fwd
@@ -33,7 +33,7 @@ def ssd_chunk_cumsum_fwd(
 
 在 FP32 中计算 `u = clamp(softplus(dt + dt_bias), lo, hi)`，仅在启用时应用 softplus。按 head 和物理 chunk 对 `A * u` 求前缀和。尾块补齐位置的 `u` 为零，累计值保持为最后一个有效 token 的结果。
 
-## 参数
+## 参数与返回值
 
 张量位于同一 NPU 设备。支持普通 strided 布局。
 
@@ -47,18 +47,17 @@ def ssd_chunk_cumsum_fwd(
 | `dt_limit` | 浮点数二元组 | `(0.0, +inf)` | 裁剪上下限 |
 | `impl` | str | `auto` | `auto`、`triton` 或 `torch_native` |
 
-## 返回值
 
 | 返回值 | 形状与类型 | 说明 |
 | --- | --- | --- |
 | `dA_cumsum` | `[B, H, C, K]` FP32 | 累计衰减 |
 | `dt_out` | `[B, H, C, K]` FP32 | 变换后的步长 |
 
-## Triton 后端
+## triton 后端
 
 token tile 向上取二次幂，写入时按逻辑 chunk 长度掩码。
 
-## Torch-native 后端
+## torch_native 后端
 
 在输入设备上用 PyTorch 实现 softplus、补齐和前缀和。
 

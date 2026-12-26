@@ -1,5 +1,7 @@
 """Public SSD preprocessing operator."""
 
+import torch
+
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _state_passing_triton_fn = None
@@ -74,13 +76,36 @@ def ssd_state_passing_fwd(
 ):
     """Return chunk entry states [B, C, H, D] and FP32 final states [B, H, D].
 
-    states is [B, C, H, D] and dA_cumsum is [B, H, C, K]. Packed warm
-    prefill takes per-request initial_states, seq_idx and logical chunk
-    offsets for SGLang API compatibility. Both backends derive offsets from
-    seq_idx. Request IDs are nondecreasing and index initial_states directly.
-    Gaps from empty requests are supported. With per-batch initial states and
-    is_cont_batched=False, the initial state is carried across the whole row.
-    The default implementation is Triton.
+    Packed warm prefill takes per-request ``initial_states``, ``seq_idx``, and
+    optional ``chunk_offsets`` for SGLang API compatibility; both backends
+    derive offsets from ``seq_idx``. Request IDs must be nondecreasing and
+    index ``initial_states`` directly (gaps from empty requests are supported).
+    With ``is_cont_batched=False``, the per-batch initial state is carried
+    across the whole row.
+
+    Args:
+        states (torch.Tensor): Floating-point chunk state contributions of
+            shape [B, C, H, D].
+        dA_cumsum (torch.Tensor): FP32 cumulative decay of shape [B, H, C, K].
+        initial_states (torch.Tensor, optional): Floating-point initial states
+            of shape [B, H, D] (dense) or [R, H, D] (packed warm). Default: None.
+        seq_idx (torch.Tensor, optional): Integer request IDs of shape [B, L]
+            on ``states.device``. Default: None.
+        chunk_size (int, optional): Physical chunk length K; inferred from
+            ``dA_cumsum.shape[-1]`` when omitted. Default: None.
+        out_dtype (torch.dtype, optional): Dtype for ``entry_states``; defaults
+            to ``states.dtype``. Default: None.
+        is_cont_batched (bool): Interpret ``initial_states`` per packed request
+            instead of per batch row. Default: False.
+        chunk_offsets (torch.Tensor, optional): Compatibility parameter; both
+            backends derive offsets from ``seq_idx``. Default: None.
+        impl (str): Backend implementation: "auto", "triton", or "torch_native".
+            "auto" selects Triton. Default: "auto".
+
+    Returns:
+        tuple[torch.Tensor, torch.Tensor]: ``(entry_states, final_states)``,
+            with shapes [B, C, H, D] (``out_dtype`` or ``states.dtype``) and
+            [B, H, D] (FP32).
     """
     if states.ndim != 4 or dA_cumsum.ndim != 4:
         raise ValueError("states and dA_cumsum must be 4-D")
@@ -98,6 +123,12 @@ def ssd_state_passing_fwd(
             or seq_idx.device != states.device
         ):
             raise ValueError("seq_idx must be [batch, length] on the states device")
+        try:
+            torch.iinfo(seq_idx.dtype)
+        except TypeError as exc:
+            raise ValueError("seq_idx must have an integer dtype") from exc
+        if seq_idx.is_quantized:
+            raise ValueError("seq_idx must have an integer dtype")
         if nchunks and seq_idx.shape[1] <= (nchunks - 1) * chunk_size:
             raise ValueError("seq_idx must cover the start of the last chunk")
     if initial_states is not None:

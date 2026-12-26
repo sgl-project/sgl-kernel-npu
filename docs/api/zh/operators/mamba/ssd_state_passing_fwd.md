@@ -2,14 +2,14 @@
 
 在 Mamba2 SSD prefill 的各物理 chunk 之间传递递归状态。
 
-## 硬件支持
+## 芯片支持
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
-## 函数签名
+## 函数原型
 
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_state_passing_fwd
@@ -26,7 +26,7 @@ def ssd_state_passing_fwd(
 
 每个 chunk 先记录入口状态，再以 FP32 计算 `exp(decay) * incoming + states[chunk]`。普通 batch 使用零状态或对应行的初态。packed 冷启动在 chunk 尾部请求变化时清除之前的贡献。packed 热启动从尾部请求的初态开始，并减去请求起点之前的累计衰减。scan 会在 packed 请求起点使用对应请求的初态。
 
-## 参数
+## 参数与返回值
 
 张量位于同一 NPU 设备。支持普通 strided 布局。
 
@@ -42,18 +42,17 @@ def ssd_state_passing_fwd(
 | `chunk_offsets` | 整数 Tensor | `None` | 兼容参数；两个后端均从 `seq_idx` 推导偏移。 |
 | `impl` | str | `auto` | `auto`、`triton` 或 `torch_native` |
 
-## 返回值
 
 | 返回值 | 形状与类型 | 说明 |
 | --- | --- | --- |
 | `entry_states` | `[B, C, H, D]` | 入口状态，dtype 取 `out_dtype` 或 `states.dtype` |
 | `final_states` | `[B, H, D]` FP32 | 最后一个 chunk 更新后的状态 |
 
-## Triton 后端
+## triton 后端
 
 按 head 和状态 tile 运行递推，packed 热启动从 token ID 查找块尾请求的起点。
 
-## Torch-native 后端
+## torch_native 后端
 
 用 PyTorch 计算递推，并直接根据请求 ID 推导 packed 边界。
 

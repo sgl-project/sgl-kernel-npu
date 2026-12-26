@@ -2,14 +2,14 @@
 
 Propagate recurrent states between physical chunks of Mamba2 SSD prefill.
 
-## Hardware Support
+## Hardware support
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
-## Function Signature
+## Signature
 
 ```python
 from sgl_kernel_npu.operators.mamba import ssd_state_passing_fwd
@@ -26,7 +26,7 @@ def ssd_state_passing_fwd(
 
 For each chunk, record the incoming state and update it with `exp(decay) * incoming + states[chunk]` in FP32. Ordinary batches use zero or per-row initial states. For packed cold starts, a change in the request at the chunk tail resets the carried contribution. For packed warm starts, use the tail request's initial state and subtract the prefix decay before its start inside the chunk. Scan uses the per-request initial state at packed request heads.
 
-## Parameters
+## Parameters and return value
 
 Tensors reside on the same NPU. Ordinary strided views are supported.
 
@@ -42,18 +42,17 @@ Tensors reside on the same NPU. Ordinary strided views are supported.
 | `chunk_offsets` | integer Tensor | `None` | Compatibility parameter; both backends derive offsets from `seq_idx`. |
 | `impl` | str | `auto` | `auto`, `triton`, or `torch_native` |
 
-## Return values
 
 | Return | Shape and type | Description |
 | --- | --- | --- |
 | `entry_states` | `[B, C, H, D]` | Incoming states in `out_dtype` or `states.dtype` |
 | `final_states` | `[B, H, D]` FP32 | State after the last chunk |
 
-## Triton backend
+## triton backend
 
 Runs a recurrence for each head and state tile. Finds the tail request's start from token IDs in packed warm calls.
 
-## Torch-native backend
+## torch_native backend
 
 Uses PyTorch to compute the recurrence and derives packed boundaries independently from request IDs.
 

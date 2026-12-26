@@ -44,9 +44,27 @@ def ssd_chunk_cumsum_fwd(
 ):
     """Return (cumulative A * dt, transformed dt) as FP32 [B, H, C, K].
 
-    dt is [B, L, H]. A and optional dt_bias are [H]. Apply bias, optional
-    softplus and dt_limit in order. chunk_size must be positive.
-    The default Triton implementation supports up to 512 tokens per chunk.
+    Applies optional ``dt_bias``, optional softplus, and ``dt_limit`` clamping
+    in order, filling padded tail step sizes with zero while carrying the last
+    valid cumulative decay.
+
+    Args:
+        dt (torch.Tensor): Floating-point token step sizes of shape [B, L, H].
+        A (torch.Tensor): Floating-point decay coefficients of shape [H].
+        chunk_size (int): Positive chunk length K. Triton (including "auto")
+            requires ``1 <= K <= 512``.
+        dt_bias (torch.Tensor, optional): Floating-point bias of shape [H]
+            added before softplus. Default: None.
+        dt_softplus (bool): Whether to apply FP32 softplus (threshold 20).
+            Default: False.
+        dt_limit (tuple[float, float]): Lower and upper clamp bounds applied
+            after bias/softplus. Default: (0.0, inf).
+        impl (str): Backend implementation: "auto", "triton", or "torch_native".
+            "auto" selects Triton. Default: "auto".
+
+    Returns:
+        tuple[torch.Tensor, torch.Tensor]: ``(dA_cumsum, dt_out)``, both FP32
+            tensors of shape [B, H, C, K], where C = ceil(L / K).
     """
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
