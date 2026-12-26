@@ -1,3 +1,5 @@
+from typing import Optional
+
 import torch
 import triton
 import triton.language as tl
@@ -10,6 +12,45 @@ from .norm_utils import validate_split_qkv, validate_split_qkvgate
 
 _MAX_GRID_DIM = 65535
 _MAX_BLOCK_M = 16
+
+
+def _needs_small_head_fallback(
+    head_dim: int,
+    rope_dim: int,
+    input_elem_size: int,
+    sin_elem_size: int,
+    cos_elem_size: int,
+    q_weight_elem_size: Optional[int] = None,
+    k_weight_elem_size: Optional[int] = None,
+    q_bias_elem_size: Optional[int] = None,
+    k_bias_elem_size: Optional[int] = None,
+) -> bool:
+    """Return True when any UB vector/slice buffer is not 32-byte aligned on Ascend.
+
+    Ascend AIV vector instructions (`vconv`, `extract_slice`, `insert_slice`,
+    2D masked DMA) require 32-byte aligned UB addresses (errcode 0x800 / 507035).
+    Checking 32-byte alignment on `HALF_ROPE_DIM` (FP32 + sin/cos dtypes) and
+    `HEAD_DIM` (FP32 + input/weight/bias dtypes) guarantees every UB buffer in
+    both single-row and multi-row fused kernels is 32-byte aligned while keeping
+    all production LLM shapes (e.g. D in {64, 128, 256}, R in {32, 64, 128, 256})
+    on the fused fast path; sub-32B edge shapes use the 1D unit-stride fallback.
+    """
+    half_rope = rope_dim // 2
+    if half_rope < 16 or half_rope % 8 != 0 or head_dim < 16 or head_dim % 8 != 0:
+        return True
+    if (half_rope * sin_elem_size) % 32 != 0 or (half_rope * cos_elem_size) % 32 != 0:
+        return True
+    if (head_dim * input_elem_size) % 32 != 0:
+        return True
+    for elem_size in (
+        q_weight_elem_size,
+        k_weight_elem_size,
+        q_bias_elem_size,
+        k_bias_elem_size,
+    ):
+        if elem_size is not None and (head_dim * elem_size) % 32 != 0:
+            return True
+    return False
 
 
 def _scale_for_ub_alignment(
@@ -562,6 +603,284 @@ def _split_qkv_rmsnorm_rope_multirow_kernel(
         tl.store(v_ptr + kv_out_base + kv_offs[None, :], v_vals, mask=mask_2d)
 
 
+@triton.jit(do_not_specialize=["batch_size", "eps"])
+def _split_qkv_rmsnorm_rope_1d_fallback_kernel(
+    input_ptr,
+    sin_ptr,
+    cos_ptr,
+    q_ptr,
+    k_ptr,
+    v_ptr,
+    q_weight_ptr,
+    q_bias_ptr,
+    k_weight_ptr,
+    k_bias_ptr,
+    batch_size,
+    eps,
+    q_hidden_size: tl.constexpr,
+    kv_hidden_size: tl.constexpr,
+    total_hidden_size: tl.constexpr,
+    Q_HEADS: tl.constexpr,
+    KV_HEADS: tl.constexpr,
+    BIAS: tl.constexpr,
+    NORMS: tl.constexpr,
+    HEAD_DIM: tl.constexpr,
+    ROPE_DIM: tl.constexpr,
+    HALF_ROPE_DIM: tl.constexpr,
+    DO_HALF: tl.constexpr,
+    HAS_TAIL: tl.constexpr,
+    D_BLOCK: tl.constexpr,
+    ROPE_BLOCK: tl.constexpr,
+    HALF_BLOCK: tl.constexpr,
+    TAIL_BLOCK: tl.constexpr,
+):
+    """1D unit-stride per-head fallback for sub-32B head/rope edge shapes."""
+    row_pid = tl.program_id(0)
+    row_step = tl.num_programs(0)
+
+    tail_dim: tl.constexpr = HEAD_DIM - ROPE_DIM
+    d_offs = tl.arange(0, D_BLOCK)
+    d_mask = d_offs < HEAD_DIM
+    t_offs = tl.arange(0, TAIL_BLOCK)
+    t_mask = t_offs < tail_dim
+
+    if DO_HALF:
+        h_offs = tl.arange(0, HALF_BLOCK)
+        h_mask = h_offs < HALF_ROPE_DIM
+        if NORMS:
+            qw1 = tl.load(q_weight_ptr + h_offs, mask=h_mask, other=0.0).to(tl.float32)
+            qw2 = tl.load(
+                q_weight_ptr + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0
+            ).to(tl.float32)
+            kw1 = tl.load(k_weight_ptr + h_offs, mask=h_mask, other=0.0).to(tl.float32)
+            kw2 = tl.load(
+                k_weight_ptr + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0
+            ).to(tl.float32)
+            if HAS_TAIL:
+                qwt = tl.load(
+                    q_weight_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0
+                ).to(tl.float32)
+                kwt = tl.load(
+                    k_weight_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0
+                ).to(tl.float32)
+        if BIAS:
+            qb1 = tl.load(q_bias_ptr + h_offs, mask=h_mask, other=0.0).to(tl.float32)
+            qb2 = tl.load(
+                q_bias_ptr + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0
+            ).to(tl.float32)
+            kb1 = tl.load(k_bias_ptr + h_offs, mask=h_mask, other=0.0).to(tl.float32)
+            kb2 = tl.load(
+                k_bias_ptr + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0
+            ).to(tl.float32)
+            if HAS_TAIL:
+                qbt = tl.load(
+                    q_bias_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0
+                ).to(tl.float32)
+                kbt = tl.load(
+                    k_bias_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0
+                ).to(tl.float32)
+    else:
+        r_offs = tl.arange(0, ROPE_BLOCK)
+        r_mask = r_offs < ROPE_DIM
+        partner = tl.where((r_offs % 2) == 0, r_offs + 1, r_offs - 1)
+        safe_partner = tl.where(r_mask, partner, 0)
+        safe_half = tl.where(r_mask, r_offs // 2, 0)
+        sign = tl.where((r_offs % 2) == 0, -1.0, 1.0)
+        if NORMS:
+            qwr = tl.load(q_weight_ptr + r_offs, mask=r_mask, other=0.0).to(tl.float32)
+            qwp = tl.load(q_weight_ptr + safe_partner, mask=r_mask, other=0.0).to(
+                tl.float32
+            )
+            kwr = tl.load(k_weight_ptr + r_offs, mask=r_mask, other=0.0).to(tl.float32)
+            kwp = tl.load(k_weight_ptr + safe_partner, mask=r_mask, other=0.0).to(
+                tl.float32
+            )
+            if HAS_TAIL:
+                qwt = tl.load(
+                    q_weight_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0
+                ).to(tl.float32)
+                kwt = tl.load(
+                    k_weight_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0
+                ).to(tl.float32)
+        if BIAS:
+            qbr = tl.load(q_bias_ptr + r_offs, mask=r_mask, other=0.0).to(tl.float32)
+            qbp = tl.load(q_bias_ptr + safe_partner, mask=r_mask, other=0.0).to(
+                tl.float32
+            )
+            kbr = tl.load(k_bias_ptr + r_offs, mask=r_mask, other=0.0).to(tl.float32)
+            kbp = tl.load(k_bias_ptr + safe_partner, mask=r_mask, other=0.0).to(
+                tl.float32
+            )
+            if HAS_TAIL:
+                qbt = tl.load(
+                    q_bias_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0
+                ).to(tl.float32)
+                kbt = tl.load(
+                    k_bias_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0
+                ).to(tl.float32)
+
+    q_ty = q_ptr.dtype.element_ty
+    k_ty = k_ptr.dtype.element_ty
+
+    for row_idx in tl.range(row_pid, batch_size, row_step):
+        row_i64 = tl.cast(row_idx, tl.int64)
+        in_base = row_i64 * total_hidden_size
+        sc_base = row_i64 * ROPE_DIM
+        q_out_base = row_i64 * q_hidden_size
+        kv_out_base = row_i64 * kv_hidden_size
+
+        if DO_HALF:
+            sin1 = tl.load(sin_ptr + sc_base + h_offs, mask=h_mask, other=0.0).to(
+                tl.float32
+            )
+            sin2 = tl.load(
+                sin_ptr + sc_base + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0
+            ).to(tl.float32)
+            cos1 = tl.load(cos_ptr + sc_base + h_offs, mask=h_mask, other=0.0).to(
+                tl.float32
+            )
+            cos2 = tl.load(
+                cos_ptr + sc_base + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0
+            ).to(tl.float32)
+
+            for h in tl.range(0, Q_HEADS):
+                h_in = input_ptr + in_base + h * HEAD_DIM
+                h_out = q_ptr + q_out_base + h * HEAD_DIM
+                x1 = tl.load(h_in + h_offs, mask=h_mask, other=0.0).to(tl.float32)
+                x2 = tl.load(h_in + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0).to(
+                    tl.float32
+                )
+                if HAS_TAIL:
+                    xt = tl.load(h_in + ROPE_DIM + t_offs, mask=t_mask, other=0.0).to(
+                        tl.float32
+                    )
+                if NORMS:
+                    sum_sq = tl.sum(x1 * x1, axis=0) + tl.sum(x2 * x2, axis=0)
+                    if HAS_TAIL:
+                        sum_sq = sum_sq + tl.sum(xt * xt, axis=0)
+                    rstd = tl.rsqrt(sum_sq / HEAD_DIM + eps)
+                    x1 = x1 * rstd * qw1
+                    x2 = x2 * rstd * qw2
+                    if BIAS:
+                        x1 = x1 + qb1
+                        x2 = x2 + qb2
+                    if HAS_TAIL:
+                        xt = xt * rstd * qwt
+                        if BIAS:
+                            xt = xt + qbt
+                tl.store(h_out + h_offs, (x1 * cos1 - x2 * sin1).to(q_ty), mask=h_mask)
+                tl.store(
+                    h_out + HALF_ROPE_DIM + h_offs,
+                    (x2 * cos2 + x1 * sin2).to(q_ty),
+                    mask=h_mask,
+                )
+                if HAS_TAIL:
+                    tl.store(h_out + ROPE_DIM + t_offs, xt.to(q_ty), mask=t_mask)
+
+            for h in tl.range(0, KV_HEADS):
+                h_in = input_ptr + in_base + q_hidden_size + h * HEAD_DIM
+                h_out = k_ptr + kv_out_base + h * HEAD_DIM
+                x1 = tl.load(h_in + h_offs, mask=h_mask, other=0.0).to(tl.float32)
+                x2 = tl.load(h_in + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0).to(
+                    tl.float32
+                )
+                if HAS_TAIL:
+                    xt = tl.load(h_in + ROPE_DIM + t_offs, mask=t_mask, other=0.0).to(
+                        tl.float32
+                    )
+                if NORMS:
+                    sum_sq = tl.sum(x1 * x1, axis=0) + tl.sum(x2 * x2, axis=0)
+                    if HAS_TAIL:
+                        sum_sq = sum_sq + tl.sum(xt * xt, axis=0)
+                    rstd = tl.rsqrt(sum_sq / HEAD_DIM + eps)
+                    x1 = x1 * rstd * kw1
+                    x2 = x2 * rstd * kw2
+                    if BIAS:
+                        x1 = x1 + kb1
+                        x2 = x2 + kb2
+                    if HAS_TAIL:
+                        xt = xt * rstd * kwt
+                        if BIAS:
+                            xt = xt + kbt
+                tl.store(h_out + h_offs, (x1 * cos1 - x2 * sin1).to(k_ty), mask=h_mask)
+                tl.store(
+                    h_out + HALF_ROPE_DIM + h_offs,
+                    (x2 * cos2 + x1 * sin2).to(k_ty),
+                    mask=h_mask,
+                )
+                if HAS_TAIL:
+                    tl.store(h_out + ROPE_DIM + t_offs, xt.to(k_ty), mask=t_mask)
+        else:
+            sin_p = tl.load(sin_ptr + sc_base + safe_half, mask=r_mask, other=0.0).to(
+                tl.float32
+            )
+            cos_p = tl.load(cos_ptr + sc_base + safe_half, mask=r_mask, other=0.0).to(
+                tl.float32
+            )
+
+            for h in tl.range(0, Q_HEADS):
+                h_in = input_ptr + in_base + h * HEAD_DIM
+                h_out = q_ptr + q_out_base + h * HEAD_DIM
+                xr = tl.load(h_in + r_offs, mask=r_mask, other=0.0).to(tl.float32)
+                xp = tl.load(h_in + safe_partner, mask=r_mask, other=0.0).to(tl.float32)
+                if HAS_TAIL:
+                    xt = tl.load(h_in + ROPE_DIM + t_offs, mask=t_mask, other=0.0).to(
+                        tl.float32
+                    )
+                if NORMS:
+                    sum_sq = tl.sum(xr * xr, axis=0)
+                    if HAS_TAIL:
+                        sum_sq = sum_sq + tl.sum(xt * xt, axis=0)
+                    rstd = tl.rsqrt(sum_sq / HEAD_DIM + eps)
+                    xr = xr * rstd * qwr
+                    xp = xp * rstd * qwp
+                    if BIAS:
+                        xr = xr + qbr
+                        xp = xp + qbp
+                    if HAS_TAIL:
+                        xt = xt * rstd * qwt
+                        if BIAS:
+                            xt = xt + qbt
+                out_r = xr * cos_p + sign * xp * sin_p
+                tl.store(h_out + r_offs, out_r.to(q_ty), mask=r_mask)
+                if HAS_TAIL:
+                    tl.store(h_out + ROPE_DIM + t_offs, xt.to(q_ty), mask=t_mask)
+
+            for h in tl.range(0, KV_HEADS):
+                h_in = input_ptr + in_base + q_hidden_size + h * HEAD_DIM
+                h_out = k_ptr + kv_out_base + h * HEAD_DIM
+                xr = tl.load(h_in + r_offs, mask=r_mask, other=0.0).to(tl.float32)
+                xp = tl.load(h_in + safe_partner, mask=r_mask, other=0.0).to(tl.float32)
+                if HAS_TAIL:
+                    xt = tl.load(h_in + ROPE_DIM + t_offs, mask=t_mask, other=0.0).to(
+                        tl.float32
+                    )
+                if NORMS:
+                    sum_sq = tl.sum(xr * xr, axis=0)
+                    if HAS_TAIL:
+                        sum_sq = sum_sq + tl.sum(xt * xt, axis=0)
+                    rstd = tl.rsqrt(sum_sq / HEAD_DIM + eps)
+                    xr = xr * rstd * kwr
+                    xp = xp * rstd * kwp
+                    if BIAS:
+                        xr = xr + kbr
+                        xp = xp + kbp
+                    if HAS_TAIL:
+                        xt = xt * rstd * kwt
+                        if BIAS:
+                            xt = xt + kbt
+                out_r = xr * cos_p + sign * xp * sin_p
+                tl.store(h_out + r_offs, out_r.to(k_ty), mask=r_mask)
+                if HAS_TAIL:
+                    tl.store(h_out + ROPE_DIM + t_offs, xt.to(k_ty), mask=t_mask)
+
+        for h in tl.range(0, KV_HEADS):
+            v_in = input_ptr + in_base + q_hidden_size + kv_hidden_size + h * HEAD_DIM
+            v_out = v_ptr + kv_out_base + h * HEAD_DIM
+            v_vals = tl.load(v_in + d_offs, mask=d_mask, other=0.0)
+            tl.store(v_out + d_offs, v_vals, mask=d_mask)
+
+
 def split_qkv_rmsnorm_rope(
     input,
     sin,
@@ -614,6 +933,55 @@ def split_qkv_rmsnorm_rope(
     BIAS = NORMS and (q_bias is not None)
     eps_f = float(eps) if NORMS else 0.0
     rope_dim = sin.shape[-1]
+
+    if _needs_small_head_fallback(
+        head_dim,
+        rope_dim,
+        input.element_size(),
+        sin.element_size(),
+        cos.element_size(),
+        q_weight.element_size() if NORMS else None,
+        k_weight.element_size() if NORMS else None,
+        q_bias.element_size() if BIAS else None,
+        k_bias.element_size() if BIAS else None,
+    ):
+        half_rope = rope_dim // 2
+        tail_dim = head_dim - rope_dim
+        num_progs = min(batch_size, max_cores)
+        _split_qkv_rmsnorm_rope_1d_fallback_kernel[(num_progs,)](
+            input,
+            sin,
+            cos,
+            q_output,
+            k_output,
+            v_output,
+            q_weight,
+            q_bias,
+            k_weight,
+            k_bias,
+            batch_size,
+            eps_f,
+            q_hidden_size,
+            kv_hidden_size,
+            total_hidden_size,
+            q_hidden_size // head_dim,
+            kv_hidden_size // head_dim,
+            BIAS,
+            NORMS,
+            head_dim,
+            rope_dim,
+            half_rope,
+            DO_HALF=is_neox_style,
+            HAS_TAIL=tail_dim > 0,
+            D_BLOCK=max(16, triton.next_power_of_2(head_dim)),
+            ROPE_BLOCK=max(16, triton.next_power_of_2(rope_dim + 1)),
+            HALF_BLOCK=max(16, triton.next_power_of_2(half_rope)),
+            TAIL_BLOCK=(
+                max(16, triton.next_power_of_2(tail_dim)) if tail_dim > 0 else 16
+            ),
+            multibuffer=(batch_size > num_progs),
+        )
+        return q_output, k_output, v_output
 
     max_q_elems, max_qk_elems = _select_ub_budget_nongated(
         input.dtype, head_dim, rope_dim, is_neox_style
@@ -1067,6 +1435,165 @@ def _split_qkvgate_gemma_rmsnorm_rope_multirow_kernel(
         tl.store(v_ptr + kv_out_base + kv_offs[None, :], v_vals, mask=mask_2d)
 
 
+@triton.jit(do_not_specialize=["batch_size", "eps"])
+def _split_qkvgate_gemma_rmsnorm_rope_1d_fallback_kernel(
+    input_ptr,
+    sin_ptr,
+    cos_ptr,
+    q_ptr,
+    k_ptr,
+    v_ptr,
+    gate_ptr,
+    q_weight_ptr,
+    k_weight_ptr,
+    batch_size,
+    eps,
+    q_hidden_size: tl.constexpr,
+    qgate_hidden_size: tl.constexpr,
+    kv_hidden_size: tl.constexpr,
+    total_hidden_size: tl.constexpr,
+    Q_HEADS: tl.constexpr,
+    KV_HEADS: tl.constexpr,
+    HEAD_DIM: tl.constexpr,
+    ROPE_DIM: tl.constexpr,
+    HALF_ROPE_DIM: tl.constexpr,
+    HAS_TAIL: tl.constexpr,
+    D_BLOCK: tl.constexpr,
+    HALF_BLOCK: tl.constexpr,
+    TAIL_BLOCK: tl.constexpr,
+):
+    """1D unit-stride per-head fallback for sub-32B gated head/rope edge shapes."""
+    row_pid = tl.program_id(0)
+    row_step = tl.num_programs(0)
+
+    tail_dim: tl.constexpr = HEAD_DIM - ROPE_DIM
+    d_offs = tl.arange(0, D_BLOCK)
+    d_mask = d_offs < HEAD_DIM
+    h_offs = tl.arange(0, HALF_BLOCK)
+    h_mask = h_offs < HALF_ROPE_DIM
+    t_offs = tl.arange(0, TAIL_BLOCK)
+    t_mask = t_offs < tail_dim
+
+    qw1 = tl.load(q_weight_ptr + h_offs, mask=h_mask, other=0.0).to(tl.float32) + 1.0
+    qw2 = (
+        tl.load(q_weight_ptr + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0).to(
+            tl.float32
+        )
+        + 1.0
+    )
+    kw1 = tl.load(k_weight_ptr + h_offs, mask=h_mask, other=0.0).to(tl.float32) + 1.0
+    kw2 = (
+        tl.load(k_weight_ptr + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0).to(
+            tl.float32
+        )
+        + 1.0
+    )
+    if HAS_TAIL:
+        qwt = (
+            tl.load(q_weight_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0).to(
+                tl.float32
+            )
+            + 1.0
+        )
+        kwt = (
+            tl.load(k_weight_ptr + ROPE_DIM + t_offs, mask=t_mask, other=0.0).to(
+                tl.float32
+            )
+            + 1.0
+        )
+
+    q_ty = q_ptr.dtype.element_ty
+    k_ty = k_ptr.dtype.element_ty
+
+    for row_idx in tl.range(row_pid, batch_size, row_step):
+        row_i64 = tl.cast(row_idx, tl.int64)
+        in_base = row_i64 * total_hidden_size
+        sc_base = row_i64 * ROPE_DIM
+        q_out_base = row_i64 * q_hidden_size
+        kv_out_base = row_i64 * kv_hidden_size
+
+        sin1 = tl.load(sin_ptr + sc_base + h_offs, mask=h_mask, other=0.0).to(
+            tl.float32
+        )
+        sin2 = tl.load(
+            sin_ptr + sc_base + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0
+        ).to(tl.float32)
+        cos1 = tl.load(cos_ptr + sc_base + h_offs, mask=h_mask, other=0.0).to(
+            tl.float32
+        )
+        cos2 = tl.load(
+            cos_ptr + sc_base + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0
+        ).to(tl.float32)
+
+        for h in tl.range(0, Q_HEADS):
+            h_in = input_ptr + in_base + h * (HEAD_DIM * 2)
+            h_out = q_ptr + q_out_base + h * HEAD_DIM
+            g_out = gate_ptr + q_out_base + h * HEAD_DIM
+
+            gate_vals = tl.load(h_in + HEAD_DIM + d_offs, mask=d_mask, other=0.0)
+            tl.store(g_out + d_offs, gate_vals, mask=d_mask)
+
+            x1 = tl.load(h_in + h_offs, mask=h_mask, other=0.0).to(tl.float32)
+            x2 = tl.load(h_in + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0).to(
+                tl.float32
+            )
+            if HAS_TAIL:
+                xt = tl.load(h_in + ROPE_DIM + t_offs, mask=t_mask, other=0.0).to(
+                    tl.float32
+                )
+            sum_sq = tl.sum(x1 * x1, axis=0) + tl.sum(x2 * x2, axis=0)
+            if HAS_TAIL:
+                sum_sq = sum_sq + tl.sum(xt * xt, axis=0)
+            rstd = tl.rsqrt(sum_sq / HEAD_DIM + eps)
+            x1 = x1 * rstd * qw1
+            x2 = x2 * rstd * qw2
+            tl.store(h_out + h_offs, (x1 * cos1 - x2 * sin1).to(q_ty), mask=h_mask)
+            tl.store(
+                h_out + HALF_ROPE_DIM + h_offs,
+                (x2 * cos2 + x1 * sin2).to(q_ty),
+                mask=h_mask,
+            )
+            if HAS_TAIL:
+                tl.store(
+                    h_out + ROPE_DIM + t_offs, (xt * rstd * qwt).to(q_ty), mask=t_mask
+                )
+
+        for h in tl.range(0, KV_HEADS):
+            k_in = input_ptr + in_base + qgate_hidden_size + h * HEAD_DIM
+            k_out = k_ptr + kv_out_base + h * HEAD_DIM
+            x1 = tl.load(k_in + h_offs, mask=h_mask, other=0.0).to(tl.float32)
+            x2 = tl.load(k_in + HALF_ROPE_DIM + h_offs, mask=h_mask, other=0.0).to(
+                tl.float32
+            )
+            if HAS_TAIL:
+                xt = tl.load(k_in + ROPE_DIM + t_offs, mask=t_mask, other=0.0).to(
+                    tl.float32
+                )
+            sum_sq = tl.sum(x1 * x1, axis=0) + tl.sum(x2 * x2, axis=0)
+            if HAS_TAIL:
+                sum_sq = sum_sq + tl.sum(xt * xt, axis=0)
+            rstd = tl.rsqrt(sum_sq / HEAD_DIM + eps)
+            x1 = x1 * rstd * kw1
+            x2 = x2 * rstd * kw2
+            tl.store(k_out + h_offs, (x1 * cos1 - x2 * sin1).to(k_ty), mask=h_mask)
+            tl.store(
+                k_out + HALF_ROPE_DIM + h_offs,
+                (x2 * cos2 + x1 * sin2).to(k_ty),
+                mask=h_mask,
+            )
+            if HAS_TAIL:
+                tl.store(
+                    k_out + ROPE_DIM + t_offs, (xt * rstd * kwt).to(k_ty), mask=t_mask
+                )
+
+            v_in = (
+                input_ptr + in_base + qgate_hidden_size + kv_hidden_size + h * HEAD_DIM
+            )
+            v_out = v_ptr + kv_out_base + h * HEAD_DIM
+            v_vals = tl.load(v_in + d_offs, mask=d_mask, other=0.0)
+            tl.store(v_out + d_offs, v_vals, mask=d_mask)
+
+
 def split_qkvgate_gemma_rmsnorm_rope(
     input,
     sin,
@@ -1116,6 +1643,49 @@ def split_qkvgate_gemma_rmsnorm_rope(
         batch_size, q_hidden_size, device=input.device, dtype=input.dtype
     )
     eps_f = float(eps)
+
+    if _needs_small_head_fallback(
+        head_dim,
+        rope_dim,
+        input.element_size(),
+        sin.element_size(),
+        cos.element_size(),
+        q_weight.element_size(),
+        k_weight.element_size(),
+    ):
+        half_rope = rope_dim // 2
+        tail_dim = head_dim - rope_dim
+        num_progs = min(batch_size, max_cores)
+        _split_qkvgate_gemma_rmsnorm_rope_1d_fallback_kernel[(num_progs,)](
+            input,
+            sin,
+            cos,
+            q_output,
+            k_output,
+            v_output,
+            gate_output,
+            q_weight,
+            k_weight,
+            batch_size,
+            eps_f,
+            q_hidden_size,
+            qgate_hidden_size,
+            kv_hidden_size,
+            total_hidden_size,
+            q_hidden_size // head_dim,
+            kv_hidden_size // head_dim,
+            head_dim,
+            rope_dim,
+            half_rope,
+            HAS_TAIL=tail_dim > 0,
+            D_BLOCK=max(16, triton.next_power_of_2(head_dim)),
+            HALF_BLOCK=max(16, triton.next_power_of_2(half_rope)),
+            TAIL_BLOCK=(
+                max(16, triton.next_power_of_2(tail_dim)) if tail_dim > 0 else 16
+            ),
+            multibuffer=(batch_size > num_progs),
+        )
+        return q_output, k_output, v_output, gate_output
 
     max_mr_q, max_mr_qk = _select_ub_budget_gated(
         input.dtype, q_hidden_size, kv_hidden_size, head_dim, rope_dim, multirow=True
