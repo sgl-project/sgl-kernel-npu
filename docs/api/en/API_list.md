@@ -246,6 +246,7 @@ installation steps; see
 | [grouped_gemma_rmsnorm](operators/norm/grouped_gemma_rmsnorm.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `torch_native` |
 | [hc_mix](operators/hyper_conn/hc_mix.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `torch_native` |
 | [hc_combine](operators/hyper_conn/hc_combine.md) | `tilelang` (ARCH35), `ascendc` (ARCH22), `triton`, `torch_native` |
+| [multimax](operators/activation/multimax.md) | `triton`, `torch_native` |
 | [situ](operators/activation/situ.md) | `triton`, `torch_native` |
 | [swiglu_quant](operators/activation/swiglu_quant.md) | `triton`, `torch_native` |
 | [swiglu_oai](operators/activation/swiglu_oai.md) | `triton`, `torch_native` |
