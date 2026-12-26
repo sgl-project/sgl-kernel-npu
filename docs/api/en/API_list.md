@@ -5,6 +5,7 @@
 | [fast_gelu](operators/activation/fast_gelu.md) | `ops-nn`, `torch_native` |
 | [geglu](operators/activation/geglu.md) | `ops-nn`, `torch_native` |
 | [swiglu](operators/activation/swiglu.md) | `ops-nn`, `torch_native` |
+| [append_window_to_topk](operators/attention/append_window_to_topk.md) | `triton`, `torch_native` |
 | [attention_update](operators/attention/attention_update.md) | `ops-transformer`, `torch_native` |
 | [build_ngram_attention_mask](operators/attention/build_ngram_attention_mask.md) | `triton`, `torch_native` |
 | [flash_attention_qlens](operators/attention/flash_attention_qlens.md) | `ascend-transformer-boost`, `torch_native` |
@@ -42,6 +43,7 @@
 | [dynamic_mx_quant](operators/quant/dynamic_mx_quant.md) | `ops-nn`, `torch_native` |
 | [dynamic_quant](operators/quant/dynamic_quant.md) | `ops-nn`, `torch_native` |
 | [fake_quant_compressed_kv](operators/quant/fake_quant_compressed_kv.md) | `triton`, `torch_native` |
+| [fused_q_norm_rope](operators/rope/fused_q_norm_rope.md) | `triton`, `torch_native` |
 | [interleave_rope](operators/rope/interleave_rope.md) | `ops-transformer`, `torch_native` |
 | [mrope](operators/rope/mrope.md) | `ops-transformer`, `torch_native` |
 | [rotary_mul](operators/rope/rotary_mul.md) | `ops-transformer`, `torch_native` |
