@@ -160,8 +160,11 @@ private:
     // The second 288-wide tile contains 224 NoPE dimensions followed by 64 RoPE dimensions.
     static constexpr uint32_t K_SPLIT_NOPE_TAIL_SIZE = 224;
 
-    static constexpr uint32_t L1_BLOCK_SIZE = (64 * (512 + 64) * sizeof(Q_T));
-    static constexpr uint32_t L1_BLOCK_OFFSET = 64 * (512 + 64);  // 72K的元素个数
+    static constexpr uint32_t LATENT_DIM = 512;
+    static constexpr uint32_t ROPE_DIM = 64;
+    static constexpr uint32_t QUERY_DIM = QSFAT::noRope ? LATENT_DIM : LATENT_DIM + ROPE_DIM;
+    static constexpr uint32_t L1_BLOCK_SIZE = 64 * (LATENT_DIM + ROPE_DIM) * sizeof(Q_T);
+    static constexpr uint32_t L1_BLOCK_OFFSET = 64 * (LATENT_DIM + ROPE_DIM);  // 72K的元素个数
 
     static constexpr uint32_t L0A_PP_SIZE = (32 * 1024);
     static constexpr uint32_t L0B_PP_SIZE = (32 * 1024);
@@ -242,9 +245,7 @@ private:
     __aicore__ inline void CopyGmToL1(LocalTensor<K_ROPE_T> &l1Tensor, GlobalTensor<K_ROPE_T> &gmSrcTensor,
                                       uint32_t srcN, uint32_t srcD, uint32_t srcDstride);
     __aicore__ inline void CopyInMm1AToL1(LocalTensor<K_ROPE_T> &aL1Tensor, const RunInfo &info, uint32_t mSeqIdx,
-                                          uint32_t mSizeAct, uint32_t headSize, uint32_t headOffset);
-    __aicore__ inline void CopyInMm1ARopeToL1(LocalTensor<K_ROPE_T> &aL1Tensor, const RunInfo &info, uint32_t mSeqIdx,
-                                              uint32_t mSizeAct);
+                                          uint32_t mSizeAct);
     __aicore__ inline void CopyInMm1BToL1(LocalTensor<K_ROPE_T> &bL1Tensor, const uint64_t keyGmBaseOffset,
                                           uint32_t copyTotalRowCntAlign, uint32_t copyStartRowCnt,
                                           uint32_t nActCopyRowCount, uint32_t headSize);
@@ -384,7 +385,7 @@ __aicore__ inline void QSFAMatmulService<QSFAT>::CopyGmToL1(LocalTensor<K_ROPE_T
     nd2nzPara.dValue = srcD;
     nd2nzPara.nValue = srcN;  // 行数
     nd2nzPara.srcDValue = srcDstride;
-    nd2nzPara.dstNzC0Stride = (srcN + 15) / 16 * 16;  // 对齐到16 单位block
+    nd2nzPara.dstNzC0Stride = QSFAAlign(srcN, 16U);  // 对齐到16 单位block
     nd2nzPara.dstNzNStride = 1;
     nd2nzPara.dstNzMatrixStride = 0;
     nd2nzPara.srcNdMatrixStride = 0;
@@ -393,20 +394,24 @@ __aicore__ inline void QSFAMatmulService<QSFAT>::CopyGmToL1(LocalTensor<K_ROPE_T
 
 template <typename QSFAT>
 __aicore__ inline void QSFAMatmulService<QSFAT>::CopyInMm1AToL1(LocalTensor<K_ROPE_T> &l1Tensor, const RunInfo &info,
-                                                                uint32_t mSeqIdx, uint32_t mSizeAct, uint32_t headSize,
-                                                                uint32_t headOffset)
+                                                                uint32_t mSeqIdx, uint32_t mSizeAct)
 {
-    auto srcGm = queryGm[info.tensorAOffset + mSeqIdx * constInfo.combineHeadDim + headOffset];
-    CopyGmToL1(l1Tensor, srcGm, mSizeAct, headSize, headSize);
-}
-
-template <typename QSFAT>
-__aicore__ inline void QSFAMatmulService<QSFAT>::CopyInMm1ARopeToL1(LocalTensor<K_ROPE_T> &l1Tensor,
-                                                                    const RunInfo &info, uint32_t mSeqIdx,
-                                                                    uint32_t mSizeAct)
-{
-    auto srcGm = qRopeGm[info.tensorARopeOffset + mSeqIdx * constInfo.headDimRope];
-    CopyGmToL1(l1Tensor, srcGm, mSizeAct, constInfo.headDimRope, constInfo.headDimRope);
+    if constexpr (!QSFAT::noRope) {
+        if (qRopeGm.GetPhyAddr() != nullptr) {
+            // Tiling counts elements in the logical Q row. Each input has its own row stride.
+            const uint64_t row = info.tensorAOffset / QUERY_DIM + mSeqIdx;
+            auto qSrc = queryGm[row * LATENT_DIM];
+            auto ropeSrc = qRopeGm[row * ROPE_DIM];
+            // Both NZ tiles must use the same aligned row pitch, including the last partial tile.
+            auto ropeDst = l1Tensor[QSFAAlign(mSizeAct, 16U) * LATENT_DIM];
+            CopyGmToL1(l1Tensor, qSrc, mSizeAct, LATENT_DIM, LATENT_DIM);
+            CopyGmToL1(ropeDst, ropeSrc, mSizeAct, ROPE_DIM, ROPE_DIM);
+            return;
+        }
+    }
+    // NoPE and legacy Arch22 inputs already occupy a single contiguous row.
+    auto srcGm = queryGm[info.tensorAOffset + mSeqIdx * QUERY_DIM];
+    CopyGmToL1(l1Tensor, srcGm, mSizeAct, QUERY_DIM, QUERY_DIM);
 }
 
 template <typename QSFAT>
@@ -685,7 +690,7 @@ __aicore__ inline void QSFAMatmulService<QSFAT>::ComputeMm1(const RunInfo &info,
     uint32_t nL1SizeAlign = QSFAAlign(N_SPLIT_SIZE, 16U);
     uint32_t nL1Loops = (nSize + N_SPLIT_SIZE - 1) / N_SPLIT_SIZE;
 
-    constexpr uint32_t kSize = QSFAT::noRope ? 512U : 576U;
+    constexpr uint32_t kSize = QUERY_DIM;
     constexpr uint32_t kL1Size = QSFAT::noRope ? 256U : K_SPLIT_SIZE;
     uint32_t kL1Loops = 2;  // 2 : 576/288, mla专用 这里不考虑d泛化
 
@@ -709,7 +714,7 @@ __aicore__ inline void QSFAMatmulService<QSFAT>::ComputeMm1(const RunInfo &info,
         ka = GetQPL1RealIdx(mIdx, 0);
         LocalTensor<Q_T> aL1Tensor = l1QPTensor[ka * L1_BLOCK_OFFSET];
         WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka]);
-        CopyInMm1AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, kSize, 0);
+        CopyInMm1AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size);
         SetFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
         WaitFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
         for (uint32_t nL1 = 0; nL1 < nL1Loops; nL1++) {  // L1切n, 512/128=4
