@@ -42,7 +42,9 @@ def tree_speculative_sampling_target_only_torch(
                 draft_token = int(candidates[req_idx, cur_node])
                 target_prob = float(target_probs[req_idx, cur_prob_row, draft_token])
                 prob_acc += target_prob
-                if coin <= prob_acc / threshold_acc or target_prob >= threshold_single:
+                if target_prob > 0.0 and (
+                    coin < prob_acc / threshold_acc or target_prob >= threshold_single
+                ):
                     predicts[last_accepted_idx] = draft_token
                     num_accepted += 1
                     accept_index[req_idx, num_accepted] = draft_idx

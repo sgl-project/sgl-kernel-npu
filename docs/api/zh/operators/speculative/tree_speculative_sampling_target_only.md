@@ -39,9 +39,9 @@ def tree_speculative_sampling_target_only(
 
 根据目标概率在候选树中选择一条接受路径，然后补采一个最终 token。从根节点
 0 出发，按兄弟链接顺序尝试子节点，将目标概率累加到 `prob_acc`。候选概率为
-`p` 时，满足以下任一条件即接受。
+`p` 大于零且满足以下任一条件时接受。
 
-- `coin <= prob_acc / max(float(threshold_acc), 1e-9)`。
+- `coin < prob_acc / max(float(threshold_acc), 1e-9)`。
 - `p >= threshold_single`。
 
 接受后记录节点槽号，使用该节点的概率行和随机数继续遍历。拒绝后将概率写入
