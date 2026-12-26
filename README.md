@@ -54,6 +54,8 @@ python3 setup.py --arch-version 2201 --bin_deps all
 - `all` cannot be combined with module names, and module names must match entries in the build plan (otherwise setup reports the available names).
 - **This is intended for local developer use only, for quick verification. It is not suitable for release builds**
 
+The same refresh workflow publishes prebuilt third-party archives to OBS. When a push to `main` changes a profile file under `third_party/profiles/` (ignoring `_comment` edits), a builder's `build.py`, or the shared toolchain files, every unit the change covers is rebuilt for each Release target, packaged as `<name>-<commit>_cann-<X.Y.Z>_<provider>_<machine>.zip` and uploaded to `https://sglang.obs.cn-north-4.myhuaweicloud.com/sgl-kernel-npu/`, replacing any archive with the same name. Dispatch the workflow manually with `profiles` set to publish only the listed profile file names, or leave it empty to publish every profile.
+
 GitHub Actions sharing is off by default. Set the repository variable `KERNEL_THIRD_PARTY_CACHE_ENABLED=true` to let the next push to `main` populate the cache. The refresh workflow verifies a wheel before ordinary PR builds and releases can reuse those units. Missing or incompatible units build from source. Set the variable to `false` to disable sharing.
 
 ## Other packages in this repository

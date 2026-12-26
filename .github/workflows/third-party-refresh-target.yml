@@ -18,6 +18,15 @@ on:
       image_version:
         type: string
         required: true
+      refresh:
+        description: Maintain the GitHub Actions cache of this target
+        type: boolean
+        required: true
+      publish_units:
+        description: Comma-separated units to package for OBS, empty to skip
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -36,8 +45,8 @@ env:
 jobs:
   build:
     if: >-
+      (inputs.refresh || inputs.publish_units != '') &&
       github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
-      vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     cache-mode: write
     runs-on: &runner [self-hosted, Linux, "${{ inputs.host == 'aarch64' && 'ARM64' || 'X64' }}", cpu]
@@ -57,9 +66,11 @@ jobs:
           test ! -e build/third_party && test ! -L build/third_party || exit 1
           bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
       - uses: ./.github/actions/restore-third-party
+        if: inputs.refresh
         id: previous
       - id: increment
         name: Compile only missing units and export a complete manifest
+        if: inputs.refresh
         shell: bash
         env:
           APPROVED_LOCK: ${{ steps.previous.outputs.lock }}
@@ -73,6 +84,24 @@ jobs:
         with:
           key: sgl-ci-tp-candidate-v3-${{ steps.increment.outputs.lock }}
           path: .third-party-ci/artifacts.json
+      - name: Package the units to publish and verify the archives
+        if: inputs.publish_units != ''
+        shell: bash
+        env:
+          UNITS: ${{ inputs.publish_units }}
+        run: |
+          args=()
+          for unit in ${UNITS//,/ }; do args+=(--unit "$unit"); done
+          bash .github/scripts/release_kernel.sh python3 scripts/third_party_publish.py \
+            --cann-version "$CANN_VERSION" --arch-version "$ARCH_VERSION" \
+            --jobs "$BUILD_JOBS" "${args[@]}"
+      - name: Keep the archives for the upload job
+        if: inputs.publish_units != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-binaries-${{ inputs.target }}
+          path: build/third_party/*.zip
+          if-no-files-found: error
 
   verify:
     needs: build
