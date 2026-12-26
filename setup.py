@@ -119,6 +119,8 @@ def arguments(argv=None):
         ) or len(set(args.third_party)) != len(args.third_party):
             parser.error("--third-party requires distinct, nonempty profile names")
     if args.bin_deps is not None:
+        if args.without_third_party:
+            parser.error("--bin_deps requires third-party dependencies to be built")
         if args.artifact != "wheel":
             parser.error("--bin_deps requires --artifact wheel")
         args.bin_deps = tuple(name.strip() for name in args.bin_deps.split(","))
