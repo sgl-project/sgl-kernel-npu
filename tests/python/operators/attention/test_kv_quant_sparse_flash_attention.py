@@ -170,6 +170,41 @@ def test_kv_quant_sparse_flash_attention_rope0_graph_replay(kv_dtype):
     torch.testing.assert_close(output, run(), rtol=0, atol=0)
 
 
+@pytest.mark.extra_checks
+def test_qsfa_split_query_graph_replay():
+    from sgl_kernel_npu.operators.attention import kv_quant_sparse_flash_attention
+
+    require_test_impl(kv_quant_sparse_flash_attention, "ascendc")
+    data = generate_rank_local_data(12, _hardware_kv_dtype())
+    # Exercise independent strides and storage offsets in both inputs.
+    for name in ("query", "query_rope"):
+        src = data[name]
+        view = src.new_empty((*src.shape[:-1], src.size(-1) + 16))[..., 16:]
+        data[name] = view.copy_(src)
+
+    # Check both nonzero inputs against the reference before capturing the graph.
+    run = check_accuracy(
+        kv_quant_sparse_flash_attention, kwargs=data, standard=_STANDARD
+    )
+    before = run()[0]
+    torch.npu.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        output = run()
+    # Change one input at a time to detect stale copies of either graph input.
+    for name in ("query_rope", "query"):
+        data[name].neg_()
+        graph.replay()
+        torch.npu.synchronize()
+        expected = kv_quant_sparse_flash_attention(
+            **(data | {k: data[k].contiguous() for k in ("query", "query_rope")}),
+            impl="ascendc",
+        )
+        assert not torch.equal(before, expected[0]), name
+        torch.testing.assert_close(output, expected, rtol=0, atol=0)
+        before = expected[0]
+
+
 def generate_rank_local_data(heads, kv_dtype):
     data = generate_data(heads, 260, (0, 0, 0, 0), device="cpu", kv_dtype=kv_dtype)
     # Two requests with Q lengths 3 and 1. The first row must exclude

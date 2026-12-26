@@ -52,8 +52,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
     }
 
     const c10::DeviceGuard guard(query.device());
-    constexpr bool splitQuery = SGL_ARCH_VERSION == 3510;
-    auto q = hasRope && !splitQuery ? at::cat({query, query_rope}, -1) : query.contiguous();
+    auto q = query.contiguous();
     auto out = at::empty(query.sizes(), query.options());
     auto stats = [&]() {
         auto opts = query.options().dtype(at::kFloat);
@@ -78,7 +77,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sgl_kv_quant_sparse_flash_attenti
                                       sum};
     auto desc = [&](size_t index, aclDataType type) { return sgl_cann::tensor_descriptor(keepAlive[index], type); };
     std::shared_ptr<aclTensor> ropeDesc;
-    if (splitQuery && hasRope) {
+    if (hasRope) {
         keepAlive.emplace_back(query_rope.contiguous());
         ropeDesc = desc(keepAlive.size() - 1, ACL_BF16);
     }

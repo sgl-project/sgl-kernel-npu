@@ -198,20 +198,20 @@ __aicore__ inline void DispatchKernelDtype310(__gm__ uint8_t *query, __gm__ uint
 #if (__CCE_AICORE__ != 310)
 template <typename Q, int FLASH_DECODE, int LAYOUT_T, int KV_LAYOUT_T, int TEMPLATE_MODE, bool NO_ROPE,
           bool ADAPTIVE_ADDRESSES>
-__aicore__ inline void DispatchKernelArch22(__gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *value,
-                                            __gm__ uint8_t *sparseIndices, __gm__ uint8_t *keyScale,
-                                            __gm__ uint8_t *valueScale, __gm__ uint8_t *blocktable,
-                                            __gm__ uint8_t *actualSeqLengthsQuery, __gm__ uint8_t *actualSeqLengthsKV,
-                                            __gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax,
-                                            __gm__ uint8_t *softmaxSum, __gm__ uint8_t *user, __gm__ uint8_t *tiling,
-                                            TPipe &tPipe)
+__aicore__ inline void DispatchKernelArch22(__gm__ uint8_t *query, __gm__ uint8_t *queryRope, __gm__ uint8_t *key,
+                                            __gm__ uint8_t *value, __gm__ uint8_t *sparseIndices,
+                                            __gm__ uint8_t *keyScale, __gm__ uint8_t *valueScale,
+                                            __gm__ uint8_t *blocktable, __gm__ uint8_t *actualSeqLengthsQuery,
+                                            __gm__ uint8_t *actualSeqLengthsKV, __gm__ uint8_t *attentionOut,
+                                            __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum,
+                                            __gm__ uint8_t *user, __gm__ uint8_t *tiling, TPipe &tPipe)
 {
     using BaseType = QSFAType<Q, int8_t, Q, FLASH_DECODE, static_cast<QSFA_LAYOUT>(LAYOUT_T),
                               static_cast<QSFA_LAYOUT>(KV_LAYOUT_T), TEMPLATE_MODE, NO_ROPE>;
     using KernelType = typename QSFAAddressTableType<BaseType, ADAPTIVE_ADDRESSES>::type;
     SglKvQuantSparseFlashAttentionMla<KernelType> op;
     GET_TILING_DATA_WITH_STRUCT(SglKvQuantSparseFlashAttentionTilingDataMla, tilingData, tiling);
-    op.Init(query, key, value, sparseIndices, keyScale, valueScale, blocktable, actualSeqLengthsQuery,
+    op.Init(query, queryRope, key, value, sparseIndices, keyScale, valueScale, blocktable, actualSeqLengthsQuery,
             actualSeqLengthsKV, attentionOut, softmaxMax, softmaxSum, user, &tilingData, tiling, &tPipe);
     op.Process();
 }
@@ -241,16 +241,16 @@ __global__ __aicore__ void sgl_kv_quant_sparse_flash_attention(
         if (meta->baseParams.sparseBlockCount >= 256 &&
             (meta->baseParams.maxBlockNumPerBatch > 256 || meta->baseParams.sparseBlockCount > 2560)) {
             DispatchKernelArch22<Q, FLASH_DECODE, LAYOUT_T, KV_LAYOUT_T, TEMPLATE_MODE, true, true>(
-                query, key, value, sparseIndices, keyScale, valueScale, blocktable, actualSeqLengthsQuery,
+                query, queryRope, key, value, sparseIndices, keyScale, valueScale, blocktable, actualSeqLengthsQuery,
                 actualSeqLengthsKV, attentionOut, softmaxMax, softmaxSum, user, tiling, tPipe);
         } else {
             DispatchKernelArch22<Q, FLASH_DECODE, LAYOUT_T, KV_LAYOUT_T, TEMPLATE_MODE, true, false>(
-                query, key, value, sparseIndices, keyScale, valueScale, blocktable, actualSeqLengthsQuery,
+                query, queryRope, key, value, sparseIndices, keyScale, valueScale, blocktable, actualSeqLengthsQuery,
                 actualSeqLengthsKV, attentionOut, softmaxMax, softmaxSum, user, tiling, tPipe);
         }
     } else {
         DispatchKernelArch22<Q, FLASH_DECODE, LAYOUT_T, KV_LAYOUT_T, TEMPLATE_MODE, false, false>(
-            query, key, value, sparseIndices, keyScale, valueScale, blocktable, actualSeqLengthsQuery,
+            query, queryRope, key, value, sparseIndices, keyScale, valueScale, blocktable, actualSeqLengthsQuery,
             actualSeqLengthsKV, attentionOut, softmaxMax, softmaxSum, user, tiling, tPipe);
     }
 #endif

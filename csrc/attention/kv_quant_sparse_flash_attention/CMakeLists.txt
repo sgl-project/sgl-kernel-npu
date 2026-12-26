@@ -1,9 +1,3 @@
-# The Torch target is created in the root directory of the adapter build.
-# Only QSFA needs the architecture to select split Q/RoPE on arch35.
-set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/torch_adapter.cpp"
-    DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY COMPILE_DEFINITIONS
-    "SGL_ARCH_VERSION=${SGL_ARCH_VERSION}")
-
 sgl_register_operator(
     ID kv_quant_sparse_flash_attention
     EXECUTION_UNIT AICORE

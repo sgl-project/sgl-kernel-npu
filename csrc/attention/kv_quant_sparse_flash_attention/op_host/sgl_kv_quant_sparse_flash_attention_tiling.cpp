@@ -1785,9 +1785,11 @@ ge::graphStatus QSFAInfoParser::GetQHeadDim()
     // 以query的D维度为基准
     qHeadDim_ = GetAxisNum(queryShape_, QSFAAxis::D, qLayout_);
     const auto &rope = opParamInfo_.queryRope;
-    const bool split = isA5_ && *opParamInfo_.ropeHeadDim == MLA_ROPE_HEAD_DIM;
-    OP_CHECK_IF(split != (rope.tensor != nullptr), OP_LOGE_WITH_INVALID_INPUT(opName_, "query_rope presence"),
-                return ge::GRAPH_FAILED);
+    // Arch22 also accepts legacy queries with RoPE already appended.
+    const bool split = rope.tensor != nullptr;
+    const bool hasRope = *opParamInfo_.ropeHeadDim == MLA_ROPE_HEAD_DIM;
+    OP_CHECK_IF((split && !hasRope) || (isA5_ && hasRope && !split),
+                OP_LOGE_WITH_INVALID_INPUT(opName_, "query_rope presence"), return ge::GRAPH_FAILED);
     if (split) {
         const auto &shape = rope.tensor->GetStorageShape();
         const auto rank = queryShape_.GetDimNum();
