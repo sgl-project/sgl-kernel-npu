@@ -67,6 +67,7 @@ from .paged_attention_sink_decode import paged_attention_sink_decode
 from .paged_attention_sink_prefill import paged_attention_sink_prefill
 from .paged_mtp_attention import paged_mtp_attention_decode
 from .prepare_copy_sfa_metadata import prepare_copy_sfa_metadata
+from .qsa_prefill import qsa_prefill
 from .qsa_sort_count_groups import qsa_sort_count_groups
 from .qsa_sparse_attention import qsa_sparse_attention
 from .quant_flash_attn import quant_flash_attn
@@ -134,6 +135,7 @@ __all__ = [
     "paged_attention_sink_prefill",
     "paged_mtp_attention_decode",
     "prepare_copy_sfa_metadata",
+    "qsa_prefill",
     "qsa_sort_count_groups",
     "qsa_sparse_attention",
     "quant_flash_attn",
