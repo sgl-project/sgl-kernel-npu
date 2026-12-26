@@ -288,68 +288,70 @@ def inspect_vendor(vendor, item):
             raise RuntimeError("No installed AICore/AICPU implementation for " + op)
 
 
-def _isolate_mhc_pre_sinkhorn(source):
-    """Give the bundled V2 its own OPP type and ACLNN symbols."""
-    op = source / "mhc/mhc_pre_sinkhorn"
-
-    def rename(text):
-        changes = (
+# Bundled operators that need private OPP types, ACLNN symbols and paths so
+# they can coexist with the system CANN copies in one process. Each entry maps
+# the op name from the profile to its source directory, renamed destination,
+# ordered (pattern, replacement) symbol renames, and optional guarded patches
+# applied to shared files outside the op directory.
+_ISOLATE_SUFFIXES = frozenset({".cpp", ".h", ".hpp", ".py", ".json", ".ini"})
+_ISOLATE_OPS = {
+    "mhc_pre_sinkhorn_v2": {
+        "directory": "mhc/mhc_pre_sinkhorn",
+        "destination": "experimental/mhc/mhc_pre_sinkhorn_v2",
+        "renames": (
             (r"(?<!aclnn_)mhc_pre_sinkhorn(?!_backward|_v2)", "mhc_pre_sinkhorn_v2"),
             (r"(?<!aclnn)MhcPreSinkhorn(?!Backward|V2)", "MhcPreSinkhornV2"),
             (r"(?<!ACLNN_)MHC_PRE_SINKHORN(?!_BACKWARD|_V2)", "MHC_PRE_SINKHORN_V2"),
             (r"aclnn_mhc_pre_sinkhorn", "aclnn_sgl_mhc_pre_sinkhorn"),
             (r"aclnnMhcPreSinkhorn", "aclnnSglMhcPreSinkhorn"),
             (r"ACLNN_MHC_PRE_SINKHORN", "ACLNN_SGL_MHC_PRE_SINKHORN"),
-        )
-        for original, private in changes:
-            text = re.sub(original, private, text)
-        return text
-
-    for path in sorted(op.rglob("*"), key=lambda path: len(path.parts), reverse=True):
-        if path.is_file() and (
-            path.suffix in (".cpp", ".h", ".py", ".json", ".ini")
-            or path.name == "CMakeLists.txt"
-        ):
-            path.write_text(rename(path.read_text(encoding="utf-8")), encoding="utf-8")
-        name = rename(path.name)
-        if name != path.name:
-            path.rename(path.with_name(name))
-    op.rename(source / "experimental/mhc/mhc_pre_sinkhorn_v2")
-
-
-def _isolate_megamoe(source):
-    """Give the bundled MegaMoE its own OPP type and ACLNN symbols."""
-    op = source / "mc2/mega_moe"
-
-    def rename(text):
-        changes = (
+        ),
+    },
+    "sgl_mega_moe": {
+        "directory": "mc2/mega_moe",
+        "destination": "mc2/sgl_mega_moe",
+        "renames": (
             (r"(?<!aclnn_)(?<!sgl_)mega_moe", "sgl_mega_moe"),
             (r"(?<!aclnn)(?<!Sgl)MegaMoe", "SglMegaMoe"),
             (r"aclnn_mega_moe", "aclnn_sgl_mega_moe"),
             (r"aclnnMegaMoe", "aclnnSglMegaMoe"),
-        )
-        for original, private in changes:
+        ),
+        "patches": (
+            (
+                "mc2/common/utils/mc2_exception_dump.h",
+                '{"MegaMoe", "Mc2MoeContext"}',
+                '{"MegaMoe", "Mc2MoeContext"}, {"SglMegaMoe", "Mc2MoeContext"}',
+            ),
+        ),
+    },
+}
+
+
+def _isolate_op(source, config):
+    """Give a bundled operator its own OPP types and ACLNN symbols."""
+    op = source / config["directory"]
+
+    def rename(text):
+        for original, private in config["renames"]:
             text = re.sub(original, private, text)
         return text
 
     for path in sorted(op.rglob("*"), key=lambda path: len(path.parts), reverse=True):
         if path.is_file() and (
-            path.suffix in (".cpp", ".h", ".hpp", ".py", ".json", ".ini")
-            or path.name == "CMakeLists.txt"
+            path.suffix in _ISOLATE_SUFFIXES or path.name == "CMakeLists.txt"
         ):
             path.write_text(rename(path.read_text(encoding="utf-8")), encoding="utf-8")
         name = rename(path.name)
         if name != path.name:
             path.rename(path.with_name(name))
-    op.rename(source / "mc2/sgl_mega_moe")
+    op.rename(source / config["destination"])
 
-    dump_header = source / "mc2/common/utils/mc2_exception_dump.h"
-    if dump_header.is_file():
-        text = dump_header.read_text(encoding="utf-8")
-        old = '{"MegaMoe", "Mc2MoeContext"}'
-        new = '{"MegaMoe", "Mc2MoeContext"}, {"SglMegaMoe", "Mc2MoeContext"}'
-        if old in text and '"SglMegaMoe"' not in text:
-            dump_header.write_text(text.replace(old, new), encoding="utf-8")
+    for relative, original, private in config.get("patches", ()):
+        path = source / relative
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            if original in text and private not in text:
+                path.write_text(text.replace(original, private), encoding="utf-8")
 
 
 def _torch_extension_ops(source, ops, *, experimental):
@@ -388,10 +390,9 @@ def _filter_torch_extension_command(source, item, command):
 
 
 def build(item, source, directory):
-    if "mhc_pre_sinkhorn_v2" in item["ops"]:
-        _isolate_mhc_pre_sinkhorn(source)
-    if "sgl_mega_moe" in item["ops"]:
-        _isolate_megamoe(source)
+    for op, config in _ISOLATE_OPS.items():
+        if op in item["ops"]:
+            _isolate_op(source, config)
     for index, command in enumerate(item["commands"]):
         command = _filter_torch_extension_command(source, item, command)
         run(command, directory / ("build-{}.log".format(index)), cwd=source)
