@@ -12,6 +12,7 @@ from .rms_norm import rms_norm
 from .rmsnorm_bias import rmsnorm_bias
 from .rmsnorm_split import fused_rsqrt_mul, fused_variance
 from .rmsnorm_without_weight import fused_rmsnorm_without_weight
+from .split_qk_gemma_rmsnorm_rope_pos_cache import split_qk_gemma_rmsnorm_rope_pos_cache
 from .split_qkv_rmsnorm_mrope import split_qkv_rmsnorm_mrope
 from .split_qkv_rmsnorm_rope import (
     split_qkv_rmsnorm_rope,
@@ -41,6 +42,7 @@ __all__ = [
     "rmsnorm_bias",
     "can_use_qsa_rmsnorm_mrope",
     "qsa_rmsnorm_mrope",
+    "split_qk_gemma_rmsnorm_rope_pos_cache",
     "split_qkv_rmsnorm_mrope",
     "split_qkv_rmsnorm_rope",
     "split_qkv_rmsnorm_rope_pos_cache_half_npu",
