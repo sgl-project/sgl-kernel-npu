@@ -77,8 +77,8 @@ jobs:
           path: third_party_binaries
       - name: Upload archives to OBS
         env:
-          OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
-          OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+          OBS_THIRD_PARTY_ACCESS_KEY_ID: ${{ secrets.OBS_THIRD_PARTY_ACCESS_KEY_ID }}
+          OBS_THIRD_PARTY_SECRET_ACCESS_KEY: ${{ secrets.OBS_THIRD_PARTY_SECRET_ACCESS_KEY }}
           OBS_BUCKET: sglang
           OBS_PATH: sgl-kernel-npu
         run: |

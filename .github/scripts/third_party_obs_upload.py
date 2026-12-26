@@ -5,8 +5,10 @@ accepted, so the object key always follows the published download URL:
 
     https://<bucket>.obs.<region>.myhuaweicloud.com/<prefix>/<stem>.zip
 
-Credentials come from OBS_ACCESS_KEY_ID and OBS_SECRET_ACCESS_KEY; the SDK is
-imported lazily so the name checks stay testable without it.
+Credentials come from OBS_THIRD_PARTY_ACCESS_KEY_ID and
+OBS_THIRD_PARTY_SECRET_ACCESS_KEY (a dedicated key, distinct from the one that
+publishes DeepEP wheels); the SDK is imported lazily so the name checks stay
+testable without it.
 """
 
 import os
@@ -50,8 +52,8 @@ def main(directory=None):
     from obs import ObsClient
 
     client = ObsClient(
-        access_key_id=os.environ["OBS_ACCESS_KEY_ID"],
-        secret_access_key=os.environ["OBS_SECRET_ACCESS_KEY"],
+        access_key_id=os.environ["OBS_THIRD_PARTY_ACCESS_KEY_ID"],
+        secret_access_key=os.environ["OBS_THIRD_PARTY_SECRET_ACCESS_KEY"],
         server=os.environ.get("OBS_SERVER", "https://obs.cn-north-4.myhuaweicloud.com"),
     )
     try:
