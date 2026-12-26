@@ -10,7 +10,7 @@ from functools import cache
 from itertools import product
 from zipfile import ZipFile
 
-from third_party_activation import api, latest
+from third_party_activation import api, latest_artifacts
 from third_party_cache_workflow import output
 
 SHARED = {
@@ -135,11 +135,18 @@ def available_bundles():
 
 
 def needs_repair(name):
-    previous = latest(name)
+    previous = latest_artifacts(name)
     if not previous:
         return True
-    # A manifest can outlive its bundles. Read only the small verified JSON.
-    _, artifact_id = previous
+    # The old combined artifact is deliberately not downloaded here. It may
+    # contain gigabytes of bundles, while planning only needs to know that a
+    # split manifest/bundles pair must be published once.
+    _, artifact_id, bundles_artifact_id, legacy = previous
+    if legacy or not bundles_artifact_id:
+        return True
+    # Read only the new small manifest artifact. The bundles artifact is
+    # checked by its presence here and downloaded only by a consumer that
+    # actually needs the binaries.
     archive = api(f"actions/artifacts/{artifact_id}/zip", binary=True)
     with ZipFile(io.BytesIO(archive)) as zf:
         keys = json.loads(zf.read("artifacts.json")).get("bundle_keys")
