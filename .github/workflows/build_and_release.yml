@@ -12,6 +12,8 @@ on:
       - .github/workflows/build_and_release.yml
       - .github/scripts/release_kernel.sh
       - .github/scripts/release_build_resources.py
+      - .github/scripts/build_deepgemm.py
+      - .github/scripts/verify_deepgemm.py
       - config.ini
       - build.sh
       - setup.py
@@ -122,6 +124,43 @@ jobs:
             export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
             ./build.sh -a deepep Ascend950
           "
+
+      # MegaMoE PR #65 plus 28/32-core dispatch for MegaMHC and V4.1 projections.
+      - name: Checkout DeepGEMM-Ascend
+        if: matrix.npu_hardware == '950'
+        uses: actions/checkout@v6
+        with:
+          repository: AkiYangDev/DeepGEMM-Ascend
+          ref: e6f54c1d3b4e3884c92ce3e4b5725abbfcaa51b3
+          path: deepgemm-src
+          submodules: true
+          persist-credentials: false
+
+      - name: Build and verify standalone DeepGEMM wheel
+        if: matrix.npu_hardware == '950'
+        run: |
+          set -eo pipefail
+          apt-get install -y libdw-dev
+          python3 -m pip install tree-sitter==0.25.2 tree-sitter-cpp==0.23.4 tilelang==0.1.15
+
+          # DeepJIT needs C++20 <format>. Prefer the native CANN compiler on ARM.
+          hcc="$ASCEND_HOME_PATH/tools/hcc"
+          target="$(uname -m)-target-linux-gnu"
+          if [[ -x "$hcc/bin/$target-g++" ]]; then
+            export CC="$hcc/bin/$target-gcc" CXX="$hcc/bin/$target-g++"
+            export LD_LIBRARY_PATH="$hcc/$target/lib64:${LD_LIBRARY_PATH:-}"
+          elif ! g++ -std=c++20 -x c++ -fsyntax-only - <<< '#include <format>'; then
+            apt-get install -y software-properties-common
+            add-apt-repository -y ppa:ubuntu-toolchain-r/test
+            apt-get install -y g++-13
+            export CC=gcc-13 CXX=g++-13
+          fi
+
+          export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:$ASCEND_HOME_PATH/devlib"
+          TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 .github/scripts/build_deepgemm.py deepgemm-src output
+
+          TORCH_DEVICE_BACKEND_AUTOLOAD=1 python3 .github/scripts/verify_deepgemm.py \
+            deepgemm-src output/sgl_deepgemm_ascend-*.whl
 
       - name: Pack up packages
         run: |
