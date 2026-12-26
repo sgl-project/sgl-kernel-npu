@@ -160,6 +160,28 @@ def test_multi_chunk():
     run_case(seq_lens=(4096, 8192), num_topk_chunks=4)
 
 
+def test_multi_chunk_cached_prefix_precision():
+    """Merge two chunks before rounding the output of a cached prefill."""
+    from sgl_kernel_npu.operators.attention import (
+        flash_decode_bnsd_with_gqa_share_sparse,
+    )
+
+    kwargs = build_inputs(
+        seq_lens=range(1793, 1809), shared_requests=1, num_topk_chunks=2, sanitize=True
+    )
+    # Uniform attention with V=1 on the first page only. The first chunk's
+    # mean (1/9) is inexact in BF16, so rounding it early changes some rows.
+    kwargs["q"].zero_()
+    kwargs["v_cache_bnsd"].zero_()
+    kwargs["v_cache_bnsd"][0].fill_(1)
+    out = flash_decode_bnsd_with_gqa_share_sparse(**kwargs, impl="triton")
+
+    expected = (kwargs["block_size"] / kwargs["seq_lens"].float()).bfloat16()
+    torch.testing.assert_close(
+        out, expected[:, None, None].expand_as(out), rtol=0, atol=0
+    )
+
+
 @pytest.mark.extra_checks
 def test_block_fusion():
     """Two blocks per step overflow the UB on Triton, so only native runs it."""
