@@ -5,7 +5,6 @@ import json
 import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -487,12 +486,6 @@ def refresh():
             print("All units verified. Existing complete cache is current.")
             return
         downloaded = TRANSFER.rename(Path(scratch) / "download")
-        for key in reused.values():
-            source = bundle_path(key, transfer=downloaded)
-            target = bundle_path(key, transfer=stage)
-            if not source.is_file() or source.is_symlink():
-                raise ValueError(f"Missing reused bundle {key}")
-            shutil.copy2(source, target)
         try:
             stage.rename(TRANSFER)
         except OSError:

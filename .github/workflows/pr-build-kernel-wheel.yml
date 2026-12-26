@@ -118,8 +118,7 @@ jobs:
       - name: Download main verified bundles in the container job
         if: >-
           env.USE_SHARED_CACHE == 'true' &&
-          needs.locate-third-party-cache.outputs.ready == 'true' &&
-          needs.locate-third-party-cache.outputs.bundles_artifact_id != ''
+          needs.locate-third-party-cache.outputs.ready == 'true'
         id: download-bundles
         uses: actions/download-artifact@v4
         with:
@@ -135,8 +134,7 @@ jobs:
           env.USE_SHARED_CACHE == 'true' &&
           needs.locate-third-party-cache.outputs.ready == 'true' &&
           steps.download-third-party.outcome == 'success' &&
-          (needs.locate-third-party-cache.outputs.bundles_artifact_id == '' ||
-           steps.download-bundles.outcome == 'success')
+          steps.download-bundles.outcome == 'success'
         id: check-third-party
         shell: bash
         run: python3 .github/scripts/third_party_cache_workflow.py check-bundles
