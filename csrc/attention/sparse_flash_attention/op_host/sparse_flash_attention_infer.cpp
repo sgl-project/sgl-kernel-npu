@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "register/op_impl_registry.h"
+#include "../op_kernel/sparse_flash_attention_tiling_data.h"
 
 namespace ops {
 
@@ -50,6 +51,9 @@ static ge::graphStatus InferShape(gert::InferShapeContext *context)
     }
 
     *attentionOutShape = *queryShape;
+    if (tnd && queryShape->GetDimNum() == kTndDimensions && queryShape->GetDim(2) == kSfaPackedKvDequantizedDim) {
+        attentionOutShape->SetDim(2, kSfaPackedKvLatentDim);
+    }
     if (!*returnSoftmaxLse) {
         SetEmptyShape(softmaxMaxShape);
         SetEmptyShape(softmaxSumShape);

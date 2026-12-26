@@ -48,6 +48,7 @@ def kv_quant_sparse_flash_attention(
     scale_value: float,
     *,
     return_softmax_lse: bool = True,
+    sparse_mode: int = 0,
     impl: str = "auto",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run rank-local MLA sparse attention; auto selects ascendc.
@@ -56,13 +57,16 @@ def kv_quant_sparse_flash_attention(
     656-byte KV rows, or [T, H, 0] for 528-byte rows. The latter store
     only the quantized latent followed by four FP32 scales at byte offset 512.
     Ascend C uses int8 on A2/A3 and uint8 carrying E4M3 bytes on A5.
+    Mode 3 also accepts torch.float8_e4m3fn storage on A5.
     Both use [pages, page_size, 1, row_bytes].
     sparse_indices is int32 [T, 1, K] with trailing -1 padding.
     block_table is int32 [B, max_pages]. actual_seq_lengths_query and
     actual_seq_lengths_kv are int32 [B] query prefix sums and valid KV lengths.
     Tensors are on the same device. scale_value is the softmax score multiplier.
     impl selects auto, ascendc or the torch_native accuracy reference.
-    Pass indices that already encode causal visibility for causal attention.
+    Mode 0 expects pre-masked indices. Mode 3 (A5 FP8, 656-byte rows)
+    also caps each row at its bottom-right causal length. The selected
+    indices must be visible for that row and padded with trailing -1.
     Returns BF16 attention [T, H, 512] and FP32 softmax max/sum [1, T, H]
     or empty softmax tensors when return_softmax_lse is false.
     """
@@ -76,4 +80,5 @@ def kv_quant_sparse_flash_attention(
         actual_seq_lengths_kv,
         scale_value,
         return_softmax_lse=return_softmax_lse,
+        sparse_mode=sparse_mode,
     )

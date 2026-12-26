@@ -89,6 +89,7 @@ private:
     TPipe *tPipe;
     /* =====================GM变量==================== */
     static constexpr GmFormat Q_FORMAT = GetQueryGmFormat<LAYOUT_T>();
+    bool combinedQ = false;
     FaGmTensor<Q_T, Q_FORMAT, int32_t> queryGm;
     FaGmTensor<Q_T, Q_FORMAT, int32_t> queryRopeGm;
 
@@ -126,7 +127,10 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>:
     if ASCEND_IS_AIC {
         tPipe = pipe;
         this->queryGm.gmTensor.SetGlobalBuffer((__gm__ Q_T *)query);
-        this->queryRopeGm.gmTensor.SetGlobalBuffer((__gm__ Q_T *)queryRope);
+        combinedQ = IsPackedCausal<TEMPLATE_MODE> && queryRope == nullptr;
+        if (!combinedQ) {
+            this->queryRopeGm.gmTensor.SetGlobalBuffer((__gm__ Q_T *)queryRope);
+        }
         InitLocalBuffer(l1BuffMgr);
     }
 }
@@ -217,11 +221,16 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>:
             this->queryGm.offsetCalculator.GetOffset(runInfo.boIdx, runInfo.n2oIdx, runInfo.goIdx, s1Coord, 0);
         uint64_t queryRopeGmOffset =
             this->queryRopeGm.offsetCalculator.GetOffset(runInfo.boIdx, runInfo.n2oIdx, runInfo.goIdx, s1Coord, 0);
-        CopyToL1Nd2Nz<Q_T>(inputLeftTensor, this->queryGm.gmTensor[queryGmOffset], runInfo.mRealSize, 512,
-                           512);  // 64 constInfo.dSize constInfo.mm1Ka
-        CopyToL1Nd2Nz<Q_T>(inputLeftTensor[Align16Func(runInfo.mRealSize) * 512],
-                           this->queryRopeGm.gmTensor[queryRopeGmOffset], runInfo.mRealSize, 64,
-                           64);                    // constInfo.dSize constInfo.mm1Ka
+        if (combinedQ) {
+            CopyToL1Nd2Nz<Q_T>(inputLeftTensor, this->queryGm.gmTensor[queryGmOffset + queryRopeGmOffset],
+                               runInfo.mRealSize, 576, 576);
+        } else {
+            CopyToL1Nd2Nz<Q_T>(inputLeftTensor, this->queryGm.gmTensor[queryGmOffset], runInfo.mRealSize, 512,
+                               512);  // 64 constInfo.dSize constInfo.mm1Ka
+            CopyToL1Nd2Nz<Q_T>(inputLeftTensor[Align16Func(runInfo.mRealSize) * 512],
+                               this->queryRopeGm.gmTensor[queryRopeGmOffset], runInfo.mRealSize, 64,
+                               64);  // constInfo.dSize constInfo.mm1Ka
+        }
         inputLeftBuf.Set<HardEvent::MTE2_MTE1>();  // 通知
     } else {                                       // 非S2的第一次循环直接复用Q
         inputLeftBuf = l1QBuffers.GetPre();
@@ -230,14 +239,17 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>:
     }
 
     inputRightBuf.WaitCrossCore();
-    SetFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
-    WaitFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
-    LocalTensor<Q_T> dst = inputRightBuf.GetTensor<Q_T>();
-    v0ResGm.WaitCrossCore();
-    GlobalTensor<Q_T> v0ResGmTensor = v0ResGm.template GetTensor<Q_T>();
-    CopyToL1Nd2Nz<Q_T>(dst, v0ResGmTensor, runInfo.s2RealSize, 576, 576);
-    SetFlag<HardEvent::MTE2_MTE1>(mte1ToMte2Id[runInfo.taskIdMod3]);
-    WaitFlag<HardEvent::MTE2_MTE1>(mte1ToMte2Id[runInfo.taskIdMod3]);
+    // Causal FP8 tiles arrive in L1 already in NZ order.
+    if constexpr (!IsPackedCausal<TEMPLATE_MODE>) {
+        SetFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
+        WaitFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
+        LocalTensor<Q_T> dst = inputRightBuf.GetTensor<Q_T>();
+        v0ResGm.WaitCrossCore();
+        GlobalTensor<Q_T> v0ResGmTensor = v0ResGm.template GetTensor<Q_T>();
+        CopyToL1Nd2Nz<Q_T>(dst, v0ResGmTensor, runInfo.s2RealSize, 576, 576);
+        SetFlag<HardEvent::MTE2_MTE1>(mte1ToMte2Id[runInfo.taskIdMod3]);
+        WaitFlag<HardEvent::MTE2_MTE1>(mte1ToMte2Id[runInfo.taskIdMod3]);
+    }
 
     inputLeftBuf.Wait<HardEvent::MTE2_MTE1>();  // 等待L1A
     Buffer<BufferType::L0C> mm1ResL0C = mmL0CBuffers.Get();
