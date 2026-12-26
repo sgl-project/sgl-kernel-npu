@@ -1,11 +1,13 @@
 from .append_local_block_to_topk_idx import append_local_block_to_topk_idx
 from .build_pooled_page_table import build_pooled_page_table
 from .candidate_block_max import candidate_block_max
+from .compressed_index_rope import compressed_index_rope
 from .expand_causal_seqlens import expand_causal_seqlens
 from .expand_kpool_group_and_tail_to_topk import expand_kpool_group_and_tail_to_topk
 from .flash_decode_bnsd_with_topk_idx import flash_decode_bnsd_with_topk_idx
 from .flash_prefill_bnsd_indexer import flash_prefill_bnsd_indexer
 from .flash_prefill_bnsd_with_topk_idx import flash_prefill_bnsd_with_topk_idx
+from .fused_index_qw import fused_index_qw
 from .fused_indexer_k_norm_rope_hadamard_quant import (
     fused_indexer_k_norm_rope_hadamard_quant,
 )
@@ -51,11 +53,13 @@ __all__ = [
     "append_local_block_to_topk_idx",
     "build_pooled_page_table",
     "candidate_block_max",
+    "compressed_index_rope",
     "expand_causal_seqlens",
     "expand_kpool_group_and_tail_to_topk",
     "flash_decode_bnsd_with_topk_idx",
     "fused_indexer_k_norm_rope_hadamard_quant",
     "fused_indexer_q_rope_hadamard_quant",
+    "fused_index_qw",
     "indexer_prologue_k_dsl",
     "fused_lightning_indexer_manage",
     "flash_prefill_bnsd_indexer",
