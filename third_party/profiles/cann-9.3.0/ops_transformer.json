@@ -1,17 +1,18 @@
 {
   "name": "sgl_ops_transformer",
-  "_comment": "Until CANN 9.3.0 GA, pin the 9.2 snapshots here and in ops_transformer_dsv4.json because beta releases differ in metadata lengths, operator schemas and kernel fixes. Keep compute and metadata paired, including Flash MLA for N=24 on arch35 and Lightning Indexer V2 for arch22 candidate blocks and arch35 paged indexing. Both architectures need the bundled pool_key_indexer, including INT8 on arch22.",
+  "_comment": "Until CANN 9.3.0 GA, pin the 9.2 snapshots here and in ops_transformer_dsv4.json because beta releases differ in metadata lengths, operator schemas and kernel fixes. Keep compute and metadata paired, including Flash MLA for N=24 on arch35 and Lightning Indexer V2 for arch22 candidate blocks and arch35 paged indexing. Both architectures need the bundled pool_key_indexer, including INT8 on arch22, and the bundled MegaMoE provider.",
   "ops": {
-    "arch22": ["lightning_indexer_v2", "lightning_indexer_v2_metadata", "sparse_lightning_indexer", "sparse_flash_mla", "sparse_flash_mla_metadata", "mhc_pre_sinkhorn", "pool_key_indexer"],
-    "arch35": ["flash_mla", "flash_mla_metadata", "mhc_pre_sinkhorn", "pool_key_indexer", "lightning_indexer_v2", "lightning_indexer_v2_metadata"]
+    "arch22": ["lightning_indexer_v2", "lightning_indexer_v2_metadata", "sparse_lightning_indexer", "sparse_flash_mla", "sparse_flash_mla_metadata", "mhc_pre_sinkhorn", "pool_key_indexer", "sgl_mega_moe"],
+    "arch35": ["flash_mla", "flash_mla_metadata", "mhc_pre_sinkhorn", "pool_key_indexer", "lightning_indexer_v2", "lightning_indexer_v2_metadata", "sgl_mega_moe"]
   },
   "repository": "https://gitcode.com/cann/ops-transformer.git",
-  "commit": "525196cfc19a1592d307bb8e8822f67085aafac5",
+  "commit": "e833181cec603620c2b167ce05e842e9cadf85b3",
   "commands": [
     ["bash", "build.sh", "--pkg", "--soc={soc}", "--vendor_name={vendor_name}", "--ops={ops}", "-j{jobs}"],
     ["bash", "build.sh", "--torch_extension", "--ops={ops}", "--vendor_name={vendor_name}"]
   ],
   "has_aicpu": true,
+  "isolate_bindings": true,
   "license": "LICENSE",
   "additional_builds": [
     {
