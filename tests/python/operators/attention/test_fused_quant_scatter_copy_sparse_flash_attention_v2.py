@@ -49,7 +49,7 @@ def test_reject_invalid_fused_fp8_kv_layout(field, value):
 def generate_test_data(width, prefix, mode):
     device = torch.device("npu", torch.npu.current_device())
     if mode == "sparse":
-        return sparse_miss_inputs(device), [{}]
+        return sparse_miss_inputs(device, prefix), [{}]
 
     rng = torch.Generator(device="cpu").manual_seed(197)
     page = 128
@@ -119,11 +119,11 @@ def generate_test_data(width, prefix, mode):
     return inputs, steps
 
 
-def sparse_miss_inputs(device):
+def sparse_miss_inputs(device, prefix):
     """One Q1 decode request has 2047 resident hits and one historical C8 miss."""
     page, capacity, top_k = 128, 8192, 2048
-    source, slot = capacity, 7
-    current_position = source + 1
+    source, slot = prefix - 1, 7
+    current_position = prefix
 
     def ids(values):
         return torch.tensor(values, device=device, dtype=torch.int32)
@@ -133,7 +133,7 @@ def sparse_miss_inputs(device):
         (capacity // page + 1, page, 1, 656), dtype=torch.int8, device="cpu"
     )
     history[..., 640:].view(torch.float32).fill_(1)
-    record = history.view(-1, 656)[source]
+    record = history[-1, source % page, 0]
     record[:512].copy_(
         torch.ones(512, device="cpu").to(torch.float8_e4m3fn).view(torch.int8)
     )
@@ -151,6 +151,9 @@ def sparse_miss_inputs(device):
     miss_sources[0, 0], miss_slots[0, 0] = source, slot
     query = torch.ones((1, 8, 512), dtype=torch.bfloat16, device=device)
     dram = history.to(device)
+    # Map the last historical page to a distinct record without allocating a long KV pool.
+    dram_table = torch.zeros((1, prefix // page + 1), dtype=torch.int32, device=device)
+    dram_table[0, source // page] = dram.shape[0] - 1
     return dict(
         query_nope=query,
         query_rope=torch.zeros_like(query[..., :64]).contiguous(),
@@ -158,7 +161,7 @@ def sparse_miss_inputs(device):
         dram_kv_bytes=dram,
         dram_kv_dev_ptr=dram.data_ptr(),
         hbm_block_table=ids([range(capacity // page)]),
-        dram_block_table=ids([range(dram.shape[0])]),
+        dram_block_table=dram_table,
         topk_dst_slots=slots.view(1, 1, top_k),
         topk_src_ids=sources.view(1, 1, top_k),
         topk_miss_counts=ids([1]),
@@ -227,7 +230,8 @@ def check_graph_accuracy(inputs, steps):
         pytest.param(4, 126, "eager", id="arch35-q4-short-eager"),
         pytest.param(1, 0, "graph", id="arch35-q1-short-graph-replay"),
         pytest.param(4, 126, "graph", id="arch35-q4-short-graph-replay"),
-        pytest.param(1, 0, "sparse", id="arch35-q1-sparse-miss-writeback"),
+        pytest.param(1, 8193, "sparse", id="arch35-q1-sparse-miss-writeback"),
+        pytest.param(1, 2**20 - 1, "sparse", id="arch35-q1-1m-sparse-miss"),
     ],
 )
 def test_fused_quant_copy_sfa(

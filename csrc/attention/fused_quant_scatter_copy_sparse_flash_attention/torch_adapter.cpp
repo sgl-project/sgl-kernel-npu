@@ -21,7 +21,6 @@ using fused_quant_scatter_copy_sfa::ATTENTION_OUTPUT_DIM;
 using fused_quant_scatter_copy_sfa::CACHE_BLOCK_SIZE;
 using fused_quant_scatter_copy_sfa::COPY_CAPACITY;
 using fused_quant_scatter_copy_sfa::KV_HEAD_COUNT;
-using fused_quant_scatter_copy_sfa::MAX_BLOCKS_PER_REQUEST;
 using fused_quant_scatter_copy_sfa::MAX_QUERY_COUNT;
 using fused_quant_scatter_copy_sfa::PACKED_KV_ROW_BYTES;
 using fused_quant_scatter_copy_sfa::QUERY_DIM;
@@ -53,6 +52,16 @@ std::shared_ptr<aclTensor> TensorAtAddress(const at::Tensor &tensor, aclDataType
     return {descriptor, [](aclTensor *value) { aclDestroyTensor(value); }};
 }
 
+void CheckBlockTables(const at::Tensor &hbmBlockTable, const at::Tensor &dramBlockTable, int64_t batchSize)
+{
+    TORCH_CHECK(hbmBlockTable.dim() == 2 && hbmBlockTable.size(0) == batchSize && hbmBlockTable.size(1) > 0 &&
+                    hbmBlockTable.size(1) <= UINT32_MAX / CACHE_BLOCK_SIZE,
+                "hbm_block_table must be [B, P] with P > 0 and P * 128 fitting uint32.");
+    TORCH_CHECK(dramBlockTable.dim() == 2 && dramBlockTable.size(0) == batchSize && dramBlockTable.size(1) > 0 &&
+                    dramBlockTable.size(1) <= UINT32_MAX,
+                "dram_block_table must be [B, P] with P > 0 fitting uint32.");
+}
+
 void Validate(const at::Tensor &query, const at::Tensor &hbmKvBytes, const at::Tensor &dramKvBytes,
               int64_t dramKvDevPtr, const at::Tensor &hbmBlockTable, const at::Tensor &dramBlockTable,
               const at::Tensor &topkDstSlots, const at::Tensor &topkSrcIds, const at::Tensor &topkMissCounts,
@@ -77,11 +86,7 @@ void Validate(const at::Tensor &query, const at::Tensor &hbmKvBytes, const at::T
                         cache->scalar_type() == at::kChar,
                     "KV caches must be int8 [blocks, 128, 1, 656].");
     }
-    for (const auto *table : {&hbmBlockTable, &dramBlockTable}) {
-        TORCH_CHECK(table->dim() == 2 && table->size(0) == batchSize && table->size(1) > 0 &&
-                        table->size(1) <= MAX_BLOCKS_PER_REQUEST,
-                    "block tables must be [B, 1..2048].");
-    }
+    CheckBlockTables(hbmBlockTable, dramBlockTable, batchSize);
     for (const auto *ids : {&topkDstSlots, &topkSrcIds}) {
         TORCH_CHECK(
             ids->dim() == 3 && ids->size(0) == totalQueries && ids->size(1) == 1 && ids->size(2) == TOPK_CAPACITY,
@@ -151,11 +156,7 @@ void ValidateV2(const at::Tensor &queryNope, const at::Tensor &queryRope, const 
                         cache->scalar_type() == at::kChar,
                     "KV caches must be int8 [blocks, 128, 1, 656].");
     }
-    for (const auto *table : {&hbmBlockTable, &dramBlockTable}) {
-        TORCH_CHECK(table->dim() == 2 && table->size(0) == batchSize && table->size(1) > 0 &&
-                        table->size(1) <= MAX_BLOCKS_PER_REQUEST,
-                    "v2 block tables must be [B, 1..2048].");
-    }
+    CheckBlockTables(hbmBlockTable, dramBlockTable, batchSize);
     for (const auto *ids : {&topkDstSlots, &topkSrcIds}) {
         TORCH_CHECK(ids->sizes() == at::IntArrayRef({totalQueries, 1, TOPK_CAPACITY}),
                     "v2 topk indices must be [T, 1, 2048].");

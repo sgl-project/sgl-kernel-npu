@@ -73,7 +73,7 @@ See the [operator contract](../../../../../csrc/attention/fused_quant_scatter_co
 AscendC requires contiguous tensors. All tensors reside on the query NPU except `dram_kv_bytes`, which may also use registered CPU storage. Pass a positive device-visible `dram_kv_dev_ptr` for the DRAM buffer.
 
 - Both queries and `attention_out` share the same BF16 or FP16 dtype. `H` is 8, 16, 32, 64, or 128. For `B > 0` requests, `B ≤ T ≤ 16B`. Both KV buffers are INT8, with a positive number of physical pages. The row count `T` and physical page counts must fit in `uint32`. `scale_value` must be finite when converted to FP32.
-- Both block tables are INT32 `[B,P]`, each with 1–2048 columns. TopK slots and source IDs are INT32 `[T,1,2048]` with counts `[T]`. Request lengths, capacities, and miss counts are INT32 `[B]`. Both request miss lists are INT32 `[B,32768]`.
+- HBM and DRAM block tables are INT32 `[B,P_hbm]` and `[B,P_dram]` with independent positive widths. `P_hbm * 128` and `P_dram` must fit in `uint32`. Each active slot and source ID must map to a valid physical page. TopK slots and source IDs are INT32 `[T,1,2048]` with counts `[T]`. Request lengths, capacities, and miss counts are INT32 `[B]`. Both request miss lists are INT32 `[B,32768]`.
 - Resident staging requires all six optional tensors together. Supply INT8 `current[T,656]`, INT64 `positions[T]`, BOOL `current_valid[T]`, and INT32 `request_slots[B]`, `req_to_token[R,S]`, and `resident_end[R]`, with `2 ≤ R ≤ UINT32_MAX` and `1 ≤ S ≤ UINT32_MAX`.
 
 | Return value | Type | Description |
