@@ -1344,7 +1344,10 @@ def _merge_bnsd_attn_out_kernel(
     chunk_size_blocks = tl.maximum(1, tl.cdiv(num_blocks, NUM_KV_CHUNKS))
     valid_chunks = tl.cdiv(num_blocks, chunk_size_blocks)
 
-    m = tl.full((), float("-inf"), dtype=tl.float32)
+    # The smallest finite float32 instead of -inf: (-inf) - (-inf) is NaN, and a
+    # row whose chunks all hold no key (LSE -inf) subtracts two -inf below. Every
+    # finite LSE is at or above the floor, so the scales are what they were.
+    m = tl.full((), -3.4028234663852886e38, dtype=tl.float32)
     l = tl.full((), 0.0, dtype=tl.float32)
     acc = tl.full((BLOCK_SIZE_D,), 0.0, dtype=tl.float32)
 
@@ -1375,7 +1378,10 @@ def _merge_bnsd_attn_out_kernel(
         l = l * scale_old + scale_new
         m = m_new
 
-    out = acc / l
+    # The weights add up to at least 1: the chunk with the largest LSE weighs 1. A
+    # row without keys (seq_len == 0, a padded slot) has acc == 0 and l == 0 and
+    # outputs zeros instead of 0 / 0.
+    out = acc / tl.maximum(l, 1.0)
 
     tl.store(
         out_ptr + pid_b * stride_out_b + pid_h * stride_out_h + off_d * stride_out_d,

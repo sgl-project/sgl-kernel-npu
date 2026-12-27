@@ -301,12 +301,13 @@ def flash_decode_bnsd_with_topk_idx(
     Returns:
         tuple[torch.Tensor | None, torch.Tensor]: ``o`` is ``None`` on the
         score-only paths and ``[B, QH, D]`` in ``q.dtype`` on the full attention
-        path. ``topk_idx`` is ``int32`` with shape ``[QH, B, topk]``, or
-        ``[QH, B, topk+1]`` for branch 3 with ``topk>0`` and
-        ``fused_append_local=True``. ``-1`` marks an invalid, out-of-range or
-        de-duplicated slot. After exhausting valid candidates, the fused merge
-        pads with ``-1`` and the unfused merge repeats block 0. Tie order is
-        undefined.
+        path, zeros for a row whose ``seq_lens`` entry is ``0``. ``topk_idx`` is
+        ``int32`` with shape ``[QH, B, topk]``, or ``[QH, B, topk+1]`` for branch 3
+        with ``topk>0`` and ``fused_append_local=True``. ``-1`` marks an invalid,
+        out-of-range or de-duplicated slot; on the full attention path it fills
+        every slot of a row whose ``seq_lens`` entry is ``0``. After exhausting
+        valid candidates, the fused merge pads with ``-1`` and the unfused merge
+        repeats block 0. Tie order is undefined.
     """
     impl_fn = get_impl_by_name(OP, impl)
     return impl_fn(
