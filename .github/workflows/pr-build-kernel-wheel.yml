@@ -20,7 +20,8 @@ jobs:
     runs-on: ${{ inputs.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
     timeout-minutes: 180
     container:
-      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-ubuntu22.04-py3.12
+      # CANN 9.3.0 先用日构建镜像 tag 9.3.0.P250（与 build_and_release.yml 一致），正式版发布后另提 PR 替换
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ inputs.cann_version == '9.3.0' && '9.3.0.P250' || inputs.cann_version }}-${{ inputs.npu_hardware }}-ubuntu22.04-py3.12
     env:
       CANN_VERSION: ${{ inputs.cann_version }}
       NPU_HARDWARE: ${{ inputs.npu_hardware }}
