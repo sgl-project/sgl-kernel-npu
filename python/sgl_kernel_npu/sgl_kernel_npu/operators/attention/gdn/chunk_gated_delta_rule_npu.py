@@ -79,6 +79,8 @@ def chunk_gated_delta_rule_fwd(
     initial_state: torch.Tensor,
     output_final_state: bool,
     cu_seqlens: Optional[torch.LongTensor] = None,
+    *,
+    return_solved_matrix: bool = True,
 ):
     g = chunk_local_cumsum(g, chunk_size=64, cu_seqlens=cu_seqlens)
     # obtain WY representation. u is actually the new v.
@@ -94,6 +96,10 @@ def chunk_gated_delta_rule_fwd(
         g_cumsum=g,
         cu_seqlens=cu_seqlens,
     )
+    # The inference entry does not return the solved WY matrix. Release it
+    # before allocating chunk states, but keep the helper's default contract.
+    if not return_solved_matrix:
+        A = None
     h, v_new, final_state = chunk_gated_delta_rule_fwd_h(
         k=k,
         w=w,
@@ -103,6 +109,8 @@ def chunk_gated_delta_rule_fwd(
         output_final_state=output_final_state,
         cu_seqlens=cu_seqlens,
     )
+    # Neither WY tensor is consumed by output reconstruction.
+    del w, u
     o = chunk_fwd_o(
         q=q,
         k=k,
@@ -237,7 +245,16 @@ def _run_chunk_gated_delta_rule_npu(
         k = l2norm_fwd(k)
 
     _, o, _, final_state, _, h, _ = chunk_gated_delta_rule_fwd(
-        q, k, v, g, beta, scale, initial_state, output_final_state, cu_seqlens
+        q,
+        k,
+        v,
+        g,
+        beta,
+        scale,
+        initial_state,
+        output_final_state,
+        cu_seqlens,
+        return_solved_matrix=False,
     )
     o = o.to(q.dtype)
     if head_first:
