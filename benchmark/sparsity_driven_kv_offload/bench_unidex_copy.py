@@ -31,7 +31,7 @@ from typing import Optional
 import sgl_kernel_npu  # noqa: F401
 import torch
 import torch_npu  # noqa: F401
-from sgl_kernel_npu.sparsity_driven_kv_offload import create_shm_tensor, free_shm
+from sgl_kernel_npu.operators.mem_cache import create_shm_tensor, free_shm
 
 DEVICE = "npu"
 DTYPE_MAP = {

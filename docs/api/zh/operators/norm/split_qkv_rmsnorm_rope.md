@@ -79,8 +79,6 @@ floating 指 float16、bfloat16 或 float32；参与运算的 tensor 须与输�
 
 保留 split_qkv_rmsnorm_rope_kernel 及按 KV head 划分的列 grid。Q/K 归一化与 RoPE 使用 FP32，在写输出时转换 dtype，不增加中间激活类型转换。空 token 输入不启动 kernel。
 
-原 `sgl_kernel_npu.norm` 脚本保持不变；这里的输入检查属于迁移后的实现。
-
 ## torch_native 后端
 
 使用独立的 PyTorch FP32 RMSNorm 和旋转运算。NeoX 配对前后两半，GPT-J 配对相邻通道，并将缓存前半部分频率逐元素重复。V 始终复制，包括跳过归一化时。

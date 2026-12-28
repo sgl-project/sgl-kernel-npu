@@ -5,8 +5,6 @@ option(BUILD_PYTHON "build python SDK" ON)
 option(BUILD_TESTS  "build test or not" OFF)
 
 option(BUILD_DEEPEP_MODULE "build deepep" ON)
-option(BUILD_KERNELS_MODULE  "build kernels" ON)
-option(BUILD_CATLASS_MODULE  "build catlass ops within kernels" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 #set(CMAKE_VERBOSE_MAKEFILE ON)
@@ -17,23 +15,6 @@ endif()
 
 add_compile_options(-hno-unused-parameter -lno-unused-function -Wunused-value -Wcast-align)
 add_compile_options(-Wcast-qual -Winvalid-pch -Wwrite-strings -Wsign-compare -Wextra)
-
-if (BUILD_CATLASS_MODULE)
-    add_compile_definitions(BUILD_CATLASS_MODULE)
-
-    # submodule path (recommend: third_party/catlass)
-    set(CATLASS_DIR "${PROJECT_SOURCE_DIR}/third_party/catlass")
-    message(STATUS "[CATLASS] CATLASS_DIR = ${CATLASS_DIR}")
-
-    # fail fast if submodule is not initialized
-    if (NOT EXISTS "${CATLASS_DIR}/include")
-        message(FATAL_ERROR
-            "Catlass submodule not found at ${CATLASS_DIR}\n"
-            "Please run:\n"
-            "  git submodule update --init --recursive\n"
-        )
-    endif ()
-endif ()
 
 if (${CMAKE_BUILD_TYPE} MATCHES "RELEASE")
     add_compile_options(-O3)
@@ -67,10 +48,6 @@ if(CCACHE_PROGRAM)
 else()
     message(STATUS "ccache not found, proceeding with normal compilation")
 endif()
-
-if (BUILD_KERNELS_MODULE)
-    add_subdirectory(csrc)
-endif ()
 
 if (BUILD_DEEPEP_MODULE)
     add_subdirectory(csrc/deepep)

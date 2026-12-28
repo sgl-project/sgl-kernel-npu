@@ -399,7 +399,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 2、仅构建 DeepEP
 
-`deepep` target 仅构建 DeepEP，跳过 attentions 等无关模块，并自动识别当前平台是 A2、A3、A5 还是 A6：
+`deepep` target 仅构建 DeepEP，跳过 `torch_memory_saver` 等其他模块，并自动识别当前平台是 A2、A3、A5 还是 A6：
 
 ```bash
 bash build.sh -a deepep
