@@ -29,9 +29,10 @@ env:
   ARCH_VERSION: ${{ inputs.device == '950' && '3510' || '2201' }}
   EXPECTED_HOST: ${{ inputs.host }}
   CACHE_PROFILE: release
+  # Match the release build schedule: ARM64 builds stay at -j16.
   BUILD_JOBS: >-
     ${{ (vars.KERNEL_RELEASE_SERIAL == 'true' ||
-        (inputs.host == 'aarch64' && inputs.device == '950')) && '16' || '32' }}
+        inputs.host == 'aarch64') && '16' || '32' }}
 
 jobs:
   build:
