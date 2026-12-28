@@ -2,7 +2,7 @@
 
 import torch
 
-from ..utils.a3_int8 import A3_INT8_IMPL, check_a3_int8_cache, get_a3_int8_ops
+from ..utils.a3_int8 import A3_INT8_IMPL, get_a3_int8_ops
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
@@ -42,12 +42,11 @@ def _cann_kv_compress_epilog(cache, x, slot_mapping, **kwargs):
             f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
-        from ..._third_party.sgl_ops_transformer_dsv4 import ops
+        from ...implementation.cann import dsv4
 
-        _cann_920_fn = ops.kv_compress_epilog
+        _cann_920_fn = dsv4.kv_compress_epilog
 
-    _cann_920_fn(cache.view(torch.uint8), x, slot_mapping, **kwargs)
-    return cache
+    return _cann_920_fn(cache, x, slot_mapping, **kwargs)
 
 
 @register_impl(
@@ -56,15 +55,7 @@ def _cann_kv_compress_epilog(cache, x, slot_mapping, **kwargs):
     supported_generations={Generation.ARCH22},
 )
 def _a3_int8_kv_compress_epilog(cache, x, slot_mapping, **kwargs):
-    if kwargs["quant_mode"] != "int8_bf16" or kwargs["quant_group_size"] != 64:
-        raise ValueError(
-            "A3 INT8 KV requires quant_mode='int8_bf16' and quant_group_size=64"
-        )
-    check_a3_int8_cache("kv_compress_cache", cache)
-    get_a3_int8_ops().kv_compress_epilog(
-        cache.view(torch.uint8), x, slot_mapping, **kwargs
-    )
-    return cache
+    return get_a3_int8_ops().int8_kv_compress_epilog(cache, x, slot_mapping, **kwargs)
 
 
 @register_impl(

@@ -65,7 +65,7 @@ A3, CANN 9.2.0 only. Use `quant_mode=2`, INT8 Q/K and FP16 weights and dequantiz
 
 ## cann_ops_transformers_cann920
 
-CANN 9.2.0 arch22 uses the ordinary V2 binding from the same vendor as above. Other targets retain the DSV4 binding. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
+CANN 9.2 and 9.3 use the DSV4 bundle for the ordinary two-output V2 call. The old ABI is registered separately as `CANN 9.1`. An explicit implementation inconsistent with the initialized SDK is rejected before execution.
 
 ## ops_transformers_cann910
 

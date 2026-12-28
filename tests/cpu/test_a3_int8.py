@@ -28,23 +28,28 @@ def runtime(tmp_path, monkeypatch):
         (tmp_path / "version.cfg").write_text(f"version={sdk}\n")
         npu = SimpleNamespace(_C=SimpleNamespace(_npu_get_soc_version=lambda: soc))
         monkeypatch.setitem(sys.modules, "torch_npu", npu)
-        providers = {
-            "sgl_ops_transformer_a3_int8": Mock(),
-            "sgl_ops_transformer_dsv4": Mock(),
-        }
-        for key, provider in providers.items():
+        ops = Mock()
+        if sdk == "9.1.0":
+            recipes = SimpleNamespace(
+                npu_quant_lightning_indexer=ops.npu_quant_lightning_indexer,
+                npu_quant_lightning_indexer_metadata=ops.npu_quant_lightning_indexer_metadata,
+            )
             monkeypatch.setitem(
-                sys.modules, f"{name}._third_party.{key}", SimpleNamespace(ops=provider)
+                sys.modules,
+                f"{name}._third_party",
+                SimpleNamespace(sgl_cann_recipes_infer=recipes),
+            )
+        else:
+            monkeypatch.setitem(
+                sys.modules,
+                f"{name}._third_party.sgl_ops_transformer_dsv4",
+                SimpleNamespace(ops=ops),
             )
         modules = {
             op: importlib.import_module(f"{name}.operators.{op}")
             for op in ("attention", "indexer", "mem_cache")
         }
-        return SimpleNamespace(
-            **modules,
-            ops=providers["sgl_ops_transformer_a3_int8"],
-            released=providers["sgl_ops_transformer_dsv4"],
-        )
+        return SimpleNamespace(**modules, ops=ops)
 
     yield load
     for key in list(sys.modules):
@@ -112,7 +117,6 @@ def test_mla_reads_signed_kv_and_preserves_schedule(runtime, ratio):
         q, metadata=meta, softmax_scale=1.0, **pages, **common
     )
     assert result is api.ops.mixed_quant_sparse_flash_mla.return_value
-    assert not api.released.mock_calls
 
 
 @pytest.mark.parametrize(
@@ -153,10 +157,11 @@ def test_no_implicit_fp8_or_quant_mode_conversion(runtime):
         api.indexer.quant_lightning_indexer_metadata(32, 1, 128, 512, 1, impl=IMPL)
     with pytest.raises(ValueError, match="impl="):
         api.indexer.quant_lightning_indexer_metadata(32, 1, 128, 512, 2, **CANDIDATES)
-    assert not api.ops.mock_calls and not api.released.mock_calls
+    assert not api.ops.mock_calls
 
 
-def test_candidate_outputs_feed_new_sparse_schedule(runtime):
+@pytest.mark.parametrize("consumer_impl", ["auto", IMPL])
+def test_candidate_outputs_feed_new_sparse_schedule(runtime, consumer_impl):
     api = runtime()
     source, consumer = (
         api.ops.quant_lightning_indexer,
@@ -184,7 +189,7 @@ def test_candidate_outputs_feed_new_sparse_schedule(runtime):
     assert outputs is source.return_value
     _, _, ids, lens = outputs
     new_meta = api.indexer.quant_sparse_lightning_indexer_metadata(
-        *geometry, impl=IMPL, candidate_block_length=lens, **common
+        *geometry, impl=consumer_impl, candidate_block_length=lens, **common
     )
     assert new_meta is not meta
     api.ops.quant_sparse_lightning_indexer_metadata.assert_called_once_with(
@@ -192,7 +197,7 @@ def test_candidate_outputs_feed_new_sparse_schedule(runtime):
     )
     rescored = api.indexer.quant_sparse_lightning_indexer(
         *inputs,
-        impl=IMPL,
+        impl=consumer_impl,
         metadata=new_meta,
         candidate_block_indices=ids,
         candidate_block_length=lens,
@@ -210,20 +215,18 @@ def test_candidate_outputs_feed_new_sparse_schedule(runtime):
 
 
 @pytest.mark.parametrize(
-    "soc,sdk,impl,provider",
+    "soc,sdk,impl",
     [
-        (250, "9.2.0", IMPL, "ops"),
-        (250, "9.2.0", "auto", "ops"),
-        (220, "9.2.0", "cann_ops_transformers_cann920", "ops"),
-        (260, "9.2.0", "auto", "released"),
-        (250, "9.3.0", "auto", "released"),
+        (250, "9.2.0", IMPL),
+        (250, "9.2.0", "auto"),
+        (220, "9.2.0", "cann_ops_transformers_cann920"),
+        (260, "9.2.0", "auto"),
+        (250, "9.3.0", "auto"),
     ],
 )
-def test_ordinary_compute_and_metadata_share_provider(
-    runtime, soc, sdk, impl, provider
-):
+def test_ordinary_compute_and_metadata_share_provider(runtime, soc, sdk, impl):
     api = runtime(soc, sdk)
-    ops = getattr(api, provider)
+    ops = api.ops
     q = torch.empty(1, 32, 128, dtype=torch.int8)
     args = (q, object(), object(), object(), object(), 512, 2)
     residual = torch.tensor([1], dtype=torch.int32)
@@ -252,4 +255,73 @@ def test_explicit_provider_fails_closed(runtime, soc, sdk):
     api = runtime(soc, sdk)
     with pytest.raises(RuntimeError, match="A3|arch35"):
         api.indexer.quant_lightning_indexer_metadata(32, 1, 128, 512, 2, impl=IMPL)
-    assert not api.ops.mock_calls and not api.released.mock_calls
+    assert not api.ops.mock_calls
+
+
+@pytest.mark.parametrize("soc,sdk", [(220, "9.2.0"), (260, "9.2.0"), (250, "9.3.0")])
+def test_sparse_auto_does_not_fall_back_on_other_targets(runtime, soc, sdk):
+    api = runtime(soc, sdk)
+    with pytest.raises(RuntimeError, match="A3|arch35"):
+        api.indexer.quant_sparse_lightning_indexer_metadata(
+            32,
+            1,
+            128,
+            512,
+            2,
+            candidate_block_length=torch.tensor([[1]], dtype=torch.int32),
+        )
+    assert not api.ops.mock_calls
+
+
+def test_sparse_reference_excludes_omitted_and_expired_blocks(runtime):
+    api = runtime()
+    q = torch.ones(2, 1, 128, dtype=torch.int8)
+    k = torch.ones(2, 64, 1, 128, dtype=torch.int8)
+    scales = torch.arange(1, 129).half().view(2, 64, 1).flip(0)
+    weights = torch.ones(2, 1, dtype=torch.float16)
+    blocks = torch.full((2, 1, 2048), -1, dtype=torch.int32)
+    blocks[:, 0, :3] = torch.tensor([1, 8, 0])
+    indices, values = api.indexer.quant_sparse_lightning_indexer(
+        q,
+        k,
+        -weights,
+        weights,
+        scales,
+        16,
+        2,
+        impl="torch_native",
+        layout_q="TND",
+        layout_k="PA_BBND",
+        mask_mode=3,
+        cu_seqlens_q=torch.tensor([0, 2], dtype=torch.int32),
+        seqused_k=torch.tensor([66], dtype=torch.int32),
+        block_table=torch.tensor([[1, 0]], dtype=torch.int32),
+        candidate_block_indices=blocks,
+        candidate_block_length=torch.tensor([[2], [3]], dtype=torch.int32),
+    )
+    assert indices[0, 0].tolist() == [*range(8, 16), 64, *([-1] * 7)]
+    assert indices[1, 0].tolist() == list(range(16))
+    assert values.numel() == 0 and not api.ops.mock_calls
+
+
+def test_legacy_arch22_indexer_needs_no_arch35_attention(runtime):
+    api = runtime(250, "9.1.0")
+    q = torch.empty(1, 32, 128, dtype=torch.int8)
+    args = (q, object(), object(), object(), object(), 512, 2)
+    common = dict(
+        cu_seqlens_q=torch.tensor([0, 1], dtype=torch.int32),
+        seqused_k=torch.tensor([2], dtype=torch.int32),
+        cmp_ratio=4,
+        cmp_residual_k=torch.tensor([1], dtype=torch.int32),
+    )
+    api.ops.npu_quant_lightning_indexer.return_value = torch.tensor([1]), None
+    meta = api.indexer.quant_lightning_indexer_metadata(32, 1, 128, 512, 2, **common)
+    indices, values = api.indexer.quant_lightning_indexer(
+        *args, metadata=meta, **common
+    )
+    assert indices.dtype == torch.int32 and values.numel() == 0
+    for op in (
+        api.ops.npu_quant_lightning_indexer,
+        api.ops.npu_quant_lightning_indexer_metadata,
+    ):
+        assert op.call_args.kwargs["actual_seq_lengths_key"].tolist() == [9]

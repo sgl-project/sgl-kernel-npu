@@ -2,7 +2,7 @@
 
 import torch
 
-from ..utils.a3_int8 import A3_INT8_IMPL, check_a3_int8_cache, get_a3_int8_mla_ops
+from ..utils.a3_int8 import A3_INT8_IMPL, get_a3_int8_mla_ops
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
@@ -61,9 +61,9 @@ def _cann_mixed_quant_sparse_flash_mla(q, **kwargs):
             f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
-        from ..._third_party.sgl_ops_transformer_dsv4 import ops
+        from ...implementation.cann import dsv4
 
-        _cann_920_fn = ops.mixed_quant_sparse_flash_mla
+        _cann_920_fn = dsv4.mixed_quant_sparse_flash_mla
 
     if kwargs.get("quant_mode", 1) != 1:
         raise RuntimeError(
@@ -81,10 +81,7 @@ def _cann_mixed_quant_sparse_flash_mla(q, **kwargs):
     }
     if args.get("ori_mask_mode", 4) == 0:
         args.update(ori_win_left=-1, ori_win_right=-1)
-    out, lse = _cann_920_fn(q, **args)
-    if not kwargs.get("return_softmax_lse", False):
-        lse = torch.empty(0, dtype=torch.float32, device=q.device)
-    return out, lse
+    return _cann_920_fn(q, **args)
 
 
 @register_impl(
@@ -93,11 +90,8 @@ def _cann_mixed_quant_sparse_flash_mla(q, **kwargs):
     supported_generations={Generation.ARCH22},
 )
 def _a3_int8_mixed_quant_sparse_flash_mla(q, *, quant_mode, **kwargs):
-    for name in ("ori_kv", "cmp_kv"):
-        if kwargs.get(name) is not None:
-            check_a3_int8_cache(name, kwargs[name])
-    ops = get_a3_int8_mla_ops(quant_mode)
-    return ops.mixed_quant_sparse_flash_mla(q, quant_mode=quant_mode, **kwargs)
+    backend = get_a3_int8_mla_ops(quant_mode)
+    return backend.int8_mixed_quant_sparse_flash_mla(q, quant_mode=quant_mode, **kwargs)
 
 
 def _uses_native_sparse_inputs(kwargs):
@@ -141,9 +135,7 @@ def _cann_9_1_mixed_quant_sparse_flash_mla(q, **kwargs):
         attention_op = torch.ops.npu.kv_quant_sparse_attn_sharedkv
     else:
         if _cann_910_fn is None:
-            from ..._third_party.sgl_cann_recipes_infer import (
-                npu_kv_quant_sparse_attn_sharedkv,
-            )
+            from ...implementation.cann.recipes import npu_kv_quant_sparse_attn_sharedkv
 
             _cann_910_fn = npu_kv_quant_sparse_attn_sharedkv
         attention_op = _cann_910_fn

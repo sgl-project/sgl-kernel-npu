@@ -65,7 +65,7 @@ def quant_lightning_indexer(q, k, weights, q_scale, k_scale, topk, quant_mode, *
 
 ## cann_ops_transformers_cann920
 
-CANN 9.2.0 的 arch22 使用与上述实现同包的普通 V2 绑定；其他路径仍使用 DSV4 绑定。旧 ABI 独立注册为 `CANN 9.1`。显式指定与当前 SDK 不符的实现会在执行前报错。
+CANN 9.2 和 9.3 的普通 V2 调用均使用 DSV4 包，返回两项结果。旧 ABI 独立注册为 `CANN 9.1`。显式指定与当前 SDK 不符的实现会在执行前报错。
 
 ## ops_transformers_cann910
 

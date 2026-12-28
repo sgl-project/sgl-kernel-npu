@@ -2,10 +2,8 @@
 
 from functools import lru_cache
 
-import torch
-
 from .cann import detect_cann_version
-from .generation import get_soc_family
+from .generation import is_ascend_a3
 
 A3_INT8_IMPL = "cann_ops_transformer_a3_int8"
 
@@ -14,21 +12,22 @@ A3_INT8_IMPL = "cann_ops_transformer_a3_int8"
 def get_a3_int8_ops():
     # The registry gates arch22, which includes both A2 and A3.
     version = detect_cann_version()
-    if version != "9.2.0" or get_soc_family() != 250:
+    if version != "9.2.0" or not is_ascend_a3():
         raise RuntimeError(
             f"{A3_INT8_IMPL} requires A3 and CANN 9.2.0 (SDK: {version})"
         )
-    from ..._third_party.sgl_ops_transformer_a3_int8 import ops
+    from ...implementation.cann import dsv4
 
-    return ops
-
-
-def check_a3_int8_cache(name, cache):
-    if cache.dtype != torch.int8 or cache.ndim != 4 or cache.shape[-2:] != (1, 608):
-        raise ValueError(f"{name} must be an int8 [pages, page_size, 1, 608] tensor")
+    return dsv4
 
 
 def get_a3_int8_mla_ops(quant_mode):
     if quant_mode != 1:
         raise ValueError(f"{A3_INT8_IMPL} attention requires quant_mode=1")
+    return get_a3_int8_ops()
+
+
+def get_a3_int8_indexer_ops(quant_mode):
+    if quant_mode != 2:
+        raise ValueError(f"{A3_INT8_IMPL} indexers require quant_mode=2")
     return get_a3_int8_ops()

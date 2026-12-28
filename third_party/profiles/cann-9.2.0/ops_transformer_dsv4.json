@@ -1,8 +1,15 @@
 {
-  "_comment": "Only one vendor may register QLI V2 and its AiCPU metadata. On arch22 the INT8 vendor also supplies the ordinary V2 pair. arch35 retains the released DSV4 provider.",
+  "_comment": "DSV4 bindings share one vendor. The arch22 INT8 writer uses the rounding fix from CANN PR 19592.",
   "name": "sgl_ops_transformer_dsv4",
   "ops": {
     "arch22": [
+      "kv_compress_epilog",
+      "mixed_quant_sparse_flash_mla",
+      "mixed_quant_sparse_flash_mla_metadata",
+      "quant_lightning_indexer_v2",
+      "quant_lightning_indexer_v2_metadata",
+      "quant_sparse_lightning_indexer",
+      "quant_sparse_lightning_indexer_metadata",
       "mhc_pre_sinkhorn",
       "mhc_post",
       "inplace_partial_rotary_mul"
@@ -20,7 +27,9 @@
     ]
   },
   "repository": "https://gitcode.com/cann/ops-transformer.git",
-  "commit": "3baf8ac0eba25fa464260a43bab8d5bac1fefb8a",
+  "commit": "38233565698a34a89e3c0840e06918339c15d3f7",
+  "a3_int8_writer_commit": "5294da103c330727ae1487284d75f42389d18a97",
+  "isolate_bindings": true,
   "commands": [
     [
       "bash",
@@ -35,34 +44,11 @@
       "bash",
       "build.sh",
       "--torch_extension",
-      "--ops={ops}",
+      "--ops={torch_ops}",
       "--vendor_name={vendor_name}"
     ]
   ],
-  "has_aicpu": {"arch22": false, "arch35": true},
+  "has_aicpu": true,
   "license": "LICENSE",
-  "builder": "ops_transformer",
-  "additional_builds": [
-    {
-      "name": "sgl_ops_transformer_a3_int8",
-      "commit": "38233565698a34a89e3c0840e06918339c15d3f7",
-      "writer_commit": "5294da103c330727ae1487284d75f42389d18a97",
-      "ops": {
-        "arch22": [
-          "kv_compress_epilog",
-          "mixed_quant_sparse_flash_mla",
-          "mixed_quant_sparse_flash_mla_metadata",
-          "quant_lightning_indexer_v2",
-          "quant_lightning_indexer_v2_metadata",
-          "quant_sparse_lightning_indexer",
-          "quant_sparse_lightning_indexer_metadata"
-        ]
-      },
-      "commands": [
-        ["bash", "build.sh", "--pkg", "--soc={soc}", "--vendor_name={vendor_name}", "--ops={ops}", "-j{jobs}"],
-        ["bash", "build.sh", "--torch_extension", "--ops=kv_compress_epilog,mixed_quant_sparse_flash_mla,quant_lightning_indexer_v2,quant_sparse_lightning_indexer", "--vendor_name={vendor_name}"]
-      ],
-      "has_aicpu": true
-    }
-  ]
+  "builder": "ops_transformer"
 }

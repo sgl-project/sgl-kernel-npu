@@ -43,21 +43,26 @@ def generation_from_arch(arch_id):
         ) from None
 
 
-def get_soc_family():
-    """Distinguish SoCs such as A2 and A3 that share an ACL architecture."""
-    import torch_npu
-
-    return torch_npu._C._npu_get_soc_version() // 10 * 10
-
-
-def _arch_from_soc():
-    """Query the SoC family through torch_npu for older CANN versions."""
+def _arch_from_soc(*, required_family=None):
+    """Resolve the architecture, returning None for a different known SoC family."""
     try:
-        return SOC_TO_ARCH[get_soc_family()]
+        import torch_npu
+
+        family = torch_npu._C._npu_get_soc_version() // 10 * 10
+        arch = SOC_TO_ARCH[family]
     except Exception as error:
         raise HardwareDetectionError(
             f"Failed to query NPU architecture through torch_npu: {error}"
         ) from error
+    if required_family is not None and family != required_family:
+        return None
+    return arch
+
+
+@lru_cache(maxsize=1)
+def is_ascend_a3():
+    # ACL attribute 601 reports 2201 for both A2 and A3.
+    return _arch_from_soc(required_family=250) is not None
 
 
 @lru_cache(maxsize=1)

@@ -1,14 +1,10 @@
 """Public quant_lightning_indexer_metadata operator with registered implementations."""
 
-from ..utils.a3_int8 import A3_INT8_IMPL
+from ..utils.a3_int8 import A3_INT8_IMPL, get_a3_int8_indexer_ops
 from ..utils.cann import detect_cann_version
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
-from .indexer_utils import (
-    _cann_9_1_indexer_kwargs,
-    a3_int8_indexer_ops,
-    quant_indexer_ops,
-)
+from .indexer_utils import _cann_9_1_indexer_kwargs, get_quant_indexer_backend
 
 _cann_910_fn = None
 _torch_native_fn = None
@@ -48,8 +44,8 @@ def _auto_quant_lightning_indexer_metadata(
 def _cann_quant_lightning_indexer_metadata(
     num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
 ):
-    ops = quant_indexer_ops(detect_cann_version(), kwargs)
-    return ops.quant_lightning_indexer_metadata(
+    backend = get_quant_indexer_backend(detect_cann_version(), kwargs)
+    return backend.quant_lightning_indexer_metadata(
         num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
     )
 
@@ -62,8 +58,8 @@ def _cann_quant_lightning_indexer_metadata(
 def _a3_int8_quant_lightning_indexer_metadata(
     num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
 ):
-    ops = a3_int8_indexer_ops(quant_mode)
-    return ops.quant_lightning_indexer_metadata(
+    backend = get_a3_int8_indexer_ops(quant_mode)
+    return backend.quant_lightning_indexer_metadata(
         num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
     )
 
@@ -79,9 +75,7 @@ def _cann_9_1_quant_lightning_indexer_metadata(
             f"This implementation requires CANN 9.1.x, got {cann_version}"
         )
     if _cann_910_fn is None:
-        from ..._third_party.sgl_cann_recipes_infer import (
-            npu_quant_lightning_indexer_metadata,
-        )
+        from ...implementation.cann.recipes import npu_quant_lightning_indexer_metadata
 
         _cann_910_fn = npu_quant_lightning_indexer_metadata
 

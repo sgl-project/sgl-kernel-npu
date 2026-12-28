@@ -2,29 +2,19 @@
 
 import torch
 
-from ..utils.a3_int8 import A3_INT8_IMPL, get_a3_int8_ops
-from ..utils.generation import Generation, get_hardware
+from ..utils.a3_int8 import A3_INT8_IMPL
 
 
-def quant_indexer_ops(cann_version, kwargs):
-    """Resolve both ordinary QLI V2 bindings from their single wheel owner."""
+def get_quant_indexer_backend(cann_version, kwargs):
     if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
             f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
-    if cann_version == "9.2.0" and get_hardware().generation == Generation.ARCH22:
-        if "candidate_topk_blocks" in kwargs or "candidate_block_size" in kwargs:
-            raise ValueError(f"Candidate selection requires impl={A3_INT8_IMPL!r}")
-        from ..._third_party.sgl_ops_transformer_a3_int8 import ops
-    else:
-        from ..._third_party.sgl_ops_transformer_dsv4 import ops
-    return ops
+    if "candidate_topk_blocks" in kwargs or "candidate_block_size" in kwargs:
+        raise ValueError(f"Candidate selection requires impl={A3_INT8_IMPL!r}")
+    from ...implementation.cann import dsv4
 
-
-def a3_int8_indexer_ops(quant_mode):
-    if quant_mode != 2:
-        raise ValueError(f"{A3_INT8_IMPL} indexers require quant_mode=2")
-    return get_a3_int8_ops()
+    return dsv4
 
 
 def build_qblock_mappings(

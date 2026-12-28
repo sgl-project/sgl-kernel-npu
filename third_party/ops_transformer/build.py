@@ -14,9 +14,6 @@ from build_tools.third_party import extract_python, read_json, resolve_soc_versi
 
 from third_party.opapi import isolate_staged_opapis
 
-_A3_INT8 = "sgl_ops_transformer_a3_int8"
-_A3_AICPU_LIBRARY = "libsgl_a3_int8_aicpu_kernels.so"
-
 
 def configure(config, jobs):
     """Resolve ops-transformer's names and command placeholders."""
@@ -29,6 +26,12 @@ def configure(config, jobs):
         raise ValueError("python_bindings must be a boolean")
     values = dict(config, jobs=jobs or 8)
     values["ops"] = ",".join(config["ops"])
+    # DSV4 exports metadata through each compute binding.
+    if any("--ops={torch_ops}" in command for command in config["commands"]):
+        config["torch_ops"] = [
+            op for op in config["ops"] if not op.endswith("_metadata")
+        ]
+        values["torch_ops"] = ",".join(config["torch_ops"])
     config["commands"] = [
         [arg.format(**values) for arg in command] for command in config["commands"]
     ]
@@ -183,19 +186,22 @@ def stage_python(wheel, item, package):
         )
     if not modules:
         raise RuntimeError("No selected Python bindings found in upstream wheel")
+    if "torch_ops" in item:
+        sources = {
+            path.parent.name: destination / "csrc" / path.parent.parent.name
+            for path in ops_root.glob("*/*/__init__.py")
+        }
+        for op in item["torch_ops"]:
+            cpp = op.removesuffix("_v2") + ".cpp"
+            if op not in sources or not (sources[op] / cpp).is_file():
+                raise RuntimeError(f"Missing {name} Python/JIT binding for {op}")
     qualified = "sgl_kernel_npu._third_party." + name
     # Upstream's builder still contains absolute imports of the unsuffixed package.
-    # The A3 backport, like CANN 9.3, can overlap installed Torch schemas and JIT names.
+    # CANN 9.3+ isolates system and bundled Torch registrations/JIT caches.
+    # Older releases can opt in per profile when a bundled binding may coexist
+    # with a system cann_ops_transformer package in the same process.
     version = tuple(map(int, item["cann_version"].split(".")))
-    isolate_bindings = version >= (9, 3, 0) or name == _A3_INT8
-    if name == _A3_INT8:
-        # Metadata is exported by the corresponding compute module, not a fifth JIT.
-        for op in item["ops"]:
-            if op.endswith("_metadata"):
-                continue
-            cpp = destination / "csrc/attention" / (op.removesuffix("_v2") + ".cpp")
-            if "attention." + op not in modules or not cpp.is_file():
-                raise RuntimeError(f"Missing {name} Python/JIT binding for {op}")
+    isolate_bindings = version >= (9, 3, 0) or bool(item.get("isolate_bindings", False))
     namespaces = {upstream_package, "cann_ops_transformer"}
     alternatives = "|".join(map(re.escape, sorted(namespaces)))
     pattern = r"(?m)^(\s*(?:from|import)\s+)(?:" + alternatives + r")(?=[.\s])"
@@ -258,8 +264,6 @@ def inspect_vendor(vendor, item):
             library = info.get("kernelSo")
             if not library:
                 raise RuntimeError("Missing AICPU kernelSo in " + str(path))
-            if item.get("name") == _A3_INT8 and library != _A3_AICPU_LIBRARY:
-                raise RuntimeError(f"Unexpected A3 INT8 AiCPU library: {library}")
             if Path(library).name != library:
                 raise RuntimeError("Invalid AICPU library name: " + library)
             matches = list((vendor / "op_impl/cpu").rglob(library))
@@ -290,35 +294,6 @@ def inspect_vendor(vendor, item):
             raise RuntimeError("No installed AICore/AICPU implementation for " + op)
 
 
-def _isolate_mhc_pre_sinkhorn(source):
-    """Give the bundled V2 its own OPP type and ACLNN symbols."""
-    op = source / "mhc/mhc_pre_sinkhorn"
-
-    def rename(text):
-        changes = (
-            (r"(?<!aclnn_)mhc_pre_sinkhorn(?!_backward|_v2)", "mhc_pre_sinkhorn_v2"),
-            (r"(?<!aclnn)MhcPreSinkhorn(?!Backward|V2)", "MhcPreSinkhornV2"),
-            (r"(?<!ACLNN_)MHC_PRE_SINKHORN(?!_BACKWARD|_V2)", "MHC_PRE_SINKHORN_V2"),
-            (r"aclnn_mhc_pre_sinkhorn", "aclnn_sgl_mhc_pre_sinkhorn"),
-            (r"aclnnMhcPreSinkhorn", "aclnnSglMhcPreSinkhorn"),
-            (r"ACLNN_MHC_PRE_SINKHORN", "ACLNN_SGL_MHC_PRE_SINKHORN"),
-        )
-        for original, private in changes:
-            text = re.sub(original, private, text)
-        return text
-
-    for path in sorted(op.rglob("*"), key=lambda path: len(path.parts), reverse=True):
-        if path.is_file() and (
-            path.suffix in (".cpp", ".h", ".py", ".json", ".ini")
-            or path.name == "CMakeLists.txt"
-        ):
-            path.write_text(rename(path.read_text(encoding="utf-8")), encoding="utf-8")
-        name = rename(path.name)
-        if name != path.name:
-            path.rename(path.with_name(name))
-    op.rename(source / "experimental/mhc/mhc_pre_sinkhorn_v2")
-
-
 def _prepare_a3_int8(item, source, directory):
     """Backport only the verified arch22 kernels into this private checkout."""
     # CANN PR 20200: the 9.2 compiler needs an explicit int32 conversion.
@@ -343,10 +318,10 @@ def _prepare_a3_int8(item, source, directory):
     reader.write_bytes(data)
 
     # PR 19592 is not necessarily reachable from the cloned branch heads.
-    fix = item["writer_commit"]
+    fix = item["a3_int8_writer_commit"]
     writer = "attention/kv_compress_epilog/op_kernel/arch22/kv_compress_epilog_kernel_arch22.h"
     if not re.fullmatch(r"[0-9a-f]{40}", fix):
-        raise ValueError("writer_commit must be a full SHA")
+        raise ValueError("a3_int8_writer_commit must be a full SHA")
     if subprocess.call(["git", "cat-file", "-e", fix], cwd=source) != 0:
         run(
             ["git", "fetch", "--no-tags", "--depth=1", "origin", fix],
@@ -385,11 +360,40 @@ def _prepare_a3_int8(item, source, directory):
         data = path.read_bytes()
         if data.count(original) != 1:
             raise RuntimeError(f"Unexpected AiCPU library declaration: {path}")
-        path.write_bytes(data.replace(original, _A3_AICPU_LIBRARY.encode()))
+        path.write_bytes(data.replace(original, b"libsgl_dsv4_aicpu_kernels.so"))
+
+
+def _isolate_mhc_pre_sinkhorn(source):
+    """Give the bundled V2 its own OPP type and ACLNN symbols."""
+    op = source / "mhc/mhc_pre_sinkhorn"
+
+    def rename(text):
+        changes = (
+            (r"(?<!aclnn_)mhc_pre_sinkhorn(?!_backward|_v2)", "mhc_pre_sinkhorn_v2"),
+            (r"(?<!aclnn)MhcPreSinkhorn(?!Backward|V2)", "MhcPreSinkhornV2"),
+            (r"(?<!ACLNN_)MHC_PRE_SINKHORN(?!_BACKWARD|_V2)", "MHC_PRE_SINKHORN_V2"),
+            (r"aclnn_mhc_pre_sinkhorn", "aclnn_sgl_mhc_pre_sinkhorn"),
+            (r"aclnnMhcPreSinkhorn", "aclnnSglMhcPreSinkhorn"),
+            (r"ACLNN_MHC_PRE_SINKHORN", "ACLNN_SGL_MHC_PRE_SINKHORN"),
+        )
+        for original, private in changes:
+            text = re.sub(original, private, text)
+        return text
+
+    for path in sorted(op.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+        if path.is_file() and (
+            path.suffix in (".cpp", ".h", ".py", ".json", ".ini")
+            or path.name == "CMakeLists.txt"
+        ):
+            path.write_text(rename(path.read_text(encoding="utf-8")), encoding="utf-8")
+        name = rename(path.name)
+        if name != path.name:
+            path.rename(path.with_name(name))
+    op.rename(source / "experimental/mhc/mhc_pre_sinkhorn_v2")
 
 
 def build(item, source, directory):
-    if item["name"] == _A3_INT8:
+    if "a3_int8_writer_commit" in item and item["arch_version"] == "2201":
         _prepare_a3_int8(item, source, directory)
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
