@@ -1,4 +1,4 @@
-﻿# API Index
+# API Index
 
 | API | Supported backends |
 | --- | --- |
@@ -191,6 +191,10 @@
 | [fia_prep](operators/attention/fia_prep.md) | `triton`, `torch_native` |
 | [fused_gdn_decode](operators/attention/gdn/fused_gdn_decode.md) | `triton`, `torch_native` |
 | [gqa_share_sparse_decode](operators/attention/gqa_share_sparse_decode.md) | `triton`, `torch_native` |
+| [dash_sparse_attn_prefill](operators/attention/dash_sparse_attn_prefill.md) | `torch_native` |
+| [dash_sparse_attn_decode](operators/attention/dash_sparse_attn_decode.md) | `triton`, `torch_native` |
+| [dash_route_entmax](operators/attention/dash_route_entmax.md) | `triton`, `torch_native` |
+| [dash_prefill_scores](operators/attention/dash_prefill_scores.md) | `torch_native` |
 | [mhc_pre_sinkhorn](operators/hyper_conn/mhc_pre_sinkhorn.md) | `cann_ops_transformer`, `torch_native` |
 | [mhc_post](operators/hyper_conn/mhc_post.md) | `cann_ops_transformer`, `torch_native` |
 | [hc_post](operators/hyper_conn/hc_post.md) | `cann_recipes_infer_cann910`, `torch_native` |

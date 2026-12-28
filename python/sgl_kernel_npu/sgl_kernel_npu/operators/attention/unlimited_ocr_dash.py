@@ -302,7 +302,39 @@ def dash_sparse_attn_prefill(
     *,
     impl: str = "auto",
 ) -> None:
-    """DASH block-sparse prefill attention; auto selects torch_native."""
+    """DASH block-sparse prefill attention over paged KV.
+
+    Each query attends to the remote logical blocks in ``topk_idx`` (with
+    optional per-slot ``blk_bias``) and to its local window blocks without
+    bias. ``auto`` selects ``torch_native``.
+
+    Args:
+        q: ``[total_q, num_heads, head_dim]`` FP16/BF16 query (MHA).
+        k_cache: ``[num_pages, sparse_block_size, num_kv_heads, head_dim]``
+            FP16/BF16 paged keys matching ``q.dtype``.
+        v_cache: Paged values with the same shape/dtype as ``k_cache``.
+        topk_idx: ``[num_kv_heads, total_q, topk]`` INT32 logical blocks with
+            ``-1`` padding; the NPU path reads the shared head row.
+        blk_bias: Optional ``[num_kv_heads, total_q, topk]`` FP32 additive
+            log-prior bias for remote slots.
+        block_table: ``[num_requests, max_blocks]`` INT32/INT64 logical-to-
+            physical page table.
+        cu_seqlens_q: ``[num_requests + 1]`` INT32/INT64 cumulative query
+            lengths.
+        seq_lens: ``[num_requests]`` INT32/INT64 live KV lengths.
+        prefix_lens: ``[num_requests]`` INT32/INT64 prefix lengths.
+        max_query_len: Upper bound of the per-request query length.
+        num_kv_heads: KV head count; must equal ``num_heads``.
+        sm_scale: Softmax scale.
+        output: ``[total_q, num_heads, head_dim]`` destination written in
+            place, same dtype as ``q``.
+        local_blocks: Number of local window blocks.
+        sparse_block_size: Tokens per KV page / sparse block.
+        cu_seqlens_q_host: Optional cumulative query lengths on the host.
+        prefix_lens_host: Optional prefix lengths on the host.
+        impl: Keyword-only ``"auto"`` or ``"torch_native"``; ``auto`` aliases
+            ``torch_native``.
+    """
     return get_impl_by_name(_PREFILL, impl)(
         q=q,
         k_cache=k_cache,
@@ -343,7 +375,36 @@ def dash_sparse_attn_decode(
     *,
     impl: str = "auto",
 ) -> None:
-    """DASH block-sparse decode attention; auto prefers Triton."""
+    """DASH block-sparse decode attention over paged KV.
+
+    Processes one query token per request (``decode_query_len == 1``). ``auto``
+    uses the NPU Triton kernel when the shape is supported and otherwise falls
+    back to ``torch_native``; requesting ``impl="triton"`` rejects unsupported
+    shapes.
+
+    Args:
+        q: ``[total_q, num_heads, head_dim]`` FP16/BF16 query.
+        k_cache: ``[num_pages, sparse_block_size, num_kv_heads, head_dim]``
+            FP16/BF16 paged keys matching ``q.dtype``.
+        v_cache: Paged values with the same shape/dtype as ``k_cache``.
+        topk_idx: ``[num_kv_heads, total_q, topk]`` INT32 logical blocks with
+            ``-1`` padding. Triton requires shared rows (``stride(0) == 0``).
+        blk_bias: Optional ``[num_kv_heads, total_q, topk]`` FP32 additive
+            log-prior bias for remote slots.
+        block_table: ``[num_requests, max_blocks]`` INT32/INT64 logical-to-
+            physical page table.
+        seq_lens: ``[num_requests]`` INT32/INT64 live KV lengths.
+        num_kv_heads: KV head count.
+        sm_scale: Softmax scale.
+        output: ``[total_q, num_heads, head_dim]`` destination written in
+            place, same dtype as ``q``.
+        decode_query_len: Query tokens per request; only ``1`` is supported.
+        local_blocks: Number of local window blocks.
+        sparse_block_size: Tokens per KV page / sparse block.
+        real_topk: Optional number of active router slots for Triton.
+        impl: Keyword-only ``"auto"``, ``"triton"`` or ``"torch_native"``;
+            ``auto`` prefers Triton and falls back to ``torch_native``.
+    """
     return get_impl_by_name(_DECODE, impl)(
         q=q,
         k_cache=k_cache,
@@ -383,7 +444,37 @@ def dash_route_entmax(
     rel: bool,
     impl: str = "auto",
 ) -> None:
-    """Route candidates with 1.5-entmax; auto prefers the NPU Triton tail."""
+    """Select DASH blocks with 1.5-entmax and write indices and biases.
+
+    ``auto`` uses the NPU Triton tail for the full-width window-free route when
+    ``M <= min(block_w, scores.shape[1])`` and otherwise ``torch_native``;
+    requesting ``impl="triton"`` rejects unsupported shapes. Outputs are
+    written in place with ``-1`` / ``0`` padding.
+
+    Args:
+        rows: Number of query rows to process.
+        scores: ``[>=rows, width]`` FP32 candidate block scores.
+        img: ``[>=rows, width]`` bool/INT8 image candidate mask, or ``None``
+            when ``has_img`` is false.
+        has_img: Whether ``img`` masks candidates; an empty image mask falls
+            back to all remote candidates per row.
+        base: ``[>=rows]`` INT32/INT64 base column per row for windowed mode
+            (unused when ``has_win`` is false).
+        out_idx: ``[>=rows, >=M]`` INT32 destination written in place.
+        out_bias: ``[>=rows, >=M]`` FP32 destination written in place.
+        W: Logical block width.
+        idx_scale: Scale applied to scores before entmax.
+        prior_floor: Lower bound for the entmax prior in the log.
+        sigma: Positive denominator for the centered log-prior bias.
+        budget: Hard top-k budget (clamped by ``M`` and the row width).
+        M: Number of output slots; Triton requires ``M <= min(block_w, W)``.
+        block_w: Row width used by the Triton kernel, usually
+            ``next_power_of_2(W)``.
+        has_win: Windowed score mode (``torch_native`` only).
+        rel: Relative score columns (``torch_native`` only).
+        impl: Keyword-only ``"auto"``, ``"triton"`` or ``"torch_native"``;
+            ``auto`` prefers Triton and falls back to ``torch_native``.
+    """
     return get_impl_by_name(_ENTMAX, impl)(
         rows=rows,
         scores=scores,
@@ -424,7 +515,32 @@ def dash_prefill_scores(
     local_blocks: int,
     impl: str = "auto",
 ) -> None:
-    """Compute prefill routing scores as one matmul per request."""
+    """Compute DASH prefill block scores into a caller-owned buffer.
+
+    For query rows ``[off, off + n)``, computes the query/page-summary dot
+    products per request, scales by ``inv_sqrt_d``, clamps the scores and
+    writes them into ``out``; columns not enabled by ``keep`` are set to
+    ``SCORE_NEG``. ``auto`` selects ``torch_native``.
+
+    Args:
+        idx_q: ``[total_q, D]`` FP16/BF16 query index vectors.
+        k_bar: ``[num_pages, D]`` FP32 page summaries.
+        block_table: ``[num_requests, max_blocks]`` INT32/INT64 page table.
+        req: ``[total_q]`` INT32/INT64 request index per query row.
+        keep: ``[total_q, W]`` bool mask of causal-remote live blocks.
+        out: ``[n, W]`` FP32 destination written in place.
+        off: First query row of this chunk.
+        n: Number of query rows in this chunk.
+        W: Logical block width.
+        inv_sqrt_d: Score scale.
+        cu_seqlens_q_host: Cumulative query lengths on the host.
+        context_lens_host: Optional prefix lengths on the host.
+        seq_lens_host: Optional live KV lengths on the host.
+        block_size: Tokens per sparse block.
+        local_blocks: Number of local window blocks.
+        impl: Keyword-only ``"auto"`` or ``"torch_native"``; ``auto`` aliases
+            ``torch_native``.
+    """
     return get_impl_by_name(_PREFILL_SCORES, impl)(
         idx_q=idx_q,
         k_bar=k_bar,

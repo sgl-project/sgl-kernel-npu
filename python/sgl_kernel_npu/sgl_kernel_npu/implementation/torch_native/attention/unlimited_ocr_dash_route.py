@@ -81,7 +81,7 @@ def dash_route_entmax(
     rel: bool,
 ) -> None:
     """Torch route: entmax over the candidate blocks, top-K, centered bias."""
-    nd = rows
+    n_rows = rows
     dev = scores.device
     n = min(int(block_w), int(scores.shape[1]))
     if (
@@ -94,10 +94,10 @@ def dash_route_entmax(
         # The decode scan indexes columns directly: the gather and the validity
         # mask of the general path are identities, and the candidate scale can
         # be applied to the top-M values instead of every column.
-        s = scores[:nd, :n]
+        s = scores[:n_rows, :n]
         cand = s > (SCORE_NEG * 0.5)
         if has_img and img is not None:
-            cand_img = cand & img[:nd, :n].to(torch.bool)
+            cand_img = cand & img[:n_rows, :n].to(torch.bool)
             empty = ~cand_img.any(dim=-1, keepdim=True)
             cand = torch.where(empty, cand, cand_img)
         x = torch.where(cand, s, torch.full_like(s, ENTMAX_NEG))
@@ -118,26 +118,30 @@ def dash_route_entmax(
         )
         bias = torch.where(keep, (logp - mu) * (1.0 / sigma), torch.zeros_like(logp))
 
-        out_idx[:nd].fill_(-1)
-        out_idx[:nd, :M_eff] = idx.to(out_idx.dtype)
-        out_bias[:nd].zero_()
-        out_bias[:nd, :M_eff] = bias.to(out_bias.dtype)
+        out_idx[:n_rows].fill_(-1)
+        out_idx[:n_rows, :M_eff] = idx.to(out_idx.dtype)
+        out_bias[:n_rows].zero_()
+        out_bias[:n_rows, :M_eff] = bias.to(out_bias.dtype)
         return
 
     cols = torch.arange(n, device=dev)
     if has_win:
-        off = base[:nd].to(torch.long)[:, None] + cols[None, :]
+        off = base[:n_rows].to(torch.long)[:, None] + cols[None, :]
     else:
-        off = cols[None, :].expand(nd, n)
-    score_cols = cols[None, :].expand(nd, n) if rel else off
+        off = cols[None, :].expand(n_rows, n)
+    score_cols = cols[None, :].expand(n_rows, n) if rel else off
     scat = score_cols.clamp(min=0, max=scores.shape[1] - 1)
 
     valid = (off < W) & (score_cols >= 0) & (score_cols < scores.shape[1])
-    s = scores[:nd].gather(1, scat)
+    s = scores[:n_rows].gather(1, scat)
     s = torch.where(valid, s, torch.full_like(s, SCORE_NEG))
     cand = s > (SCORE_NEG * 0.5)
     if has_img and img is not None:
-        imgv = img[:nd].gather(1, off.clamp(min=0, max=img.shape[1] - 1)).to(torch.bool)
+        imgv = (
+            img[:n_rows]
+            .gather(1, off.clamp(min=0, max=img.shape[1] - 1))
+            .to(torch.bool)
+        )
         cand_img = cand & imgv
         empty = ~cand_img.any(dim=-1, keepdim=True)
         cand = torch.where(empty, cand, cand_img)
@@ -158,10 +162,10 @@ def dash_route_entmax(
     mu = torch.where(keep, logp, torch.zeros_like(logp)).sum(dim=-1, keepdim=True) / cnt
     bias = torch.where(keep, (logp - mu) * (1.0 / sigma), torch.zeros_like(logp))
 
-    out_idx[:nd].fill_(-1)
-    out_idx[:nd, :M_eff] = idx.to(out_idx.dtype)
-    out_bias[:nd].zero_()
-    out_bias[:nd, :M_eff] = bias.to(out_bias.dtype)
+    out_idx[:n_rows].fill_(-1)
+    out_idx[:n_rows, :M_eff] = idx.to(out_idx.dtype)
+    out_bias[:n_rows].zero_()
+    out_bias[:n_rows, :M_eff] = bias.to(out_bias.dtype)
 
 
 def _prefill_remote_width(
