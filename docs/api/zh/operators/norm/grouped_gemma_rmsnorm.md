@@ -33,7 +33,7 @@ def grouped_gemma_rmsnorm(
     ...
 ```
 
-同模块保留 `can_use_grouped_gemma_rmsnorm(x, weight, group_size)` 用于检查传统 `4x2560` 融合形状契约。
+同模块保留 `can_use_grouped_gemma_rmsnorm(x, weight, group_size)` 用于检查 `4x2048` 和 `4x2560` 两种融合形状。
 
 ## 功能说明
 

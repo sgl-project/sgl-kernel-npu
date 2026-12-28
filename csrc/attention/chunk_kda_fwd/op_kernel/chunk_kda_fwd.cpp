@@ -15,9 +15,15 @@
 #include "chunk_kda_fwd_tiling_data.h"
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
 #define KDA_COMPILE_ARCH35_FAST_PATH 1
+#define KDA_COMPILE_MIXED_ARCH22 0
 #include "arch35/chunk_kda_fwd_impl.h"
+#elif defined(__CCE_AICORE__) && __CCE_AICORE__ != 310
+#define KDA_COMPILE_ARCH35_FAST_PATH 0
+#define KDA_COMPILE_MIXED_ARCH22 1
+#include "arch22/chunk_kda_fwd_impl.h"
 #else
 #define KDA_COMPILE_ARCH35_FAST_PATH 0
+#define KDA_COMPILE_MIXED_ARCH22 0
 #endif
 
 namespace KdaForward {
@@ -105,6 +111,13 @@ extern "C" __global__ __aicore__ void sgl_chunk_kda_fwd(GM_ADDR q, GM_ADDR k, GM
     // Tiling key 2 is selected when chunk_size == 64 and K == V == 128; the
     // host encodes it implicitly through these shape fields, so dispatch on
     // them instead of the aclnn TILING_KEY_IS compile-time key.
+#if KDA_COMPILE_MIXED_ARCH22
+    if (tilingData->useMixedArch22) {
+        KdaForward::arch22::Run(q, k, v, g, beta, a_log, dt_bias, initial_state, cu_seqlens, aqk, akk, qg, kg, w, u,
+                                v_new, h, attn_out, final_state, gk, userWorkspace, *tilingData);
+        return;
+    }
+#endif
     const bool useFastPath = tilingData->chunkSize == 64 && tilingData->kHeadDim == 128 && tilingData->vHeadDim == 128;
     if (useFastPath) {
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
@@ -123,4 +136,5 @@ extern "C" __global__ __aicore__ void sgl_chunk_kda_fwd(GM_ADDR q, GM_ADDR k, GM
     }
 }
 
+#undef KDA_COMPILE_MIXED_ARCH22
 #undef KDA_COMPILE_ARCH35_FAST_PATH

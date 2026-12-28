@@ -130,6 +130,20 @@ def _generate_general_norm_data(rows, num_groups, group_size):
     return x, weight, group_size, 1e-6
 
 
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("group_size", [2048, 2560])
+def test_can_use_grouped_gemma_rmsnorm(group_size):
+    if not _supported_generation():
+        pytest.skip("These model operators target arch22 and arch35")
+    from sgl_kernel_npu.operators.norm import can_use_grouped_gemma_rmsnorm
+
+    x, weight, _, _ = _generate_general_norm_data(1, 4, group_size)
+    assert can_use_grouped_gemma_rmsnorm(x, weight, group_size)
+    assert not can_use_grouped_gemma_rmsnorm(x, weight[:-1], group_size)
+    assert not can_use_grouped_gemma_rmsnorm(x[:, :-1], weight, group_size)
+    assert not can_use_grouped_gemma_rmsnorm(x, weight, group_size // 2)
+
+
 @pytest.mark.parametrize(
     "rows,num_groups,group_size",
     [

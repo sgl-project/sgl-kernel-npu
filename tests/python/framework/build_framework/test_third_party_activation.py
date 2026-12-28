@@ -179,6 +179,24 @@ class RefreshTest(unittest.TestCase):
         with patch.object(planner, "git", side_effect=snapshot):
             self.assertCountEqual(self.plan(), ["9.2.0-950-aarch64", TARGET])
 
+    def test_python_deps_profile_is_ignored_by_refresh_planner(self):
+        head_profiles = planner.profiles("HEAD")
+        self.assertTrue(head_profiles)
+        for entries in head_profiles.values():
+            self.assertTrue(all(builder != "python_deps" for builder, _ in entries))
+
+        path = b"third_party/profiles/cann-9.2.0/python_deps.json"
+
+        def snapshot(command, *args):
+            if command in ("diff", "ls-tree"):
+                return path + b"\0"
+            if command == "cat-file" and args[0] == "blob":
+                raise AssertionError("python_deps.json should not be read as an op")
+            self.assertEqual((command, *args), ("cat-file", "-e", BEFORE + "^{commit}"))
+
+        with patch.object(planner, "git", side_effect=snapshot):
+            self.assertEqual(self.plan(), [])
+
     def test_missing_history_checks_all_but_invalid_revisions_are_rejected(self):
         names = sorted(self.targets)
         error = subprocess.CalledProcessError(1, "git")
