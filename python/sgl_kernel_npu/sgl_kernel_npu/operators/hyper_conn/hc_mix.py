@@ -101,7 +101,7 @@ def _hc_mix_auto_arch35(x, down, up, hc, hs, return_extra_rows=0):
         mod = _get_tilelang_mod()
         if mod.can_run_mix(x, down, up, hc, hs):
             return mod.mix(x, down, up, hc, hs)
-    return _hc_mix_triton(x, down, up, hc, hs, return_extra_rows=return_extra_rows)
+    return _mix_general(x, down, up, hc, hs, return_extra_rows)
 
 
 @register_impl(
@@ -120,62 +120,37 @@ def _hc_mix_tilelang(x, down, up, hc, hs, return_extra_rows=0):
     "auto",
     supported_generations={Generation.ARCH22},
 )
+def _hc_mix_auto_arch22(x, down, up, hc, hs, return_extra_rows=0):
+    return _mix_general(x, down, up, hc, hs, return_extra_rows)
+
+
 @register_impl(
     "hyper_conn.hc_mix",
     "triton",
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _hc_mix_triton(x, down, up, hc, hs, return_extra_rows=0):
+    if (
+        not return_extra_rows
+        and (hc, hs) == (4, 2048)
+        and x.shape[0] in (8, 16, 32, 64)
+        and down.shape[0] == 256
+        and 250 <= torch.npu.get_soc_version() < 260
+        and all(torch_npu.get_npu_format(t) in (ND_FORMAT, "ND") for t in (x, down))
+    ):
+        from ...implementation.triton.hyper_conn.hc_core import mix
+
+        return mix(x, down, up, hc, hs, use_cube=True)
+    return _mix_general(x, down, up, hc, hs, return_extra_rows)
+
+
+def _mix_general(x, down, up, hc, hs, return_extra_rows=0):
     global _hc_mix_triton_fn
     if _hc_mix_triton_fn is None:
         from ...implementation.triton.hyper_conn.hc import mix
 
         _hc_mix_triton_fn = mix
     return _hc_mix_triton_fn(x, down, up, hc, hs, return_extra_rows=return_extra_rows)
-
-
-def can_use_hc_mix_cube(x, down, up, hc, hs):
-    """Eligibility for the small-row A3 projection. No conversion or host copy."""
-    if (
-        (hc, hs) != (4, 2048)
-        or x.ndim != 2
-        or x.shape[0] not in (8, 16, 32, 64)
-        or x.shape[1] != 8192
-        or down.shape != (256, 8192)
-        or up.shape != (8192, 256)
-        or x.device.type != "npu"
-    ):
-        return False
-    if any(
-        t.device != x.device
-        or t.dtype != torch.bfloat16
-        or not t.is_contiguous()
-        or torch_npu.get_npu_format(t) not in (ND_FORMAT, "ND")
-        for t in (x, down, up)
-    ):
-        return False
-    try:
-        import triton
-
-        target = triton.runtime.driver.active.get_current_target()
-        return target.arch == "Ascend910_9362"
-    except (ImportError, AttributeError, RuntimeError):
-        return False
-
-
-@register_impl(
-    "hyper_conn.hc_mix",
-    "triton_cube",
-    supported_generations={Generation.ARCH22},
-)
-def _hc_mix_cube(x, down, up, hc, hs, return_extra_rows=0):
-    if return_extra_rows or not can_use_hc_mix_cube(x, down, up, hc, hs):
-        raise ValueError(
-            "triton_cube requires an eligible A3 BF16 HC mix without extra rows"
-        )
-    from ...implementation.triton.hyper_conn.hc_core import mix
-
-    return mix(x, down, up, hc, hs, use_cube=True)
 
 
 # Native CANN/ACLNN AIV kernels declare SUPPORTED_ARCHS 2201, so impl="ascendc"
@@ -241,8 +216,7 @@ def hc_mix(x, down, up, hc, hs, *, return_extra_rows=0, impl="auto"):
             (``triton`` / ``torch_native`` only). When positive, also returns
             ``extra = x @ down[low_rank : low_rank + return_extra_rows].T``.
         impl: Keyword-only backend name (``"auto"``, ``"tilelang"``,
-            ``"triton"``, ``"triton_cube"``, ``"ascendc"``, or ``"torch_native"``).
-            ``"triton_cube"`` requires ``can_use_hc_mix_cube`` and no extra rows.
+            ``"triton"``, ``"ascendc"``, or ``"torch_native"``).
 
     Returns:
         Contiguous BF16 ``[rows, hs]`` tensor, or ``(out, extra)`` of shapes
