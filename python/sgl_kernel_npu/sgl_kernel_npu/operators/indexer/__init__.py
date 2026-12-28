@@ -33,6 +33,12 @@ from .paged_mqa_logits import (
     paged_sparse_mqa_logits_metadata,
 )
 from .pool_key_indexer import pool_key_indexer
+from .prefill_mqa_logits import (
+    gather_mqa_pages,
+    prefill_mqa_logits,
+    prefill_sparse_mqa_logits,
+    prefill_sparse_mqa_logits_metadata,
+)
 from .prepare_mqa_candidate_blocks import prepare_mqa_candidate_blocks
 from .prepare_paged_mqa_rows import prepare_paged_mqa_rows
 from .prepare_pool_key_indexer_inputs import prepare_pool_key_indexer_inputs
@@ -85,6 +91,10 @@ __all__ = [
     "paged_sparse_mqa_logits",
     "paged_sparse_mqa_logits_metadata",
     "pool_key_indexer",
+    "gather_mqa_pages",
+    "prefill_mqa_logits",
+    "prefill_sparse_mqa_logits",
+    "prefill_sparse_mqa_logits_metadata",
     "prepare_mqa_candidate_blocks",
     "prepare_paged_mqa_rows",
     "prepare_pool_key_indexer_inputs",
