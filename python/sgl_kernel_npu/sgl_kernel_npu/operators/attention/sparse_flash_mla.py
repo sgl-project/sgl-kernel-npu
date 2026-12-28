@@ -1,5 +1,8 @@
 """Public sparse_flash_mla operator with registered implementations."""
 
+import importlib
+import pkgutil
+
 import torch
 
 from ..utils.cann import detect_cann_version
@@ -15,7 +18,7 @@ _torch_native_standard_fn = None
 
 
 def _ensure_cannbot_dsl_exports():
-    """Bridge the cannbot-dsl 0.8.5 tensor export for ops-transformer DSL code."""
+    """Bridge cannbot-dsl exports expected by ops-transformer DSL code."""
     try:
         import cannbotdsl
         try:
@@ -26,6 +29,29 @@ def _ensure_cannbot_dsl_exports():
         return
     if not hasattr(cannbotdsl, "from_tensor"):
         cannbotdsl.from_tensor = from_tensor
+    if hasattr(cannbotdsl, "log"):
+        return
+
+    # CANN 9.2's cannbot-dsl package contains the log module but does not
+    # expose it from __init__.py.  The ops-transformer arch35 checker accesses
+    # it through the package root, so import the module lazily on first use.
+    for module_name in ("cannbotdsl.log", "cannbotdsl.logger"):
+        try:
+            cannbotdsl.log = importlib.import_module(module_name)
+            return
+        except ImportError:
+            pass
+    package_path = getattr(cannbotdsl, "__path__", ())
+    for module in pkgutil.iter_modules(package_path):
+        if module.name not in ("log", "logger"):
+            continue
+        try:
+            cannbotdsl.log = importlib.import_module(
+                f"{cannbotdsl.__name__}.{module.name}"
+            )
+            return
+        except ImportError:
+            pass
 
 
 @register_impl(
