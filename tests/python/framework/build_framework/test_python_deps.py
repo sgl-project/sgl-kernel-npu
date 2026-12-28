@@ -13,10 +13,14 @@ from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 PACKAGE_ROOT = PROJECT_ROOT / "python" / "sgl_kernel_npu"
-if str(PACKAGE_ROOT) not in sys.path:
-    sys.path.insert(0, str(PACKAGE_ROOT))
-
-from build_tools.third_party import resolve_plan, resolve_python_dependencies
+# Import the checkout's build_tools through a temporary sys.path entry. Leaving
+# python/sgl_kernel_npu on sys.path shadows the installed sgl_kernel_npu package,
+# so the session-scoped npu_runtime fixture in tests/python/framework/conftest.py
+# imports the checkout package and fails to load
+# python/sgl_kernel_npu/sgl_kernel_npu/lib/libsgl_kernel_npu.so, which the kernel
+# test jobs never build (OSError: Could not load this library).
+with patch.object(sys, "path", [str(PACKAGE_ROOT), *sys.path]):
+    from build_tools.third_party import resolve_plan, resolve_python_dependencies
 
 _DEP_CHECK_PATH = PACKAGE_ROOT / "sgl_kernel_npu" / "_dep_check.py"
 _dep_check_spec = importlib.util.spec_from_file_location(
