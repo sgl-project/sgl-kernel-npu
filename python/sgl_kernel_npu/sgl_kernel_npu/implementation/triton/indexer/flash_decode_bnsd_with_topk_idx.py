@@ -446,6 +446,7 @@ def _merge_topk_append_local_impl(
     NUM_SCORE_CHUNKS: tl.constexpr,
     topk: tl.constexpr,
     BLOCK_SIZE_CANDIDATES: tl.constexpr,
+    LOGICAL_SLOTS: tl.constexpr = False,
 ):
     """Global-TopK merge + causal-local-block append in one program (bit-exact).
     Per-rank argmax over [C*topk] candidates; local block at slot ``topk``
@@ -460,6 +461,12 @@ def _merge_topk_append_local_impl(
     candidate_chunk = off_candidates // topk
     candidate_rank = off_candidates - candidate_chunk * topk
     valid_candidate = off_candidates < NUM_SCORE_CHUNKS * topk
+    if LOGICAL_SLOTS:
+        # Only this row's visible pages are valid. Slots beyond them may
+        # contain scores left by a previous graph replay.
+        valid_candidate = valid_candidate & (
+            off_candidates < tl.cdiv(seq_len, block_size)
+        )
     candidate_scores = tl.load(
         candidate_scores_ptr
         + candidate_chunk * stride_cs_c
@@ -469,20 +476,21 @@ def _merge_topk_append_local_impl(
         mask=valid_candidate,
         other=float("-inf"),
     ).to(tl.float32)
-    candidate_indices = tl.load(
-        candidate_indices_ptr
-        + candidate_chunk * stride_ci_c
-        + pid_h * stride_ci_h
-        + pid_b * stride_ci_b
-        + candidate_rank * stride_ci_t,
-        mask=valid_candidate,
-        other=-1,
-    ).to(tl.int32)
-    candidate_scores = tl.where(
-        candidate_indices >= 0,
-        candidate_scores,
-        float("-inf"),
-    )
+    if not LOGICAL_SLOTS:
+        candidate_indices = tl.load(
+            candidate_indices_ptr
+            + candidate_chunk * stride_ci_c
+            + pid_h * stride_ci_h
+            + pid_b * stride_ci_b
+            + candidate_rank * stride_ci_t,
+            mask=valid_candidate,
+            other=-1,
+        ).to(tl.int32)
+        candidate_scores = tl.where(
+            candidate_indices >= 0,
+            candidate_scores,
+            float("-inf"),
+        )
 
     out_base = out_ptr + pid_h * stride_out_h + pid_b * stride_out_b
     local_hit = 0
@@ -494,14 +502,17 @@ def _merge_topk_append_local_impl(
             tl.full((BLOCK_SIZE_CANDIDATES,), BLOCK_SIZE_CANDIDATES, tl.int32),
         )
         best_position = tl.min(best_positions, axis=0)
-        selected_index = tl.max(
-            tl.where(
-                off_candidates == best_position,
-                candidate_indices,
-                tl.full((BLOCK_SIZE_CANDIDATES,), -1, tl.int32),
-            ),
-            axis=0,
-        )
+        if LOGICAL_SLOTS:
+            selected_index = best_position
+        else:
+            selected_index = tl.max(
+                tl.where(
+                    off_candidates == best_position,
+                    candidate_indices,
+                    tl.full((BLOCK_SIZE_CANDIDATES,), -1, tl.int32),
+                ),
+                axis=0,
+            )
         # Once every score is -inf, argmax would select slot 0 again.
         valid = (
             (best_score != float("-inf"))
@@ -606,6 +617,7 @@ def _merge_topk_append_local_kernel(
         NUM_SCORE_CHUNKS=NUM_SCORE_CHUNKS,
         topk=topk,
         BLOCK_SIZE_CANDIDATES=BLOCK_SIZE_CANDIDATES,
+        LOGICAL_SLOTS=PACKED_SHORTCUT,
     )
 
 
@@ -627,6 +639,10 @@ def _merge_topk_append_local(
         dtype=torch.int32,
         device=candidate_scores.device,
     )
+    if packed_shortcut:
+        # The caller flattens batch and packed query in that order. Keep
+        # the public [QH, B, K] shape while making that reshape a view.
+        out = out.view(batch_size, num_q_heads, topk + 1).transpose(0, 1)
     _merge_topk_append_local_kernel[(batch_size, num_q_heads)](
         candidate_scores,
         candidate_indices,
@@ -813,6 +829,7 @@ def _decode_bnsd_score_topk_chunk_kernel(
     RUNTIME_ADAPTIVE_SCORE_CHUNKS: tl.constexpr,
     RUNTIME_SCORE_SHORT_MAX_BLOCKS: tl.constexpr,
     RUNTIME_SCORE_SHORT_CHUNKS: tl.constexpr,
+    LOGICAL_SLOTS: tl.constexpr = False,
 ):
     """Fuse block score computation with one register-resident TopK per chunk."""
     tl.static_assert(SCORE_TYPE == "max" or SCORE_TYPE == "lse")
@@ -853,7 +870,24 @@ def _decode_bnsd_score_topk_chunk_kernel(
 
     top_scores = tl.full((BLOCK_SIZE_H, BLOCK_SIZE_T), float("-inf"), tl.float32)
     top_indices = tl.full((BLOCK_SIZE_H, BLOCK_SIZE_T), -1, tl.int32)
-    if num_blocks <= topk:
+    active_num_score_chunks = num_score_chunks
+    if RUNTIME_ADAPTIVE_SCORE_CHUNKS:
+        active_num_score_chunks = tl.where(
+            num_blocks <= RUNTIME_SCORE_SHORT_MAX_BLOCKS,
+            RUNTIME_SCORE_SHORT_CHUNKS,
+            num_score_chunks,
+        )
+    chunk_size_blocks = tl.maximum(1, tl.cdiv(num_blocks, active_num_score_chunks))
+    chunk_start_block = pid_c * chunk_size_blocks
+    chunk_end_block = tl.minimum(chunk_start_block + chunk_size_blocks, num_blocks)
+    num_steps = chunk_end_block - chunk_start_block
+    if LOGICAL_SLOTS:
+        # Keep the dot loop active across packed programs during graph replay.
+        # The short-pack merge emits all visible pages without reading scores.
+        fill_candidates = (num_blocks <= topk) | (num_steps <= 0)
+        chunk_start_block = tl.where(fill_candidates, 0, chunk_start_block)
+        num_steps = tl.where(fill_candidates, 1, num_steps)
+    elif num_blocks <= topk:
         top_indices = tl.where(
             (pid_c == 0) & (off_t[None, :] < num_blocks_rows[:, None]),
             off_t[None, :] + tl.zeros((BLOCK_SIZE_H, BLOCK_SIZE_T), tl.int32),
@@ -873,18 +907,7 @@ def _decode_bnsd_score_topk_chunk_kernel(
             mask=candidate_mask,
         )
         return
-
-    active_num_score_chunks = num_score_chunks
-    if RUNTIME_ADAPTIVE_SCORE_CHUNKS:
-        active_num_score_chunks = tl.where(
-            num_blocks <= RUNTIME_SCORE_SHORT_MAX_BLOCKS,
-            RUNTIME_SCORE_SHORT_CHUNKS,
-            num_score_chunks,
-        )
-    chunk_size_blocks = tl.maximum(1, tl.cdiv(num_blocks, active_num_score_chunks))
-    chunk_start_block = pid_c * chunk_size_blocks
-    chunk_end_block = tl.minimum(chunk_start_block + chunk_size_blocks, num_blocks)
-    if chunk_start_block >= chunk_end_block:
+    elif chunk_start_block >= chunk_end_block:
         tl.store(
             candidate_scores_ptr + candidate_offsets, top_scores, mask=candidate_mask
         )
@@ -910,11 +933,12 @@ def _decode_bnsd_score_topk_chunk_kernel(
 
     sm_scale_log2e = sm_scale * 1.4426950409
     local_start_rows = tl.maximum(0, num_blocks_rows - local_blocks)
-    num_steps = chunk_end_block - chunk_start_block
     # req_idx is loop-invariant (pid_b constant) -- hoist the scalar load out of
     # the per-step loop instead of reloading it each iter.
     if USE_DIRECT_PAGE_LOOKUP:
         req_idx = tl.load(req_pool_indices_ptr + pid_b).to(tl.int64)
+        if LOGICAL_SLOTS:
+            req_idx = tl.where(fill_candidates, 0, req_idx)
     for step in tl.range(num_steps):
         logical_block = chunk_start_block + step
         if USE_DIRECT_PAGE_LOOKUP:
@@ -968,7 +992,15 @@ def _decode_bnsd_score_topk_chunk_kernel(
             )
             score = tl.where(is_local, 1e29, score)
 
-        if FILL_ONLY:
+        if LOGICAL_SLOTS:
+            # Preserve the dummy dot for short rows. Every program gets a
+            # disjoint scratch slot there and the short merge reads none.
+            slot = tl.where(fill_candidates, pid_c, logical_block)
+            offset = (
+                (pid_h + off_h) * stride_cs_h + pid_b * stride_cs_b + slot * stride_cs_t
+            )
+            tl.store(candidate_scores_ptr + offset, score, mask=off_h < gqa_group_size)
+        elif FILL_ONLY:
             # Store score/index directly to candidate output at slot=step (bypasses
             # loop-carried registers); unused slots keep -inf/-1 pre-init.
             head_mask = off_h < gqa_group_size
@@ -1024,7 +1056,7 @@ def _decode_bnsd_score_topk_chunk_kernel(
 
     # FILL_ONLY wrote each block straight to the candidate output inside the loop
     # (store-per-block); the register tiles are stale, so skip this end-store for it.
-    if not FILL_ONLY:
+    if not FILL_ONLY and not LOGICAL_SLOTS:
         if not RUNTIME_FILL_ONLY or chunk_size_blocks > topk:
             tl.store(
                 candidate_scores_ptr + candidate_offsets,
@@ -1644,27 +1676,29 @@ def flash_decode_bnsd_with_topk_idx(
             # Both length classes already use the same logical chunk count.
             use_runtime_adaptive_score_chunks = False
         score_programs = programs_per_pack if wide_scores else num_score_chunks
-        row_width = num_score_chunks * topk // score_programs
-        candidate_shape = (
-            (num_q_heads, batch_size, score_programs, row_width)
-            if wide_scores
-            else (score_programs, num_q_heads, batch_size, topk)
-        )
-        candidate_scores = torch.full(
-            candidate_shape,
-            float("-inf"),
-            dtype=torch.float32,
-            device=q.device,
-        )
-        candidate_indices = torch.full(
-            candidate_shape,
-            -1,
-            dtype=torch.int32,
-            device=q.device,
-        )
         if wide_scores:
-            candidate_scores = candidate_scores.permute(2, 0, 1, 3)
-            candidate_indices = candidate_indices.permute(2, 0, 1, 3)
+            # The logical page number is the score offset within a row. Both
+            # kernels ignore the index argument, so reuse the score pointer.
+            candidate_scores = torch.empty(
+                (num_q_heads, batch_size, num_score_chunks, topk),
+                dtype=torch.float32,
+                device=q.device,
+            ).permute(2, 0, 1, 3)
+            candidate_indices = candidate_scores
+        else:
+            candidate_shape = (score_programs, num_q_heads, batch_size, topk)
+            candidate_scores = torch.full(
+                candidate_shape,
+                float("-inf"),
+                dtype=torch.float32,
+                device=q.device,
+            )
+            candidate_indices = torch.full(
+                candidate_shape,
+                -1,
+                dtype=torch.int32,
+                device=q.device,
+            )
         _decode_bnsd_score_topk_chunk_kernel[
             (batch_size * score_programs, num_kv_heads)
         ](
@@ -1715,6 +1749,7 @@ def flash_decode_bnsd_with_topk_idx(
             FILL_ONLY=(
                 ((max_seqblock + num_score_chunks - 1) // num_score_chunks) <= topk
             ),
+            LOGICAL_SLOTS=wide_scores,
             RUNTIME_FILL_ONLY=runtime_fill_only,
             RUNTIME_ADAPTIVE_SCORE_CHUNKS=use_runtime_adaptive_score_chunks,
             RUNTIME_SCORE_SHORT_MAX_BLOCKS=runtime_score_short_max_blocks,
@@ -1722,18 +1757,6 @@ def flash_decode_bnsd_with_topk_idx(
             num_warps=_SCORE_CHUNK_NW,
             num_stages=_SCORE_CHUNK_NS,
         )
-        if wide_scores:
-            # The merge expects [chunks, heads, batch, topk]. Both views
-            # preserve the order of pages without moving candidate data.
-            def merge_view(tensor):
-                return (
-                    tensor.permute(1, 2, 0, 3)
-                    .view(num_q_heads, batch_size, num_score_chunks, topk)
-                    .permute(2, 0, 1, 3)
-                )
-
-            candidate_scores = merge_view(candidate_scores)
-            candidate_indices = merge_view(candidate_indices)
         if fused_append_local:
             assert max_num_blocks is not None and max_num_blocks > 0
             if use_runtime_adaptive_score_chunks:

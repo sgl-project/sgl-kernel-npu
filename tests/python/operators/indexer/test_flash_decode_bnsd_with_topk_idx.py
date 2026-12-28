@@ -170,8 +170,15 @@ def test_edges(params):
     run_case(**params)
 
 
-@pytest.mark.extra_checks
-@pytest.mark.parametrize("batch", [4, 8, 32, 64])
+@pytest.mark.parametrize(
+    "batch",
+    [
+        4,
+        pytest.param(8, marks=pytest.mark.extra_checks),
+        pytest.param(32, marks=pytest.mark.extra_checks),
+        pytest.param(64, marks=pytest.mark.extra_checks),
+    ],
+)
 def test_packed_verify_graph_keeps_tied_pages(batch):
     from sgl_kernel_npu.operators.indexer import flash_decode_bnsd_with_topk_idx
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
@@ -215,6 +222,8 @@ def test_packed_verify_graph_keeps_tied_pages(batch):
     for page in range(2, 17):
         keys[page, :, :, 0] = page
 
+    # Leave a winning score in the final slot before replaying shorter packs.
+    keys[-1, :, :, 0] = 32
     execute = check_accuracy(flash_decode_bnsd_with_topk_idx, kwargs=kwargs)
     execute()
     torch.npu.synchronize()
@@ -222,7 +231,13 @@ def test_packed_verify_graph_keeps_tied_pages(batch):
     with torch.npu.graph(graph):
         _, actual = execute()
 
-    for ordering in (groups[::-1], groups):
+    if execute.impl in ("auto", "triton"):
+        # SGLang consumes the packed result in request-major order.
+        assert actual.transpose(0, 1).is_contiguous()
+
+    full = [groups[3]] * batch
+    crossing = [groups[1]] * batch
+    for ordering in (full, crossing, groups[::-1], groups):
         lengths = [length for group in ordering for length in group]
         kwargs["seq_lens"].copy_(torch.tensor(lengths, dtype=torch.int32))
         graph.replay()

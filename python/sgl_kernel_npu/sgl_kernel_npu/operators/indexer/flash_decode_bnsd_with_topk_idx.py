@@ -306,7 +306,8 @@ def flash_decode_bnsd_with_topk_idx(
         ``fused_append_local=True``. ``-1`` marks an invalid, out-of-range or
         de-duplicated slot. After exhausting valid candidates, the fused merge
         pads with ``-1`` and the unfused merge repeats block 0. Tie order is
-        undefined.
+        undefined. Packed verification may return a non-contiguous view
+        of batch-major storage. Use the tensor strides when reading indices.
     """
     impl_fn = get_impl_by_name(OP, impl)
     return impl_fn(
