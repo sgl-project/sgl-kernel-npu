@@ -33,10 +33,12 @@ def generate_data(shape, out_channels, kernel, dtype, noncontiguous):
 
 
 def reference_patch_embed(x, weight, bias, kernel):
-    # Independent reference: the CPU convolution, in float32, then NHWC.
-    y = torch.nn.functional.conv2d(
-        x.float(), weight.float(), bias.float(), stride=kernel
-    )
+    # Independent reference: compute the convolution on CPU in float32, then
+    # restore the input dtype/device and NHWC layout for comparison.
+    x_cpu = x.detach().cpu().float()
+    weight_cpu = weight.detach().cpu().float()
+    bias_cpu = None if bias is None else bias.detach().cpu().float()
+    y = torch.nn.functional.conv2d(x_cpu, weight_cpu, bias_cpu, stride=kernel)
     return y.permute(0, 2, 3, 1).to(dtype=x.dtype, device=x.device)
 
 
@@ -63,7 +65,15 @@ def test_patch_embed(shape, kernel, out_channels, dtype, noncontiguous):
     accuracy_checked = get_skip_acc_check() is not True
     if accuracy_checked:
         expected = reference_patch_embed(x, weight, bias, kernel)
-        actual = patch_embed(*args, impl=impl)
+        if dtype == torch.float32:
+            allow_hf32 = torch.npu.matmul.allow_hf32
+            torch.npu.matmul.allow_hf32 = False
+            try:
+                actual = patch_embed(*args, impl=impl)
+            finally:
+                torch.npu.matmul.allow_hf32 = allow_hf32
+        else:
+            actual = patch_embed(*args, impl=impl)
         assert actual.shape == expected.shape
         assert_accuracy(actual, expected)
 

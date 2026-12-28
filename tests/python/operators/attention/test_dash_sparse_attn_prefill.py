@@ -134,7 +134,7 @@ def _reference_prefill(
                 logits = torch.zeros_like(logits)
             probs = torch.softmax(logits, dim=-1).to(q.dtype)
             v_h = v_blocks.permute(1, 0, 2)
-            out[row] = torch.bmm(probs.unsqueeze(0), v_h).squeeze(0).to(out.dtype)
+            out[row] = torch.bmm(probs.unsqueeze(1), v_h).squeeze(1).to(out.dtype)
     return out
 
 
