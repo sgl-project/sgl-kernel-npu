@@ -64,7 +64,7 @@ jobs:
   # OBS credentials stay out of the containers that compile third-party code.
   publish:
     needs: [plan, refresh]
-    if: needs.plan.outputs.has_publish == 'true' && !cancelled()
+    if: needs.plan.outputs.has_publish == 'true' && needs.refresh.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
