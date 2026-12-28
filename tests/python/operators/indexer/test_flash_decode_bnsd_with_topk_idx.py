@@ -119,6 +119,14 @@ def test_graph_capture_capacity():
     run_case(seq_lens=(4096,), max_seqlen=1048576, perf=True)
 
 
+@pytest.mark.parametrize("topk", [4, 5])
+def test_topk_replaces_candidates_with_padded_lanes(topk):
+    # All 16 blocks have distinct increasing scores and outnumber the TopK slots.
+    indices = run_case(seq_lens=(16 * BLOCK,), topk=topk, page="table", fused=False)
+
+    assert indices[0, 0].tolist() == list(range(15, 15 - topk, -1))
+
+
 def test_long_context_1m():
     run_case(seq_lens=(1048576,), perf=True, skip_acc=True)
 
