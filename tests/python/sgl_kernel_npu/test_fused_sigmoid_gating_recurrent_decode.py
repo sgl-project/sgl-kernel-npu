@@ -1,3 +1,5 @@
+import math
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -226,6 +228,41 @@ def test_gdn_decode_update_correctness(bs: int):
     torch.manual_seed(42 + bs)
     inputs = _make_inputs(bs)
     _check(bs, inputs)
+
+
+@pytest.mark.parametrize("bs", [1, 8])
+def test_gdn_decode_negative_softplus_decays_state(bs: int):
+    # Zero k/v isolate the gate, so each update only decays the previous state.
+    q = torch.zeros((1, bs, H, K), dtype=torch.bfloat16, device=device)
+    v = torch.zeros((1, bs, HV, V), dtype=q.dtype, device=device)
+    a = torch.full((bs, HV), -18.0, dtype=q.dtype, device=device)
+    a_log = torch.full((HV,), 10.0, dtype=torch.float32, device=device)
+    state = torch.ones((bs, HV, V, K), dtype=torch.float32, device=device)
+    indices = torch.arange(bs, dtype=torch.int32, device=device)
+    cu_seqlens = torch.arange(bs + 1, dtype=torch.int32, device=device)
+    inputs = (
+        q,
+        q,
+        v,
+        a,
+        torch.zeros_like(a),
+        a_log,
+        torch.zeros_like(a_log),
+        state,
+        indices,
+        cu_seqlens,
+        K**-0.5,
+    )
+
+    steps = 16
+    for _ in range(steps):
+        _run(decode_kernel, inputs, is_generic=False, use_l2norm=False)
+
+    decay = math.exp(-math.exp(10.0) * math.log1p(math.exp(-18.0)) * steps)
+    actual = state.cpu()
+    torch.testing.assert_close(
+        actual, torch.full_like(actual, decay), rtol=1e-5, atol=0
+    )
 
 
 @pytest.mark.parametrize("bs", [1, 8, 32, 128])
