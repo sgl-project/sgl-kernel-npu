@@ -20,6 +20,10 @@ on:
       - third_party/*/build.py
       - scripts/npu_ci_install_dependency.sh
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  
 jobs:
   build-and-release:
     cache-mode: read
