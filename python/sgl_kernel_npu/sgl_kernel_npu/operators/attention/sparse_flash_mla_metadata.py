@@ -24,8 +24,7 @@ def _validate_csa_ratio(kwargs):
     cmp_ratio = int(kwargs.get("cmp_ratio", 1) or 1)
     if cmp_topk > 0 and cmp_ratio not in (1, 2, 4):
         raise RuntimeError(
-            "cmp_ratio for CSA with cmp_topk must be 1, 2 or 4, "
-            f"got {cmp_ratio}"
+            "cmp_ratio for CSA with cmp_topk must be 1, 2 or 4, " f"got {cmp_ratio}"
         )
 
 
