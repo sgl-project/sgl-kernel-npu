@@ -9,6 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from tests.python.operators.speculative.speculative_utils import make_sparse_tail_case
 from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
@@ -282,3 +283,18 @@ def test_tree_speculative_sampling_target_only(
         accuracy_checked=not skip_accuracy,
     )
     check_performance(executor, enable_perf=shape in perf_shape)
+
+
+@pytest.mark.extra_checks
+def test_tree_sparse_tail():
+    from sgl_kernel_npu.operators.speculative import (
+        tree_speculative_sampling_target_only,
+    )
+
+    require_test_impl(tree_speculative_sampling_target_only, "triton")
+    inputs, expected = make_sparse_tail_case()
+    tree_speculative_sampling_target_only(
+        **inputs, draft_probs=torch.empty_like(inputs["target_probs"]), impl="triton"
+    )
+    assert inputs["accept_token_num"].cpu().eq(0).all()
+    assert inputs["predicts"][::2].cpu().eq(expected).all()

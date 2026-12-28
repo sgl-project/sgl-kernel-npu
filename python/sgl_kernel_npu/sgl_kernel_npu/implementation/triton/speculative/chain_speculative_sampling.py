@@ -262,7 +262,14 @@ def _chain_rejection_sample_kernel(
     selected_block = tl.sum(
         ((block_cdf <= target_value) & block_mask).to(tl.int32), axis=0
     )
+    # Keep the original draw when it has mass. A parallel FP32 scan can
+    # cross the draw even within a plateau of zero-probability blocks.
     selected_block = tl.minimum(selected_block, num_vocab_blocks - 1)
+    distance = num_vocab_blocks - block_offsets
+    rank = tl.where(block_offsets >= selected_block, distance, -distance)
+    winner = tl.max(tl.where(sums > 0.0, rank, -num_vocab_blocks), axis=0)
+    selected_block = num_vocab_blocks - tl.abs(winner)
+    past_end = winner < 0
     prefix_sum = tl.sum(tl.where(block_offsets < selected_block, sums, 0.0), axis=0)
     local_target = tl.maximum(target_value - prefix_sum, 0.0)
 
@@ -293,21 +300,13 @@ def _chain_rejection_sample_kernel(
             residual = tl.maximum(target - draft, 0.0)
 
     local_cdf = tl.cumsum(residual, axis=0)
-    local_index = tl.sum(
-        ((local_cdf <= local_target) & vocab_mask).to(tl.int32), axis=0
-    )
-    last_valid_local = tl.max(
-        tl.where((residual > 0.0) & vocab_mask, local_offsets, -1), axis=0
-    )
-    valid_local_count = tl.minimum(
-        vocab_block_size,
-        vocab_size - selected_block * vocab_block_size,
-    )
-    sampled_local = tl.where(
-        local_index < valid_local_count,
-        local_index,
-        last_valid_local,
-    )
+    # Use the same ranking within the selected block. If every mass
+    # is zero, the sentinel decodes to -1 and keeps the vocabulary fallback.
+    remaining = vocab_block_size - local_offsets
+    crossed = (local_cdf > local_target) & (past_end == 0)
+    priority = tl.where(crossed, remaining, -remaining)
+    best = tl.max(tl.where(residual > 0.0, priority, -vocab_block_size - 1), axis=0)
+    sampled_local = vocab_block_size - tl.abs(best)
     sampled_token = tl.where(
         sampled_local >= 0,
         selected_block * vocab_block_size + sampled_local,
