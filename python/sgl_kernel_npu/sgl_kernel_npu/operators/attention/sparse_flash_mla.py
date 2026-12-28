@@ -17,6 +17,17 @@ _torch_native_dspark_fn = None
 _torch_native_standard_fn = None
 
 
+class _CANNBotDslLogCompat:
+    """Keep old CANNBot DSL checkers usable when diagnostic templates are absent."""
+
+    def __getattr__(self, name):
+        def emit_legacy_diagnostic(*args, **kwargs):
+            del args, kwargs
+
+        emit_legacy_diagnostic.__name__ = name
+        return emit_legacy_diagnostic
+
+
 def _ensure_cannbot_dsl_exports():
     """Bridge cannbot-dsl exports expected by ops-transformer DSL code."""
     try:
@@ -57,6 +68,11 @@ def _ensure_cannbot_dsl_exports():
             return
         except ImportError:
             pass
+    # CANN 9.2 images may ship an older cannbot-dsl without diagnostic
+    # templates.  The checker still needs the attribute during valid calls.
+    # Its report helper raises the legacy validation error when no template
+    # reports an ACL error, so a no-op template preserves that fallback.
+    cannbotdsl.log = _CANNBotDslLogCompat()
 
 
 @register_impl(
