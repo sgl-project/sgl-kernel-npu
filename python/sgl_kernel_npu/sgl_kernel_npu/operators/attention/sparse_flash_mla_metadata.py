@@ -55,7 +55,7 @@ def get_sparse_flash_mla_metadata_size(device=None):
 @register_impl(
     "attention.sparse_flash_mla_metadata",
     "auto",
-    supported_generations={Generation.ARCH22},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _auto_sparse_flash_mla_metadata(**kwargs):
     cann_version = detect_cann_version()
@@ -73,7 +73,7 @@ def _auto_sparse_flash_mla_metadata(**kwargs):
 @register_impl(
     "attention.sparse_flash_mla_metadata",
     "cann_ops_transformers_cann920",
-    supported_generations={Generation.ARCH22},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _cann_sparse_flash_mla_metadata(**kwargs):
     global _cann_920_fn
@@ -103,7 +103,11 @@ def _uses_native_sparse_inputs(kwargs):
     )
 
 
-@register_impl("attention.sparse_flash_mla_metadata", "ops_transformers_cann910")
+@register_impl(
+    "attention.sparse_flash_mla_metadata",
+    "ops_transformers_cann910",
+    supported_generations={Generation.ARCH22},
+)
 def _ops_transformers_cann910(**kwargs):
     if _uses_native_sparse_inputs(kwargs):
         raise RuntimeError("Explicit sparse metadata requires impl='auto' on CANN 9.1")

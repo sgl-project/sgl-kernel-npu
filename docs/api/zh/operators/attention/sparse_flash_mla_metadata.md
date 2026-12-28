@@ -14,7 +14,7 @@ CANN 9.1 的窗口输入走 `ops_transformers_cann910`；显式原始 KV 稀疏�
 该适配 API 不再单独注册 `host` 实现名。显式稀疏输入不能同时提供压缩 KV。
 CPU metadata 需要已有的 CPU int32 `cu_seqlens_q_cpu`、
 `seqused_ori_kv_cpu` 镜像。生产绑定均随 wheel 打包，无需独立算子包。
-arch35 使用单独的 mixed-quant sparse API。
+arch35 在 CANN 9.2.x 和 9.3.x 使用同一套 BF16/FP16 metadata 接口。
 
 迁移测试中的 `torch_native` metadata 返回独立参考描述符，不生成原生 tiling
 字节；配对测试分别构造参考描述符。主仓计算参考也接受不透明的原生 metadata，
@@ -24,14 +24,16 @@ arch35 使用单独的 mixed-quant sparse API。
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `cann_ops_transformers_cann920` | 支持 | 不支持 |
-| `auto`（按 SDK 和输入选择） | 支持 | 不支持 |
+| `cann_ops_transformers_cann920` | 支持 | 支持 |
+| `auto`（按 SDK 和输入选择） | 支持 | 支持 |
 | `ops_transformers_cann910`（CANN 9.1 窗口输入） | 支持 | 不支持 |
 | `torch_native`（参考描述符） | 支持 | 支持 |
 
 ## 函数原型
 
-在 arch22 上，`auto` 根据当前 SDK 选择 CANN 9.1、9.2 或 9.3 实现。下列完整参数说明对应 9.2 和 9.3 共用的绑定，未传参数使用所选绑定的默认值。
+在 arch22 上，`auto` 根据当前 SDK 选择 CANN 9.1、9.2 或 9.3 实现。在 arch35
+上，`auto` 选择 CANN 9.2 或 9.3 随包实现。下列完整参数说明对应 9.2 和 9.3
+共用的绑定，未传参数使用所选绑定的默认值。
 
 ```python
 from sgl_kernel_npu.operators.attention import sparse_flash_mla_metadata

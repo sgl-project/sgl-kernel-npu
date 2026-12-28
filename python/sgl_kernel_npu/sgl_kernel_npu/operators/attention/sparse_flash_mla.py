@@ -15,7 +15,9 @@ _torch_native_standard_fn = None
 
 
 @register_impl(
-    "attention.sparse_flash_mla", "auto", supported_generations={Generation.ARCH22}
+    "attention.sparse_flash_mla",
+    "auto",
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _auto_sparse_flash_mla(q, **kwargs):
     cann_version = detect_cann_version()
@@ -33,7 +35,7 @@ def _auto_sparse_flash_mla(q, **kwargs):
 @register_impl(
     "attention.sparse_flash_mla",
     "cann_ops_transformers_cann920",
-    supported_generations={Generation.ARCH22},
+    supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _cann_sparse_flash_mla(q, **kwargs):
     global _cann_920_fn
@@ -62,14 +64,20 @@ def _uses_native_sparse_inputs(kwargs):
     return kwargs.get("ori_sparse_indices") is not None
 
 
-@register_impl("attention.sparse_flash_mla", "ops_transformers_cann910")
+@register_impl(
+    "attention.sparse_flash_mla",
+    "ops_transformers_cann910",
+    supported_generations={Generation.ARCH22},
+)
 def _ops_transformers_cann910(q, **kwargs):
     if _uses_native_sparse_inputs(kwargs):
         raise RuntimeError("Explicit sparse inputs require impl='ascendc' on CANN 9.1")
     return _cann_9_1_sparse_flash_mla(q, **kwargs)
 
 
-@register_impl("attention.sparse_flash_mla", "ascendc")
+@register_impl(
+    "attention.sparse_flash_mla", "ascendc", supported_generations={Generation.ARCH22}
+)
 def _ascendc(q, **kwargs):
     if not _uses_native_sparse_inputs(kwargs):
         raise RuntimeError(
