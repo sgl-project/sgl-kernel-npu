@@ -199,6 +199,7 @@
 | [sgemmc_expand](operators/lora/sgemmc_expand.md) | `ascendc`, `torch_native` |
 | [sgemmc_shrink](operators/lora/sgemmc_shrink.md) | `ascendc`, `torch_native` |
 | [flatten_patches](operators/multimodal/flatten_patches.md) | `torch_native` |
+| [patch_embed](operators/multimodal/patch_embed.md) | `torch_native` |
 | [flash_decode_bnsd_with_topk_idx](operators/indexer/flash_decode_bnsd_with_topk_idx.md) | `triton`, `torch_native` |
 | [mega_moe](operators/moe/mega_moe.md) | `ascendc` (ARCH22), `cann_ops_transformer` |
 | [get_symm_buffer_for_mega_moe](operators/moe/get_symm_buffer_for_mega_moe.md) | `cann_ops_transformer` |

@@ -1,0 +1,93 @@
+from functools import partial
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    get_test_impls,
+    require_test_impl,
+)
+from tests.python.utils.performance import check_performance
+
+# Shapes taken from an OCR vision stem (640 and 1024 tiles) plus one small case.
+perf_shape = [(6, 3, 640, 640), (1, 3, 1024, 1024)]
+
+
+def generate_data(shape, out_channels, kernel, dtype, noncontiguous):
+    # Distinct neighbouring values expose patch-order and channel-order errors.
+    n, c, h, w = shape
+    x = torch.arange(n * c * h * w, dtype=torch.float32).reshape(shape) % 97
+    if noncontiguous:
+        x = x.transpose(-1, -2).contiguous().transpose(-1, -2)
+        assert not x.is_contiguous()
+    weight = torch.randn(out_channels, c, kernel, kernel) / (c * kernel * kernel)
+    bias = torch.randn(out_channels)
+    return (
+        x.to(dtype),
+        weight.to(dtype),
+        bias.to(dtype),
+    )
+
+
+def reference_patch_embed(x, weight, bias, kernel):
+    # Independent reference: the CPU convolution, in float32, then NHWC.
+    y = torch.nn.functional.conv2d(
+        x.float(), weight.float(), bias.float(), stride=kernel
+    )
+    return y.permute(0, 2, 3, 1).to(dtype=x.dtype, device=x.device)
+
+
+@pytest.mark.parametrize(
+    "shape,kernel,out_channels,dtype,noncontiguous",
+    [
+        pytest.param((1, 3, 64, 64), 16, 768, torch.bfloat16, False, id="ocr-stem"),
+        pytest.param(
+            (1, 3, 1024, 1024), 16, 768, torch.bfloat16, False, id="ocr-global"
+        ),
+        pytest.param((2, 3, 32, 32), 2, 8, torch.float16, False, id="small-fp16"),
+        pytest.param((1, 2, 30, 42), 3, 5, torch.float32, False, id="fp32"),
+        pytest.param((1, 3, 40, 40), 8, 4, torch.bfloat16, True, id="strided-input"),
+    ],
+)
+def test_patch_embed(shape, kernel, out_channels, dtype, noncontiguous):
+    from sgl_kernel_npu.operators.multimodal import patch_embed
+
+    x, weight, bias = generate_data(shape, out_channels, kernel, dtype, noncontiguous)
+    x, weight, bias = (t.to("npu") for t in (x, weight, bias))
+    args = (x, weight, bias)
+    impl, _ = get_test_impls()
+    require_test_impl(patch_embed, impl)
+    accuracy_checked = get_skip_acc_check() is not True
+    if accuracy_checked:
+        expected = reference_patch_embed(x, weight, bias, kernel)
+        actual = patch_embed(*args, impl=impl)
+        assert actual.shape == expected.shape
+        assert_accuracy(actual, expected)
+
+    executor = partial(patch_embed, *args, impl=impl)
+    executor.impl = impl
+    executor.impl_ref = "cpu_conv_reference"
+    executor.accuracy_checked = accuracy_checked
+    check_performance(executor, enable_perf=shape in perf_shape)
+
+
+@pytest.mark.parametrize(
+    "shape,weight_shape,kernel",
+    [
+        pytest.param((1, 3, 33, 32), (8, 3, 16, 16), 16, id="unaligned-height"),
+        pytest.param((1, 3, 32, 32), (8, 4, 2, 2), 2, id="channel-mismatch"),
+        pytest.param((1, 3, 32, 32), (8, 3, 2, 4), 2, id="non-square-kernel"),
+    ],
+)
+def test_patch_embed_rejects_invalid_inputs(shape, weight_shape, kernel):
+    from sgl_kernel_npu.operators.multimodal import patch_embed
+
+    impl, _ = get_test_impls()
+    require_test_impl(patch_embed, impl)
+    x = torch.zeros(shape).to("npu")
+    weight = torch.zeros(weight_shape).to("npu")
+    with pytest.raises(ValueError):
+        patch_embed(x, weight, None, impl=impl)
