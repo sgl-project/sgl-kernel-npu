@@ -34,6 +34,14 @@ using namespace regbaseutil;
 using namespace fa_base_matmul;
 namespace BaseApi {
 
+namespace SfaPackedKv {
+__aicore__ inline void ReleaseSlot(uint32_t slot)
+{
+    AscendC::CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(EMPTY_BASE + slot);
+    AscendC::CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(EMPTY_BASE + slot + AIV_OFFSET);
+}
+} // namespace SfaPackedKv
+
 template <SFA_LAYOUT LAYOUT>
 __aicore__ inline constexpr GmFormat GetQueryGmFormat()
 {
@@ -53,6 +61,7 @@ public:
     static constexpr uint32_t s2BaseSize = 128;
     static constexpr uint32_t dBaseSize = 576;
     static constexpr uint32_t dBaseMatmulSize = 128;
+    using KvConfig = SfaPackedKv::Config<TEMPLATE_MODE>;
 
     __aicore__ inline SFAMatmulService(){};
     __aicore__ inline void InitCubeBlock(TPipe *pipe, BufferManager<BufferType::L1> &l1BuffMgr, __gm__ uint8_t *query,
@@ -62,7 +71,7 @@ public:
                                          const ConstInfo &constInfo);
     __aicore__ inline void IterateBmm1(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> &output,
                                        Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &inputRightBuf,
-                                       Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> &v0ResGm,
+                                       Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> *v0ResGm,
                                        RunInfo &runInfo, ConstInfo &constInfo);
 
     __aicore__ inline void
@@ -77,7 +86,7 @@ private:
 
     __aicore__ inline void IterateBmm1SFA(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> &outputBuf,
                                           Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &inputRightBuf,
-                                          Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> &v0ResGm,
+                                          Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> *v0ResGm,
                                           RunInfo &runInfo, ConstInfo &constInfo);
 
     // --------------------Bmm2--------------------------
@@ -139,12 +148,12 @@ __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>::InitCubeInput(__gm__ uin
                                                                       const ConstInfo &constInfo)
 {
     if ASCEND_IS_AIC {
-        mte1ToMte2Id[0] = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE1>();
-        mte1ToMte2Id[1] = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE1>();
-        mte1ToMte2Id[2] = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE1>();
-        mte2ToMte1Id[0] = GetTPipePtr()->AllocEventID<HardEvent::MTE1_MTE2>();
-        mte2ToMte1Id[1] = GetTPipePtr()->AllocEventID<HardEvent::MTE1_MTE2>();
-        mte2ToMte1Id[2] = GetTPipePtr()->AllocEventID<HardEvent::MTE1_MTE2>();
+        if constexpr (!KvConfig::ENABLED) {
+            for (uint32_t i = 0; i < SfaPackedKv::L1_SLOTS; ++i) {
+                mte1ToMte2Id[i] = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE1>();
+                mte2ToMte1Id[i] = GetTPipePtr()->AllocEventID<HardEvent::MTE1_MTE2>();
+            }
+        }
         InitGmTensor(actualSeqLengthsQ, constInfo);
     }
 }
@@ -187,7 +196,7 @@ __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>::InitGmTensor(__gm__ uint
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>::IterateBmm1(
     Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> &outputBuf,
     Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &inputRightBuf,
-    Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> &v0ResGm, RunInfo &runInfo, ConstInfo &constInfo)
+    Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> *v0ResGm, RunInfo &runInfo, ConstInfo &constInfo)
 {
     IterateBmm1SFA(outputBuf, inputRightBuf, v0ResGm, runInfo, constInfo);
 }
@@ -203,7 +212,7 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>:
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>::IterateBmm1SFA(
     Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> &outputBuf,
     Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &inputRightBuf,
-    Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> &v0ResGm, RunInfo &runInfo, ConstInfo &constInfo)
+    Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> *v0ResGm, RunInfo &runInfo, ConstInfo &constInfo)
 {
     Buffer<BufferType::L1> inputLeftBuf;
     // 左矩阵复用，S2的第一次循环加载左矩阵
@@ -229,15 +238,21 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>:
         inputLeftBuf.Set<HardEvent::MTE2_MTE1>();  // 通知
     }
 
-    inputRightBuf.WaitCrossCore();
-    SetFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
-    WaitFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
-    LocalTensor<Q_T> dst = inputRightBuf.GetTensor<Q_T>();
-    v0ResGm.WaitCrossCore();
-    GlobalTensor<Q_T> v0ResGmTensor = v0ResGm.template GetTensor<Q_T>();
-    CopyToL1Nd2Nz<Q_T>(dst, v0ResGmTensor, runInfo.s2RealSize, 576, 576);
-    SetFlag<HardEvent::MTE2_MTE1>(mte1ToMte2Id[runInfo.taskIdMod3]);
-    WaitFlag<HardEvent::MTE2_MTE1>(mte1ToMte2Id[runInfo.taskIdMod3]);
+    if constexpr (KvConfig::ENABLED) {
+        const uint32_t ready = SfaPackedKv::READY_BASE + runInfo.taskIdMod3;
+        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(ready);
+        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(ready + SfaPackedKv::AIV_OFFSET);
+    } else {
+        inputRightBuf.WaitCrossCore();
+        SetFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
+        WaitFlag<HardEvent::MTE1_MTE2>(mte2ToMte1Id[runInfo.taskIdMod3]);
+        LocalTensor<Q_T> dst = inputRightBuf.GetTensor<Q_T>();
+        v0ResGm->WaitCrossCore();
+        GlobalTensor<Q_T> v0ResGmTensor = v0ResGm->template GetTensor<Q_T>();
+        CopyToL1Nd2Nz<Q_T>(dst, v0ResGmTensor, runInfo.s2RealSize, 576, 576);
+        SetFlag<HardEvent::MTE2_MTE1>(mte1ToMte2Id[runInfo.taskIdMod3]);
+        WaitFlag<HardEvent::MTE2_MTE1>(mte1ToMte2Id[runInfo.taskIdMod3]);
+    }
 
     inputLeftBuf.Wait<HardEvent::MTE2_MTE1>();  // 等待L1A
     Buffer<BufferType::L0C> mm1ResL0C = mmL0CBuffers.Get();
@@ -302,7 +317,12 @@ __aicore__ inline void SFAMatmulService<TEMPLATE_ARGS>::IterateBmm2SFA(
         inputRightBuf.GetTensor<Q_T>(),                                  // 右矩阵V nope
         mmL0ABuffers, mmL0BBuffers, mm2ResL0C.GetTensor<T>(), param);
 
-    inputRightBuf.SetCrossCore();  // bmm2才释放KV，在这里释放
+    if constexpr (KvConfig::ENABLED) {
+        // Both AIVs may now write the next tile to this L1 slot.
+        SfaPackedKv::ReleaseSlot(runInfo.taskIdMod3);
+    } else {
+        inputRightBuf.SetCrossCore();
+    }
 
     mm2ResL0C.Set<HardEvent::M_FIX>();   // 通知
     mm2ResL0C.Wait<HardEvent::M_FIX>();  // 等待

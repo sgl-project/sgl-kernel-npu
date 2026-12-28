@@ -61,8 +61,20 @@ attn_out  = softmax(logits) @ v[positions]
 lse       = logmax(logits) + log(sum(exp(logits - logmax(logits))))
 ```
 
-`-1` index entries are padding and stop the selection. Positions at or beyond
-the visible KV length are ignored.
+Supply valid indices within the visible KV length, followed by `-1` padding.
+
+### Ascend 950 packed BF16 KV
+
+For `impl="ascendc"` or `"auto"`, pass a TND query with 8, 16, 32 or 64 heads,
+a separate 64-wide `query_rope`, and `layout_kv="PA_BSND"`. Pass the same
+contiguous BF16 tensor `[pages, page_size, 1, 576]` as both key and value,
+with `key_rope=None`. Use a multiple of 16 tokens per page from 16 through
+1024. Each row contains 512 latent elements followed by 64
+rotary elements. Only the latent contributes to the 512-wide output.
+Use `sparse_block_size=1` and `attention_mode=2`. Use `sparse_mode=0` for
+a partial local selection with trailing `-1` values, including an empty
+selection. For mode 3, provide all selected IDs up to the causal limit
+or the index capacity, whichever is smaller.
 
 ## Parameters and return values
 
@@ -74,15 +86,15 @@ TND, `N1`/`N2` the query/KV head counts, `D` the non-rope head dimension and
 | Parameter | Shape | Dtype / default | Description |
 | --- | --- | --- | --- |
 | `query` | `[T, N1, D]` or `[B, S1, N1, D]` | FP16 / BF16 | TND or BSND query. |
-| `key` | `[Bn, Bs, N2, D]`, `[T, N2, D]` or `[B, S, N2, D]` | Same as `query` | Paged, TND or BSND KV. |
-| `value` | Same as `key` | Same as `query` | KV value. |
+| `key` | `[Bn, Bs, N2, D]`, `[T, N2, D]` or `[B, S, N2, D]` | Same as `query` | Packed BF16 paged KV uses `[Bn, Bs, 1, 576]`. |
+| `value` | Same as `key` | Same as `query` | Pass the same cache as `key` for packed BF16. |
 | `sparse_indices` | `[T, N2, K]` or `[B, S1, N2, K]` | INT32 | Selected KV block indices, `-1` padded. |
 | `scale_value` | — | float | Softmax scale. |
 | `block_table` | `[B, maxBlocks]` | INT32 / `None` | Required for `PA_BSND`, must be `None` otherwise. |
 | `actual_seq_lengths_query` | `[B]` | INT32 / `None` | TND query prefix sums; required for `TND`. |
 | `actual_seq_lengths_kv` | `[B]` | INT32 / `None` | Valid KV length (prefix sums for TND KV). |
 | `query_rope` | `[T, N1, D_rope]` or `[B, S1, N1, D_rope]` | Same as `query` | Required for `attention_mode=2`. |
-| `key_rope` | `[Bn, Bs, N2, D_rope]`, `[T, N2, D_rope]` or `[B, S, N2, D_rope]` | Same as `query` | Required for `attention_mode=2`. |
+| `key_rope` | `[Bn, Bs, N2, D_rope]`, `[T, N2, D_rope]` or `[B, S, N2, D_rope]` | Same as `query` | Required for split MLA. Omit for packed BF16. |
 | `sparse_block_size` | — | int / `1` | KV positions per index entry. |
 | `layout_query` | — | `"BSND"` | `BSND` or `TND`. |
 | `layout_kv` | — | `"BSND"` | `BSND`, `TND` or `PA_BSND`. |

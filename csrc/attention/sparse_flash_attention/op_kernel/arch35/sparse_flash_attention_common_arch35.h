@@ -38,9 +38,35 @@ enum class SFA_LAYOUT {
     PA_BSND = 2,
 };
 
-enum class SFATemplateMode { SWA_TEMPLATE_MODE = 0, CFA_TEMPLATE_MODE = 1, SCFA_TEMPLATE_MODE = 2 };
+enum class SFATemplateMode {
+    SWA_TEMPLATE_MODE = 0,
+    CFA_TEMPLATE_MODE = 1,
+    SCFA_TEMPLATE_MODE = 2,
+    PACKED_KV_SMALL_G = 3, // BF16 PA, 8 or 16 query heads
+    PACKED_KV_LARGE_G = 4, // BF16 PA, 32 or 64 query heads
+};
 
 namespace BaseApi {
+namespace SfaPackedKv {
+template <SFATemplateMode Mode>
+struct Config {
+    static constexpr bool SMALL = Mode == SFATemplateMode::PACKED_KV_SMALL_G;
+    static constexpr bool ENABLED = SMALL || Mode == SFATemplateMode::PACKED_KV_LARGE_G;
+    static constexpr uint32_t MAX_HEADS_PER_AIV = (SMALL ? 16U : 64U) / CV_RATIO;
+    static constexpr uint32_t TILE_ROWS = SMALL ? 32U : 16U;
+    static constexpr uint32_t ND_SLOTS = 2;
+    // Larger head groups consume more UB for BMM2 and its FP32 accumulator.
+    static constexpr uint32_t NZ_SLOTS = SMALL ? 2U : 1U;
+};
+
+// IDs 0..2 are P-ready, 3..5 belong to BMM buffers, 15 is the tiling message.
+// Both AIVs must publish ready, even when one AIV owns no rows on the tail.
+constexpr uint32_t READY_BASE = 6;
+constexpr uint32_t EMPTY_BASE = 12;
+constexpr uint32_t L1_SLOTS = 3;
+constexpr uint32_t AIV_OFFSET = 16;
+
+} // namespace SfaPackedKv
 __aicore__ constexpr uint64_t Align2Func(uint64_t data)
 {
     return (data + 1UL) >> 1UL << 1UL;  // 向上2对齐, +1移位2

@@ -80,7 +80,12 @@ struct SFATilingShapeCompareParam {
 
 enum class KvStorageMode : uint32_t { BATCH_CONTINUOUS = 0, PAGE_ATTENTION = 1 };
 
-enum class SFAPerfMode : uint32_t { C_TEMPLATE_MODE = 0, V_TEMPLATE_MODE };
+enum class SFAPerfMode : uint32_t {
+    C_TEMPLATE_MODE = 0,
+    V_TEMPLATE_MODE = 1,
+    PACKED_BF16_SMALL_HEADS = 3,
+    PACKED_BF16_LARGE_HEADS = 4,
+};
 
 enum class SFAAxis : uint32_t {
     B = 0,
@@ -249,6 +254,7 @@ struct SFATilingInfo {
     int64_t sparseBlockCount = 0;
 
     bool pageAttentionFlag = false;
+    bool packedBf16Pa = false;
     int64_t blockSize = 0;
     uint32_t blockTypeSize = 0;
     uint32_t maxBlockNumPerBatch = 0;

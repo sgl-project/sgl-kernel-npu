@@ -19,6 +19,7 @@
 
 #include "util_regbase.h"
 #include "sparse_flash_attention_common_arch35.h"
+#include "sparse_flash_attention_packed_kv_arch35.h"
 #include "kernel_operator_list_tensor_intf.h"
 #include "lib/matmul_intf.h"
 #include "lib/matrix/matmul/tiling.h"
@@ -50,6 +51,7 @@ public:
     static constexpr uint32_t dVTemplateType = 512;
     static constexpr uint32_t dTemplateAlign64 = Align64Func(dVTemplateType);
     static constexpr uint32_t dVTemplateTypeInput = 576;
+    using KvConfig = SfaPackedKv::Config<TEMPLATE_MODE>;
     // CANN compiles a separate binary for each key dtype in the OpDef.
     static constexpr bool kPackedKv = std::is_same_v<DTYPE_KEY, uint8_t>;
     static constexpr uint32_t packedKvStride = (kSfaPackedKvBytes + 31U) / 32U * 32U;
@@ -78,6 +80,12 @@ public:
 
     // 初始化LocalTensor
     __aicore__ inline void InitLocalBuffer(TPipe *pipe, ConstInfo &constInfo);
+    __aicore__ inline void UninitPackedBuffer()
+    {
+        if constexpr (KvConfig::ENABLED) {
+            packedWriter.Uninit(tPipe);
+        }
+    }
     // 初始化attentionOutGM
     __aicore__ inline void CleanOutput(__gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax,
                                        __gm__ uint8_t *softmaxSum, ConstInfo &constInfo);
@@ -86,7 +94,7 @@ public:
                                             __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum);
     __aicore__ inline void InitOutputSingleCore(ConstInfo &constInfo);
     __aicore__ inline void ProcessVec0(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &outputL1,
-                                       Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> &v0ResGm,
+                                       Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> *v0ResGm,
                                        const RunInfo &runInfo, ConstInfo &constInfo, int32_t startPos);
     __aicore__ inline void ProcessVec1(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &outputBuf,
                                        Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> &bmm1ResBuf,
@@ -95,6 +103,10 @@ public:
     __aicore__ inline void ProcessVec2(mm2ResPos &bmm2ResBuf, RunInfo &runInfo, ConstInfo &constInfo);
 
 private:
+    __aicore__ inline void ProcessPackedKv(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &outputL1,
+                                           const RunInfo &runInfo, ConstInfo &constInfo);
+    __aicore__ inline uint32_t CopyInPackedPair(LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t token0Idx,
+                                               int64_t token1Idx, const RunInfo &runInfo, ConstInfo &constInfo);
     __aicore__ inline void ProcessSparseKv(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &outputL1,
                                            Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> &v0ResGm,
                                            const RunInfo &runInfo, ConstInfo &constInfo, int32_t startPos);
@@ -148,6 +160,7 @@ private:
     TBuf<> commonTBuf;  // common的复用空间
     TBuf<> sinksBuf;
     TQue<QuePosition::VECOUT, 1> stage1OutQue[2];  // 2份表示可能存在pingpong
+    SfaPackedKv::Writer<TEMPLATE_MODE> packedWriter;
     TBuf<> stage0OutBuf[2];
     TBuf<> packedKvBuf[2];
     TEventID packedVToMte3;
@@ -456,22 +469,89 @@ __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::CalSparseCalSize(const R
     }
 }
 
+TEMPLATES_DEF_NO_DEFAULT __aicore__ inline uint32_t SFAVectorService<TEMPLATE_ARGS>::CopyInPackedPair(
+    LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t token0Idx, int64_t token1Idx, const RunInfo &runInfo,
+    ConstInfo &constInfo)
+{
+    constexpr uint32_t rowWidth = SfaPackedKv::KV_DIM;
+    const int64_t row0 = GetkeyOffset(token0Idx, runInfo, constInfo);
+    const int64_t row1 = GetkeyOffset(token1Idx, runInfo, constInfo);
+    if (unlikely(row0 < 0 || row1 < 0)) {
+        const int64_t row = row0 < 0 ? row1 : row0;
+        if (row < 0) {
+            return 0;
+        }
+        DataCopy(kvInUb[startRow * rowWidth], keyGm[row * rowWidth], rowWidth);
+        return 1;
+    }
+    // As in the split-cache gather, issue a single two-row transfer in physical address order.
+    const int64_t lower = row0 < row1 ? row0 : row1;
+    const int64_t gap = ((row0 < row1 ? row1 - row0 : row0 - row1) - 1) * rowWidth *
+                        static_cast<int64_t>(sizeof(KV_T));
+    if (unlikely(gap < 0 || gap >= INT32_MAX)) {
+        DataCopy(kvInUb[startRow * rowWidth], keyGm[row0 * rowWidth], rowWidth);
+        DataCopy(kvInUb[(startRow + 1) * rowWidth], keyGm[row1 * rowWidth], rowWidth);
+    } else {
+        DataCopyExtParams params{};
+        params.blockCount = 2;
+        params.blockLen = rowWidth * sizeof(KV_T);
+        params.srcStride = static_cast<uint32_t>(gap);
+        params.dstStride = 0;
+        DataCopyPadExtParams<KV_T> pad{};
+        DataCopyPad(kvInUb[startRow * rowWidth], keyGm[lower * rowWidth], params, pad);
+    }
+    return 2;
+}
+
+TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::ProcessPackedKv(
+    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &outputL1,
+    const RunInfo &runInfo, ConstInfo &constInfo)
+{
+    // NZ pitch follows the actual valid row count, including a partial final S2 tile.
+    const uint32_t pitch = Align16Func(runInfo.s2RealSize);
+    auto l1 = outputL1.GetTensor<Q_T>();
+    const uint32_t slot = runInfo.taskIdMod3;
+    CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SfaPackedKv::EMPTY_BASE + slot);
+    int64_t pos = sparseS2Start;
+    for (uint32_t tile = 0; pos < sparseS2End; ++tile) {
+        auto nd = packedWriter.Acquire(tile);
+        const uint32_t row = static_cast<uint32_t>(pos);
+        uint32_t count = 0;
+        while (count < KvConfig::TILE_ROWS && pos < sparseS2End) {
+            int64_t token0, token1;
+            GetRealCmpS2Idx(token0, token1, pos, runInfo, constInfo);
+            pos += 2;
+            count += CopyInPackedPair(nd, count, token0, token1, runInfo, constInfo);
+            if (unlikely(token0 < 0 || token1 < 0)) {
+                pos = sparseS2End;
+                break;
+            }
+        }
+        packedWriter.Write(tile, l1, row, count, pitch);
+    }
+    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SfaPackedKv::READY_BASE + slot);
+}
+
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void
 SFAVectorService<TEMPLATE_ARGS>::ProcessVec0(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &outputL1,
-                                             Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> &v0ResGm,
+                                             Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> *v0ResGm,
                                              const RunInfo &runInfo, ConstInfo &constInfo, int32_t startPos)
 {
     blockSize = constInfo.oriBlockSize;
     maxBlockNumPerBatch = constInfo.oriMaxBlockNumPerBatch;
 
     CalSparseCalSize(runInfo, constInfo);
-    ProcessSparseKv(outputL1, v0ResGm, runInfo, constInfo, startPos);
-    if constexpr (IS_SPLIT_G) {
-        CrossCoreSetFlag<0, PIPE_MTE3>(15);
-        CrossCoreWaitFlag<0, PIPE_MTE3>(15);
+    if constexpr (KvConfig::ENABLED) {
+        ProcessPackedKv(outputL1, runInfo, constInfo);
+    } else {
+        ProcessSparseKv(outputL1, *v0ResGm, runInfo, constInfo, startPos);
+        if constexpr (IS_SPLIT_G) {
+            CrossCoreSetFlag<0, PIPE_MTE3>(15);
+            CrossCoreWaitFlag<0, PIPE_MTE3>(15);
+        }
+        outputL1.SetCrossCore();
+        v0ResGm->SetCrossCore();
     }
-    outputL1.SetCrossCore();
-    v0ResGm.SetCrossCore();
 }
 
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void
@@ -752,7 +832,9 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
         packedKvGm.SetGlobalBuffer(key);
     } else {
         keyGm.SetGlobalBuffer((__gm__ KV_T *)key);
-        keyRopeGm.SetGlobalBuffer((__gm__ KV_T *)keyRope);
+        if constexpr (!KvConfig::ENABLED) {
+            keyRopeGm.SetGlobalBuffer((__gm__ KV_T *)keyRope);
+        }
     }
     if constexpr (isPa) {
         blockTableGm.SetGlobalBuffer((__gm__ int32_t *)blockTable);
@@ -829,17 +911,21 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     tPipe->InitBuffer(lseBuf, 512);      // lseBuf内存申请512B
     lseUb = this->lseBuf.template Get<float>();
 
-    tPipe->InitBuffer(stage0OutBuf[0], 576 * 16 * sizeof(KV_T));
-    tPipe->InitBuffer(stage0OutBuf[1], 576 * 16 * sizeof(KV_T));
-    if constexpr (kPackedKv) {
-        tPipe->InitBuffer(packedKvBuf[0], packedKvStride * 16);
-        tPipe->InitBuffer(packedKvBuf[1], packedKvStride * 16);
-        packedVToMte3 = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
+    if constexpr (KvConfig::ENABLED) {
+        packedWriter.Init(tPipe);
+    } else {
+        tPipe->InitBuffer(stage0OutBuf[0], 576 * 16 * sizeof(KV_T));
+        tPipe->InitBuffer(stage0OutBuf[1], 576 * 16 * sizeof(KV_T));
+        if constexpr (kPackedKv) {
+            tPipe->InitBuffer(packedKvBuf[0], packedKvStride * 16);
+            tPipe->InitBuffer(packedKvBuf[1], packedKvStride * 16);
+            packedVToMte3 = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
+        }
     }
 
     tPipe->InitBuffer(stage1OutQue[0], 1, vec1Srcstride * s2BaseSize * sizeof(Q_T));
     tPipe->InitBuffer(stage1OutQue[1], 1, vec1Srcstride * s2BaseSize * sizeof(Q_T));
-    tPipe->InitBuffer(stage2OutBuf, (s1BaseSize / CV_RATIO) * dTemplateAlign64 * sizeof(T));
+    tPipe->InitBuffer(stage2OutBuf, KvConfig::MAX_HEADS_PER_AIV * dTemplateAlign64 * sizeof(T));
 
     mte3ToVAttnOutId = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
     mte3ToVLseOutId = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
@@ -849,13 +935,15 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     vToMte3AttnOutId = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
     vToMte3LseOutId = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
 
-    mte2ToV = GetTPipePtr()->AllocEventID<HardEvent::MTE2_V>();
-    mte3ToMte2[0] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>();
-    mte3ToMte2[1] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>();
-    SetFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[0]);
-    SetFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[1]);
-    mte2ToMte3[0] = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>();
-    mte2ToMte3[1] = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>();
+    if constexpr (!KvConfig::ENABLED) {
+        mte2ToV = GetTPipePtr()->AllocEventID<HardEvent::MTE2_V>();
+        mte3ToMte2[0] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>();
+        mte3ToMte2[1] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>();
+        SetFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[0]);
+        SetFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[1]);
+        mte2ToMte3[0] = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>();
+        mte2ToMte3[1] = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>();
+    }
 }
 
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::InitCubeVecSharedParams(
@@ -893,8 +981,7 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     sharedParams.packedKvBytes = sparseAttnSharedkvBaseParams.packedKvBytes;
     // A query can have no selected local keys even when its KV cache is nonempty.
     // Leave zero output and max/sum = 0 (LSE = -inf) for skipped queries.
-    sharedParams.needInit =
-        sharedParams.oriMaskMode == 0 && (sharedParams.returnSoftmaxLse || sharedParams.packedKvBytes != 0);
+    sharedParams.needInit = sharedParams.oriMaskMode == 0;
     for (uint32_t bIdx = 0; bIdx < sharedParams.bSize; bIdx++) {
         int64_t s2Size;
         if constexpr (KV_LAYOUT_T == SFA_LAYOUT::TND) {
