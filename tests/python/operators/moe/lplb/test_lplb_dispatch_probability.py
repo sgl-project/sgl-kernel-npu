@@ -95,3 +95,31 @@ def test_dispatch_probability(shape, mode):
         executor,
         enable_perf=(shape in perf_shape and mode == "normal"),
     )
+
+
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
+def test_dispatch_ignores_unused_copies(dtype):
+    from sgl_kernel_npu.operators.moe import dispatch_probability
+
+    # Mixed weights, mass only on padding, no copies, and a zero-padded tail
+    # where a separately reduced FP32 sum can exceed the final CDF value.
+    mapping = torch.tensor(
+        [[11, -1, 12, -1], [-1, 21, -1, 22], [-1] * 4, [31, 32, 33, -1]],
+        dtype=dtype,
+    )
+    probs = torch.tensor(
+        [
+            [0.125, 0.5, 0.375, 0.0],
+            [0.75, 0.0, 0.25, 0.0],
+            [0.25] * 4,
+            [0.32372466, 0.54847401, 0.12780137, 0.0],
+        ],
+        dtype=torch.float32,
+    )
+    ids = torch.tensor([[0, 0, 1], [1, 2, 3]], dtype=dtype)
+    draws = torch.tensor([0.2, 0.25, 0.0, 0.5, 0.75, 1 - 2**-24], dtype=torch.float32)
+    expected = torch.tensor([[11, 12, 21], [22, -1, 33]], dtype=dtype)
+
+    executor = check_accuracy(dispatch_probability, args=(ids, probs, mapping, draws))
+    # The two implementations can agree on an unused ID, so check the IDs too.
+    torch.testing.assert_close(executor(), expected)
