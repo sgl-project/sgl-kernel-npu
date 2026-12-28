@@ -36,7 +36,11 @@ def _ensure_cannbot_dsl_exports():
     # CANN 9.2's cannbot-dsl package contains the log module but does not
     # expose it from __init__.py.  The ops-transformer arch35 checker accesses
     # it through the package root, so import the module lazily on first use.
-    for module_name in ("cannbotdsl.log", "cannbotdsl.logger"):
+    for module_name in (
+        "cannbotdsl.log",
+        "cannbotdsl.utils.log",
+        "cannbotdsl.logger",
+    ):
         try:
             cannbotdsl.log = importlib.import_module(module_name)
             return
