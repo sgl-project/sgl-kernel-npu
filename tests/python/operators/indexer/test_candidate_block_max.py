@@ -125,3 +125,29 @@ def test_candidate_block_max_invalid_inputs():
     ]:
         with pytest.raises(ValueError):
             candidate_block_max(x, n, size)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "width, block_size", [(7, 8), (8201, 8), (8191, 16), (8192, 8)]
+)
+def test_candidate_block_max_native_padding(width, block_size, monkeypatch):
+    from sgl_kernel_npu.implementation.torch_native.indexer.candidate_block_max import (
+        candidate_block_max,
+    )
+
+    logits = torch.randn(4, width + 5, dtype=torch.bfloat16)[:, 1 : width + 1]
+    logits[0, 0] = torch.inf
+    lengths = torch.tensor([width, width - 1, 1, 0], dtype=torch.int32)
+    pad = torch.nn.functional.pad
+    blocks = (width + block_size - 1) // block_size
+
+    def pad_scores(tensor, padding, *args, **kwargs):
+        assert tensor.shape[1] <= blocks
+        assert padding[-1] > 0
+        return pad(tensor, padding, *args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "pad", pad_scores)
+    _check(
+        candidate_block_max(logits, lengths, block_size), logits, lengths, block_size
+    )

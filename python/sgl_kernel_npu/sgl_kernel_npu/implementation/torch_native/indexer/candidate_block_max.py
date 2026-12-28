@@ -5,10 +5,19 @@ import torch
 def candidate_block_max(logits, lengths, block_size):
     """Reference reduction with the same row pitch and newest-block rule as TileLang."""
     rows, width = logits.shape
-    tail = -width % block_size
+    full, tail = width // block_size, width % block_size
     if tail:
-        logits = torch.nn.functional.pad(logits, (0, tail), value=-torch.inf)
-    maxima = logits.reshape(rows, (width + tail) // block_size, block_size).amax(-1)
+        # Reduce the short block directly instead of padding all R x W logits.
+        prefix, suffix = logits.split((full * block_size, tail), dim=1)
+        last = suffix.amax(-1, keepdim=True)
+        if full:
+            maxima = torch.cat(
+                (prefix.view(rows, full, block_size).amax(-1), last), dim=1
+            )
+        else:
+            maxima = last
+    else:
+        maxima = logits.view(rows, full, block_size).amax(-1)
     # DeepSelect takes an exclusive end per row. Only the newest live block
     # can include masked logits; it always wins, even at an exact block end.
     counts = torch.div(lengths + block_size - 1, block_size, rounding_mode="floor")
@@ -16,4 +25,7 @@ def candidate_block_max(logits, lengths, block_size):
     maxima.clamp_max_(torch.finfo(logits.dtype).max)
     maxima.masked_fill_(cols == counts[:, None] - 1, torch.inf)
     alignment = 1024 // logits.element_size()
-    return torch.nn.functional.pad(maxima, (0, -maxima.shape[1] % alignment)), counts
+    pad = -maxima.shape[1] % alignment
+    if pad:
+        maxima = torch.nn.functional.pad(maxima, (0, pad))
+    return maxima, counts
