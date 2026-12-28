@@ -12,6 +12,8 @@ on:
       - .github/workflows/build_and_release.yml
       - .github/scripts/release_kernel.sh
       - .github/scripts/release_build_resources.py
+      - .github/scripts/third_party_profile_changes.py
+      - scripts/apply_ops_pr.py
       - config.ini
       - build.sh
       - setup.py
@@ -69,7 +71,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
           submodules: recursive
+
+      - name: Detect changed third-party profile configs (PR only)
+        id: profile_changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 .github/scripts/third_party_profile_changes.py \
+            --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --cann-version "$CANN_VERSION" --github-output
 
       - name: Install dependency
         run: |
@@ -87,6 +101,11 @@ jobs:
             options=(--third-party-workers 2 --overlap-native)
           fi
           echo "Kernel build: --jobs $BUILD_JOBS ${options[*]}"
+          profile_changes="${{ steps.profile_changes.outputs.profiles }}"
+          if [[ -n "$profile_changes" ]]; then
+            python3 scripts/apply_ops_pr.py \
+              --cann-version "$CANN_VERSION" $profile_changes
+          fi
           # Preserve the build's output and exit code. The monitor sees EOF when the build ends.
           {
             meter=.github/scripts/release_build_resources.py
