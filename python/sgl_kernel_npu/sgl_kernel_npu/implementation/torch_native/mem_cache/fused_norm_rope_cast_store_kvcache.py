@@ -289,6 +289,8 @@ def fused_norm_rope_cast_store_kvcache_ref(
             cache_out.slot_mapping,
             layout=cache_layout,
         )
+        if out_bf16 is not None and original_ndim == 2:
+            return out_bf16[:, 0]
         return out_bf16
 
     if cast_args is None:
