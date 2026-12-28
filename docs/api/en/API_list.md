@@ -208,6 +208,10 @@
 | [swiglu_oai_quant](operators/activation/swiglu_oai_quant.md) | `triton`, `torch_native` |
 | [fused_indexer_q_rope_hadamard_quant](operators/indexer/fused_indexer_q_rope_hadamard_quant.md) | `triton`, `torch_native` |
 | [fused_indexer_k_norm_rope_hadamard_quant](operators/indexer/fused_indexer_k_norm_rope_hadamard_quant.md) | `triton`, `torch_native` |
+| [store_kv_cache](operators/mem_cache/store_kv_cache.md) | `tilelang` (ARCH35), `torch_native` |
+| [load_paged_kv_cache](operators/mem_cache/load_paged_kv_cache.md) | `tilelang` (ARCH35), `torch_native` |
+| [fused_norm_rope_cast_store_kvcache](operators/mem_cache/fused_norm_rope_cast_store_kvcache.md) | `tilelang` (ARCH35), `torch_native` |
+| [convert_kv_index](operators/attention/convert_kv_index.md) | `tilelang` (ARCH35), `torch_native` |
 
 ## Batch-invariant operators
 
