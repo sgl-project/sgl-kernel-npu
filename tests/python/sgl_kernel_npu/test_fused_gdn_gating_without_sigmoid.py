@@ -2,7 +2,10 @@ import argparse
 from dataclasses import dataclass
 
 import torch
-from sgl_kernel_npu.fla.fused_gdn_gating import fused_gdn_gating_kernel_without_sigmoid
+from sgl_kernel_npu.fla.fused_gdn_gating import (
+    fused_gdn_gating_kernel_without_sigmoid,
+    fused_gdn_gating_npu,
+)
 
 
 @dataclass
@@ -80,6 +83,23 @@ def run_positive_case(case: CaseConfig, device: torch.device, atol: float, rtol:
     )
 
 
+def run_strided_input_case(device: torch.device):
+    A_log = torch.linspace(-0.5, 0.5, 32).to(device)[::2]
+    dt_bias = torch.linspace(0.4, -0.4, 32).to(device)[1::2]
+    a = torch.linspace(-0.8, 0.8, 96).reshape(3, 32).to(device)[:, ::2]
+    b = torch.linspace(0.7, -0.7, 96).reshape(3, 32).to(device)[:, 1::2]
+    inputs = (A_log, a, b, dt_bias)
+    contiguous_inputs = tuple(value.contiguous() for value in inputs)
+
+    for gating in (fused_gdn_gating_npu, fused_gdn_gating_kernel_without_sigmoid):
+        expected_g, expected_b = gating(*contiguous_inputs)
+        actual_g, actual_b = gating(*inputs)
+        torch.testing.assert_close(actual_g, expected_g, rtol=0, atol=0)
+        torch.testing.assert_close(actual_b, expected_b, rtol=0, atol=0)
+        if gating is fused_gdn_gating_kernel_without_sigmoid:
+            assert actual_b is b
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--atol", type=float, default=5e-2)
@@ -108,7 +128,8 @@ def main():
     for case in positive_cases:
         run_positive_case(case, device, args.atol, args.rtol)
 
-    print("All fused_gdn_gating_kernel_without_sigmoid tests passed.")
+    run_strided_input_case(device)
+    print("All fused GDN gating tests passed.")
 
 
 if __name__ == "__main__":
