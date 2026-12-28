@@ -234,21 +234,27 @@ def _assert_cache_backing_matches(
     _, expected_parts = split_kv_cache(expected_cache, layout)
     quantized_bytes = layout.quantized_bytes
     sf_bytes = layout.sf_bytes
-    actual_quantized = actual_parts.quantized_data.reshape(
-        num_blocks * block_size, quantized_bytes
-    )[valid_slots]
-    actual_sf = actual_parts.sf_data.reshape(num_blocks * block_size, sf_bytes)[
-        valid_slots
-    ]
-    expected_quantized = expected_parts.quantized_data.reshape(
-        num_blocks * block_size, quantized_bytes
-    )[valid_slots]
-    expected_sf = expected_parts.sf_data.reshape(num_blocks * block_size, sf_bytes)[
-        valid_slots
-    ]
-    if layout.sf_format == "ue8m0":
-        actual_sf = actual_sf.view(PLATFORM.fp8_sf_type)
-        expected_sf = expected_sf.view(PLATFORM.fp8_sf_type)
+    quantized_dtype = actual_parts.quantized_data.dtype
+    sf_dtype = actual_parts.sf_data.dtype
+
+    def gather_rows(parts):
+        # Index through uint8: NPU Index does not accept FP8 tensors.
+        quantized = (
+            parts.quantized_data.view(torch.uint8)
+            .reshape(num_blocks * block_size, quantized_bytes)[valid_slots]
+            .view(quantized_dtype)
+        )
+        sf = parts.sf_data.view(torch.uint8).reshape(num_blocks * block_size, sf_bytes)[
+            valid_slots
+        ]
+        if layout.sf_format == "ue8m0":
+            sf = sf.view(PLATFORM.fp8_sf_type)
+        else:
+            sf = sf.view(sf_dtype)
+        return quantized, sf
+
+    actual_quantized, actual_sf = gather_rows(actual_parts)
+    expected_quantized, expected_sf = gather_rows(expected_parts)
     actual_bf16 = ref_cast_to_bf16(
         KVCacheTensors(actual_quantized, actual_sf, None), layout
     )
