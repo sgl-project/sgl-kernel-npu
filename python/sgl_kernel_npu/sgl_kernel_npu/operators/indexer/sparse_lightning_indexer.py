@@ -17,7 +17,14 @@ _native_fn = None
 def _binding():
     global _cann_fn
     if _cann_fn is None:
-        from ..._third_party.sgl_ops_transformer.ops import sparse_lightning_indexer
+        try:
+            from ..._third_party.sgl_ops_transformer.ops import (
+                sparse_lightning_indexer,
+            )
+        except ImportError:
+            if not detect_cann_version().startswith("9.3."):
+                raise
+            from cann_ops_transformer.ops import sparse_lightning_indexer
 
         _cann_fn = sparse_lightning_indexer
     return _cann_fn
