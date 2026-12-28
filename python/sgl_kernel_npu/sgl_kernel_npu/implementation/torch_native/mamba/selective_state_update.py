@@ -97,11 +97,7 @@ def selective_state_update(
         dB = B_h.unsqueeze(-2) * dt_expanded
         working = working * dA + dB * x_t.unsqueeze(-1)
 
-        if (
-            intermediate_states_buffer is not None
-            and has_slots
-            and has_active_rows
-        ):
+        if intermediate_states_buffer is not None and has_slots and has_active_rows:
             snapshot = working[valid_cache_row].to(intermediate_states_buffer.dtype)
             intermediate_states_buffer[cache_rows[valid_cache_row], step] = snapshot
 
