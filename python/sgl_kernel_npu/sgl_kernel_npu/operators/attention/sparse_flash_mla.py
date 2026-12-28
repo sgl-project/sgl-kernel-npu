@@ -18,7 +18,10 @@ def _ensure_cannbot_dsl_exports():
     """Bridge the cannbot-dsl 0.8.5 tensor export for ops-transformer DSL code."""
     try:
         import cannbotdsl
-        from cannbotdsl.tensor import from_tensor
+        try:
+            from cannbotdsl.tensor import from_tensor
+        except ImportError:
+            from cannbotdsl.tensor import reinterpret as from_tensor
     except ImportError:
         return
     if not hasattr(cannbotdsl, "from_tensor"):
@@ -55,8 +58,8 @@ def _cann_sparse_flash_mla(q, **kwargs):
         raise RuntimeError(
             f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
+    _ensure_cannbot_dsl_exports()
     if _cann_920_fn is None:
-        _ensure_cannbot_dsl_exports()
         from ..._third_party.sgl_ops_transformer import ops
 
         _cann_920_fn = ops.sparse_flash_mla
@@ -66,6 +69,9 @@ def _cann_sparse_flash_mla(q, **kwargs):
         for key, value in kwargs.items()
         if key not in ("cu_seqlens_q_cpu", "seqused_ori_kv_cpu")
     }
+    if args.get("ori_mask_mode", 4) != 4:
+        args["ori_win_left"] = -1
+        args["ori_win_right"] = -1
     out, lse = _cann_920_fn(q, **args)
     if not kwargs.get("return_softmax_lse", False):
         lse = torch.empty(0, dtype=torch.float32, device=q.device)
