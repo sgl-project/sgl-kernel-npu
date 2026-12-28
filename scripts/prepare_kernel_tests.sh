@@ -1,16 +1,22 @@
 #!/bin/bash
 set -e
 
-if [[ -n "${GITHUB_WORKSPACE:-}" ]]; then
+if [[ -n "${GITHUB_WORKSPACE:-}" && "${1:-}" != --build-only ]]; then
     git config --global --add safe.directory "${GITHUB_WORKSPACE}"
 fi
 
 cd "${GITHUB_WORKSPACE}"
 
 WHEEL_PATH=""
-if [[ $# -gt 0 ]]; then
+BUILD_ONLY=false
+DEPENDENCIES_ONLY=false
+if [[ $# -eq 1 && "$1" == --dependencies-only ]]; then
+    DEPENDENCIES_ONLY=true
+elif [[ $# -eq 1 && "$1" == --build-only ]]; then
+    BUILD_ONLY=true
+elif [[ $# -gt 0 ]]; then
     if [[ $# -ne 2 || "$1" != --wheel ]]; then
-        echo "Usage: $0 [--wheel PATH]" >&2
+        echo "Usage: $0 [--wheel PATH | --dependencies-only | --build-only]" >&2
         exit 2
     fi
     WHEEL_PATH="$2"
@@ -23,13 +29,15 @@ fi
 export UV_SYSTEM_PYTHON=true
 export UV_NO_CACHE=1
 
+# CI can restore third-party units between dependency installation and setup.py.
+if [[ "$BUILD_ONLY" != true ]]; then
 # --- Step 1: Install test and build dependencies ---
 
 # Install Triton-Ascend (CANN-customized triton with triton.language.extra.cann).
 # Keep the wheel identical to the SGLang NPU image for the same CANN version:
-#   CANN 9.1.0 -> triton-ascend 3.2.2
 #   CANN 9.2.0 -> triton-ascend 3.6.0.post3 (OBS build 20261211215203) + cann_shmem 1.9.0
-# CANN 8.5.0 and 9.0.0 are no longer supported.
+#   CANN 9.3.0 -> triton-ascend 3.6.0.post3 (PyPI)
+# CANN 8.5.0, 9.0.0 and 9.1.0 are no longer supported.
 if [ -n "${TRITON_ASCEND_WHL:-}" ]; then
     TRITON_ASCEND_VER="custom"
     echo "Installing Triton-Ascend from override: ${TRITON_ASCEND_WHL}"
@@ -40,50 +48,51 @@ else
     PYTAG="$(python3 -c 'import sys; print("cp%d%d" % sys.version_info[:2])' 2>/dev/null || echo cp312)"
     TRITON_ASCEND_BASE=""
     CANN_SHMEM_URL=""
+    TRITON_ASCEND_FROM_PYPI=""
     case "$CANN_VER" in
-        9.1.*)
-            TRITON_ASCEND_VER="3.2.2"
-            ;;
         9.2.*)
             # Newest stable triton-ascend 3.6.0.post3 build (2026-12-11, id 20261211215203);
             # it ships cann_shmem 1.9.0 as a companion wheel that must be pre-installed.
             TRITON_ASCEND_VER="3.6.0.post3"
             TRITON_ASCEND_BASE="https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/triton-ascend/20261211215203"
             ;;
+        9.3.*)
+            # Same triton-ascend 3.6.0.post3 line, installed from PyPI (pulls triton==3.6.0).
+            TRITON_ASCEND_VER="3.6.0.post3"
+            TRITON_ASCEND_FROM_PYPI=1
+            ;;
         *)
-            echo "Unsupported CANN version '${CANN_VER}' for Triton-Ascend; supported versions: 9.1.x, 9.2.x" >&2
+            echo "Unsupported CANN version '${CANN_VER}' for Triton-Ascend; supported versions: 9.2.x, 9.3.x" >&2
             exit 1
             ;;
     esac
 
-    case "${TRITON_ASCEND_VER}:${ARCH}" in
-        "3.2.2:aarch64")
-            # Same artifact as the SGLang NPU image (signed OBS URL, expires 2027-03-29).
-            TRITON_ASCEND_URL="https://sglang-npu.obs.cn-southwest-2.myhuaweicloud.com:443/Triton-ascend/3.2.2/triton_ascend-3.2.2-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl?AccessKeyId=HPUAAPJN7IAXFCS2GDSQ&Expires=1806290330&Signature=eRq3VKjwgP/tTkObtsho%2BzIsmJM%3D"
-            ;;
-        "3.2.2:x86_64")
-            TRITON_ASCEND_URL="https://github.com/triton-lang/triton-ascend/releases/download/v3.2.2/triton_ascend-3.2.2-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
-            ;;
-        "3.6.0.post3:aarch64")
-            TRITON_ASCEND_URL="${TRITON_ASCEND_BASE}/triton_ascend-3.6.0.post3-${PYTAG}-${PYTAG}-manylinux_2_27_aarch64.manylinux_2_34_aarch64.whl"
-            CANN_SHMEM_URL="${TRITON_ASCEND_BASE}/cann_shmem-1.9.0-${PYTAG}-${PYTAG}-linux_aarch64.whl"
-            ;;
-        "3.6.0.post3:x86_64")
-            TRITON_ASCEND_URL="${TRITON_ASCEND_BASE}/triton_ascend-3.6.0.post3-${PYTAG}-${PYTAG}-manylinux_2_27_x86_64.manylinux_2_34_x86_64.whl"
-            CANN_SHMEM_URL="${TRITON_ASCEND_BASE}/cann_shmem-1.9.0-${PYTAG}-${PYTAG}-linux_x86_64.whl"
-            ;;
-        *)
-            echo "Unsupported architecture for Triton-Ascend: ${ARCH}" >&2
-            exit 1
-            ;;
-    esac
+    if [ -n "${TRITON_ASCEND_FROM_PYPI}" ]; then
+        echo "Installing Triton-Ascend ${TRITON_ASCEND_VER} from PyPI for CANN ${CANN_VER} (${ARCH}, ${PYTAG})"
+        pip install "triton-ascend==${TRITON_ASCEND_VER}"
+    else
+        case "${TRITON_ASCEND_VER}:${ARCH}" in
+            "3.6.0.post3:aarch64")
+                TRITON_ASCEND_URL="${TRITON_ASCEND_BASE}/triton_ascend-3.6.0.post3-${PYTAG}-${PYTAG}-manylinux_2_27_aarch64.manylinux_2_34_aarch64.whl"
+                CANN_SHMEM_URL="${TRITON_ASCEND_BASE}/cann_shmem-1.9.0-${PYTAG}-${PYTAG}-linux_aarch64.whl"
+                ;;
+            "3.6.0.post3:x86_64")
+                TRITON_ASCEND_URL="${TRITON_ASCEND_BASE}/triton_ascend-3.6.0.post3-${PYTAG}-${PYTAG}-manylinux_2_27_x86_64.manylinux_2_34_x86_64.whl"
+                CANN_SHMEM_URL="${TRITON_ASCEND_BASE}/cann_shmem-1.9.0-${PYTAG}-${PYTAG}-linux_x86_64.whl"
+                ;;
+            *)
+                echo "Unsupported architecture for Triton-Ascend: ${ARCH}" >&2
+                exit 1
+                ;;
+        esac
 
-    if [ -n "${CANN_SHMEM_URL}" ]; then
-        echo "Installing cann_shmem dependency: ${CANN_SHMEM_URL}"
-        pip install "${CANN_SHMEM_URL}"
+        if [ -n "${CANN_SHMEM_URL}" ]; then
+            echo "Installing cann_shmem dependency: ${CANN_SHMEM_URL}"
+            pip install "${CANN_SHMEM_URL}"
+        fi
+        echo "Installing Triton-Ascend ${TRITON_ASCEND_VER} for CANN ${CANN_VER} (${ARCH}, ${PYTAG})"
+        pip install "${TRITON_ASCEND_URL}"
     fi
-    echo "Installing Triton-Ascend ${TRITON_ASCEND_VER} for CANN ${CANN_VER} (${ARCH}, ${PYTAG})"
-    pip install "${TRITON_ASCEND_URL}"
 fi
 
 ACTUAL_TRITON_VERSION="$(
@@ -134,6 +143,12 @@ echo "Optional TileLang runtime status: ${TILELANG_STATUS}"
 
 # Install other test dependencies
 uv pip install expecttest einops pytest packaging ninja
+
+fi
+
+if [[ "$DEPENDENCIES_ONLY" == true ]]; then
+    exit 0
+fi
 
 # --- Step 2: Build a wheel or install an existing CI artifact ---
 
@@ -186,7 +201,7 @@ fi
 
 # 2. triton.language.parallel compatibility: decode_attention.py uses
 #    tl.parallel(0, 2, bind_sub_block=True). The triton frontend pulled in by
-#    Triton-Ascend (3.5.0 for 3.2.2 on aarch64, 3.6.0 for 9.2.0) does not
+#    Triton-Ascend (3.6.0 for 9.2.0 and 9.3.0) does not
 #    export it, so patch triton/language/__init__.py with a range shim.
 PYTHON_SITE=$(python3 -c "import site; print(site.getsitepackages()[0])")
 TRITON_LANG_INIT="$PYTHON_SITE/triton/language/__init__.py"

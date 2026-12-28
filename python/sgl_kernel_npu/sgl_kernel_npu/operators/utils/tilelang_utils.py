@@ -10,13 +10,14 @@ zero import-time side effects:
   ``tile-ai/tilelang-mlir-ascend`` (``target="npuir"``, requires
   ``tilelang/language/customize_npuir.py`` and ``bishengir-compile``).
 
-Set ``SGL_NPU_DISABLE_TILELANG=1`` to disable all TileLang backend dispatch at
-runtime.
+Set ``SGL_NPU_DISABLE_TILELANG=1`` to disable TileLang ``impl="auto"`` dispatch
+at runtime (explicit ``impl="tilelang"`` still runs).
 """
 
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import os
 import shutil
 from functools import lru_cache
@@ -110,9 +111,29 @@ def _tilelang_npuir_toolchain_ready() -> bool:
     return shutil.which("bishengir-compile") is not None
 
 
+@lru_cache(maxsize=1)
+def _tilelang_arch35_api_ready() -> bool:
+    """Verify the installed TileLang-Ascend exports the arch35 kernel APIs."""
+    try:
+        import tilelang.ascend.language as T
+        from tilelang.ascend.language import simd as S
+    except Exception:
+        return False
+    required = ("MixedKernel", "dual_copy", "alloc_l1", "alloc_l0c", "SimdVF", "gemm")
+    if any(not hasattr(T, name) for name in required):
+        return False
+    if not hasattr(S, "vcvt"):
+        return False
+    try:
+        return "clear_accum" in inspect.signature(T.gemm).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def clear_tilelang_availability_cache() -> None:
-    """Clear cached filesystem probes (useful in tests or post-install checks)."""
+    """Clear cached filesystem and runtime API probes (useful in tests or post-install checks)."""
     _tilelang_arch35_toolchain_ready.cache_clear()
+    _tilelang_arch35_api_ready.cache_clear()
     _tilelang_npuir_toolchain_ready.cache_clear()
 
 
@@ -120,18 +141,34 @@ def tilelang_available() -> bool:
     """Return True when TileLang-Ascend and its CANN 9.2+ toolchain are ready (arch35).
 
     Performs pure filesystem/spec checks without importing ``tilelang`` so
-    operator discovery keeps zero import side effects.
+    operator discovery keeps zero import side effects. Returns ``False`` when
+    ``SGL_NPU_DISABLE_TILELANG=1`` (affecting ``impl="auto"`` dispatch; explicit
+    ``impl="tilelang"`` bypasses this check).
     """
     if _tilelang_disabled_by_env():
         return False
     return _tilelang_arch35_toolchain_ready()
 
 
+def tilelang_arch35_api_ready() -> bool:
+    """Return True when TileLang-Ascend is available and exposes required arch35 APIs.
+
+    Called lazily during ``impl="auto"`` dispatch (never at module import time)
+    so older ``tilelang-ascend`` builds lacking ``MixedKernel``, ``dual_copy``,
+    ``alloc_l1``/``alloc_l0c``, ``SimdVF``, ``gemm(clear_accum=...)``, or
+    ``simd.vcvt`` fall back to Triton instead of raising on the first call.
+    """
+    if not tilelang_available():
+        return False
+    return _tilelang_arch35_api_ready()
+
+
 def tilelang_npuir_available() -> bool:
     """Return True when tilelang-mlir-ascend (``target="npuir"``) is ready (arch22).
 
     Performs pure filesystem/spec checks without importing ``tilelang`` so
-    operator discovery keeps zero import side effects.
+    operator discovery keeps zero import side effects. Returns ``False`` when
+    ``SGL_NPU_DISABLE_TILELANG=1`` (affecting ``impl="auto"`` dispatch).
     """
     if _tilelang_disabled_by_env():
         return False

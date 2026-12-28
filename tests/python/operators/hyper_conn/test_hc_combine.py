@@ -279,6 +279,9 @@ def test_hc_combine_rejects_inputs(case, message):
     """Unsupported inputs must raise ValueError before any implementation runs."""
     from sgl_kernel_npu.operators.hyper_conn import hc_combine
 
+    impl = "ascendc" if case in ("hc_count", "too_many", "hidden_size") else "auto"
+    if impl == "ascendc":
+        require_test_impl(hc_combine, "ascendc")
     block, residual, normed, weight = generate_data((8, 4, 2048), "normal")
     hc, hs = 4, 2048
     if case == "dtype":
@@ -317,4 +320,4 @@ def test_hc_combine_rejects_inputs(case, message):
     elif case == "grad":
         residual = residual.requires_grad_()
     with pytest.raises(ValueError, match=message):
-        hc_combine(block, residual, normed, weight, hc, hs)
+        hc_combine(block, residual, normed, weight, hc, hs, impl=impl)

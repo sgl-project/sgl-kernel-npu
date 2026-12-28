@@ -43,8 +43,9 @@ The public entry point adds neither input validation nor contiguous copies. Trit
 
 ## triton backend
 
-- Uses `l1_norm_kernel` to sum and normalize each row, writing FP32 output.
-- Unit tests cover selecting 10 or 13 experts per token to verify that weights are normalized correctly when the number of selected experts is not a power of two. Both cases passed on arch22 and arch35.
+- Each program loads up to 8 rows at their original width, normalizes each row, and writes the results contiguously. Wider rows reduce the number of rows per program.
+- Row sums and division use FP32. The final tile masks out missing rows. Empty inputs return without launching a kernel.
+- Tests include routing widths of 10 and 13 to cover non-power-of-two expert counts.
 
 ## torch_native backend
 

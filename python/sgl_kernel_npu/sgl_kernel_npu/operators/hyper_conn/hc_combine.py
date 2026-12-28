@@ -1,4 +1,4 @@
-"""Public hyper-connection gated residual combine with Triton default and Ascend C backend."""
+"""Public hyper-connection gated residual combine with TileLang (arch35), Triton, and Ascend C backends."""
 
 from typing import Optional
 
@@ -7,14 +7,27 @@ import torch.nn.functional as F
 
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
+from ..utils.tilelang_utils import tilelang_arch35_api_ready
 
-_triton_fn = None
-_torch_native_fn = None
+_hc_combine_tilelang_mod = None
+_hc_combine_triton_fn = None
+_hc_combine_torch_fn = None
+SUPPORTS_GENERAL_SHAPES = True
 
-# Unified Buffer sizing caps the per-branch hidden size and the branch count.
+# Unified Buffer sizing caps the per-branch hidden size and the branch count
+# for the explicit Ascend C backend.
 MAX_HIDDEN_SIZE = 4096
 MAX_HC_COUNT = 8
 WIDTH_ALIGNMENT = 16
+
+
+def _get_tilelang_mod():
+    global _hc_combine_tilelang_mod
+    if _hc_combine_tilelang_mod is None:
+        from ...implementation.tilelang.hyper_conn import hc as mod
+
+        _hc_combine_tilelang_mod = mod
+    return _hc_combine_tilelang_mod
 
 
 def _tensors_overlap(a: torch.Tensor, b: torch.Tensor) -> bool:
@@ -43,7 +56,19 @@ def _tensors_overlap(a: torch.Tensor, b: torch.Tensor) -> bool:
     return a_begin < b_end and b_begin < a_end
 
 
-def _check_inputs(block, residual, normed, weight, hc, hs, out=None):
+def _check_inputs(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    out=None,
+    *,
+    norm_weight=None,
+    precomputed_gates=None,
+    is_ascendc: bool = False,
+):
     """Reject inputs outside the operator contract before any kernel launch."""
     tensors = (block, residual, normed, weight)
     if any(not isinstance(t, torch.Tensor) for t in tensors):
@@ -58,21 +83,17 @@ def _check_inputs(block, residual, normed, weight, hc, hs, out=None):
         raise ValueError("block, residual, normed and weight must be 2-D")
     if any(not t.is_contiguous() for t in tensors):
         raise ValueError("block, residual, normed and weight must be contiguous")
-    if (
-        isinstance(hc, bool)
-        or not isinstance(hc, int)
-        or hc <= 0
-        or hc > MAX_HC_COUNT
-        or hc & (hc - 1)
-    ):
+    if is_ascendc and (norm_weight is not None or precomputed_gates is not None):
+        raise ValueError(
+            "Ascend C hc_combine does not support norm_weight or precomputed_gates"
+        )
+    if isinstance(hc, bool) or not isinstance(hc, int) or hc <= 0:
+        raise ValueError("hc must be a positive integer")
+    if is_ascendc and (hc > MAX_HC_COUNT or hc & (hc - 1)):
         raise ValueError("hc must be a power of two in [1, 8]")
-    if (
-        isinstance(hs, bool)
-        or not isinstance(hs, int)
-        or hs <= 0
-        or hs > MAX_HIDDEN_SIZE
-        or hs % WIDTH_ALIGNMENT
-    ):
+    if isinstance(hs, bool) or not isinstance(hs, int) or hs <= 0:
+        raise ValueError("hs must be a positive integer")
+    if is_ascendc and (hs > MAX_HIDDEN_SIZE or hs % WIDTH_ALIGNMENT):
         raise ValueError("hs must be a multiple of 16 up to 4096")
     rows = residual.shape[0]
     total_width = hc * hs
@@ -84,9 +105,16 @@ def _check_inputs(block, residual, normed, weight, hc, hs, out=None):
         raise ValueError("block must have shape [rows, hs]")
     if weight.shape != (hc, total_width):
         raise ValueError("weight must have shape [hc, hc * hs]")
-    if torch.is_grad_enabled() and any(t.requires_grad for t in tensors):
+    grad_tensors = tensors
+    if norm_weight is not None and isinstance(norm_weight, torch.Tensor):
+        grad_tensors = (*grad_tensors, norm_weight)
+    if precomputed_gates is not None and isinstance(precomputed_gates, torch.Tensor):
+        grad_tensors = (*grad_tensors, precomputed_gates)
+    if torch.is_grad_enabled() and any(t.requires_grad for t in grad_tensors):
         raise ValueError("hc_combine is inference only")
     if out is not None:
+        if norm_weight is not None:
+            raise ValueError("out cannot be combined with norm_weight")
         if not isinstance(out, torch.Tensor):
             raise ValueError("out must be a torch.Tensor")
         if out.dtype != torch.bfloat16:
@@ -99,27 +127,156 @@ def _check_inputs(block, residual, normed, weight, hc, hs, out=None):
             raise ValueError("out must be contiguous")
         if out.requires_grad:
             raise ValueError("hc_combine is inference only")
-        if any(_tensors_overlap(out, t) for t in tensors):
+        if any(_tensors_overlap(out, t) for t in grad_tensors):
             raise ValueError("out must not alias or overlap any input tensor")
+
+
+# Standalone hc_combine (norm_weight is None) re-reads Normed HC times per row
+# in TileLang; above 512 rows Triton's single-read gate+combine is faster on
+# Ascend 950 (e.g. 301 us vs 466 us at R=4096), whereas fused combine+norm stays
+# faster in TileLang across all prefill row counts (565 us vs 631 us at R=4096).
+_TILELANG_STANDALONE_COMBINE_MAX_ROWS = 512
 
 
 @register_impl(
     "hyper_conn.hc_combine",
     "auto",
-    supported_generations={Generation.ARCH22, Generation.ARCH35},
+    supported_generations={Generation.ARCH35},
+)
+def _hc_combine_auto_arch35(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    out=None,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
+    if (
+        precomputed_gates is None
+        and (
+            norm_weight is not None
+            or residual.shape[0] <= _TILELANG_STANDALONE_COMBINE_MAX_ROWS
+        )
+        and tilelang_arch35_api_ready()
+    ):
+        mod = _get_tilelang_mod()
+        if mod.can_run_combine(
+            block,
+            residual,
+            normed,
+            weight,
+            hc,
+            hs,
+            norm_weight=norm_weight,
+            norm_eps=norm_eps,
+        ):
+            result = mod.combine(
+                block,
+                residual,
+                normed,
+                weight,
+                hc,
+                hs,
+                norm_weight=norm_weight,
+                norm_eps=norm_eps,
+            )
+            if out is not None:
+                out.copy_(result)
+                return out
+            return result
+    return _hc_combine_triton(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        out=out,
+        norm_weight=norm_weight,
+        norm_eps=norm_eps,
+        precomputed_gates=precomputed_gates,
+    )
+
+
+@register_impl(
+    "hyper_conn.hc_combine",
+    "tilelang",
+    supported_generations={Generation.ARCH35},
+)
+def _hc_combine_tilelang(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    out=None,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
+    if precomputed_gates is not None:
+        raise ValueError("TileLang hc_combine does not support precomputed_gates")
+    result = _get_tilelang_mod().combine(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        norm_weight=norm_weight,
+        norm_eps=norm_eps,
+    )
+    if out is not None:
+        out.copy_(result)
+        return out
+    return result
+
+
+@register_impl(
+    "hyper_conn.hc_combine",
+    "auto",
+    supported_generations={Generation.ARCH22},
 )
 @register_impl(
     "hyper_conn.hc_combine",
     "triton",
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
-def _triton_impl(block, residual, normed, weight, hc, hs, out=None):
-    global _triton_fn
-    if _triton_fn is None:
+def _hc_combine_triton(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    out=None,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
+    global _hc_combine_triton_fn
+    if _hc_combine_triton_fn is None:
         from ...implementation.triton.hyper_conn.hc import combine
 
-        _triton_fn = combine
-    result = _triton_fn(block, residual, normed, weight, hc, hs)
+        _hc_combine_triton_fn = combine
+    if residual.shape[0] == 0 and out is not None:
+        return out
+    result = _hc_combine_triton_fn(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        norm_weight=norm_weight,
+        norm_eps=norm_eps,
+        precomputed_gates=precomputed_gates,
+    )
     if out is not None:
         out.copy_(result)
         return out
@@ -133,7 +290,22 @@ def _triton_impl(block, residual, normed, weight, hc, hs, out=None):
     "ascendc",
     supported_generations={Generation.ARCH22},
 )
-def _ascendc_impl(block, residual, normed, weight, hc, hs, out=None):
+def _ascendc_impl(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    out=None,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
+    if norm_weight is not None or precomputed_gates is not None:
+        raise ValueError(
+            "Ascend C hc_combine does not support norm_weight or precomputed_gates"
+        )
     if residual.shape[0] == 0:
         return out if out is not None else torch.empty_like(residual)
     gate_logits = F.linear(normed, weight)
@@ -148,15 +320,36 @@ def _ascendc_impl(block, residual, normed, weight, hc, hs, out=None):
     "torch_native",
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
-def _torch_native_impl(block, residual, normed, weight, hc, hs, out=None):
-    global _torch_native_fn
-    if _torch_native_fn is None:
+def _hc_combine_torch(
+    block,
+    residual,
+    normed,
+    weight,
+    hc,
+    hs,
+    out=None,
+    norm_weight=None,
+    norm_eps=1e-6,
+    precomputed_gates=None,
+):
+    global _hc_combine_torch_fn
+    if _hc_combine_torch_fn is None:
         from ...implementation.torch_native.hyper_conn.hc import combine
 
-        _torch_native_fn = combine
+        _hc_combine_torch_fn = combine
     if residual.shape[0] == 0 and out is not None:
         return out
-    result = _torch_native_fn(block, residual, normed, weight, hc, hs)
+    result = _hc_combine_torch_fn(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        norm_weight=norm_weight,
+        norm_eps=norm_eps,
+        precomputed_gates=precomputed_gates,
+    )
     if out is not None:
         out.copy_(result)
         return out
@@ -173,28 +366,80 @@ def hc_combine(
     hs: int,
     out: Optional[torch.Tensor] = None,
     *,
+    norm_weight: Optional[torch.Tensor] = None,
+    norm_eps: float = 1e-6,
+    precomputed_gates: Optional[torch.Tensor] = None,
     impl: str = "auto",
-) -> torch.Tensor:
+):
     """Project per-branch gates and inject ``block`` into ``residual``.
 
-    The default ``impl="auto"`` selects the Triton/native FP32-intermediate
-    path (``hc=4, hs=2560``) on both ``arch22`` and ``arch35``. Explicit
+    ``impl="auto"`` prefers TileLang on ``arch35`` when alignment/UB constraints
+    are satisfied (and ``precomputed_gates is None``) and otherwise selects the
+    generalized Triton path on both ``arch22`` and ``arch35``. Explicit
     ``impl="ascendc"`` selects the arch22 CANN/ACLNN path using BF16
     ``F.linear`` projection and the FP32-internal Ascend C AIV combine kernel
-    with optional zero-copy pre-allocated ``out`` buffers. ``torch_native`` is
-    an independent CPU FP64 reference.
+    with optional zero-copy pre-allocated ``out`` buffers. When optional
+    ``norm_weight`` is provided, fuses the next-layer ``hc x hs`` Grouped Gemma
+    RMSNorm and returns ``(out, out_normed)``. When optional
+    ``precomputed_gates`` is provided, skips ``normed @ weight.T``.
+    ``torch_native`` is an independent CPU FP64 reference.
 
     Args:
-        block: Contiguous BF16 NPU block output [rows, hs].
-        residual: Contiguous BF16 residual branches [rows, hc * hs].
-        normed: Contiguous BF16 normalized branches [rows, hc * hs].
-        weight: Contiguous BF16 gate projection weight [hc, hc * hs].
-        hc: Branch count, a power of two from 1 to 8.
-        hs: Hidden width per branch, a multiple of 16 from 16 to 4096.
-        out: Optional contiguous BF16 output [rows, hc * hs] on the same NPU
-            as the inputs, with no storage overlap with them.
-        impl: Backend name. All inputs must be on the same NPU.
+        block: Contiguous BF16 NPU block output ``[rows, hs]``.
+        residual: Contiguous BF16 residual branches ``[rows, hc * hs]`` on the
+            same NPU as ``block``.
+        normed: Contiguous BF16 normalized branches ``[rows, hc * hs]`` on the
+            same NPU as ``block``.
+        weight: Contiguous BF16 gate projection weight ``[hc, hc * hs]`` on the
+            same NPU as ``block``.
+        hc: Branch count, a positive integer (``impl="ascendc"`` requires a
+            power of two in ``[1, 8]``).
+        hs: Hidden width per branch, a positive integer (``impl="ascendc"``
+            requires a multiple of 16 in ``[16, 4096]``; ``impl="tilelang"``
+            requires a multiple of 64 in ``[64, 8192]``).
+        out: Optional contiguous BF16 output ``[rows, hc * hs]`` on the same
+            NPU as the inputs, with no storage overlap with them; cannot be
+            combined with ``norm_weight``.
+        norm_weight: Optional keyword-only contiguous BF16 ``[hc * hs]`` weight
+            on the same NPU to fuse next-layer Grouped Gemma RMSNorm
+            (``tilelang``, ``triton``, ``torch_native``).
+        norm_eps: Keyword-only finite positive epsilon used when
+            ``norm_weight`` is provided (default ``1e-6``).
+        precomputed_gates: Optional keyword-only ``[rows, hc]`` BF16/FP32
+            precomputed gate logits (``triton`` / ``torch_native`` only) to
+            skip ``normed @ weight.T``.
+        impl: Keyword-only backend name (``"auto"``, ``"tilelang"``,
+            ``"triton"``, ``"ascendc"``, or ``"torch_native"``).
+
+    Returns:
+        Contiguous BF16 ``[rows, hc * hs]`` tensor (returning ``out`` when
+        supplied), or ``(out, out_normed)`` when ``norm_weight`` is provided.
     """
-    _check_inputs(block, residual, normed, weight, hc, hs, out)
     impl_fn = get_impl_by_name("hyper_conn.hc_combine", impl)
-    return impl_fn(block, residual, normed, weight, hc, hs, out)
+    _check_inputs(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        out,
+        norm_weight=norm_weight,
+        precomputed_gates=precomputed_gates,
+        is_ascendc=(impl_fn is _ascendc_impl),
+    )
+    return impl_fn(
+        block,
+        residual,
+        normed,
+        weight,
+        hc,
+        hs,
+        out,
+        norm_weight=norm_weight,
+        norm_eps=norm_eps,
+        precomputed_gates=precomputed_gates,
+    )
+
+
+hc_combine.SUPPORTS_GENERAL_SHAPES = True

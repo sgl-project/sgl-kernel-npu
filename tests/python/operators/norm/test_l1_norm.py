@@ -2,9 +2,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy, check_accuracy
+from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard, get_standard
+
+perf_shape = [(1, 8), (256, 8)]
 
 INPUT_STANDARDS = {
     torch.float32: get_standard("torch.float32"),
@@ -36,6 +38,24 @@ def generate_test_data(shape, router_experts, dtype):
         pytest.param((1, 8), None, id="shape0"),
         pytest.param((17, 16), None, id="shape1"),
         pytest.param((0, 8), None, id="shape2"),
+        pytest.param(
+            (33, 32), 256, marks=pytest.mark.extra_checks, id="partial-final-tile"
+        ),
+        pytest.param((257, 2), 8, marks=pytest.mark.extra_checks, id="tail-top2"),
+        pytest.param(
+            (128, 4), 32, marks=pytest.mark.extra_checks, id="full-tiles-top4"
+        ),
+        pytest.param(
+            (4096, 13), 512, marks=pytest.mark.extra_checks, id="long-prefill-top13"
+        ),
+        pytest.param((1, 4), 256, marks=pytest.mark.extra_checks, id="decode-top4"),
+        pytest.param((49, 4), 256, marks=pytest.mark.extra_checks, id="narrow-rows"),
+        pytest.param((257, 4), 256, marks=pytest.mark.extra_checks, id="tail-top4"),
+        pytest.param((257, 10), 256, marks=pytest.mark.extra_checks, id="tail-top10"),
+        pytest.param((49, 13), 256, marks=pytest.mark.extra_checks, id="tail-top13"),
+        pytest.param((17, 64), 256, marks=pytest.mark.extra_checks, id="tail-top64"),
+        pytest.param((17, 128), 256, marks=pytest.mark.extra_checks, id="wide-rows"),
+        pytest.param((4096, 8), 256, marks=pytest.mark.extra_checks, id="long-prefill"),
         # Qwen3-Next's default router selects 10 of 512 experts per token.
         pytest.param((16, 10), 512, id="qwen3-next-t16-top10"),
         # Exercise an odd batch size and an odd routing width together.
@@ -58,9 +78,29 @@ def test_l1_norm(shape, router_experts, dtype):
         # Select by input dtype; the comparison key describes the FP32 output.
         standard={"torch.float32": INPUT_STANDARDS[dtype]},
     )
-    result = executor()
-    assert result.shape == x.shape and result.dtype == torch.float32
-    check_performance(executor)
+    if executor.accuracy_checked:
+        result = executor()
+        assert result.shape == x.shape and result.dtype == torch.float32
+    if shape[0] > 0:
+        enable_perf = (
+            dtype == torch.float32
+            and router_experts is not None
+            and shape in perf_shape
+        )
+        check_performance(executor, enable_perf=enable_perf)
+
+
+def generate_zero_sum_data(width, dtype):
+    x = torch.zeros((2, width), dtype=dtype)
+    x[1, 0] = 1.0
+    x[1, 1] = -1.0
+    return x
+
+
+def _zero_sum_classification(output):
+    # Compare NaN and Inf positions and the sign of each infinity.
+    inf = torch.isinf(output)
+    return torch.isnan(output), inf, inf & torch.signbit(output)
 
 
 @pytest.mark.parametrize(
@@ -68,16 +108,12 @@ def test_l1_norm(shape, router_experts, dtype):
     [torch.float32, torch.float16, torch.bfloat16],
     ids=["fp32", "fp16", "bf16"],
 )
-# Compare NaN/Inf masks and Inf signs for the original zero-sum behavior explicitly.
-def test_l1_norm_zero_sum_classification(dtype):
+@pytest.mark.parametrize("width", [4, pytest.param(8, marks=pytest.mark.extra_checks)])
+def test_l1_norm_zero_sum_classification(dtype, width):
     from sgl_kernel_npu.operators.norm import l1_norm
 
-    x = torch.tensor([[0.0, 0.0, 0.0, 0.0], [1.0, -1.0, 0.0, 0.0]], dtype=dtype)
-    result = l1_norm(x, impl="triton")
-    reference = l1_norm(x, impl="torch_native")
-    assert_accuracy(torch.isnan(result), torch.isnan(reference))
-    assert_accuracy(torch.isinf(result), torch.isinf(reference))
-    assert_accuracy(
-        torch.isinf(result) & torch.signbit(result),
-        torch.isinf(reference) & torch.signbit(reference),
+    x = generate_zero_sum_data(width, dtype)
+    executor = check_accuracy(
+        l1_norm, args=(x,), result_transform=_zero_sum_classification
     )
+    check_performance(executor, enable_perf=False)

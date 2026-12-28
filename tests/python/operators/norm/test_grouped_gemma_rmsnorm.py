@@ -6,9 +6,15 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("torch_npu")
 
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+from sgl_kernel_npu.operators.utils.registry import UnsupportedGenerationError
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
-from tests.python.utils.common import get_skip_acc_check, require_test_impl
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    get_test_impls,
+    require_test_impl,
+    skip_unless_tilelang_available,
+)
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
@@ -104,6 +110,221 @@ def test_grouped_gemma_rmsnorm_graph_updates(rows):
         grouped_gemma_rmsnorm,
         args,
         [lambda: args[0].mul_(-0.5), lambda: args[1].add_(0.125)],
+        standard=STANDARD,
+    )
+
+
+def _generate_general_norm_data(rows, num_groups, group_size):
+    generator = torch.Generator(device="cpu").manual_seed(101 + group_size)
+    width = num_groups * group_size
+    x = (
+        torch.randn(rows, width, generator=generator, device="cpu")
+        .to(torch.bfloat16)
+        .to("npu")
+    )
+    weight = (
+        (torch.randn(width, generator=generator, device="cpu") * 0.1)
+        .to(torch.bfloat16)
+        .to("npu")
+    )
+    return x, weight, group_size, 1e-6
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("group_size", [2048, 2560])
+def test_can_use_grouped_gemma_rmsnorm(group_size):
+    if not _supported_generation():
+        pytest.skip("These model operators target arch22 and arch35")
+    from sgl_kernel_npu.operators.norm import can_use_grouped_gemma_rmsnorm
+
+    x, weight, _, _ = _generate_general_norm_data(1, 4, group_size)
+    assert can_use_grouped_gemma_rmsnorm(x, weight, group_size)
+    assert not can_use_grouped_gemma_rmsnorm(x, weight[:-1], group_size)
+    assert not can_use_grouped_gemma_rmsnorm(x[:, :-1], weight, group_size)
+    assert not can_use_grouped_gemma_rmsnorm(x, weight, group_size // 2)
+
+
+@pytest.mark.parametrize(
+    "rows,num_groups,group_size",
+    [
+        pytest.param(4, 4, 2048, id="qwen4-35b-a3b-g4-d2048"),
+        pytest.param(5, 2, 192, id="general-g2-d192-tail64"),
+        pytest.param(3, 5, 3072, id="general-odd-g5-d3072"),
+        pytest.param(2, 2, 6144, id="general-large-d6144"),
+        pytest.param(4, 3, 100, id="general-unaligned-d100"),
+    ],
+)
+def test_grouped_gemma_rmsnorm_general_shapes(rows, num_groups, group_size):
+    if not _supported_generation():
+        pytest.skip("These model operators target arch22 and arch35")
+    from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
+
+    args = _generate_general_norm_data(rows, num_groups, group_size)
+    impl, _ = get_test_impls()
+    if impl == "tilelang":
+        require_test_impl(grouped_gemma_rmsnorm, "tilelang")
+        from sgl_kernel_npu.implementation.tilelang.norm.grouped_gemma_rmsnorm import (
+            can_run_grouped_gemma_rmsnorm,
+        )
+
+        if not can_run_grouped_gemma_rmsnorm(*args):
+            pytest.skip(
+                "Shape routes to Triton fallback outside TileLang grouped_gemma_rmsnorm constraints"
+            )
+    if impl == "ascendc":
+        require_test_impl(grouped_gemma_rmsnorm, "ascendc")
+        from sgl_kernel_npu.operators.norm.grouped_gemma_rmsnorm import (
+            GROUP_SIZE_ALIGNMENT,
+            MAX_GROUP_SIZE,
+        )
+
+        if group_size % GROUP_SIZE_ALIGNMENT != 0 or group_size > MAX_GROUP_SIZE:
+            pytest.skip(
+                f"Ascend C grouped_gemma_rmsnorm requires {GROUP_SIZE_ALIGNMENT}-aligned "
+                f"group_size <= {MAX_GROUP_SIZE}"
+            )
+    saved = None if get_skip_acc_check() else [args[0].clone(), args[1].clone()]
+    executor = check_accuracy(grouped_gemma_rmsnorm, args=args, standard=STANDARD)
+    if executor.accuracy_checked:
+        assert executor().is_contiguous()
+        _assert_unchanged(args, saved)
+
+
+@pytest.mark.parametrize(
+    "rows,num_groups,group_size",
+    [
+        pytest.param(1, 4, 2560, id="triton-decode-r1-g4-d2560"),
+        pytest.param(32, 4, 2048, id="triton-verify-r32-g4-d2048"),
+        pytest.param(2, 2, 6144, id="triton-wide-r2-g2-d6144"),
+    ],
+)
+def test_grouped_gemma_rmsnorm_triton_explicit(rows, num_groups, group_size):
+    """Explicit impl='triton' ensures arch35 CI exercises Triton alongside TileLang."""
+    if not _supported_generation():
+        pytest.skip("These model operators target arch22 and arch35")
+    from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
+
+    args = _generate_general_norm_data(rows, num_groups, group_size)
+    saved = None if get_skip_acc_check() else [args[0].clone(), args[1].clone()]
+    executor = check_accuracy(
+        grouped_gemma_rmsnorm,
+        args=args,
+        impl="triton",
+        impl_ref="torch_native",
+        standard=STANDARD,
+    )
+    if executor.accuracy_checked:
+        assert executor().is_contiguous()
+        _assert_unchanged(args, saved)
+
+
+@skip_unless_tilelang_available()
+@pytest.mark.parametrize(
+    "rows,num_groups,group_size",
+    [
+        pytest.param(1, 4, 2560, id="tilelang-decode-r1-g4-d2560"),
+        pytest.param(32, 4, 2048, id="tilelang-verify-r32-g4-d2048"),
+        pytest.param(2, 2, 6144, id="tilelang-wide-r2-g2-d6144"),
+    ],
+)
+def test_grouped_gemma_rmsnorm_tilelang_explicit(rows, num_groups, group_size):
+    """Explicit impl='tilelang' validates TileLang grouped_gemma_rmsnorm on arch35."""
+    from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
+
+    args = _generate_general_norm_data(rows, num_groups, group_size)
+    executor = check_accuracy(
+        grouped_gemma_rmsnorm,
+        args=args,
+        impl="tilelang",
+        impl_ref="torch_native",
+        standard=STANDARD,
+    )
+    if executor.accuracy_checked:
+        assert executor().is_contiguous()
+        out_buf = torch.empty_like(args[0])
+        ret = grouped_gemma_rmsnorm(*args, out=out_buf, impl="tilelang")
+        assert ret is out_buf
+        assert torch.equal(out_buf, executor())
+
+
+@skip_unless_tilelang_available()
+def test_grouped_gemma_rmsnorm_tilelang_rejects_unsupported_shapes():
+    """Explicit impl='tilelang' must raise ValueError on unsupported shapes or layouts."""
+    from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
+
+    x_bad, w_bad, gs_bad, eps = _generate_general_norm_data(4, 3, 100)
+    with pytest.raises(ValueError):
+        grouped_gemma_rmsnorm(x_bad, w_bad, gs_bad, eps, impl="tilelang")
+
+    x_ok, w_ok, gs_ok, eps = _generate_general_norm_data(4, 4, 256)
+    with pytest.raises(ValueError):
+        grouped_gemma_rmsnorm(
+            x_ok.reshape(4, 4, 256), w_ok, gs_ok, eps, impl="tilelang"
+        )
+    with pytest.raises(ValueError):
+        grouped_gemma_rmsnorm(
+            x_ok, w_ok[:gs_ok].contiguous(), gs_ok, eps, impl="tilelang"
+        )
+
+
+def test_grouped_gemma_rmsnorm_tilelang_unsupported_on_arch22():
+    """Explicit impl='tilelang' must raise UnsupportedGenerationError on arch22."""
+    if get_hardware().generation is not Generation.ARCH22:
+        pytest.skip("arch22-only unsupported-generation check")
+    from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
+
+    args = _generate_general_norm_data(4, 4, 256)
+    with pytest.raises(UnsupportedGenerationError):
+        grouped_gemma_rmsnorm(*args, impl="tilelang")
+
+
+@skip_unless_tilelang_available()
+def test_grouped_gemma_rmsnorm_disable_tilelang_env_fallback(monkeypatch):
+    """SGL_NPU_DISABLE_TILELANG=1 forces impl='auto' to Triton while explicit tilelang still runs."""
+    import importlib
+
+    norm_op = importlib.import_module(
+        "sgl_kernel_npu.operators.norm.grouped_gemma_rmsnorm"
+    )
+    from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
+    from sgl_kernel_npu.operators.utils.tilelang_utils import tilelang_available
+
+    args = _generate_general_norm_data(4, 4, 2560)
+    monkeypatch.setenv("SGL_NPU_DISABLE_TILELANG", "1")
+    assert not tilelang_available()
+
+    orig_triton = norm_op._triton_impl
+    triton_calls = []
+
+    def _spy_triton(*a, **kw):
+        triton_calls.append(True)
+        return orig_triton(*a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(norm_op, "_triton_impl", _spy_triton)
+        m.setattr(
+            norm_op,
+            "_get_tilelang_mod",
+            lambda: (_ for _ in ()).throw(
+                AssertionError("auto must not call TileLang when disabled")
+            ),
+        )
+        executor = check_accuracy(
+            grouped_gemma_rmsnorm,
+            args=args,
+            impl="auto",
+            impl_ref="torch_native",
+            standard=STANDARD,
+        )
+        if not executor.accuracy_checked:
+            executor()
+    assert triton_calls
+
+    check_accuracy(
+        grouped_gemma_rmsnorm,
+        args=args,
+        impl="tilelang",
+        impl_ref="torch_native",
         standard=STANDARD,
     )
 
@@ -240,7 +461,7 @@ def test_grouped_gemma_rmsnorm_ascendc_three_dimensional(shape, layout):
 
 
 @pytest.mark.extra_checks
-@pytest.mark.parametrize("impl", ["ascendc", "torch_native"])
+@pytest.mark.parametrize("impl", ["triton", "ascendc", "torch_native"])
 def test_grouped_gemma_rmsnorm_out_buffer(impl):
     """Pre-allocated out buffers are written in place without mutating inputs."""
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
@@ -377,6 +598,9 @@ def test_grouped_gemma_rmsnorm_rejects_inputs(case, message):
     """Unsupported inputs must raise ValueError before any implementation runs."""
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
+    impl = "ascendc" if case in ("group_size", "too_wide") else "auto"
+    if impl == "ascendc":
+        require_test_impl(grouped_gemma_rmsnorm, "ascendc")
     x, weight = generate_data((8, 4, 2048), "per_branch")
     group_size, eps = 2048, 1e-6
     if case == "dtype":
@@ -417,7 +641,7 @@ def test_grouped_gemma_rmsnorm_rejects_inputs(case, message):
     elif case == "grad":
         x = x.requires_grad_()
     with pytest.raises(ValueError, match=message):
-        grouped_gemma_rmsnorm(x, weight, group_size, eps)
+        grouped_gemma_rmsnorm(x, weight, group_size, eps, impl=impl)
 
 
 @pytest.mark.extra_checks

@@ -1,0 +1,121 @@
+name: Build and Nightly SGL-Kernel-NPU
+
+on:
+  workflow_dispatch:
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/build_and_nightly.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-release:
+    cache-mode: read
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        npu_hardware: [a3, '950']
+        cann_version: ['9.3.0']
+        include:
+          - arch: x86_64
+            runner_arch: X64
+            release_label: release-x86
+          - arch: aarch64
+            runner_arch: ARM64
+            release_label: release-arm
+
+    runs-on:
+      - self-hosted
+      - Linux
+      - ${{ matrix.runner_arch }}
+      - cpu
+    container:
+      image: quay.io/huangxiaojun/cann:${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-ubuntu22.04-py3.12-nightly
+    env:
+      CACHE_PROFILE: release
+      # ARM64 arch 3510 keeps the previous schedule even on a partial cache hit.
+      BUILD_JOBS: >-
+        ${{ (vars.KERNEL_RELEASE_SERIAL == 'true' ||
+            (matrix.arch == 'aarch64' && matrix.npu_hardware == '950')) && '16' || '32' }}
+      ARCH_VERSION: ${{ matrix.npu_hardware == '950' && '3510' || '2201' }}
+      EXPECTED_HOST: ${{ matrix.arch }}
+      CANN_VERSION: ${{ matrix.cann_version }}
+      NPU_HARDWARE: ${{ matrix.npu_hardware }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install dependency
+        run: |
+          bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
+
+      - name: Restore verified third-party units
+        if: ${{ vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' }}
+        uses: ./.github/actions/restore-third-party
+        continue-on-error: true
+
+      - name: Build SGL-Kernel-NPU for ${{ matrix.npu_hardware }}
+        run: |
+          options=()
+          if [[ "$BUILD_JOBS" == 32 ]]; then
+            options=(--third-party-workers 2 --overlap-native)
+          fi
+          echo "Kernel build: --jobs $BUILD_JOBS ${options[*]}"
+          # Preserve the build's output and exit code. The monitor sees EOF when the build ends.
+          {
+            meter=.github/scripts/release_build_resources.py
+            python3 -ISu "$meter" start >&2 || :
+            (
+              time -p bash .github/scripts/release_kernel.sh python3 setup.py \
+                --arch-version "$ARCH_VERSION" --ops all --artifact wheel \
+                --jobs "$BUILD_JOBS" "${options[@]}" >&3 3>&-
+              exit "$?"
+            ) | { python3 -ISu "$meter" >&2 || :; }
+            exit "${PIPESTATUS[0]}"
+          } 3>&1
+
+      - name: Build Torch-Memory-Saver
+        run: |
+          env -i PATH="${PATH}" bash --login -c "
+            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
+            ./build.sh -a memory-saver
+          "
+
+      - name: Pack up packages
+        run: |
+          export TORCH_DEVICE_BACKEND_AUTOLOAD=0
+          TORCH_VERSION="$(
+            python3 -c 'import torch; print(torch.__version__.split("+")[0])'
+          )"
+          PYTHON_VERSION="$(
+            python3 -c 'import platform; print(platform.python_version())' |
+              awk -F'.' '{print $1$2}'
+          )"
+          PACKAGE_NAME="sgl-kernel-npu-torch${TORCH_VERSION}-py${PYTHON_VERSION}-cann${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-${{ matrix.arch }}.zip"
+          cd output/
+          zip -v "${PACKAGE_NAME}" ./*.whl
+          ls -al
+
+      - name: Upload packages to OBS
+        if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+        env:
+          OBS_ACCESS_KEY: ${{ secrets.OBS_ACCESS_KEY_ID }}
+          OBS_SECRET_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+        run: |
+          obsutil config -i=${OBS_ACCESS_KEY} -k=${OBS_SECRET_KEY} -e=obs.cn-southwest-2.myhuaweicloud.com
+          obsutil cp output/*.zip "obs://sglang-npu/kernel-npu/$(date +%Y%m%d)/" -f
