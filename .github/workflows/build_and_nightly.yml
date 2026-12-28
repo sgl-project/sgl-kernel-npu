@@ -114,8 +114,8 @@ jobs:
       - name: Upload packages to OBS
         if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
         env:
-          OBS_ACCESS_KEY: ${{ secrets.OBS_ACCESS_KEY_ID }}
-          OBS_SECRET_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+          OBS_ACCESS_KEY: ${{ secrets.OBS_ACCESS_KEY_ID_NIGHTLY }}
+          OBS_SECRET_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY_NIGHTLY }}
         run: |
           obsutil config -i=${OBS_ACCESS_KEY} -k=${OBS_SECRET_KEY} -e=obs.cn-southwest-2.myhuaweicloud.com
           obsutil cp output/*.zip "obs://sglang-npu/kernel-npu/$(date +%Y%m%d)/" -f
