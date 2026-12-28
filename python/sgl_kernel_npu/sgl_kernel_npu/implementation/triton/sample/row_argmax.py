@@ -52,8 +52,10 @@ def _row_argmax_kernel(
             best = tl.where(take, cur, best)
         idx = best_start + tl.arange(0, TILE)
         w = tl.load(base + idx, idx < N, float("-inf"))
-        sel = tl.where(best != best, w != w, w == best)  # noqa: PLR0124
-        tl.store(OUT + row, tl.min(tl.where(sel, idx, N), 0).to(tl.int64))
+        nan_row = (tl.arange(0, TILE) >= 0) & (best != best)  # noqa: PLR0124
+        w_key = tl.where(nan_row, tl.where(w != w, 1.0, 0.0), w)  # noqa: PLR0124
+        loc = tl.argmax(w_key, 0, tie_break_left=True)
+        tl.store(OUT + row, (best_start + loc).to(tl.int64))
 
 
 def row_argmax(x: torch.Tensor) -> torch.Tensor:
