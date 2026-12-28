@@ -200,6 +200,12 @@ def test_kv_quant_sparse_flash_attention_rope0_graph_replay(kv_dtype):
     torch.testing.assert_close(output, run(), rtol=0, atol=0)
 
 
+def _combined_q(data):
+    q = torch.cat((data["query"], data["query_rope"]), dim=-1)
+    query, rope = q.split((512, 64), dim=-1)
+    return dict(data, query=query, query_rope=rope)
+
+
 @pytest.mark.parametrize("heads", [8, 64, 128])
 @pytest.mark.parametrize("return_lse", [False, True])
 def test_packed_fp8_causal_draft_and_verify(heads, return_lse):
@@ -235,6 +241,11 @@ def test_packed_fp8_causal_draft_and_verify(heads, return_lse):
                 result.cpu(), reference.cpu(), atol=0.02, rtol=0.03
             )
         assert torch.count_nonzero(actual[0][3].cpu()) == 0
+    if not return_lse:
+        combined = kv_quant_sparse_flash_attention(
+            **_combined_q(data), sparse_mode=3, impl="ascendc"
+        )
+        torch.testing.assert_close(combined[0].cpu(), causal[0].cpu(), rtol=0, atol=0)
 
 
 def test_packed_fp8_causal_short_decode():
@@ -304,7 +315,8 @@ def test_packed_fp8_causal_queued_inputs(impl, split_views):
         torch.testing.assert_close(out.cpu(), expected.cpu(), atol=0.02, rtol=0.03)
 
 
-def test_packed_fp8_causal_graph_replay():
+@pytest.mark.parametrize("combined_q", [False, True])
+def test_packed_fp8_causal_graph_replay(combined_q):
     """The graph must read live TND prefixes and clear skipped rows on replay."""
     from sgl_kernel_npu.operators.attention import kv_quant_sparse_flash_attention
 
@@ -316,6 +328,8 @@ def test_packed_fp8_causal_graph_replay():
     data["actual_seq_lengths_kv"] = torch.tensor([134, 134], dtype=torch.int32).npu()
     data["sparse_indices"][..., :128] = torch.arange(128, dtype=torch.int32).npu()
     data.update(sparse_mode=3, return_softmax_lse=False)
+    if combined_q:
+        data = _combined_q(data)
 
     for _ in range(3):
         kv_quant_sparse_flash_attention(**data)
