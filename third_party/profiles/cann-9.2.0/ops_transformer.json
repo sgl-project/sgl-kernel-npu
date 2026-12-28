@@ -6,8 +6,8 @@
     "arch35": ["flash_mla", "flash_mla_metadata", "mhc_pre_sinkhorn", "mhc_post", "generic_block_sparse_attention", "generic_block_sparse_attention_metadata", "lightning_indexer_v2", "lightning_indexer_v2_metadata", "sgl_mega_moe"]
   },
   "ops_pr": {
-    "arch22": ["generic_block_sparse_attention_metadata", "lightning_indexer_v2_metadata"],
-    "arch35": ["flash_mla_metadata", "generic_block_sparse_attention_metadata", "lightning_indexer_v2_metadata"]
+    "arch22": ["mhc_post", "lightning_indexer_v2_metadata"],
+    "arch35": ["mhc_post", "lightning_indexer_v2_metadata"]
   },
   "repository": "https://gitcode.com/cann/ops-transformer.git",
   "commit": "e833181cec603620c2b167ce05e842e9cadf85b3",
