@@ -54,7 +54,7 @@ def convert_kv_index_tl(
                 context_len = T.alloc_var(T.int32, context_lens[bid, sid])
                 T.copy(topk_idxs[bid, sid, :], topk_in_ub)
 
-                with T.SimtVF(threads=k):
+                with T.SimtVF(threads=min(k, 2048)):
                     for k_i in T.Parallel(k):
                         if k_i < context_len:
                             logical_idx = topk_in_ub[k_i]
