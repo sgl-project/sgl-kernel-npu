@@ -61,9 +61,8 @@ template <typename SrcT> __aicore__ inline constexpr uint32_t GetC0Num()
     return 16;
 }
 
-template <typename T>
-__aicore__ inline void CopyNDGmToL1(LocalTensor<T>& l1Tensor, const GlobalTensor<T>& gmSrcTensor, uint32_t srcN,
-                                    uint32_t srcD, uint32_t srcDstride)
+template <typename T> __aicore__ inline void CopyNDGmToL1(LocalTensor<T>& l1Tensor, const GlobalTensor<T>& gmSrcTensor,
+                                                          uint32_t srcN, uint32_t srcD, uint32_t srcDstride)
 {
     Nd2NzParams nd2nzPara;
     nd2nzPara.ndNum = 1;
@@ -77,9 +76,8 @@ __aicore__ inline void CopyNDGmToL1(LocalTensor<T>& l1Tensor, const GlobalTensor
     DataCopy(l1Tensor, gmSrcTensor, nd2nzPara);
 }
 
-template <typename T>
-__aicore__ inline void CopyNZGmToL1(LocalTensor<T>& l1Tensor, const GlobalTensor<T>& gmSrcTensor, uint32_t srcN,
-                                    uint32_t srcD, uint32_t srcNstride)
+template <typename T> __aicore__ inline void CopyNZGmToL1(LocalTensor<T>& l1Tensor, const GlobalTensor<T>& gmSrcTensor,
+                                                          uint32_t srcN, uint32_t srcD, uint32_t srcNstride)
 {
     DataCopyParams param;
     param.blockCount = CeilDivT(srcD, GetC0Num<T>());
@@ -350,7 +348,9 @@ __aicore__ inline void MatmulL0(MMBufParams& bufParam, const LocalTensor<T>& aL1
     WaitFlag<HardEvent::M_MTE1>(L0B_EVENT0 + (bufParam.bL0BufIter & 1u));
 
     LocalTensor<T> bL0 = bL0Tensor[(bufParam.bL0BufIter & 1u) * (L0B_PP_SIZE / sizeof(T))];
-    if constexpr (std::is_same<T, FP8E4M3>::value && std::is_same<S, fp8_e8m0_t>::value) {
+    if constexpr (std::is_same<T, int8_t>::value) {
+        LoadDataL1ToL0B(bL0, bL1, bscaleL1, mmadParams.k, mmadParams.n, kL1StepSize);
+    } else if constexpr (std::is_same<T, FP8E4M3>::value && std::is_same<S, fp8_e8m0_t>::value) {
         LoadDataL1ToL0B(bL0, bL1, bscaleL1, mmadParams.k, mmadParams.n, kL1StepSize, kL1Size);
     } else {
         LoadDataL1ToL0<T, true>(bL0, bL1, mmadParams.k, mmadParams.n, kL1StepSize);
@@ -558,10 +558,11 @@ __aicore__ inline void MatmulL1(const LocalTensor<O_L0C>& cL0, const LocalTensor
  */
 template <typename T, typename O, typename S, bool hasL1ALoaded = false, bool scaleSrcPadFlag = false,
           bool enUnitFlag = false, DataFormat bLoadFormat = DataFormat::NZ>
-__aicore__ inline void
-MatmulSplitK(const GlobalTensor<O>& tensorCGm, const GlobalTensor<T>& tensorAGm, const GlobalTensor<T>& tensorBGm,
-             const MMParams& para, MMBufParams& bufParam, const uint32_t nL1Offset, const uint32_t nL1Size,
-             const GlobalTensor<S>& tensorAScaleGm = {}, const GlobalTensor<S>& tensorBScaleGm = {})
+__aicore__ inline void MatmulSplitK(const GlobalTensor<O>& tensorCGm, const GlobalTensor<T>& tensorAGm,
+                                    const GlobalTensor<T>& tensorBGm, const MMParams& para, MMBufParams& bufParam,
+                                    const uint32_t nL1Offset, const uint32_t nL1Size,
+                                    const GlobalTensor<S>& tensorAScaleGm = {},
+                                    const GlobalTensor<S>& tensorBScaleGm = {})
 {
     using O_L0C = typename std::conditional<std::is_same<T, int8_t>::value, int32_t, float>::type;
 

@@ -16,6 +16,8 @@
 #ifndef MLA_PROLOG_VECTOR_COMM_ARCH35_H
 #define MLA_PROLOG_VECTOR_COMM_ARCH35_H
 
+#include "vf/vf_dequant.h"
+
 #include "mla_prolog_comm_arch35.h"
 namespace PackedMlaProlog
 {
@@ -34,6 +36,14 @@ struct RmsNormParam {
     float scale;
     uint16_t isScaleEnable;
 };
+template <typename T>
+__aicore__ inline void Dequant(const LocalTensor<float>& outputLocal, const LocalTensor<T>& inputLocal,
+                               const LocalTensor<float>& scaleLocal, const LocalTensor<float>& scale2Local,
+                               const Rectangle& rectangleParams)
+{
+    DequantVf(outputLocal, inputLocal, scaleLocal, scale2Local, rectangleParams.row, rectangleParams.col,
+              rectangleParams.stride);
+}
 
 } // namespace PackedMlaProlog
 #endif // MLA_PROLOG_VECTOR_COMM_ARCH35_H

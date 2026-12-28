@@ -27,7 +27,7 @@ constexpr uint32_t CeilDiv(uint32_t n, uint32_t d)
     return (n + d - 1) / d;
 }
 
-bool GetShape(gert::TilingContext* ctx, MlaPrologBaseParams& p)
+bool GetShape(gert::TilingContext* ctx, MlaPrologBaseParams& p, ge::DataType xType, ge::DataType qbType)
 {
     for (size_t i = 0; i < 15; ++i) {
         if (!ctx->GetInputShape(i)) {
@@ -48,6 +48,13 @@ bool GetShape(gert::TilingContext* ctx, MlaPrologBaseParams& p)
     }
     const int64_t t = x.GetDim(0), hidden = x.GetDim(1), rank = gamma.GetDim(0);
     const int64_t heads = uk.GetDim(0), d = uk.GetDim(1), qWidth = heads * (d + 64);
+    const bool mx = xType == ge::DT_FLOAT8_E4M3FN;
+    const bool intX = xType == ge::DT_INT8;
+    const bool intQb = qbType == ge::DT_INT8;
+    if (!((xType == ge::DT_BF16 && (qbType == ge::DT_BF16 || intQb)) || (intX && intQb) ||
+          (mx && qbType == xType))) {
+        return false;
+    }
     const int64_t elements[] = {t * hidden,
                                 hidden * rank,
                                 rank * qWidth,
@@ -59,10 +66,10 @@ bool GetShape(gert::TilingContext* ctx, MlaPrologBaseParams& p)
                                 t * 64,
                                 -1,
                                 t,
-                                t * hidden / 32,
-                                rank * hidden / 32,
-                                qWidth * rank / 32,
-                                576 * hidden / 32};
+                                mx ? t * hidden / 32 : (intX ? t : 1),
+                                mx ? rank * hidden / 32 : (intX ? rank : 1),
+                                mx ? qWidth * rank / 32 : (intQb ? qWidth : 1),
+                                mx ? 576 * hidden / 32 : (intX ? 576 : 1)};
     for (size_t i = 0; i < 15; ++i) {
         if (i != 9 && ctx->GetInputShape(i)->GetStorageShape().GetShapeSize() != elements[i]) {
             return false;
@@ -138,24 +145,35 @@ static ge::graphStatus TilingPackedMlaProlog(gert::TilingContext* ctx)
     }
     auto& p = reinterpret_cast<MlaPrologTilingData*>(raw->GetData())->baseParams;
     p = {};
-    if (!GetShape(ctx, p) || !GetAttributes(ctx, p)) {
+    const auto* x = ctx->GetInputDesc(0);
+    const auto* qb = ctx->GetInputDesc(2);
+    if (!x || !qb || !GetShape(ctx, p, x->GetDataType(), qb->GetDataType()) || !GetAttributes(ctx, p)) {
         return ge::GRAPH_FAILED;
     }
+    const bool mx = x->GetDataType() == ge::DT_FLOAT8_E4M3FN;
+    const bool bf16Qb = qb->GetDataType() == ge::DT_BF16;
+    const uint32_t cols = x->GetDataType() == ge::DT_BF16 ? 16U : 32U;
+    // This kernel has no quantized cache wave buffer. Even with D=192 each
+    // Vector handles at most 96 Qc columns (128 * 96 * (4+2) = 72 KiB).
     p.stepBatchSize = std::min(128U, p.tokenSize);
     p.vectorBlockNum = std::min(p.stepBatchSize, 2 * cores);
-    p.mm1SingleCoreN = std::max(64U, CeilDiv(p.headSizeCq, 32 * cores) * 32);
+    p.mm1SingleCoreN = std::max(64U, CeilDiv(p.headSizeCq, cols * cores) * cols);
     p.mm1BlockNum = CeilDiv(p.headSizeCq, p.mm1SingleCoreN);
     p.mm2SingleCoreN = 64;
     p.mm2BlockNum = 9;
-    // QcQr and Qn must assign the same complete heads to a Cube / Vector pair.
+    // Quantized Q-B and Qn share a per-head pipeline. With plain BF16, Qn reads
+    // Qc directly from the interleaved QcQr workspace after the Cube barrier.
     p.mm4SingleCoreBatch = CeilDiv(p.numHeadSize, cores);
     p.mm4BlockNum = CeilDiv(p.numHeadSize, p.mm4SingleCoreBatch);
-    p.mm3SingleCoreN = p.mm4SingleCoreBatch * (p.dimHeadSizeQc + p.dimHeadRope);
-    p.mm3BlockNum = p.mm4BlockNum;
+    const uint32_t width = p.headSizeQc + p.headSizeQr;
+    p.mm3SingleCoreN = bf16Qb ? CeilDiv(width, cols * cores) * cols :
+                                p.mm4SingleCoreBatch * (p.dimHeadSizeQc + p.dimHeadRope);
+    p.mm3BlockNum = CeilDiv(width, p.mm3SingleCoreN);
 
-    const uint64_t scaleBytes = CeilDiv(p.headSizeCq / 32, 32) * 32;
-    const uint64_t fp32Elements = p.dtileSize + p.headSizeCq + p.headSizeQc + p.headSizeQr;
-    const uint64_t bytesPerToken = scaleBytes + 4 * fp32Elements + 2 * p.headSizeQc;
+    const uint64_t scaleBytes = mx ? CeilDiv(p.headSizeCq / 32, 32) * 32 : (bf16Qb ? 0 : 32);
+    const uint64_t inputResultBytes = x->GetDataType() == ge::DT_BF16 ? 2 : 4;
+    const uint64_t bytesPerToken = scaleBytes + inputResultBytes * (p.dtileSize + p.headSizeCq) +
+                                   (bf16Qb ? 2 * width : 4 * width + 2 * p.headSizeQc);
     workspace[0] = platform.GetLibApiWorkSpaceSize() + p.stepBatchSize * bytesPerToken;
     raw->SetDataSize(sizeof(MlaPrologTilingData));
     ctx->SetBlockDim(cores);

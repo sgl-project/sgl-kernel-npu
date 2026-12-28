@@ -84,8 +84,7 @@ constexpr int FINISH_MM_QCQR_SPLIT_BATCH = 0x3;
 constexpr int FINISH_VEC_DEQUANT_QC_SPLIT_N = 0X7;
 constexpr int FINISH_VEC_DEQUANT_QC_SPLIT_N_GAP = 0X1;
 class NoneType
-{
-};
+{};
 
 using FP8E4M3 = fp8_e4m3fn_t;
 
@@ -114,26 +113,36 @@ constexpr uint32_t L0A_PP_SIZE = 32 * 1024;
 constexpr uint32_t L0B_PP_SIZE = 32 * 1024;
 constexpr uint32_t L0C_PP_SIZE = 64 * 1024;
 
-// Only the E4M3/E8M0 projection path, with BF16 Wuk, Q, Qr and cache.
-struct PackedMx {
-    using mmInputType = FP8E4M3;
-    using mmQcQrInputType = FP8E4M3;
+// QKV-A consumes X, Q-B consumes the normalized activation of type W.
+// BF16 Q-B keeps Qc and Qr interleaved. Quantized Q-B produces a separate BF16 Qc.
+template <typename X, typename W> struct PackedProjection {
+    static constexpr bool isMx = std::is_same<X, FP8E4M3>::value;
+    static constexpr bool splitHead = !std::is_same<W, bfloat16_t>::value;
+    static_assert((std::is_same<X, W>::value &&
+                   (isMx || std::is_same<X, bfloat16_t>::value || std::is_same<X, int8_t>::value)) ||
+                      (std::is_same<X, bfloat16_t>::value && std::is_same<W, int8_t>::value),
+                  "Unsupported packed MLA projection types");
+    template <typename T> using ProjectionOutput =
+        typename std::conditional<std::is_same<T, int8_t>::value, int32_t,
+                                  typename std::conditional<isMx, float, bfloat16_t>::type>::type;
+    using mmInputType = X;
+    using mmQcQrInputType = W;
     using mmQnInputType = bfloat16_t;
-    using mmCqOutputType = float;
-    using mmCkvKrOutputType = float;
-    using mmQcQrOutputType = float;
+    using mmCqOutputType = ProjectionOutput<X>;
+    using mmCkvKrOutputType = ProjectionOutput<X>;
+    using mmQcQrOutputType = ProjectionOutput<W>;
     using mmQnOutputType = bfloat16_t;
     using rmsNormGammaType = bfloat16_t;
     using rmsNormComputType = float;
-    using rmsNormCqOutputType = FP8E4M3;
+    using rmsNormCqOutputType = W;
     using rmsNormCkvOutputType = bfloat16_t;
     using ropeSinCosType = bfloat16_t;
     using ropeComputType = float;
     using ropeOutputType = bfloat16_t;
     using kvCacheType = bfloat16_t;
     using krCacheType = bfloat16_t;
-    using dequantScaleQNormType = FP8E8M0;
-    using dequantScaleType = FP8E8M0;
+    using dequantScaleType = typename std::conditional<isMx, FP8E8M0, float>::type;
+    using dequantScaleQNormType = dequantScaleType;
     static constexpr bool enableRope = true;
 };
 struct MMParams {
@@ -229,6 +238,15 @@ struct RopeQrSplitNParams {
     uint32_t deQuantScaleCqOffset;
     uint32_t sinCosOffset;
     uint32_t ropeCnt;
+};
+
+struct DequantQcQrSplitNParams {
+    int64_t mmQnPreDequantOffset;
+    int64_t mmQnPreDequantResOffset;
+    uint32_t inputOffset;
+    uint32_t outputOffset;
+    uint32_t srcStride;
+    uint32_t dstStride;
 };
 
 struct CastQcQrSplitNParams {

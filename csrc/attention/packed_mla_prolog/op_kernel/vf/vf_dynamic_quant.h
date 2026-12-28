@@ -20,8 +20,10 @@
 
 namespace PackedMlaProlog
 {
+constexpr float INT8_MAX_VALUE = 127.0f;
 constexpr float FP8_E4M3FN_MAX_VALUE = 448.0f;
 constexpr float FP8_E4M3FN_MIN_VALUE = -448.0f;
+constexpr float HIFLOAT8_MAX_VALUE = 32768.0f;
 constexpr uint32_t FP8_E4M3FN_BLOCK_SIZE = 32;
 constexpr uint16_t FP8_E4M3_MAX_EXP = 0x0400;
 constexpr uint16_t MAX_EXP_FOR_BF16 = 0x7f80;
@@ -32,10 +34,133 @@ constexpr uint16_t SPECIAL_EXP_THRESHOLD = 0x0040;
 constexpr int64_t OUT_ELE_NUM_ONE_BLK = 64;
 constexpr int64_t DIGIT_TWO = 2;
 constexpr int16_t SHR_NUM_FOR_BF16 = 7;
+constexpr uint8_t PER_TILE_QUANT_MODE = 1;
+#ifndef INFINITY
+#define INFINITY (__builtin_inff())
+#endif
+constexpr float NEG_INFINITY = -INFINITY;
 constexpr uint16_t REDUCE_SIZE = 8;
-template <typename T, typename U>
-__simd_vf__ void ComputeMaxExpVF(__ubuf__ T* srcAddr, __ubuf__ uint16_t* maxExpAddr, uint32_t totalCountInUB,
-                                 uint16_t loopNum, uint16_t vecLen)
+
+template <typename T, typename C, typename O, uint8_t M = 0> // M=0为fp8全量化pertoken量化；M=1为fp8全量化pertile量化
+__simd_vf__ void ComputeVFImpl(__ubuf__ T* xAddr, __ubuf__ O* yAddr, __ubuf__ float* scaleAddr, uint32_t rowIndex,
+                               uint32_t rowCount, uint32_t dtypeSize, uint16_t VL, uint16_t vfLoop,
+                               const float alphaValue)
+{
+    constexpr static AscendC::Reg::CastTrait castTraitB16ToF32 = {
+        AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::UNKNOWN, AscendC::Reg::MaskMergeMode::ZEROING,
+        AscendC::RoundMode::UNKNOWN};
+    constexpr static AscendC::Reg::CastTrait castTraitPack2 = {
+        AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::SAT, AscendC::Reg::MaskMergeMode::ZEROING,
+        RoundMode::CAST_RINT};
+    constexpr static AscendC::Reg::CastTrait castTraitF32ToHalf = {
+        AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::NO_SAT, AscendC::Reg::MaskMergeMode::ZEROING,
+        RoundMode::CAST_ODD};
+    constexpr static AscendC::Reg::CastTrait castTraitF32ToHif8 = {
+        AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::SAT, AscendC::Reg::MaskMergeMode::ZEROING,
+        RoundMode::CAST_ROUND};
+    static constexpr AscendC::Reg::DivSpecificMode mode = {AscendC::Reg::MaskMergeMode::ZEROING, true};
+    AscendC::Reg::RegTensor<T> xInput;         // 搬入的x
+    AscendC::Reg::RegTensor<float> xFp32;      // cast成float之后的x
+    AscendC::Reg::RegTensor<float> xFp32Abs;   // x的绝对值absvalue
+    AscendC::Reg::RegTensor<float> xMaxAbs;    // x的abs与-inf比较的结果，可以认为是x的absvalue的一些最大值
+    AscendC::Reg::RegTensor<float> xReduceMax; // reduceMax
+    AscendC::Reg::RegTensor<float> xScale;     // scale
+    AscendC::Reg::RegTensor<float> xScaleDup;  // Duplicate之后的scale，为了和input一起得到y
+    AscendC::Reg::RegTensor<float> xNorm;      // input/scale
+    AscendC::Reg::RegTensor<half> yHalf;       // float-->half-->int8
+    AscendC::Reg::RegTensor<O> yOutput;        // 最终y
+
+    AscendC::Reg::MaskReg validMask0; // 有效掩码
+    AscendC::Reg::MaskReg fullMask1 =
+        AscendC::Reg::CreateMask<float, AscendC::Reg::MaskPattern::ALL>(); // 启用所有通道，全掩码
+    AscendC::Reg::MaskReg validMask2;
+
+    AscendC::Reg::UnalignRegForStore ureg0;
+    AscendC::Reg::Duplicate(xMaxAbs, NEG_INFINITY, fullMask1);
+    uint32_t sreg0 = rowCount;
+
+    // 计算量化参数
+    for (uint16_t j = 0; j < vfLoop; j++) {
+        validMask0 = AscendC::Reg::UpdateMask<float>(sreg0); // 有效元素
+        if constexpr (!std::is_same<T, float>::value) {
+            AscendC::Reg::LoadAlign<T, AscendC::Reg::LoadDist::DIST_UNPACK_B16>(xInput,
+                                                                                xAddr + rowIndex * rowCount + j * VL);
+            AscendC::Reg::Cast<float, T, castTraitB16ToF32>(xFp32, xInput, validMask0);
+        } else {
+            AscendC::Reg::LoadAlign<T, AscendC::Reg::LoadDist::DIST_NORM>(xFp32, xAddr + rowIndex * rowCount + j * VL);
+        }
+        AscendC::Reg::Abs(xFp32Abs, xFp32, validMask0);
+        AscendC::Reg::Max(xMaxAbs, xFp32Abs, xMaxAbs, fullMask1);
+    }
+    AscendC::Reg::Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(xReduceMax, xMaxAbs,
+                                                                                          fullMask1);
+    if constexpr (M == PER_TILE_QUANT_MODE) {
+        constexpr float epsilonValue = 1e-4f;
+        AscendC::Reg::RegTensor<float> epsilonReg;
+        AscendC::Reg::Duplicate(epsilonReg, epsilonValue, fullMask1);
+        AscendC::Reg::Max(xReduceMax, xReduceMax, epsilonReg, fullMask1); // regtensor类型
+    }
+    AscendC::Reg::Muls(xScale, xReduceMax, alphaValue, fullMask1);
+    AscendC::Reg::Duplicate(xScaleDup, xScale, fullMask1);
+    AscendC::Reg::StoreUnAlign<float, AscendC::Reg::PostLiteral::POST_MODE_UPDATE>(scaleAddr, xScale, ureg0, 1);
+
+    uint32_t sreg1 = rowCount;
+    for (uint16_t j = 0; j < vfLoop; j++) {
+        auto addr = yAddr + rowIndex * rowCount + j * VL;
+        validMask2 = AscendC::Reg::UpdateMask<float>(sreg1);
+        if constexpr (!std::is_same<T, float>::value) {
+            AscendC::Reg::LoadAlign<T, AscendC::Reg::LoadDist::DIST_UNPACK_B16>(xInput,
+                                                                                xAddr + rowIndex * rowCount + j * VL);
+            AscendC::Reg::Cast<float, T, castTraitB16ToF32>(xFp32, xInput, validMask2);
+        } else {
+            AscendC::Reg::LoadAlign<T, AscendC::Reg::LoadDist::DIST_NORM>(xFp32, xAddr + rowIndex * rowCount + j * VL);
+        }
+        AscendC::Reg::Div(xNorm, xFp32, xScaleDup, validMask2);
+        if constexpr (std::is_same<O, fp8_e4m3fn_t>::value) {
+            AscendC::Reg::Cast<O, float, castTraitPack2>(yOutput, xNorm, validMask2);
+        } else if constexpr (std::is_same<O, hifloat8_t>::value) {
+            AscendC::Reg::Cast<O, float, castTraitF32ToHif8>(yOutput, xNorm, validMask2);
+        } else {
+            AscendC::Reg::Cast<half, float, castTraitF32ToHalf>(yHalf, xNorm, validMask2);
+            AscendC::Reg::Cast<O, half, castTraitPack2>(yOutput, yHalf, validMask2);
+        }
+        AscendC::Reg::StoreAlign<O, AscendC::Reg::StoreDist::DIST_PACK4_B32>(addr, yOutput, validMask2);
+    }
+    AscendC::Reg::StoreUnAlignPost(scaleAddr, ureg0, 0);
+}
+
+/**
+ * @brief DynamicQuantPerTokenVf 对row行进行dynamicquant, BF16 ---> int8/FP8E4M3, 每一行出一个系数。
+ * @param outputLocal 输出tensor [row , col]
+ * @param scale 输出每行的反量化系数 [row]
+ * @param inputLocal 输入tensor [row , col]
+ * @param row 待处理的行数
+ * @param col 待处理的列数
+ */
+template <typename T, typename C, typename O>
+__aicore__ inline void DynamicQuantPerTokenVf(const LocalTensor<O>& outputLocal, const LocalTensor<C>& scale,
+                                              const LocalTensor<T>& inputLocal, uint64_t row, uint64_t col)
+{
+    auto xAddr = (__local_mem__ T*)inputLocal.GetPhyAddr();
+    auto yAddr = (__local_mem__ O*)outputLocal.GetPhyAddr();
+    auto scaleAddr = (__local_mem__ C*)scale.GetPhyAddr();
+    uint32_t dtypeSize = sizeof(float);
+    uint16_t VL = AscendC::VECTOR_REG_WIDTH / dtypeSize;
+    uint32_t rowCount = col;
+    uint16_t vfLoop = (rowCount + VL - 1) / VL;
+
+    constexpr float maxValue = std::is_same<O, fp8_e4m3fn_t>::value ? FP8_E4M3FN_MAX_VALUE
+                               : std::is_same<O, hifloat8_t>::value ? HIFLOAT8_MAX_VALUE
+                                                                    : INT8_MAX_VALUE;
+    const float alphaValue = static_cast<float>(1.0) / maxValue;
+    for (int32_t i = 0; i < row; i++) {
+        ComputeVFImpl<T, C, O>(xAddr, yAddr, scaleAddr + i, i, rowCount, dtypeSize, VL, vfLoop, alphaValue);
+    }
+}
+
+template <typename T, typename U> __simd_vf__ void ComputeMaxExpVF(__ubuf__ T* srcAddr, __ubuf__ uint16_t* maxExpAddr,
+                                                                   uint32_t totalCountInUB, uint16_t loopNum,
+                                                                   uint16_t vecLen)
 {
     AscendC::Reg::RegTensor<T> vdExp0;
     AscendC::Reg::RegTensor<T> vdExp1;

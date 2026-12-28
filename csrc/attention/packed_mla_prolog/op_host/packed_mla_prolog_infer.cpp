@@ -18,9 +18,13 @@ static ge::graphStatus InferPackedMlaProlog(gert::InferShapeContext* ctx)
     const auto* cache = ctx->GetInputShape(9);
     const auto* gamma = ctx->GetInputShape(5);
     const auto* uk = ctx->GetInputShape(3);
-    if (!x || !cache || !gamma || !uk || x->GetDimNum() != 2 || gamma->GetDimNum() != 1 || uk->GetDimNum() != 3) {
+    const auto* qb = ctx->GetInputDesc(2);
+    if (!x || !cache || !gamma || !uk || !qb || x->GetDimNum() != 2 || gamma->GetDimNum() != 1 ||
+        uk->GetDimNum() != 3) {
         return ge::GRAPH_FAILED;
     }
+    const auto rank = gamma->GetDim(0);
+    const auto scaleWidth = qb->GetDataType() == ge::DT_FLOAT8_E4M3FN ? (rank < 0 ? rank : rank / 32) : 1;
     *ctx->GetOutputShape(0) = *cache;
     for (int i = 1; i <= 4; ++i) {
         auto* shape = ctx->GetOutputShape(i);
@@ -30,8 +34,7 @@ static ge::graphStatus InferPackedMlaProlog(gert::InferShapeContext* ctx)
             shape->SetDim(1, uk->GetDim(0));
             shape->SetDim(2, i == 1 ? 512 : 64);
         } else {
-            const auto rank = gamma->GetDim(0);
-            shape->SetDim(1, i == 3 || rank < 0 ? rank : rank / 32);
+            shape->SetDim(1, i == 3 ? rank : scaleWidth);
         }
     }
     return ge::GRAPH_SUCCESS;
@@ -42,8 +45,9 @@ static ge::graphStatus InferPackedMlaType(gert::InferDataTypeContext* ctx)
     for (int i = 0; i < 3; ++i) {
         ctx->SetOutputDataType(i, ge::DT_BF16);
     }
-    ctx->SetOutputDataType(3, ge::DT_FLOAT8_E4M3FN);
-    ctx->SetOutputDataType(4, ge::DT_FLOAT8_E8M0);
+    const auto qb = ctx->GetInputDataType(2);
+    ctx->SetOutputDataType(3, qb);
+    ctx->SetOutputDataType(4, qb == ge::DT_FLOAT8_E4M3FN ? ge::DT_FLOAT8_E8M0 : ge::DT_FLOAT);
     return ge::GRAPH_SUCCESS;
 }
 IMPL_OP_INFERSHAPE(SglPackedMlaProlog).InferShape(InferPackedMlaProlog).InferDataType(InferPackedMlaType);

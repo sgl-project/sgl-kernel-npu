@@ -51,7 +51,8 @@ extern "C" __global__ __aicore__ void sgl_packed_mla_prolog(GM_ADDR tokenX, GM_A
     const auto saved = AscendC::GetCtrlSpr<overflowBit, overflowBit>();
     AscendC::SetCtrlSpr<overflowBit, overflowBit>(0);
     AscendC::TPipe pipe;
-    PackedMlaProlog::MlaPrologVecS1CubS2<PackedMlaProlog::PackedMx> op(&pipe, &data, &data.baseParams);
+    using Projection = PackedMlaProlog::PackedProjection<DTYPE_TOKEN_X, DTYPE_WEIGHT_UQ_QR>;
+    PackedMlaProlog::MlaPrologVecS1CubS2<Projection> op(&pipe, &data, &data.baseParams);
     op.Init(tokenX, weightDq, weightUqQr, weightUk, weightDkvKr, gammaCq, gammaCkv, sin, cos, cacheRef, cacheIndex,
             scaleX, scaleDq, scaleUqQr, scaleDkvKr, query, queryRope, queryNorm, queryNormScale,
             GetUserWorkspace(workspace));

@@ -31,7 +31,11 @@ __aicore__ inline void PreprocessRopeInput(const GlobalTensor<T>& inputGm, Local
     int64_t baseOffset;
     kLocal = shareTmpUb.ReinterpretCast<T>();
 
-    baseOffset = cnt >> 1;
+    if constexpr (std::is_same<T, int32_t>::value) {
+        baseOffset = cnt;
+    } else {
+        baseOffset = cnt >> 1;
+    }
     kFp32Local = shareTmpUb.ReinterpretCast<C>()[baseOffset];
 
     DataCopyExtParams copyParams{static_cast<uint16_t>(ropeParams.row),
@@ -39,25 +43,12 @@ __aicore__ inline void PreprocessRopeInput(const GlobalTensor<T>& inputGm, Local
                                  static_cast<uint32_t>((ropeParams.stride - ropeParams.col) * sizeof(T)), 0, 0};
     DataCopyPadExtParams<T> padParams{false, 0, 0, 0};
 
-    DataCopyPad(kFp32Local, inputGm, copyParams, padParams);
+    if constexpr (std::is_same<T, float>::value) {
+        DataCopyPad(kFp32Local, inputGm, copyParams, padParams);
+    } else {
+        DataCopyPad(kLocal, inputGm, copyParams, padParams);
+    }
 }
-
-/**
- * @brief RotaryPosEmbPerTensor 对一个tensor进行RotartPosEmb，tensor的维度为[row * col]
-          行与行之间sin/cos公用；
-          C：ropeComputType, float
- * @param outputLocal 输出tensor
- * @param inputGm 输入tensor
- * @param cosLocal cos系数
- * @param sinLocal sin系数
- * @param shareTmpUb 临时buffer，需要大小为 cnt * 5 * sizeof(float)
- * @param ropeParams 描述待处理数据的排布，包括
-          row 行数
-          col 列数
-          stride 一行的真实长度
- * @param channelDeqScaleGm 量化参数；该tensor的每个元素不同
- * @param scale 量化参数；该tensor共用
- */
 template <typename T, typename C, typename O, bool enableDequant = false, bool doRope = true>
 __aicore__ inline void RotaryPosEmbPerTensor(LocalTensor<O>& outputLocal, const GlobalTensor<T>& inputGm,
                                              const LocalTensor<C>& cosLocal, const LocalTensor<C>& sinLocal,
@@ -73,10 +64,42 @@ __aicore__ inline void RotaryPosEmbPerTensor(LocalTensor<O>& outputLocal, const 
     WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
     LocalTensor<C> kFp32OutputLocal = kFp32Local[cnt];
 
-    RotaryPosEmb<C>(kFp32OutputLocal, kFp32Local, cosLocal, sinLocal, ropeParams.row, ropeParams.col, 0);
-    PipeBarrier<PIPE_V>();
-    Cast(outputLocal, kFp32OutputLocal, RoundMode::CAST_RINT, cnt);
-    PipeBarrier<PIPE_V>();
+    if constexpr (std::is_same<T, int32_t>::value || enableDequant) { // 反量化
+        Rectangle rectangleParams{
+            static_cast<uint32_t>(1),   // row
+            static_cast<uint32_t>(cnt), // col
+            static_cast<uint32_t>(cnt)  // columnStride
+        };
+        if constexpr (std::is_same<T, float>::value) {
+            Dequant(kFp32Local, kFp32Local, channelDeqScaleLocal, scale, rectangleParams);
+        } else {
+            Dequant(kFp32Local, kLocal, channelDeqScaleLocal, scale, rectangleParams);
+        }
+        PipeBarrier<PIPE_V>();
+    } else if constexpr (std::is_same<T, bfloat16_t>::value) {
+        Cast(kFp32Local, kLocal, RoundMode::CAST_NONE, cnt);
+        PipeBarrier<PIPE_V>();
+    }
+    if constexpr (doRope) {
+        if constexpr (std::is_same<O, C>::value) {
+            RotaryPosEmb<C>(outputLocal, kFp32Local, cosLocal, sinLocal, ropeParams.row, ropeParams.col, 0);
+            PipeBarrier<PIPE_V>();
+        } else {
+            RotaryPosEmb<C>(kFp32OutputLocal, kFp32Local, cosLocal, sinLocal, ropeParams.row, ropeParams.col, 0);
+            PipeBarrier<PIPE_V>();
+            Cast(outputLocal, kFp32OutputLocal, RoundMode::CAST_RINT, cnt);
+            PipeBarrier<PIPE_V>();
+        }
+    } else {
+        DataSyncBarrier<MemDsbT::UB>();
+        if constexpr (std::is_same<O, C>::value) {
+            DataCopy(outputLocal, kFp32Local, cnt);
+            PipeBarrier<PIPE_V>();
+        } else {
+            Cast(outputLocal, kFp32Local, RoundMode::CAST_RINT, cnt);
+            PipeBarrier<PIPE_V>();
+        }
+    }
 }
 
 /**
@@ -117,10 +140,44 @@ __aicore__ inline void RotaryPosEmbPerHead(LocalTensor<O>& outputLocal, const Gl
     LocalTensor<C> kFp32OutputLocal = scaleLocal[ropeParams.col];
     SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
     WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+    if constexpr (std::is_same<T, int32_t>::value || enableDequant) { // 反量化
+        DataCopyExtParams copyParams1{static_cast<uint16_t>(1), static_cast<uint32_t>(ropeParams.col * sizeof(C)),
+                                      static_cast<uint32_t>((strideScale - ropeParams.col) * sizeof(C)), 0, 0};
+        DataCopyPadExtParams<C> padParams1{false, 0, 0, 0};
+        DataCopyPad(scaleLocal, channelDeqScaleGm, copyParams1, padParams1); // 复用内存
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID1);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID1);
+
+        uint8_t blockNumPerRow = ropeParams.col / (ALIGN_BLOCK_SIZE / sizeof(C));
+        // row  col stride
+        Rectangle rectangleParams{static_cast<uint32_t>(ropeParams.row), static_cast<uint32_t>(ropeParams.col),
+                                  static_cast<uint32_t>(ropeParams.col)};
+        if constexpr (std::is_same<T, float>::value) {
+            Dequant(kFp32Local, kFp32Local, scaleLocal, deQuantScale, rectangleParams);
+        } else {
+            Dequant(kFp32Local, kLocal, scaleLocal, deQuantScale, rectangleParams);
+        }
+    } else if constexpr (std::is_same<T, bfloat16_t>::value) {
+        Cast(kFp32Local, kLocal, RoundMode::CAST_NONE, cnt);
+    }
     PipeBarrier<PIPE_V>();
-    RotaryPosEmb<C>(kFp32OutputLocal, kFp32Local, cosLocal, sinLocal, ropeParams.row, ropeParams.col, ropeParams.col);
-    PipeBarrier<PIPE_V>();
-    Cast(outputLocal, kFp32OutputLocal, RoundMode::CAST_RINT, cnt);
+    if constexpr (doRope) {
+        RotaryPosEmb<C>(kFp32OutputLocal, kFp32Local, cosLocal, sinLocal, ropeParams.row, ropeParams.col,
+                        ropeParams.col);
+        PipeBarrier<PIPE_V>();
+        if constexpr (std::is_same<O, C>::value) {
+            DataCopy(outputLocal, kFp32OutputLocal, cnt);
+        } else {
+            Cast(outputLocal, kFp32OutputLocal, RoundMode::CAST_RINT, cnt);
+        }
+    } else {
+        DataSyncBarrier<MemDsbT::UB>();
+        if constexpr (std::is_same<O, C>::value) {
+            DataCopy(outputLocal, kFp32Local, cnt);
+        } else {
+            Cast(outputLocal, kFp32Local, RoundMode::CAST_RINT, cnt);
+        }
+    }
     PipeBarrier<PIPE_V>();
 }
 } // namespace PackedMlaProlog

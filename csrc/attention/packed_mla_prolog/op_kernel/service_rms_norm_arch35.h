@@ -38,9 +38,31 @@ __aicore__ inline void RmsNormNormal(const LocalTensor<O>& outputLocal, const Gl
     DataCopyExtParams copyParams{1, static_cast<uint32_t>(rmsNormParams.col * sizeof(T)), 0, 0, 0};
     DataCopyPadExtParams<T> padParams{false, 0, 0, 0};
 
-    DataCopyPad(xFp32Local, inputGm, copyParams, padParams);
-    SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
-    WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+    if constexpr (std::is_same<T, float>::value && std::is_same<U, FP8E8M0>::value) {
+        DataCopyPad(xFp32Local, inputGm, copyParams, padParams);
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+    } else if constexpr (std::is_same<T, int32_t>::value) {
+        LocalTensor<T> xInt32Local = shareTmpUb.ReinterpretCast<T>();
+        DataCopyPad(xInt32Local, inputGm, copyParams, padParams);
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID1);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID1);
+        Rectangle rectangleParams{
+            static_cast<uint32_t>(rmsNormParams.row), static_cast<uint32_t>(rmsNormParams.col),
+            static_cast<uint32_t>(rmsNormParams.col) // columnStride
+        };
+        Dequant(xFp32Local, xInt32Local, dequantScaleWDqLocal, dequantScaleXLocal, rectangleParams);
+        PipeBarrier<PIPE_V>();
+    } else {
+        LocalTensor<T> inputLocal = xFp32Local[rmsNormParams.col].template ReinterpretCast<T>();
+        DataCopyPad(inputLocal, inputGm, copyParams, padParams);
+
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID1);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID1);
+        // Cast input to fp32 [1, col]
+        Cast(xFp32Local, inputLocal, RoundMode::CAST_NONE, cnt);
+        PipeBarrier<PIPE_V>();
+    }
     SetFlag<HardEvent::MTE3_V>(EVENT_ID1);
     WaitFlag<HardEvent::MTE3_V>(EVENT_ID1);
 
@@ -55,28 +77,32 @@ __aicore__ inline void RmsNormNormal(const LocalTensor<O>& outputLocal, const Gl
         PipeBarrier<PIPE_V>();
     }
 }
-template <typename T, typename GammaType, typename SmoothType, typename C, typename O, typename U>
-__aicore__ inline void
-RmsNormDynamicQuant(const LocalTensor<O>& outputLocal, const LocalTensor<U>& outputScales,
-                    const GlobalTensor<T>& inputGm, const LocalTensor<GammaType>& gammaLocal,
-                    const LocalTensor<SmoothType>& smoothLocal, const LocalTensor<float>& dequantScaleWDqLocal,
-                    const LocalTensor<float>& dequantScaleXLocal, const LocalTensor<uint8_t>& shareTmpUb,
-                    RmsNormParam& rmsNormParams, bool enableSmoothScalesCq = true)
+template <typename T, typename GammaType, typename C, typename O, typename U>
+__aicore__ inline void RmsNormDynamicQuant(const LocalTensor<O>& outputLocal, const LocalTensor<U>& outputScales,
+                                           const GlobalTensor<T>& inputGm, const LocalTensor<GammaType>& gammaLocal,
+                                           const LocalTensor<float>& dequantScaleWDqLocal,
+                                           const LocalTensor<float>& dequantScaleXLocal,
+                                           const LocalTensor<uint8_t>& shareTmpUb, RmsNormParam& rmsNormParams)
 {
     int64_t cnt = rmsNormParams.row * rmsNormParams.col;
     LocalTensor<C> xFp32Local = shareTmpUb.ReinterpretCast<C>();
     RmsNormNormal<T, GammaType, C, C, U>(xFp32Local, inputGm, gammaLocal, dequantScaleWDqLocal, dequantScaleXLocal,
                                          shareTmpUb[rmsNormParams.col * sizeof(C)], rmsNormParams);
     PipeBarrier<PIPE_V>();
-    LocalTensor<bfloat16_t> xBf16Local = xFp32Local[cnt].template ReinterpretCast<bfloat16_t>();
-    Cast(xBf16Local, xFp32Local, RoundMode::CAST_ROUND, cnt);
-    PipeBarrier<PIPE_V>();
-    LocalTensor<uint16_t> outputScalesLocal = outputScales.template ReinterpretCast<uint16_t>();
-    LocalTensor<int8_t> outLocal = outputLocal.template ReinterpretCast<int8_t>();
-    LocalTensor<uint8_t> tmpLocal = xBf16Local[cnt].template ReinterpretCast<uint8_t>();
-    DynamicQuantPerBlockMxfp8Vf<bfloat16_t, fp8_e4m3fn_t>(outLocal, outputScalesLocal, xBf16Local, tmpLocal,
-                                                          rmsNormParams.row, rmsNormParams.col);
-    PipeBarrier<PIPE_V>();
+    if constexpr (std::is_same<O, fp8_e4m3fn_t>::value && std::is_same<U, fp8_e8m0_t>::value) {
+        LocalTensor<bfloat16_t> xBf16Local = xFp32Local[cnt].template ReinterpretCast<bfloat16_t>();
+        Cast(xBf16Local, xFp32Local, RoundMode::CAST_ROUND, cnt);
+        PipeBarrier<PIPE_V>();
+        LocalTensor<uint16_t> outputScalesLocal = outputScales.template ReinterpretCast<uint16_t>();
+        LocalTensor<int8_t> outLocal = outputLocal.template ReinterpretCast<int8_t>();
+        LocalTensor<uint8_t> tmpLocal = xBf16Local[cnt].template ReinterpretCast<uint8_t>();
+        DynamicQuantPerBlockMxfp8Vf<bfloat16_t, fp8_e4m3fn_t>(outLocal, outputScalesLocal, xBf16Local, tmpLocal,
+                                                              rmsNormParams.row, rmsNormParams.col);
+        PipeBarrier<PIPE_V>();
+    } else {
+        DynamicQuantPerTokenVf(outputLocal, outputScales, xFp32Local, rmsNormParams.row, rmsNormParams.col);
+        PipeBarrier<PIPE_V>();
+    }
 }
 
 } // namespace PackedMlaProlog

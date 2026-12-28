@@ -20,14 +20,14 @@
 #include <array>
 #include <limits>
 #include <tuple>
-#include <vector>
 
 namespace
 {
 using Tensor = at::Tensor;
 using Desc = std::shared_ptr<aclTensor>;
+using OptionalTensor = c10::optional<Tensor>;
 
-Desc NzWeight(const Tensor& weight)
+Desc NzWeight(const Tensor& weight, aclDataType dtype)
 {
     TORCH_CHECK(at_npu::native::get_npu_format(weight) == ACL_FORMAT_FRACTAL_NZ,
                 "packed MLA projection weights must already be FRACTAL_NZ");
@@ -35,28 +35,49 @@ Desc NzWeight(const Tensor& weight)
     TORCH_CHECK(storage.size() == 4 && weight.storage_offset() == 0 && weight.stride(1) == 1 &&
                     weight.stride(0) == weight.size(1),
                 "expected a whole rank-two NZ weight");
-    auto* desc = aclCreateTensor(weight.sizes().data(), weight.dim(), ACL_FLOAT8_E4M3FN, weight.strides().data(), 0,
+    auto* desc = aclCreateTensor(weight.sizes().data(), weight.dim(), dtype, weight.strides().data(), 0,
                                  ACL_FORMAT_FRACTAL_NZ, storage.data(), storage.size(), weight.data_ptr());
     TORCH_CHECK(desc, "packed MLA NZ descriptor failed: ", aclGetRecentErrMsg());
     return {desc, [](aclTensor* v) { aclDestroyTensor(v); }};
 }
 
-std::tuple<Tensor, Tensor, Tensor, Tensor> PackedMlaProlog(const Tensor& x, const Tensor& dq, const Tensor& uqQr,
-                                                           const Tensor& uk, const Tensor& dkvKr, const Tensor& gammaCq,
-                                                           const Tensor& gammaCkv, const Tensor& sin, const Tensor& cos,
-                                                           const Tensor& cache, const Tensor& index, const Tensor& sx,
-                                                           const Tensor& sdq, const Tensor& suqQr, const Tensor& sdkvKr,
-                                                           double epsCq, double epsCkv, double scaleQ, double scaleKv)
+std::tuple<Tensor, Tensor, Tensor, OptionalTensor> PackedMlaProlog(
+    const Tensor& x, const Tensor& dq, const Tensor& uqQr, const Tensor& uk, const Tensor& dkvKr, const Tensor& gammaCq,
+    const Tensor& gammaCkv, const Tensor& sin, const Tensor& cos, const Tensor& cache, const Tensor& index,
+    const OptionalTensor& sx, const OptionalTensor& sdq, const OptionalTensor& suqQr, const OptionalTensor& sdkvKr,
+    double epsCq, double epsCkv, double scaleQ, double scaleKv)
 {
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "packed MLA requires NPU tensors");
     const c10::DeviceGuard guard(x.device());
-    const std::array<Tensor, 15> inputs{x,   dq,    uqQr,  uk, dkvKr, gammaCq, gammaCkv, sin,
-                                        cos, cache, index, sx, sdq,   suqQr,   sdkvKr};
     constexpr auto fp8 = at::kFloat8_e4m3fn;
     constexpr auto e8 = at::kFloat8_e8m0fnu;
     constexpr auto bf = at::kBFloat16;
-    constexpr std::array<at::ScalarType, 15> expected{fp8, fp8, fp8,       bf, fp8, bf, bf, bf,
-                                                      bf,  bf,  at::kLong, e8, e8,  e8, e8};
+    const auto xType = x.scalar_type();
+    const auto qbType = uqQr.scalar_type();
+    const bool mx = xType == fp8;
+    TORCH_CHECK((xType == bf && qbType == bf) || ((xType == bf || xType == at::kChar) && qbType == at::kChar) ||
+                    (mx && qbType == fp8),
+                "expected (token_x, weight_uq_qr) types BF16/BF16, BF16/INT8, INT8/INT8 or MXFP8/MXFP8");
+    TORCH_CHECK(gammaCq.dim() == 1 && gammaCq.numel() > 0, "expected a nonempty RMSNorm vector");
+
+    // ACLNN has a fixed 15-input ABI. Unused descriptors reference a single
+    // existing BF16 element and are never dereferenced by these specializations.
+    const auto unused = xType == bf ? gammaCq.narrow(0, 0, 1) : Tensor();
+    auto scale = [&](const OptionalTensor& arg, bool required, const char* name) {
+        TORCH_CHECK(arg.has_value() == required, name, required ? " is required" : " must be None");
+        return required ? *arg : unused;
+    };
+    const std::array<Tensor, 15> inputs{
+        x, dq, uqQr, uk, dkvKr, gammaCq, gammaCkv, sin, cos, cache, index,
+        scale(sx, xType != bf, "dequant_scale_x"),
+        scale(sdq, xType != bf, "dequant_scale_w_dq"),
+        scale(suqQr, qbType != bf, "dequant_scale_w_uq_qr"),
+        scale(sdkvKr, xType != bf, "dequant_scale_w_dkv_kr")};
+    const auto xScaleType = xType == bf ? bf : (mx ? e8 : at::kFloat);
+    const auto qbScaleType = qbType == bf ? bf : (mx ? e8 : at::kFloat);
+    const std::array<at::ScalarType, 15> expected{
+        xType, xType, qbType, bf, xType, bf, bf, bf, bf, bf, at::kLong,
+        xScaleType, xScaleType, qbScaleType, xScaleType};
     for (size_t i = 0; i < inputs.size(); ++i) {
         const auto& v = inputs[i];
         TORCH_CHECK(v.device() == x.device() && v.scalar_type() == expected[i], "packed MLA input ", i, " must be on ",
@@ -66,7 +87,7 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> PackedMlaProlog(const Tensor& x, cons
             TORCH_CHECK(v.is_contiguous(), "packed MLA input ", i, " must be contiguous");
         }
     }
-    TORCH_CHECK((x.dim() == 2 || x.dim() == 3) && x.numel() > 0 && uk.dim() == 3 && gammaCq.dim() == 1 &&
+    TORCH_CHECK((x.dim() == 2 || x.dim() == 3) && x.numel() > 0 && uk.dim() == 3 && gammaCkv.dim() == 1 &&
                     gammaCkv.numel() == 512,
                 "expected token_x [T,H] or [B,S,H], weight_uk [N,D,512] and RMSNorm weights");
     const auto hidden = x.size(-1), rank = gammaCq.size(0), heads = uk.size(0), dim = uk.size(1);
@@ -80,9 +101,17 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> PackedMlaProlog(const Tensor& x, cons
     };
     TORCH_CHECK(matrix(dq, hidden, rank) && matrix(uqQr, rank, qWidth) && matrix(dkvKr, hidden, 576),
                 "invalid packed MLA NZ weight shapes");
-    TORCH_CHECK(matrix(sx, tokens, hidden / 32) && matrix(sdq, rank, hidden / 32) && matrix(suqQr, qWidth, rank / 32) &&
-                    matrix(sdkvKr, 576, hidden / 32),
-                "MXFP8 scales must be [rows,K/32] for activations and [N,K/32] for weights");
+    if (mx) {
+        TORCH_CHECK(matrix(*sx, tokens, hidden / 32) && matrix(*sdq, rank, hidden / 32) &&
+                        matrix(*suqQr, qWidth, rank / 32) && matrix(*sdkvKr, 576, hidden / 32),
+                    "MXFP8 scales must be [T,H/32], [R,H/32], [W,R/32] and [576,H/32]");
+    } else if (qbType == at::kChar) {
+        TORCH_CHECK(matrix(*suqQr, 1, qWidth), "INT8 weight_uq_qr scale must be [1,N*(D+64)]");
+        if (xType == at::kChar) {
+            TORCH_CHECK(matrix(*sx, tokens, 1) && matrix(*sdq, 1, rank) && matrix(*sdkvKr, 1, 576),
+                        "INT8 activation, weight_dq and weight_dkv_kr scales must be [T,1], [1,R] and [1,576]");
+        }
+    }
     TORCH_CHECK(sin.numel() == tokens * 64 && cos.sizes() == sin.sizes() && sin.size(-1) == 64 &&
                     index.numel() == tokens,
                 "expected 64 rotary values and one slot per token");
@@ -96,28 +125,33 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> PackedMlaProlog(const Tensor& x, cons
     const auto cacheStorage = cache.as_strided({span}, {1});
     auto query = at::empty({tokens, heads, 512}, x.options().dtype(bf));
     auto rope = at::empty({tokens, heads, 64}, x.options().dtype(bf));
-    auto norm = at::empty({tokens, rank}, x.options());
-    auto normScale = at::empty({tokens, rank / 32}, sx.options());
+    auto norm = at::empty({tokens, rank}, x.options().dtype(qbType));
+    auto normScale = at::empty({tokens, mx ? rank / 32 : 1}, x.options().dtype(mx ? e8 : at::kFloat));
     const auto nd = sgl_cann::tensor_descriptor;
-    std::array<Desc, 19> d{nd(x.view({tokens, hidden}), ACL_FLOAT8_E4M3FN),
-                           NzWeight(dq),
-                           NzWeight(uqQr),
+    const auto xAcl = xType == bf ? ACL_BF16 : (mx ? ACL_FLOAT8_E4M3FN : ACL_INT8);
+    const auto qbAcl = qbType == bf ? ACL_BF16 : (mx ? ACL_FLOAT8_E4M3FN : ACL_INT8);
+    const auto scaleAcl = mx ? ACL_FLOAT8_E8M0 : ACL_FLOAT;
+    const auto xScaleAcl = xType == bf ? ACL_BF16 : scaleAcl;
+    const auto qbScaleAcl = qbType == bf ? ACL_BF16 : scaleAcl;
+    std::array<Desc, 19> d{nd(x.view({tokens, hidden}), xAcl),
+                           NzWeight(dq, xAcl),
+                           NzWeight(uqQr, qbAcl),
                            nd(uk, ACL_BF16),
-                           NzWeight(dkvKr),
+                           NzWeight(dkvKr, xAcl),
                            nd(gammaCq, ACL_BF16),
                            nd(gammaCkv, ACL_BF16),
                            nd(sin.view({tokens, 64}), ACL_BF16),
                            nd(cos.view({tokens, 64}), ACL_BF16),
                            nd(cacheStorage, ACL_BF16),
                            nd(index.view({tokens}), ACL_INT64),
-                           nd(sx, ACL_FLOAT8_E8M0),
-                           nd(sdq, ACL_FLOAT8_E8M0),
-                           nd(suqQr, ACL_FLOAT8_E8M0),
-                           nd(sdkvKr, ACL_FLOAT8_E8M0),
+                           nd(inputs[11], xScaleAcl),
+                           nd(inputs[12], xScaleAcl),
+                           nd(inputs[13], qbScaleAcl),
+                           nd(inputs[14], xScaleAcl),
                            nd(query, ACL_BF16),
                            nd(rope, ACL_BF16),
-                           nd(norm, ACL_FLOAT8_E4M3FN),
-                           nd(normScale, ACL_FLOAT8_E8M0)};
+                           nd(norm, qbAcl),
+                           nd(normScale, scaleAcl)};
 
     static auto getWorkspace = reinterpret_cast<decltype(&aclnnSglPackedMlaPrologGetWorkspaceSize)>(
         sgl_cann::op_api_symbol("aclnnSglPackedMlaPrologGetWorkspaceSize"));
@@ -145,7 +179,7 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> PackedMlaProlog(const Tensor& x, cons
         rope = rope.view({x.size(0), x.size(1), heads, 64});
         norm = norm.view({x.size(0), x.size(1), rank});
     }
-    return {query, rope, norm, normScale};
+    return {query, rope, norm, qbType == bf ? OptionalTensor{} : OptionalTensor{normScale}};
 }
 } // namespace
 
@@ -154,9 +188,9 @@ TORCH_LIBRARY_FRAGMENT(npu, m)
     m.def("sgl_packed_mla_prolog(Tensor token_x, Tensor weight_dq, Tensor weight_uq_qr, "
           "Tensor weight_uk, Tensor weight_dkv_kr, Tensor rmsnorm_gamma_cq, Tensor rmsnorm_gamma_ckv, "
           "Tensor rope_sin, Tensor rope_cos, Tensor(a!) kv_cache, Tensor cache_index, "
-          "Tensor dequant_scale_x, Tensor dequant_scale_w_dq, Tensor dequant_scale_w_uq_qr, "
-          "Tensor dequant_scale_w_dkv_kr, *, float rmsnorm_epsilon_cq=1e-5, float rmsnorm_epsilon_ckv=1e-5, "
-          "float qc_qr_scale=1., float kc_scale=1.) -> (Tensor, Tensor, Tensor, Tensor)");
+          "Tensor? dequant_scale_x=None, Tensor? dequant_scale_w_dq=None, Tensor? dequant_scale_w_uq_qr=None, "
+          "Tensor? dequant_scale_w_dkv_kr=None, *, float rmsnorm_epsilon_cq=1e-5, float rmsnorm_epsilon_ckv=1e-5, "
+          "float qc_qr_scale=1., float kc_scale=1.) -> (Tensor, Tensor, Tensor, Tensor?)");
 }
 
 TORCH_LIBRARY_IMPL(npu, PrivateUse1, m)
