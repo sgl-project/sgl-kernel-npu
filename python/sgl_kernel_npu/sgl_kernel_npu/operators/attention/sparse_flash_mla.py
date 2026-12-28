@@ -14,6 +14,17 @@ _torch_native_dspark_fn = None
 _torch_native_standard_fn = None
 
 
+def _ensure_cannbot_dsl_exports():
+    """Bridge the cannbot-dsl 0.8.5 tensor export for ops-transformer DSL code."""
+    try:
+        import cannbotdsl
+        from cannbotdsl.tensor import from_tensor
+    except ImportError:
+        return
+    if not hasattr(cannbotdsl, "from_tensor"):
+        cannbotdsl.from_tensor = from_tensor
+
+
 @register_impl(
     "attention.sparse_flash_mla",
     "auto",
@@ -45,6 +56,7 @@ def _cann_sparse_flash_mla(q, **kwargs):
             f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
+        _ensure_cannbot_dsl_exports()
         from ..._third_party.sgl_ops_transformer import ops
 
         _cann_920_fn = ops.sparse_flash_mla

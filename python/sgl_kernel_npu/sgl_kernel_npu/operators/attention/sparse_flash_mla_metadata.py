@@ -18,6 +18,17 @@ _cann_910_fn = None
 _torch_native_fn = None
 
 
+def _validate_csa_ratio(kwargs):
+    """Keep the public CSA contract shared by arch22 and arch35."""
+    cmp_topk = int(kwargs.get("cmp_topk", 0) or 0)
+    cmp_ratio = int(kwargs.get("cmp_ratio", 1) or 1)
+    if cmp_topk > 0 and cmp_ratio not in (1, 2, 4):
+        raise RuntimeError(
+            "cmp_ratio for CSA with cmp_topk must be 1, 2 or 4, "
+            f"got {cmp_ratio}"
+        )
+
+
 def _get_available_core_counts(device=None):
     """Return available (cube_core_num, vector_core_num) matching ops-transformer."""
     if device is None or torch.device(device).type != "npu":
@@ -215,6 +226,7 @@ def sparse_flash_mla_metadata(
     CANN 9.1 explicit sparse inputs use CPU scheduling internally through auto.
     torch_native is an eager correctness reference, not a graph fallback.
     """
+    _validate_csa_ratio(kwargs)
     return get_impl_by_name("attention.sparse_flash_mla_metadata", impl)(
         num_heads_q=num_heads_q, num_heads_kv=num_heads_kv, head_dim=head_dim, **kwargs
     )
