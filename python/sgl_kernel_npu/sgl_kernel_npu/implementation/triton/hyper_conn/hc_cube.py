@@ -16,7 +16,18 @@ def _hc_down_cube(
     k = tl.arange(0, BK)
     acc = tl.full((BM, BN), 0.0, tl.float32)
     for block in range(8192 // BK):
-        cols = block * BK + k
+        if ROWS == 8:
+            # A short prefill can also enter this path during 32-row decode.
+            step = tl.where(pid % 2 == 0, block, -1 - block)
+            cols = ((pid // 2 + step + 8) % 8) * BK + k
+        elif ROWS == 32:
+            # Match the 32-row ND linear reduction on A3. Adjacent output
+            # tiles traverse 256-wide K blocks in opposite directions.
+            start = (pid // 2) * 8
+            step = tl.where(pid % 2 == 0, block, -1 - block)
+            cols = ((start + step + 32) % 32) * BK + k
+        else:
+            cols = block * BK + k
         a = tl.load(
             X + m[:, None] * 8192 + cols[None, :], mask=m[:, None] < ROWS, other=0.0
         )
@@ -33,7 +44,9 @@ def project(x, down):
     """Called only after the public operator validates device, layout and shape."""
     rows = x.shape[0]
     bm = 16 if rows <= 16 else 32
-    grid = (triton.cdiv(rows, bm) * 8,)
+    bn = 16 if rows == 8 else 32
+    grid = (triton.cdiv(rows, bm) * (256 // bn),)
     out = x.new_empty((rows, 256))
-    _hc_down_cube[grid](x, down, out, rows, bm, 32, 512, enable_fp_fusion=False)
+    bk = {8: 1024, 32: 256}.get(rows, 512)
+    _hc_down_cube[grid](x, down, out, rows, bm, bn, bk, enable_fp_fusion=False)
     return out

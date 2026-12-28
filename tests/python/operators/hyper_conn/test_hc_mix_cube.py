@@ -44,6 +44,24 @@ def test_hc_cube(rows):
         project(x, down).cpu().float(), ref, atol=0.002, rtol=0.008
     )
     before = hc_mix(*args, impl="triton_cube")
+    if rows in (8, 32):
+        # A different K traversal can pass the FP32 tolerance yet flip a greedy token.
+        # Make cancellation order observable even when random BF16 outputs agree.
+        ones = torch.ones_like(x)
+        probe = torch.zeros_like(down)
+        probe[:, 0] = 2**42
+        probe[:, 16] = -(2**42)
+        probe[:, 2048] = 1
+        torch.testing.assert_close(
+            project(ones, probe),
+            torch.nn.functional.linear(ones, probe),
+            atol=0,
+            rtol=0,
+        )
+        torch.testing.assert_close(
+            project(x, down), torch.nn.functional.linear(x, down), atol=0, rtol=0
+        )
+        torch.testing.assert_close(before, hc_mix(*args), atol=0, rtol=0)
     torch.testing.assert_close(before, hc_mix(*args), atol=0.015625, rtol=0.016)
     torch.npu.synchronize()
 
@@ -59,6 +77,8 @@ def test_hc_cube(rows):
     graph.replay()
     torch.npu.synchronize()
     assert not torch.equal(y, before)
+    if rows in (8, 32):
+        torch.testing.assert_close(y, hc_mix(*args), atol=0, rtol=0)
     torch.testing.assert_close(y, hc_mix(*args, impl="triton_cube"), atol=0, rtol=0)
     torch.testing.assert_close(y, hc_mix(*args), atol=0.015625, rtol=0.016)
     executor = make_executor(
