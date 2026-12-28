@@ -45,7 +45,7 @@ If `z` is provided and `norm_before_gate=False`, first set `u = x * gate(z)`; ot
 
 The normalized values are multiplied by `weight` and added to the optional `bias`. If `z` is provided and `norm_before_gate=True`, multiply the affine output by `gate(z)`.
 
-For `activation="sigmoid"`, the gate is `sigmoid(z)`. The default and `"swish"` use SiLU, which is `z * sigmoid(z)`. With no `z`, the operation only normalizes and applies the affine transform.
+For `activation="sigmoid"`, the gate is `sigmoid(z)`. `None` (the default), `"swish"`, and `"silu"` use SiLU, which is `z * sigmoid(z)`. With no `z`, the operation only normalizes and applies the affine transform.
 
 With sigmoid gating, both backends round an intermediate value before continuing in FP32:
 
@@ -65,7 +65,7 @@ With sigmoid gating, both backends round an intermediate value before continuing
 | `group_size` | `int` or `None` | — | — | `None` | Positive divisor of N. None selects N. Must not exceed `65536 // x.element_size()`. |
 | `norm_before_gate` | `bool` | — | — | `True` | True gates after normalization and affine transformation; False normalizes the gated input. |
 | `is_rms_norm` | `bool` | — | — | `False` | False selects LayerNorm; True selects RMSNorm. |
-| `activation` | `str` or `None` | — | — | `None` | Use `"sigmoid"` for sigmoid gating. Other values use SiLU when z is provided. |
+| `activation` | `str` or `None` | — | — | `None` | Use `"sigmoid"` for sigmoid gating. `None`, `"swish"`, and `"silu"` select SiLU. Other values raise `ValueError` even when `z=None`. |
 | `return_stats` | `bool` | — | — | `True` | Set to `False` to skip allocating and writing the statistics. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"` or `"torch_native"`. |
 
