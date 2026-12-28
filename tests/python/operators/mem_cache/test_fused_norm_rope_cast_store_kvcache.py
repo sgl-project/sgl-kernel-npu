@@ -11,6 +11,7 @@ from sgl_kernel_npu.implementation.torch_native.utils.kv_quant_ref import (
 )
 from sgl_kernel_npu.implementation.utils.kv_cache_layout import (
     FP4_INDEX_KV_FORMAT,
+    PLATFORM,
     V41_FORMAT,
     V41_FP4_FORMAT,
     KVCacheFormat,
@@ -245,6 +246,9 @@ def _assert_cache_backing_matches(
     expected_sf = expected_parts.sf_data.reshape(num_blocks * block_size, sf_bytes)[
         valid_slots
     ]
+    if layout.sf_format == "ue8m0":
+        actual_sf = actual_sf.view(PLATFORM.fp8_sf_type)
+        expected_sf = expected_sf.view(PLATFORM.fp8_sf_type)
     actual_bf16 = ref_cast_to_bf16(
         KVCacheTensors(actual_quantized, actual_sf, None), layout
     )
