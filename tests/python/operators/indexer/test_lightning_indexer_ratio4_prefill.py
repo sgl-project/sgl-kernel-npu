@@ -208,6 +208,48 @@ def test_lightning_indexer_ratio4_prefill_visible_counts():
 
 
 @pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "rows,sequence_length,group4",
+    [
+        pytest.param(2048, 2048, True, id="zero-visible-and-offset"),
+        pytest.param(2048, 4094, True, id="one-short-row"),
+        pytest.param(2048, 4095, False, id="all-full"),
+    ],
+)
+def test_prefill_reuses_index_storage(monkeypatch, rows, sequence_length, group4):
+    """Mask the fresh indexer result without making a second full index matrix."""
+    import importlib
+
+    module = importlib.import_module(
+        "sgl_kernel_npu.operators.indexer.lightning_indexer_ratio4_prefill"
+    )
+    require_test_impl(module.lightning_indexer_ratio4_prefill, "ops-transformer")
+    launch = module.lightning_indexer
+    captured = []
+
+    def record(*args, **kwargs):
+        out = launch(*args, **kwargs)
+        indices = out[0] if isinstance(out, tuple) else out
+        captured.append((indices.untyped_storage().data_ptr(), indices.clone()))
+        return out
+
+    monkeypatch.setattr(module, "lightning_indexer", record)
+    q, k = generate_data(rows, sequence_length)
+    got = module.lightning_indexer_ratio4_prefill(
+        q, k, sequence_length=sequence_length, group4=group4, impl="ops-transformer"
+    )
+    ((pointer, raw),) = captured
+    phase = (sequence_length - rows + 1) % 4 if group4 else 0
+    raw = raw.reshape(-1, 512)[phase : phase + rows]
+    counts = (torch.arange(rows, device=q.device) + sequence_length - rows + 1) // 4
+    expected = torch.where(
+        torch.arange(512, device=q.device) < counts[:, None], raw, -1
+    )
+    assert torch.equal(got, expected)
+    assert got.is_contiguous() and got.untyped_storage().data_ptr() == pointer
+
+
+@pytest.mark.extra_checks
 def test_lightning_indexer_ratio4_prefill_queued_calls_agree():
     """Queued launches must not read inputs the caller already replaced."""
     from sgl_kernel_npu.operators.indexer import lightning_indexer_ratio4_prefill
