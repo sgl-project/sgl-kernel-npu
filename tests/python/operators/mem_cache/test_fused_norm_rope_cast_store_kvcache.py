@@ -6,11 +6,16 @@ from dataclasses import replace
 import pytest
 import torch
 import torch_npu  # noqa: F401
+from sgl_kernel_npu.implementation.torch_native.utils.kv_quant_ref import (
+    ref_cast_to_bf16,
+)
 from sgl_kernel_npu.implementation.utils.kv_cache_layout import (
     FP4_INDEX_KV_FORMAT,
     V41_FORMAT,
     V41_FP4_FORMAT,
     KVCacheFormat,
+    KVCacheTensors,
+    split_kv_cache,
 )
 from sgl_kernel_npu.operators.mem_cache import (
     CastArgs,
@@ -37,8 +42,9 @@ pytestmark = pytest.mark.skipif(
     reason="This operator targets arch22 and arch35",
 )
 
-# Allow one FP8 rounding step in dense scale outputs; packed FP4 values and
-# KV-cache backing bytes are compared exactly.
+# Allow one FP8 rounding step in dense scale outputs; fused norm/RoPE outputs
+# may differ from the unfused PyTorch reference by a BF16 ulp, so written KV
+# cache rows are compared after dequantization with BF16 tolerance.
 QUANT_STANDARD = {"torch.float8_e4m3fn": AccuracyStandard(atol=0.01, rtol=0.13)}
 
 # Production token volumes selected for performance collection.
@@ -194,6 +200,58 @@ def _make_guarded_pair(layout, num_blocks, block_size, seed):
     actual_backing, actual_cache = make()
     expected_backing, expected_cache = make()
     return actual_backing, actual_cache, expected_backing, expected_cache
+
+
+def _assert_cache_backing_matches(
+    actual_backing,
+    actual_cache,
+    expected_backing,
+    expected_cache,
+    layout,
+    slots,
+):
+    """Keep guard/untouched bytes exact and compare written rows by value."""
+    cache_bytes = torch.zeros_like(actual_backing, dtype=torch.bool)
+    cache_bytes.as_strided(
+        actual_cache.shape, actual_cache.stride(), actual_cache.storage_offset()
+    ).fill_(True)
+    guard = ~cache_bytes
+    assert torch.equal(actual_backing[guard], expected_backing[guard])
+
+    num_blocks, block_size = actual_cache.shape[:2]
+    written = torch.zeros(
+        num_blocks * block_size, dtype=torch.bool, device=actual_cache.device
+    )
+    valid_slots = slots[slots >= 0].to(torch.int64)
+    written[valid_slots] = True
+    written = written.view(num_blocks, block_size)
+    assert torch.equal(actual_cache[~written], expected_cache[~written])
+    if valid_slots.numel() == 0:
+        return
+
+    _, actual_parts = split_kv_cache(actual_cache, layout)
+    _, expected_parts = split_kv_cache(expected_cache, layout)
+    quantized_bytes = layout.quantized_bytes
+    sf_bytes = layout.sf_bytes
+    actual_quantized = actual_parts.quantized_data.reshape(
+        num_blocks * block_size, quantized_bytes
+    )[valid_slots]
+    actual_sf = actual_parts.sf_data.reshape(num_blocks * block_size, sf_bytes)[
+        valid_slots
+    ]
+    expected_quantized = expected_parts.quantized_data.reshape(
+        num_blocks * block_size, quantized_bytes
+    )[valid_slots]
+    expected_sf = expected_parts.sf_data.reshape(num_blocks * block_size, sf_bytes)[
+        valid_slots
+    ]
+    actual_bf16 = ref_cast_to_bf16(
+        KVCacheTensors(actual_quantized, actual_sf, None), layout
+    )
+    expected_bf16 = ref_cast_to_bf16(
+        KVCacheTensors(expected_quantized, expected_sf, None), layout
+    )
+    assert_accuracy(actual_bf16, expected_bf16)
 
 
 def _resolve_impls(impl, impl_ref):
@@ -491,7 +549,7 @@ def test_fused_preallocated_bf16_outputs(case, case_kind):
     assert actual.data_ptr() == out_actual.data_ptr()
     assert expected.data_ptr() == out_expected.data_ptr()
     assert_accuracy(actual, expected)
-    assert torch.equal(_raw(out_actual), _raw(out_expected))
+    assert_accuracy(out_actual, out_expected)
     _assert_unchanged(kwargs, saved)
 
 
@@ -817,10 +875,17 @@ def _run_cache_case(case, impl=None, impl_ref=None):
         assert actual.data_ptr() == out_actual.data_ptr()
         assert expected.data_ptr() == out_expected.data_ptr()
         assert_accuracy(actual, expected)
-        assert torch.equal(_raw(out_actual), _raw(out_expected))
+        assert_accuracy(out_actual, out_expected)
     else:
         assert actual is None and expected is None
-    assert torch.equal(actual_backing, expected_backing)
+    _assert_cache_backing_matches(
+        actual_backing,
+        actual_cache,
+        expected_backing,
+        expected_cache,
+        layout,
+        slots,
+    )
     return make_executor(
         fused_norm_rope_cast_store_kvcache,
         args=(
@@ -1109,7 +1174,14 @@ def test_fused_cache_store_graph_replay(layout, block_size, n):
             **{**kwargs, "out_args": expected_out_args},
             impl="torch_native",
         )
-        assert torch.equal(actual_backing, expected_backing)
+        _assert_cache_backing_matches(
+            actual_backing,
+            actual_cache,
+            expected_backing,
+            expected_cache,
+            layout,
+            slots,
+        )
 
 
 @skip_unless_tilelang_available()
