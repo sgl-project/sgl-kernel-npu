@@ -30,6 +30,7 @@ def _store_ple_verify_windows(
     DST_ROW: tl.constexpr,
     DST_STEP: tl.constexpr,
     INDIRECT: tl.constexpr,
+    SKIP_SLOT_ZERO: tl.constexpr,
     BLOCK: tl.constexpr,
     LOAD: tl.constexpr,
     OUTPUT: tl.constexpr,
@@ -50,6 +51,8 @@ def _store_ple_verify_windows(
             source + (row * CHANNELS + channel) * time + ix, ix < BLOCK * time, other=0
         )
         dest = tl.load(destinations + row).to(tl.int64) if INDIRECT else row
+        # PP padding rows share slot 0. Mask the store, not just the value.
+        write = live & (dest != 0) if SKIP_SLOT_ZERO else live
         for step in tl.static_range(WIDTH):
             positions = (out // STATE) * time + (out % STATE) + step + 1
             values = tl.gather(x, tl.where(live, positions, 0), 0)
@@ -57,11 +60,13 @@ def _store_ple_verify_windows(
             tl.store(
                 cache + dest * DST_ROW + step * DST_STEP + channel * STATE + out,
                 tl.where(keep, values, 0),
-                live,
+                write,
             )
 
 
-def store_verify_windows(source, valid, cache, width, destinations):
+def store_verify_windows(
+    source, valid, cache, width, destinations, *, skip_slot_zero=False
+):
     """Copy the next state after each of four verify tokens into its scratch slot."""
     rows, channels, time = source.shape
     state = time - width
@@ -80,6 +85,7 @@ def store_verify_windows(source, valid, cache, width, destinations):
             cache.stride(0),
             cache.stride(1),
             destinations is not None,
+            destinations is not None and skip_slot_zero,
             block,
             triton.next_power_of_2(block * time),
             triton.next_power_of_2(block * state),

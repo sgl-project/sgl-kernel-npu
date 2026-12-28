@@ -101,3 +101,36 @@ def test_verify_cache_strides():
     slot, step, *inner = cache.stride()
     assert not supported(cache.as_strided(cache.shape, (slot - 1, step, *inner)))
     assert not supported(cache.as_strided(cache.shape, (slot, step - 1, *inner)))
+
+
+@pytest.mark.parametrize("impl", ["auto", "torch_native"])
+@pytest.mark.parametrize(
+    "slots,skip_zero",
+    [
+        pytest.param([3, 0, 2, 0, 0], True, id="pp-mixed"),
+        pytest.param([0, 0, 0], True, id="pp-all-padding"),
+        pytest.param([1, 0, 2], False, id="explicit-zero"),
+        pytest.param(None, True, id="direct-zero"),
+    ],
+)
+def test_verify_reserved_slot_zero(impl, slots, skip_zero):
+    from sgl_kernel_npu.operators.mamba import store_verify_windows
+
+    require_test_impl(store_verify_windows, impl)
+    rows = len(slots) if slots is not None else 3
+    source, valid, cache, width, _ = generate_data((rows, 256), torch.float32, None)
+    destinations = None if slots is None else torch.tensor(slots, dtype=torch.int32)
+    # A nonzero sentinel distinguishes skipped stores from repeated zero writes.
+    expected = cache.clone()
+    for row, slot in enumerate(range(rows) if slots is None else slots):
+        if skip_zero and slots is not None and slot == 0:
+            valid[row * width : (row + 1) * width] = False
+            continue
+        for step in range(width):
+            expected[slot, step] = torch.where(
+                valid[row * width + step], source[row, :, step + 1 : step + 10], 0
+            )
+
+    kwargs = {"skip_slot_zero": True} if skip_zero else {}
+    store_verify_windows(source, valid, cache, width, destinations, impl=impl, **kwargs)
+    assert torch.equal(cache, expected)

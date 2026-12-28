@@ -64,7 +64,7 @@ def can_use_store_verify_windows(source, valid, cache, width, destinations) -> b
 @register_impl(
     OP, "triton", supported_generations={Generation.ARCH22, Generation.ARCH35}
 )
-def _triton_impl(source, valid, cache, width, destinations):
+def _triton_impl(source, valid, cache, width, destinations, *, skip_slot_zero=False):
     global _triton_fn
     if not can_use_store_verify_windows(source, valid, cache, width, destinations):
         raise ValueError(
@@ -76,13 +76,17 @@ def _triton_impl(source, valid, cache, width, destinations):
         )
 
         _triton_fn = store_verify_windows
-    return _triton_fn(source, valid, cache, width, destinations)
+    return _triton_fn(
+        source, valid, cache, width, destinations, skip_slot_zero=skip_slot_zero
+    )
 
 
 @register_impl(
     OP, "torch_native", supported_generations={Generation.ARCH22, Generation.ARCH35}
 )
-def _torch_native_impl(source, valid, cache, width, destinations):
+def _torch_native_impl(
+    source, valid, cache, width, destinations, *, skip_slot_zero=False
+):
     global _torch_native_fn
     if _torch_native_fn is None:
         from ...implementation.torch_native.mamba.store_verify_windows import (
@@ -90,16 +94,24 @@ def _torch_native_impl(source, valid, cache, width, destinations):
         )
 
         _torch_native_fn = store_verify_windows
-    return _torch_native_fn(source, valid, cache, width, destinations)
+    return _torch_native_fn(
+        source, valid, cache, width, destinations, skip_slot_zero=skip_slot_zero
+    )
 
 
 @register_operator(OP)
-def store_verify_windows(source, valid, cache, width, destinations, *, impl="auto"):
+def store_verify_windows(
+    source, valid, cache, width, destinations, *, skip_slot_zero=False, impl="auto"
+):
     """Store four PLE verify windows in place. By default, use Triton.
 
     Read BF16 source [R, C, 13] and a boolean mask of 4R elements. Write
     BF16 or FP32 cache [slots, steps, C, 9] at the first four steps.
     width must be 4. destinations is None or an int32/int64 vector of R
-    distinct in-range cache slots. Invalid steps write zeros. Return None.
+    distinct in-range cache slots. With skip_slot_zero=True, explicit zero
+    indices may repeat and leave slot 0 untouched. Direct writes are unchanged.
+    Invalid steps in written slots write zeros. Return None.
     """
-    return get_impl_by_name(OP, impl)(source, valid, cache, width, destinations)
+    return get_impl_by_name(OP, impl)(
+        source, valid, cache, width, destinations, skip_slot_zero=skip_slot_zero
+    )

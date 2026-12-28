@@ -28,6 +28,7 @@ All tensors must be on the same NPU. The operation updates `cache` in place and 
 | `cache` | BF16 or FP32 `[slots, steps, C, 9]`. At least four steps and contiguous last two axes. Windows must not overlap across slots or steps. Padding is allowed. |
 | `width` | Must be 4. |
 | `destinations` | `None` writes the first R slots. Otherwise supply a contiguous int32 or int64 tensor `[R]` with distinct, in-range slot indices. |
+| `skip_slot_zero` | Keyword only. Defaults to `False`. When enabled, explicit zero indices may repeat and leave slot 0 untouched. Other indices must remain distinct. No effect when `destinations=None`. |
 | `impl` | Keyword only. Defaults to `auto`. |
 
 ## Backends
