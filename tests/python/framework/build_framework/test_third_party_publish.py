@@ -72,6 +72,8 @@ def git_tree(profiles, extra_changed=()):
             return json.dumps(profiles[revision][path]).encode()
         if command == "diff":
             before, after = [arg for arg in args if len(arg) == 40]
+            if before not in profiles or after not in profiles:
+                raise subprocess.CalledProcessError(128, "git")
             old, new = profiles[before], profiles[after]
             changed = {
                 path
@@ -280,6 +282,38 @@ class PublishTargetsTest(unittest.TestCase):
             plan["9.2.0-950-x86_64"],
             "sgl_cann_recipes_infer,sgl_ops_transformer,sgl_ops_transformer_experimental",
         )
+
+    def test_packaging_code_change_republishes_every_unit(self):
+        # The archive name does not change with the packager, so its output
+        # under the old name must not be left in place.
+        for path in (
+            "python/sgl_kernel_npu/build_tools/third_party_package.py",
+            "scripts/third_party_publish.py",
+        ):
+            with self.subTest(path=path):
+                self.extra = {path}
+                plan = self.units()
+                self.assertEqual(set(plan), self.ALL_TARGETS)
+                self.assertEqual(
+                    plan["9.2.0-950-x86_64"],
+                    "sgl_cann_recipes_infer,sgl_ops_transformer,sgl_ops_transformer_experimental",
+                )
+
+    def test_profile_changes_selecting_every_target_stay_filtered(self):
+        # Both CANN versions change, so every target is affected; the recipes
+        # profile did not change and must not be republished.
+        self.profiles[AFTER][OPS_TRANSFORMER]["commit"] = "c" * 40
+        self.profiles[AFTER][OTHER_SDK]["commit"] = "d" * 40
+        plan = self.units()
+        self.assertEqual(set(plan), self.ALL_TARGETS)
+        self.assertEqual(
+            set(plan.values()),
+            {
+                "sgl_ops_transformer,sgl_ops_transformer_experimental",
+                "sgl_ops_transformer",
+            },
+        )
+        self.assertNotIn("sgl_cann_recipes_infer", plan["9.2.0-950-x86_64"])
 
     def test_python_dependency_profiles_are_not_units(self):
         self.profiles[AFTER][PYTHON_DEPS] = {"torch": "2.9.0"}

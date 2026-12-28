@@ -23,10 +23,35 @@ SHARED = {
     "scripts/npu_ci_install_dependency.sh",
     ".github/scripts/release_kernel.sh",
 }
+# Archive names carry only the unit commit, so a change to the code that
+# decides their content has to republish every archive under the same name.
+PUBLISH_SHARED = SHARED | {
+    "python/sgl_kernel_npu/build_tools/third_party_package.py",
+    "scripts/third_party_publish.py",
+}
 
 
 def git(*args):
     return subprocess.check_output(["git", *args])
+
+
+def changed_paths(before, after):
+    return set(
+        map(
+            os.fsdecode,
+            git(
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                before,
+                after,
+                "--",
+            ).split(b"\0"),
+        )
+    )
 
 
 def profiles(ref):
@@ -71,18 +96,7 @@ def affected(names, before, after):
     except subprocess.CalledProcessError:
         print("::warning::Previous revision unavailable. Checking all enabled targets.")
         return names
-    raw = git(
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        "--name-only",
-        "-z",
-        before,
-        after,
-        "--",
-    )
-    changed = set(map(os.fsdecode, raw.split(b"\0")))
+    changed = changed_paths(before, after)
     if SHARED & changed:
         return names
     selected = set()
@@ -179,10 +193,30 @@ def profile_files(ref):
     return files
 
 
-def publication(before, after, available, selected, wanted=""):
+def full_republish_reason(before, after):
+    """Why every unit has to be republished, or None for an ordinary change.
+
+    Only these cases may disable affected-file filtering: a missing history
+    cannot be diffed, and changed packaging or build toolchain code invalidates
+    archives that keep their name. An ordinary profile change keeps the
+    filtering even when it happens to select every target."""
+    if not before or before == "0" * 40:
+        return "the previous revision is unknown"
+    try:
+        changed = changed_paths(before, after)
+    except subprocess.CalledProcessError:
+        return "the previous revision is unavailable"
+    hit = PUBLISH_SHARED & changed
+    if hit:
+        return "the build or packaging toolchain changed: " + ", ".join(sorted(hit))
+    return None
+
+
+def publication(before, after, available, selected, wanted="", reason=None):
     """Units to publish per target: every unit of a changed profile file, or of a
     builder whose build.py changed. Archive names carry only the commit, so any
-    other change to a file has to republish all of its units as well."""
+    other change to a file has to republish all of its units as well. A
+    `reason` from full_republish_reason publishes every unit instead."""
     units = []
     for path, content in profile_files(after).items():
         stem = path.rsplit("/", 1)[1][: -len(".json")]
@@ -191,26 +225,10 @@ def publication(before, after, available, selected, wanted=""):
         for extra in [{}, *content.get("additional_builds", [])]:
             unit = {**content, **extra}
             units.append((path, unit.get("builder", stem), unit))
-    if len(selected) == len(available):
-        # Missing history or a shared toolchain change: republish everything.
+    if reason:
         files, builders = None, None
     else:
-        changed = set(
-            map(
-                os.fsdecode,
-                git(
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-renames",
-                    "--name-only",
-                    "-z",
-                    before,
-                    after,
-                    "--",
-                ).split(b"\0"),
-            )
-        )
+        changed = changed_paths(before, after)
         new_files = profile_files(after)
         old_files = profile_files(before)
         files = {
@@ -224,7 +242,7 @@ def publication(before, after, available, selected, wanted=""):
             if f"third_party/{builder}/build.py" in changed
         }
     plan = {}
-    for name in selected:
+    for name in available if reason else selected:
         sdk, board, _ = name.split("-")
         arch = {"a3": "arch22", "950": "arch35"}[board]
         names = [
@@ -245,8 +263,16 @@ def main():
     before, after = os.getenv("EVENT_BEFORE"), os.getenv("EVENT_AFTER", "")
     cache = os.getenv("CACHE_ENABLED") == "true"
     selected = affected(names, before, after)
+    reason = full_republish_reason(before, after)
+    if reason:
+        print(f"::notice::Republishing every third-party unit because {reason}.")
     publish = publication(
-        before, after, available, selected, os.getenv("PUBLISH_PROFILES", "")
+        before,
+        after,
+        available,
+        selected,
+        os.getenv("PUBLISH_PROFILES", ""),
+        reason,
     )
     rows = []
     for name in names:
