@@ -46,7 +46,7 @@ class KVCache:
         return big_intermediate_tensor
 
 
-def create_cuda_graph(fn: Callable, hook_mode):
+def create_cuda_graph(fn: Callable):
     # warmup
     s = torch.npu.Stream()
     s.wait_stream(torch.npu.current_stream())
@@ -57,12 +57,7 @@ def create_cuda_graph(fn: Callable, hook_mode):
 
     # capture
     g = torch.npu.NPUGraph()
-    ctx = (
-        torch_memory_saver.cuda_graph(g, tag="graph")
-        if hook_mode == "preload"
-        else torch.npu.graph(g)
-    )
-    with ctx:
+    with torch_memory_saver.cuda_graph(g, tag="graph"):
         print("with torch.npu.graph(g) execute fn")
         fn()
 
@@ -82,7 +77,7 @@ def run(hook_mode: str):
         nonlocal static_output
         static_output = cache.execute(static_input)
 
-    g = create_cuda_graph(fn, hook_mode=hook_mode)
+    g = create_cuda_graph(fn)
 
     print("replay #1")
     static_input[...] = 100
@@ -106,14 +101,13 @@ def run(hook_mode: str):
     mem_after_pause_kv_cache = get_and_print_npu_memory("After pause kv_cache")
     assert mem_before_pause - mem_after_pause_kv_cache > 400_000_000
 
-    if hook_mode == "preload":
-        print('call memory_saver.pause("graph")')
-        torch_memory_saver.pause("graph")
-        print("sleep...")
-        time.sleep(1)
+    print('call memory_saver.pause("graph")')
+    torch_memory_saver.pause("graph")
+    print("sleep...")
+    time.sleep(1)
 
-        mem_after_pause_graph = get_and_print_npu_memory("After pause graph")
-        assert mem_after_pause_kv_cache - mem_after_pause_graph > 3_000_000_000
+    mem_after_pause_graph = get_and_print_npu_memory("After pause graph")
+    assert mem_after_pause_kv_cache - mem_after_pause_graph > 3_000_000_000
 
     print("when kv cache is released, we can allocate *other* big tensors")
     other_big_tensor = torch.zeros((2500_000_000,), dtype=torch.uint8, device="npu")
@@ -125,9 +119,8 @@ def run(hook_mode: str):
     print("sleep...")
     time.sleep(1)
 
-    if hook_mode == "preload":
-        print('call memory_saver.resume("graph")')
-        torch_memory_saver.resume("graph")
+    print('call memory_saver.resume("graph")')
+    torch_memory_saver.resume("graph")
     print('call memory_saver.resume("kv_cache")')
     torch_memory_saver.resume("kv_cache")
 

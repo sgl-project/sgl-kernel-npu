@@ -76,8 +76,8 @@ void tms_torch_free(void *ptr, ssize_t ssize, int device, aclrtStream stream) {
             << " ptr=" << ptr << " ssize=" << ssize << " device=" << device
             << " stream=" << stream << std::endl;
 #endif
-  SIMPLE_CHECK(thread_local_config.is_interesting_region(),
-               "only support interesting region");
+  // Graph pools can be destroyed after capture, outside the tagged region.
+  // The allocation metadata already records ownership and the backup policy.
   TorchMemorySaver::instance().free(ptr);
 }
 }
