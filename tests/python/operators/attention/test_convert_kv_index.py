@@ -42,17 +42,24 @@ def generate_data(
         (bsz, seqlen_q, topk_tokens),
         generator=generator,
         dtype=torch.int32,
+        device="cpu",
     )
     if full_context:
         context_lens = torch.full(
             (bsz, seqlen_q),
             max_num_blocks * block_size,
             dtype=torch.int32,
+            device="cpu",
         )
     else:
         # Include rows longer than topk_tokens and shorter than topk_tokens.
         context_lens = torch.randint(
-            0, topk_tokens + 1, (bsz, seqlen_q), generator=generator, dtype=torch.int32
+            0,
+            topk_tokens + 1,
+            (bsz, seqlen_q),
+            generator=generator,
+            dtype=torch.int32,
+            device="cpu",
         )
         context_lens.view(-1)[::2] = topk_tokens + 1
     # Keep physical block ids below the table width so repeated in-place calls
@@ -63,6 +70,7 @@ def generate_data(
         (bsz, max_num_blocks),
         generator=generator,
         dtype=torch.int32,
+        device="cpu",
     )
     return (
         topk_idxs.to("npu"),

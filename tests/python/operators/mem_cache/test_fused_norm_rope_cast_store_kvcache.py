@@ -88,11 +88,14 @@ def _make_inputs(case):
     token_padding = case.get("token_padding", 0)
 
     x_cpu = torch.randn(
-        (n, num_heads, head_dim), generator=generator, dtype=torch.bfloat16
+        (n, num_heads, head_dim),
+        generator=generator,
+        dtype=torch.bfloat16,
+        device="cpu",
     )
     if token_padding:
         assert token_padding >= num_heads * head_dim and token_padding % 16 == 0
-        storage = torch.zeros((n, token_padding), dtype=torch.bfloat16)
+        storage = torch.zeros((n, token_padding), dtype=torch.bfloat16, device="cpu")
         storage[:, : num_heads * head_dim] = x_cpu.reshape(n, -1)
         x = storage.to("npu")[:, : num_heads * head_dim].view(n, num_heads, head_dim)
     else:
@@ -103,9 +106,9 @@ def _make_inputs(case):
 
     norm_args = None
     if case.get("do_norm", False):
-        weight = torch.randn(head_dim, generator=generator, dtype=torch.bfloat16).to(
-            "npu"
-        )
+        weight = torch.randn(
+            head_dim, generator=generator, dtype=torch.bfloat16, device="cpu"
+        ).to("npu")
         norm_args = NormArgs(weight, eps=case.get("eps", 1e-6))
 
     rope_args = None
@@ -114,12 +117,22 @@ def _make_inputs(case):
         max_pos = max(64, n + 8)
         positions_dtype = case.get("positions_dtype", torch.int32)
         positions = (
-            torch.randint(0, max_pos, (n,), generator=generator, dtype=torch.int64)
+            torch.randint(
+                0,
+                max_pos,
+                (n,),
+                generator=generator,
+                dtype=torch.int64,
+                device="cpu",
+            )
             .to(positions_dtype)
             .to("npu")
         )
         cos_sin = torch.randn(
-            (max_pos, rotary_dim), generator=generator, dtype=torch.float32
+            (max_pos, rotary_dim),
+            generator=generator,
+            dtype=torch.float32,
+            device="cpu",
         ).to("npu")
         rope_args = RopeArgs(
             positions=positions,
@@ -149,9 +162,11 @@ def _make_slots(n, num_blocks, block_size, seed, *, all_invalid=False):
     total = num_blocks * block_size
     valid = max(1, n * 3 // 4)
     assert valid <= total
-    chosen = torch.randperm(total, generator=generator)[:valid].to(torch.int32)
-    slots = torch.full((n,), -1, dtype=torch.int32)
-    rows = torch.randperm(n, generator=generator)[:valid]
+    chosen = torch.randperm(total, generator=generator, device="cpu")[:valid].to(
+        torch.int32
+    )
+    slots = torch.full((n,), -1, dtype=torch.int32, device="cpu")
+    rows = torch.randperm(n, generator=generator, device="cpu")[:valid]
     slots[rows] = chosen
     return slots.to("npu")
 
@@ -165,7 +180,9 @@ def _make_guarded_pair(layout, num_blocks, block_size, seed):
     shape = (num_blocks, block_size, 1, layout.bytes_per_token)
     strides = (page_stride, layout.bytes_per_token, layout.bytes_per_token, 1)
     generator = torch.Generator(device="cpu").manual_seed(seed + 700)
-    initial = torch.randint(0, 256, shape, generator=generator, dtype=torch.uint8)
+    initial = torch.randint(
+        0, 256, shape, generator=generator, dtype=torch.uint8, device="cpu"
+    )
     initial_npu = initial.to("npu")
 
     def make():

@@ -67,7 +67,7 @@ def fused_norm_rope_cast_store_kvcache_ref(
             raise ValueError("norm weight must be on x.device")
         if norm_args.eps <= 0:
             raise ValueError("norm eps must be positive")
-        work_3d = rms_norm(x_3d, norm_args.weight, norm_args.eps)
+        work_3d = rms_norm(x_3d, norm_args.weight, norm_args.eps)[0]
     else:
         work_3d = x_3d.clone()
 

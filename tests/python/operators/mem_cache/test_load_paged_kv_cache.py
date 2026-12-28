@@ -60,7 +60,7 @@ def _make_guarded_cache(layout, num_blocks, block_size, source):
     cache = backing.as_strided(shape, strides, storage_offset)
     generator = torch.Generator(device="cpu").manual_seed(2026 + block_size)
     random_bytes = torch.randint(
-        0, 256, shape, generator=generator, dtype=torch.uint8
+        0, 256, shape, generator=generator, dtype=torch.uint8, device="cpu"
     ).to("npu")
     cache.copy_(random_bytes)
     slots = torch.arange(num_blocks * block_size, dtype=torch.int32, device="npu")
@@ -71,12 +71,13 @@ def _make_guarded_cache(layout, num_blocks, block_size, source):
 def _make_segments_cpu(num_blocks, block_size, total_k, pattern, seed):
     generator = torch.Generator(device="cpu").manual_seed(seed)
     if pattern == "empty":
-        return torch.empty((0, 4), dtype=torch.int32)
+        return torch.empty((0, 4), dtype=torch.int32, device="cpu")
     if pattern == "partial":
         assert total_k == 12 and block_size >= 6 and num_blocks >= 3
         return torch.tensor(
             [[0, 2, 6, 1], [2, 0, 3, 7]],
             dtype=torch.int32,
+            device="cpu",
         )
     if pattern == "merged":
         assert num_blocks >= 12 and total_k >= 4 * block_size + 1
@@ -101,7 +102,7 @@ def _make_segments_cpu(num_blocks, block_size, total_k, pattern, seed):
         assert dst_offset == total_k
         # Unordered final segments exercise the non-sequential fallback.
         segments[-4:] = reversed(segments[-4:])
-        return torch.tensor(segments, dtype=torch.int32)
+        return torch.tensor(segments, dtype=torch.int32, device="cpu")
     if pattern == "aligned":
         segments = []
         dst_offset = 0
@@ -112,7 +113,7 @@ def _make_segments_cpu(num_blocks, block_size, total_k, pattern, seed):
             segments.append((src_block_id, 0, length, dst_offset))
             dst_offset += length
             block_id += 3
-        return torch.tensor(segments, dtype=torch.int32)
+        return torch.tensor(segments, dtype=torch.int32, device="cpu")
     if pattern == "short":
         ranges = []
         remaining = total_k
@@ -151,13 +152,15 @@ def _make_segments_cpu(num_blocks, block_size, total_k, pattern, seed):
             segments.append((src_block_id, src_begin, src_end, dst_offset))
             dst_offset += src_end - src_begin
         assert dst_offset == total_k
-        return torch.tensor(segments, dtype=torch.int32)
+        return torch.tensor(segments, dtype=torch.int32, device="cpu")
     raise AssertionError(pattern)
 
 
 def _expected_rows(source_cpu, block_size, segments_cpu, total_k):
-    expected = torch.zeros((total_k, source_cpu.shape[1]), dtype=torch.bfloat16)
-    covered = torch.zeros(total_k, dtype=torch.bool)
+    expected = torch.zeros(
+        (total_k, source_cpu.shape[1]), dtype=torch.bfloat16, device="cpu"
+    )
+    covered = torch.zeros(total_k, dtype=torch.bool, device="cpu")
     for src_block, begin, end, dst in segments_cpu.tolist():
         length = end - begin
         if length == 0:
@@ -179,6 +182,7 @@ def make_load_case(layout, block_size, total_k, pattern, seed=0):
         (num_blocks * block_size, layout.num_elements),
         generator=generator,
         dtype=torch.bfloat16,
+        device="cpu",
     )
     cache, backing = _make_guarded_cache(
         layout, num_blocks, block_size, source_cpu.to("npu")
@@ -433,6 +437,7 @@ def test_load_paged_kv_cache_graph_replay(layout, block_size, total_k):
             (cache.shape[0] * block_size, layout.num_elements),
             generator=generator,
             dtype=torch.bfloat16,
+            device="cpu",
         ).to("npu")
         slots = torch.arange(
             cache.shape[0] * block_size, dtype=torch.int32, device="npu"

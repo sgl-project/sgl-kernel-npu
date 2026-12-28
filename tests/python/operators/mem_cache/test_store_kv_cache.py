@@ -38,18 +38,20 @@ perf_shape = [
 def _slots_for_scenario(block_size, n, scenario, seed):
     generator = torch.Generator(device="cpu").manual_seed(seed)
     if scenario == "empty":
-        return torch.empty(0, dtype=torch.int32), 2
+        return torch.empty(0, dtype=torch.int32, device="cpu"), 2
     if scenario == "decode":
         assert n == 1
-        return torch.tensor([block_size + 3], dtype=torch.int32), 3
+        return torch.tensor([block_size + 3], dtype=torch.int32, device="cpu"), 3
     if scenario == "contiguous":
         num_blocks = (n + block_size - 1) // block_size + 2
-        return torch.arange(n, dtype=torch.int32), num_blocks
+        return torch.arange(n, dtype=torch.int32, device="cpu"), num_blocks
     if scenario == "paged":
         blocks_needed = (n + block_size - 1) // block_size
         num_blocks = blocks_needed + 2
-        pages = torch.randperm(num_blocks, generator=generator)[:blocks_needed]
-        positions = torch.arange(n, dtype=torch.int64)
+        pages = torch.randperm(num_blocks, generator=generator, device="cpu")[
+            :blocks_needed
+        ]
+        positions = torch.arange(n, dtype=torch.int64, device="cpu")
         slots = (
             pages[positions // block_size] * block_size + positions % block_size
         ).to(torch.int32)
@@ -60,29 +62,33 @@ def _slots_for_scenario(block_size, n, scenario, seed):
         total_slots = num_blocks * block_size
         chosen = torch.cat(
             (
-                torch.tensor([0], dtype=torch.int32),
+                torch.tensor([0], dtype=torch.int32, device="cpu"),
                 (
-                    torch.randperm(total_slots - 1, generator=generator)[: real - 1] + 1
+                    torch.randperm(total_slots - 1, generator=generator, device="cpu")[
+                        : real - 1
+                    ]
+                    + 1
                 ).to(torch.int32),
             )
         )
-        chosen = chosen[torch.randperm(real, generator=generator)]
-        slots = torch.full((n,), -1, dtype=torch.int32)
-        rows = torch.randperm(n, generator=generator)[:real]
+        chosen = chosen[torch.randperm(real, generator=generator, device="cpu")]
+        slots = torch.full((n,), -1, dtype=torch.int32, device="cpu")
+        rows = torch.randperm(n, generator=generator, device="cpu")[:real]
         slots[rows] = chosen
         return slots, num_blocks
     raise AssertionError(scenario)
 
 
 def _swa_case(block_size, n, cp, seed):
-    generator = torch.Generator(device="cpu").manual_seed(seed)
     if n == 0:
         lengths = [0, 0]
     else:
         assert n >= 18
         lengths = [0, 1, 17, 0, n - 18, 0]
-    boundaries = torch.tensor([0, *lengths], dtype=torch.int32).cumsum(0)
-    slots = torch.full((n,), -1, dtype=torch.int32)
+    boundaries = torch.tensor([0, *lengths], dtype=torch.int32, device="cpu").cumsum(
+        0, dtype=torch.int32
+    )
+    slots = torch.full((n,), -1, dtype=torch.int32, device="cpu")
     begin = 0
     for seq, length in enumerate(lengths):
         keep = min(length, block_size)
@@ -94,7 +100,9 @@ def _swa_case(block_size, n, cp, seed):
     if not cp:
         return slots, num_blocks, boundaries, None, n
     physical_rows = n * 2 + 3
-    row_mapping = (torch.arange(n, dtype=torch.int32) * 2 + 1).contiguous()
+    row_mapping = (
+        torch.arange(n, dtype=torch.int32, device="cpu") * 2 + 1
+    ).contiguous()
     return slots, num_blocks, boundaries, row_mapping, physical_rows
 
 
@@ -114,7 +122,9 @@ def make_store_case(layout, block_size, n, scenario, kv_ndim, seed=0):
 
     generator = torch.Generator(device="cpu").manual_seed(seed + 101)
     logical_shape = (n, 1, layout.num_elements)
-    logical = torch.randn(logical_shape, generator=generator, dtype=torch.bfloat16)
+    logical = torch.randn(
+        logical_shape, generator=generator, dtype=torch.bfloat16, device="cpu"
+    )
     if scenario == "swa_cp":
         physical = torch.full(
             (kv_rows, 1, layout.num_elements),
@@ -128,7 +138,7 @@ def make_store_case(layout, block_size, n, scenario, kv_ndim, seed=0):
         physical = torch.empty(
             (kv_rows, 1, layout.num_elements), dtype=torch.bfloat16, device="npu"
         )
-        physical.copy_(logical)
+        physical.copy_(logical.to("npu"))
         kv = physical
     if kv_ndim == 2:
         kv = kv[:, 0]
@@ -273,7 +283,10 @@ def test_store_kv_cache_preserves_guard_bytes(layout, block_size):
     ref_cache = ref_backing.as_strided(shape, strides, storage_offset)
     generator = torch.Generator(device="cpu").manual_seed(41)
     kv = torch.randn(
-        (n, layout.num_elements), generator=generator, dtype=torch.bfloat16
+        (n, layout.num_elements),
+        generator=generator,
+        dtype=torch.bfloat16,
+        device="cpu",
     ).to("npu")
     slots = slots_cpu.to("npu")
     impl, _ = get_test_impls()
