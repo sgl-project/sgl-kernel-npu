@@ -31,7 +31,6 @@ def selective_state_update(
     disable_state_update=False,
     intermediate_states_buffer=None,
     cache_steps=None,
-    retrieve_parent_token=None,
     intermediate_state_indices=None,
 ):
     _, nheads, dim, dstate = state.shape

@@ -101,7 +101,6 @@ def _torch_native_impl(
     disable_state_update=False,
     intermediate_states_buffer=None,
     cache_steps=None,
-    retrieve_parent_token=None,
     intermediate_state_indices=None,
 ):
     global _torch_native_fn
@@ -128,7 +127,6 @@ def _torch_native_impl(
         disable_state_update=disable_state_update,
         intermediate_states_buffer=intermediate_states_buffer,
         cache_steps=cache_steps,
-        retrieve_parent_token=retrieve_parent_token,
         intermediate_state_indices=intermediate_state_indices,
     )
 

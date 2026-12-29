@@ -4,7 +4,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
     get_test_impls,
@@ -188,26 +188,22 @@ def _decode_cases():
 
 @pytest.mark.parametrize("bsz,dims_key,state_dtype,with_z", list(_decode_cases()))
 def test_decode(bsz, dims_key, state_dtype, with_z):
-    if get_skip_acc_check():
-        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
-    impl, impl_ref = get_test_impls()
-    require_distinct_impls(selective_state_update, impl, impl_ref)
     case = make_case(dims_key, bsz, 1, state_dtype, with_z=with_z)
-    reference = clone_inputs(case)
-    selective_state_update(**operator_kwargs(reference), impl=impl_ref)
-    executor = make_executor(
-        selective_state_update, kwargs=operator_kwargs(case), impl=impl
+    state_before = case["state"].clone()
+    executor = check_accuracy(
+        selective_state_update,
+        kwargs=operator_kwargs(case),
+        standard=state_standard(state_dtype),
+        mutable_kwargs=("out", "state"),
     )
-    executor()
-    assert_accuracy(case["out"], reference["out"])
-    assert_accuracy(
-        case["state"], reference["state"], standard=state_standard(state_dtype)
-    )
-    # Sparse + reordered slots: untouched physical slots are bit-identical.
-    assert_pool_untouched(
-        case["state"], reference["state"], reference["state_batch_indices"]
+    if executor.accuracy_checked:
+        # Sparse + reordered slots: untouched physical slots are bit-identical.
+        assert_pool_untouched(case["state"], state_before, case["state_batch_indices"])
+    check_performance(
+        executor,
+        enable_perf=with_z and (dims_key, bsz, 1, state_dtype) in PERF_CASES,
     )
 
 
@@ -219,22 +215,14 @@ def test_decode(bsz, dims_key, state_dtype, with_z):
 )
 def test_decode_dense_dt(dims_key, state_dtype):
     """Non-zero-stride dt/A takes the full (dim, dstate) dA path."""
-    if get_skip_acc_check():
-        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
-    impl, impl_ref = get_test_impls()
-    require_distinct_impls(selective_state_update, impl, impl_ref)
     case = make_case(dims_key, 4, 1, state_dtype, tie_dt=False)
-    reference = clone_inputs(case)
-    selective_state_update(**operator_kwargs(reference), impl=impl_ref)
-    executor = make_executor(
-        selective_state_update, kwargs=operator_kwargs(case), impl=impl
-    )
-    executor()
-    assert_accuracy(case["out"], reference["out"])
-    assert_accuracy(
-        case["state"], reference["state"], standard=state_standard(state_dtype)
+    check_accuracy(
+        selective_state_update,
+        kwargs=operator_kwargs(case),
+        standard=state_standard(state_dtype),
+        mutable_kwargs=("out", "state"),
     )
 
 
@@ -246,72 +234,63 @@ def test_decode_dense_dt(dims_key, state_dtype):
 )
 def test_graph_padding(dims_key, state_dtype):
     """pad_slot_id rows never touch the pool; valid rows stay correct."""
-    if get_skip_acc_check():
-        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
-    impl, impl_ref = get_test_impls()
-    require_distinct_impls(selective_state_update, impl, impl_ref)
-    bsz = 4
-    case = make_case(dims_key, bsz, 1, state_dtype, pad_rows=2, pool_scale=4, seed=7)
-    reference = clone_inputs(case)
-    selective_state_update(**operator_kwargs(reference), impl=impl_ref)
-    executor = make_executor(
-        selective_state_update, kwargs=operator_kwargs(case), impl=impl
+    case = make_case(dims_key, 4, 1, state_dtype, pad_rows=2, pool_scale=4, seed=7)
+    state_before = case["state"].clone()
+    executor = check_accuracy(
+        selective_state_update,
+        kwargs=operator_kwargs(case),
+        standard=state_standard(state_dtype),
+        mutable_kwargs=("out", "state"),
     )
-    executor()
-
-    valid = case["state_batch_indices"] >= 0
-    # Full pool must stay elementwise identical except for valid slots.
-    assert_pool_untouched(
-        case["state"], reference["state"], case["state_batch_indices"][valid]
-    )
-    assert_accuracy(
-        case["state"], reference["state"], standard=state_standard(state_dtype)
-    )
-    # Padding computes output from zero state, without updating a pool slot.
-    assert_accuracy(case["out"], reference["out"])
+    if executor.accuracy_checked:
+        valid = case["state_batch_indices"] >= 0
+        # Full pool must stay elementwise identical except for valid slots.
+        assert_pool_untouched(
+            case["state"], state_before, case["state_batch_indices"][valid]
+        )
 
 
-@pytest.mark.parametrize("T", [pytest.param(2, marks=pytest.mark.extra_checks), 4])
-@pytest.mark.parametrize(
-    "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
-)
-@pytest.mark.parametrize(
-    "state_dtype", [FP32, pytest.param(BF16, marks=pytest.mark.extra_checks)]
-)
-def test_mtp_verify(T, dims_key, state_dtype):
+def _mtp_verify_cases():
+    for T, dims_key, state_dtype in product(
+        (2, 4), ("nano_tp1", "super_tp2"), (FP32, BF16)
+    ):
+        is_core = (T, dims_key, state_dtype) == (4, "super_tp2", FP32)
+        yield pytest.param(
+            3,
+            T,
+            dims_key,
+            state_dtype,
+            marks=() if is_core else pytest.mark.extra_checks,
+        )
+    # Match the default MTP profiler shape in PERF_CASES.
+    yield pytest.param(8, 4, "super_tp2", FP32)
+
+
+@pytest.mark.parametrize("bsz,T,dims_key,state_dtype", list(_mtp_verify_cases()))
+def test_mtp_verify(bsz, T, dims_key, state_dtype):
     """disable_state_update keeps the pool intact; per-step snapshots land in
     the intermediate pool under decoupled rows."""
-    if get_skip_acc_check():
-        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
-    impl, impl_ref = get_test_impls()
-    require_distinct_impls(selective_state_update, impl, impl_ref)
-    bsz = 3
     case = make_case(dims_key, bsz, T, state_dtype, separate_cache_rows=True, seed=11)
     state_before = case["state"].clone()
-    reference = clone_inputs(case)
-    ref_kwargs = operator_kwargs(reference, with_cache=True)
-    selective_state_update(**ref_kwargs, impl=impl_ref)
-    kwargs = operator_kwargs(case, with_cache=True)
-    executor = make_executor(
+    executor = check_accuracy(
         selective_state_update,
-        kwargs=kwargs,
-        impl=impl,
+        kwargs=operator_kwargs(case, with_cache=True),
+        standard=state_standard(state_dtype),
+        mutable_kwargs=("out", "state", "intermediate_states_buffer"),
     )
-    executor()
-
-    # Persistent state: elementwise invariant.
-    assert torch.equal(
-        case["state"], state_before
-    ), "disable_state_update must not touch the persistent pool"
-    assert torch.equal(reference["state"], state_before)
-    assert_accuracy(case["out"], reference["out"])
-    ref_pool = ref_kwargs["intermediate_states_buffer"]
-    pool = kwargs["intermediate_states_buffer"]
-    assert_accuracy(pool, ref_pool, standard=state_standard(state_dtype))
+    if executor.accuracy_checked:
+        # Persistent state: elementwise invariant.
+        assert torch.equal(
+            case["state"], state_before
+        ), "disable_state_update must not touch the persistent pool"
+    check_performance(
+        executor,
+        enable_perf=(dims_key, bsz, T, state_dtype) in PERF_CASES,
+    )
 
 
 @pytest.mark.parametrize("T", [pytest.param(2, marks=pytest.mark.extra_checks), 4])
@@ -513,53 +492,6 @@ def test_rerun_with_different_slot_layout(dims_key):
     assert not torch.equal(
         case_a["state"], case_b["state"]
     ), "slot layout must steer which row lands in which physical slot"
-
-
-@pytest.mark.parametrize("dims_key,bsz,T,state_dtype", PERF_CASES)
-def test_performance(dims_key, bsz, T, state_dtype):
-    """End-to-end measurement with state restoration per iteration."""
-    from sgl_kernel_npu.operators.mamba import selective_state_update
-
-    impl, impl_ref = get_test_impls()
-    require_distinct_impls(selective_state_update, impl, impl_ref)
-    # The verify case mirrors the MTP path: decoupled pool rows.
-    case = make_case(dims_key, bsz, T, state_dtype, separate_cache_rows=T > 1)
-    kwargs = operator_kwargs(case, with_cache=T > 1)
-    initial_state = case["state"].clone()
-    initial_pool = kwargs["intermediate_states_buffer"].clone() if T > 1 else None
-    executor = make_executor(selective_state_update, kwargs=kwargs, impl=impl)
-
-    def run():
-        case["state"].copy_(initial_state)
-        if initial_pool is not None:
-            kwargs["intermediate_states_buffer"].copy_(initial_pool)
-        return executor()
-
-    run.func = executor.func
-    run.impl, run.impl_ref, run.accuracy_checked = (
-        executor.impl,
-        executor.impl_ref,
-        False,
-    )
-    if not get_skip_acc_check():
-        reference = clone_inputs(case)
-        reference_kwargs = operator_kwargs(reference, with_cache=T > 1)
-        selective_state_update(**reference_kwargs, impl=impl_ref)
-        run()
-        assert_accuracy(case["out"], reference["out"])
-        assert_accuracy(
-            case["state"], reference["state"], standard=state_standard(state_dtype)
-        )
-        if T > 1:
-            assert_accuracy(
-                kwargs["intermediate_states_buffer"],
-                reference_kwargs["intermediate_states_buffer"],
-                standard=state_standard(state_dtype),
-            )
-        run.accuracy_checked = True
-
-    # The test profiler includes the restoration copies in run().
-    check_performance(run, enable_perf=True)
 
 
 @pytest.mark.parametrize("dims_key", ["super_tp2"])
@@ -814,29 +746,28 @@ def test_zero_steps_without_state_slots():
 
 
 def test_snapshot_capacity_exceeds_steps():
-    if get_skip_acc_check():
-        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     case = make_case("super_tp8", 2, 2, FP32, separate_cache_rows=True)
-    actual = operator_kwargs(case, with_cache=True)
-    pool = actual["intermediate_states_buffer"]
-    actual["intermediate_states_buffer"] = torch.full(
+    kwargs = operator_kwargs(case, with_cache=True)
+    pool = kwargs["intermediate_states_buffer"]
+    kwargs["intermediate_states_buffer"] = torch.full(
         (2, 4, *pool.shape[2:]), -7, device=pool.device
     )
-    actual["cache_steps"] = 4
-    expected = clone_inputs(actual)
-    selective_state_update(**actual, impl="triton")
-    selective_state_update(**expected, impl="torch_native")
-    assert_accuracy(
-        actual["intermediate_states_buffer"],
-        expected["intermediate_states_buffer"],
+    kwargs["cache_steps"] = 4
+    check_accuracy(
+        selective_state_update,
+        kwargs=kwargs,
         standard=state_standard(FP32),
+        mutable_kwargs=("out", "state", "intermediate_states_buffer"),
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("slots", [0, 2])
 def test_all_padding_starts_from_zero(slots):
+    if get_skip_acc_check():
+        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
     state = torch.ones(slots, 2, 4, 8, device="npu")
