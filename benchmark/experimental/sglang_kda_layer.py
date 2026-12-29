@@ -167,7 +167,7 @@ def unpack_state(cache, bits):
 
 
 @torch.no_grad()
-def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=False, dither=False, token_ids=None):
+def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=False, dither=False, token_ids=None, graph_refs=False):
     model, norm, hidden, eps, kimi = load_layer(root, count, token_ids)
     h = model.attn.num_v_heads
     cache = LayerCache(h)
@@ -215,12 +215,23 @@ def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=Fals
         cache.temporal.zero_()
         if bits:
             cache.kda_decode_residual.zero_()
+        if graph_refs:
+            ref_graph = torch.npu.NPUGraph()
+            with torch.npu.graph(ref_graph, stream=torch.npu.current_stream(), auto_dispatch_capture=True):
+                ref = reference(model, norm, buf, batch, hist, state, eps, kimi)
+                fp_out = reference(model, norm, buf, batch, fp_hist, fp_state, eps, kimi)
+            for tensor in (hist, state, fp_hist, fp_state):
+                tensor.zero_()
         for step in range(count):
             buf.copy_(hidden[step:step + 1])
-            ref = reference(model, norm, buf, batch, hist, state, eps, kimi)
+            if graph_refs:
+                ref_graph.replay()
+            else:
+                ref = reference(model, norm, buf, batch, hist, state, eps, kimi)
             graph.replay()
             if drift_interval:
-                fp_out = reference(model, norm, buf, batch, fp_hist, fp_state, eps, kimi)
+                if not graph_refs:
+                    fp_out = reference(model, norm, buf, batch, fp_hist, fp_state, eps, kimi)
                 if (step + 1) % drift_interval and step + 1 not in (1, 32, 128, count):
                     continue
             actual = out.cpu().double()
@@ -286,6 +297,7 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--prompts", type=Path, help="Replay the first token-ID array from a service benchmark JSON")
     parser.add_argument("--count", type=int, default=8)
+    parser.add_argument("--graph-refs", action="store_true", help="Replay both split references in a second graph")
     parser.add_argument("--drift-interval", type=int, default=0,
                         help="Track FP32-state reference at this interval, skipping graph timing")
     parser.add_argument("--fp32-cache", action="store_true",
@@ -298,6 +310,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if sum((args.fp16_cache, args.fp32_cache, args.dither, bool(args.residual_bits), args.compare_caches)) > 1:
         parser.error("choose one cache mode")
+    if args.graph_refs and not args.drift_interval:
+        parser.error("--graph-refs requires --drift-interval")
     if args.compare_caches and args.drift_interval:
         parser.error("--compare-caches is a timing pass")
     if args.fp32_cache and not args.drift_interval:
@@ -318,4 +332,4 @@ if __name__ == "__main__":
                 run(args.root, args.count, token_ids=ids, **params)
         else:
             run(args.root, args.count, args.drift_interval, args.fp32_cache, args.residual_bits,
-                args.fp16_cache, args.dither, ids)
+                args.fp16_cache, args.dither, ids, args.graph_refs)

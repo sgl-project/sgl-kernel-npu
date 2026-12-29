@@ -1,0 +1,56 @@
+Python 3.12.16
+safetensors        0.8.0
+torch              2.10.0
+torch_npu          2.10.0.post4
+triton_ascend      3.6.0.post4
+2026-10-23T10:55:39+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+cann-9.2.2
+| npu-smi 25.6.rc3.1                               Version: 25.6.rc3.1                                             |
+68719476736
+Kimi-K3-w4a8
+1366G	total
+7430bb3fb1f9cf4eb17f76cb0641a9baf70da7b6052bc661b6b10ba8c111930d  config.json
+47bea02aa01d91af1967d3905493a5c922a2f28a82498ca8f07bc086e53ae567  quant_model_weights.safetensors.index.json
+GLM-5.3-Flash-w8a8
+309G	total
+33e63ec7fe607658be712bd6dd3c16c6549960d8e7f0483d34b939881b55f943  config.json
+d08dc4b74f24ab912a7c7fd66c3c4172fb752b7044377e8e48e9c5ff089ff9ad  quant_model_weights.safetensors.index.json
+cd14299f6dc7eae7b8f99511d6374cede1e8d65972ec03d1f31d97e7e3a1de3e  benchmark/experimental/build_dsk_cube.sh
+171c68f09b52ed10f19d4cefd2624c4bcdd41b8ce18f0c98b599a64f1db0156b  benchmark/experimental/bench_dsk_cube.py
+33412e1edd647f285f0a3279b0eed672d7a241005856e2bb2bd14e68b3551a77  benchmark/experimental/dsk_cube128.cce
+0a76e36169bb61c0262a759055abe64845fd885b4253917481f05cf38a292f2b  benchmark/experimental/sglang_cce_plugin/sgl_cce_kda.py
+001946976dd79ecde699e3d44c8198250aeb107089b7392790744d3ced2fb8eb  benchmark/experimental/sglang_kda_layer.py
+daf3d0f37ec4c0af64beffe19d42e73d6213145c56da8da058e2353a30220216  benchmark/experimental/kda_text_probe.py
+18306d2e904215c870a2cb97c984f526f4523f5a92701b714be05c055e1c3e7d  benchmark/experimental/bench_kda_residual.py
+2e4fd556bb04c5eecd06bd6564790a1d8a37f8a0212aef7779b6db9268edbe9c  benchmark/build_cce_verify.sh
+8f03ac0c97e09e6ff9806be7426cf940bdbf06d10b99b604b4f0e2978a7ed4a2  csrc/cce/fused_kda/op_kernel/fused_kda.cce
+d3aeb637af6d74ac705ef1f3d89af936359825147a20569de020acb4d13aca15  csrc/cce/fused_kda/op_kernel/kda_phase.h
+42c9a5277a7d3c1287cbe47bdf98ad45ad69725a90acea5c6d605c64bbc14925  tests/python/sgl_kernel_npu/test_kda_residual.py
+32312a88877547f57137ba779be667b18b49be8785db39cc598a67b0efb5e287  tiles/vmini128/mix.so
+613d58676c3b2f831d427d600ec17f056e25b870b5d45057d5cfeefeb41f53de  tiles/vmini256/mix.so
+0f9fa148bcedf2f88c94f27f56f10aac4137c3014bdf740bedfdd0218f587a6b  tiles/vsingle/mix.so
+2a07696e0ce51624b54a60d33ad9b92c005bba745cffcfce7da0a072e5b0a8ab  tiles/vtall144/mix.so
+a8cad2f082a3f9a8a4e2663149582990412003d3ec9c47315a7f42da77f8530d  tiles/vtall160/mix.so
+c60825622d39c58e4840b2a5bb1cfd6a480615cd1b1d20427a9a1fff86fa11a2  tiles/vtall176/mix.so
+956923a3dfd28f2fa0041acb4a609dc7c211a40d2dfc1e6583b499c1b7794ad4  tiles/vtall208/mix.so
+e69f134db4371c41833e108236b964da6ad6e3aa927eb864bb4f03f748ff4ba2  tiles/vtall240/mix.so
+3b68900964639662540cb367fa2127229fbd76b60cfc66341dce47f8faf59a8a  tiles/vtile112/mix.so
+a151b2afdaa3f4d954cd173a39d07cdeb24574d62908d88e629945248aab1289  tiles/vtile80/mix.so
+9fc54b3195c9c0680df9515af37f302f25d7074ce39bc8f536b291f62f715be0  tiles/vtile96/mix.so
+f0d4eda056d89cb8f9f8fe0e3580c71394e0c65dba4cc27c40d90e72f2c6f1c7  tiles/vzip1024/mix.so
+e56490389f0d9a3ff459caf0e28c8343519fac1cdae47dfd226d2cdb5f9b2944  tiles/vzip128/mix.so
+48cceaf41061e3e13f69525be6b24998573764ceac5191a22f87e52f05cd1b5f  tiles/vzip256/mix.so
+3b5804d119dbcf9e1f8a047b370c51dc57b7dc514b6ea5537263ceefc3af0546  tiles/vzip384/mix.so
+745c8f9e432b59a3857a43f93438fac5fee20ce4bd0f205d1fdc5e1325776968  tiles/vzip512/mix.so
+6bbebb6e78ffba5d2583d051c92fd6563a11ff50523a323b62aced0555f2eac6  tiles/vzip640/mix.so
+0e32e09090d94b106bf0f7d56e4bacb5e42224fe96a7fca61cc59c35cdb39280  tiles/vzip768/mix.so
+3a7009179ec4aa81e0b94395a29ffa44611dfdcb84e0161553e3b6c3792462e0  tiles/vzip896/mix.so
+ff18dccdc282609e20963c928d0814f3a1d9d5791eeaac0a00cc318138eec50a  old/fused_kda.o
+5921eb3240f38b07eb509570e634a76ef6b3f43d80e645afd714bae2205b19bf  final/fused_kda.o
+5ff12513d1dda9494239beade4d45db0a50ba0498735d8e38cfadbde3656246f  stock/fused_kda.o
+b678f81aab0b2b3e2e358c72d4e2b7d2edaf26b658ce4a74f0316143f73fa5b3  control/fused_kda.o
+9fa885b232e9e4d3ed381f95cc365d0b0adef5762b89b53764a7bdf277d096c6  prompt_GLM-5.3-Flash-w8a8.json
+7962bcf6a79c06023e453969cf7ba7df7bd8df41371e70170c89d35910d3d45c  prompt_Kimi-K3-w4a8.json
+3677c2cfe69536379f089b2f2c5ded2f8d753cf168164d1b156d977984d0b7a3  long_GLM-5.3-Flash-w8a8.json
+15eea7512835ae3fcc2f6e2704e5bbcc599553d0cd4793ac23cf446093999165  long_Kimi-K3-w4a8.json

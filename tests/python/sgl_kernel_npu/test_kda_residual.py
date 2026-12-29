@@ -60,8 +60,26 @@ def test_trajectory(mode):
             torch.testing.assert_close(kw["conv_state"].cpu(), ref_args["conv_state"].cpu(), atol=0, rtol=0)
             # Compare every recovered value to the exact input of the writeback.
             tol = 0.008 if mode == "dither" else (0.0005 if mode == "fp16" else 2.0 ** (-8 - bits))
+            if bits == 4 and os.getenv("KDA_PHASE_R4") == "1":
+                tol *= 2
             torch.testing.assert_close(decode(kw, bits), ref_args["state"].cpu(), atol=1e-6, rtol=tol)
-            if bits == 4:
+            if bits == 4 and os.getenv("KDA_PHASE_R4") == "1":
+                # The phase can choose either adjacent grid point. One threshold
+                # must explain every K row and both V halves of each lane.
+                raw = ref_args["state"].cpu().view(torch.int32)
+                actual = decode(kw, bits).view(torch.int32)
+                floor = raw & ~0xfff
+                assert torch.all((actual == floor) | (actual == floor + 4096))
+                rem = raw & 0xfff
+                def lanes(t):
+                    return t.view(*t.shape[:2], 2, 64, 128).transpose(2, 3).flatten(-2)
+                up = lanes(torch.where(actual != floor, 4096 - rem, 0)).amax(-1)
+                down = lanes(torch.where(actual == floor, 4095 - rem, 4095)).amin(-1)
+                assert torch.all(up <= down)
+                expected_main = (actual + 0x8000) & ~0xffff
+                torch.testing.assert_close(kw["state"].cpu().float().view(torch.int32),
+                                           expected_main, atol=0, rtol=0)
+            elif bits == 4:
                 # Check all bits, including ties and carries into the BF16 base.
                 raw = ref_args["state"].cpu().view(torch.int32)
                 bias = 0x800 if os.getenv("KDA_FAST_R4") == "1" else 0x7ff + ((raw >> 12) & 1)
@@ -80,3 +98,40 @@ def test_invalid(bad):
     kw["residual"] = torch.zeros(3, 1, 4095 if bad == "shape" else 4096, device="npu", dtype=torch.uint8)
     with pytest.raises(RuntimeError):
         fused_kda(**kw, dither=bad == "both")
+
+
+@pytest.mark.parametrize("dtype", (torch.int32, torch.int64))
+def test_r4_bank_reuse(dtype):
+    # >5 waves on 64 AIVs. A single request fits entirely in one wave.
+    batch, heads = 7, 49
+    _, kw = case(batch, heads, 1, True, True, -5.)
+    kw["indices"] = kw["indices"].to(dtype)
+    kw["residual"] = torch.zeros(batch + 2, heads, 8192, device="npu", dtype=torch.uint8)
+    keys = ("conv_state", "state", "residual")
+    baseline = {k: kw[k].clone() for k in keys}
+    ref = {k: v.clone() for k, v in baseline.items()}
+    stream = torch.npu.Stream()
+    torch.npu.synchronize()
+    with torch.npu.stream(stream):
+        fused_kda(**kw)
+        graph = torch.npu.NPUGraph()
+        with torch.npu.graph(graph, stream=stream, auto_dispatch_capture=True):
+            out = fused_kda(**kw)
+        for k in keys:
+            kw[k].copy_(baseline[k])
+        for step in range(5):
+            ids = torch.arange(batch, dtype=dtype).roll(step)
+            ids[step] = -1
+            kw["indices"].copy_(ids)
+            kw["qkv"].neg_()
+            graph.replay()
+            singles = []
+            for i in range(batch):
+                args = dict(kw, **ref)
+                for k in ("indices", "qkv", "a", "beta", "z"):
+                    args[k] = kw[k][i:i + 1]
+                singles.append(fused_kda(**args))
+            stream.synchronize()
+            torch.testing.assert_close(out.cpu(), torch.cat(singles).cpu(), atol=0, rtol=0)
+            for k in keys:
+                torch.testing.assert_close(kw[k].cpu(), ref[k].cpu(), atol=0, rtol=0)

@@ -107,8 +107,8 @@ def bench(length, launch, stream, writer, path=None):
     torch.testing.assert_close(actual, out, rtol=0.02, atol=0.004)
     graphs, samples = [], [[], []]
     paths = [split, fused]
-    if args.compare_tuned and length <= 1024:
-        paths.append(lambda: fused(tiles[balanced_tile(length)]))
+    if args.compare_tuned and length <= compare_limit:
+        paths.append(lambda: fused(tiles[previous_tile(length)]))
         samples.append([])
     for fn in paths:
         graph, result = capture(fn, stream, 4)
@@ -160,6 +160,7 @@ if __name__ == "__main__":
     parser.add_argument("--compare-tuned", action="store_true",
                         help="Also time the previous short tiles. Reuse mix_us for unchanged lengths.")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--mini", action="store_true", help="Specialize S128/256; compare against --compact")
     modes.add_argument("--compact", action="store_true", help="Use interleaved L1 panels for S <= 1024")
     modes.add_argument("--tuned", action="store_true",
                        help="Select single-launch variants including K64 tall tiles, no baseline fallback")
@@ -173,11 +174,15 @@ if __name__ == "__main__":
     if (args.nz_weight or args.contiguous_weight) and (not args.single or (args.nz_weight and args.contiguous_weight)):
         parser.error("choose one fixed weight layout with --single")
     choose = balanced_tile if args.tuned else single_tile
-    if args.compact:
-        choose = lambda n: f"zip{n}" if n <= 1024 else balanced_tile(n)
+    def compact_tile(n):
+        return f"zip{n}" if n <= 1024 else balanced_tile(n)
+
+    compare_limit, previous_tile = (256, compact_tile) if args.mini else (1024, balanced_tile)
+    if args.mini or args.compact:
+        choose = lambda n: f"mini{n}" if args.mini and n <= 256 else compact_tile(n)
         args.tuned = True
     elif args.compare_tuned:
-        parser.error("--compare-tuned requires --compact")
+        parser.error("--compare-tuned requires --compact or --mini")
     if args.guarded and not args.schedule:
         parser.error("--guarded requires --schedule")
     args.schedule = args.schedule or args.tuned
@@ -204,7 +209,7 @@ if __name__ == "__main__":
     tiles = {mode: load_launcher(str(Path(args.library) / ("v" + mode) / "mix.so"))
              for mode in sorted({choose(n) for n in lengths})} if args.schedule else {}
     if args.compare_tuned:
-        for mode in sorted({balanced_tile(n) for n in lengths if n <= 1024}):
+        for mode in sorted({previous_tile(n) for n in lengths if n <= compare_limit}):
             tiles[mode] = load_launcher(str(Path(args.library) / ("v" + mode) / "mix.so"))
     narrow = load_launcher(args.route) if args.route else None
     print("S,max_output_abs,max_cache_abs,mm_cce_us,mix_us,speedup,projection_TF_s"

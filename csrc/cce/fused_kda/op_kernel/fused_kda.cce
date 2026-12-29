@@ -157,14 +157,14 @@ __simd_callee__ inline void refine(vector_f32 &x, vector_u32 word, vector_bool m
 }
 
 template <int Bits, int Lane>
-__simd_callee__ inline void encode(__ubuf__ bfloat16_t *dst, vector_f32 x, vector_u32 &word, vector_bool m)
+__simd_callee__ inline void encode(__ubuf__ bfloat16_t *dst, vector_f32 x, vector_u32 &word, vector_bool m, vector_u32 phase)
 {
 #ifdef SGL_KDA_FAST_R4
     if constexpr (Bits == 4) {
-        // Add the guard bit (nearest, ties away from zero) and the BF16
-        // carry together. Undo the nibble sign flips once per packed word.
+        // Add the rounding offset and BF16 carry together. Undo the
+        // nibble sign flips once per packed word.
         vector_u32 u, bias, high, code, mask;
-        vbr(bias, uint32_t(0x8800));
+        bias = phase;
         vadd(u, (vector_u32 &)x, bias, m);
         vshrs(high, u, 16, m);
         vsts((vector_bf16 &)high, dst, 0, __cce_simd::PK_B32, m);
@@ -243,7 +243,7 @@ __simd_callee__ inline void update_row(
     __ubuf__ float *row, __ubuf__ T *dst, __ubuf__ float *q, vector_f32 d0, vector_f32 d1,
     vector_f32 &lo, vector_f32 &hi, vector_bool m
 #ifdef SGL_KDA_RESIDUAL
-    , vector_u32 *word = nullptr
+    , vector_u32 *word = nullptr, vector_u32 *phase = nullptr
 #endif
     )
 {
@@ -274,8 +274,8 @@ __simd_callee__ inline void update_row(
         vsts((vector_bf16 &)ly, dst + 64, 0, __cce_simd::PK_B32, m);
         return;
     } else if constexpr (Bits > 0) {
-        encode<Bits, Lane>(dst, x, *word, m);
-        encode<Bits, Lane + 1>(dst + 64, y, *word, m);
+        encode<Bits, Lane>(dst, x, *word, m, *phase);
+        encode<Bits, Lane + 1>(dst + 64, y, *word, m, *phase);
         return;
     } else if constexpr (Bits == -1) {
         vector_f16 a, b;
@@ -298,6 +298,12 @@ __simd_vf__ inline void kv_step(
 {
     vector_bool m = pset_b32(__cce_simd::PAT_ALL);
     vector_f32 q0, q1, k0, k1, g0, g1, beta;
+#ifdef SGL_KDA_RESIDUAL
+    auto extra = (__ubuf__ uint16_t *)get_imm(D * Pitch * 4);
+#ifdef SGL_KDA_PHASE_R4
+    if constexpr (Bits == 4) extra = (__ubuf__ uint16_t *)(next + N);
+#endif
+#endif
     normalize(q0, q1, qkv, scale, l2_eps, m);
     normalize(k0, k1, qkv + D, 1.f, l2_eps, m);
     gates(g0, g1, beta, a, b, bias, alog, 1, lower, bounded, m);
@@ -316,7 +322,6 @@ __simd_vf__ inline void kv_step(
 #ifdef SGL_KDA_RESIDUAL
     if constexpr (Bits > 0) {
         constexpr int Rows = 8 / Bits;
-        auto extra = (__ubuf__ uint16_t *)get_imm(D * Pitch * 4);
         for (int r = 0; r < D; r += Rows) {
             vector_u32 word;
             vlds((vector_u16 &)word, extra + (r / Rows) * 64, 0, __cce_simd::UNPK_B16);
@@ -351,18 +356,32 @@ __simd_vf__ inline void kv_step(
 #ifdef SGL_KDA_RESIDUAL
     if constexpr (Bits > 0) {
         constexpr int Rows = 8 / Bits;
-        auto extra = (__ubuf__ uint16_t *)get_imm(D * Pitch * 4);
+        vector_u32 phase;
+        vbr(phase, uint32_t(0x8800));
+#ifdef SGL_KDA_PHASE_R4
+        // One deterministic threshold per V lane shared across K and the
+        // two V halves. Center on nearest for a zero innovation. Reuse the
+        // threshold across all 64 iterations, without touching RNG state.
+        if constexpr (Bits == 4) {
+            vector_u32 seed, step;
+            vector_s32 noise;
+            vbr(step, uint32_t(0x9e3779b9));
+            vmul(seed, (vector_u32 &)d0, step, m);
+            vshrs(noise, (vector_s32 &)seed, 20, m);
+            vadd(phase, phase, (vector_u32 &)noise, m);
+        }
+#endif
         for (int r = 0; r < D; r += Rows) {
             vector_u32 word;
             vbr(word, uint32_t(0));
             if constexpr (Rows > 0) update_row<T, Bits, 0>(
-                state + (r + 0) * D, next + (r + 0) * D, q + (r + 0), d0, d1, x0, x1, m, &word);
+                state + (r + 0) * D, next + (r + 0) * D, q + (r + 0), d0, d1, x0, x1, m, &word, &phase);
             if constexpr (Rows > 1) update_row<T, Bits, 2>(
-                state + (r + 1) * D, next + (r + 1) * D, q + (r + 1), d0, d1, y0, y1, m, &word);
+                state + (r + 1) * D, next + (r + 1) * D, q + (r + 1), d0, d1, y0, y1, m, &word, &phase);
             if constexpr (Rows > 2) update_row<T, Bits, 4>(
-                state + (r + 2) * D, next + (r + 2) * D, q + (r + 2), d0, d1, x0, x1, m, &word);
+                state + (r + 2) * D, next + (r + 2) * D, q + (r + 2), d0, d1, x0, x1, m, &word, &phase);
             if constexpr (Rows > 3) update_row<T, Bits, 6>(
-                state + (r + 3) * D, next + (r + 3) * D, q + (r + 3), d0, d1, y0, y1, m, &word);
+                state + (r + 3) * D, next + (r + 3) * D, q + (r + 3), d0, d1, y0, y1, m, &word, &phase);
             vsts((vector_u16 &)word, extra + (r / Rows) * 64, 0, __cce_simd::PK_B32, m);
         }
     } else
@@ -504,9 +523,11 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
                     } else if (bytes == N / 4) {
                         kv_step<2>(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
                                    cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+#ifndef SGL_KDA_PHASE_R4
                     } else if (bytes == N / 2) {
                         kv_step<4>(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
                                    cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+#endif
                     } else
 #endif
                     kv_step(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
@@ -550,6 +571,10 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
     }
 }
 
+#ifdef SGL_KDA_PHASE_R4
+#include "kda_phase.h"
+#endif
+
 extern "C" aclError cce_launch_fused_kda(
     void *qkv, void *a, void *beta, void *z, void *weight, void *alog, void *bias, void *gamma,
     void *history, void *state, void *ids, void *accepted, void *snapshots, void *dest,
@@ -564,6 +589,15 @@ extern "C" aclError cce_launch_fused_kda(
     if (cores <= 0) return ACL_ERROR_INVALID_PARAM;
     const int tasks = cfg.batch * cfg.heads;
     const int grid = tasks < cores ? tasks : cores;
+#ifdef SGL_KDA_PHASE_R4
+    if (!cfg.verify && cfg.scratch_stride == N / 2) {
+        kda_phase_kernel<<<grid, nullptr, stream>>>(
+            (bfloat16_t *)qkv, (bfloat16_t *)a, (bfloat16_t *)beta, (bfloat16_t *)z, (bfloat16_t *)weight,
+            (float *)alog, (float *)bias, (bfloat16_t *)gamma, (bfloat16_t *)history, (uint8_t *)state,
+            ids, (uint8_t *)snapshots, (bfloat16_t *)out, cfg);
+        return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+    }
+#endif
     fused_kda_kernel<<<grid, nullptr, stream>>>(
         (bfloat16_t *)qkv, (bfloat16_t *)a, (bfloat16_t *)beta, (bfloat16_t *)z, (bfloat16_t *)weight,
         (float *)alog, (float *)bias, (bfloat16_t *)gamma, (bfloat16_t *)history, (uint8_t *)state,
