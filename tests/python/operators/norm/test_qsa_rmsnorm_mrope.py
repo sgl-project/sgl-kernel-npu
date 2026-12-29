@@ -150,7 +150,7 @@ def test_e4m3_output_mode():
         kwargs=kwargs,
         result_transform=lambda out: out.view(torch.uint8).cpu(),
     )
-    check_performance(executor, enable_perf=True)
+    check_performance(executor, enable_perf=tuple(x.shape) in perf_shape)
 
 
 @pytest.mark.extra_checks
