@@ -142,6 +142,29 @@ The AIV path requires eager execution. The AICPU path can capture metadata gener
 
 ## Example
 
+### ACL registration and release
+
+Register the allocation once and pass its views to AIV transfers. Stop submitting work before releasing the original tensor. Unregistering an interior slice has no effect. For a borrowed mapping, release only removes the local entry. For an owned mapping, explicit release retains storage while transfers on tracked streams are in flight. Synchronize before reading or reusing the buffer.
+
+```python
+import mmap
+
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.mem_cache.memfabric import host_memory
+
+torch.npu.current_device()
+host = torch.frombuffer(mmap.mmap(-1, mmap.PAGESIZE), dtype=torch.uint8)
+mapping = host_memory.register_acl_host_memory(host)
+try:
+    view = host[128:]
+    assert host_memory.resolve_host_dva(view) == mapping.device_ptr + 128
+finally:
+    host_memory.unregister_acl_host_memory(host)
+```
+
+### MemFabric transfer
+
 ```python
 import torch
 import torch_npu

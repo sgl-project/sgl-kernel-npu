@@ -134,6 +134,29 @@ AIV 路径要求普通异步提交。使用支持图捕获的 MemFabric 运行�
 
 ## 示例
 
+### ACL 注册与注销
+
+对整块内存注册一次，即可将切片传给 AIV 搬运接口。先停止提交新任务，再用原始张量注销。注销内部切片不会生效。对于借用的映射，注销仅移除本地记录。对于自有映射，显式注销会保留底层存储，直到已追踪流上的传输完成。读取或复用缓冲区前需同步。
+
+```python
+import mmap
+
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.mem_cache.memfabric import host_memory
+
+torch.npu.current_device()
+host = torch.frombuffer(mmap.mmap(-1, mmap.PAGESIZE), dtype=torch.uint8)
+mapping = host_memory.register_acl_host_memory(host)
+try:
+    view = host[128:]
+    assert host_memory.resolve_host_dva(view) == mapping.device_ptr + 128
+finally:
+    host_memory.unregister_acl_host_memory(host)
+```
+
+### MemFabric 搬运
+
 ```python
 import torch
 import torch_npu
