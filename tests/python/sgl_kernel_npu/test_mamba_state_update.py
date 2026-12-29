@@ -6,6 +6,7 @@ import torch
 from sgl_kernel_npu.mamba.mamba_state_update_triton import (
     conv_state_rollback,
     move_intermediate_cache,
+    move_intermediate_cache_kda,
 )
 
 device = "npu"
@@ -266,3 +267,66 @@ def test_move_intermediate_cache_mask_and_physical_layout():
 
     assert torch.equal(dst_storage, expected_storage)
     assert torch.all(dst_storage[:, dst_indices[1].long()] == -7)
+
+
+@pytest.mark.parametrize(
+    ("L", "S", "D", "H", "V", "K", "num_valid", "dtype"),
+    [
+        pytest.param(
+            *test,
+            id="L{0}_S{1}_D{2}_H{3}_V{4}_K{5}_valid{6}_{7}".format(*test),
+        )
+        for test in [
+            (2, 10, 4, 4, 128, 128, 8, torch.bfloat16),
+            (4, 20, 3, 8, 64, 64, 15, torch.bfloat16),
+            # H * V * K = 1536: not a multiple of BLOCK_SIZE (1024), so the
+            # second tile relies on the tail mask.
+            (1, 6, 2, 3, 32, 16, 4, torch.bfloat16),
+        ]
+    ],
+)
+@torch.no_grad
+def test_move_intermediate_cache_kda(
+    L: int,
+    S: int,
+    D: int,
+    H: int,
+    V: int,
+    K: int,
+    num_valid: int,
+    dtype: torch.dtype,
+):
+    """Test move_intermediate_cache_kda with transposed (non-contiguous) destination."""
+    torch.manual_seed(42)
+    src_cache = torch.randn(L, S, D, H, V, K, device=device, dtype=dtype)
+
+    dst_storage = torch.randn(L, S, H, K, V, device=device, dtype=dtype)
+    dst_cache = dst_storage.transpose(-1, -2)
+    assert not dst_cache.is_contiguous()
+
+    expected_storage = dst_storage.clone()
+
+    population = range(S)
+    valid_indices = random.sample(population, num_valid)
+    last_step_pos = [random.randint(0, D - 1) for _ in range(num_valid)]
+    dst_indices_tensor = torch.tensor(valid_indices, device=device, dtype=torch.int32)
+    src_indices_tensor = torch.arange(num_valid, device=device, dtype=torch.int32)
+    last_steps_tensor = torch.tensor(last_step_pos, device=device, dtype=torch.int32)
+
+    # The KDA mover honors the destination's real strides, so the (H, V, K)
+    # source block lands transposed in the (H, K, V) physical storage.
+    for i in range(num_valid):
+        expected_storage[:, valid_indices[i]] = src_cache[
+            :, i, last_step_pos[i]
+        ].transpose(-1, -2)
+
+    move_intermediate_cache_kda(
+        dst_cache,
+        src_cache,
+        dst_indices_tensor,
+        src_indices_tensor,
+        last_steps_tensor,
+    )
+
+    # Pure copy, so the result must match bit-for-bit.
+    assert torch.equal(dst_storage, expected_storage)
