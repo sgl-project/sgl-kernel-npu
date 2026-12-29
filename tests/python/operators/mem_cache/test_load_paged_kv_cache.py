@@ -18,16 +18,27 @@ from sgl_kernel_npu.implementation.utils.kv_cache_layout import (
     V41_FP4_FORMAT,
 )
 from sgl_kernel_npu.operators.mem_cache import load_paged_kv_cache
+from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
-from sgl_kernel_npu.operators.utils.registry import UnsupportedGenerationError
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import skip_unless_tilelang_available
 from tests.python.utils.performance import check_performance
 
+
+def _unavailable():
+    """Skip this module unless running on arch35 with CANN 9.3.x."""
+    if get_hardware().generation != Generation.ARCH35:
+        return True
+    try:
+        return not detect_cann_version().startswith("9.3.")
+    except RuntimeError:
+        return True
+
+
 pytestmark = pytest.mark.skipif(
-    get_hardware().generation not in {Generation.ARCH22, Generation.ARCH35},
-    reason="This operator targets arch22 and arch35",
+    _unavailable(),
+    reason="This operator requires arch35 and CANN 9.3.x",
 )
 
 # (layout, block_size, total_k, segment_pattern); production load shapes.
@@ -459,19 +470,6 @@ def test_load_paged_kv_cache_graph_replay(layout, block_size, total_k):
         else:
             assert_accuracy(captured_tensor, reference.quantized_data)
             assert_accuracy(captured.sf_data, reference.sf_data)
-
-
-def test_load_paged_kv_cache_tilelang_unsupported_on_arch22():
-    if get_hardware().generation is not Generation.ARCH22:
-        pytest.skip("arch22-only unsupported-generation check")
-    inputs = make_load_case(V41_FORMAT, 64, 16, "short", seed=30)
-    with pytest.raises(UnsupportedGenerationError):
-        load_paged_kv_cache(
-            inputs["kv_cache"],
-            inputs["load_segments"],
-            16,
-            impl="tilelang",
-        )
 
 
 @skip_unless_tilelang_available()

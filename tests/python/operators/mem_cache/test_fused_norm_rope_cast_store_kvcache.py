@@ -26,8 +26,8 @@ from sgl_kernel_npu.operators.mem_cache import (
     RopeArgs,
     fused_norm_rope_cast_store_kvcache,
 )
+from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
-from sgl_kernel_npu.operators.utils.registry import UnsupportedGenerationError
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.common import (
@@ -38,9 +38,20 @@ from tests.python.utils.common import (
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
+
+def _unavailable():
+    """Skip this module unless running on arch35 with CANN 9.3.x."""
+    if get_hardware().generation != Generation.ARCH35:
+        return True
+    try:
+        return not detect_cann_version().startswith("9.3.")
+    except RuntimeError:
+        return True
+
+
 pytestmark = pytest.mark.skipif(
-    get_hardware().generation not in {Generation.ARCH22, Generation.ARCH35},
-    reason="This operator targets arch22 and arch35",
+    _unavailable(),
+    reason="This operator requires arch35 and CANN 9.3.x",
 )
 
 # Allow one FP8 rounding step in dense scale outputs; fused norm/RoPE outputs
@@ -1054,21 +1065,6 @@ def test_fused_tilelang_explicit_plain(case):
 )
 def test_fused_tilelang_explicit_cache(case):
     _run_cache_case(case, impl="tilelang", impl_ref="torch_native")
-
-
-def test_fused_tilelang_unsupported_on_arch22():
-    if get_hardware().generation is not Generation.ARCH22:
-        pytest.skip("arch22-only unsupported-generation check")
-    case = dict(
-        n=9,
-        num_heads=1,
-        head_dim=128,
-        do_norm=True,
-        do_rope=True,
-        input_ndim=2,
-    )
-    with pytest.raises(UnsupportedGenerationError):
-        fused_norm_rope_cast_store_kvcache(**_make_inputs(case), impl="tilelang")
 
 
 @skip_unless_tilelang_available()

@@ -72,12 +72,7 @@ def _tilelang(topk_idxs, block_size, context_lens, block_tables):
     return _tilelang_impl(topk_idxs, block_size, context_lens, block_tables)
 
 
-@register_impl(_OP, "auto", supported_generations={Generation.ARCH22})
-def _auto_arch22(topk_idxs, block_size, context_lens, block_tables):
-    return _torch_native_impl(topk_idxs, block_size, context_lens, block_tables)
-
-
-@register_impl(_OP, "torch_native")
+@register_impl(_OP, "torch_native", supported_generations={Generation.ARCH35})
 def _torch_native(topk_idxs, block_size, context_lens, block_tables):
     return _torch_native_impl(topk_idxs, block_size, context_lens, block_tables)
 

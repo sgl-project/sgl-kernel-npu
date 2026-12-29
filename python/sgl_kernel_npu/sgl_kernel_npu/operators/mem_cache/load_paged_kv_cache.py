@@ -137,27 +137,7 @@ def _tilelang(
     )
 
 
-@register_impl(_OP, "auto", supported_generations={Generation.ARCH22})
-def _auto_arch22(
-    kv_cache,
-    load_segments,
-    total_k,
-    out=None,
-    *,
-    layout=None,
-    sf_format=None,
-):
-    return _torch_native_impl(
-        kv_cache,
-        load_segments,
-        total_k,
-        out,
-        layout=layout,
-        sf_format=sf_format,
-    )
-
-
-@register_impl(_OP, "torch_native")
+@register_impl(_OP, "torch_native", supported_generations={Generation.ARCH35})
 def _torch_native(
     kv_cache,
     load_segments,

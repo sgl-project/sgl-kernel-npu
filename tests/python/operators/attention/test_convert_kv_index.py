@@ -6,19 +6,27 @@ import pytest
 import torch
 import torch_npu  # noqa: F401
 from sgl_kernel_npu.operators.attention import convert_kv_index
+from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
-from sgl_kernel_npu.operators.utils.registry import UnsupportedGenerationError
 
 from tests.python.utils.accuracy import check_accuracy
-from tests.python.utils.common import (
-    require_test_impl,
-    skip_unless_tilelang_available,
-)
+from tests.python.utils.common import require_test_impl, skip_unless_tilelang_available
 from tests.python.utils.performance import check_performance
 
+
+def _unavailable():
+    """Skip this module unless running on arch35 with CANN 9.3.x."""
+    if get_hardware().generation != Generation.ARCH35:
+        return True
+    try:
+        return not detect_cann_version().startswith("9.3.")
+    except RuntimeError:
+        return True
+
+
 pytestmark = pytest.mark.skipif(
-    get_hardware().generation not in {Generation.ARCH22, Generation.ARCH35},
-    reason="This operator targets arch22 and arch35",
+    _unavailable(),
+    reason="This operator requires arch35 and CANN 9.3.x",
 )
 
 # (bsz, seqlen_q, topk_tokens, max_num_blocks, block_size); no model constants.
@@ -236,18 +244,6 @@ def test_convert_kv_index_graph_replay():
     expected = new_topk.clone()
     convert_kv_index(expected, block_size, new_context, new_tables, impl="torch_native")
     assert torch.equal(topk_idxs, expected)
-
-
-def test_convert_kv_index_tilelang_unsupported_on_arch22():
-    if get_hardware().generation is not Generation.ARCH22:
-        pytest.skip("arch22-only unsupported-generation check")
-    topk_idxs, block_size, context_lens, block_tables = generate_data(
-        2, 1, 64, max_num_blocks=64, block_size=16
-    )
-    with pytest.raises(UnsupportedGenerationError):
-        convert_kv_index(
-            topk_idxs, block_size, context_lens, block_tables, impl="tilelang"
-        )
 
 
 @skip_unless_tilelang_available()

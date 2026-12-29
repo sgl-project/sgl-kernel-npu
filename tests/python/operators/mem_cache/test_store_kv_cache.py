@@ -12,19 +12,27 @@ from sgl_kernel_npu.implementation.utils.kv_cache_layout import (
     alloc_kv_cache,
 )
 from sgl_kernel_npu.operators.mem_cache import store_kv_cache
+from sgl_kernel_npu.operators.utils.cann import detect_cann_version
 from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
-from sgl_kernel_npu.operators.utils.registry import UnsupportedGenerationError
 
 from tests.python.utils.accuracy import assert_accuracy, check_accuracy
-from tests.python.utils.common import (
-    get_test_impls,
-    skip_unless_tilelang_available,
-)
+from tests.python.utils.common import get_test_impls, skip_unless_tilelang_available
 from tests.python.utils.performance import check_performance
 
+
+def _unavailable():
+    """Skip this module unless running on arch35 with CANN 9.3.x."""
+    if get_hardware().generation != Generation.ARCH35:
+        return True
+    try:
+        return not detect_cann_version().startswith("9.3.")
+    except RuntimeError:
+        return True
+
+
 pytestmark = pytest.mark.skipif(
-    get_hardware().generation not in {Generation.ARCH22, Generation.ARCH35},
-    reason="This operator targets arch22 and arch35",
+    _unavailable(),
+    reason="This operator requires arch35 and CANN 9.3.x",
 )
 
 # (layout, block_size, n, scenario); production decode/prefill token volumes.
@@ -319,17 +327,6 @@ def test_store_kv_cache_tilelang_explicit(layout, block_size, scenario):
         impl_ref="torch_native",
         mutable_kwargs=("kv_cache",),
     )
-
-
-def test_store_kv_cache_tilelang_unsupported_on_arch22():
-    if get_hardware().generation is not Generation.ARCH22:
-        pytest.skip("arch22-only unsupported-generation check")
-    inputs = make_store_case(V41_FORMAT, 64, 8, "padded", 2, seed=60)
-    kwargs = dict(inputs)
-    kwargs.pop("swa_cu_seqlens")
-    kwargs.pop("swa_row_mapping")
-    with pytest.raises(UnsupportedGenerationError):
-        store_kv_cache(**kwargs, impl="tilelang")
 
 
 @skip_unless_tilelang_available()

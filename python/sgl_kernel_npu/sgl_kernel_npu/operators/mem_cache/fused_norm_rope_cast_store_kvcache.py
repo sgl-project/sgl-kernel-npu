@@ -78,12 +78,7 @@ def _tilelang(x, norm_args=None, rope_args=None, cast_args=None, out_args=None):
     return _tilelang_impl(x, norm_args, rope_args, cast_args, out_args)
 
 
-@register_impl(_OP, "auto", supported_generations={Generation.ARCH22})
-def _auto_arch22(x, norm_args=None, rope_args=None, cast_args=None, out_args=None):
-    return _torch_native_impl(x, norm_args, rope_args, cast_args, out_args)
-
-
-@register_impl(_OP, "torch_native")
+@register_impl(_OP, "torch_native", supported_generations={Generation.ARCH35})
 def _torch_native(x, norm_args=None, rope_args=None, cast_args=None, out_args=None):
     return _torch_native_impl(x, norm_args, rope_args, cast_args, out_args)
 
