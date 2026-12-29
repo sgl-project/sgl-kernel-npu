@@ -32,6 +32,13 @@ _ARCH_NAME_BY_VERSION = {"2201": "arch22", "3510": "arch35"}
 _PYTHON_DEPS_FILENAME = "python_deps.json"
 _PYTHON_PACKAGE_PATTERN = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
 _PYTHON_SPEC_CLAUSE_PATTERN = r"(?:==|!=|>=|<=|>|<|~=)\s*[0-9A-Za-z.*+!-]+"
+_PYTHON_VALID_ARCHES = ("arch22", "arch35")
+_PYTHON_BY_ARCH_FORBIDDEN_KEYS = {"arch", "by_arch"}
+_PYTHON_INSTALL_MODES = {"required", "optional", "none"}
+_PYTHON_EXTRA_PATTERN = r"[a-z][a-z0-9_-]*"
+_PYTHON_URL_KEY_PATTERN = r"(?:any|aarch64|x86_64|cp\d+-(?:aarch64|x86_64))"
+_PYTHON_URL_PLACEHOLDERS = {"pytag", "arch"}
+_MANAGED_WHEEL_PACKAGES = {"torch", "torch_npu"}
 
 # Prebuilt ops-transformer archives published for remote caching.
 _BINARY_ROOT = "https://sglang.obs.cn-north-4.myhuaweicloud.com/sgl-kernel-npu/"
@@ -123,6 +130,97 @@ def _validate_python_spec(spec):
         ) from error
 
 
+def _validate_and_build_python_dep_entry(package, rule):
+    _validate_python_spec(rule.get("spec"))
+    check_on_import = rule.get("check_on_import", True)
+    warn_if_missing = rule.get("warn_if_missing", True)
+    if not isinstance(check_on_import, bool) or not isinstance(warn_if_missing, bool):
+        raise ValueError(
+            "check_on_import and warn_if_missing must be booleans: " + package
+        )
+    install_mode = rule.get("install", "none")
+    if not isinstance(install_mode, str) or install_mode not in _PYTHON_INSTALL_MODES:
+        raise ValueError(
+            "install must be one of 'required', 'optional', or 'none': " + package
+        )
+    extra = rule.get("extra")
+    if install_mode == "optional":
+        if (
+            not isinstance(extra, str)
+            or not re.fullmatch(_PYTHON_EXTRA_PATTERN, extra)
+            or extra == "all"
+        ):
+            raise ValueError(
+                "optional install dependency requires a valid non-'all' "
+                "extra name: " + package
+            )
+    elif extra is not None:
+        raise ValueError(
+            "extra is only allowed when install is 'optional': " + package
+        )
+    if (
+        install_mode != "none"
+        and package.replace("-", "_").lower() in _MANAGED_WHEEL_PACKAGES
+    ):
+        raise ValueError(
+            "torch and torch_npu wheel requirements are pinned automatically: "
+            + package
+        )
+    import_name = rule.get("import_name")
+    if import_name is not None and (
+        not isinstance(import_name, str) or not import_name.strip()
+    ):
+        raise ValueError("import_name must be a non-empty string: " + package)
+    description = rule.get("description")
+    if description is not None and not isinstance(description, str):
+        raise ValueError("description must be a string: " + package)
+    urls = rule.get("urls")
+    if urls is not None:
+        if not isinstance(urls, dict) or not urls:
+            raise ValueError("urls must be a non-empty string mapping: " + package)
+        for key, value in urls.items():
+            if not isinstance(key, str) or not re.fullmatch(
+                _PYTHON_URL_KEY_PATTERN, key
+            ):
+                raise ValueError(
+                    "Invalid python_deps urls key {!r} for {}".format(key, package)
+                )
+            if (
+                not isinstance(value, str)
+                or not value.startswith(("https://", "http://"))
+                or any(ch.isspace() for ch in value)
+            ):
+                raise ValueError(
+                    "Invalid python_deps URL for {} ({}): {!r}".format(
+                        package, key, value
+                    )
+                )
+            placeholders = set(re.findall(r"\{([^{}]+)\}", value))
+            unknown = placeholders - _PYTHON_URL_PLACEHOLDERS
+            if unknown:
+                raise ValueError(
+                    "Unsupported URL placeholder(s) {} for {}".format(
+                        ", ".join(sorted(unknown)), package
+                    )
+                )
+
+    entry = {
+        "spec": rule["spec"].strip(),
+        "install": install_mode,
+        "check_on_import": check_on_import,
+        "warn_if_missing": warn_if_missing,
+    }
+    if extra is not None:
+        entry["extra"] = extra
+    if import_name is not None:
+        entry["import_name"] = import_name.strip()
+    if description:
+        entry["description"] = description
+    if urls is not None:
+        entry["urls"] = dict(sorted(urls.items()))
+    return entry
+
+
 def resolve_python_dependencies(version, arch, source_root=PROJECT_ROOT):
     """Resolve pinned runtime Python dependencies for a CANN release and arch."""
     version = _normalize_cann_version(version)
@@ -152,14 +250,13 @@ def resolve_python_dependencies(version, arch, source_root=PROJECT_ROOT):
             raise ValueError(
                 "Python dependency entry must be a JSON object: " + package
             )
-        _validate_python_spec(raw_rule.get("spec"))
         arches = raw_rule.get("arch")
         if arches is not None:
             if (
                 not isinstance(arches, list)
                 or not arches
                 or any(
-                    not isinstance(item, str) or item not in {"arch22", "arch35"}
+                    not isinstance(item, str) or item not in _PYTHON_VALID_ARCHES
                     for item in arches
                 )
             ):
@@ -167,44 +264,55 @@ def resolve_python_dependencies(version, arch, source_root=PROJECT_ROOT):
                     "Python dependency arch must be a non-empty list of arch22/arch35: "
                     + package
                 )
-            if arch_name not in arches:
-                continue
-        check_on_import = raw_rule.get("check_on_import", True)
-        warn_if_missing = raw_rule.get("warn_if_missing", True)
-        if not isinstance(check_on_import, bool) or not isinstance(
-            warn_if_missing, bool
-        ):
-            raise ValueError(
-                "check_on_import and warn_if_missing must be booleans: " + package
-            )
-        import_name = raw_rule.get("import_name")
-        if import_name is not None and (
-            not isinstance(import_name, str) or not import_name.strip()
-        ):
-            raise ValueError("import_name must be a non-empty string: " + package)
-        description = raw_rule.get("description")
-        if description is not None and not isinstance(description, str):
-            raise ValueError("description must be a string: " + package)
-        urls = raw_rule.get("urls")
-        if urls is not None and (
-            not isinstance(urls, dict)
-            or any(
-                not isinstance(key, str) or not isinstance(value, str)
-                for key, value in urls.items()
-            )
-        ):
-            raise ValueError("urls must be a string mapping: " + package)
+            target_arches = list(dict.fromkeys(arches))
+        else:
+            target_arches = list(_PYTHON_VALID_ARCHES)
 
-        entry = {
-            "spec": raw_rule["spec"].strip(),
-            "check_on_import": check_on_import,
-            "warn_if_missing": warn_if_missing,
+        by_arch = raw_rule.get("by_arch")
+        if by_arch is not None:
+            if not isinstance(by_arch, dict) or not by_arch:
+                raise ValueError(
+                    "by_arch must be a non-empty mapping of arch22/arch35 overrides: "
+                    + package
+                )
+            for override_arch, override_rule in by_arch.items():
+                if (
+                    not isinstance(override_arch, str)
+                    or override_arch not in _PYTHON_VALID_ARCHES
+                ):
+                    raise ValueError(
+                        "Invalid by_arch key {!r} for {}".format(override_arch, package)
+                    )
+                if arches is not None and override_arch not in target_arches:
+                    raise ValueError(
+                        "by_arch key {!r} is not listed in arch for {}".format(
+                            override_arch, package
+                        )
+                    )
+                if not isinstance(override_rule, dict):
+                    raise ValueError(
+                        "by_arch override for {} ({}) must be a JSON object".format(
+                            package, override_arch
+                        )
+                    )
+                if _PYTHON_BY_ARCH_FORBIDDEN_KEYS & set(override_rule):
+                    raise ValueError(
+                        "by_arch override cannot contain 'arch' or 'by_arch': "
+                        + package
+                    )
+
+        base_rule = {
+            key: value
+            for key, value in raw_rule.items()
+            if key not in _PYTHON_BY_ARCH_FORBIDDEN_KEYS
         }
-        if import_name is not None:
-            entry["import_name"] = import_name.strip()
-        if description:
-            entry["description"] = description
-        resolved[package] = entry
+        for target_arch in target_arches:
+            merged_rule = dict(base_rule)
+            if by_arch is not None and target_arch in by_arch:
+                merged_rule.update(by_arch[target_arch])
+            entry = _validate_and_build_python_dep_entry(package, merged_rule)
+            if target_arch == arch_name:
+                resolved[package] = entry
     return resolved
 
 
