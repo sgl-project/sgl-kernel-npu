@@ -5,6 +5,18 @@ mkdir "$out"
 flags=()
 source=benchmark/experimental/dsk_cube.cce
 case ${2:-} in
+    --zip128|--zip256|--zip384|--zip512|--zip640|--zip768|--zip896|--zip1024)
+        source=benchmark/experimental/dsk_cube128.cce
+        flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_STRIPE -DDSK_SINGLE
+                -DDSK_DIRECT -DDSK_JOIN)
+        case "$2" in
+            --zip128) flags+=(-DDSK_SHORT -DDSK_TINY -DDSK_ROWS=64 -DDSK_DEEP) ;;
+            --zip256) flags+=(-DDSK_SHORT -DDSK_NARROW -DDSK_ROWS=64) ;;
+            --zip384) flags+=(-DDSK_SHORT -DDSK_NARROW -DDSK_ROWS=96) ;;
+            --zip512) flags+=(-DDSK_WIDE -DDSK_NARROW -DDSK_ROWS=128) ;;
+            *) flags+=(-DDSK_TALL "-DDSK_ROWS=$((${2#--zip} / 8))") ;;
+        esac
+        ;;
     --tall144|--tall160|--tall176|--tall192|--tall208|--tall224|--tall240|--tall256)
         source=benchmark/experimental/dsk_cube128.cce
         flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_STRIPE -DDSK_SINGLE

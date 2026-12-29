@@ -1,0 +1,13 @@
+........................................................................ [ 52%]
+.................................................................        [100%]
+=============================== warnings summary ===============================
+../../venv/lib/python3.12/site-packages/torch/jit/_script.py:362: 14 warnings
+  <venv>/lib/python3.12/site-packages/torch/jit/_script.py:362: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+tests/python/sgl_kernel_npu/test_fused_kda.py::test_replay[True-True--5.0]
+  <workdir>/tests/python/sgl_kernel_npu/test_fused_kda.py:129: UserWarning: Cannot create tensor with interal format while allow_internel_format=False, tensor will be created with base format. (Triggered internally at ../torch_npu/csrc/aten/common/TensorFactories.cpp:423.)
+    device[key].copy_(kw[key])
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+137 passed, 15 warnings in 16.32s

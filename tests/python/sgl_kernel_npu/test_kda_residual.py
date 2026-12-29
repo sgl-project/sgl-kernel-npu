@@ -1,4 +1,6 @@
 """Checks for the opt-in 950DT KDA_RESIDUAL build."""
+import os
+
 import pytest
 import torch
 
@@ -59,6 +61,15 @@ def test_trajectory(mode):
             # Compare every recovered value to the exact input of the writeback.
             tol = 0.008 if mode == "dither" else (0.0005 if mode == "fp16" else 2.0 ** (-8 - bits))
             torch.testing.assert_close(decode(kw, bits), ref_args["state"].cpu(), atol=1e-6, rtol=tol)
+            if bits == 4:
+                # Check all bits, including ties and carries into the BF16 base.
+                raw = ref_args["state"].cpu().view(torch.int32)
+                bias = 0x800 if os.getenv("KDA_FAST_R4") == "1" else 0x7ff + ((raw >> 12) & 1)
+                exact = (raw + bias) & ~0xfff
+                torch.testing.assert_close(decode(kw, bits).view(torch.int32), exact, atol=0, rtol=0)
+                expected_main = (exact + 0x8000) & ~0xffff
+                torch.testing.assert_close(kw["state"].cpu().float().view(torch.int32),
+                                           expected_main, atol=0, rtol=0)
             for key, initial in saved.items():
                 torch.testing.assert_close(kw[key].cpu()[[0, 1, 4]], initial.cpu()[[0, 1, 4]], atol=0, rtol=0)
 

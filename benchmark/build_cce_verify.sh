@@ -20,6 +20,10 @@ case "$arch" in
         ops=(kda_target_verify fused_kda mhc_post dsk_compressor)
         if [[ ${KDA_RESIDUAL:-0} == 1 ]]; then
             flags+=(-DSGL_KDA_RESIDUAL)
+            if [[ ${KDA_FAST_R4:-0} == 1 ]]; then flags+=(-DSGL_KDA_FAST_R4); fi
+        elif [[ ${KDA_FAST_R4:-0} == 1 ]]; then
+            echo "KDA_FAST_R4 requires KDA_RESIDUAL=1" >&2
+            exit 2
         fi
         ;;
     2201)

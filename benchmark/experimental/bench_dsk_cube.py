@@ -88,7 +88,7 @@ def bench(length, launch, stream, writer, path=None):
     def split():
         return dsk_compressor(x, w, cache, zero, zero, gamma)
 
-    def fused():
+    def fused(launch=launch):
         if launch is None:
             return split()
         status = launch(x.data_ptr(), w_cube.data_ptr(), gamma.data_ptr(), cache.data_ptr(),
@@ -106,7 +106,11 @@ def bench(length, launch, stream, writer, path=None):
     torch.testing.assert_close(cache.cpu(), expected, rtol=1e-4, atol=2e-5)
     torch.testing.assert_close(actual, out, rtol=0.02, atol=0.004)
     graphs, samples = [], [[], []]
-    for fn in (split, fused):
+    paths = [split, fused]
+    if args.compare_tuned and length <= 1024:
+        paths.append(lambda: fused(tiles[balanced_tile(length)]))
+        samples.append([])
+    for fn in paths:
         graph, result = capture(fn, stream, 4)
         cache.fill_(float("nan"))
         result.fill_(float("nan"))
@@ -128,13 +132,15 @@ def bench(length, launch, stream, writer, path=None):
             x.neg_()
         graphs.append(graph)
     for i in range(17):
-        for j in (i % 2, 1 - i % 2):
+        for offset in range(len(paths)):
+            j = (i + offset) % len(paths)
             us = measure(graphs[j], 4)
             if i >= 2:
                 samples[j].append(us)
     for i, pair in enumerate(zip(*samples)):
-        writer.writerow((length, i, *pair))
-    base, mix = map(statistics.median, samples)
+        previous = (pair[-1],) if args.compare_tuned and len(pair) == 2 else ()
+        writer.writerow((length, i, *pair, *previous))
+    base, mix = map(statistics.median, samples[:2])
     print(length, dy, dc, f"{base:.3f}", f"{mix:.3f}", f"{base/mix:.3f}",
           f"{2*length*5120*1024/(mix*1e6):.3f}", *([path] if path else []), sep=",", flush=True)
 
@@ -151,7 +157,10 @@ if __name__ == "__main__":
     parser.add_argument("--contiguous-weight", action="store_true")
     parser.add_argument("--guarded", action="store_true", help="Keep MM+CCE on marginal or slower lengths")
     parser.add_argument("--check-mutation", action="store_true", help="Check a second replay with negated X")
+    parser.add_argument("--compare-tuned", action="store_true",
+                        help="Also time the previous short tiles. Reuse mix_us for unchanged lengths.")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--compact", action="store_true", help="Use interleaved L1 panels for S <= 1024")
     modes.add_argument("--tuned", action="store_true",
                        help="Select single-launch variants including K64 tall tiles, no baseline fallback")
     modes.add_argument("--schedule", action="store_true",
@@ -164,6 +173,11 @@ if __name__ == "__main__":
     if (args.nz_weight or args.contiguous_weight) and (not args.single or (args.nz_weight and args.contiguous_weight)):
         parser.error("choose one fixed weight layout with --single")
     choose = balanced_tile if args.tuned else single_tile
+    if args.compact:
+        choose = lambda n: f"zip{n}" if n <= 1024 else balanced_tile(n)
+        args.tuned = True
+    elif args.compare_tuned:
+        parser.error("--compare-tuned requires --compact")
     if args.guarded and not args.schedule:
         parser.error("--guarded requires --schedule")
     args.schedule = args.schedule or args.tuned
@@ -189,12 +203,15 @@ if __name__ == "__main__":
     launch = None if args.schedule else load_launcher(args.library)
     tiles = {mode: load_launcher(str(Path(args.library) / ("v" + mode) / "mix.so"))
              for mode in sorted({choose(n) for n in lengths})} if args.schedule else {}
+    if args.compare_tuned:
+        for mode in sorted({balanced_tile(n) for n in lengths if n <= 1024}):
+            tiles[mode] = load_launcher(str(Path(args.library) / ("v" + mode) / "mix.so"))
     narrow = load_launcher(args.route) if args.route else None
     print("S,max_output_abs,max_cache_abs,mm_cce_us,mix_us,speedup,projection_TF_s"
           + (",path" if args.route or args.schedule else ""), flush=True)
     with torch.npu.stream(stream), open(args.samples, "w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["S", "round", "mm_cce_us", "mix_us"])
+        writer.writerow(["S", "round", "mm_cce_us", "mix_us"] + (["previous_us"] if args.compare_tuned else []))
         for length in lengths:
             path, fn = select_path(length, launch, narrow) if args.route else (None, launch)
             if args.schedule:

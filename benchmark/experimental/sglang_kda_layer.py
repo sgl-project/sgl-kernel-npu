@@ -50,7 +50,7 @@ class LayerCache:
                                     device="npu").transpose(-1, -2)
 
 
-def load_layer(root, count):
+def load_layer(root, count, token_ids=None):
     config = json.loads((root / "config.json").read_text())
     config = config.get("text_config", config)
     kda = config["linear_attn_config"]
@@ -112,7 +112,20 @@ def load_layer(root, count):
         A_log=weight(gate + "A_log").float().flatten()[:h].view(1, 1, h, 1),
         dt_bias=weight(gate + "dt_bias").float().flatten(), lower_bound=kda["gate_lower_bound"],
     )
-    emb = read(prefix + ".embed_tokens.weight", count)
+    emb_key = prefix + ".embed_tokens.weight"
+    if token_ids is None:
+        emb = read(emb_key, count)
+    else:
+        # Gather just the requested rows, preserving repeats and prompt order.
+        file = (root / mapping[emb_key]).resolve()
+        if not file.is_relative_to(root.resolve()):
+            raise ValueError("unexpected checkpoint path")
+        with safe_open(file, framework="pt") as f:
+            table = f.get_slice(emb_key)
+            if any(type(i) is not int or not 0 <= i < table.get_shape()[0] for i in token_ids):
+                raise ValueError("invalid embedding index")
+            rows = {i: table[i:i + 1] for i in sorted(set(token_ids))}
+            emb = torch.cat([rows[i] for i in token_ids]).npu()
     gamma = read(prefix + ".layers.0.input_layernorm.weight")
     eps = config["rms_norm_eps"]
     hidden = F.rms_norm(emb.float(), (emb.shape[-1],), gamma.float(), eps).bfloat16()
@@ -154,8 +167,8 @@ def unpack_state(cache, bits):
 
 
 @torch.no_grad()
-def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=False, dither=False):
-    model, norm, hidden, eps, kimi = load_layer(root, count)
+def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=False, dither=False, token_ids=None):
+    model, norm, hidden, eps, kimi = load_layer(root, count, token_ids)
     h = model.attn.num_v_heads
     cache = LayerCache(h)
     idx = torch.zeros(1, dtype=torch.int32, device="npu")
@@ -271,6 +284,7 @@ def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=Fals
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
+    parser.add_argument("--prompts", type=Path, help="Replay the first token-ID array from a service benchmark JSON")
     parser.add_argument("--count", type=int, default=8)
     parser.add_argument("--drift-interval", type=int, default=0,
                         help="Track FP32-state reference at this interval, skipping graph timing")
@@ -290,12 +304,18 @@ if __name__ == "__main__":
         parser.error("--fp32-cache requires --drift-interval")
     if args.count < 1 or args.drift_interval < 0:
         parser.error("count must be positive and drift interval nonnegative")
+    ids = None
+    if args.prompts:
+        prompts = json.loads(args.prompts.read_text())
+        if not isinstance(prompts, list) or not prompts or not isinstance(prompts[0], list) or len(prompts[0]) < args.count:
+            parser.error("expected at least --count token IDs in the first prompt")
+        ids = prompts[0][:args.count]
     load_plugins()
     with torch.npu.stream(torch.npu.Stream()):
         if args.compare_caches:
             for params in ({}, {"dither": True}, {"bits": 2}, {"bits": 4},
                            {"fp16_cache": True}, {"fp32_cache": True}):
-                run(args.root, args.count, **params)
+                run(args.root, args.count, token_ids=ids, **params)
         else:
             run(args.root, args.count, args.drift_interval, args.fp32_cache, args.residual_bits,
-                args.fp16_cache, args.dither)
+                args.fp16_cache, args.dither, ids)

@@ -15,7 +15,9 @@ constexpr int N = 64;
 #else
 constexpr int N = 128;
 #endif
-#ifdef DSK_TALL
+#ifdef DSK_DEEP
+constexpr int K = 256;
+#elif defined(DSK_TALL)
 constexpr int K = 64;
 #else
 constexpr int K = 128;
@@ -30,6 +32,7 @@ constexpr int Pack = 2;
 constexpr int Pack = 1;
 #endif
 constexpr int Chunk = K * Pack;
+static_assert(M * K <= 16384, "L0A overflow");
 constexpr int HalfRows = M / 2;
 // M > 192 is only used for split jobs. Keep just the current
 // channel fragment in UB and reserve the remaining space for FixPipe.
@@ -38,16 +41,17 @@ constexpr int Weight = HalfRows * 256 * 4 + HalfRows / 2 * Pitch * 4;
 constexpr int Output = Weight + D * 2;
 static_assert(Output + HalfRows / 2 * Pitch * 2 < 248 * 1024, "UB overflow");
 
-[aicore] inline void panel(__cbuf__ bfloat16_t *dst, __gm__ bfloat16_t *src, int height, int pitch)
+[aicore] inline void panel(__cbuf__ bfloat16_t *dst, __gm__ bfloat16_t *src, int height, int pitch, int stride = 0)
 {
-    set_mte2_nz_para((uint64_t(height) << 32) | (uint64_t{1} << 16) | 1);
+    set_mte2_nz_para((uint64_t(stride ? stride : height) << 32) | (uint64_t{1} << 16) | 1);
     copy_gm_to_cbuf_multi_nd2nz((__cbuf__ half *)dst, (__gm__ half *)src,
         0, pitch * 2, 0, height, Chunk, 0, false);
 }
 
 // Paired KV and gate fragments arrive as [KV | gate]. Keep the weighted
 // values on chip until all channels of an RMS reduction are available.
-__simd_vf__ inline void partial_pool(__ubuf__ float *rows, __ubuf__ float *out)
+template <bool Compact = false>
+__simd_vf__ inline void partial_pool(__ubuf__ float *rows, __ubuf__ float *out, __ubuf__ bfloat16_t *dst)
 {
 #ifdef DSK_TINY
     vector_bool m = pset_b32(__cce_simd::PAT_VL32);
@@ -80,7 +84,14 @@ __simd_vf__ inline void partial_pool(__ubuf__ float *rows, __ubuf__ float *out)
         vsel(b, small, den, a_larger);
         vmul(x, x, a, m);
         vmula(x, y, b, m);
-        vsts(x, out + (i / Vectors) * Pitch + (i % Vectors) * 64, 0, __cce_simd::NORM_B32, m);
+        // Split jobs go straight from the FP32 pool to the BF16 RMSNorm scratch.
+        if constexpr (Compact) {
+            vector_bf16 y16;
+            vcvt(y16, x, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(y16, dst + i * (N < 64 ? N : 64), 0, __cce_simd::PK_B32, m);
+        } else {
+            vsts(x, out + (i / Vectors) * Pitch + (i % Vectors) * 64, 0, __cce_simd::NORM_B32, m);
+        }
     }
 }
 #ifdef DSK_BALANCE
@@ -199,6 +210,11 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 #else
     const int tasks = jobs;
 #endif
+#if defined(DSK_DIRECT) && defined(__DAV_VEC__)
+    // Keep gamma resident, including on lanes that only run tail RMSNorm.
+    auto resident = (__ubuf__ bfloat16_t *)get_imm(Weight);
+    copy_gm_to_ubuf_align_v2(resident, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
+#endif
     for (int task = get_block_idx(); task < tasks; task += groups) {
 #ifdef DSK_BALANCE
         const bool split = task >= full;
@@ -260,7 +276,11 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                 auto bl = al + M * Chunk;
                 if (panel_id >= 2 * Pack) wait_flag(PIPE_MTE1, PIPE_MTE2, ev);
                 panel(al, x + row0 * Hidden + k, M, Hidden);
-#ifdef DSK_NZ
+#ifdef DSK_DIRECT
+                // Interleave KV/gate directly in L1 during ND-to-NZ conversion.
+                panel(bl, w + (start + n) * Hidden + k, N, Hidden, Width);
+                panel(bl + N * 16, w + (start + n + D) * Hidden + k, N, Hidden, Width);
+#elif defined(DSK_NZ)
                 copy_gm_to_cbuf_align_v2((__cbuf__ uint16_t *)bl,
                     (__gm__ uint16_t *)(w + (start + n) * 2 * Hidden + k * Width),
                     0, 1, Width * Chunk * 2, 0, 0, true, 0, 0, 0);
@@ -288,9 +308,13 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                     auto b = (__cb__ bfloat16_t *)get_imm((index & 1) * Width * K * 2);
                     if (index >= 2) wait_flag(PIPE_M, PIPE_MTE1, mm);
                     load_cbuf_to_ca(a, al + u * M * K, 0, 0, M / 16, K / 16, M / 16, M / 16, 0);
+#ifdef DSK_DIRECT
+                    load_cbuf_to_cb(b, bl + u * Width * K, 0, 0, Width / 16, K / 16, Width / 16, Width / 16, false);
+#else
                     load_cbuf_to_cb(b, bl + u * N * K, 0, 0, N / 16, K / 16, N / 16, Width / 16, false);
                     load_cbuf_to_cb(b + N * 16, bl + N * Chunk + u * N * K, 0, 0,
                         N / 16, K / 16, N / 16, Width / 16, false);
+#endif
                     set_flag(PIPE_MTE1, PIPE_M, mm);
                     wait_flag(PIPE_MTE1, PIPE_M, mm);
                     if (k == 0 && u == 0 && prior + n >= Banks * N) wait_flag(PIPE_FIX, PIPE_M, DSK_FIX_EVENT);
@@ -367,7 +391,9 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
         auto rows = (__ubuf__ float *)get_imm(0);
         auto g = (__ubuf__ bfloat16_t *)get_imm(Weight);
         auto y = (__ubuf__ bfloat16_t *)get_imm(Output);
+#ifndef DSK_DIRECT
         copy_gm_to_ubuf_align_v2(g, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
+#endif
         auto pooled = (__ubuf__ float *)get_imm(HalfRows * 256 * 4);
         const int sub = get_subblockid();
         for (int n = 0; n < channels; n += N) {
@@ -378,7 +404,14 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                 copy_ubuf_to_gm_align_v2(cache + start + n, tail, 0, 8, N * 4, 0, Row * 4, 2 * N * 4);
                 copy_ubuf_to_gm_align_v2(cache + D + start + n, tail + N, 0, 8, N * 4, 0, Row * 4, 2 * N * 4);
             }
-            partial_pool(rows, pooled + n);
+#ifdef DSK_DIRECT
+            static_assert(Slice == N, "direct pooling needs one fragment per split");
+            if (split) partial_pool<true>(rows, pooled, y);
+            else
+#endif
+            {
+                partial_pool<false>(rows, pooled + n, y);
+            }
             pipe_barrier(PIPE_ALL);
             set_intra_block(PIPE_MTE3, 1);
         }
@@ -388,8 +421,10 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
         auto dst = out + ((row0 + sub * HalfRows) / 2 + skip) * D;
 #ifdef DSK_BALANCE
         if (split) {
+#ifndef DSK_DIRECT
             round_slice(pooled, y);
             pipe_barrier(PIPE_ALL);
+#endif
             copy_ubuf_to_gm_align_v2(dst + start, y + skip * Slice,
                 0, valid, Slice * 2, 0, D * 2, Slice * 2);
             pipe_barrier(PIPE_ALL);
@@ -416,7 +451,9 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
         auto p = out + (full * (M / 2) + lane * count) * D;
         auto data = (__ubuf__ bfloat16_t *)get_imm(0);
         auto g = (__ubuf__ bfloat16_t *)get_imm(Weight);
+#ifndef DSK_DIRECT
         copy_gm_to_ubuf_align_v2(g, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
+#endif
         copy_gm_to_ubuf_align_v2(data, p, 0, 1, count * D * 2, 0, 0, false, 0, 0, 0);
         pipe_barrier(PIPE_ALL);
         norm_bf16(data, g, count);

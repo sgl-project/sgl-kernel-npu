@@ -140,6 +140,16 @@ __simd_callee__ inline void refine(vector_f32 &x, vector_u32 word, vector_bool m
     vector_u32 top, mask;
     vector_s32 delta;
     vshls(top, word, 32 - (Lane + 1) * Bits, m);
+#ifdef SGL_KDA_FAST_R4
+    if constexpr (Bits == 4) {
+        // Sign extend the nibble and accumulate the correction in one
+        // integer MAC. Arithmetic on the bit pattern wraps modulo 2^32.
+        vshrs(delta, (vector_s32 &)top, 28, m);
+        vbr(mask, uint32_t(4096));
+        vmula((vector_u32 &)x, (vector_u32 &)delta, mask, m);
+        return;
+    }
+#endif
     vshrs(delta, (vector_s32 &)top, 16, m);
     vbr(mask, uint32_t(0xffffffffu << (16 - Bits)));
     vand(top, (vector_u32 &)delta, mask, m);
@@ -149,6 +159,28 @@ __simd_callee__ inline void refine(vector_f32 &x, vector_u32 word, vector_bool m
 template <int Bits, int Lane>
 __simd_callee__ inline void encode(__ubuf__ bfloat16_t *dst, vector_f32 x, vector_u32 &word, vector_bool m)
 {
+#ifdef SGL_KDA_FAST_R4
+    if constexpr (Bits == 4) {
+        // Add the guard bit (nearest, ties away from zero) and the BF16
+        // carry together. Undo the nibble sign flips once per packed word.
+        vector_u32 u, bias, high, code, mask;
+        vbr(bias, uint32_t(0x8800));
+        vadd(u, (vector_u32 &)x, bias, m);
+        vshrs(high, u, 16, m);
+        vsts((vector_bf16 &)high, dst, 0, __cce_simd::PK_B32, m);
+        if constexpr (Lane == 3) code = u;
+        else vshrs(code, u, 12 - Lane * 4, m);
+        vbr(mask, uint32_t(0xf << (Lane * 4)));
+        vand(code, code, mask, m);
+        if constexpr (Lane == 0) word = code;
+        else vor(word, word, code, m);
+        if constexpr (Lane == 3) {
+            vbr(mask, uint32_t(0x8888));
+            vxor(word, word, mask, m);
+        }
+        return;
+    }
+#endif
     // Round the extended mantissa to nearest-even. The BF16 base rounds up
     // for codes with their sign bit set, so that residuals can be negative.
     constexpr int Shift = 16 - Bits;
