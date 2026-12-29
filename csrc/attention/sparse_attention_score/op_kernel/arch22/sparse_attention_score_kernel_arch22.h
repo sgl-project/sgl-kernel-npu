@@ -78,22 +78,19 @@ public:
         AscendC::GlobalTensor<float> gLse;
         gLse.SetGlobalBuffer((__gm__ float *)params.softmaxLse);
 
-        // Init identity tensor for paged attention (same as arch35 approach)
-        AscendC::GlobalTensor<int32_t> gIdentityIdx;
-        gIdentityIdx.SetGlobalBuffer((__gm__ int32_t *)params.workSpace);
-
-        // Init workspace global tensors for 4 pipeline stages
-        uint64_t identityIdxSize = static_cast<uint64_t>(topK_) * sizeof(int32_t);
+        // Keep the scalar identity writes on a separate cache line from the QK output.
+        // The four stage buffers have aligned sizes, while topK * sizeof(int32_t) may not.
         AscendC::GlobalTensor<ElementS> gS;
-        gS.SetGlobalBuffer((__gm__ ElementS *)(params.workSpace + identityIdxSize));
+        gS.SetGlobalBuffer((__gm__ ElementS *)params.workSpace);
         AscendC::GlobalTensor<ElementP> gP;
-        gP.SetGlobalBuffer((__gm__ ElementP *)(params.workSpace + identityIdxSize + mm1OutSize_));
+        gP.SetGlobalBuffer((__gm__ ElementP *)(params.workSpace + mm1OutSize_));
         AscendC::GlobalTensor<ElementOTmp> gOTmp;
-        gOTmp.SetGlobalBuffer(
-            (__gm__ ElementOTmp *)(params.workSpace + identityIdxSize + mm1OutSize_ + smOnlineOutSize_));
+        gOTmp.SetGlobalBuffer((__gm__ ElementOTmp *)(params.workSpace + mm1OutSize_ + smOnlineOutSize_));
+        const uint64_t updateOffset = mm1OutSize_ + smOnlineOutSize_ + mm2OutSize_;
         AscendC::GlobalTensor<ElementOTmp> gOUpdate;
-        gOUpdate.SetGlobalBuffer(
-            (__gm__ ElementOTmp *)(params.workSpace + identityIdxSize + mm1OutSize_ + smOnlineOutSize_ + mm2OutSize_));
+        gOUpdate.SetGlobalBuffer((__gm__ ElementOTmp *)(params.workSpace + updateOffset));
+        AscendC::GlobalTensor<int32_t> gIdentityIdx;
+        gIdentityIdx.SetGlobalBuffer((__gm__ int32_t *)(params.workSpace + updateOffset + updateSize_));
 
         uint32_t coreIdx = AscendC::GetBlockIdx();
         uint32_t coreNum = AscendC::GetBlockNum();

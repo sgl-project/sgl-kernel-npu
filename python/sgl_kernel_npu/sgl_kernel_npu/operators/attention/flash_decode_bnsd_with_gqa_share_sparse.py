@@ -277,26 +277,24 @@ def _ascendc_impl(
             # so a stale map cannot make the two backends diverge.
             block_table_i32 = block_table_i32.clamp(min=0, max=int(num_pages) - 1)
 
-    select_idx = topk_idx.to(torch.int32).clone()
+    select_idx = torch.empty(topk_idx.shape, dtype=torch.int32, device=device)
     select_num_idx = torch.empty(
         (num_kv_heads, batch_size), dtype=torch.int32, device=device
     )
     _native_sanitize_topk_kernel[(num_kv_heads, batch_size)](
+        topk_idx,
         select_idx,
         select_num_idx,
         seq_lens.to(torch.int32),
-        select_idx.stride(0),
-        select_idx.stride(1),
-        select_idx.stride(2),
-        select_num_idx.stride(0),
-        select_num_idx.stride(1),
+        topk_idx.stride(0),
+        topk_idx.stride(1),
+        topk_idx.stride(2),
+        batch_size,
         block_size=block_size,
         SLOTS=select_idx.shape[-1],
         num_warps=1,
         num_stages=1,
     )
-    # -1 sentinels must not reach the native op (block_table[-1] -> OOB -> NaN).
-    select_idx = torch.where(select_idx < 0, torch.zeros_like(select_idx), select_idx)
     return op(
         q,
         k_cache_bnsd,

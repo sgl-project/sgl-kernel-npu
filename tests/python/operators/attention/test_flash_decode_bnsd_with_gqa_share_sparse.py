@@ -155,6 +155,21 @@ def test_production(params):
 
 
 @pytest.mark.extra_checks
+def test_ascendc_ignores_trailing_empty_slot():
+    """An unused 17th slot must not change the first head's QK scores."""
+    from sgl_kernel_npu.operators.attention import (
+        flash_decode_bnsd_with_gqa_share_sparse,
+    )
+
+    require_test_impl(flash_decode_bnsd_with_gqa_share_sparse, "ascendc")
+    kwargs = build_inputs(seq_lens=(4096,) * 128, q_heads=16, topk=16, page="table")
+    expected = flash_decode_bnsd_with_gqa_share_sparse(**kwargs, impl="ascendc")
+    kwargs["topk_idx"] = torch.nn.functional.pad(kwargs["topk_idx"], (0, 1), value=-1)
+    actual = flash_decode_bnsd_with_gqa_share_sparse(**kwargs, impl="ascendc")
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.extra_checks
 def test_multi_chunk():
     """Split-topk: several chunks are reduced by the merge kernel."""
     run_case(seq_lens=(4096, 8192), num_topk_chunks=4)
