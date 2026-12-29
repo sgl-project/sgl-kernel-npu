@@ -1,0 +1,15 @@
+B,H,S,state,layout,split_us,fused_us,speedup
+1,16,1,torch.bfloat16,VK,9.629,4.047,2.379
+4,16,1,torch.bfloat16,VK,13.313,5.426,2.453
+1,16,4,torch.bfloat16,VK,15.048,9.164,1.642
+4,16,4,torch.bfloat16,VK,21.015,10.934,1.922
+8,12,8,torch.bfloat16,VK,47.744,32.219,1.482
+1,16,1,torch.bfloat16,KV,15.974,9.677,1.651
+1,16,4,torch.bfloat16,KV,17.302,11.900,1.454
+1,16,1,torch.float32,VK,9.958,4.332,2.298
+4,16,1,torch.float32,VK,14.539,5.710,2.546
+1,16,4,torch.float32,VK,11.206,8.592,1.304
+4,16,4,torch.float32,VK,21.217,10.124,2.096
+8,12,8,torch.float32,VK,46.660,28.984,1.610
+1,16,1,torch.float32,KV,14.929,9.850,1.516
+1,16,4,torch.float32,KV,11.978,11.160,1.073

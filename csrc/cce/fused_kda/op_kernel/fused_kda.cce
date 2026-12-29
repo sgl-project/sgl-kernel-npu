@@ -1,0 +1,289 @@
+#include "fused_kda.h"
+#include "../../../../include/cce/kda_vec.h"
+
+using namespace kda;
+namespace {
+// Two FP32 recurrent buffers and two optional BF16 writeback buffers.
+// A head owns three sliding windows (history followed by new projections).
+constexpr int N = D * D;
+constexpr int Window = (3 + MaxSteps) * D;
+// A 128-float pitch sends every gathered lane to the same UB bank.
+constexpr int Pitch = D + 8;
+constexpr int Packed = 2 * D * Pitch * 4;
+constexpr int Hist = Packed + 2 * N * 2;
+constexpr int Weight = Hist + 3 * Window * 2;
+constexpr int Gate = Weight + 12 * D * 2;
+constexpr int Beta = Gate + MaxSteps * D * 2;
+constexpr int Z = Beta + MaxSteps * 32;
+constexpr int Norm = Z + MaxSteps * D * 2;
+constexpr int Bias = Norm + D * 2;
+constexpr int Alog = Bias + D * 4;
+constexpr int Qkv = Alog + 256;
+constexpr int Af = Qkv + 3 * D * 2;
+constexpr int Bf = Af + D * 4;
+constexpr int Values = Bf + 256;
+constexpr int Proj = Values + D * 4;
+constexpr int Raw = Proj + D * 4;
+constexpr int Out = Raw + D * 2;
+static_assert(Out + MaxSteps * D * 2 <= 248 * 1024, "fused KDA exceeds UB");
+
+__simd_vf__ inline void conv_gate(
+    __ubuf__ bfloat16_t *window, __ubuf__ bfloat16_t *weight, __ubuf__ bfloat16_t *a,
+    __ubuf__ bfloat16_t *beta, __ubuf__ bfloat16_t *qkv, __ubuf__ float *af, __ubuf__ float *bf)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 one, neg, b;
+    vbr(one, 1.f);
+    vbr(neg, -1.f);
+    vector_bf16 beta_b;
+    vlds(beta_b, beta, 0, __cce_simd::BRC_B16);
+    vcvt(b, beta_b, m, __cce_simd::PART_EVEN);
+    vsts(b, bf, 0, __cce_simd::NORM_B32, m);
+    for (int half_id = 0; half_id < 2; ++half_id) {
+        vector_f32 gate;
+        unpack(gate, a + half_id * 64, m);
+        vsts(gate, af + half_id * 64, 0, __cce_simd::NORM_B32, m);
+    }
+#pragma unroll 1
+    for (int group = 0; group < 3; ++group) {
+#pragma unroll
+        for (int off = 0; off < D; off += 64) {
+            vector_f32 acc, x, w, denom;
+            vbr(acc, 0.f);
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                unpack(x, window + group * Window + j * D + off, m);
+                unpack(w, weight + (group * 4 + j) * D + off, m);
+                vmula(acc, x, w, m);
+            }
+            vmul(denom, acc, neg, m);
+            vexp(denom, denom, m);
+            vadd(denom, denom, one, m);
+            vdiv(acc, acc, denom, m);
+            // Preserve the BF16 boundary of the standalone SiLU convolution.
+            pack(qkv + group * D + off, acc, m);
+        }
+    }
+}
+
+__simd_vf__ inline void gated_norm(
+    __ubuf__ bfloat16_t *raw, __ubuf__ bfloat16_t *z, __ubuf__ bfloat16_t *gamma,
+    __ubuf__ bfloat16_t *out, float eps)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 x0, x1, sum, r, one, neg, inv_d, epsilon;
+    unpack(x0, raw, m);
+    unpack(x1, raw + 64, m);
+    vbr(one, 1.f);
+    vbr(neg, -1.f);
+    vbr(inv_d, 1.f / D);
+    vbr(epsilon, eps);
+    vmul(sum, x0, x0, m);
+    vmula(sum, x1, x1, m);
+    vcadd(r, sum, m);
+    vmul(r, r, inv_d, m);
+    vadd(r, r, epsilon, m);
+    vsqrt(r, r, m);
+    vdiv(r, one, r, m);
+    vdup(r, r, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        vector_f32 gate, w, y;
+        unpack(gate, z + i * 64, m);
+        unpack(w, gamma + i * 64, m);
+        vmul(gate, gate, neg, m);
+        vexp(gate, gate, m);
+        vadd(gate, gate, one, m);
+        vdiv(gate, one, gate, m);
+        if (i == 0) {
+            vmul(y, x0, r, m);
+        } else {
+            vmul(y, x1, r, m);
+        }
+        vmul(y, y, w, m);
+        vmul(y, y, gate, m);
+        pack(out + i * 64, y, m);
+    }
+}
+
+__simd_vf__ inline void pad_state(
+    __ubuf__ float *dst, __ubuf__ float *src, __ubuf__ bfloat16_t *bf, int convert)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    for (int r = 0; r < D; ++r) {
+        vector_f32 x, y;
+        if (convert) {
+            unpack(x, bf + r * D, m);
+            unpack(y, bf + r * D + 64, m);
+        } else {
+            vlds(x, src + r * D, 0, __cce_simd::NORM);
+            vlds(y, src + r * D + 64, 0, __cce_simd::NORM);
+        }
+        vsts(x, dst + r * Pitch, 0, __cce_simd::NORM_B32, m);
+        vsts(y, dst + r * Pitch + 64, 0, __cce_simd::NORM_B32, m);
+    }
+}
+
+__simd_vf__ inline void clear_output(__ubuf__ bfloat16_t *out, int steps)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 zero;
+    vbr(zero, 0.f);
+    for (int i = 0; i < steps * 2; ++i) {
+        pack(out + i * 64, zero, m);
+    }
+}
+__simd_vf__ inline void fused_step(
+    __ubuf__ bfloat16_t *qkv, __ubuf__ float *a, __ubuf__ float *b,
+    __ubuf__ float *bias, __ubuf__ float *alog, __ubuf__ float *state,
+    __ubuf__ float *next, __ubuf__ float *values, __ubuf__ float *proj,
+    __ubuf__ bfloat16_t *out, float scale, float l2_eps, float lower, int bounded)
+{
+    recurrence(qkv, qkv + D, qkv + 2 * D, a, b, bias, alog, state, next, values, proj,
+               out, D, 0, 1, scale, l2_eps, lower, bounded);
+}
+}  // namespace
+
+extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
+    __gm__ bfloat16_t *qkv, __gm__ bfloat16_t *a, __gm__ bfloat16_t *beta, __gm__ bfloat16_t *z,
+    __gm__ bfloat16_t *weight, __gm__ float *alog, __gm__ float *bias, __gm__ bfloat16_t *gamma,
+    __gm__ bfloat16_t *history, __gm__ uint8_t *state, __gm__ void *ids, __gm__ int32_t *accepted,
+    __gm__ uint8_t *snapshots, __gm__ int32_t *dest, __gm__ bfloat16_t *out, FusedKdaConfig cfg)
+{
+    auto s0 = (__ubuf__ float *)get_imm(0);
+    auto s1 = s0 + D * Pitch;
+    auto packed = (__ubuf__ bfloat16_t *)get_imm(Packed);
+    auto hist = (__ubuf__ bfloat16_t *)get_imm(Hist);
+    auto wu = (__ubuf__ bfloat16_t *)get_imm(Weight);
+    auto au = (__ubuf__ bfloat16_t *)get_imm(Gate);
+    auto bu = (__ubuf__ bfloat16_t *)get_imm(Beta);
+    auto zu = (__ubuf__ bfloat16_t *)get_imm(Z);
+    auto norm = (__ubuf__ bfloat16_t *)get_imm(Norm);
+    auto biasu = (__ubuf__ float *)get_imm(Bias);
+    auto alogu = (__ubuf__ float *)get_imm(Alog);
+    auto qu = (__ubuf__ bfloat16_t *)get_imm(Qkv);
+    auto af = (__ubuf__ float *)get_imm(Af);
+    auto bf = (__ubuf__ float *)get_imm(Bf);
+    auto values = (__ubuf__ float *)get_imm(Values);
+    auto proj = (__ubuf__ float *)get_imm(Proj);
+    auto raw = (__ubuf__ bfloat16_t *)get_imm(Raw);
+    auto ou = (__ubuf__ bfloat16_t *)get_imm(Out);
+    const int steps = cfg.steps, p = cfg.heads * D, channels = 3 * p;
+    const int element = cfg.bf16 ? 2 : 4;
+    for (int task = get_block_idx(); task < cfg.batch * cfg.heads; task += get_block_num()) {
+        const int batch = task / cfg.heads, h = task % cfg.heads, token = batch * steps;
+        const int64_t index = slot(ids, cfg.indices64, batch);
+        const int count = cfg.verify ? accepted[batch] : 1;
+        if (index < 0 || index >= cfg.slots || count < 0 || count > steps) {
+            clear_output(ou, steps);
+        } else {
+            const int start = count > 0 ? count - 1 : 0;
+            const int64_t dst = cfg.verify ? dest[batch] : index;
+            const bool save = !cfg.verify || (dst >= 0 && dst < cfg.scratch_slots);
+            auto cache = history + index * cfg.history_stride;
+            auto checkpoint = state + (index * cfg.state_stride + int64_t(h) * N) * element;
+            for (int g = 0; g < 3; ++g) {
+                const int c = g * p + h * D;
+                copy_gm_to_ubuf_align_v2(hist + g * Window, cache + start * channels + c,
+                    0, 3, D * 2, 0, 0, false, 0, channels * 2, D * 2);
+                copy_gm_to_ubuf_align_v2(hist + g * Window + 3 * D, qkv + token * cfg.qkv_stride + c,
+                    0, steps, D * 2, 0, 0, false, 0, cfg.qkv_stride * 2, D * 2);
+                copy_gm_to_ubuf_align_v2(wu + g * 4 * D, weight + c,
+                    0, 4, D * 2, 0, 0, false, 0, channels * 2, D * 2);
+            }
+            set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+            copy_gm_to_ubuf_align_v2(au, a + token * cfg.a_stride + h * D,
+                0, steps, D * 2, 0, 0, false, 0, cfg.a_stride * 2, D * 2);
+            copy_gm_to_ubuf_align_v2(bu, beta + token * cfg.beta_stride + h,
+                0, steps, 2, 0, 0, false, 0, cfg.beta_stride * 2, 32);
+            copy_gm_to_ubuf_align_v2(zu, z + token * cfg.z_stride + h * D,
+                0, steps, D * 2, 0, 0, false, 0, cfg.z_stride * 2, D * 2);
+            copy_gm_to_ubuf_align_v2(norm, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
+            copy_gm_to_ubuf_align_v2(biasu, bias + h * D, 0, 1, D * 4, 0, 0, false, 0, 0, 0);
+            copy_gm_to_ubuf_align_v2(alogu, alog + h, 0, 1, 4, 0, 0, false, 0, 0, 0);
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+            auto initial = cfg.transposed ? s1 : s0;
+            auto load = cfg.bf16 ? (__ubuf__ uint8_t *)packed : (__ubuf__ uint8_t *)initial;
+            if (cfg.transposed && !cfg.bf16) {
+                copy_gm_to_ubuf_align_v2(load, checkpoint, 0, D, D * 4, 0, 0, false, 0, D * 4, Pitch * 4);
+            } else {
+                copy_gm_to_ubuf_align_v2(load, checkpoint, 0, 1, N * element, 0, 0, false, 0, 0, 0);
+            }
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
+
+            // Keep the last two prior rows and the whole candidate sequence.
+            // Each worker owns a disjoint slice of every updated history row.
+            wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+            for (int g = 0; g < 3; ++g) {
+                copy_ubuf_to_gm_align_v2(cache + g * p + h * D, hist + g * Window + D,
+                    0, steps + 2, D * 2, 0, channels * 2, D * 2);
+            }
+            wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+            for (int t = 0; t < steps; ++t) {
+                conv_gate(hist + t * D, wu, au + t * D, bu + t * 16, qu, af, bf);
+                if (t == 0) {
+                    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
+                    if (cfg.transposed) {
+                        if (cfg.bf16) pad_state(s1, s0, packed, 1);
+                        prepare_state(s0, s1, D, 0, Pitch);
+                    } else if (cfg.bf16) {
+                        expand_state(s0, packed, N / 64);
+                    }
+                }
+                if (save && t >= 2) {
+                    wait_flag(PIPE_MTE3, PIPE_V, (t & 1) ? EVENT_ID1 : EVENT_ID0);
+                }
+                auto cur = (t & 1) ? s1 : s0;
+                auto next = (t & 1) ? s0 : s1;
+                fused_step(qu, af, bf, biasu, alogu, cur, next, values,
+                           proj, raw, cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                if (save) {
+                    auto write = next;
+                    if (!cfg.verify && cfg.transposed) {
+                        // Decode always reads s0 and writes s1. Pad into s0
+                        // before transposing back into s1 for KV storage.
+                        pad_state(cur, next, packed, 0);
+                        prepare_state(next, cur, D, 0, Pitch);
+                    }
+                    auto slot_bf = packed + (t & 1) * N;
+                    if (cfg.bf16) compress_state(slot_bf, write, N / 64);
+                    auto source = cfg.bf16 ? (__ubuf__ uint8_t *)slot_bf : (__ubuf__ uint8_t *)write;
+                    auto target = cfg.verify ? snapshots + (dst * cfg.scratch_stride +
+                        (int64_t(t) * cfg.heads + h) * N) * element : checkpoint;
+                    set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+                    wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+                    copy_ubuf_to_gm_align_v2(target, source, 0, 1, N * element, 0, 0, 0);
+                    if (t + 2 < steps) {
+                        set_flag(PIPE_MTE3, PIPE_V, (t & 1) ? EVENT_ID1 : EVENT_ID0);
+                    }
+                }
+                gated_norm(raw, zu + t * D, norm, ou + t * D, cfg.rms_eps);
+            }
+        }
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+        copy_ubuf_to_gm_align_v2(out + token * p + h * D, ou, 0, steps, D * 2, 0, p * 2, D * 2);
+        pipe_barrier(PIPE_ALL);
+    }
+}
+
+extern "C" aclError cce_launch_fused_kda(
+    void *qkv, void *a, void *beta, void *z, void *weight, void *alog, void *bias, void *gamma,
+    void *history, void *state, void *ids, void *accepted, void *snapshots, void *dest,
+    void *out, FusedKdaConfig cfg, aclrtStream stream)
+{
+    int32_t device;
+    int64_t cores;
+    auto status = aclrtGetDevice(&device);
+    if (status != ACL_SUCCESS) return status;
+    status = aclrtGetDeviceInfo(device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &cores);
+    if (status != ACL_SUCCESS) return status;
+    if (cores <= 0) return ACL_ERROR_INVALID_PARAM;
+    const int tasks = cfg.batch * cfg.heads;
+    const int grid = tasks < cores ? tasks : cores;
+    fused_kda_kernel<<<grid, nullptr, stream>>>(
+        (bfloat16_t *)qkv, (bfloat16_t *)a, (bfloat16_t *)beta, (bfloat16_t *)z, (bfloat16_t *)weight,
+        (float *)alog, (float *)bias, (bfloat16_t *)gamma, (bfloat16_t *)history, (uint8_t *)state,
+        ids, (int32_t *)accepted, (uint8_t *)snapshots, (int32_t *)dest, (bfloat16_t *)out, cfg);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}

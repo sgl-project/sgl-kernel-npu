@@ -49,13 +49,13 @@ Tensor verify(const Tensor &alog, const Tensor &bias, const Tensor &q, const Ten
                     "expected contiguous int32/int64 slot indices");
     }
     TORCH_CHECK(pool.dim() == 4 && pool.sizes().slice(1) == at::IntArrayRef({heads, 128, 128}) &&
-                pool.scalar_type() == at::kFloat && pool.stride(1) == 16384 &&
+                (pool.scalar_type() == at::kFloat || pool.scalar_type() == at::kBFloat16) && pool.stride(1) == 16384 &&
                 ((pool.stride(2) == 128 && pool.stride(3) == 1) ||
-                 (pool.stride(2) == 1 && pool.stride(3) == 128)), "invalid FP32 VK/KV pool");
+                 (pool.stride(2) == 1 && pool.stride(3) == 128)), "invalid FP32/BF16 VK/KV pool");
     TORCH_CHECK(scratch.dim() == 5 && scratch.sizes().slice(1) == at::IntArrayRef({steps, heads, 128, 128}) &&
-                scratch.scalar_type() == at::kFloat && scratch.stride(0) >= steps * heads * 16384 &&
+                scratch.scalar_type() == pool.scalar_type() && scratch.stride(0) >= steps * heads * 16384 &&
                 scratch.stride(1) == heads * 16384 && scratch.stride(2) == 16384 &&
-                scratch.stride(3) == 128 && scratch.stride(4) == 1, "expected FP32 VK snapshots");
+                scratch.stride(3) == 128 && scratch.stride(4) == 1, "expected VK snapshots in pool dtype");
 
     const c10::DeviceGuard guard(q.device());
     auto out = at::empty(q.sizes(), q.options());
@@ -63,7 +63,7 @@ Tensor verify(const Tensor &alog, const Tensor &bias, const Tensor &q, const Ten
                   q.stride(1), k.stride(1), v.stride(1), a.stride(0), b.stride(0),
                   pool.size(0), pool.stride(0), scratch.size(0), scratch.stride(0),
                   pool.stride(2) == 1, !activated, src.scalar_type() == at::kLong,
-                  dst.scalar_type() == at::kLong, static_cast<float>(scale)};
+                  dst.scalar_type() == at::kLong, pool.scalar_type() == at::kBFloat16, static_cast<float>(scale)};
     auto status = cce_launch_kda_verify(
         q.data_ptr(), k.data_ptr(), v.data_ptr(), a.data_ptr(), b.data_ptr(), alog.data_ptr(),
         bias.data_ptr(), pool.data_ptr(), src.data_ptr(), scratch.data_ptr(), dst.data_ptr(),

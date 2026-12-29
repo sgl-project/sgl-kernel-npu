@@ -1,12 +1,13 @@
 #include "kda_target_verify.h"
 
+#include "../../../../include/cce/kda_vec.h"
+
+using namespace kda;
 namespace {
-constexpr int D = 128;
-constexpr int MaxSteps = 8;
-// Contiguous state ping-pong. An initial KV tile needs one extra 32B bank
+// Contiguous state ping-pong. An initial KV tile needs extra padding
 // per row for the gather transpose. Inputs are preloaded for all steps.
-constexpr int Slot = D * (D + 8) * sizeof(float);
-constexpr int Q = 2 * Slot;
+constexpr int Slot = D * (D + 16) * sizeof(float);
+constexpr int Q = 3 * Slot;
 constexpr int K = Q + MaxSteps * D * 2;
 constexpr int V = K + MaxSteps * D * 2;
 constexpr int A = V + MaxSteps * D * 2;
@@ -18,154 +19,24 @@ constexpr int Proj = Values + D * 4;
 constexpr int Out = Proj + D * 4;
 static_assert(Out + MaxSteps * D * 2 < 248 * 1024, "KDA verify UB overflow");
 
-__simd_callee__ inline void unpack(vector_f32 &x, __ubuf__ bfloat16_t *p, vector_bool m)
-{
-    vector_bf16 t;
-    vlds(t, p, 0, __cce_simd::UNPK_B16);
-    vcvt(x, t, m, __cce_simd::PART_EVEN);
-}
-
-__simd_callee__ inline void normalize(
-    vector_f32 &x, vector_f32 &y, __ubuf__ bfloat16_t *p, float scale, vector_bool m)
-{
-    vector_f32 s, t, eps, factor;
-    unpack(x, p, m);
-    unpack(y, p + 64, m);
-    vmul(s, x, x, m);
-    vmula(s, y, y, m);
-    vcadd(t, s, m);
-    vbr(eps, 1.e-12f);
-    vbr(factor, scale);
-    vadd(t, t, eps, m);
-    vsqrt(t, t, m);
-    vdiv(t, factor, t, m);
-    vdup(t, t, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
-    vmul(x, x, t, m);
-    vmul(y, y, t, m);
-}
-
-__simd_callee__ inline void raw_decay(
-    vector_f32 &x, vector_f32 neg_exp_a, __ubuf__ float *bias, vector_bool m)
-{
-    vector_f32 b, one, threshold, sp;
-    vector_bool large;
-    vlds(b, bias, 0, __cce_simd::NORM);
-    vbr(one, 1.f);
-    vbr(threshold, 20.f);
-    vadd(x, x, b, m);
-    vcmp_gt(large, x, threshold, m);
-    vmin(sp, x, threshold, m);
-    vexp(sp, sp, m);
-    vadd(sp, sp, one, m);
-    vln(sp, sp, m);
-    vsel(sp, x, sp, large);
-    vmul(x, neg_exp_a, sp, m);
-}
-
-__simd_vf__ inline void prepare_state(__ubuf__ float *dst, __ubuf__ float *kv, int rows, int zero)
-{
-    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
-    vector_f32 x, y;
-    if (zero) {
-        vbr(x, 0.f);
-        for (int r = 0; r < rows * 2; ++r) {
-            vsts(x, dst + r * 64, 0, __cce_simd::NORM_B32, m);
-        }
-    } else {
-        vector_s32 idx, stride;
-        vci(idx, 0);
-        vbr(stride, rows + 8);
-        vmul(idx, idx, stride, m);
-        for (int r = 0; r < rows; ++r) {
-            vgather2((vector_s32 &)x, (__ubuf__ int32_t *)kv + r, (vector_u32 &)idx, m);
-            vgather2((vector_s32 &)y, (__ubuf__ int32_t *)kv + 64 * (rows + 8) + r, (vector_u32 &)idx, m);
-            vsts(x, dst + r * D, 0, __cce_simd::NORM_B32, m);
-            vsts(y, dst + r * D + 64, 0, __cce_simd::NORM_B32, m);
-        }
-    }
-}
-
-__simd_vf__ inline void recurrence(
+__simd_vf__ inline void verify_step(
     __ubuf__ bfloat16_t *q, __ubuf__ bfloat16_t *k, __ubuf__ bfloat16_t *v,
     __ubuf__ float *a, __ubuf__ float *b, __ubuf__ float *bias, __ubuf__ float *alog,
     __ubuf__ float *state, __ubuf__ float *next, __ubuf__ float *values,
     __ubuf__ float *proj, __ubuf__ bfloat16_t *out, int rows, int row_offset, int raw, float scale)
 {
-    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
-    vector_bool first = pset_b32(__cce_simd::PAT_VL1);
-    vector_f32 q0, q1, k0, k1, g0, g1, beta;
-    normalize(q0, q1, q, scale, m);
-    normalize(k0, k1, k, 1.f, m);
-    vlds(g0, a, 0, __cce_simd::NORM);
-    vlds(g1, a + 64, 0, __cce_simd::NORM);
-    vlds(beta, b, 0, __cce_simd::BRC_B32);
-    if (raw) {
-        vector_f32 neg, one, weight;
-        vbr(neg, -1.f);
-        vbr(one, 1.f);
-        vlds(weight, alog, 0, __cce_simd::BRC_B32);
-        vexp(weight, weight, m);
-        vmul(weight, weight, neg, m);
-        raw_decay(g0, weight, bias, m);
-        raw_decay(g1, weight, bias + 64, m);
-        vmul(beta, beta, neg, m);
-        vexp(beta, beta, m);
-        vadd(beta, beta, one, m);
-        vdiv(beta, one, beta, m);
-    }
-    vexp(g0, g0, m);
-    vexp(g1, g1, m);
-    for (int i = 0; i < rows; i += 64) {
-        vector_f32 val;
-        unpack(val, v + i, m);
-        vsts(val, values + i, 0, __cce_simd::NORM_B32, m);
-    }
-    mem_bar(__cce_simd::VST_VLD);
-#pragma unroll 4
-    for (int r = 0; r < rows; ++r) {
-        vector_f32 x, y, dot, delta, value, output;
-        vlds(x, state + r * D, 0, __cce_simd::NORM);
-        vlds(y, state + r * D + 64, 0, __cce_simd::NORM);
-        vlds(value, values + row_offset + r, 0, __cce_simd::BRC_B32);
-        vmul(x, x, g0, m);
-        vmul(y, y, g1, m);
-        vmul(dot, x, k0, m);
-        vmula(dot, y, k1, m);
-        vcadd(delta, dot, m);
-        vsub(delta, value, delta, m);
-        vmul(delta, delta, beta, m);
-        vdup(delta, delta, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
-        vmula(x, delta, k0, m);
-        vmula(y, delta, k1, m);
-        vsts(x, next + r * D, 0, __cce_simd::NORM_B32, m);
-        vsts(y, next + r * D + 64, 0, __cce_simd::NORM_B32, m);
-        vmul(dot, x, q0, m);
-        vmula(dot, y, q1, m);
-        vcadd(output, dot, m);
-        vsts(output, proj + r, 0, __cce_simd::ONEPT_B32, first);
-    }
-    mem_bar(__cce_simd::VST_VLD);
-    for (int i = 0; i < rows; i += 64) {
-        vector_f32 o;
-        vector_bf16 packed;
-        vlds(o, proj + i, 0, __cce_simd::NORM);
-        vcvt(packed, o, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
-        vsts(packed, out + i, 0, __cce_simd::PK_B32, m);
-    }
-}
-
-[aicore] inline int64_t slot(__gm__ void *indices, int is64, int batch)
-{
-    return is64 ? ((__gm__ int64_t *)indices)[batch] : ((__gm__ int32_t *)indices)[batch];
+    recurrence(q, k, v, a, b, bias, alog, state, next, values, proj, out, rows,
+               row_offset, raw, scale, 1.e-12f, 0.f);
 }
 }  // namespace
 
 extern "C" __global__ [aicore] __vector__ void kda_verify_kernel(
     __gm__ bfloat16_t *q, __gm__ bfloat16_t *k, __gm__ bfloat16_t *v,
     __gm__ float *a, __gm__ float *b, __gm__ float *alog, __gm__ float *bias,
-    __gm__ float *pool, __gm__ void *src, __gm__ float *scratch, __gm__ void *dst,
+    __gm__ uint8_t *pool, __gm__ void *src, __gm__ uint8_t *scratch, __gm__ void *dst,
     __gm__ bfloat16_t *out, KdaConfig cfg)
 {
+    auto packed = (__ubuf__ bfloat16_t *)get_imm(2 * Slot);
     auto qu = (__ubuf__ bfloat16_t *)get_imm(Q);
     auto ku = (__ubuf__ bfloat16_t *)get_imm(K);
     auto vu = (__ubuf__ bfloat16_t *)get_imm(V);
@@ -203,18 +74,26 @@ extern "C" __global__ [aicore] __vector__ void kda_verify_kernel(
             copy_gm_to_ubuf_align_v2(biasu, bias + head * D, 0, 1, D * 4, 0, 0, false, 0, 0, 0);
             copy_gm_to_ubuf_align_v2(alogu, alog + head, 0, 1, 4, 0, 0, false, 0, 0, 0);
         }
+        const int element = cfg.bf16 ? 2 : 4;
+        const int pitch = cfg.transposed ? rows + (cfg.bf16 ? 16 : 8) : rows;
         if (!zero) {
-            auto base = pool + src_id * cfg.pool_stride + head * D * D;
+            auto base = pool + (src_id * cfg.pool_stride + int64_t(head) * D * D) * element;
+            auto load = cfg.bf16 ? (__ubuf__ uint8_t *)packed : (__ubuf__ uint8_t *)(cfg.transposed ? s1 : s0);
             if (cfg.transposed) {
-                copy_gm_to_ubuf_align_v2(s1, base + row, 0, D, rows * 4, 0, 0, false, 0, D * 4, (rows + 8) * 4);
+                copy_gm_to_ubuf_align_v2(load, base + row * element, 0, D, rows * element,
+                    0, 0, false, 0, D * element, pitch * element);
             } else {
-                copy_gm_to_ubuf_align_v2(s0, base + row * D, 0, 1, rows * D * 4, 0, 0, false, 0, 0, 0);
+                copy_gm_to_ubuf_align_v2(load, base + row * D * element, 0, 1, rows * D * element,
+                    0, 0, false, 0, 0, 0);
             }
         }
         set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
         wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        if (!zero && cfg.bf16) {
+            expand_state(cfg.transposed ? s1 : s0, packed, D * pitch / 64);
+        }
         if (cfg.transposed || zero) {
-            prepare_state(s0, s1, rows, zero);
+            prepare_state(s0, s1, rows, zero, pitch);
         }
         for (int t = 0; t < steps; ++t) {
             auto current = (t & 1) ? s1 : s0;
@@ -224,13 +103,16 @@ extern "C" __global__ [aicore] __vector__ void kda_verify_kernel(
             if (save && t >= 2) {
                 wait_flag(PIPE_MTE3, PIPE_V, (t & 1) ? EVENT_ID1 : EVENT_ID0);
             }
-            recurrence(qu + t * D, ku + t * D, vu + t * D + (row / 64) * 64, au + t * D, bu + t * 8,
+            verify_step(qu + t * D, ku + t * D, vu + t * D + (row / 64) * 64, au + t * D, bu + t * 8,
                        biasu, alogu, current, next, values, proj, ou + t * D, rows, row % 64, cfg.raw, cfg.scale);
             if (save) {
+                auto bf = packed + (t & 1) * (Slot / 4);
+                if (cfg.bf16) compress_state(bf, next, rows * D / 64);
                 set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
                 wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
-                auto target = scratch + dst_id * cfg.scratch_stride + ((int64_t(t) * cfg.heads + head) * D + row) * D;
-                copy_ubuf_to_gm_align_v2(target, next, 0, 1, rows * D * 4, 0, 0, 0);
+                const auto offset = dst_id * cfg.scratch_stride + ((int64_t(t) * cfg.heads + head) * D + row) * D;
+                auto write = cfg.bf16 ? (__ubuf__ uint8_t *)bf : (__ubuf__ uint8_t *)next;
+                copy_ubuf_to_gm_align_v2(scratch + offset * element, write, 0, 1, rows * D * element, 0, 0, 0);
                 if (t + 2 < steps) {
                     set_flag(PIPE_MTE3, PIPE_V, (t & 1) ? EVENT_ID1 : EVENT_ID0);
                 }
@@ -266,6 +148,6 @@ extern "C" aclError cce_launch_kda_verify(
     const int grid = tasks < cores ? tasks : cores;
     kda_verify_kernel<<<grid, nullptr, stream>>>(
         (bfloat16_t *)q, (bfloat16_t *)k, (bfloat16_t *)v, (float *)a, (float *)b,
-        (float *)alog, (float *)bias, (float *)pool, src, (float *)scratch, dst, (bfloat16_t *)out, cfg);
+        (float *)alog, (float *)bias, (uint8_t *)pool, src, (uint8_t *)scratch, dst, (bfloat16_t *)out, cfg);
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
 }

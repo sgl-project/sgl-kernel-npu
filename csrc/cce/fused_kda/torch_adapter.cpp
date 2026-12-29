@@ -1,0 +1,109 @@
+#ifdef SGL_CPP_CCE_FUSED_KDA
+#include <ATen/ATen.h>
+#include <c10/core/DeviceGuard.h>
+#include <torch/library.h>
+#include <torch_npu/csrc/core/npu/NPUStream.h>
+#include <cmath>
+#include <optional>
+
+#include "op_kernel/fused_kda.h"
+
+namespace {
+using at::Tensor;
+using Opt = std::optional<Tensor>;
+
+Tensor fused_kda(const Tensor &qkv, const Tensor &a, const Tensor &beta, const Tensor &z,
+                 const Tensor &weight, const Tensor &alog, const Tensor &bias, const Tensor &gamma,
+                 const Tensor &history, const Tensor &state, const Tensor &ids, const Opt &accepted,
+                 const Opt &snapshots, const Opt &dest, int64_t steps, double scale, double lower,
+                 double l2_eps, double rms_eps)
+{
+    const bool verify = snapshots.has_value();
+    TORCH_CHECK(verify == dest.has_value() && verify == accepted.has_value() && (verify || steps == 1),
+                "verify requires accepted counts, snapshots and destination indices together");
+    TORCH_CHECK(qkv.device().type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
+    TORCH_CHECK(qkv.dim() == 2 && qkv.size(1) % 384 == 0 && qkv.size(1) > 0 &&
+                qkv.size(0) > 0 && qkv.numel() <= INT32_MAX && steps >= 1 && steps <= 8 &&
+                qkv.size(0) % steps == 0, "expected [B*S,3*H*128] and S in [1,8]");
+    const auto tokens = qkv.size(0), channels = qkv.size(1), batch = tokens / steps;
+    const auto p = channels / 3, heads = p / 128;
+    auto check_input = [&](const Tensor &t) {
+        TORCH_CHECK(t.device() == qkv.device(), "all inputs must use the same NPU");
+        TORCH_CHECK(!history.is_alias_of(t) && !state.is_alias_of(t) &&
+                    (!verify || !snapshots->is_alias_of(t)), "caches must not alias inputs");
+    };
+    for (const auto *t : {&qkv, &a, &beta, &z, &weight, &alog, &bias, &gamma, &ids}) check_input(*t);
+    for (const auto *t : {&qkv, &a, &beta, &z}) {
+        TORCH_CHECK(t->dim() == 2 && t->size(0) == tokens && t->stride(1) == 1 &&
+                    t->stride(0) >= t->size(1) && t->scalar_type() == at::kBFloat16,
+                    "projections must be row-packed BF16");
+    }
+    TORCH_CHECK(a.size(1) == p && z.size(1) == p && beta.size(1) == heads, "invalid gate dimensions");
+    TORCH_CHECK(weight.sizes() == at::IntArrayRef({4, channels}) && weight.is_contiguous() &&
+                weight.scalar_type() == at::kBFloat16 && gamma.numel() == 128 && gamma.is_contiguous() &&
+                gamma.scalar_type() == at::kBFloat16, "expected BF16 conv [4,3*H*128] and norm [128]");
+    TORCH_CHECK(alog.scalar_type() == at::kFloat && alog.is_contiguous() && alog.numel() == heads &&
+                bias.scalar_type() == at::kFloat && bias.is_contiguous() && bias.numel() == p,
+                "expected FP32 A_log and dt_bias");
+    TORCH_CHECK(ids.dim() == 1 && ids.numel() == batch && ids.is_contiguous() &&
+                (ids.scalar_type() == at::kInt || ids.scalar_type() == at::kLong), "invalid cache indices");
+    TORCH_CHECK(history.device() == qkv.device() && state.device() == qkv.device() &&
+                !history.is_alias_of(state), "invalid cache device or alias");
+    TORCH_CHECK(history.dim() == 3 && history.size(1) == steps + 2 && history.size(2) == channels &&
+                history.stride(2) == 1 && history.stride(1) == channels &&
+                history.stride(0) >= (steps + 2) * channels && history.scalar_type() == at::kBFloat16,
+                "expected BF16 history [slots,S+2,3*H*128]");
+    TORCH_CHECK(state.sizes() == at::IntArrayRef({history.size(0), heads, 128, 128}) &&
+                (state.scalar_type() == at::kBFloat16 || state.scalar_type() == at::kFloat) &&
+                state.stride(0) >= heads * 16384 && state.stride(1) == 16384 &&
+                ((state.stride(2) == 128 && state.stride(3) == 1) ||
+                 (state.stride(2) == 1 && state.stride(3) == 128)), "expected VK or KV state pool");
+    if (verify) {
+        for (const auto *t : {&*accepted, &*dest}) {
+            check_input(*t);
+            TORCH_CHECK(t->sizes() == ids.sizes() && t->scalar_type() == at::kInt && t->is_contiguous(),
+                        "accepted and dest must be contiguous int32 [B]");
+        }
+        const auto &s = *snapshots;
+        TORCH_CHECK(s.device() == qkv.device() && !history.is_alias_of(s) && !state.is_alias_of(s) &&
+                    s.scalar_type() == state.scalar_type() && s.dim() == 5 &&
+                    s.sizes().slice(1) == at::IntArrayRef({steps, heads, 128, 128}) &&
+                    s.stride(0) >= steps * heads * 16384 && s.stride(1) == heads * 16384 &&
+                    s.stride(2) == 16384 && s.stride(3) == 128 && s.stride(4) == 1,
+                    "expected separate VK snapshots in state dtype");
+    }
+    for (float f : {float(scale), float(l2_eps), float(rms_eps)}) {
+        TORCH_CHECK(std::isfinite(f) && f > 0, "scale and eps must be positive");
+    }
+    TORCH_CHECK(std::isfinite(float(lower)) && lower <= 0, "invalid decay lower bound");
+    FusedKdaConfig cfg{int(batch), int(heads), int(steps), state.scalar_type() == at::kBFloat16,
+                       state.stride(2) == 1, verify, ids.scalar_type() == at::kLong,
+                       state.size(0), verify ? snapshots->size(0) : 0, qkv.stride(0), a.stride(0),
+                       beta.stride(0), z.stride(0), history.stride(0), state.stride(0),
+                       verify ? snapshots->stride(0) : 0, float(scale), float(lower), float(l2_eps), float(rms_eps)};
+    const c10::DeviceGuard guard(qkv.device());
+    auto out = at::empty({tokens, heads, 128}, qkv.options());
+    auto err = cce_launch_fused_kda(
+        qkv.data_ptr(), a.data_ptr(), beta.data_ptr(), z.data_ptr(), weight.data_ptr(), alog.data_ptr(),
+        bias.data_ptr(), gamma.data_ptr(), history.data_ptr(), state.data_ptr(), ids.data_ptr(),
+        verify ? accepted->data_ptr() : nullptr, verify ? snapshots->data_ptr() : nullptr,
+        verify ? dest->data_ptr() : nullptr, out.data_ptr(), cfg,
+        c10_npu::getCurrentNPUStream(qkv.get_device()).stream());
+    TORCH_CHECK(err == ACL_SUCCESS, "CCE fused KDA launch failed: ", err);
+    return out;
+}
+}  // namespace
+
+TORCH_LIBRARY_FRAGMENT(cce, m)
+{
+    m.def("fused_kda(Tensor qkv, Tensor a, Tensor beta, Tensor z, Tensor weight, Tensor alog, "
+          "Tensor bias, Tensor gamma, Tensor(a!) history, Tensor(b!) state, Tensor ids, "
+          "Tensor? accepted, Tensor(c!)? snapshots, Tensor? dest, int steps, float scale, "
+          "float lower, float l2_eps, float rms_eps) -> Tensor");
+}
+
+TORCH_LIBRARY_IMPL(cce, PrivateUse1, m)
+{
+    m.impl("fused_kda", &fused_kda);
+}
+#endif

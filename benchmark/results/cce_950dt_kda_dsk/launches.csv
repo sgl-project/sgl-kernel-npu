@@ -1,0 +1,11 @@
+Task ID,Op Name,Task Duration(us),Block Num
+7,fused_kda_kernel,6.674,16
+8,fused_kda_kernel,4.309,16
+9,fused_kda_kernel,3.940,16
+10,fused_kda_kernel,4.244,16
+11,fused_kda_kernel,4.294,16
+13,fused_kda_kernel,9.910,16
+14,fused_kda_kernel,9.042,16
+15,fused_kda_kernel,9.216,16
+16,fused_kda_kernel,9.048,16
+17,fused_kda_kernel,8.965,16

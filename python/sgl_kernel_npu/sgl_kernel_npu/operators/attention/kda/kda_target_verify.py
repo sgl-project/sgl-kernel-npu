@@ -178,7 +178,7 @@ def kda_target_verify(
         scale (float or None): QK scaling; KDA defaults to key_dim**-0.5 and requires positive values. Default: None.
         gates_are_preactivated (bool or None): True: a is log-decay and b is sigmoid output. None infers true when both have leading singleton dimensions. Default: None.
         impl (str): auto selects triton. Use cce for arch35, BF16 QKV with equal
-            head counts, FP32 gates and states, width 128, and 1 to 8 steps. Default: 'auto'.
+            head counts, FP32 gates, BF16/FP32 states, width 128, and 1 to 8 steps. Default: 'auto'.
 
     Returns:
         [1,tokens,Hv,V], same dtype/device as v; writes snapshot buffer.

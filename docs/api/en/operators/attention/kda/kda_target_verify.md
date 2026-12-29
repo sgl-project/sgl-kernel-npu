@@ -71,7 +71,7 @@ All tensors must be on the same NPU device.
 Select `impl="cce"` to fuse Q/K normalization, gate evaluation, FP32 recurrence, projection and snapshot writes in one launch.
 
 - Use 1–8 steps and BF16 Q/K/V with equal head counts and width 128. Heads and channels within a token must be contiguous. Packed token strides are supported.
-- Gates, raw decay parameters, initial state and snapshots are FP32. Both VK and KV physical initial layouts are supported. Use separate VK snapshot storage.
+- Gates and raw decay parameters are FP32. Initial state and snapshots must share BF16 or FP32 storage. Recurrence stays in FP32 across steps. Both VK and KV physical initial layouts are supported. Use separate VK snapshot storage.
 - Use contiguous int32 or int64 indices. Negative sources initialize to zero and negative destinations skip stores. Keep valid destination slots unique and all nonnegative indices in range. Use `impl="triton"` for other shapes.
 
 ## triton backend

@@ -2,7 +2,7 @@
 #include <cstdint>
 
 namespace {
-constexpr int MaxTile = 4096;
+constexpr int MaxTile = 6144;
 constexpr int Streams = 4;
 
 __simd_callee__ inline void load_bf16(vector_f32 &x, __ubuf__ bfloat16_t *p, vector_bool m)
@@ -54,29 +54,42 @@ extern "C" __global__ [aicore] __vector__ void mhc_post_kernel(
     __gm__ bfloat16_t *x, __gm__ bfloat16_t *residual, __gm__ float *post,
     __gm__ float *comb, __gm__ bfloat16_t *out, int tokens, int hidden, int tile)
 {
-    auto weights = (__ubuf__ float *)get_imm(0);
-    auto block = (__ubuf__ bfloat16_t *)get_imm(256);
-    auto res = block + MaxTile;
-    auto result = res + Streams * MaxTile;
+    // Double-buffer input and output independently. Once the VF releases
+    // an input, MTE2 can fetch another tile while MTE3 drains its result.
+    constexpr int SlotBytes = MaxTile * 18 + 256;
+    static_assert(2 * SlotBytes <= 248 * 1024, "mHC UB overflow");
     const int tiles = (hidden + tile - 1) / tile;
-    for (int task = get_block_idx(); task < tokens * tiles; task += get_block_num()) {
+    const int tasks = tokens * tiles;
+    const int stride = get_block_num();
+    int iter = 0;
+    for (int task = get_block_idx(); task < tasks; task += stride, ++iter) {
         const int t = task / tiles;
         const int col = task % tiles * tile;
         const int width = hidden - col < tile ? hidden - col : tile;
         const int offset = t * Streams * hidden + col;
+        auto weights = (__ubuf__ float *)get_imm((iter & 1) * SlotBytes);
+        auto block = (__ubuf__ bfloat16_t *)(weights + 64);
+        auto res = block + MaxTile;
+        auto result = res + Streams * MaxTile;
+        auto event = (iter & 1) ? EVENT_ID1 : EVENT_ID0;
+        if (iter >= 2) wait_flag(PIPE_V, PIPE_MTE2, event);
         copy_gm_to_ubuf_align_v2(weights, comb + t * 16, 0, 1, 64, 0, 0, false, 0, 0, 0);
         copy_gm_to_ubuf_align_v2(weights + 16, post + t * 4, 0, 1, 16, 0, 0, false, 0, 0, 0);
         copy_gm_to_ubuf_align_v2(block, x + t * hidden + col, 0, 1, width * 2, 0, 0, false, 0, 0, 0);
         copy_gm_to_ubuf_align_v2(res, residual + offset, 0, Streams, width * 2, 0, 0, false,
                                  0, hidden * 2, width * 2);
-        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        set_flag(PIPE_MTE2, PIPE_V, event);
+        wait_flag(PIPE_MTE2, PIPE_V, event);
+        if (iter >= 2) wait_flag(PIPE_MTE3, PIPE_V, event);
         mix(block, res, weights, result, width);
-        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
-        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+        const bool reuse = task + 2 * stride < tasks;
+        if (reuse) set_flag(PIPE_V, PIPE_MTE2, event);
+        set_flag(PIPE_V, PIPE_MTE3, event);
+        wait_flag(PIPE_V, PIPE_MTE3, event);
         copy_ubuf_to_gm_align_v2(out + offset, result, 0, Streams, width * 2, 0, hidden * 2, width * 2);
-        pipe_barrier(PIPE_ALL);
+        if (reuse) set_flag(PIPE_MTE3, PIPE_V, event);
     }
+    pipe_barrier(PIPE_ALL);
 }
 
 extern "C" aclError cce_launch_mhc_post(
@@ -92,7 +105,10 @@ extern "C" aclError cce_launch_mhc_post(
     if (cores <= 0) return ACL_ERROR_INVALID_PARAM;
     const int splits = tokens < cores ? cores / tokens : 1;
     int tile = ((hidden + splits * 64 - 1) / (splits * 64)) * 64;
-    if (tile > MaxTile) tile = MaxTile;
+    if (tile > MaxTile) {
+        const int parts = (hidden + MaxTile - 1) / MaxTile;
+        tile = ((hidden + parts * 64 - 1) / (parts * 64)) * 64;
+    }
     const int tasks = tokens * ((hidden + tile - 1) / tile);
     const int grid = tasks < cores ? tasks : cores;
     mhc_post_kernel<<<grid, nullptr, stream>>>(

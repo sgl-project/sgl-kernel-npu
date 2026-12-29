@@ -16,7 +16,7 @@ arch=${ARCH:-3510}
 flags=()
 suffix=
 case "$arch" in
-    3510) ops=(kda_target_verify mhc_post) ;;
+    3510) ops=(kda_target_verify fused_kda mhc_post dsk_compressor) ;;
     2201)
         ops=(mhc_post)
         suffix=_arch22

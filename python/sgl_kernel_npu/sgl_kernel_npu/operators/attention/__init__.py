@@ -7,6 +7,7 @@ from .attention_update import attention_update
 from .build_ngram_attention_mask import build_ngram_attention_mask
 from .build_qsa_fia_mask import QSAFIAMaskWorkspace, build_qsa_fia_mask
 from .compressor import compressor
+from .dsk_compressor import dsk_compressor
 from .compressor_v2 import compressor_v2
 from .copy_qsa_fia_output import copy_qsa_fia_output
 from .fia_prep import fia_prep
@@ -89,6 +90,7 @@ __all__ = [
     "build_qsa_fia_mask",
     "chunk_kda_fwd",
     "compressor",
+    "dsk_compressor",
     "compressor_v2",
     "copy_qsa_fia_output",
     "fia_prep",

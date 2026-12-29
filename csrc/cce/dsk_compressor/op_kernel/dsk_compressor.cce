@@ -1,0 +1,173 @@
+#include "dsk_compressor.h"
+#include <cstdint>
+
+namespace {
+constexpr int D = 512;
+constexpr int Row = 2 * D;
+constexpr int Tile = 8;
+constexpr int Ring = 8;
+
+__simd_vf__ inline void pool_norm(
+    __ubuf__ float *rows, __ubuf__ bfloat16_t *gamma, __ubuf__ bfloat16_t *out,
+    int count, int valid, int ratio, float eps)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 one, zero, inv, epsilon;
+    vbr(one, 1.f);
+    vbr(zero, 0.f);
+    vbr(inv, 1.f / D);
+    vbr(epsilon, eps);
+    for (int g = 0; g < valid; ++g) {
+        vector_f32 pooled[8], sum;
+        vbr(sum, 0.f);
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            auto p = rows + g * ratio * Row + j * 64;
+            vector_f32 x;
+            vlds(x, p, 0, __cce_simd::NORM);
+            if (ratio == 2) {
+                vector_f32 y, a, b, mx, den;
+                vlds(a, p + D, 0, __cce_simd::NORM);
+                vlds(y, p + Row, 0, __cce_simd::NORM);
+                vlds(b, p + Row + D, 0, __cce_simd::NORM);
+                vmax(mx, a, b, m);
+                vsub(a, a, mx, m);
+                vsub(b, b, mx, m);
+                vexp(a, a, m);
+                vexp(b, b, m);
+                vadd(den, a, b, m);
+                vdiv(den, one, den, m);
+                vmul(a, a, den, m);
+                vmul(b, b, den, m);
+                vmul(x, x, a, m);
+                vmula(x, y, b, m);
+            }
+            // The reference rounds pooled values before calculating RMS.
+            vector_bf16 rounded;
+            vcvt(rounded, x, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vcvt(pooled[j], rounded, m, __cce_simd::PART_EVEN);
+            vmula(sum, pooled[j], pooled[j], m);
+        }
+        vector_f32 r;
+        vcadd(r, sum, m);
+        vmul(r, r, inv, m);
+        vadd(r, r, epsilon, m);
+        vsqrt(r, r, m);
+        vdiv(r, one, r, m);
+        vdup(r, r, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            vector_bf16 w, y;
+            vector_f32 f;
+            vlds(w, gamma + j * 64, 0, __cce_simd::UNPK_B16);
+            vcvt(f, w, m, __cce_simd::PART_EVEN);
+            vmul(pooled[j], pooled[j], r, m);
+            vmul(f, f, pooled[j], m);
+            vcvt(y, f, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(y, out + g * D + j * 64, 0, __cce_simd::PK_B32, m);
+        }
+    }
+    for (int i = valid * 8; i < count * 8; ++i) {
+        vector_bf16 pad;
+        vcvt(pad, zero, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(pad, out + i * 64, 0, __cce_simd::PK_B32, m);
+    }
+}
+}  // namespace
+
+extern "C" __global__ [aicore] __vector__ void dsk_compressor_kernel(
+    __gm__ float *rows, __gm__ float *cache, __gm__ int32_t *blocks, __gm__ int32_t *starts,
+    __gm__ bfloat16_t *gamma, __gm__ bfloat16_t *out, int batch, int length, int capacity,
+    int ratio, float eps)
+{
+    auto weights = (__ubuf__ bfloat16_t *)get_imm(0);
+    auto ring = (__ubuf__ float *)get_imm(1024);
+    constexpr int Base = 1024 + Ring * Row * 4;
+    constexpr int Bytes = Tile * (2 * Row * 4 + D * 2);
+    static_assert(Base + 2 * Bytes < 248 * 1024, "compressor UB overflow");
+    const int groups = (length + ratio - 1) / ratio;
+    const int tiles = (groups + Tile - 1) / Tile;
+    const int stride = get_block_num();
+    const int tasks = batch * tiles;
+    copy_gm_to_ubuf_align_v2(weights, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
+    int iter = 0;
+    for (int task = get_block_idx(); task < tasks; task += stride, ++iter) {
+        const int b = task / tiles, first = task % tiles * Tile;
+        const int block = blocks[b], start = starts[b];
+        const bool active = block >= 0 && block < capacity && start >= 0;
+        const int odd = active ? start % ratio : 0;
+        const int count = groups - first < Tile ? groups - first : Tile;
+        const int valid = active ? ((length + odd) / ratio - first < count ?
+                                    (length + odd) / ratio - first : count) : 0;
+        const int prefix = first == 0 ? odd : 0;
+        auto local = (__ubuf__ float *)get_imm(Base + (iter & 1) * Bytes);
+        auto result = (__ubuf__ bfloat16_t *)(local + Tile * 2 * Row);
+        auto event = (iter & 1) ? EVENT_ID1 : EVENT_ID0;
+        const bool reuse = task + 2 * stride < tasks;
+        if (iter >= 2) wait_flag(PIPE_V, PIPE_MTE2, event);
+        if (active) {
+            auto src = rows + b * length * Row;
+            auto page = cache + int64_t(block) * Ring * Row;
+            if (prefix) {
+                copy_gm_to_ubuf_align_v2(local, page + ((start - 1) % Ring) * Row,
+                    0, 1, Row * 4, 0, 0, false, 0, 0, 0);
+            }
+            if (valid * ratio > prefix) {
+                const int begin = first * ratio - odd + prefix;
+                copy_gm_to_ubuf_align_v2(local + prefix * Row, src + begin * Row,
+                    0, 1, (valid * ratio - prefix) * Row * 4, 0, 0, false, 0, 0, 0);
+            }
+            // Only the first tile reads prior state and writes the ring. Read
+            // the prior odd row before any write can wrap onto that slot.
+            if (first == 0) {
+                const int n = length < Ring ? length : Ring;
+                const int pos = ((start % Ring) + length - n) % Ring;
+                const int span = n < Ring - pos ? n : Ring - pos;
+                if (valid * ratio - prefix >= length) {
+                    // Use the tile directly when it contains the entire input.
+                    ring = local + (prefix + length - n) * Row;
+                } else {
+                    ring = (__ubuf__ float *)get_imm(1024);
+                    copy_gm_to_ubuf_align_v2(ring, src + (length - n) * Row, 0, 1, n * Row * 4, 0, 0, false, 0, 0, 0);
+                }
+                set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID2);
+                wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID2);
+                copy_ubuf_to_gm_align_v2(page + pos * Row, ring, 0, 1, span * Row * 4, 0, 0, 0);
+                if (span < n) {
+                    copy_ubuf_to_gm_align_v2(page, ring + span * Row, 0, 1, (n - span) * Row * 4, 0, 0, 0);
+                }
+                set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID2);
+                wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID2);
+            }
+        }
+        set_flag(PIPE_MTE2, PIPE_V, event);
+        wait_flag(PIPE_MTE2, PIPE_V, event);
+        if (iter >= 2) wait_flag(PIPE_MTE3, PIPE_V, event);
+        pool_norm(local, weights, result, count, valid, ratio, eps);
+        if (reuse) set_flag(PIPE_V, PIPE_MTE2, event);
+        set_flag(PIPE_V, PIPE_MTE3, event);
+        wait_flag(PIPE_V, PIPE_MTE3, event);
+        copy_ubuf_to_gm_align_v2(out + (b * groups + first) * D, result, 0, 1, count * D * 2, 0, 0, 0);
+        if (reuse) set_flag(PIPE_MTE3, PIPE_V, event);
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+extern "C" aclError cce_launch_dsk_compressor(
+    void *rows, void *cache, void *blocks, void *starts, void *gamma, void *out,
+    int batch, int length, int capacity, int ratio, float eps, aclrtStream stream)
+{
+    int32_t device;
+    int64_t cores;
+    auto status = aclrtGetDevice(&device);
+    if (status != ACL_SUCCESS) return status;
+    status = aclrtGetDeviceInfo(device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &cores);
+    if (status != ACL_SUCCESS) return status;
+    if (cores <= 0) return ACL_ERROR_INVALID_PARAM;
+    const int tasks = batch * ((length + ratio * Tile - 1) / (ratio * Tile));
+    const int grid = tasks < cores ? tasks : cores;
+    dsk_compressor_kernel<<<grid, nullptr, stream>>>(
+        (float *)rows, (float *)cache, (int32_t *)blocks, (int32_t *)starts, (bfloat16_t *)gamma,
+        (bfloat16_t *)out, batch, length, capacity, ratio, eps);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}

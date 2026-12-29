@@ -450,9 +450,10 @@ def cce_verify():
         (8, 12, 8, "framework", 1.0),
     ],
 )
-def test_cce_verify(cce_verify, mode, batch, heads, steps, layout, qk_scale):
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_cce_verify(cce_verify, mode, batch, heads, steps, layout, qk_scale, dtype):
     kw, ref = _make_case(
-        batch, steps, layout, mode, "omitted", torch.float32,
+        batch, steps, layout, mode, "omitted", dtype,
         qk_scale=qk_scale, heads=(heads,) * 3, infer_gates=True,
         negative_initial=batch > 1, negative_snapshot=batch > 2,
         index_dtype=torch.int64,
