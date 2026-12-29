@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["batch", "width", "topk"])
 def _prepare_hif8_qsmla(
     indices,
     query_ends,
@@ -13,25 +13,26 @@ def _prepare_hif8_qsmla(
     used_q,
     lengths,
     empty_rows,
-    BATCH: tl.constexpr,
-    WIDTH: tl.constexpr,
-    TOPK: tl.constexpr,
+    batch,
+    width,
+    topk,
     BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0)
     # Physical offsets stay uniform even when the graph bucket is padded.
-    if row < BATCH:
+    if row < batch:
         end = tl.load(query_ends + row).to(tl.int32)
-        prev = tl.load(query_ends + row - 1, mask=row > 0, other=0).to(tl.int32)
+        prev_idx = tl.maximum(row - 1, 0)
+        prev = tl.load(query_ends + prev_idx, mask=row > 0, other=0).to(tl.int32)
         tl.store(used_q + row, end - prev)
-        tl.store(cu_q + row, row * WIDTH)
+        tl.store(cu_q + row, row * width)
     if row == 0:
-        tl.store(cu_q + BATCH, BATCH * WIDTH)
+        tl.store(cu_q + batch, batch * width)
 
     # Count actual indices. Draft carry can refer to a previous step's TopK.
-    live = tl.load(query_ends + BATCH - 1).to(tl.int32)
+    live = tl.load(query_ends + (batch - 1)).to(tl.int32)
     cols = tl.arange(0, BLOCK)
-    values = tl.load(indices + row * TOPK + cols, mask=cols < TOPK, other=-1)
+    values = tl.load(indices + row * topk + cols, mask=cols < topk, other=-1)
     count = tl.sum((values >= 0).to(tl.int32), axis=0)
     count = tl.where(row < live, count, 0)
     tl.store(lengths + row, count)
