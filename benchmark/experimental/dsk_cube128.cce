@@ -24,7 +24,9 @@ constexpr int K = 128;
 #endif
 constexpr int M = DSK_ROWS, Hidden = 5120;
 static_assert(M >= 64 && M <= 256 && M % 16 == 0, "unsupported M tile");
-#if defined(DSK_MINI) && !defined(DSK_TINY)
+#if defined(DSK_LOCAL_RMS) && defined(DSK_TINY)
+constexpr int Pack = 4;
+#elif defined(DSK_MINI) && !defined(DSK_TINY)
 constexpr int Pack = 5;
 #elif defined(DSK_SHORT) || defined(DSK_TALL)
 constexpr int Pack = 4;
@@ -49,6 +51,68 @@ static_assert(Output + HalfRows / 2 * Pitch * 2 < 248 * 1024, "UB overflow");
     copy_gm_to_cbuf_multi_nd2nz((__cbuf__ half *)dst, (__gm__ half *)src,
         0, pitch * 2, 0, height, Chunk, 0, false);
 }
+
+#ifdef DSK_LOCAL_RMS
+constexpr int PooledRows = HalfRows / 2, Parts = D / N;
+static_assert(PooledRows == 16 && (N == 32 || N == 64));
+
+// Each AIV keeps its own rounded channel slice in UB. Only 16 partial
+// squared norms from each peer cross the group boundary.
+__simd_vf__ inline void local_norm(__ubuf__ float *x, __ubuf__ float *sums,
+    __ubuf__ bfloat16_t *g, __ubuf__ bfloat16_t *y)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_VL16);
+    vector_f32 acc, inv, eps, one;
+    vector_f32 a0, a1, a2, a3;
+    vbr(a0, 0.f);
+    vbr(a1, 0.f);
+    vbr(a2, 0.f);
+    vbr(a3, 0.f);
+    vbr(inv, 1.f / D);
+    vbr(eps, 1.e-6f);
+    vbr(one, 1.f);
+#pragma unroll
+    for (int j = 0; j < Parts; j += 4) {
+        vector_f32 p0, p1, p2, p3;
+        vlds(p0, sums + j * PooledRows, 0, __cce_simd::NORM);
+        vlds(p1, sums + (j + 1) * PooledRows, 0, __cce_simd::NORM);
+        vlds(p2, sums + (j + 2) * PooledRows, 0, __cce_simd::NORM);
+        vlds(p3, sums + (j + 3) * PooledRows, 0, __cce_simd::NORM);
+        vadd(a0, a0, p0, m);
+        vadd(a1, a1, p1, m);
+        vadd(a2, a2, p2, m);
+        vadd(a3, a3, p3, m);
+    }
+    vadd(a0, a0, a2, m);
+    vadd(a1, a1, a3, m);
+    vadd(acc, a0, a1, m);
+    vmul(acc, acc, inv, m);
+    vadd(acc, acc, eps, m);
+    vsqrt(acc, acc, m);
+    vdiv(acc, one, acc, m);
+    vsts(acc, sums + Parts * PooledRows, 0, __cce_simd::NORM_B32, m);
+    mem_bar(__cce_simd::VST_VLD);
+#ifdef DSK_TINY
+    m = pset_b32(__cce_simd::PAT_VL32);
+#else
+    m = pset_b32(__cce_simd::PAT_ALL);
+#endif
+    vector_f32 weight;
+    vector_bf16 w;
+    vlds(w, g, 0, __cce_simd::UNPK_B16);
+    vcvt(weight, w, m, __cce_simd::PART_EVEN);
+    for (int j = 0; j < PooledRows; ++j) {
+        vector_f32 val, scale;
+        vector_bf16 out;
+        vlds(val, x + j * N, 0, __cce_simd::NORM);
+        vlds(scale, sums + Parts * PooledRows + j, 0, __cce_simd::BRC_B32);
+        vmul(val, val, scale, m);
+        vmul(val, val, weight, m);
+        vcvt(out, val, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(out, y + j * N, 0, __cce_simd::PK_B32, m);
+    }
+}
+#endif
 
 // Paired KV and gate fragments arrive as [KV | gate]. Keep the weighted
 // values on chip until all channels of an RMS reduction are available.
@@ -90,7 +154,16 @@ __simd_vf__ inline void partial_pool(__ubuf__ float *rows, __ubuf__ float *out, 
         if constexpr (Compact) {
             vector_bf16 y16;
             vcvt(y16, x, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+#ifdef DSK_LOCAL_RMS
+            vector_f32 v, square, sum;
+            vcvt(v, y16, m, __cce_simd::PART_EVEN);
+            vsts(v, out + i * N, 0, __cce_simd::NORM_B32, m);
+            vmul(square, v, v, m);
+            vcadd(sum, square, m);
+            vsts(sum, out + PooledRows * N + i, 0, __cce_simd::ONEPT_B32, m);
+#else
             vsts(y16, dst + i * (N < 64 ? N : 64), 0, __cce_simd::PK_B32, m);
+#endif
         } else {
             vsts(x, out + (i / Vectors) * Pitch + (i % Vectors) * 64, 0, __cce_simd::NORM_B32, m);
         }
@@ -205,7 +278,11 @@ extern "C" __global__ [aicore] __vector__ void dsk_tail_norm(
 
 extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
     __gm__ bfloat16_t *x, __gm__ bfloat16_t *w, __gm__ bfloat16_t *gamma,
-    __gm__ float *cache, __gm__ bfloat16_t *out, int jobs, int groups, int full, int length)
+    __gm__ float *cache, __gm__ bfloat16_t *out, int jobs, int groups, int full, int length
+#ifdef DSK_LOCAL_RMS
+    , __gm__ float *partials
+#endif
+    )
 {
 #ifdef DSK_BALANCE
     const int tasks = full + (jobs - full) * (D / Slice);
@@ -215,7 +292,12 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 #if defined(DSK_DIRECT) && defined(__DAV_VEC__)
     // Keep gamma resident, including on lanes that only run tail RMSNorm.
     auto resident = (__ubuf__ bfloat16_t *)get_imm(Weight);
+#ifdef DSK_LOCAL_RMS
+    copy_gm_to_ubuf_align_v2(resident, gamma + (get_block_idx() % Parts) * N,
+        0, 1, N * 2, 0, 0, false, 0, 0, 0);
+#else
     copy_gm_to_ubuf_align_v2(resident, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
+#endif
 #endif
 #ifdef DSK_MINI
     {
@@ -475,6 +557,20 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 #endif
         }
 #ifdef DSK_MINI
+#ifdef DSK_LOCAL_RMS
+        auto sums = pooled + PooledRows * N;
+        auto group = partials + (j * 2 + sub) * Parts * PooledRows;
+        copy_ubuf_to_gm_align_v2(group + (start / N) * PooledRows, sums, 0, 1, PooledRows * 4, 0, 0, 0);
+        constexpr int flag = 14;
+        ffts_cross_core_sync(PIPE_MTE3, 1 | (flag << 8));
+        wait_flag_dev(PIPE_MTE2, flag);
+        copy_gm_to_ubuf_align_v2(sums, group, 0, 1, Parts * PooledRows * 4, 0, 0, false, 0, 0, 0);
+        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
+        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
+        local_norm(pooled, sums, g, y);
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+#endif
         auto dst = out + ((row0 + sub * HalfRows) / 2) * D;
         copy_ubuf_to_gm_align_v2(dst + start, y, 0, HalfRows / 2, N * 2, 0, D * 2, N * 2);
 #else
@@ -502,10 +598,10 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 #endif
 #endif
     }
-#if !defined(DSK_MINI) || !defined(__DAV_VEC__)
+#if !defined(DSK_MINI) || !defined(__DAV_VEC__) || defined(DSK_LOCAL_RMS)
     pipe_barrier(PIPE_ALL);
 #endif
-#if defined(DSK_SINGLE) && defined(__DAV_VEC__)
+#if defined(DSK_SINGLE) && defined(__DAV_VEC__) && !defined(DSK_LOCAL_RMS)
     if (full != jobs) {
         // dav-3510 AIV-only barrier, mode 0, flag 14. All 64 AIVs,
         // including lanes without a projection, must participate.
@@ -547,7 +643,12 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 #endif
 }
 
-extern "C" aclError launch_prefill(void *x, void *w, void *gamma, void *cache,
+#ifdef DSK_LOCAL_RMS
+extern "C" aclError launch_local(void *partials,
+#else
+extern "C" aclError launch_prefill(
+#endif
+                                    void *x, void *w, void *gamma, void *cache,
                                     void *out, int length, aclrtStream stream)
 {
 #ifdef DSK_SINGLE
@@ -559,6 +660,9 @@ extern "C" aclError launch_prefill(void *x, void *w, void *gamma, void *cache,
 #endif
 #ifdef DSK_MINI
     static_assert(M == 64 && Slice == N && Hidden % Chunk == 0);
+#ifdef DSK_LOCAL_RMS
+    if (!partials) return ACL_ERROR_INVALID_PARAM;
+#endif
     if (length != M * 32 * N / D) return ACL_ERROR_INVALID_PARAM;
 #endif
     if (M > 192 && jobs > 24) return ACL_ERROR_INVALID_PARAM;
@@ -582,7 +686,11 @@ extern "C" aclError launch_prefill(void *x, void *w, void *gamma, void *cache,
 #endif
     dsk_cube_prefill<<<groups, nullptr, stream>>>(
         (bfloat16_t *)x, (bfloat16_t *)w, (bfloat16_t *)gamma, (float *)cache,
-        (bfloat16_t *)out, jobs, groups, full, length);
+        (bfloat16_t *)out, jobs, groups, full, length
+#ifdef DSK_LOCAL_RMS
+        , (float *)partials
+#endif
+        );
 #if defined(DSK_BALANCE) && !defined(DSK_SINGLE)
     if (full != jobs) {
         aclError status = aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);

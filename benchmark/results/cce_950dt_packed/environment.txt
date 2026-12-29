@@ -1,0 +1,68 @@
+Python 3.12.16
+safetensors        0.8.0
+torch              2.10.0
+torch_npu          2.10.0.post4
+triton_ascend      3.6.0.post4
+2026-10-23T10:55:39+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+cann-9.2.2
+| npu-smi 25.6.rc3.1                               Version: 25.6.rc3.1                                             |
+68719476736
+Kimi-K3-w4a8
+1366G	total
+7430bb3fb1f9cf4eb17f76cb0641a9baf70da7b6052bc661b6b10ba8c111930d  config.json
+47bea02aa01d91af1967d3905493a5c922a2f28a82498ca8f07bc086e53ae567  quant_model_weights.safetensors.index.json
+GLM-5.3-Flash-w8a8
+309G	total
+33e63ec7fe607658be712bd6dd3c16c6549960d8e7f0483d34b939881b55f943  config.json
+d08dc4b74f24ab912a7c7fd66c3c4172fb752b7044377e8e48e9c5ff089ff9ad  quant_model_weights.safetensors.index.json
+d7b4aa68f1eb17dcda030aa8b5219288b76030ca8786bfa315510c4dcfb07dbe  csrc/cce/fused_kda/op_kernel/fused_kda.cce
+2a81c704dfb4bd32ec00ead5a579535da82602e0cb1c4a0e478a441de069513f  csrc/cce/fused_kda/op_kernel/kda_phase.h
+fb8e9d86127a020cb95727b20787ca411e75b56f08b0a55ab2aa515d6fbad389  csrc/cce/fused_kda/torch_adapter.cpp
+e40c7362663e61080da9cec385ab1877e9cd8e9936520442889d473729a966a0  python/sgl_kernel_npu/sgl_kernel_npu/operators/attention/kda/fused_kda.py
+b04379998582f2830b84d15d6454c3c6ee7d2d30f0794728121e4d3d681a3928  python/sgl_kernel_npu/sgl_kernel_npu/operators/attention/kda/sglang_kda.py
+9843992d05f62639bf624ead7567b5dbdb7f48183b317677ebd5ecb3859f36be  benchmark/build_cce_verify.sh
+be46404a46977a90c2d60fba3a18e4db621efb2064350c36ac7c8a3d72552ef7  benchmark/experimental/dsk_cube128.cce
+3dfb61e7b939941552878fdd88669d5fd32cd36da92a339342a66857dfdd5299  benchmark/experimental/build_dsk_cube.sh
+1daa360663e8a48740fd0211a0cdd1d7f8128686f61476b5987fdfdba4d09806  benchmark/experimental/bench_dsk_cube.py
+f202912c8719e1ece106c104cfcff93167429f4dd5fcbc454315eff57a19e91f  benchmark/experimental/bench_kda_residual.py
+9c10f5ae6de53d2bfe790608c11915c28664ba8b83f472de354c291b541ac9a7  benchmark/experimental/sglang_kda_layer.py
+64b4a206756480c929b2a6e5b81257fac107efeb5958aa65b0fdec19519a40a4  tests/python/sgl_kernel_npu/test_kda_residual.py
+0a76e36169bb61c0262a759055abe64845fd885b4253917481f05cf38a292f2b  benchmark/experimental/sglang_cce_plugin/sgl_cce_kda.py
+daf3d0f37ec4c0af64beffe19d42e73d6213145c56da8da058e2353a30220216  benchmark/experimental/kda_text_probe.py
+94871be2c48ddc1cda5ea1d433bc6edf4fbcaa93e6749c39f027b32ab25918fe  benchmark/experimental/sglang_kda_service.py
+bc38f6faad187831b980df6028c537b7adac3958162c104eb103a4a1f9eef05a  benchmark/experimental/test_sglang_kda_service.py
+9ffc04dd056ed5fbd1cd69574d01f59f81e764337feeff5cdfc51bbd9e9a4344  wide/vdma128/mix.so
+e98342610661ca8ade6d120a22a31fce0d99c5345f43213080f7338b2137403d  wide/vdma256/mix.so
+7c1cf22735df168a0a38ae85f64328adf8f7db7eb8d76edb3fad677cfdc7bb68  wide/vlocal128/mix.so
+763bdf352765149dc80325d38cf7098e5cdf68d70c10c2380dff1c6eb6b2d543  wide/vlocal256/mix.so
+32312a88877547f57137ba779be667b18b49be8785db39cc598a67b0efb5e287  wide/vmini128/mix.so
+613d58676c3b2f831d427d600ec17f056e25b870b5d45057d5cfeefeb41f53de  wide/vmini256/mix.so
+0f9fa148bcedf2f88c94f27f56f10aac4137c3014bdf740bedfdd0218f587a6b  wide/vsingle/mix.so
+2a07696e0ce51624b54a60d33ad9b92c005bba745cffcfce7da0a072e5b0a8ab  wide/vtall144/mix.so
+a8cad2f082a3f9a8a4e2663149582990412003d3ec9c47315a7f42da77f8530d  wide/vtall160/mix.so
+c60825622d39c58e4840b2a5bb1cfd6a480615cd1b1d20427a9a1fff86fa11a2  wide/vtall176/mix.so
+956923a3dfd28f2fa0041acb4a609dc7c211a40d2dfc1e6583b499c1b7794ad4  wide/vtall208/mix.so
+e69f134db4371c41833e108236b964da6ad6e3aa927eb864bb4f03f748ff4ba2  wide/vtall240/mix.so
+3b68900964639662540cb367fa2127229fbd76b60cfc66341dce47f8faf59a8a  wide/vtile112/mix.so
+a151b2afdaa3f4d954cd173a39d07cdeb24574d62908d88e629945248aab1289  wide/vtile80/mix.so
+9fc54b3195c9c0680df9515af37f302f25d7074ce39bc8f536b291f62f715be0  wide/vtile96/mix.so
+f0d4eda056d89cb8f9f8fe0e3580c71394e0c65dba4cc27c40d90e72f2c6f1c7  wide/vzip1024/mix.so
+3b5804d119dbcf9e1f8a047b370c51dc57b7dc514b6ea5537263ceefc3af0546  wide/vzip384/mix.so
+745c8f9e432b59a3857a43f93438fac5fee20ce4bd0f205d1fdc5e1325776968  wide/vzip512/mix.so
+6bbebb6e78ffba5d2583d051c92fd6563a11ff50523a323b62aced0555f2eac6  wide/vzip640/mix.so
+0e32e09090d94b106bf0f7d56e4bacb5e42224fe96a7fca61cc59c35cdb39280  wide/vzip768/mix.so
+3a7009179ec4aa81e0b94395a29ffa44611dfdcb84e0161553e3b6c3792462e0  wide/vzip896/mix.so
+09b56b7be5235c00f76eb6a6208caf5d19de3a0b03bf96994ce48a77caa1aa53  lane/fused_kda.o
+e217ff88821b8a19e4946f5cb8157689c2aa8d20bd3982f7175d0c2c887465e2  narrow/fused_kda.o
+c1ef03bd74d79e44bbbc2837205ae53674bcb4efc20ff0352c9ab8d6d2826b2f  stage/fused_kda.o
+c1ef03bd74d79e44bbbc2837205ae53674bcb4efc20ff0352c9ab8d6d2826b2f  clean/fused_kda.o
+0f170511a0cc09965983125c6d827608f15fbad1902b22c14c674b174d3ce401  plain/fused_kda.o
+f1c9f161eed3b38bb3c2e2f59cdad1b99cc7ae1e10d7d3700b9d5bc42143f081  clean/fused_kda_adapter.o
+f1c9f161eed3b38bb3c2e2f59cdad1b99cc7ae1e10d7d3700b9d5bc42143f081  final/fused_kda_adapter.o
+3677c2cfe69536379f089b2f2c5ded2f8d753cf168164d1b156d977984d0b7a3  long_GLM-5.3-Flash-w8a8.json
+15eea7512835ae3fcc2f6e2704e5bbcc599553d0cd4793ac23cf446093999165  long_Kimi-K3-w4a8.json
+59cf91ea6f0b7627a2dc3c040f1bfe847564340c180822c42a5a331789737f22  hold.json
+b3f2f50c74640a585077e28734073b331ab2208af561f570819f2e432af13109  benchmark/experimental/bench_kda_paired.py
+25f6b96914c6d848573e741cd1631aeca5746823884f4d4f6c87d1e0891d8ce1  lane/device.so
+417e2c1669b4de99f14df1c94f9430a8a500f87a884a75a3051dfd01c115b284  stage/device.so

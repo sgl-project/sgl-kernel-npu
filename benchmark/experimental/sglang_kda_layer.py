@@ -166,8 +166,17 @@ def unpack_state(cache, bits):
     return state.double()
 
 
+def choose_narrow(prefix):
+    """Use only observed tokens. Use full dither for repetitive windows."""
+    if len(prefix) < 256:
+        return True
+    tail = prefix[-256:]
+    unique = len(set(zip(tail, tail[1:], tail[2:], tail[3:])))
+    return 4 * unique >= 3 * (len(tail) - 3)
+
+
 @torch.no_grad()
-def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=False, dither=False, token_ids=None, graph_refs=False):
+def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=False, dither=False, token_ids=None, graph_refs=False, adaptive=False):
     model, norm, hidden, eps, kimi = load_layer(root, count, token_ids)
     h = model.attn.num_v_heads
     cache = LayerCache(h)
@@ -187,6 +196,10 @@ def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=Fals
     hist, state = cache.conv[0].clone(), cache.temporal.clone()
     if bits:
         cache.kda_decode_residual = torch.zeros((1, h, 2048 * bits), dtype=torch.uint8, device="npu")
+    if adaptive:
+        cache.kda_narrow = torch.ones(1, dtype=torch.int32, device="npu")
+        observed = token_ids if token_ids is not None else range(1, count + 1)
+        narrow = True
     cache.kda_dither = dither
     if fp16_cache:
         cache.temporal = cache.temporal.half()
@@ -223,6 +236,12 @@ def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=Fals
             for tensor in (hist, state, fp_hist, fp_state):
                 tensor.zero_()
         for step in range(count):
+            if adaptive and step and step % 256 == 0:
+                # Scheduler metadata changes outside capture. No device readback.
+                selected = choose_narrow(observed[step - 256:step])
+                if selected != narrow:
+                    narrow = selected
+                    cache.kda_narrow.fill_(int(narrow))
             buf.copy_(hidden[step:step + 1])
             if graph_refs:
                 ref_graph.replay()
@@ -241,6 +260,8 @@ def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=Fals
             if not torch.isfinite(actual).all() or not torch.isfinite(s).all():
                 raise ArithmeticError("non-finite layer or state output")
             drift = {"cache_dtype": str(cache.temporal.dtype), "residual_bits": bits, "dither": dither}
+            if adaptive:
+                drift["narrow"] = narrow
             if drift_interval:
                 torch.testing.assert_close(fp_hist.cpu(), hist.cpu(), rtol=0, atol=0)
                 for key, left, right in (
@@ -297,6 +318,7 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--prompts", type=Path, help="Replay the first token-ID array from a service benchmark JSON")
     parser.add_argument("--count", type=int, default=8)
+    parser.add_argument("--adaptive", action="store_true", help="Update the R4 slot flag from past token diversity")
     parser.add_argument("--graph-refs", action="store_true", help="Replay both split references in a second graph")
     parser.add_argument("--drift-interval", type=int, default=0,
                         help="Track FP32-state reference at this interval, skipping graph timing")
@@ -310,6 +332,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if sum((args.fp16_cache, args.fp32_cache, args.dither, bool(args.residual_bits), args.compare_caches)) > 1:
         parser.error("choose one cache mode")
+    if args.adaptive and (args.residual_bits != 4 or not args.drift_interval):
+        parser.error("--adaptive requires --residual-bits 4 and --drift-interval")
     if args.graph_refs and not args.drift_interval:
         parser.error("--graph-refs requires --drift-interval")
     if args.compare_caches and args.drift_interval:
@@ -332,4 +356,4 @@ if __name__ == "__main__":
                 run(args.root, args.count, token_ids=ids, **params)
         else:
             run(args.root, args.count, args.drift_interval, args.fp32_cache, args.residual_bits,
-                args.fp16_cache, args.dither, ids, args.graph_refs)
+                args.fp16_cache, args.dither, ids, args.graph_refs, args.adaptive)

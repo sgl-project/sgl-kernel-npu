@@ -35,12 +35,16 @@ __simd_vf__ inline void first_rows(__ubuf__ bfloat16_t *src, __ubuf__ uint16_t *
     vbr(y0, 0.f);
     vbr(y1, 0.f);
     for (int r = 0; r < PrefixRows; r += Rows) {
+#ifdef SGL_KDA_PACKED_R4
+        predict_pair(src + r * D, state + r * D, q + D + r, extra + r * 32, x0, x1, y0, y1, m);
+#else
         vector_u32 word;
         vlds((vector_u16 &)word, extra + (r / Rows) * 64, 0, __cce_simd::UNPK_B16);
         predict_row<T, Bits, 0>(
             src + (r + 0) * D, state + (r + 0) * D, q + D + (r + 0), x0, x1, m, &word);
         predict_row<T, Bits, 2>(
             src + (r + 1) * D, state + (r + 1) * D, q + D + (r + 1), y0, y1, m, &word);
+#endif
     }
     // Park the four partial sums in the unused last two rows. The next
     // VF restores them before overwriting those rows.
@@ -56,7 +60,11 @@ extern "C" __global__ [aicore] __vector__ void kda_phase_kernel(
     __gm__ bfloat16_t *qkv, __gm__ bfloat16_t *a, __gm__ bfloat16_t *beta, __gm__ bfloat16_t *z,
     __gm__ bfloat16_t *weight, __gm__ float *alog, __gm__ float *bias, __gm__ bfloat16_t *gamma,
     __gm__ bfloat16_t *history, __gm__ uint8_t *state, __gm__ void *ids,
-    __gm__ uint8_t *residual, __gm__ bfloat16_t *out, FusedKdaConfig cfg)
+    __gm__ uint8_t *residual, __gm__ bfloat16_t *out, FusedKdaConfig cfg
+#ifdef SGL_KDA_PACKED_R4
+    , __gm__ int32_t *narrow
+#endif
+    )
 {
     constexpr int Bank = 88 * 1024;
     constexpr int Scratch = Bank * 2;
@@ -93,6 +101,7 @@ extern "C" __global__ [aicore] __vector__ void kda_phase_kernel(
         const int64_t index = slot(ids, cfg.indices64, b);
         if (turn >= 2) wait_flag(PIPE_MTE3, PIPE_MTE2, ev);
         if (index >= 0 && index < cfg.slots) {
+            int has_policy = 0;
             auto cache = history + index * cfg.history_stride;
             auto checkpoint = state + (index * cfg.state_stride + int64_t(h) * N) * 2;
             auto code = residual + (index * cfg.heads + h) * (N / 2);
@@ -109,6 +118,15 @@ extern "C" __global__ [aicore] __vector__ void kda_phase_kernel(
                 0, 1, 2, 0, 0, false, 0, 0, 0);
             copy_gm_to_ubuf_align_v2(biasu, bias + h * D, 0, 1, D * 4, 0, 0, false, 0, 0, 0);
             copy_gm_to_ubuf_align_v2(alogu, alog + h, 0, 1, 4, 0, 0, false, 0, 0, 0);
+#ifdef SGL_KDA_PACKED_R4
+            // One int32 in the unused padding after A_log. Stage with the
+            // gate parameters, so the scalar pipe never waits on slot data.
+            if (narrow) {
+                has_policy = 1;
+                copy_gm_to_ubuf_align_v2((__ubuf__ int32_t *)(alogu + 8), narrow + index,
+                    0, 1, 4, 0, 0, false, 0, 0, 0);
+            }
+#endif
             set_flag(PIPE_MTE2, PIPE_V, ev);
             set_flag(PIPE_MTE2, PIPE_MTE3, ev);
             copy_gm_to_ubuf_align_v2(zu, z + b * cfg.z_stride + h * D,
@@ -142,13 +160,13 @@ extern "C" __global__ [aicore] __vector__ void kda_phase_kernel(
                 first_rows(src, (__ubuf__ uint16_t *)side, keys, work);
                 wait_flag(PIPE_MTE2, PIPE_V, aux);
                 kv_step<4, true>(qu, af, bf, biasu, alogu, work, src, next, keys, raw,
-                                cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                                cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f, has_policy);
             } else
 #endif
             {
                 wait_flag(PIPE_MTE2, PIPE_V, aux);
                 kv_step<4>(qu, af, bf, biasu, alogu, work, src, next, keys, raw,
-                           cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                           cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f, has_policy);
             }
             set_flag(PIPE_V, PIPE_MTE3, ev);
             wait_flag(PIPE_V, PIPE_MTE3, ev);

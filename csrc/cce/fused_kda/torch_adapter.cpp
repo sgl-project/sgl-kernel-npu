@@ -19,6 +19,9 @@ Tensor fused_kda(const Tensor &qkv, const Tensor &a, const Tensor &beta, const T
                  double l2_eps, double rms_eps
 #ifdef SGL_KDA_RESIDUAL
                  , const Opt &residual, bool dither
+#ifdef SGL_KDA_PACKED_R4
+                 , const Opt &narrow
+#endif
 #endif
                  )
 {
@@ -114,13 +117,26 @@ Tensor fused_kda(const Tensor &qkv, const Tensor &a, const Tensor &beta, const T
         workspace = r.data_ptr();
     }
 #endif
+    void *dest_ptr = verify ? dest->data_ptr() : nullptr;
+#ifdef SGL_KDA_PACKED_R4
+    // Decode has no verification destination. Reuse that launch argument
+    // for read-only per-slot precision metadata without changing the ABI.
+    if (narrow) {
+        TORCH_CHECK(!verify && residual && cfg.scratch_stride == 8192 &&
+                    narrow->scalar_type() == at::kInt && narrow->device() == state.device() &&
+                    narrow->dim() == 1 && narrow->size(0) == state.size(0) && narrow->is_contiguous() &&
+                    !narrow->is_alias_of(state) && !narrow->is_alias_of(history) &&
+                    !narrow->is_alias_of(*residual), "expected int32 [slots] rounding flags for R4 decode");
+        dest_ptr = narrow->data_ptr();
+    }
+#endif
     const c10::DeviceGuard guard(qkv.device());
     auto out = at::empty({tokens, heads, 128}, qkv.options());
     auto err = cce_launch_fused_kda(
         qkv.data_ptr(), a.data_ptr(), beta.data_ptr(), z.data_ptr(), weight.data_ptr(), alog.data_ptr(),
         bias.data_ptr(), gamma.data_ptr(), history.data_ptr(), state.data_ptr(), ids.data_ptr(),
         verify ? accepted->data_ptr() : nullptr, workspace,
-        verify ? dest->data_ptr() : nullptr, out.data_ptr(), cfg,
+        dest_ptr, out.data_ptr(), cfg,
         c10_npu::getCurrentNPUStream(qkv.get_device()).stream());
     TORCH_CHECK(err == ACL_SUCCESS, "CCE fused KDA launch failed: ", err);
     return out;
@@ -184,6 +200,9 @@ TORCH_LIBRARY_FRAGMENT(cce, m)
           "float lower, float l2_eps, float rms_eps"
 #ifdef SGL_KDA_RESIDUAL
           ", Tensor(d!)? residual=None, bool dither=False"
+#ifdef SGL_KDA_PACKED_R4
+          ", Tensor? narrow=None"
+#endif
 #endif
           ") -> Tensor");
 }

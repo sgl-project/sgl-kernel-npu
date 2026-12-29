@@ -1,0 +1,3 @@
+S,max_output_abs,max_cache_abs,mm_cce_us,mix_us,speedup,projection_TF_s,path
+128,0.0009765625,1.6093254089355469e-06,17.408,15.561,1.119,86.251,local128
+256,0.015625,1.430511474609375e-06,22.963,19.667,1.168,136.492,local256

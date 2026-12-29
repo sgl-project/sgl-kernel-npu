@@ -30,6 +30,7 @@ def decode(kw, bits):
 
 @pytest.mark.parametrize("mode", ("r2", "r4", "fp16", "dither"))
 def test_trajectory(mode):
+    phase = any(os.getenv(f"KDA_{key}_R4") == "1" for key in ("PHASE", "LANE", "NARROW", "PACKED"))
     bits = {"r2": 2, "r4": 4}.get(mode, 0)
     _, kw = case(3, 3, 1, True, True, -5.)
     if bits:
@@ -60,10 +61,10 @@ def test_trajectory(mode):
             torch.testing.assert_close(kw["conv_state"].cpu(), ref_args["conv_state"].cpu(), atol=0, rtol=0)
             # Compare every recovered value to the exact input of the writeback.
             tol = 0.008 if mode == "dither" else (0.0005 if mode == "fp16" else 2.0 ** (-8 - bits))
-            if bits == 4 and any(os.getenv(f"KDA_{mode}_R4") == "1" for mode in ("PHASE", "LANE", "NARROW")):
+            if bits == 4 and phase:
                 tol *= 2
             torch.testing.assert_close(decode(kw, bits), ref_args["state"].cpu(), atol=1e-6, rtol=tol)
-            if bits == 4 and any(os.getenv(f"KDA_{mode}_R4") == "1" for mode in ("PHASE", "LANE", "NARROW")):
+            if bits == 4 and phase:
                 # The phase can choose either adjacent grid point. One threshold
                 # must explain every K row and both V halves of each lane.
                 raw = ref_args["state"].cpu().view(torch.int32)
@@ -137,3 +138,52 @@ def test_r4_bank_reuse(dtype):
             torch.testing.assert_close(out.cpu(), torch.cat(singles).cpu(), atol=0, rtol=0)
             for k in keys:
                 torch.testing.assert_close(kw[k].cpu(), ref[k].cpu(), atol=0, rtol=0)
+
+
+@pytest.mark.skipif(os.getenv("KDA_PACKED_R4") != "1", reason="requires per-slot R4 flags")
+@pytest.mark.parametrize("batch", [1, 3])
+def test_slot_rounding_replay(batch):
+    # Exercise both the one-wave predictor and the generic bank path.
+    heads = 49
+    _, kw = case(batch, heads, 1, True, True, -5.)
+    slots = batch + 2
+    kw["indices"] = torch.arange(batch, device="npu", dtype=torch.int32) + 1
+    kw["residual"] = torch.zeros(slots, heads, 8192, device="npu", dtype=torch.uint8)
+    flags = torch.zeros(slots, dtype=torch.int32, device="npu")
+    for bad in [flags[:-1], flags.long(), flags.cpu()]:
+        with pytest.raises(RuntimeError):
+            fused_kda(**kw, narrow=bad)
+    with pytest.raises(RuntimeError):
+        fused_kda(**dict(kw, residual=None), narrow=flags)
+    keys = ("conv_state", "state", "residual")
+    start = {k: kw[k].clone() for k in keys}
+    stream = torch.npu.Stream()
+    torch.npu.synchronize()
+    with torch.npu.stream(stream):
+        def reset():
+            for k in keys:
+                kw[k].copy_(start[k])
+
+        fused_kda(**kw)
+        graph = torch.npu.NPUGraph()
+        with torch.npu.graph(graph, stream=stream, auto_dispatch_capture=True):
+            out = fused_kda(**kw, narrow=flags)
+        reset()
+        ref = fused_kda(**kw)
+        full = {k: kw[k].clone() for k in keys}
+        reset()
+        fused_kda(**kw, narrow=torch.ones_like(flags))
+        quiet = {k: kw[k].clone() for k in keys}
+        stream.synchronize()
+        assert not torch.equal(full["residual"].cpu(), quiet["residual"].cpu())
+        for step in (0, 1, 0):
+            reset()
+            selected = (torch.arange(slots, dtype=torch.int32) + step) % 2
+            flags.copy_(selected)
+            graph.replay()
+            stream.synchronize()
+            torch.testing.assert_close(out.cpu(), ref.cpu(), atol=0, rtol=0)
+            for k in keys:
+                mask = selected.bool().view(slots, *([1] * (kw[k].ndim - 1)))
+                expected = torch.where(mask, quiet[k].cpu(), full[k].cpu())
+                torch.testing.assert_close(kw[k].cpu(), expected, atol=0, rtol=0)

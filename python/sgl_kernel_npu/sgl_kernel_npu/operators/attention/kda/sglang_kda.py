@@ -67,6 +67,8 @@ def try_sglang_kda(backend, layer, forward_batch, mixed_qkv, a, b, *,
         if verify or getattr(forward_batch, "mamba_track_indices", None) is not None:
             raise ValueError("residual cache only supports untracked decode")
         args["residual"] = residual
+        if getattr(cache, "kda_narrow", None) is not None:
+            args["narrow"] = cache.kda_narrow
     result = fused_kda(
         mixed_qkv, a, b.squeeze(0), z, backend._get_conv_weights_t(layer, mixed_qkv.dtype),
         layer.A_log, layer.dt_bias, norm_weight, hist, cache.temporal, indices,

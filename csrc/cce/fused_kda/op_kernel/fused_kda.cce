@@ -317,6 +317,48 @@ __simd_callee__ inline void update_row(
     store_row(dst, x, y, m);
 }
 
+#ifdef SGL_KDA_PACKED_R4
+// Build the FP32 high halves directly from one BF16 load per row.
+// Keep the signed corrections on independent 32-bit MAC chains.
+__simd_callee__ inline void predict_pair(
+    __ubuf__ bfloat16_t *src, __ubuf__ float *row, __ubuf__ float *k,
+    __ubuf__ uint16_t *extra, vector_f32 &x0, vector_f32 &x1,
+    vector_f32 &y0, vector_f32 &y1, vector_bool m)
+{
+    vector_u32 word;
+    vector_u16 zero;
+    vbr(zero, uint16_t(0));
+    vlds((vector_u16 &)word, extra, 0, __cce_simd::UNPK_B16);
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        vector_u16 base;
+        vector_f32 a, b, key, decay;
+        vlds(base, (__ubuf__ uint16_t *)src + i * D, 0, __cce_simd::NORM);
+        vintlv((vector_u16 &)a, (vector_u16 &)b, zero, base);
+        if (i == 0) {
+            refine<4, 0>(a, word, m);
+            refine<4, 1>(b, word, m);
+        } else {
+            refine<4, 2>(a, word, m);
+            refine<4, 3>(b, word, m);
+        }
+        vlds(key, k + i, 0, __cce_simd::BRC_B32);
+        vlds(decay, k + D + i, 0, __cce_simd::BRC_B32);
+        vmul(a, a, decay, m);
+        vmul(b, b, decay, m);
+        if (i == 0) {
+            vmula(x0, a, key, m);
+            vmula(x1, b, key, m);
+        } else {
+            vmula(y0, a, key, m);
+            vmula(y1, b, key, m);
+        }
+        vsts(a, row + i * D, 0, __cce_simd::NORM_B32, m);
+        vsts(b, row + i * D + 64, 0, __cce_simd::NORM_B32, m);
+    }
+}
+#endif
+
 constexpr int PrefixRows = 32;
 
 template <int Bits = 0, bool Streamed = false, typename T>
@@ -324,7 +366,7 @@ __simd_vf__ inline void kv_step(
     __ubuf__ bfloat16_t *qkv, __ubuf__ float *a, __ubuf__ float *b,
     __ubuf__ float *bias, __ubuf__ float *alog, __ubuf__ float *state,
     __ubuf__ T *src, __ubuf__ T *next, __ubuf__ float *q, __ubuf__ bfloat16_t *out,
-    float scale, float l2_eps, float lower, int bounded)
+    float scale, float l2_eps, float lower, int bounded, int has_policy = 0)
 {
     vector_bool m = pset_b32(__cce_simd::PAT_ALL);
     vector_f32 q0, q1, k0, k1, g0, g1, beta;
@@ -362,6 +404,13 @@ __simd_vf__ inline void kv_step(
             vlds(y0, state + N - 192, 0, __cce_simd::NORM);
             vlds(y1, state + N - 256, 0, __cce_simd::NORM);
         }
+#ifdef SGL_KDA_PACKED_R4
+        if constexpr (Streamed) {
+            for (int r = PrefixRows; r < D; r += 2) {
+                predict_pair(src + r * D, state + r * D, q + D + r, extra + r * 32, x0, x1, y0, y1, m);
+            }
+        } else
+#endif
         for (int r = (Streamed ? PrefixRows : 0); r < D; r += Rows) {
             vector_u32 word;
             vlds((vector_u16 &)word, extra + (r / Rows) * 64, 0, __cce_simd::UNPK_B16);
@@ -407,7 +456,18 @@ __simd_vf__ inline void kv_step(
             vector_s32 noise;
             vbr(step, uint32_t(0x9e3779b9));
             vmul(seed, (vector_u32 &)d0, step, m);
-#ifdef SGL_KDA_NARROW_R4
+#ifdef SGL_KDA_PACKED_R4
+            vshrs(noise, (vector_s32 &)seed, 20, m);
+            if (has_policy) {
+                vector_s32 choice, one, quiet;
+                vector_bool use_quiet;
+                vlds(choice, (__ubuf__ int32_t *)(alog + 8), 0, __cce_simd::BRC_B32);
+                vbr(one, int32_t(1));
+                vcmp_eq(use_quiet, choice, one, m);
+                vshrs(quiet, noise, 1, m);
+                vsel(noise, quiet, noise, use_quiet);
+            }
+#elif defined(SGL_KDA_NARROW_R4)
             vshrs(noise, (vector_s32 &)seed, 21, m);
 #else
             vshrs(noise, (vector_s32 &)seed, 20, m);
@@ -638,7 +698,11 @@ extern "C" aclError cce_launch_fused_kda(
         kda_phase_kernel<<<grid, nullptr, stream>>>(
             (bfloat16_t *)qkv, (bfloat16_t *)a, (bfloat16_t *)beta, (bfloat16_t *)z, (bfloat16_t *)weight,
             (float *)alog, (float *)bias, (bfloat16_t *)gamma, (bfloat16_t *)history, (uint8_t *)state,
-            ids, (uint8_t *)snapshots, (bfloat16_t *)out, cfg);
+            ids, (uint8_t *)snapshots, (bfloat16_t *)out, cfg
+#ifdef SGL_KDA_PACKED_R4
+            , (int32_t *)dest
+#endif
+            );
         return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
     }
 #endif

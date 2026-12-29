@@ -14,7 +14,15 @@ from sgl_kernel_npu.operators.attention import dsk_compressor
 
 
 def load_launcher(path):
-    launch = ctypes.CDLL(path).launch_prefill
+    lib = ctypes.CDLL(path)
+    if hasattr(lib, "launch_local"):
+        launch = lib.launch_local
+        launch.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_int, ctypes.c_void_p]
+        launch.restype = ctypes.c_int
+        # Retain one 4 KiB scratch per captured launcher, outside timing.
+        partials = torch.empty(64, 16, dtype=torch.float32, device="npu")
+        return lambda *params: launch(partials.data_ptr(), *params)
+    launch = lib.launch_prefill
     launch.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int, ctypes.c_void_p]
     launch.restype = ctypes.c_int
     return launch
@@ -160,6 +168,7 @@ if __name__ == "__main__":
     parser.add_argument("--compare-tuned", action="store_true",
                         help="Also time the previous short tiles. Reuse mix_us for unchanged lengths.")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--local-rms", action="store_true", help="Keep short pools in UB and compare against --dma")
     modes.add_argument("--dma", action="store_true", help="Paired ND-to-NZ and MTE2 wait; compare against --mini")
     modes.add_argument("--mini", action="store_true", help="Specialize S128/256; compare against --compact")
     modes.add_argument("--compact", action="store_true", help="Use interleaved L1 panels for S <= 1024")
@@ -184,13 +193,18 @@ if __name__ == "__main__":
 
     compare_limit = 256 if args.mini or args.dma else 1024
     previous_tile = mini_tile if args.dma else (compact_tile if args.mini else balanced_tile)
-    if args.dma or args.mini or args.compact:
+    if args.local_rms:
+        compare_limit = 256
+        previous_tile = lambda n: f"dma{n}"
+        choose = lambda n: f"local{n}" if n <= 256 else compact_tile(n)
+        args.tuned = True
+    elif args.dma or args.mini or args.compact:
         choose = mini_tile if args.mini else compact_tile
         if args.dma:
             choose = lambda n: f"dma{n}" if n <= 256 else compact_tile(n)
         args.tuned = True
     elif args.compare_tuned:
-        parser.error("--compare-tuned requires --compact, --mini or --dma")
+        parser.error("--compare-tuned requires --compact, --mini, --dma or --local-rms")
     if args.guarded and not args.schedule:
         parser.error("--guarded requires --schedule")
     args.schedule = args.schedule or args.tuned

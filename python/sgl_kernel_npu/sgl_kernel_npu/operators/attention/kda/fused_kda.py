@@ -38,6 +38,7 @@ def fused_kda(
     rms_eps=1e-5,
     residual=None,
     dither=False,
+    narrow=None,
     impl="auto",
 ):
     """Fuse width-4 causal convolution, SiLU, KDA and sigmoid-gated RMSNorm.
@@ -51,6 +52,9 @@ def fused_kda(
     The experimental KDA_RESIDUAL build also accepts a zero-initialized
     uint8 [slots,H,4096 or 8192] correction pool for KV decode only.
     Keep it paired with the main state for every update, copy and reset.
+    KDA_PACKED_R4 also accepts narrow, a contiguous int32 [slots] tensor.
+    One selects narrow thresholds, zero selects full width. Keep it alive
+    for graph replay and refresh it whenever a cache slot is reassigned.
     Alternatively, dither=True adjusts BF16 rounding deterministically
     with no side buffer. The optional FP16 KV cache has a narrower range
     than BF16. These three experimental decode options are exclusive.
@@ -73,7 +77,8 @@ def fused_kda(
         qkv, a, beta, z, conv_weight, A_log, dt_bias, norm_weight,
         conv_state, state, indices, accepted, snapshots, dest, steps,
         scale, 0.0 if lower_bound is None else lower_bound, l2_eps, rms_eps,
-        *((residual, dither) if residual is not None or dither else ()),
+        *((residual, dither) if residual is not None or dither or narrow is not None else ()),
+        *((narrow,) if narrow is not None else ()),
     )
 
 

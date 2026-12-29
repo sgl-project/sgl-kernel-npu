@@ -18,6 +18,14 @@ suffix=
 case "$arch" in
     3510)
         ops=(kda_target_verify fused_kda mhc_post dsk_compressor)
+        if [[ ${KDA_PACKED_R4:-0} == 1 ]]; then
+            if [[ ${KDA_NARROW_R4:-0} == 1 ]]; then
+                echo "Use per-slot flags with KDA_PACKED_R4, not global KDA_NARROW_R4" >&2
+                exit 2
+            fi
+            flags+=(-DSGL_KDA_PACKED_R4)
+            KDA_LANE_R4=1
+        fi
         if [[ ${KDA_NARROW_R4:-0} == 1 ]]; then
             flags+=(-DSGL_KDA_NARROW_R4)
             KDA_LANE_R4=1
@@ -56,6 +64,9 @@ for op in "${ops[@]}"; do
         -I"$ASCEND_HOME_PATH/include" "$dir/op_kernel/$op$suffix.cce" -o "$out/$op.o"
     extra=()
     if [[ $arch == 3510 && ${KDA_RESIDUAL:-0} == 1 ]]; then extra+=(-DSGL_KDA_RESIDUAL); fi
+    if [[ $arch == 3510 && $op == fused_kda && ${KDA_PACKED_R4:-0} == 1 ]]; then
+        extra+=(-DSGL_KDA_PACKED_R4)
+    fi
     g++ "${extra[@]}" -std=c++17 -O2 -fPIC -c "-DSGL_CPP_CCE_${op^^}" "-D_GLIBCXX_USE_CXX11_ABI=$abi" \
         -I"$torch/include" -I"$torch/include/torch/csrc/api/include" \
         -I"$npu/include" -I"$ASCEND_HOME_PATH/include" \
