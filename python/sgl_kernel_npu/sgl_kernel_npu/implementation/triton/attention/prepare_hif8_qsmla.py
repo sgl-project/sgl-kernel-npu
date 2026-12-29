@@ -7,8 +7,15 @@ import triton.language as tl
 
 @triton.jit
 def _prepare_hif8_qsmla(
-    indices, query_ends, cu_q, used_q, lengths, empty_rows,
-    BATCH: tl.constexpr, WIDTH: tl.constexpr, TOPK: tl.constexpr,
+    indices,
+    query_ends,
+    cu_q,
+    used_q,
+    lengths,
+    empty_rows,
+    BATCH: tl.constexpr,
+    WIDTH: tl.constexpr,
+    TOPK: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0)
