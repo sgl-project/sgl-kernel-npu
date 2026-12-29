@@ -160,6 +160,7 @@ if __name__ == "__main__":
     parser.add_argument("--compare-tuned", action="store_true",
                         help="Also time the previous short tiles. Reuse mix_us for unchanged lengths.")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dma", action="store_true", help="Paired ND-to-NZ and MTE2 wait; compare against --mini")
     modes.add_argument("--mini", action="store_true", help="Specialize S128/256; compare against --compact")
     modes.add_argument("--compact", action="store_true", help="Use interleaved L1 panels for S <= 1024")
     modes.add_argument("--tuned", action="store_true",
@@ -174,15 +175,22 @@ if __name__ == "__main__":
     if (args.nz_weight or args.contiguous_weight) and (not args.single or (args.nz_weight and args.contiguous_weight)):
         parser.error("choose one fixed weight layout with --single")
     choose = balanced_tile if args.tuned else single_tile
+
     def compact_tile(n):
         return f"zip{n}" if n <= 1024 else balanced_tile(n)
 
-    compare_limit, previous_tile = (256, compact_tile) if args.mini else (1024, balanced_tile)
-    if args.mini or args.compact:
-        choose = lambda n: f"mini{n}" if args.mini and n <= 256 else compact_tile(n)
+    def mini_tile(n):
+        return f"mini{n}" if n <= 256 else compact_tile(n)
+
+    compare_limit = 256 if args.mini or args.dma else 1024
+    previous_tile = mini_tile if args.dma else (compact_tile if args.mini else balanced_tile)
+    if args.dma or args.mini or args.compact:
+        choose = mini_tile if args.mini else compact_tile
+        if args.dma:
+            choose = lambda n: f"dma{n}" if n <= 256 else compact_tile(n)
         args.tuned = True
     elif args.compare_tuned:
-        parser.error("--compare-tuned requires --compact or --mini")
+        parser.error("--compare-tuned requires --compact, --mini or --dma")
     if args.guarded and not args.schedule:
         parser.error("--guarded requires --schedule")
     args.schedule = args.schedule or args.tuned

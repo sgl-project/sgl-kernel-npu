@@ -18,6 +18,14 @@ suffix=
 case "$arch" in
     3510)
         ops=(kda_target_verify fused_kda mhc_post dsk_compressor)
+        if [[ ${KDA_NARROW_R4:-0} == 1 ]]; then
+            flags+=(-DSGL_KDA_NARROW_R4)
+            KDA_LANE_R4=1
+        fi
+        if [[ ${KDA_LANE_R4:-0} == 1 ]]; then
+            flags+=(-DSGL_KDA_LANE_R4)
+            KDA_PHASE_R4=1
+        fi
         if [[ ${KDA_PHASE_R4:-0} == 1 ]]; then
             flags+=(-DSGL_KDA_RESIDUAL -DSGL_KDA_FAST_R4 -DSGL_KDA_PHASE_R4)
             KDA_RESIDUAL=1

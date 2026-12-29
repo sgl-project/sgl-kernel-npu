@@ -60,10 +60,10 @@ def test_trajectory(mode):
             torch.testing.assert_close(kw["conv_state"].cpu(), ref_args["conv_state"].cpu(), atol=0, rtol=0)
             # Compare every recovered value to the exact input of the writeback.
             tol = 0.008 if mode == "dither" else (0.0005 if mode == "fp16" else 2.0 ** (-8 - bits))
-            if bits == 4 and os.getenv("KDA_PHASE_R4") == "1":
+            if bits == 4 and any(os.getenv(f"KDA_{mode}_R4") == "1" for mode in ("PHASE", "LANE", "NARROW")):
                 tol *= 2
             torch.testing.assert_close(decode(kw, bits), ref_args["state"].cpu(), atol=1e-6, rtol=tol)
-            if bits == 4 and os.getenv("KDA_PHASE_R4") == "1":
+            if bits == 4 and any(os.getenv(f"KDA_{mode}_R4") == "1" for mode in ("PHASE", "LANE", "NARROW")):
                 # The phase can choose either adjacent grid point. One threshold
                 # must explain every K row and both V halves of each lane.
                 raw = ref_args["state"].cpu().view(torch.int32)
@@ -76,6 +76,8 @@ def test_trajectory(mode):
                 up = lanes(torch.where(actual != floor, 4096 - rem, 0)).amax(-1)
                 down = lanes(torch.where(actual == floor, 4095 - rem, 4095)).amin(-1)
                 assert torch.all(up <= down)
+                if os.getenv("KDA_NARROW_R4") == "1":
+                    assert torch.all((up <= 3071) & (down >= 1024))
                 expected_main = (actual + 0x8000) & ~0xffff
                 torch.testing.assert_close(kw["state"].cpu().float().view(torch.int32),
                                            expected_main, atol=0, rtol=0)

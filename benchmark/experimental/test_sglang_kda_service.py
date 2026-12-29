@@ -5,7 +5,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from sglang_kda_service import consume, generate, summary
+from sglang_kda_service import compare_runs, consume, generate, summary
 
 
 class ServiceMetricsTest(unittest.TestCase):
@@ -37,6 +37,22 @@ class ServiceMetricsTest(unittest.TestCase):
             self.assertRaises(ValueError, summary, [row], 1., gold=labels)
         for c, p in ((-1, 2), (3, 2), (None, 2), (True, 1)):
             self.assertRaises(ValueError, summary, [dict(row, correct=c, proposed=p)], 1.)
+
+    def test_paired_metrics(self):
+        a = dict(input_ids=[8], output_ids=[2, 3, 4], correct=1, proposed=4, tpot_ms=5.)
+        b = dict(a, input_ids=[9], proposed=None, correct=None, tpot_ms=None)
+        baseline = dict(rows=[a, b], summary=dict(elapsed_s=4.))
+        changed = dict(a, output_ids=[2, 0, 4], correct=2, tpot_ms=4.)
+        rows = [changed, dict(b, correct=0, proposed=5, tpot_ms=10.)]
+        result = compare_runs(rows, 2., baseline, [[2, 3], [2]])
+        self.assertEqual(result["first_mismatch_0based"], [1, None])
+        self.assertEqual(result["vs_baseline"], dict(
+            throughput_ratio=2., tpot_pairs=1, median_paired_tpot_delta_ms=-1.,
+            speculative_pairs=1, acceptance_delta_pp=25., accuracy_delta_pp=-50.))
+        single = compare_runs([b], 1., dict(baseline, rows=[b]))["vs_baseline"]
+        for key in ("median_paired_tpot_delta_ms", "acceptance_delta_pp", "accuracy_delta_pp"):
+            self.assertIsNone(single[key])
+        self.assertRaises(ValueError, compare_runs, [b, a], 2., baseline)
 
     def test_loopback(self):
         class Handler(BaseHTTPRequestHandler):

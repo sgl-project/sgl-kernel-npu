@@ -305,7 +305,13 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                 const auto ready = bank ? EVENT_ID3 : EVENT_ID2;
                 set_flag(PIPE_MTE2, PIPE_MTE1, ready);
 #endif
-#ifdef DSK_DIRECT
+#ifdef DSK_BATCH_DMA
+                // Two dense matrices with a D-row source gap. A second NZ
+                // destination offset of N blocks interleaves KV and gate.
+                set_mte2_nz_para((uint64_t(N) << 48) | (uint64_t(Width) << 32) | (uint64_t{1} << 16) | 2);
+                copy_gm_to_cbuf_multi_nd2nz((__cbuf__ half *)bl,
+                    (__gm__ half *)(w + (start + n) * Hidden + k), 0, Hidden * 2, 0, N, Chunk, D * Hidden * 2, false);
+#elif defined(DSK_DIRECT)
                 // Interleave KV/gate directly in L1 during ND-to-NZ conversion.
                 panel(bl, w + (start + n) * Hidden + k, N, Hidden, Width);
                 panel(bl + N * 16, w + (start + n + D) * Hidden + k, N, Hidden, Width);
@@ -421,6 +427,8 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 #if defined(DSK_DUAL) && !defined(DSK_CHAIN)
         pipe_barrier(PIPE_ALL);
 #endif
+// A single-use UB destination needs no acknowledgement before reuse.
+#ifndef DSK_BATCH_DMA
 #ifndef DSK_MINI
         if (task + groups >= tasks)
 #endif
@@ -428,6 +436,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
             wait_intra_block(PIPE_S, 1);
             wait_intra_block(PIPE_S, 17);
         }
+#endif
 #elif defined(__DAV_VEC__)
         auto rows = (__ubuf__ float *)get_imm(0);
         auto g = (__ubuf__ bfloat16_t *)get_imm(Weight);
@@ -461,7 +470,9 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 #else
             pipe_barrier(PIPE_ALL);
 #endif
+#ifndef DSK_BATCH_DMA
             set_intra_block(PIPE_MTE3, 1);
+#endif
         }
 #ifdef DSK_MINI
         auto dst = out + ((row0 + sub * HalfRows) / 2) * D;
@@ -500,7 +511,12 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
         // including lanes without a projection, must participate.
         constexpr int flag = 14;
         ffts_cross_core_sync(PIPE_MTE3, 1 | (flag << 8));
+#ifdef DSK_BATCH_DMA
+        // Depend on all pooled stores only at the consuming DMA engine.
+        wait_flag_dev(PIPE_MTE2, flag);
+#else
         wait_flag_dev(PIPE_S, flag);
+#endif
 #ifdef DSK_MINI
         constexpr int count = M * 32 * N / D / 128;
 #else

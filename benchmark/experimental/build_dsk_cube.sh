@@ -5,11 +5,12 @@ mkdir "$out"
 flags=()
 source=benchmark/experimental/dsk_cube.cce
 case ${2:-} in
-    --mini128|--mini256)
+    --mini128|--mini256|--dma128|--dma256)
         source=benchmark/experimental/dsk_cube128.cce
         flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_STRIPE -DDSK_SINGLE
                 -DDSK_DIRECT -DDSK_JOIN -DDSK_MINI -DDSK_ROWS=64)
-        if [[ $2 == --mini128 ]]; then
+        if [[ $2 == --dma* ]]; then flags+=(-DDSK_BATCH_DMA); fi
+        if [[ $2 == --mini128 || $2 == --dma128 ]]; then
             flags+=(-DDSK_WIDE -DDSK_TINY -DDSK_DEEP)
         else
             flags+=(-DDSK_NARROW)

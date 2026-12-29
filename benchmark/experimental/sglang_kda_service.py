@@ -123,6 +123,37 @@ def summary(rows, elapsed, baseline=None, gold=None):
             x == y for a, b in zip(rows, baseline)
             for x, y in zip(a["output_ids"], b["output_ids"])
         ) / tokens
+        # Position agreement can hide early divergence followed by a
+        # common suffix. null means no mismatch within this decode budget.
+        result["first_mismatch_0based"] = [
+            next((i for i, (x, y) in enumerate(zip(a["output_ids"], b["output_ids"])) if x != y), None)
+            for a, b in zip(rows, baseline)
+        ]
+    return result
+
+
+def compare_runs(rows, elapsed, baseline, gold=None):
+    """Recompute both arms from raw requests, including counter coverage."""
+    prior = baseline["rows"]
+    base = summary(prior, baseline["summary"]["elapsed_s"], gold=gold)
+    result = summary(rows, elapsed, prior, gold)
+    paired = [(a["tpot_ms"], b["tpot_ms"]) for a, b in zip(rows, prior)
+              if a["tpot_ms"] is not None and b["tpot_ms"] is not None]
+    # Compare rates only on matched requests with proposals on both sides.
+    eligible = [(a, b) for a, b in zip(rows, prior) if a["proposed"] and b["proposed"]]
+
+    def rate(arm):
+        return sum(pair[arm]["correct"] for pair in eligible) / sum(pair[arm]["proposed"] for pair in eligible)
+
+    result["vs_baseline"] = dict(
+        throughput_ratio=result["output_tokens_per_s"] / base["output_tokens_per_s"],
+        tpot_pairs=len(paired),
+        median_paired_tpot_delta_ms=statistics.median(x - y for x, y in paired) if paired else None,
+        speculative_pairs=len(eligible),
+        acceptance_delta_pp=100 * (rate(0) - rate(1)) if eligible else None,
+        accuracy_delta_pp=100 * (result["gold_prefix_accuracy"] - base["gold_prefix_accuracy"])
+        if gold is not None else None,
+    )
     return result
 
 
@@ -160,7 +191,7 @@ if __name__ == "__main__":
         futures = [pool.submit(generate, args.port, p, args.length) for p in prompts]
         rows = [dict(input_ids=p, **future.result()) for p, future in zip(prompts, futures)]
         elapsed = time.perf_counter() - start
-    report = summary(rows, elapsed, baseline["rows"] if baseline else None, gold)
+    report = compare_runs(rows, elapsed, baseline, gold) if baseline else summary(rows, elapsed, gold=gold)
     with args.output.open("x") as f:
         json.dump(dict(rows=rows, gold=gold, concurrency=args.concurrency, summary=report), f, indent=2)
     print(json.dumps(report))

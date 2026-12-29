@@ -28,6 +28,7 @@ constexpr int Raw = Values + 3 * D * 4;
 constexpr int Out = Raw + D * 2;
 static_assert(Out + MaxSteps * D * 2 <= 248 * 1024, "fused KDA exceeds UB");
 
+template<bool Interleaved = false>
 __simd_vf__ inline void conv_gate(
     __ubuf__ bfloat16_t *window, __ubuf__ bfloat16_t *weight, __ubuf__ bfloat16_t *a,
     __ubuf__ bfloat16_t *beta, __ubuf__ bfloat16_t *qkv, __ubuf__ float *af, __ubuf__ float *bf)
@@ -53,8 +54,8 @@ __simd_vf__ inline void conv_gate(
             vbr(acc, 0.f);
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
-                unpack(x, window + group * Window + j * D + off, m);
-                unpack(w, weight + (group * 4 + j) * D + off, m);
+                unpack(x, window + (Interleaved ? (j * 3 + group) * D : group * Window + j * D) + off, m);
+                unpack(w, weight + (Interleaved ? (j * 3 + group) : (group * 4 + j)) * D + off, m);
                 vmula(acc, x, w, m);
             }
             vmul(denom, acc, neg, m);
@@ -238,7 +239,7 @@ __simd_callee__ inline void predict_row(
     vsts(y, row + 64, 0, __cce_simd::NORM_B32, m);
 }
 
-template <typename T, int Bits = 0, int Lane = 0>
+template <typename T, int Bits = 0, int Lane = 0, bool Streamed = false>
 __simd_callee__ inline void update_row(
     __ubuf__ float *row, __ubuf__ T *dst, __ubuf__ float *q, vector_f32 d0, vector_f32 d1,
     vector_f32 &lo, vector_f32 &hi, vector_bool m
@@ -274,6 +275,33 @@ __simd_callee__ inline void update_row(
         vsts((vector_bf16 &)ly, dst + 64, 0, __cce_simd::PK_B32, m);
         return;
     } else if constexpr (Bits > 0) {
+#ifdef SGL_KDA_LANE_R4
+        if constexpr (Streamed) {
+            // Split paired FP32 bit patterns into contiguous BF16 bases
+            // and low halfwords. Pack two rows into the existing nibble order.
+            vector_u32 a, b;
+            vector_u16 low, high, bits;
+            auto all = pset_b16(__cce_simd::PAT_ALL);
+            vadd(a, (vector_u32 &)x, *phase, m);
+            vadd(b, (vector_u32 &)y, *phase, m);
+            vdintlv(low, high, (vector_u16 &)a, (vector_u16 &)b);
+            vsts(high, (__ubuf__ uint16_t *)dst, 0, __cce_simd::NORM_B16, all);
+            vshrs(bits, low, 12, all);
+            if constexpr (Lane == 0) {
+                (vector_u16 &)*word = bits;
+            } else {
+                vector_u16 scale, left, right;
+                vbr(scale, uint16_t(256));
+                vmula((vector_u16 &)*word, bits, scale, all);
+                vintlv(left, right, (vector_u16 &)*word, (vector_u16 &)*word);
+                vbr(scale, uint16_t(16));
+                vmula(left, right, scale, all);
+                vbr(scale, uint16_t(0x8888));
+                vxor((vector_u16 &)*word, left, scale, all);
+            }
+            return;
+        }
+#endif
         encode<Bits, Lane>(dst, x, *word, m, *phase);
         encode<Bits, Lane + 1>(dst + 64, y, *word, m, *phase);
         return;
@@ -289,7 +317,9 @@ __simd_callee__ inline void update_row(
     store_row(dst, x, y, m);
 }
 
-template <int Bits = 0, typename T>
+constexpr int PrefixRows = 32;
+
+template <int Bits = 0, bool Streamed = false, typename T>
 __simd_vf__ inline void kv_step(
     __ubuf__ bfloat16_t *qkv, __ubuf__ float *a, __ubuf__ float *b,
     __ubuf__ float *bias, __ubuf__ float *alog, __ubuf__ float *state,
@@ -304,15 +334,19 @@ __simd_vf__ inline void kv_step(
     if constexpr (Bits == 4) extra = (__ubuf__ uint16_t *)(next + N);
 #endif
 #endif
-    normalize(q0, q1, qkv, scale, l2_eps, m);
-    normalize(k0, k1, qkv + D, 1.f, l2_eps, m);
-    gates(g0, g1, beta, a, b, bias, alog, 1, lower, bounded, m);
-    vsts(q0, q, 0, __cce_simd::NORM_B32, m);
-    vsts(q1, q + 64, 0, __cce_simd::NORM_B32, m);
-    vsts(k0, q + D, 0, __cce_simd::NORM_B32, m);
-    vsts(k1, q + D + 64, 0, __cce_simd::NORM_B32, m);
-    vsts(g0, q + 2 * D, 0, __cce_simd::NORM_B32, m);
-    vsts(g1, q + 2 * D + 64, 0, __cce_simd::NORM_B32, m);
+    if constexpr (Streamed) {
+        vlds(beta, b, 0, __cce_simd::NORM);
+    } else {
+        normalize(q0, q1, qkv, scale, l2_eps, m);
+        normalize(k0, k1, qkv + D, 1.f, l2_eps, m);
+        gates(g0, g1, beta, a, b, bias, alog, 1, lower, bounded, m);
+        vsts(q0, q, 0, __cce_simd::NORM_B32, m);
+        vsts(q1, q + 64, 0, __cce_simd::NORM_B32, m);
+        vsts(k0, q + D, 0, __cce_simd::NORM_B32, m);
+        vsts(k1, q + D + 64, 0, __cce_simd::NORM_B32, m);
+        vsts(g0, q + 2 * D, 0, __cce_simd::NORM_B32, m);
+        vsts(g1, q + 2 * D + 64, 0, __cce_simd::NORM_B32, m);
+    }
     mem_bar(__cce_simd::VST_VLD);
     vector_f32 x0, x1, y0, y1, d0, d1;
     vbr(x0, 0.f);
@@ -322,7 +356,13 @@ __simd_vf__ inline void kv_step(
 #ifdef SGL_KDA_RESIDUAL
     if constexpr (Bits > 0) {
         constexpr int Rows = 8 / Bits;
-        for (int r = 0; r < D; r += Rows) {
+        if constexpr (Streamed) {
+            vlds(x0, state + N - 64, 0, __cce_simd::NORM);
+            vlds(x1, state + N - 128, 0, __cce_simd::NORM);
+            vlds(y0, state + N - 192, 0, __cce_simd::NORM);
+            vlds(y1, state + N - 256, 0, __cce_simd::NORM);
+        }
+        for (int r = (Streamed ? PrefixRows : 0); r < D; r += Rows) {
             vector_u32 word;
             vlds((vector_u16 &)word, extra + (r / Rows) * 64, 0, __cce_simd::UNPK_B16);
             if constexpr (Rows > 0) predict_row<T, Bits, 0>(
@@ -367,20 +407,24 @@ __simd_vf__ inline void kv_step(
             vector_s32 noise;
             vbr(step, uint32_t(0x9e3779b9));
             vmul(seed, (vector_u32 &)d0, step, m);
+#ifdef SGL_KDA_NARROW_R4
+            vshrs(noise, (vector_s32 &)seed, 21, m);
+#else
             vshrs(noise, (vector_s32 &)seed, 20, m);
+#endif
             vadd(phase, phase, (vector_u32 &)noise, m);
         }
 #endif
         for (int r = 0; r < D; r += Rows) {
             vector_u32 word;
             vbr(word, uint32_t(0));
-            if constexpr (Rows > 0) update_row<T, Bits, 0>(
+            if constexpr (Rows > 0) update_row<T, Bits, 0, Streamed>(
                 state + (r + 0) * D, next + (r + 0) * D, q + (r + 0), d0, d1, x0, x1, m, &word, &phase);
-            if constexpr (Rows > 1) update_row<T, Bits, 2>(
+            if constexpr (Rows > 1) update_row<T, Bits, 2, Streamed>(
                 state + (r + 1) * D, next + (r + 1) * D, q + (r + 1), d0, d1, y0, y1, m, &word, &phase);
-            if constexpr (Rows > 2) update_row<T, Bits, 4>(
+            if constexpr (Rows > 2) update_row<T, Bits, 4, Streamed>(
                 state + (r + 2) * D, next + (r + 2) * D, q + (r + 2), d0, d1, x0, x1, m, &word, &phase);
-            if constexpr (Rows > 3) update_row<T, Bits, 6>(
+            if constexpr (Rows > 3) update_row<T, Bits, 6, Streamed>(
                 state + (r + 3) * D, next + (r + 3) * D, q + (r + 3), d0, d1, y0, y1, m, &word, &phase);
             vsts((vector_u16 &)word, extra + (r / Rows) * 64, 0, __cce_simd::PK_B32, m);
         }
