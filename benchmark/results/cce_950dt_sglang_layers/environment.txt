@@ -1,0 +1,9 @@
+Python 3.12.16
+safetensors        0.8.0
+torch              2.10.0
+torch_npu          2.10.0.post4
+torchvision        0.25.0
+triton_ascend      3.6.0.post4
+2026-10-23T10:55:39+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+4f5c386bf5dde2dc481914c1f408f931e0cb54bcb0aa4bd77f51f165ab6aa864  wheels/sglang-1.0.1-cp312-cp312-manylinux_2_34_aarch64.whl

@@ -25,6 +25,60 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 {
     for (int j = get_block_idx(); j < jobs; j += groups) {
 #if defined(__DAV_CUBE__)
+#if defined(DSK_REUSE)
+        constexpr int Tiles = DSK_REUSE;
+        constexpr int Width = N * Tiles;
+        constexpr int Panel = (M + Width) * K;
+        static_assert(Tiles == 2 || Tiles == 4, "unsupported X reuse");
+        static_assert(2 * Panel * 2 <= 512 * 1024 && M * Width * 4 <= 128 * 1024, "tile overflow");
+        auto c = (__cc__ float *)get_imm(0);
+        for (int n = 0; n < Row; n += Width) {
+            for (int k = 0; k < Hidden; k += K) {
+                const int bank = (k / K) & 1;
+                const auto ev = bank ? EVENT_ID1 : EVENT_ID0;
+                auto al = (__cbuf__ bfloat16_t *)get_imm(bank * Panel * 2);
+                auto bl = al + M * K;
+                auto a = (__ca__ bfloat16_t *)get_imm(bank * M * K * 2);
+                if (k >= 2 * K) wait_flag(PIPE_MTE1, PIPE_MTE2, ev);
+                panel(al, x + j * M * Hidden + k, M, Hidden);
+                panel(bl, w + n * Hidden + k, Width, Hidden);
+                set_flag(PIPE_MTE2, PIPE_MTE1, ev);
+                wait_flag(PIPE_MTE2, PIPE_MTE1, ev);
+                for (int t = 0; t < Tiles; ++t) {
+                    const int slot = t & 1;
+                    const auto mm = slot ? EVENT_ID1 : EVENT_ID0;
+                    const int index = k / K * Tiles + t;
+                    auto b = (__cb__ bfloat16_t *)get_imm(slot * N * K * 2);
+                    if (index >= 2) wait_flag(PIPE_M, PIPE_MTE1, mm);
+                    if (t == 0) {
+                        load_cbuf_to_ca(a, al, 0, 0, M / 16, K / 16, M / 16, M / 16, 0);
+                    }
+                    load_cbuf_to_cb(b, bl + t * N * 16, 0, 0, N / 16, K / 16, Width / 16, N / 16, false);
+                    set_flag(PIPE_MTE1, PIPE_M, mm);
+                    wait_flag(PIPE_MTE1, PIPE_M, mm);
+                    mad(c + t * M * N, a, b, M, K, N, 0, false, false, k == 0);
+                    if (index + 2 < Hidden / K * Tiles) set_flag(PIPE_M, PIPE_MTE1, mm);
+                }
+                if (k + 2 * K < Hidden) set_flag(PIPE_MTE1, PIPE_MTE2, ev);
+            }
+            pipe_barrier(PIPE_ALL);
+            // Reuse L0 while the preceding job's AIV pair drains the UB.
+            if (n == 0 && j >= groups) {
+                wait_intra_block(PIPE_S, 1);
+                wait_intra_block(PIPE_S, 17);
+            }
+            set_loop3_para(uint64_t{1});
+            copy_matrix_cc_to_ub((__ubuf__ float *)get_imm(n * 4), c, 0, Width, M, Row, M,
+                1, false, 0, 0, 0, 0, false, true, 0, 0, false, false, 0, false, false, false, false, false, false);
+            pipe_barrier(PIPE_ALL);
+        }
+        set_intra_block(PIPE_FIX, 0);
+        set_intra_block(PIPE_FIX, 16);
+        if (j + groups >= jobs) {
+            wait_intra_block(PIPE_S, 1);
+            wait_intra_block(PIPE_S, 17);
+        }
+#else
         constexpr int Panel = (M + N) * K;
         static_assert(2 * N * K * 2 <= 65536, "L0B overflow");
         auto c = (__cc__ float *)get_imm(0);
@@ -64,6 +118,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
         set_intra_block(PIPE_FIX, 16);
         wait_intra_block(PIPE_S, 1);
         wait_intra_block(PIPE_S, 17);
+#endif
 #elif defined(__DAV_VEC__)
         auto rows = (__ubuf__ float *)get_imm(0);
         auto g = (__ubuf__ bfloat16_t *)get_imm(Weight);

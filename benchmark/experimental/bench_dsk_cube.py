@@ -1,9 +1,9 @@
 """Compare experimental 950DT Cube-to-UB prefill with MM + CCE. B1, start 0."""
 
+import argparse
 import csv
 import ctypes
 import statistics
-import sys
 
 import torch
 import torch_npu  # noqa: F401
@@ -15,7 +15,9 @@ from sgl_kernel_npu.operators.attention import dsk_compressor
 def bench(length, launch, stream, writer):
     x = torch.randn(1, length, 5120, dtype=torch.bfloat16, device="npu")
     w = torch.randn(1024, 5120, dtype=torch.bfloat16, device="npu") * 0.01
-    if "--packed" in sys.argv:
+    if args.pair:
+        w_cube = w.view(2, 4, 128, 5120).transpose(0, 1).contiguous()
+    elif args.packed:
         w_cube = w.view(1024, 40, 128).transpose(0, 1).contiguous()
     else:
         w_cube = w
@@ -65,14 +67,29 @@ def bench(length, launch, stream, writer):
 
 
 if __name__ == "__main__":
-    torch.manual_seed(624)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("library")
+    parser.add_argument("samples")
+    parser.add_argument("--seed", type=int, default=624)
+    parser.add_argument("--lengths", type=int, nargs="+")
+    modes = parser.add_mutually_exclusive_group()
+    for name in ("packed", "reuse2", "reuse4", "m128", "overlap", "pair", "dual", "dual96", "dual64"):
+        modes.add_argument("--" + name, action="store_true")
+    args = parser.parse_args()
+    multiple = 128 if args.m128 or args.overlap or args.pair or args.dual else 64
+    if args.dual96:
+        multiple = 96
+    lengths = args.lengths or ((96, 3072, 6144) if args.dual96 else (multiple, 2048, 8192))
+    if any(n < multiple or n > 8192 or n % multiple for n in lengths):
+        parser.error(f"lengths must be multiples of {multiple} through 8192")
+    torch.manual_seed(args.seed)
     stream = torch.npu.Stream()
-    launch = ctypes.CDLL(sys.argv[1]).launch_prefill
+    launch = ctypes.CDLL(args.library).launch_prefill
     launch.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int, ctypes.c_void_p]
     launch.restype = ctypes.c_int
     print("S,max_output_abs,max_cache_abs,mm_cce_us,mix_us,speedup,projection_TF_s", flush=True)
-    with torch.npu.stream(stream), open(sys.argv[2], "w", newline="") as f:
+    with torch.npu.stream(stream), open(args.samples, "w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["S", "round", "mm_cce_us", "mix_us"])
-        for length in (64, 2048, 8192):
+        for length in lengths:
             bench(length, launch, stream, writer)

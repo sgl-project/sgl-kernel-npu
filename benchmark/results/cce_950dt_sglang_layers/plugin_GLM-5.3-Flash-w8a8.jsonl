@@ -1,0 +1,47 @@
+{"model": "GLM-5.3-Flash-w8a8", "step": 0, "heads": 64, "out_abs": 0.0, "out_cos": 1.0000000000000002, "state_abs": 0.0, "state_cos": 1.0000000000000593, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 1, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 9.5367431640625e-07, "state_cos": 0.9999999999981963, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 2, "heads": 64, "out_abs": 0.0, "out_cos": 1.0000000000000002, "state_abs": 1.9073486328125e-06, "state_cos": 0.9999999999901694, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 3, "heads": 64, "out_abs": 0.0, "out_cos": 1.0000000000000002, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999246529, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 4, "heads": 64, "out_abs": 0.0, "out_cos": 0.9999999999999999, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999287732, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 5, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999987989145, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999281909, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 6, "heads": 64, "out_abs": 9.5367431640625e-07, "out_cos": 0.9999999999967705, "state_abs": 7.62939453125e-06, "state_cos": 0.999999999928533, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 7, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999211551, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 8, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999976387506, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999235207, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 9, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999956299558, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999003126, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 10, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999998338054, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 11, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.99999996164258, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999998769366, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 12, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999640708399, "state_abs": 7.62939453125e-06, "state_cos": 0.999999999897037, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 13, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999926078221, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999998418637, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 14, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999917715754, "state_abs": 7.62939453125e-06, "state_cos": 0.999999999851894, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 15, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999992089357, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999998847163, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 16, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999997988656, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 17, "heads": 64, "out_abs": 7.62939453125e-06, "out_cos": 0.9999999998374135, "state_abs": 7.62939453125e-06, "state_cos": 0.999999999747436, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 18, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999579266, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 19, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999872085183, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999598615, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 20, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999995625061, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999994324695, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 21, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999895045855, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999992981152, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 22, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999976987053, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999993907681, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 23, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999961283114, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999991244612, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 24, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999159421232, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999993647279, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 25, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999831669275, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999365187, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 26, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999804926126, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999995014102, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 27, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999757521173, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999323632, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 28, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.999999988026121, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999302333, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 29, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999997753097889, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999991498458, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 30, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999993299782, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999992927084, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 31, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999969754856, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999993021543, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 0, "cce_us": 102.25193947553635, "split_us": 271.67069911956787}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 1, "split_us": 271.41138911247253, "cce_us": 103.41006517410278}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 2, "cce_us": 102.61943936347961, "split_us": 272.26361632347107}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 3, "split_us": 271.58161997795105, "cce_us": 103.62137854099274}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 4, "cce_us": 102.32437402009964, "split_us": 272.5219428539276}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 5, "split_us": 272.1441388130188, "cce_us": 103.57099771499634}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 6, "cce_us": 102.28805989027023, "split_us": 272.20749855041504}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 7, "split_us": 270.9974944591522, "cce_us": 103.60556095838547}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 8, "cce_us": 102.42762416601181, "split_us": 271.978884935379}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 9, "split_us": 270.3266143798828, "cce_us": 103.39555889368057}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 10, "cce_us": 107.81768709421158, "split_us": 272.08229899406433}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 11, "split_us": 271.0605561733246, "cce_us": 103.78031432628632}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 12, "cce_us": 102.42699831724167, "split_us": 271.7663645744324}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 13, "split_us": 271.3305652141571, "cce_us": 103.37450355291367}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 14, "cce_us": 102.52606123685837, "split_us": 271.4393138885498}

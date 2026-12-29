@@ -4,7 +4,7 @@ namespace {
 constexpr int D = 512;
 constexpr int Row = 2 * D;
 
-template <int ratio>
+template <int ratio, int pitch = Row>
 __simd_vf__ inline void pool_norm(
     __ubuf__ float *rows, __ubuf__ bfloat16_t *gamma, __ubuf__ bfloat16_t *out,
     int count, int valid, float eps)
@@ -20,7 +20,7 @@ __simd_vf__ inline void pool_norm(
         vbr(sum, 0.f);
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
-            auto p = rows + g * ratio * Row + j * 64;
+            auto p = rows + g * ratio * pitch + j * 64;
             vector_f32 x;
             vlds(x, p, 0, __cce_simd::NORM);
             if constexpr (ratio == 2) {
