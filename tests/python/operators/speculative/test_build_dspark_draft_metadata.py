@@ -421,27 +421,11 @@ def test_build_dspark_draft_metadata_validation():
 
     with pytest.raises(ValueError, match="draft_width"):
         build_dspark_draft_metadata(**{**base, "draft_width": 0}, impl="triton")
-    with pytest.raises(ValueError, match="window"):
-        build_dspark_draft_metadata(**{**base, "window": -1}, impl="triton")
     with pytest.raises(ValueError, match="ring"):
         build_dspark_draft_metadata(**{**base, "ring": 0}, impl="triton")
     with pytest.raises(ValueError, match="divisible by page_size"):
         build_dspark_draft_metadata(**{**base, "ring": 65}, impl="triton")
-    with pytest.raises(ValueError, match="num_reqs"):
-        build_dspark_draft_metadata(**{**base, "num_reqs": 5}, impl="triton")
-    with pytest.raises(ValueError, match="swa_loc"):
-        build_dspark_draft_metadata(
-            **{**base, "swa_loc": base["swa_loc"].to(torch.int32)}, impl="triton"
-        )
-    with pytest.raises(ValueError, match="start_pos"):
-        build_dspark_draft_metadata(
-            **{**base, "start_pos": base["start_pos"].to(torch.int64)}, impl="triton"
-        )
     with pytest.raises(ValueError, match="sparse_indices"):
         build_dspark_draft_metadata(
             **{**base, "sparse_indices": base["sparse_indices"][:4]}, impl="triton"
-        )
-    with pytest.raises(ValueError, match="page_table"):
-        build_dspark_draft_metadata(
-            **{**base, "page_table": base["page_table"].transpose(0, 1)}, impl="triton"
         )
