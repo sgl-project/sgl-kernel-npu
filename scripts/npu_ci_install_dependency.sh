@@ -123,7 +123,6 @@ if [ "${TARGETARCH}" = "arm64" ]; then \
             https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/sglang/deepinfer/tile_kernels-2.2.0-py3-none-any.whl; \
     fi
 
-${PIP_INSTALL}
 ### Verify installed torch version
 ACTUAL_TORCH_VERSION="$(
     TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
