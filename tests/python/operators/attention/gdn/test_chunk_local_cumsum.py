@@ -88,3 +88,26 @@ def test_rejects_explicit_mismatched_output():
     g, _ = generate_test_data(64, False, False, torch.float32)
     with pytest.raises(ValueError, match="output_dtype must match g.dtype"):
         chunk_local_cumsum(g, 64, output_dtype=torch.float16, impl="triton")
+
+
+def _packed_gates_with_empty_slots(offsets, index_dtype):
+    g = torch.ones(1, offsets[-1], 8, dtype=torch.float32)
+    return g, torch.tensor(offsets, dtype=index_dtype)
+
+
+@pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
+@pytest.mark.parametrize(
+    "offsets",
+    [(0, 0, 64, 128), (0, 31, 31, 31, 623, 624), (0, 64, 128, 128)],
+    ids=["leading-empty", "interior-gaps-and-multiple-tiles", "trailing-empty"],
+)
+def test_chunk_local_cumsum_empty_slots(offsets, index_dtype):
+    from sgl_kernel_npu.operators.attention.gdn import chunk_local_cumsum
+
+    g, cu_seqlens = _packed_gates_with_empty_slots(offsets, index_dtype)
+    executor = check_accuracy(
+        chunk_local_cumsum,
+        args=(g, 64),
+        kwargs={"cu_seqlens": cu_seqlens},
+    )
+    check_performance(executor, enable_perf=False)
