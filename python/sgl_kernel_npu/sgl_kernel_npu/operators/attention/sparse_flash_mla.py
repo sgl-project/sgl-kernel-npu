@@ -1,6 +1,7 @@
 """Public sparse_flash_mla operator with registered implementations."""
 
 import importlib
+import inspect
 import math
 import pkgutil
 
@@ -59,6 +60,23 @@ def _ensure_cannbot_dsl_exports():
         return
     if not hasattr(cannbotdsl, "from_tensor"):
         cannbotdsl.from_tensor = from_tensor
+
+    # The CANN 9.2 register API uses a separate cursor initializer for the
+    # unaligned store sequence.  The arch35 DSL calls the newer initializer
+    # without its legacy ``mask`` argument, so map it before the vendor module
+    # imports ``reg``.
+    try:
+        from cannbotdsl.ops import reg
+
+        if (
+            hasattr(reg, "vstore_unalign_begin")
+            and "mask"
+            not in inspect.signature(reg.vsqueeze_and_storeunalign).parameters
+        ):
+            reg.vsqueeze_and_storeunalign_init = reg.vstore_unalign_begin
+    except (ImportError, AttributeError, TypeError, ValueError):
+        pass
+
     if hasattr(cannbotdsl, "log"):
         return
 
