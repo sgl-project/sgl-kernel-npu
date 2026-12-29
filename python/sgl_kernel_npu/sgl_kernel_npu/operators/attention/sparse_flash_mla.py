@@ -1,6 +1,7 @@
 """Public sparse_flash_mla operator with registered implementations."""
 
 import importlib
+import math
 import pkgutil
 
 import torch
@@ -36,7 +37,24 @@ def _ensure_cannbot_dsl_exports():
         try:
             from cannbotdsl.tensor import from_tensor
         except ImportError:
-            from cannbotdsl.tensor import reinterpret as from_tensor
+            from cannbotdsl.tensor import reinterpret
+
+            def from_tensor(input, *args, **kwargs):
+                try:
+                    return reinterpret(input, *args, **kwargs)
+                except ValueError as error:
+                    # CANN 9.2 exposes ``reinterpret`` instead of the newer
+                    # ``from_tensor`` API.  Its GM path rejects a layout, while
+                    # the arch35 PA path only needs a contiguous 1-D view.
+                    if (
+                        "requires on-chip storage" not in str(error)
+                        or kwargs.get("physical_layout") is not None
+                        or kwargs.get("data_format") is not None
+                        or kwargs.get("offset", 0) != 0
+                    ):
+                        raise
+                    return input.view(math.prod(input.shape))
+
     except ImportError:
         return
     if not hasattr(cannbotdsl, "from_tensor"):
