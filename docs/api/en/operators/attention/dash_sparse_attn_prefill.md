@@ -7,8 +7,9 @@
 | `torch_native` | Supported | Supported |
 
 `auto` aliases `torch_native`; there is no Triton prefill implementation in this
-operator. The NPU prefill attention fallback uses torch operations because the
-fused NPU router/attention path is not used for prefill.
+operator. The `torch_native` implementation is the reference (ground truth) for
+prefill attention, so the NPU prefill path uses torch operations rather than a
+fused router/attention kernel.
 
 ## Signature
 

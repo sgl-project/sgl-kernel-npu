@@ -81,7 +81,9 @@ def _get_entmax_triton_fn():
     return _entmax_triton_fn
 
 
-def _try_entmax_triton(*, scores, block_w, has_win, rel, has_img, img, W, **kwargs):
+def _try_entmax_triton(
+    *, scores, block_w, has_win, rel, has_img, img, W, base=None, **kwargs
+):
     if has_win or rel:
         return False
     n = min(int(block_w), int(scores.shape[1]))
@@ -146,8 +148,7 @@ def _prefill_torch(**kwargs):
 def _decode_auto(**kwargs):
     if _try_decode_triton(**kwargs):
         return None
-    kwargs.pop("real_topk", None)
-    return _get_decode_torch_fn()(**kwargs)
+    return _decode_torch(**kwargs)
 
 
 @register_impl(_DECODE, "triton")
@@ -168,61 +169,10 @@ def _decode_torch(**kwargs):
 
 
 @register_impl(_ENTMAX, "auto")
-def _entmax_auto(
-    *,
-    rows,
-    scores,
-    img,
-    has_img,
-    base,
-    out_idx,
-    out_bias,
-    W,
-    idx_scale,
-    prior_floor,
-    sigma,
-    budget,
-    M,
-    block_w,
-    has_win,
-    rel,
-):
-    if _try_entmax_triton(
-        rows=rows,
-        scores=scores,
-        img=img,
-        has_img=has_img,
-        out_idx=out_idx,
-        out_bias=out_bias,
-        W=W,
-        idx_scale=idx_scale,
-        prior_floor=prior_floor,
-        sigma=sigma,
-        budget=budget,
-        M=M,
-        block_w=block_w,
-        has_win=has_win,
-        rel=rel,
-    ):
+def _entmax_auto(**kwargs):
+    if _try_entmax_triton(**kwargs):
         return None
-    return _get_entmax_torch_fn()(
-        rows=rows,
-        scores=scores,
-        img=img,
-        has_img=has_img,
-        base=base,
-        out_idx=out_idx,
-        out_bias=out_bias,
-        W=W,
-        idx_scale=idx_scale,
-        prior_floor=prior_floor,
-        sigma=sigma,
-        budget=budget,
-        M=M,
-        block_w=block_w,
-        has_win=has_win,
-        rel=rel,
-    )
+    return _entmax_torch(**kwargs)
 
 
 @register_impl(_ENTMAX, "triton")

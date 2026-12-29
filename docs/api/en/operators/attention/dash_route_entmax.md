@@ -4,12 +4,12 @@
 
 | Implementation | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
-| `triton` | Supported | Unverified |
+| `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
 `auto` uses `triton` for the full-width, window-free route when the shape
-constraints hold and otherwise uses `torch_native`. Requesting
-`impl="triton"` raises for an unsupported shape rather than switching backends.
+constraints hold and otherwise uses `torch_native`. Requesting `impl="triton"`
+raises for an unsupported shape rather than switching backends.
 
 ## Signature
 

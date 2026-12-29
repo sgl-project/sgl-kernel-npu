@@ -4,7 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `torch_native` | 未验证 | 已验证 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数签名
 

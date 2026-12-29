@@ -4,7 +4,7 @@
 
 | Implementation | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
-| `triton` | Supported | Unverified |
+| `triton` | Supported | Supported |
 | `torch_native` | Supported | Supported |
 
 `auto` prefers `triton` when the tensor shape satisfies its constraints and

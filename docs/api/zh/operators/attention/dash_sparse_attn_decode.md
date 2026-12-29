@@ -4,7 +4,7 @@
 
 | 实现 | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
-| `triton` | 支持 | 未验证 |
+| `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
 `auto` 在张量形状满足 Triton 约束时优先使用 `triton`，否则回退到

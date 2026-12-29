@@ -7,8 +7,8 @@
 | `torch_native` | 支持 | 支持 |
 
 `auto` 与 `torch_native` 是同一个实现；本算子没有 Triton prefill 实现。
-NPU prefill attention 回退使用 torch 运算，因为 prefill 路径不使用融合的
-NPU router/attention kernel。
+`torch_native` 实现是 prefill attention 的参考实现（ground truth），因此 NPU
+prefill 路径使用 torch 运算，而不是融合的 router/attention kernel。
 
 ## 函数原型
 

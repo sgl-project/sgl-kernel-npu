@@ -4,11 +4,12 @@
 
 | 实现 | arch22 (2201) | arch35 (3510) |
 | --- | --- | --- |
-| `triton` | 支持 | 未验证 |
+| `triton` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
 `auto` 在全宽且无窗口/相对列的路径且形状约束满足时使用 `triton`，否则使用
-`torch_native`。显式请求 `impl="triton"` 且形状不支持时会报错，而不是切换后端。
+`torch_native`。显式请求 `impl="triton"` 且形状不支持时会报错，而不是切换
+后端。
 
 ## 函数原型
 
