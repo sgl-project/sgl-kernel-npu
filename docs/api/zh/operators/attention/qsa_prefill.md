@@ -16,8 +16,8 @@ A2 指 Ascend910B 系列。
 自适应。由于硬件 CI 仅覆盖 A3，A2 标记为“未验证”。在 arch35（Ascend950）上，
 调用 `auto` 或 `ascendc` 会先在 operator 注册表阶段抛出
 `UnsupportedGenerationError`，不会访问底层 `torch.ops.npu` 入口；同时
-`--arch-version 3510` 构建的 wheel 也不包含 `qsa_prefill_prepare` 与
-`qsa_prefill_runs`。
+`--arch-version 3510` 构建的 wheel 也不包含 `qsa_prefill_prepare`、
+`qsa_prefill_runs` 和 `qsa_prefill_merge`。
 
 硬件验证使用 Ascend910_9382 与 Ascend910_9362（910C），CANN 9.1.0，
 torch 2.10 与 torch_npu 2.10。
@@ -107,11 +107,14 @@ TP2 `(12, 1)`、TP4 `(6, 1)`、TP8 `(3, 1)`，四者均支持。对 16 Q / 2 KV 
 - QK、online softmax、PV、rescale 流水线以及物理 run 准备由 Ascend C 实现，注册为
   `torch.ops.npu.qsa_prefill_prepare` 与 `torch.ops.npu.qsa_prefill_runs`。两者是
   内部入口，只能传入本算子生成的元数据，不接受手写 run 描述符。
-- query 打包、512 项选择的完整相等性判断以及每 query 的因果尾部合并由 Triton NPU
-  kernel 完成，因此该后端同时依赖两套运行时。除按选择列表完全相等的 16/8/4/2/1 个
-  query 分组外，序列长度不超过 131072 时，16 个 query 还可共享最多 1024 个不同
-  block 的并集。每个 token 的掩码保留各 query 的选择。单个 query 内有重复有效
-  block 或没有有效槽位时，回退到精确分组。
+- 此后端同时使用 Triton NPU 和 Ascend C。行数至少 256、每个 KV head 对应 8 个
+  query head、序列长度不超过 65536 且容量小于 2^28 时，准备阶段同时打包 Q。
+  每组最多 16 行、4096 个不同 block，超出时拆组。单行内有重复选择或 block 内
+  物理槽不连续时，该行逐 token 保存槽位。
+- 其余形状按选择列表完全一致的 16/8/4/2/1 行分组，或在长度不超过 131072 时让
+  16 行共享最多 1024 个不同 block。逐 token 掩码保留各行的选择。
+- 行数至少 256、每个 KV head 对应 8 个 query head 且 base 为非负的 4 的倍数时，
+  内部算子 `torch.ops.npu.qsa_prefill_merge` 可让 4 行复用尾部读取。其他情况使用 Triton 合并。
 - 基础输出与 LSE 在尾部合并前保持 float32。结果与其他注意力实现不是逐位一致的。
 - 16 个 query 的共享组占用每级 GM workspace 块中 `16 * (H / KV)` 行，该块容纳
   128 行，因此单次下发要求 `H / KV <= 8`。`(16, 2)`、`(8, 1)`、`(6, 1)`、
@@ -120,8 +123,8 @@ TP2 `(12, 1)`、TP4 `(6, 1)`、TP8 `(3, 1)`，四者均支持。对 16 Q / 2 KV 
   （每次 6 个 head 的连续切片），
   再按 head 顺序拼接。这些切片需要拷贝，`(24, 2)` 还会为每个 KV head 各拷贝一次，
   因此这两种布局比内核直接支持的布局慢。
-- 原生 tiling 与下发通过 CANN 自动生成的 ACLNN 接口（`SglQsaPrefillPrepare`
-  与 `SglQsaPrefillRuns`）完成。图捕获之前需先预热对应 shape。
+- 原生 tiling 与下发通过 CANN 自动生成的 ACLNN 接口（`SglQsaPrefillPrepare`、
+  `SglQsaPrefillRuns` 和 `SglQsaPrefillMerge`）完成。图捕获之前需先预热对应 shape。
 - 长序列、共享选择的 prefill 明显快于独立 query 计算；较短或完全不共享的选择可能
   更慢。本算子是显式 API，不是默认分发路径。
 

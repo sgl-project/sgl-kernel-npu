@@ -24,6 +24,7 @@
 ////////////////////////////////////////////////////////////////////
 
 #include "policies.hpp"
+#include "compact_dma.hpp"
 
 namespace NpuArch::Gemm::Block {
 ////////////////////////////////////////////////////////////////////
@@ -98,6 +99,158 @@ public:
             nSplitSize = stackSeqTile - nowNIdx * blockSize;
         }
         actualShape[2] = nSplitSize;
+    }
+
+    __aicore__ inline void LoadVFromCache(AscendC::GlobalTensor<ElementB> gB, const uint64_t *cachedDma,
+                                          AscendC::GlobalTensor<uint64_t> slots, bool raw, uint32_t capacity,
+                                          uint32_t numDma, uint32_t stackSeqTile, uint32_t embed, uint32_t strideKV)
+    {
+        LayoutBInL1 layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(stackSeqTile, embed);
+        const uint32_t paddedSeq = RoundUp(stackSeqTile, static_cast<uint32_t>(16));
+        constexpr uint32_t elemsPerC0 = 32u / sizeof(ElementB);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(EVENT_ID4);
+        uint32_t firstSlot = 0u;
+        for (uint32_t i = 0u; i < numDma; ++i) {
+            const uint64_t cmd = raw ? RawSlotCommand(slots, i, capacity) : cachedDma[i];
+            const uint32_t slot = static_cast<uint32_t>(cmd & 0x0FFFFFFFull);
+            if (i == 0u) {
+                firstSlot = slot;
+            }
+            const uint32_t token = static_cast<uint32_t>((cmd >> 28u) & 0xFFu);
+            const uint32_t run = static_cast<uint32_t>(((cmd >> 36u) & 0xFFu) + 1u);
+            const uint32_t ndNum = static_cast<uint32_t>(((cmd >> 44u) & 0xFFu) + 1u);
+            const uint32_t slotStride = static_cast<uint32_t>((cmd >> 52u) & 0xFFu);
+            const uint32_t dstOffset = layoutBInL1.GetOffset(MakeCoord(token, 0u));
+            AscendC::Nd2NzParams cp;
+            cp.ndNum = ndNum;
+            cp.nValue = run;
+            cp.dValue = embed;
+            cp.srcNdMatrixStride = (ndNum > 1u) ? (slotStride * strideKV) : 0u;
+            cp.srcDValue = strideKV;
+            cp.dstNzC0Stride = paddedSeq;
+            cp.dstNzNStride = 1;
+            // Bits 63:60 encode skipped groups of four destination tokens.
+            const uint32_t gap = static_cast<uint32_t>(cmd >> 60u) * 4u;
+            cp.dstNzMatrixStride = (ndNum > 1u) ? ((run + gap) * elemsPerC0) : 0u;
+            AscendC::DataCopy(l1BTensor[dstOffset], gB[static_cast<uint64_t>(slot) * strideKV], cp);
+        }
+        for (uint32_t token = stackSeqTile; token < paddedSeq; ++token) {
+            const uint32_t dstOffset = layoutBInL1.GetOffset(MakeCoord(token, 0u));
+            AscendC::Nd2NzParams cp;
+            cp.ndNum = 1;
+            cp.nValue = 1;
+            cp.dValue = embed;
+            cp.srcNdMatrixStride = 0;
+            cp.srcDValue = strideKV;
+            cp.dstNzC0Stride = paddedSeq;
+            cp.dstNzNStride = 1;
+            cp.dstNzMatrixStride = 0;
+            AscendC::DataCopy(l1BTensor[dstOffset], gB[static_cast<uint64_t>(firstSlot) * strideKV], cp);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(EVENT_ID4);
+    }
+
+    template <typename NextKFn>
+    __aicore__ inline void ComputePV(AscendC::GlobalTensor<ElementA> gA, AscendC::GlobalTensor<ElementC> gC,
+                                     LayoutA layoutA, LayoutC layoutC, GemmCoord actualOriShape,
+                                     Arch::CrossCoreFlag softmaxFlag, NextKFn &&issueNextK)
+    {
+        uint32_t rowNum = actualOriShape[0];
+        uint32_t embed = actualOriShape[1];
+        uint32_t stackSeqTile = actualOriShape[2];
+        LayoutBInL1 layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(stackSeqTile, embed);
+        uint32_t mL1Loop = CeilDiv<L1TileShape::M>(rowNum);
+
+        Arch::CrossCoreWaitFlag(softmaxFlag);
+
+        // Pre-issue up to 2 P chunks into l1ATensor[0..preP-1]. If mL1Loop <= 2, issue nextK right away;
+        // if mL1Loop > 2 (e.g. M=128 -> mL1Loop=4), pingpong-load remaining P chunks and issue nextK
+        // immediately after the last LoadP so K streams concurrently with the remaining PV Cube tiles.
+        const uint32_t preP = (mL1Loop < STAGES) ? mL1Loop : STAGES;
+        for (uint32_t pIdx = 0u; pIdx < preP; ++pIdx) {
+            uint32_t mL1Actual = (pIdx < mL1Loop - 1u) ? L1TileShape::M : (rowNum - pIdx * L1TileShape::M);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(static_cast<AscendC::TEventID>(pIdx));
+            MatrixCoord gmATileCoord{pIdx * L1TileShape::M, 0};
+            auto gmTileA = gA[layoutA.GetOffset(gmATileCoord)];
+            auto layoutTileA = layoutA.GetTileLayout(MakeCoord(mL1Actual, stackSeqTile));
+            LayoutAInL1 layoutAInL1 = LayoutAInL1::template MakeLayout<ElementA>(mL1Actual, stackSeqTile);
+            copyGmToL1A(l1ATensor[pIdx], gmTileA, layoutAInL1, layoutTileA);
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(static_cast<AscendC::TEventID>(pIdx));
+        }
+
+        if (mL1Loop <= STAGES) {
+            issueNextK();
+        }
+
+        // Wait for current V tile (which streamed on MTE2 concurrently with QK Cube compute).
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(EVENT_ID4);
+
+        uint32_t kL0Loop = CeilDiv<L0TileShape::K>(stackSeqTile);
+        for (uint32_t mL1Idx = 0u; mL1Idx < mL1Loop; ++mL1Idx) {
+            const uint32_t pBuf = mL1Idx & 1u;
+            uint32_t mL1Actual = (mL1Idx < mL1Loop - 1u) ? L1TileShape::M : (rowNum - mL1Idx * L1TileShape::M);
+            uint32_t mRound = RoundUp<L1AAlignHelper::M_ALIGNED>(mL1Actual);
+            LayoutAInL1 layoutAInL1 = LayoutAInL1::template MakeLayout<ElementA>(mL1Actual, stackSeqTile);
+            AscendC::WaitFlag<AscendC::HardEvent::FIX_M>(l0CPingPongFlag);
+            for (uint32_t kL0Idx = 0u; kL0Idx < kL0Loop; ++kL0Idx) {
+                uint32_t kL0Actual =
+                    (kL0Idx < kL0Loop - 1u) ? L0TileShape::K : (stackSeqTile - kL0Idx * L0TileShape::K);
+
+                LayoutAInL0 layoutAInL0 = LayoutAInL0::template MakeLayout<ElementA>(mL1Actual, kL0Actual);
+                MatrixCoord l1ATileCoord{0, kL0Idx * L0TileShape::K};
+                auto l1ATile = l1ATensor[pBuf][layoutAInL1.GetOffset(l1ATileCoord)];
+
+                AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(l0ABPingPongFlag);
+                if (kL0Idx == 0u) {
+                    AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(static_cast<AscendC::TEventID>(pBuf));
+                }
+                copyL1ToL0A(l0ATensor[l0ABPingPongFlag], l1ATile, layoutAInL0, layoutAInL1);
+                if (kL0Idx == kL0Loop - 1u) {
+                    AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(static_cast<AscendC::TEventID>(pBuf));
+                    if (mL1Idx + STAGES < mL1Loop) {
+                        const uint32_t nextP = mL1Idx + STAGES;
+                        uint32_t nextMAct = (nextP < mL1Loop - 1u) ? L1TileShape::M : (rowNum - nextP * L1TileShape::M);
+                        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(static_cast<AscendC::TEventID>(pBuf));
+                        MatrixCoord gmNextCoord{nextP * L1TileShape::M, 0};
+                        auto gmNextTile = gA[layoutA.GetOffset(gmNextCoord)];
+                        auto layoutNextTile = layoutA.GetTileLayout(MakeCoord(nextMAct, stackSeqTile));
+                        LayoutAInL1 layoutNextL1 = LayoutAInL1::template MakeLayout<ElementA>(nextMAct, stackSeqTile);
+                        copyGmToL1A(l1ATensor[pBuf], gmNextTile, layoutNextL1, layoutNextTile);
+                        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(static_cast<AscendC::TEventID>(pBuf));
+                        if (nextP == mL1Loop - 1u) {
+                            issueNextK();
+                        }
+                    }
+                }
+
+                LayoutBInL0 layoutBInL0 = LayoutBInL0::template MakeLayout<ElementB>(kL0Actual, embed);
+                MatrixCoord l1BTileCoord{kL0Idx * L0TileShape::K, 0};
+                auto l1BTile = l1BTensor[layoutBInL1.GetOffset(l1BTileCoord)];
+
+                AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(l0ABPingPongFlag + 2);
+                copyL1ToL0B(l0BTensor[l0ABPingPongFlag], l1BTile, layoutBInL0, layoutBInL1);
+                if (mL1Idx == mL1Loop - 1 && kL0Idx == kL0Loop - 1) {
+                    AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(EVENT_ID4);
+                }
+
+                AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(EVENT_ID0);
+                bool initMmad = (kL0Idx == 0);
+                tileMmad(l0CTensor[l0CPingPongFlag], l0ATensor[l0ABPingPongFlag], l0BTensor[l0ABPingPongFlag], mRound,
+                         embed, kL0Actual, initMmad);
+                AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0ABPingPongFlag);
+                AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0ABPingPongFlag + 2);
+                l0ABPingPongFlag = 1 - l0ABPingPongFlag;
+            }
+            AscendC::SetFlag<AscendC::HardEvent::M_FIX>(EVENT_ID0);
+            AscendC::WaitFlag<AscendC::HardEvent::M_FIX>(EVENT_ID0);
+            MatrixCoord gmCTileCoord{mL1Idx * L0TileShape::M, 0};
+            LayoutC layoutCTile = layoutC.GetTileLayout(MakeCoord(mL1Actual, embed));
+            auto layoutInL0C = LayoutCInL0::MakeLayoutInL0C(MakeCoord(mL1Actual, embed));
+            copyL0CToGm(gC[layoutC.GetOffset(gmCTileCoord)], l0CTensor[l0CPingPongFlag], layoutCTile, layoutInL0C);
+            AscendC::SetFlag<AscendC::HardEvent::FIX_M>(l0CPingPongFlag);
+            l0CPingPongFlag = 1 - l0CPingPongFlag;
+        }
     }
 
     __aicore__ inline void operator()(AscendC::GlobalTensor<ElementA> gA, AscendC::GlobalTensor<ElementB> gB,

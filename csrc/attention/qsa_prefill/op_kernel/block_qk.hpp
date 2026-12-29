@@ -23,6 +23,7 @@
 ////////////////////////////////////////////////////////////////////
 
 #include "policies.hpp"
+#include "compact_dma.hpp"
 
 namespace NpuArch::Gemm::Block {
 ////////////////////////////////////////////////////////////////////
@@ -122,6 +123,108 @@ public:
             nSplitSize = stackSeqTile - nL1Idx * L1TileShape::N;
         }
         actualShape[1] = nSplitSize;
+    }
+
+    __aicore__ inline void LoadKCompact(AscendC::GlobalTensor<ElementB> gB, AscendC::GlobalTensor<uint64_t> gDmaCmds,
+                                        bool raw, uint32_t capacity, uint32_t numDma, uint64_t *cacheDst,
+                                        uint32_t kActual, uint32_t nActual, uint32_t strideKV, uint32_t l1BufIdx,
+                                        AscendC::TEventID mte1Mte2Ev, AscendC::TEventID mte2Mte1Ev)
+    {
+        LayoutBInL1 layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(kActual, nActual);
+        const uint32_t dstC0Stride = RoundUp(nActual, 16u);
+        constexpr uint32_t elemsPerC0 = 32u / sizeof(ElementB);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(mte1Mte2Ev);
+        for (uint32_t i = 0u; i < numDma; ++i) {
+            const uint64_t cmd =
+                raw ? RawSlotCommand(gDmaCmds, i, capacity) : CheckedCommand(gDmaCmds.GetValue(i), capacity, nActual);
+            if (!raw) {
+                cacheDst[i] = cmd;
+            }
+            const uint32_t slot = static_cast<uint32_t>(cmd & 0x0FFFFFFFull);
+            const uint32_t token = static_cast<uint32_t>((cmd >> 28u) & 0xFFu);
+            const uint32_t run = static_cast<uint32_t>(((cmd >> 36u) & 0xFFu) + 1u);
+            const uint32_t ndNum = static_cast<uint32_t>(((cmd >> 44u) & 0xFFu) + 1u);
+            const uint32_t slotStride = static_cast<uint32_t>((cmd >> 52u) & 0xFFu);
+            const uint32_t dstOffset = layoutBInL1.GetOffset(MakeCoord(0u, token));
+            AscendC::Nd2NzParams cp;
+            cp.ndNum = ndNum;
+            cp.nValue = run;
+            cp.dValue = kActual;
+            cp.srcNdMatrixStride = (ndNum > 1u) ? (slotStride * strideKV) : 0u;
+            cp.srcDValue = strideKV;
+            cp.dstNzC0Stride = dstC0Stride;
+            cp.dstNzNStride = 1;
+            // Bits 63:60 encode skipped groups of four destination tokens.
+            const uint32_t gap = static_cast<uint32_t>(cmd >> 60u) * 4u;
+            cp.dstNzMatrixStride = (ndNum > 1u) ? ((run + gap) * elemsPerC0) : 0u;
+            AscendC::DataCopy(l1BTensor[l1BufIdx][dstOffset], gB[static_cast<uint64_t>(slot) * strideKV], cp);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(mte2Mte1Ev);
+    }
+
+    __aicore__ inline void ComputeQK(AscendC::GlobalTensor<ElementC> gC, LayoutC layoutC, uint32_t mActual,
+                                     uint32_t nActual, uint32_t kActual, uint32_t l1BufIdx,
+                                     AscendC::TEventID mte1Mte2Ev, AscendC::TEventID mte2Mte1Ev)
+    {
+        LayoutAInL1 layoutAInL1 = LayoutAInL1::template MakeLayout<ElementA>(mActual, kActual);
+        LayoutBInL1 layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(kActual, nActual);
+        uint32_t mL0Loop = CeilDiv<L0TileShape::M>(mActual);
+        uint32_t kL0Loop = CeilDiv<L0TileShape::K>(kActual);
+
+        for (uint32_t mL0Idx = 0; mL0Idx < mL0Loop; mL0Idx++) {
+            uint32_t mL0Actual = (mL0Idx < mL0Loop - 1) ? L0TileShape::M : (mActual - mL0Idx * L0TileShape::M);
+
+            AscendC::WaitFlag<AscendC::HardEvent::FIX_M>(l0CPingPongFlag);
+
+            for (uint32_t kL0Idx = 0; kL0Idx < kL0Loop; kL0Idx++) {
+                uint32_t kL0Actual = (kL0Idx < kL0Loop - 1) ? L0TileShape::K : (kActual - kL0Idx * L0TileShape::K);
+
+                LayoutAInL0 layoutAInL0 = LayoutAInL0::template MakeLayout<ElementA>(mL0Actual, kL0Actual);
+                MatrixCoord l1ATileCoord{mL0Idx * L0TileShape::M, kL0Idx * L0TileShape::K};
+                auto l1ATile = l1ATensor[layoutAInL1.GetOffset(l1ATileCoord)];
+
+                AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(l0ABPingPongFlag);
+                copyL1ToL0A(l0ATensor[l0ABPingPongFlag], l1ATile, layoutAInL0, layoutAInL1);
+
+                LayoutBInL0 layoutBInL0 = LayoutBInL0::template MakeLayout<ElementB>(kL0Actual, nActual);
+                MatrixCoord l1BTileCoord{kL0Idx * L0TileShape::K, 0};
+                auto l1BTile = l1BTensor[l1BufIdx][layoutBInL1.GetOffset(l1BTileCoord)];
+
+                if ((mL0Idx == 0) && (kL0Idx == 0)) {
+                    AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(mte2Mte1Ev);
+                }
+
+                AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(l0ABPingPongFlag + 2);
+                copyL1ToL0B(l0BTensor[l0ABPingPongFlag], l1BTile, layoutBInL0, layoutBInL1);
+
+                if ((mL0Idx == mL0Loop - 1) && (kL0Idx == kL0Loop - 1)) {
+                    AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(mte1Mte2Ev);
+                }
+
+                AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(EVENT_ID0);
+
+                bool initMmad = kL0Idx == 0;
+                tileMmad(l0CTensor[l0CPingPongFlag], l0ATensor[l0ABPingPongFlag], l0BTensor[l0ABPingPongFlag],
+                         RoundUp<L1AAlignHelper::M_ALIGNED>(mL0Actual), nActual, kL0Actual, initMmad);
+
+                AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0ABPingPongFlag);
+                AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0ABPingPongFlag + 2);
+
+                l0ABPingPongFlag = 1 - l0ABPingPongFlag;
+            }
+            AscendC::SetFlag<AscendC::HardEvent::M_FIX>(EVENT_ID0);
+            AscendC::WaitFlag<AscendC::HardEvent::M_FIX>(EVENT_ID0);
+
+            MatrixCoord gmCTileCoord{mL0Idx * L0TileShape::M, 0};
+            LayoutC layoutCTile = layoutC.GetTileLayout(MakeCoord(mL0Actual, nActual));
+            auto layoutInL0C = LayoutCInL0::MakeLayoutInL0C(MakeCoord(mL0Actual, nActual));
+
+            copyL0CToGm(gC[layoutC.GetOffset(gmCTileCoord)], l0CTensor[l0CPingPongFlag], layoutCTile, layoutInL0C);
+
+            AscendC::SetFlag<AscendC::HardEvent::FIX_M>(l0CPingPongFlag);
+            l0CPingPongFlag = 1 - l0CPingPongFlag;
+        }
     }
 
     __aicore__ inline void operator()(AscendC::GlobalTensor<ElementA> gA, AscendC::GlobalTensor<ElementB> gB,

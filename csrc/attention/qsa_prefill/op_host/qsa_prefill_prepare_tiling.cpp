@@ -38,13 +38,19 @@ ge::graphStatus TilingQsaPrefillPrepare(gert::TilingContext *context)
     const auto &req = reqShape->GetStorageShape();
     const auto &flags = flagsShape->GetStorageShape();
     constexpr int64_t kBlocksWidth = 512;
-    constexpr int64_t kOutWidth = 2064;
+    const auto *query = context->GetInputShape(4);
+    if (!query || !context->GetInputDesc(4) || context->GetInputDesc(4)->GetDataType() != ge::DT_BF16)
+        return ge::GRAPH_FAILED;
+    const auto &q = query->GetStorageShape();
+    const bool compact = q.GetDimNum() == 3;
+    const int64_t kOutWidth = compact ? 2112 : 2064;
     if (b.GetDimNum() != 2 || b.GetDim(1) != kBlocksWidth || t.GetDimNum() != 1 || t.GetDim(0) <= 0 ||
         req.GetDimNum() != 1 || req.GetDim(0) != 1 || flags.GetDimNum() != 1) {
         return ge::GRAPH_FAILED;
     }
     const int64_t rows = b.GetDim(0);
-    if (rows <= 0 || rows > std::numeric_limits<int32_t>::max() / 16 || flags.GetDim(0) != rows * 16) {
+    if (rows <= 0 || rows > std::numeric_limits<int32_t>::max() / 16 ||
+        flags.GetDim(0) != (compact ? 16384 : rows * 16)) {
         return ge::GRAPH_FAILED;
     }
     const auto *attrs = context->GetAttrs();
@@ -69,6 +75,9 @@ ge::graphStatus TilingQsaPrefillPrepare(gert::TilingContext *context)
         return ge::GRAPH_FAILED;
     }
 
+    if (compact && (q.GetDim(0) != rows || (q.GetDim(1) != 8 && q.GetDim(1) != 16) || q.GetDim(2) != 256 ||
+                    length <= 0 || length > 65536 || capacity > 0x0fffffff))
+        return ge::GRAPH_FAILED;
     platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());
     if (platform.GetSocVersion() == platform_ascendc::SocVersion::ASCEND950) {
         return ge::GRAPH_FAILED;
@@ -82,7 +91,7 @@ ge::graphStatus TilingQsaPrefillPrepare(gert::TilingContext *context)
     tilingData.base = static_cast<int32_t>(base);
     tilingData.cap = static_cast<uint32_t>(capacity);
     tilingData.outWidth = static_cast<uint32_t>(kOutWidth);
-    tilingData.reserved = 0;
+    tilingData.queryHeads = compact ? q.GetDim(1) : 0;
     // The adapter flattens the padded table. Bound the full read before multiplying by stride.
     tilingData.maxTableRow =
         tableStride == 0 ? std::numeric_limits<int64_t>::max() : (t.GetDim(0) - length) / tableStride;

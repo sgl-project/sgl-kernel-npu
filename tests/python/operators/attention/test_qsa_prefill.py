@@ -359,7 +359,7 @@ def test_qsa_prefill_queued_multi_launch(shapes, impl_pair):
                 else pytest.mark.extra_checks
             ),
         )
-        for shape, shape_id in _ALL_LAYOUT_ROWS_17
+        for shape, shape_id in [*_ALL_LAYOUT_ROWS_17, ((257, 16, 2), "compact")]
         for replay_mode, replay_id in (
             ("fragmented", "replay-fragmented"),
             ("shared", "replay-shared-after-capture"),
@@ -586,4 +586,48 @@ def test_qsa_prefill_block_union(heads, kv_heads, case):
     )
     assert (counts.flatten()[1].item() == 2) == (case in ("partial", "limit"))
     executor = check_accuracy(qsa_prefill, args=(*inputs, length, length - rows))
+    check_performance(executor, enable_perf=False)
+
+
+@pytest.mark.parametrize("heads,kv", [(16, 2), (8, 1)])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "shared_tiles",
+        "split",
+        "duplicate",
+        "holes",
+        "empty",
+        "unaligned",
+        "partial_block",
+    ],
+)
+def test_qsa_prefill_compact(heads, kv, case):
+    """Exercise compact descriptors, raw slots and a partial final group."""
+    from sgl_kernel_npu.operators.attention import qsa_prefill
+
+    rows = 256 if case == "shared_tiles" else 257
+    base = 32768 if case != "unaligned" else 32769
+    length = base + rows
+    q, k, v, blocks, table, request = generate_data((rows, heads, kv), "shared", length)
+    ids = torch.randperm(8192, device="cpu")
+    step = 512 if case == "split" else 2
+    offsets = (torch.arange(rows, device="cpu") % 16) * step
+    blocks.copy_(ids[offsets[:, None] + torch.arange(512, device="cpu")].int().npu())
+    if case == "duplicate":
+        blocks[::5, 3] = blocks[::5, 0]
+    elif case == "holes":
+        table[:, ::17] = -1
+        table[:, ::31] = k.shape[0]
+    elif case == "empty":
+        blocks[::3].fill_(-1)
+    elif case == "partial_block":
+        blocks[::8, 4] = length // 4
+    # Exercise the request offset and nontrivial table stride on both passes.
+    table = torch.cat((table, table[:, :7]), 1).repeat(2, 1)[:, :length]
+    table[0].fill_(-1)
+    request.fill_(1)
+    executor = check_accuracy(
+        qsa_prefill, args=(q, k, v, blocks, table, request, length, base)
+    )
     check_performance(executor, enable_perf=False)

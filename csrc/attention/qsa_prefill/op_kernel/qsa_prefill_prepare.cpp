@@ -2,6 +2,7 @@
 // Licensed under the CANN Open Software License Agreement Version 2.0.
 #include "kernel_operator.h"
 #include "qsa_prefill_tiling.h"
+#include "compact_prepare.hpp"
 
 using namespace AscendC;
 
@@ -264,13 +265,23 @@ private:
 };
 
 extern "C" __global__ __aicore__ void sgl_qsa_prefill_prepare(GM_ADDR blocks, GM_ADDR table, GM_ADDR requestRow,
-                                                              GM_ADDR flags, GM_ADDR slots, GM_ADDR runs,
-                                                              GM_ADDR counts, GM_ADDR workspace, GM_ADDR tiling)
+                                                              GM_ADDR flags, GM_ADDR query, GM_ADDR slots, GM_ADDR runs,
+                                                              GM_ADDR counts, GM_ADDR packed, GM_ADDR workspace,
+                                                              GM_ADDR tiling)
 {
     REGISTER_TILING_DEFAULT(optiling::SglQsaPrefillPrepareTilingData);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     (void)workspace;
     GET_TILING_DATA(tilingData, tiling);
+    if (tilingData.queryHeads) {
+        CompactPrepare fast;
+        fast.Init(blocks, table, requestRow, flags, slots,
+                  runs + static_cast<uint64_t>(tilingData.rows) * 2048 * sizeof(int32_t), runs, counts, query, packed,
+                  tilingData.rows, tilingData.tableStride, tilingData.length, tilingData.cap, 4096,
+                  tilingData.queryHeads, tilingData.queryHeads / 8, tilingData.maxTableRow);
+        fast.Process();
+        return;
+    }
     BlockRuns op;
     op.Init(blocks, table, requestRow, flags, slots, runs, counts, tilingData);
     op.Process();

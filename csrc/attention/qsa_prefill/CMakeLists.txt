@@ -1,5 +1,5 @@
-# D256 QSA prefill physical run preparation and shared-query attention kernels.
-# arch22 only: both kernels target __CCE_AICORE__ == 220 (ascend910b / ascend910_93).
+# D256 QSA prefill preparation, shared-query attention and causal merge.
+# arch22 only: all kernels target __CCE_AICORE__ == 220 (ascend910b / ascend910_93).
 sgl_register_operator(
     ID qsa_prefill_prepare
     EXECUTION_UNIT AICORE
@@ -23,4 +23,16 @@ sgl_register_operator(
     KERNEL_SOURCES op_kernel/qsa_prefill_runs.cpp
     KERNEL_INCLUDE_DIRECTORIES ../sparse_attention_score/op_kernel
     TORCH_ADAPTER torch_adapter_runs.cpp
+)
+
+sgl_register_operator(
+    ID qsa_prefill_merge
+    EXECUTION_UNIT AICORE
+    CANN_OP_TYPE SglQsaPrefillMerge
+    SUPPORTED_ARCHS 2201
+    OPDEF_SOURCES op_host/qsa_prefill_merge_def.cpp
+    INFER_SOURCES op_host/qsa_prefill_merge_infer.cpp
+    TILING_SOURCES op_host/qsa_prefill_merge_tiling.cpp
+    KERNEL_SOURCES op_kernel/qsa_prefill_merge.cpp
+    TORCH_ADAPTER torch_adapter_merge.cpp
 )

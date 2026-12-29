@@ -6,11 +6,12 @@ The public contract, parameter tables and hardware support matrix are in
 and its Chinese counterpart. This file documents the native implementation and
 its build/validation workflow.
 
-Both native operators (`qsa_prefill_prepare` / `SglQsaPrefillPrepare` and
-`qsa_prefill_runs` / `SglQsaPrefillRuns`) are declared in `CMakeLists.txt` with
+The native operators (`qsa_prefill_prepare` / `SglQsaPrefillPrepare`,
+`qsa_prefill_runs` / `SglQsaPrefillRuns` and
+`qsa_prefill_merge` / `SglQsaPrefillMerge`) are declared in `CMakeLists.txt` with
 `EXECUTION_UNIT AICORE` and `SUPPORTED_ARCHS 2201`, covering the arch22 compute
 units (`ascend910b` and `ascend910_93`). Measurements exist for A3 only, so the
-API pages mark A2 unverified and arch35 unsupported. Both `torch.ops.npu` entry
+API pages mark A2 unverified and arch35 unsupported. The `torch.ops.npu` entry
 points are internal helpers of the `ascendc` implementation: pass only metadata
 produced by that implementation, not hand-written run descriptors.
 
@@ -18,7 +19,7 @@ produced by that implementation, not hand-written run descriptors.
 
 | Path | Contents |
 | --- | --- |
-| `CMakeLists.txt` | CANN AI Core operator declarations for `qsa_prefill_prepare` and `qsa_prefill_runs`. |
+| `CMakeLists.txt` | CANN AI Core operator declarations for preparation, attention and tail merge. |
 | `op_host/qsa_prefill_prepare_{def,infer,tiling}.cpp` | OpDef, shape/dtype inference and host tiling for `SglQsaPrefillPrepare`. |
 | `op_host/qsa_prefill_runs_{def,infer,tiling}.cpp` | OpDef, shape/dtype inference and host tiling for `SglQsaPrefillRuns`. |
 | `torch_adapter_prepare.cpp` | `torch.ops.npu.qsa_prefill_prepare` ACLNN adapter and padded-stride descriptor handling. |
@@ -32,6 +33,34 @@ produced by that implementation, not hand-written run descriptors.
 | `op_kernel/rescale_o.hpp` | Online-softmax rescaling and FP32 base output with LSE. |
 
 ## Implementation notes
+
+### Compact DMA path
+
+For at least 256 rows with eight query heads per KV head, length at most
+65536 and capacity below 2^28, a Triton pass verifies each four-token physical
+mapping. The prepare kernel packs Q with two alternating buffers (or reuses the
+original Q for full groups with a single KV head), builds a
+16-bit membership bitmap and splits a group before adding a row that would
+exceed 4096 distinct blocks. Each query contributes at most 512 blocks.
+Repeated IDs and irregular mappings use explicit per-token slots for that
+row. An empty selection emits a single empty row.
+
+The internal descriptor width identifies the layout. The compact layout uses
+2112 int32 words per query in each of two tensors. The first holds up to
+1056 uint64 DMA commands or 2048 raw int32 slots per row. The second holds
+4096 uint16 membership entries per row followed by a separate region of
+64 int32 command counts per row. A group can use the space of all its rows.
+The group leader stores the valid token count, row count, two words of
+fully shared tile flags and a compact/raw flag. Unused entries are ignored.
+
+`compact_prepare.hpp` coalesces adjacent slots and batches repeated runs.
+`compact_runs.hpp` prefetches K, caches the checked commands for V and keeps
+the FP32 accumulator in local memory. Fully shared tiles skip masking.
+The QK and PV matrix tiles use 64 rows. The optional Ascend C merge kernel
+reuses the same three tail tokens across four queries when the prefix is
+nonnegative and aligned to four tokens. Other prefixes use the Triton merge.
+
+### General path
 
 1. Compare **all 512 selected blocks**, including interior entries, ordering,
    padding and duplicates. Prefer exact 16/8/4/2/1 query groups for
@@ -62,7 +91,7 @@ produced by that implementation, not hand-written run descriptors.
    implementations.
 6. Keep `PRE_LAUNCH=2` with three GM workspace stages and the existing CrossCore
    pipeline.
-7. Both operators launch through CANN's generated ACLNN interfaces via
+7. All operators launch through CANN's generated ACLNN interfaces via
    `OpCommand::RunOpApi`. The launch callbacks capture tensors and ACL
    descriptors to keep them alive through command submission.
 
@@ -75,7 +104,7 @@ existing sparse-attention kernel's layout and arithmetic are unchanged.
 Build a wheel from the repository root in an initialized CANN environment:
 
 ```bash
-python3 setup.py --arch-version 2201 --ops qsa_prefill_prepare,qsa_prefill_runs --artifact wheel --without-third-party
+python3 setup.py --arch-version 2201 --ops qsa_prefill_prepare,qsa_prefill_runs,qsa_prefill_merge --artifact wheel --without-third-party
 python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 python3 -m pytest tests/python/operators/attention/test_qsa_prefill.py \

@@ -17,11 +17,17 @@ struct SglQsaPrefillPrepareTilingData {
     int32_t base;
     uint32_t cap;
     uint32_t outWidth;
-    uint32_t reserved;
+    uint32_t queryHeads;
     uint64_t maxTableRow;
 };
 
 static_assert(sizeof(SglQsaPrefillPrepareTilingData) == 40, "SglQsaPrefillPrepareTilingData layout mismatch");
+
+struct SglQsaPrefillMergeTilingData {
+    uint32_t rows, heads, kvHeads, stride, length, base, capacity;
+    float scale;
+    uint64_t maxTableRow;
+};
 
 struct SglQsaPrefillRunsTilingData {
     uint64_t mm1OutSize;

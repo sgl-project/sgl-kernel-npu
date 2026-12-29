@@ -39,8 +39,9 @@ std::tuple<at::Tensor, at::Tensor> qsa_prefill_runs(const at::Tensor &q, const a
     // lives in the Python operator, which is the only supported entry point.
     TORCH_CHECK((k.size(1) == 1 || k.size(1) == 2) && q.size(1) % (16 * k.size(1)) == 0 && q.size(1) / k.size(1) <= 128,
                 "unsupported packed Q/KV heads");
-    TORCH_CHECK(slots.dim() == 2 && slots.size(1) == 2064 && (slots.size(0) + 15) / 16 == q.size(0),
-                "prepared slots must be [R,2064]");
+    TORCH_CHECK(
+        slots.dim() == 2 && (slots.size(1) == 2064 || slots.size(1) == 2112) && (slots.size(0) + 15) / 16 == q.size(0),
+        "prepared slots must be [R,2064] or [R,2112]");
     TORCH_CHECK(runs.sizes() == slots.sizes() && counts.dim() == 1 && counts.numel() == slots.size(0) * 16,
                 "prepared metadata shape mismatch");
     const float scaleFloat = static_cast<float>(scale);
@@ -51,8 +52,11 @@ std::tuple<at::Tensor, at::Tensor> qsa_prefill_runs(const at::Tensor &q, const a
                     k.size(0) <= std::numeric_limits<int32_t>::max(),
                 "tensor extent exceeds int32 indexing");
 
-    auto out = at::zeros(q.sizes(), q.options().dtype(at::kFloat));
-    auto lse = at::full({q.size(0), q.size(1)}, -INFINITY, q.options().dtype(at::kFloat));
+    // Compact execution writes every live row including the empty selection.
+    const bool compact = slots.size(1) == 2112;
+    const auto fp32 = q.options().dtype(at::kFloat);
+    auto out = compact ? at::empty(q.sizes(), fp32) : at::zeros(q.sizes(), fp32);
+    auto lse = compact ? at::empty({q.size(0), q.size(1)}, fp32) : at::full({q.size(0), q.size(1)}, -INFINITY, fp32);
     if (q.size(0) == 0) {
         return {out, lse};
     }
@@ -79,7 +83,8 @@ std::tuple<at::Tensor, at::Tensor> qsa_prefill_runs(const at::Tensor &q, const a
     TORCH_CHECK(status == ACL_SUCCESS, "qsa_prefill_runs workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(workspaceSize <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
                 "ACLNN workspace size exceeds the Tensor allocation limit");
-    auto workspace = at::zeros({static_cast<int64_t>(workspaceSize)}, q.options().dtype(at::kByte));
+    auto workspace = compact ? at::empty({static_cast<int64_t>(workspaceSize)}, q.options().dtype(at::kByte))
+                             : at::zeros({static_cast<int64_t>(workspaceSize)}, q.options().dtype(at::kByte));
 
     auto stream = c10_npu::getCurrentNPUStream();
     std::vector<at::Tensor> tensors{q, k, v, slots, runs, counts, out, lse, workspace};

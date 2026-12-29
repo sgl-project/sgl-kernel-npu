@@ -9,6 +9,7 @@
 #include "block_pv.hpp"
 #include "rescale_o.hpp"
 #include "qsa_prefill.hpp"
+#include "compact_runs.hpp"
 
 using namespace NpuArch;
 using namespace SasaKernelArch22;
@@ -35,6 +36,34 @@ __aicore__ inline void QsaPrefillInterface(GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_A
     using LayoutO = layout::RowMajor;
     using LayoutOTmp = layout::RowMajor;
 
+    auto *td = reinterpret_cast<__gm__ optiling::SglQsaPrefillRunsTilingData *>(tiling);
+    if (td->topK == 2112) {
+        using L1TileShapeQK = GemmShape<128, 256, 256>;
+        using L0TileShapeQK = GemmShape<64, 256, 64>;
+        using DispatchPolicyQK = Gemm::QsaQK<false, false>;
+        using QType = Gemm::GemmType<ElementQ, LayoutQ>;
+        using KType = Gemm::GemmType<ElementK, LayoutK>;
+        using SType = Gemm::GemmType<ElementS, LayoutS>;
+        using BlockMmadQK = Gemm::Block::BlockMmad<DispatchPolicyQK, L1TileShapeQK, L0TileShapeQK, QType, KType, SType>;
+
+        using L1TileShapePV = GemmShape<64, 256, 256>;
+        using L0TileShapePV = GemmShape<64, 256, 64>;
+        using DispatchPolicyPV = Gemm::QsaPV<false, false>;
+        using PType = Gemm::GemmType<ElementP, LayoutP>;
+        using VType = Gemm::GemmType<ElementV, LayoutV>;
+        using OTmpType = Gemm::GemmType<ElementOTmp, LayoutOTmp>;
+        using BlockMmadPV =
+            Gemm::Block::BlockMmad<DispatchPolicyPV, L1TileShapePV, L0TileShapePV, PType, VType, OTmpType>;
+
+        using SasaUnion16Kernel = CompactRuns<BlockMmadQK, BlockMmadPV>;
+
+        SasaKernelParamsArch22 params{
+            q, k,          v,         selectIdx, blockTable, selectNumIdx, actualQseqlen, actualKvseqlen,
+            o, softmaxLse, workspace, tiling};
+        SasaUnion16Kernel kernel;
+        kernel(params);
+        return;
+    }
     // QK matmul
     using L1TileShapeQK = GemmShape<128, 256, 256>;
     using L0TileShapeQK = GemmShape<32, 256, 64>;

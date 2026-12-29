@@ -1,18 +1,9 @@
 """Triton kernels for the D256 QSA prefill pipeline.
 
-Two helpers surround the Ascend C main attention:
-
-- ``pack_queries`` reorders Q into the sixteen-query sharing-group layout the
-  native kernel reads and flags query groups whose selected blocks are equal
-  entry by entry, in the same order. Base attention is shared only within
-  exact 16/8/4/2/1 groups.
-- ``merge_causal_tail`` adds each query's independent causal remainder of 0--3
-  tokens to the float32 base output and LSE.
-
-The Ascend C entry point in ``operators/attention/qsa_prefill.py`` calls these
-between ``torch.ops.npu.qsa_prefill_prepare`` and
-``torch.ops.npu.qsa_prefill_runs``, so the complete implementation needs both
-runtimes.
+The compact path uses block_slots to verify four-token mappings before
+packing Q in Ascend C. The general path uses pack_queries to pack Q and
+compute exact sharing flags. merge_causal_tail handles unaligned prefixes
+and layouts without a native merge kernel.
 """
 
 import torch
@@ -249,3 +240,42 @@ def merge_causal_tail(
         enable_fp_fusion=False,
     )
     return out
+
+
+@triton.jit(do_not_specialize=[3, 4, 5, 6, 7])
+def _block_slots(TABLE, ROW, OUT, num_rows, stride, length, capacity, width):
+    # One code per four-token block. Nonlinear blocks require per-token reads.
+    b = tl.program_id(0) * 256 + tl.arange(0, 256)
+    row = tl.load(ROW)
+    valid = (row >= 0) & (row < num_rows)
+    start = b * 4
+    ptr = TABLE + tl.where(valid, row, 0) * stride + start
+    full = valid & (start + 3 < length)
+    x = tl.load(ptr, full, other=-1)
+    y = tl.load(ptr + 1, full, other=-1)
+    z = tl.load(ptr + 2, full, other=-1)
+    w = tl.load(ptr + 3, full, other=-1)
+    linear = (
+        full
+        & (x >= 0)
+        & (x <= capacity - 4)
+        & (y == x + 1)
+        & (z == x + 2)
+        & (w == x + 3)
+    )
+    tl.store(OUT + b, tl.where(linear, x, -1), b < width)
+
+
+def block_slots(table, row, length, capacity):
+    codes = torch.empty(16384, dtype=torch.int32, device=table.device)
+    _block_slots[(triton.cdiv(length, 1024),)](
+        table,
+        row,
+        codes,
+        table.shape[0],
+        table.stride(0),
+        length,
+        capacity,
+        codes.numel(),
+    )
+    return codes
