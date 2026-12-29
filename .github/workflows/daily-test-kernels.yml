@@ -10,6 +10,7 @@ on:
       - "scripts/prepare_kernel_tests.sh"
       - "scripts/run_kernel_tests.sh"
       - "scripts/install_tilelang.sh"
+      - "scripts/install_deepinfer.sh"
       - "scripts/smoke_test_tilelang_add.py"
   workflow_dispatch:
 
@@ -70,8 +71,11 @@ jobs:
       - name: Set up Triton-Ascend and kernel test dependencies
         run: bash scripts/prepare_kernel_tests.sh
 
-      - name: Install TileLang (Ascend 950 / arch35)
-        if: ${{ matrix.npu_hardware == '950' }}
+      - name: Build and install DeepInfer and TileLang (CANN 9.2, Ascend 950)
+        if: ${{ matrix.cann_version == '9.2.0' && matrix.npu_hardware == '950' }}
+        run: bash scripts/install_deepinfer.sh
+      - name: Install TileLang (CANN 9.3, Ascend 950)
+        if: ${{ matrix.cann_version == '9.3.0' && matrix.npu_hardware == '950' }}
         run: bash scripts/install_tilelang.sh 0.1.16
 
       - name: Install kernel image extras (CANN 9.3.0)

@@ -80,6 +80,20 @@ wheel 文件名的构建标签包括架构、`all` 或 `custom`、实际原生�
 - 运行时设置 `SGL_NPU_DISABLE_TILELANG=1` 可全局关闭所有 TileLang 后端调度。
 - CI 或本地测试可通过环境变量 `TILELANG_ASCEND_WHL=/path/or/url/to/tilelang.whl` 传给 `scripts/prepare_kernel_tests.sh` 安装（或在已预装 TileLang 的 runner 镜像中自动识别）。
 
+## CANN 9.2 的 Ascend 950 CI 依赖
+
+在已配置 Python 3.12、PyTorch 2.13、配套 `torch_npu` 和 Triton-Ascend 的 CANN 9.2 算子测试镜像内，从仓库根目录运行以下命令。
+
+```bash
+bash scripts/install_deepinfer.sh
+```
+
+请在临时 CI 容器内执行。脚本会按需安装 `libdw-dev`。在 Ubuntu 22.04 上，如现有工具链无法编译或加载 DeepGEMM，脚本会按需启用 Ubuntu Toolchain PPA，安装 GCC 13 或更新 `libstdc++6`。
+
+[构建脚本](../scripts/install_deepinfer.sh) 拉取 DeepSelect、FlashMLA、TileKernels 和 DeepGEMM-Ascend 的固定提交，在当前 CPU 架构（`aarch64` 或 `x86_64`）上原生编译。28 核和 32 核共用同一套 wheel。DeepGEMM 包含 MegaGate、MegaMHC 和 MegaMoE，仅去掉 CANN 9.2 缺少的 `batched_syrk` 接口。
+
+安装脚本通过 pip 安装 `apache-tvm-ffi==0.1.12` 和 `tilelang==0.1.15`。PR 门禁只编译一次，测试组执行 `bash scripts/install_deepinfer.sh --from-wheels .ci-wheel/deepinfer` 安装下载的四个 wheel。复用 wheel 时需保证 CPU 架构和 PyTorch ABI 匹配。CANN 9.3 门禁沿用 TileLang 0.1.16。
+
 ## 生成原生安装包
 
 使用 `--artifact run` 可构建独立的原生安装包。安装器的 `--install-path` 参数指定安装目录。在调用算子的 shell 中加载该目录下的 `vendors/sgl_kernel_npu/bin/set_env.bash`，即可使用安装的资源。

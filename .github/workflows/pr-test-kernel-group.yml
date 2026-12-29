@@ -64,8 +64,11 @@ jobs:
           path: .ci-wheel
       - name: Set up test dependencies and install kernel wheel
         run: bash scripts/prepare_kernel_tests.sh --wheel .ci-wheel/sgl_kernel_npu-*.whl
-      - name: Install TileLang (Ascend 950 / arch35)
-        if: ${{ inputs.npu_hardware == '950' }}
+      - name: Install DeepInfer and TileLang (CANN 9.2, Ascend 950)
+        if: ${{ inputs.cann_version == '9.2.0' && inputs.npu_hardware == '950' }}
+        run: bash scripts/install_deepinfer.sh --from-wheels .ci-wheel/deepinfer
+      - name: Install TileLang (CANN 9.3, Ascend 950)
+        if: ${{ inputs.cann_version == '9.3.0' && inputs.npu_hardware == '950' }}
         run: bash scripts/install_tilelang.sh 0.1.16
       - name: Install kernel image extras (CANN 9.3.0)
         if: ${{ inputs.cann_version == '9.3.0' }}

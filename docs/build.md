@@ -80,6 +80,20 @@ TileLang operator implementations under `sgl_kernel_npu/implementation/tilelang/
 - Set `SGL_NPU_DISABLE_TILELANG=1` to disable all TileLang backend dispatch at runtime.
 - In CI or local test setup, pass `TILELANG_ASCEND_WHL=/path/or/url/to/tilelang.whl` to `scripts/prepare_kernel_tests.sh` (or use a runner image with TileLang pre-installed).
 
+## Ascend 950 CI dependencies for CANN 9.2
+
+In the CANN 9.2 kernel test image with Python 3.12, PyTorch 2.13, matching `torch_npu` and Triton-Ascend, run the following from the repository root.
+
+```bash
+bash scripts/install_deepinfer.sh
+```
+
+Run this in a disposable CI container. The script installs `libdw-dev` if missing. On Ubuntu 22.04, it can enable the Ubuntu Toolchain PPA for GCC 13 or a newer `libstdc++6` when the installed toolchain cannot build or load DeepGEMM.
+
+The [build script](../scripts/install_deepinfer.sh) checks out pinned sources for DeepSelect, FlashMLA, TileKernels and DeepGEMM-Ascend. It builds for the current CPU (`aarch64` or `x86_64`). The same build supports 28 and 32 AI cores. The SGLang DeepGEMM wheel includes MegaGate, MegaMHC and MegaMoE and omits `batched_syrk` because CANN 9.2 lacks that API.
+
+The installer pins `apache-tvm-ffi==0.1.12` and `tilelang==0.1.15` with pip. PR jobs build the four wheels once and reuse them with `bash scripts/install_deepinfer.sh --from-wheels .ci-wheel/deepinfer`. Reuse wheels only with a matching CPU architecture and PyTorch ABI. CANN 9.3 CI keeps TileLang 0.1.16.
+
 ## Native installer
 
 Use `--artifact run` to build a standalone native installer. Its `--install-path` option selects the installation directory. To load the installed resources, source `vendors/sgl_kernel_npu/bin/set_env.bash` under that directory in the calling shell.
