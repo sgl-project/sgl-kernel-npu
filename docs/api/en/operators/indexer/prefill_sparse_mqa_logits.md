@@ -5,6 +5,7 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `deepgemm` | Unsupported | Supported |
+| `torch_native` | Unsupported | Supported |
 
 ## Signature
 
@@ -35,7 +36,7 @@ Use contiguous tensors on the same Ascend 950 NPU.
 | `scales` | `torch.Tensor` | `[R, H, 2, 2]` | `uint8` | Required | Four E8M0 scales per query head, one per group of 32 values. |
 | `weights` | `torch.Tensor` | `[R, H]` | `bfloat16` | Required | One weight per head. Use `native_weights=True` with [fused_index_qw](fused_index_qw.md). |
 | `kv` | `tuple[Tensor, Tensor]` | `[N, 64], [N, 4]` | `uint8` | Required | Packed keys and E8M0 scales from [gather_mqa_pages](gather_mqa_pages.md), including page tails. |
-| `metadata` | `_SparseMetadata` | — | — | Required | Output of [prefill_sparse_mqa_logits_metadata](prefill_sparse_mqa_logits_metadata.md) for the same R rows and N gathered keys. B is the block capacity and S is the block size. |
+| `metadata` | `object` | — | — | Required | Output of [prefill_sparse_mqa_logits_metadata](prefill_sparse_mqa_logits_metadata.md) for the same R rows and N gathered keys. B is the block capacity and S is the block size. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only. `"auto"` selects `"deepgemm"`. |
 
 | Return value | Type | Shape | Dtype | Description and constraints |
@@ -44,7 +45,13 @@ Use contiguous tensors on the same Ascend 950 NPU.
 
 ## deepgemm backend
 
+DeepGEMM uses 16-bit output offsets. Require `1 <= B <= 4096` and `B * S < 65536`. The maximum B is 4096 for S = 8 and 4095 for S = 16.
+
 Requires DeepGEMM-Ascend with `fp8_fp4_sparse_mqa_logits`. For Top-K, pass the compact lengths from [prepare_mqa_candidate_blocks](prepare_mqa_candidate_blocks.md) to [indexer_topk](indexer_topk.md). Convert the selected columns to logical token positions using [restore_mqa_indices](restore_mqa_indices.md) with the request-local blocks.
+
+## torch_native backend
+
+Reads the selected absolute blocks on CPU and skips padding and tokens beyond the causal boundary. Create metadata with `impl="torch_native"` as well. Use outside graph capture.
 
 ## Example
 

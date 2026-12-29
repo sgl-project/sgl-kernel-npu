@@ -5,6 +5,7 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `deepgemm` | Unsupported | Supported |
+| `torch_native` | Unsupported | Supported |
 
 ## Signature
 
@@ -30,17 +31,23 @@ Use contiguous tensors on the same Ascend 950 NPU.
 | `starts` | `torch.Tensor` | `[R]` | `int32` | Required | Inclusive offsets into the gathered keys, one per query row. |
 | `ends` | `torch.Tensor` | `[R]` | `int32` | Required | Exclusive offsets. Each row satisfies `0 <= starts[r] <= ends[r] <= N`. |
 | `num_keys` | `int` | — | — | Required | Total gathered row count N, including padding. Pass `kv[0].size(0)`. Both N and R must be positive and fit in signed INT32. |
-| `blocks` | `torch.Tensor` | `[R, B]` | `int32` | Required | Absolute block IDs for R query rows, with `1 <= B <= 4096`. |
+| `blocks` | `torch.Tensor` | `[R, B]` | `int32` | Required | Absolute block IDs for R query rows, with `1 <= B <= 4096` and `B * S < 65536`. |
 | `block_size` | `int` | — | — | Required | S is 8 or 16 keys per block. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only. `"auto"` selects `"deepgemm"`. |
 
 | Return value | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
-| `metadata` | `_SparseMetadata` | — | — | Opaque schedule with the block capacity B and block size S. Pass it directly to sparse scoring. |
+| `metadata` | `object` | — | — | Opaque schedule with the block capacity B and block size S. Pass it directly to sparse scoring. |
 
 ## deepgemm backend
 
+DeepGEMM uses 16-bit output offsets. Require `1 <= B <= 4096` and `B * S < 65536`. The maximum B is 4096 for S = 8 and 4095 for S = 16.
+
 Requires DeepGEMM-Ascend with `get_sparse_mqa_logits_metadata`. Reuse the schedule across layers that share the same row bounds, key count, block selection, block size and active core count. Rebuild it when any of these change.
+
+## torch_native backend
+
+Stores row bounds and absolute block IDs for the reference scorer. Use the same backend for metadata and scoring.
 
 ## Example
 

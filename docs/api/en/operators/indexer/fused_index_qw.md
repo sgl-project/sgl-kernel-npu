@@ -1,32 +1,67 @@
 # fused_index_qw
 
-For DeepSeek-V4.1 on Ascend 950 (arch35). The `auto` and `tilelang` backends
-require TileLang-Ascend. Use `torch_native` only for comparison outside a graph.
-This CPU reference transfers results back to the input NPU.
+## Hardware support
+
+| Implementation | arch22 | arch35 |
+| --- | --- | --- |
+| `tilelang` | Unsupported | Supported |
+| `torch_native` | Unsupported | Supported |
+
+## Signature
 
 ```python
 from sgl_kernel_npu.operators.indexer import fused_index_qw
 
-packed, scales, weights = fused_index_qw(
-    q, cos, sin, w, weight_scale, native_weights=False, impl="auto"
-)
+def fused_index_qw(q, cos, sin, w, weight_scale, *, native_weights=False, impl="auto"):
+    ...
 ```
 
-| Argument | Type | Shape | Meaning |
-| --- | --- | --- | --- |
-| `q` | BF16 | [T,32,128] | Projected queries with strides [R,128,1], R ≥ 4096 |
-| `cos`, `sin` | BF16 | [T,64] | Interleaved RoPE rows, each angle repeated twice |
-| `w` | BF16 | [T,32] | Projected head weights before scaling |
-| `weight_scale` | float | scalar | Finite multiplier for all heads |
-| `native_weights` | bool | scalar | Select BF16 weights instead of the default FP32 |
+## Description
 
-All tensors are on one NPU. Only `q` can be noncontiguous. T may be zero.
-Inputs are unchanged. Use finite data in the normal MXFP4 activation range.
+Apply interleaved RoPE to the last 64 channels of Index-Q, round to BF16 and quantize all 128 channels in groups of 32. Scale each head weight and round it to BF16 before the optional FP32 cast. Inputs remain unchanged. T can be zero.
 
-Rotate the last 64 features in pairs with FP32 accumulation. Round to BF16
-before quantizing all 128 features in groups of 32. Each group uses an E8M0 byte
-`max(0, exponent_bits(max(abs(group))) - 2)`. Normalize by the corresponding
-power of two, round to nearest even E2M1, and saturate at ±6 without a zero point.
-The first value occupies the low nibble. Returns UINT8 packed queries [T,32,64],
-UINT8 scales [T,32,2,2] and weights [T,32]. Round the scaled weights to BF16
-before the optional FP32 cast.
+## Parameters and return value
+
+Use tensors on the same Ascend 950 NPU. Use contiguous inputs unless stated otherwise.
+
+| Parameter | Type | Shape | Dtype | Default | Description and constraints |
+| --- | --- | --- | --- | --- | --- |
+| `q` | `torch.Tensor` | `[T, 32, 128]` | `bfloat16` | Required | Finite activations in the MXFP4 range. The last two strides are 128 and 1. Row stride may exceed 4096. |
+| `cos` | `torch.Tensor` | `[T, 64]` | `bfloat16` | Required | Repeat each cosine twice for interleaved pairs. |
+| `sin` | `torch.Tensor` | `[T, 64]` | `bfloat16` | Required | Sine rows with the same pairing. |
+| `w` | `torch.Tensor` | `[T, 32]` | `bfloat16` | Required | Unscaled head weights. |
+| `weight_scale` | `float, int` | — | — | Required | Finite multiplicative factor. |
+| `native_weights` | `bool` | — | — | `False` | Keyword-only. Set to `True` for BF16 DeepGEMM weights. |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only. `"auto"` selects `"tilelang"`. |
+
+| Return value | Type | Shape | Dtype | Description and constraints |
+| --- | --- | --- | --- | --- |
+| `packed` | `torch.Tensor` | `[T, 32, 64]` | `uint8` | Two E2M1 values per byte, first value in the low nibble. |
+| `scales` | `torch.Tensor` | `[T, 32, 2, 2]` | `uint8` | Four E8M0 exponents per head. |
+| `weights` | `torch.Tensor` | `[T, 32]` | `float32, bfloat16` | Scaled weights. The default is FP32. |
+
+## tilelang backend
+
+Requires TileLang-Ascend with SimdVF. Rotation uses FP32 arithmetic. Quantization uses a power-of-two scale, nearest-even E2M1 rounding and saturation at ±6 without a zero point.
+
+## torch_native backend
+
+Computes the rotation and quantization on CPU and returns the results on the input NPU. Use outside graph capture.
+
+## Example
+
+```python
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.indexer import fused_index_qw
+
+q = torch.randn(8, 32, 128, dtype=torch.bfloat16, device="npu")
+w = torch.randn(8, 32, dtype=torch.bfloat16, device="npu")
+angles = torch.randn(8, 32).repeat_interleave(2, -1)
+cos, sin = angles.cos().bfloat16().npu(), angles.sin().bfloat16().npu()
+packed, scales, weights = fused_index_qw(
+    q, cos, sin, w, (128 * 32) ** -0.5, native_weights=True, impl="auto"
+)
+assert packed.shape == (8, 32, 64) and scales.shape == (8, 32, 2, 2)
+assert weights.dtype == torch.bfloat16
+```

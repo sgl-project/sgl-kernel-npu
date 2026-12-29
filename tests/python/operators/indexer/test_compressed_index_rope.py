@@ -3,10 +3,22 @@
 import pytest
 import torch
 
-from tests.python.utils.common import get_test_impls, make_executor
+from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.common import (
+    get_skip_acc_check,
+    get_test_impls,
+    require_distinct_impls,
+)
 from tests.python.utils.performance import check_performance
+from tests.python.utils.standards import AccuracyStandard
 
-PERF_SHAPES = {(32, 512), (512, 512)}
+EXACT = {
+    dtype: AccuracyStandard(atol=0, rtol=0)
+    for dtype in ("torch.float32", "torch.bfloat16")
+}
+
+
+perf_shape = [(32, 512), (512, 512)]
 
 
 @pytest.fixture(autouse=True)
@@ -26,12 +38,7 @@ def generate_data(rows, width, index_dtype=torch.int32):
     return latent, positions.npu(), slots.npu(), phase.cos().npu(), phase.sin().npu()
 
 
-def _check(actual, args):
-    from sgl_kernel_npu.operators.indexer import compressed_index_rope
-
-    expected = compressed_index_rope(*args, impl="torch_native")
-    for out, ref in zip(actual, expected, strict=True):
-        torch.testing.assert_close(out, ref, rtol=0, atol=0)
+def _check_unfused(actual, args):
     x, pos, _, cos, sin = args
     if x.size(0) and x.size(1) == 512:
         from sgl_kernel_npu.operators.rope import inplace_partial_rotary_mul
@@ -55,22 +62,23 @@ def test_compressed_index_rope(rows, width):
 
     args = generate_data(rows, width, torch.int64 if rows == 7 else torch.int32)
     original = args[0].clone()
-    impl, _ = get_test_impls()
-    _check(compressed_index_rope(*args, impl=impl), args)
-    torch.testing.assert_close(args[0], original, rtol=0, atol=0)
-    if (rows, width) in PERF_SHAPES:
-        check_performance(
-            make_executor(compressed_index_rope, args, accuracy_checked=True),
-            enable_perf=True,
-        )
+    executor = check_accuracy(compressed_index_rope, args, standard=EXACT)
+    if executor.accuracy_checked:
+        torch.testing.assert_close(args[0], original, rtol=0, atol=0)
+        _check_unfused(executor(), args)
+    check_performance(executor, enable_perf=(rows, width) in perf_shape)
 
 
 @pytest.mark.extra_checks
 def test_compressed_index_rope_replay():
     from sgl_kernel_npu.operators.indexer import compressed_index_rope
 
+    impl, ref = get_test_impls()
+    if get_skip_acc_check() or impl == "torch_native":
+        pytest.skip("replay requires an independent accuracy check on NPU")
+    require_distinct_impls(compressed_index_rope, impl, ref)
+
     args = generate_data(32, 512)
-    impl, _ = get_test_impls()
     compressed_index_rope(*args, impl=impl)
     torch.npu.synchronize()
     graph = torch.npu.NPUGraph()
@@ -81,7 +89,10 @@ def test_compressed_index_rope_replay():
         args[1].add_(offset).remainder_(129)
         args[2].copy_(torch.arange(32, dtype=torch.int32) + offset)
         graph.replay()
-        _check(out, args)
+        torch.testing.assert_close(
+            out, compressed_index_rope(*args, impl=ref), rtol=0, atol=0
+        )
+        _check_unfused(out, args)
 
 
 @pytest.mark.extra_checks
@@ -90,10 +101,14 @@ def test_compressed_index_rope_padding_and_guards():
 
     x, pos, slots, cos, sin = generate_data(3, 512)
     pos.copy_(torch.tensor([128, -1, 129], dtype=torch.int64))
-    _, c, s, loc = compressed_index_rope(x, pos, slots, cos, sin)
-    assert loc.tolist() == [-1, -1, -1]
-    assert torch.equal(c.cpu(), cos.cpu()[[128, 0, 0]])
-    assert torch.equal(s.cpu(), sin.cpu()[[128, 0, 0]])
+    executor = check_accuracy(
+        compressed_index_rope, (x, pos, slots, cos, sin), standard=EXACT
+    )
+    if executor.accuracy_checked:
+        _, c, s, loc = executor()
+        assert loc.tolist() == [-1, -1, -1]
+        assert torch.equal(c.cpu(), cos.cpu()[[128, 0, 0]])
+        assert torch.equal(s.cpu(), sin.cpu()[[128, 0, 0]])
     for bad in [
         (x.float(), pos, slots, cos, sin),
         (x, pos, slots[:1], cos, sin),

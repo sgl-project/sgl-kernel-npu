@@ -3,14 +3,17 @@
 
 import torch
 
+from ._mqa import _positions, _score, _unpack
 
-def _unpack(data, scales):
-    # E2M1 stores the first element in the low nibble. One E8M0 exponent
-    # applies to each group of 32 unpacked values.
-    lut = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6], device="cpu")
-    nibbles = torch.stack((data & 15, data >> 4), dim=-1).flatten(-2)
-    values = lut[(nibbles & 7).long()] * (1 - 2 * (nibbles >> 3).float())
-    return values * torch.exp2(scales.float() - 127).repeat_interleave(32, dim=-1)
+
+def paged_mqa_logits_metadata(lengths, pages, owners, num_heads):
+    return lengths, pages
+
+
+def paged_sparse_mqa_logits_metadata(
+    lengths, pages, owners, page_size, blocks, block_size
+):
+    return lengths, pages, blocks, block_size
 
 
 def paged_mqa_logits(
@@ -28,12 +31,9 @@ def paged_mqa_logits(
     for row, length in enumerate(lengths.view(-1).tolist()):
         if not length:
             continue
-        if blocks is None:
-            positions = torch.arange(length, device="cpu")
-        else:
-            base = blocks[row, :, None] * block_size
-            positions = (base + torch.arange(block_size, device="cpu")).flatten()
-            positions = positions[positions < length]
+        positions = _positions(
+            0, length, None if blocks is None else blocks[row], block_size
+        )
 
         # Transfer just the referenced pages, never the whole serving pool.
         physical = pages[row, positions // page_size]
@@ -45,10 +45,5 @@ def paged_mqa_logits(
             keys.reshape(-1, page_size, 64)[inverse, slots],
             sf.reshape(-1, page_size, 4)[inverse, slots],
         )
-        # Round the dot products and each head accumulation to BF16.
-        dots = (key @ query[row].T).relu().bfloat16().float()
-        scores = torch.zeros(len(positions), device="cpu")
-        for h in range(heads):
-            scores = (scores + dots[:, h] * weights[row, h]).bfloat16().float()
-        result[row, : len(positions)] = scores
+        result[row, : len(positions)] = _score(query[row], weights[row], key)
     return result.to(q.device)

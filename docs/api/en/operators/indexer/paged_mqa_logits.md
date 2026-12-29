@@ -1,13 +1,67 @@
 # paged_mqa_logits
 
-Compute dense MXFP4 index scores on Ascend 950 (ARCH35). Pass the packed UINT8 query `[R,H,64]`, UINT8 E8M0 scales `[R,H,2,2]` and BF16 weights `[R,H]` from [fused_index_qw](fused_index_qw.md) with `native_weights=True`. Each UINT8 cache row `[S*68]` stores all S keys followed by all S scales. S is 128 for C1 and 64 for C2. Every physical page ID used must be in bounds.
+## Hardware support
 
-Use [paged_mqa_logits_metadata](paged_mqa_logits_metadata.md) to prepare the schedule. The BF16 result has shape `[R,L*S]` for L page columns. Only the first `lengths[r]` scores in each row are valid.
+| Implementation | arch22 | arch35 |
+| --- | --- | --- |
+| `deepgemm` | Unsupported | Supported |
+| `torch_native` | Unsupported | Supported |
 
-The default `impl="auto"` uses the installed DeepGEMM-Ascend package (`impl="deepgemm"`). Use `impl="torch_native"` for reference checks only.
+## Signature
 
 ```python
 from sgl_kernel_npu.operators.indexer import paged_mqa_logits
 
-scores = paged_mqa_logits(q, scales, weights, cache, plan)
+def paged_mqa_logits(q, scales, weights, cache, metadata, *, impl="auto"):
+    ...
+```
+
+## Description
+
+Compute `sum_h weights[r,h] * max(0, dot(Q[r,h], K[t]))` after MXFP4 dequantization. Column j corresponds to logical key j in the row’s page table.
+
+## Parameters and return value
+
+Use tensors on the same Ascend 950 NPU. Use contiguous inputs unless stated otherwise.
+
+| Parameter | Type | Shape | Dtype | Default | Description and constraints |
+| --- | --- | --- | --- | --- | --- |
+| `q` | `torch.Tensor` | `[R, H, 64]` | `uint8` | Required | Packed E2M1 queries, 128 values per head. DeepSeek V4.1 uses H = 32. |
+| `scales` | `torch.Tensor` | `[R, H, 2, 2]` | `uint8` | Required | Four E8M0 exponents per head, one per group of 32 values. |
+| `weights` | `torch.Tensor` | `[R, H]` | `bfloat16` | Required | Use `native_weights=True` with [fused_index_qw](fused_index_qw.md). |
+| `cache` | `torch.Tensor` | `[P, S * 68]` | `uint8` | Required | Each physical page stores S packed keys followed by S scale vectors. S is 128 for C1 or 64 for C2. Referenced page IDs must be in `[0, P)`. |
+| `metadata` | `object` | — | — | Required | Output of [paged_mqa_logits_metadata](paged_mqa_logits_metadata.md) from the same backend. H must match num_heads. L is the number of page columns. |
+| `impl` | `str` | — | — | `"auto"` | Keyword-only. `"auto"` selects `"deepgemm"`. |
+
+| Return value | Type | Shape | Dtype | Description and constraints |
+| --- | --- | --- | --- | --- |
+| `scores` | `torch.Tensor` | `[R, L * S]` | `bfloat16` | Only the first `lengths[r, 0]` columns of each row are valid. |
+
+## deepgemm backend
+
+DeepGEMM-Ascend reads the packed pages directly. The wrapper creates byte views of Q and the cache without copying the page data.
+
+## torch_native backend
+
+Reads the referenced physical pages and computes scores on CPU with BF16 rounding after the dot products and each head accumulation. Use outside graph capture.
+
+## Example
+
+```python
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.indexer import paged_mqa_logits_metadata, paged_mqa_logits
+
+lengths = torch.tensor([[147], [147]], dtype=torch.int32, device="npu")
+pages = torch.tensor([[1, 3, 0, 0], [1, 2, 0, 0]], dtype=torch.int32, device="npu")
+owners = torch.tensor([0, 1], dtype=torch.int32, device="npu")
+plan = paged_mqa_logits_metadata(lengths, pages, owners, 32)
+cache = torch.full((4, 128 * 68), 0x22, dtype=torch.uint8, device="npu")
+cache[:, 128 * 64:] = 127
+q = torch.full((2, 32, 64), 0x22, dtype=torch.uint8, device="npu")
+scales = torch.full((2, 32, 2, 2), 127, dtype=torch.uint8, device="npu")
+weights = torch.ones((2, 32), dtype=torch.bfloat16, device="npu")
+scores = paged_mqa_logits(q, scales, weights, cache, plan, impl="auto")
+assert scores.shape == (2, 512)
+visible = scores[:, :147]
 ```

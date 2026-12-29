@@ -5,6 +5,7 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `deepgemm` | 不支持 | 支持 |
+| `torch_native` | 不支持 | 支持 |
 
 ## 函数原型
 
@@ -47,6 +48,10 @@ $$
 ## deepgemm 后端
 
 依赖 DeepGEMM-Ascend 的 `fp8_fp4_mqa_logits`。封装层将打包数据按 INT8 视图传入，将每两个缩放字节按 INT16 视图传入。调用 [indexer_topk](indexer_topk.md) 时使用 `ends - starts` 作为有效长度。
+
+## torch_native 后端
+
+在 CPU 上反量化收集的 K 和查询，在每行可见区间内打分并按 BF16 舍入。结果返回输入所在的 NPU，仅用于图捕获之外的精度对比。
 
 ## 调用示例
 

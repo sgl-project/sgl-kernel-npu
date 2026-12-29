@@ -10,6 +10,9 @@ from ..utils.tilelang_utils import tilelang_arch35_api_ready
 
 _OP = "indexer.fused_index_qw"
 
+_tilelang_fn = None
+_torch_native_fn = None
+
 
 @register_impl(_OP, "auto", supported_generations={Generation.ARCH35})
 def _auto(*args):
@@ -22,16 +25,22 @@ def _auto(*args):
 
 @register_impl(_OP, "tilelang", supported_generations={Generation.ARCH35})
 def _tilelang(*args):
-    from ...implementation.tilelang.indexer.fused_index_qw import fused_index_qw
+    global _tilelang_fn
+    if _tilelang_fn is None:
+        from ...implementation.tilelang.indexer.fused_index_qw import fused_index_qw
 
-    return fused_index_qw(*args)
+        _tilelang_fn = fused_index_qw
+    return _tilelang_fn(*args)
 
 
 @register_impl(_OP, "torch_native", supported_generations={Generation.ARCH35})
 def _torch_native(*args):
-    from ...implementation.torch_native.indexer.fused_index_qw import fused_index_qw
+    global _torch_native_fn
+    if _torch_native_fn is None:
+        from ...implementation.torch_native.indexer.fused_index_qw import fused_index_qw
 
-    return fused_index_qw(*args)
+        _torch_native_fn = fused_index_qw
+    return _torch_native_fn(*args)
 
 
 @register_operator(_OP)

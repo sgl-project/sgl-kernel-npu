@@ -5,6 +5,7 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `deepgemm` | 不支持 | 支持 |
+| `torch_native` | 不支持 | 支持 |
 
 ## 函数原型
 
@@ -35,7 +36,7 @@ $$
 | `scales` | `torch.Tensor` | `[R, H, 2, 2]` | `uint8` | 必填 | 每个查询头有 4 个 E8M0 缩放因子，每 32 个值共用一个。 |
 | `weights` | `torch.Tensor` | `[R, H]` | `bfloat16` | 必填 | 每个查询头一个权重。调用 [fused_index_qw](fused_index_qw.md) 时设置 `native_weights=True`。 |
 | `kv` | `tuple[Tensor, Tensor]` | `[N, 64], [N, 4]` | `uint8` | 必填 | [gather_mqa_pages](gather_mqa_pages.md) 返回的打包 K 和 E8M0 缩放因子，包含页尾填充。 |
-| `metadata` | `_SparseMetadata` | — | — | 必填 | 由 [prefill_sparse_mqa_logits_metadata](prefill_sparse_mqa_logits_metadata.md) 为相同的 R 个查询行和 N 行 K 生成。B 为块容量，S 为块大小。 |
+| `metadata` | `object` | — | — | 必填 | 由 [prefill_sparse_mqa_logits_metadata](prefill_sparse_mqa_logits_metadata.md) 为相同的 R 个查询行和 N 行 K 生成。B 为块容量，S 为块大小。 |
 | `impl` | `str` | — | — | `"auto"` | 仅限关键字参数。`"auto"` 选择 `"deepgemm"`。 |
 
 | 返回值 | 类型 | 形状 | 数据类型 | 说明与约束 |
@@ -44,7 +45,13 @@ $$
 
 ## deepgemm 后端
 
+DeepGEMM 使用 16 位输出偏移，要求 `1 <= B <= 4096` 且 `B * S < 65536`。S 为 8 时 B 最大为 4096，S 为 16 时 B 最大为 4095。
+
 依赖 DeepGEMM-Ascend 的 `fp8_fp4_sparse_mqa_logits`。将 [prepare_mqa_candidate_blocks](prepare_mqa_candidate_blocks.md) 返回的紧凑长度传给 [indexer_topk](indexer_topk.md)，再用原始请求内块号调用 [restore_mqa_indices](restore_mqa_indices.md)，将入选列号还原为逻辑 token 位置。
+
+## torch_native 后端
+
+在 CPU 上读取入选绝对块，跳过填充块和因果边界之外的 token。构建调度时也须使用 `impl="torch_native"`。仅用于图捕获之外的精度对比。
 
 ## 调用示例
 

@@ -7,24 +7,33 @@ from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _OP = "indexer.compressed_index_rope"
 
+_triton_fn = None
+_torch_native_fn = None
+
 
 @register_impl(_OP, "auto", supported_generations={Generation.ARCH35})
 @register_impl(_OP, "triton", supported_generations={Generation.ARCH35})
 def _triton(*args):
-    from ...implementation.triton.indexer.compressed_index_rope import (
-        compressed_index_rope,
-    )
+    global _triton_fn
+    if _triton_fn is None:
+        from ...implementation.triton.indexer.compressed_index_rope import (
+            compressed_index_rope,
+        )
 
-    return compressed_index_rope(*args)
+        _triton_fn = compressed_index_rope
+    return _triton_fn(*args)
 
 
 @register_impl(_OP, "torch_native", supported_generations={Generation.ARCH35})
 def _torch_native(*args):
-    from ...implementation.torch_native.indexer.compressed_index_rope import (
-        compressed_index_rope,
-    )
+    global _torch_native_fn
+    if _torch_native_fn is None:
+        from ...implementation.torch_native.indexer.compressed_index_rope import (
+            compressed_index_rope,
+        )
 
-    return compressed_index_rope(*args)
+        _torch_native_fn = compressed_index_rope
+    return _torch_native_fn(*args)
 
 
 @register_operator(_OP)

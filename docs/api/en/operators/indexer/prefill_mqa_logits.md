@@ -5,6 +5,7 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `deepgemm` | Unsupported | Supported |
+| `torch_native` | Unsupported | Supported |
 
 ## Signature
 
@@ -47,6 +48,10 @@ Use contiguous tensors on the same Ascend 950 NPU.
 ## deepgemm backend
 
 Requires DeepGEMM-Ascend with `fp8_fp4_mqa_logits`. The wrapper reinterprets packed bytes as INT8 data and INT16 scale pairs. Pass `ends - starts` as the valid lengths to [indexer_topk](indexer_topk.md).
+
+## torch_native backend
+
+Dequantizes the gathered keys and queries on CPU and scores each visible interval with BF16 rounding. The result is returned on the input NPU. Use outside graph capture.
 
 ## Example
 
