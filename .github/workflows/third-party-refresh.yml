@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       profiles:
-        description: Profile file names to publish, comma-separated. Empty publishes every profile.
+        description: Builders to publish, comma-separated (the profile file name unless the profile sets builder). Empty publishes every profile.
         type: string
         required: false
         default: ''

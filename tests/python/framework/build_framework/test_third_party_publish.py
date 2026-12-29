@@ -166,12 +166,12 @@ class PublishTargetsTest(unittest.TestCase):
         ] = "new"
         self.assertEqual(self.units(), {})
 
-    def test_commit_change_rebuilds_every_unit_of_that_file(self):
+    def test_commit_change_republishes_only_that_unit(self):
         self.profiles[AFTER][OPS_TRANSFORMER]["commit"] = "c" * 40
         self.assertEqual(
             self.units(),
             {
-                target: "sgl_ops_transformer,sgl_ops_transformer_experimental"
+                target: "sgl_ops_transformer"
                 for target in (
                     "9.2.0-a3-x86_64",
                     "9.2.0-a3-aarch64",
@@ -181,29 +181,38 @@ class PublishTargetsTest(unittest.TestCase):
             },
         )
 
-    def test_additional_build_change_also_rebuilds_the_base_unit(self):
+    def test_additional_build_change_republishes_only_that_unit(self):
         self.profiles[AFTER][OPS_TRANSFORMER]["additional_builds"][0]["commit"] = (
             "d" * 40
         )
-        self.assertEqual(
-            set(self.units().values()),
-            {"sgl_ops_transformer,sgl_ops_transformer_experimental"},
-        )
+        plan = self.units()
+        self.assertEqual(set(plan.values()), {"sgl_ops_transformer_experimental"})
+        self.assertEqual(len(plan), 4)
 
-    def test_new_unit_in_a_profile_republishes_the_whole_file(self):
+    def test_new_unit_in_a_profile_republishes_only_that_unit(self):
         self.profiles[AFTER][OPS_TRANSFORMER]["additional_builds"].append(
             dict(EXTRA_UNIT, name="sgl_ops_transformer_dsv4", commit="f" * 40)
         )
+        plan = self.units()
+        self.assertEqual(set(plan.values()), {"sgl_ops_transformer_dsv4"})
+        self.assertEqual(len(plan), 4)
+
+    def test_field_inherited_by_additional_builds_republishes_both(self):
+        # EXTRA_UNIT does not override license, so the base change reaches it.
+        self.profiles[AFTER][OPS_TRANSFORMER]["license"] = "LICENSE-NEW"
         self.assertEqual(
-            self.units()["9.2.0-a3-x86_64"],
-            "sgl_ops_transformer,sgl_ops_transformer_dsv4,sgl_ops_transformer_experimental",
+            set(self.units().values()),
+            {"sgl_ops_transformer,sgl_ops_transformer_experimental"},
         )
 
     def test_operator_change_republishes_the_same_archive_name(self):
         self.profiles[AFTER][OPS_TRANSFORMER]["ops"]["arch35"] = ["op_a", "op_c"]
         self.assertEqual(
-            set(self.units().values()),
-            {"sgl_ops_transformer,sgl_ops_transformer_experimental"},
+            self.units(),
+            {
+                "9.2.0-950-x86_64": "sgl_ops_transformer",
+                "9.2.0-950-aarch64": "sgl_ops_transformer",
+            },
         )
 
     def test_units_without_operators_for_a_board_skip_that_board(self):
@@ -222,12 +231,9 @@ class PublishTargetsTest(unittest.TestCase):
         plan = self.units()
         self.assertEqual(
             plan["9.2.0-950-aarch64"],
-            "sgl_cann_recipes_infer,sgl_ops_transformer,sgl_ops_transformer_experimental",
+            "sgl_cann_recipes_infer,sgl_ops_transformer",
         )
-        self.assertEqual(
-            plan["9.2.0-a3-x86_64"],
-            "sgl_ops_transformer,sgl_ops_transformer_experimental",
-        )
+        self.assertEqual(plan["9.2.0-a3-x86_64"], "sgl_ops_transformer")
         self.assertEqual(len(plan), 4)
 
     def test_missing_history_publishes_every_unit(self):
@@ -246,7 +252,7 @@ class PublishTargetsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.units(before="main")
 
-    def test_dispatch_filters_by_profile_stem(self):
+    def test_dispatch_filters_by_builder_name(self):
         plan = self.units(
             before="", event="workflow_dispatch", profiles="ops_transformer"
         )
@@ -306,13 +312,7 @@ class PublishTargetsTest(unittest.TestCase):
         self.profiles[AFTER][OTHER_SDK]["commit"] = "d" * 40
         plan = self.units()
         self.assertEqual(set(plan), self.ALL_TARGETS)
-        self.assertEqual(
-            set(plan.values()),
-            {
-                "sgl_ops_transformer,sgl_ops_transformer_experimental",
-                "sgl_ops_transformer",
-            },
-        )
+        self.assertEqual(set(plan.values()), {"sgl_ops_transformer"})
         self.assertNotIn("sgl_cann_recipes_infer", plan["9.2.0-950-x86_64"])
 
     def test_python_dependency_profiles_are_not_units(self):
@@ -332,7 +332,7 @@ class PublishTargetsTest(unittest.TestCase):
         self.assertTrue(all(row["refresh"] for row in rows.values()))
         self.assertEqual(
             {row["publish_units"] for row in rows.values() if row["publish_units"]},
-            {"sgl_ops_transformer,sgl_ops_transformer_experimental"},
+            {"sgl_ops_transformer"},
         )
         self.assertEqual(len([row for row in rows.values() if row["publish_units"]]), 4)
 

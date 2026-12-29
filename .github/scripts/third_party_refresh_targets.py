@@ -74,6 +74,7 @@ def profiles(ref):
         overrides = base.pop("additional_builds", [])
         for extra in [{}, *overrides]:
             unit = {**base, **extra}
+            unit.pop("_comment", None)
             for board, arch in (("a3", "arch22"), ("950", "arch35")):
                 ops = unit["ops"].get(arch)
                 if ops:
@@ -167,36 +168,10 @@ def needs_repair(name):
     return not keys or not available_bundles().issuperset(keys)
 
 
-def without_comments(value):
-    if isinstance(value, dict):
-        return {k: without_comments(v) for k, v in value.items() if k != "_comment"}
-    if isinstance(value, list):
-        return [without_comments(v) for v in value]
-    return value
-
-
-def profile_files(ref):
-    """Profile files with their comment-free content, keyed by path."""
-    files = {}
-    paths = git("ls-tree", "-rz", "--name-only", ref, "--", "third_party/profiles")
-    for raw in paths.split(b"\0"):
-        path = os.fsdecode(raw)
-        if not re.fullmatch(
-            r"third_party/profiles/cann-\d+\.\d+\.\d+/[^/]+\.json", path
-        ):
-            continue
-        if path.endswith("/python_deps.json"):
-            continue
-        files[path] = without_comments(
-            json.loads(git("cat-file", "blob", f"{ref}:{path}"))
-        )
-    return files
-
-
 def full_republish_reason(before, after):
     """Why every unit has to be republished, or None for an ordinary change.
 
-    Only these cases may disable affected-file filtering: a missing history
+    Only these cases may disable affected-unit filtering: a missing history
     cannot be diffed, and changed packaging or build toolchain code invalidates
     archives that keep their name. An ordinary profile change keeps the
     filtering even when it happens to select every target."""
@@ -213,44 +188,28 @@ def full_republish_reason(before, after):
 
 
 def publication(before, after, available, selected, wanted="", reason=None):
-    """Units to publish per target: every unit of a changed profile file, or of a
-    builder whose build.py changed. Archive names carry only the commit, so any
-    other change to a file has to republish all of its units as well. A
-    `reason` from full_republish_reason publishes every unit instead."""
-    units = []
-    for path, content in profile_files(after).items():
-        stem = path.rsplit("/", 1)[1][: -len(".json")]
-        if wanted and stem not in wanted:
-            continue
-        for extra in [{}, *content.get("additional_builds", [])]:
-            unit = {**content, **extra}
-            units.append((path, unit.get("builder", stem), unit))
-    if reason:
-        files, builders = None, None
-    else:
-        changed = changed_paths(before, after)
-        new_files = profile_files(after)
-        old_files = profile_files(before)
-        files = {
-            path
-            for path in old_files.keys() | new_files.keys()
-            if old_files.get(path) != new_files.get(path)
-        }
-        builders = {
-            builder
-            for _, builder, _ in units
-            if f"third_party/{builder}/build.py" in changed
-        }
+    """Units to publish per target: the units that `profiles()` shows as added
+    or changed since `before`, plus every unit of a builder whose `build.py`
+    changed. A `reason` from full_republish_reason publishes every unit of
+    every target instead. `wanted` keeps only the named builders, which is the
+    profile file name unless the profile sets `builder`."""
+    new = profiles(after)
+    old, changed = {}, ()
+    if not reason:
+        old, changed = profiles(before), changed_paths(before, after)
+    wanted = {name.strip() for name in wanted.split(",") if name.strip()}
     plan = {}
     for name in available if reason else selected:
         sdk, board, _ = name.split("-")
-        arch = {"a3": "arch22", "950": "arch35"}[board]
+        previous = old.get((sdk, board), ())
         names = [
-            unit["name"]
-            for path, builder, unit in units
-            if path.startswith(f"third_party/profiles/cann-{sdk}/")
-            and unit["ops"].get(arch)
-            and (files is None or path in files or builder in builders)
+            json.loads(unit)["name"]
+            for builder, unit in new.get((sdk, board), ())
+            if (not wanted or builder in wanted)
+            and (
+                (builder, unit) not in previous
+                or f"third_party/{builder}/build.py" in changed
+            )
         ]
         if names:
             plan[name] = ",".join(sorted(names))
