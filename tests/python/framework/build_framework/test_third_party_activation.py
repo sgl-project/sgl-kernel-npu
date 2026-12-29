@@ -30,16 +30,29 @@ class ActivationTest(unittest.TestCase):
             head_branch="main",
             head_sha=SOURCE,
         )
-        self.artifact = dict(
+        self.manifest_artifact = dict(
             id=20,
-            name="sgl-ci-tp-verified-v3-" + TARGET,
+            name="sgl-ci-tp-manifest-v3-" + TARGET,
             expired=False,
             workflow_run=self.source,
         )
-        self.artifacts = [self.artifact]
+        self.bundles_artifact = dict(
+            id=21,
+            name="sgl-ci-tp-bundles-v3-" + TARGET,
+            expired=False,
+            workflow_run=self.source,
+        )
+        self.artifacts = [self.manifest_artifact]
+        self.bundle_artifacts = [self.bundles_artifact]
         self.responses = {
-            f"actions/artifacts?name={self.artifact['name']}&per_page=100": {
+            f"actions/artifacts?name={self.manifest_artifact['name']}&per_page=100": {
                 "artifacts": self.artifacts
+            },
+            f"actions/artifacts?name={self.bundles_artifact['name']}&per_page=100": {
+                "artifacts": self.bundle_artifacts
+            },
+            f"actions/artifacts?name=sgl-ci-tp-verified-v3-{TARGET}&per_page=100": {
+                "artifacts": []
             },
             "actions/runs/2": dict(
                 self.source,
@@ -56,24 +69,57 @@ class ActivationTest(unittest.TestCase):
         self.addCleanup(api.stop)
 
     def test_newest_run_then_newest_artifact_within_that_run(self):
-        older = dict(self.artifact, id=90, workflow_run=dict(self.source, id=1))
-        latest = dict(self.artifact, id=21)
+        older = dict(
+            self.manifest_artifact, id=90, workflow_run=dict(self.source, id=1)
+        )
+        latest = dict(self.manifest_artifact, id=22)
         self.artifacts.extend([older, latest])
+        older_bundles = dict(
+            self.bundles_artifact, id=91, workflow_run=dict(self.source, id=1)
+        )
+        latest_bundles = dict(self.bundles_artifact, id=23)
+        self.bundle_artifacts.extend([older_bundles, latest_bundles])
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "outputs"
             with patch.dict(os.environ, GITHUB_OUTPUT=str(path)):
                 activation.main()
-            self.assertEqual(path.read_text(), "run_id=2\nartifact_id=21\n")
+            self.assertEqual(
+                path.read_text(),
+                "run_id=2\n"
+                "artifact_id=22\n"
+                "bundles_artifact_id=23\n"
+                "legacy_artifact=false\n",
+            )
 
     def test_missing_expired_or_untrusted_artifacts(self):
         for invalid in (
             [],
-            [dict(self.artifact, expired=True)],
-            [dict(self.artifact, name=self.artifact["name"] + "-extra")],
-            [dict(self.artifact, workflow_run=None)],
-            [dict(self.artifact, workflow_run=dict(self.source, head_repository_id=8))],
-            [dict(self.artifact, workflow_run=dict(self.source, repository_id=8))],
-            [dict(self.artifact, workflow_run=dict(self.source, head_branch="other"))],
+            [dict(self.manifest_artifact, expired=True)],
+            [
+                dict(
+                    self.manifest_artifact,
+                    name=self.manifest_artifact["name"] + "-extra",
+                )
+            ],
+            [dict(self.manifest_artifact, workflow_run=None)],
+            [
+                dict(
+                    self.manifest_artifact,
+                    workflow_run=dict(self.source, head_repository_id=8),
+                )
+            ],
+            [
+                dict(
+                    self.manifest_artifact,
+                    workflow_run=dict(self.source, repository_id=8),
+                )
+            ],
+            [
+                dict(
+                    self.manifest_artifact,
+                    workflow_run=dict(self.source, head_branch="other"),
+                )
+            ],
         ):
             with self.subTest(invalid=invalid):
                 self.artifacts[:] = invalid
@@ -147,7 +193,9 @@ class RefreshTest(unittest.TestCase):
         with planner.ZipFile(data, "w") as archive:
             archive.writestr("artifacts.json", json.dumps({"bundle_keys": ["a", "b"]}))
         with (
-            patch.object(planner, "latest", return_value=(2, 20)) as latest,
+            patch.object(
+                planner, "latest_artifacts", return_value=(2, 20, 21, False)
+            ) as latest,
             patch.object(planner, "api", return_value=data.getvalue()),
             patch.object(planner, "available_bundles", return_value={"a"}) as keys,
         ):
