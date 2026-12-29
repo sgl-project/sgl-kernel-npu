@@ -55,7 +55,11 @@ def generate_test_data(shape, dtype, mode="normal"):
             id=f"{shape_id}-{str(dtype).removeprefix('torch.')}-{mode}",
             marks=(
                 ()
-                if mode == "normal" and shape in PERF_SHAPES + [(2049,)]
+                if (
+                    mode == "normal"
+                    and dtype == torch.bfloat16
+                    and shape in PERF_SHAPES + [(2049,)]
+                )
                 else pytest.mark.extra_checks
             ),
         )
@@ -87,6 +91,7 @@ def test_relu2(shape, dtype, mode):
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_relu2_empty(dtype):
     from sgl_kernel_npu.operators.activation import relu2
@@ -103,6 +108,7 @@ def test_relu2_empty(dtype):
     # No profiling: an empty output launches no device task.
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("layout", ["transpose", "slice", "expand"])
 def test_relu2_non_contiguous(dtype, layout):
@@ -126,6 +132,7 @@ def test_relu2_non_contiguous(dtype, layout):
     torch.testing.assert_close(x, before, atol=0, rtol=0)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_relu2_special_values(dtype):
     from sgl_kernel_npu.operators.activation import relu2
