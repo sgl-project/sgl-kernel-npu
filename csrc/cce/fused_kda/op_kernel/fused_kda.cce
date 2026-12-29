@@ -129,7 +129,7 @@ __simd_vf__ inline void clear_output(__ubuf__ bfloat16_t *out, int steps)
         pack(out + i * 64, zero, m);
     }
 }
-// KV decode owns the entire head. Reduce K with independent even/odd FMA
+// KV recurrence owns the entire head. Reduce K with independent even/odd FMA
 // chains across two V vectors. Only the decayed state crosses the two passes.
 template <typename T>
 __simd_callee__ inline void predict_row(
@@ -165,7 +165,7 @@ __simd_callee__ inline void update_row(
 }
 
 template <typename T>
-__simd_vf__ inline void kv_decode(
+__simd_vf__ inline void kv_step(
     __ubuf__ bfloat16_t *qkv, __ubuf__ float *a, __ubuf__ float *b,
     __ubuf__ float *bias, __ubuf__ float *alog, __ubuf__ float *state,
     __ubuf__ T *src, __ubuf__ T *next, __ubuf__ float *q, __ubuf__ bfloat16_t *out,
@@ -252,7 +252,7 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
     auto raw = (__ubuf__ bfloat16_t *)get_imm(Raw);
     auto ou = (__ubuf__ bfloat16_t *)get_imm(Out);
     const int steps = cfg.steps, p = cfg.heads * D, channels = 3 * p;
-    const bool direct_kv = cfg.transposed && !cfg.verify;
+    const bool direct_kv = cfg.transposed && (!cfg.verify || cfg.kv_snapshots);
     const int element = cfg.bf16 ? 2 : 4;
     for (int task = get_block_idx(); task < cfg.batch * cfg.heads; task += get_block_num()) {
         const int batch = task / cfg.heads, h = task % cfg.heads, token = batch * steps;
@@ -286,7 +286,7 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
             copy_gm_to_ubuf_align_v2(biasu, bias + h * D, 0, 1, D * 4, 0, 0, false, 0, 0, 0);
             copy_gm_to_ubuf_align_v2(alogu, alog + h, 0, 1, 4, 0, 0, false, 0, 0, 0);
             set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-            const bool transpose_in = cfg.transposed && cfg.verify;
+            const bool transpose_in = cfg.transposed && !direct_kv;
             auto initial = transpose_in ? s1 : s0;
             auto load = cfg.bf16 ? (__ubuf__ uint8_t *)packed : (__ubuf__ uint8_t *)initial;
             if (transpose_in && !cfg.bf16) {
@@ -320,11 +320,13 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
                 }
                 auto cur = (t & 1) ? s1 : s0;
                 auto next = (t & 1) ? s0 : s1;
-                if (direct_kv && cfg.bf16) {
-                    kv_decode(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
+                if (direct_kv && cfg.bf16 && !cfg.verify) {
+                    kv_step(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
                               cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
                 } else if (direct_kv) {
-                    kv_decode(qu, af, bf, biasu, alogu, cur, cur, next, values, raw,
+                    // The previous FP32 snapshot may still be draining from cur.
+                    // Decay into next and update it there after the VF store barrier.
+                    kv_step(qu, af, bf, biasu, alogu, next, cur, next, values, raw,
                               cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
                 } else if (cfg.bf16 && !cfg.verify) {
                     fused_step(qu, af, bf, biasu, alogu, packed, packed + N, values,
@@ -375,5 +377,64 @@ extern "C" aclError cce_launch_fused_kda(
         (bfloat16_t *)qkv, (bfloat16_t *)a, (bfloat16_t *)beta, (bfloat16_t *)z, (bfloat16_t *)weight,
         (float *)alog, (float *)bias, (bfloat16_t *)gamma, (bfloat16_t *)history, (uint8_t *)state,
         ids, (int32_t *)accepted, (uint8_t *)snapshots, (int32_t *)dest, (bfloat16_t *)out, cfg);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}
+
+// SGLang's last step is zero based. The selected state is already in
+// checkpoint order. Each worker owns a disjoint stripe of the conv window.
+extern "C" __global__ [aicore] __vector__ void kda_commit_kernel(
+    __gm__ bfloat16_t *history, __gm__ uint8_t *state, __gm__ uint8_t *snapshots,
+    __gm__ int32_t *dst, __gm__ int32_t *src, __gm__ int32_t *last, KdaCommitConfig cfg)
+{
+    constexpr int Stripe = 3 * D;
+    auto tile = (__ubuf__ uint8_t *)get_imm(0);
+    auto rows = (__ubuf__ bfloat16_t *)get_imm(N * 4);
+    const int channels = cfg.heads * Stripe;
+    const int tasks = cfg.layers * cfg.batch * cfg.heads;
+    for (int task = get_block_idx(); task < tasks; task += get_block_num()) {
+        const int request = task / cfg.heads;
+        const int layer = request / cfg.batch, i = request % cfg.batch, h = task % cfg.heads;
+        const int d = dst[i], s = src[i], step = last[i];
+        if (d < 0 || d >= cfg.slots || s < 0 || s >= cfg.scratch_slots ||
+            step < 0 || step >= cfg.steps) continue;
+        const int64_t from = layer * cfg.scratch_layer + s * cfg.scratch_slot +
+                             (int64_t(step) * cfg.heads + h) * N;
+        const int64_t to = layer * cfg.state_layer + d * cfg.state_slot + int64_t(h) * N;
+        auto window = history + layer * cfg.history_layer + d * cfg.history_slot + h * Stripe;
+        const int shift = cfg.steps - 1 - step, count = cfg.steps + 2 - shift;
+        copy_gm_to_ubuf_align_v2(tile, snapshots + from * cfg.element,
+            0, 1, N * cfg.element, 0, 0, false, 0, 0, 0);
+        if (shift) {
+            copy_gm_to_ubuf_align_v2(rows, window, 0, count, Stripe * 2,
+                0, 0, false, 0, channels * 2, Stripe * 2);
+        }
+        // Stage all source rows before overwriting overlapping history.
+        set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+        wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+        copy_ubuf_to_gm_align_v2(state + to * cfg.element, tile, 0, 1, N * cfg.element, 0, 0, 0);
+        if (shift) {
+            copy_ubuf_to_gm_align_v2(window + int64_t(shift) * channels, rows,
+                0, count, Stripe * 2, 0, channels * 2, Stripe * 2);
+        }
+        pipe_barrier(PIPE_ALL);
+    }
+}
+
+extern "C" aclError cce_launch_kda_commit(
+    void *history, void *state, void *snapshots, void *dst, void *src, void *last,
+    KdaCommitConfig cfg, aclrtStream stream)
+{
+    int32_t device;
+    int64_t cores;
+    auto status = aclrtGetDevice(&device);
+    if (status != ACL_SUCCESS) return status;
+    status = aclrtGetDeviceInfo(device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &cores);
+    if (status != ACL_SUCCESS) return status;
+    if (cores <= 0) return ACL_ERROR_INVALID_PARAM;
+    const int tasks = cfg.layers * cfg.batch * cfg.heads;
+    const int grid = tasks < cores ? tasks : cores;
+    kda_commit_kernel<<<grid, nullptr, stream>>>(
+        (bfloat16_t *)history, (uint8_t *)state, (uint8_t *)snapshots,
+        (int32_t *)dst, (int32_t *)src, (int32_t *)last, cfg);
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
 }

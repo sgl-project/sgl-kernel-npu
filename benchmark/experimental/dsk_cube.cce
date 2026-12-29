@@ -1,0 +1,97 @@
+// Isolated 950DT B1 prefill experiment. Inputs are dense BF16 [S,5120]
+// and [1024,5120]. One 64-row job owns all KV and gate channels.
+#include <acl/acl.h>
+#include <cstdint>
+#include "../../csrc/cce/dsk_compressor/op_kernel/dsk_pool.h"
+
+namespace {
+constexpr int M = 64, K = 128, N = 128, Hidden = 5120;
+constexpr int HalfRows = M / 2;
+constexpr int Weight = HalfRows * Row * 4;
+constexpr int Output = Weight + D * 2;
+static_assert(Output + HalfRows / 2 * D * 2 < 248 * 1024, "UB overflow");
+
+[aicore] inline void panel(__cbuf__ bfloat16_t *dst, __gm__ bfloat16_t *src, int height, int pitch)
+{
+    set_mte2_nz_para((uint64_t(height) << 32) | (uint64_t{1} << 16) | 1);
+    copy_gm_to_cbuf_multi_nd2nz((__cbuf__ half *)dst, (__gm__ half *)src,
+        0, pitch * 2, 0, height, K, 0, false);
+}
+}  // namespace
+
+extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
+    __gm__ bfloat16_t *x, __gm__ bfloat16_t *w, __gm__ bfloat16_t *gamma,
+    __gm__ float *cache, __gm__ bfloat16_t *out, int jobs, int groups)
+{
+    for (int j = get_block_idx(); j < jobs; j += groups) {
+#if defined(__DAV_CUBE__)
+        constexpr int Panel = (M + N) * K;
+        static_assert(2 * N * K * 2 <= 65536, "L0B overflow");
+        auto c = (__cc__ float *)get_imm(0);
+        for (int n = 0; n < Row; n += N) {
+            for (int k = 0; k < Hidden; k += K) {
+                const int bank = (k / K) & 1;
+                const auto event = bank ? EVENT_ID1 : EVENT_ID0;
+                auto al = (__cbuf__ bfloat16_t *)get_imm(bank * Panel * 2);
+                auto bl = al + M * K;
+                auto a = (__ca__ bfloat16_t *)get_imm(bank * M * K * 2);
+                auto b = (__cb__ bfloat16_t *)get_imm(bank * N * K * 2);
+                if (k >= 2 * K) wait_flag(PIPE_MTE1, PIPE_MTE2, event);
+                panel(al, x + j * M * Hidden + k, M, Hidden);
+#ifdef DSK_PACK_WEIGHT
+                panel(bl, w + k * Row + n * K, N, K);
+#else
+                panel(bl, w + n * Hidden + k, N, Hidden);
+#endif
+                set_flag(PIPE_MTE2, PIPE_MTE1, event);
+                wait_flag(PIPE_MTE2, PIPE_MTE1, event);
+                if (k >= 2 * K) wait_flag(PIPE_M, PIPE_MTE1, event);
+                load_cbuf_to_ca(a, al, 0, 0, M / 16, K / 16, M / 16, M / 16, 0);
+                load_cbuf_to_cb(b, bl, 0, 0, N / 16, K / 16, N / 16, N / 16, false);
+                if (k + 2 * K < Hidden) set_flag(PIPE_MTE1, PIPE_MTE2, event);
+                set_flag(PIPE_MTE1, PIPE_M, event);
+                wait_flag(PIPE_MTE1, PIPE_M, event);
+                mad(c, a, b, M, K, N, 0, false, false, k == 0);
+                if (k + 2 * K < Hidden) set_flag(PIPE_M, PIPE_MTE1, event);
+            }
+            pipe_barrier(PIPE_ALL);
+            set_loop3_para(uint64_t{1});
+            copy_matrix_cc_to_ub((__ubuf__ float *)get_imm(n * 4), c, 0, N, M, Row, M,
+                1, false, 0, 0, 0, 0, false, true, 0, 0, false, false, 0, false, false, false, false, false, false);
+            pipe_barrier(PIPE_ALL);
+        }
+        set_intra_block(PIPE_FIX, 0);
+        set_intra_block(PIPE_FIX, 16);
+        wait_intra_block(PIPE_S, 1);
+        wait_intra_block(PIPE_S, 17);
+#elif defined(__DAV_VEC__)
+        auto rows = (__ubuf__ float *)get_imm(0);
+        auto g = (__ubuf__ bfloat16_t *)get_imm(Weight);
+        auto y = (__ubuf__ bfloat16_t *)get_imm(Output);
+        copy_gm_to_ubuf_align_v2(g, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
+        wait_intra_block(PIPE_S, 0);
+        pipe_barrier(PIPE_ALL);
+        pool_norm<2>(rows, g, y, HalfRows / 2, HalfRows / 2, 1.e-6f);
+        pipe_barrier(PIPE_ALL);
+        const int sub = get_subblockid();
+        if (j + 1 == jobs && sub == 1) {
+            copy_ubuf_to_gm_align_v2(cache, rows + (HalfRows - 8) * Row, 0, 1, 8 * Row * 4, 0, 0, 0);
+        }
+        copy_ubuf_to_gm_align_v2(out + (j * M + sub * HalfRows) / 2 * D, y,
+            0, 1, HalfRows / 2 * D * 2, 0, 0, 0);
+        set_intra_block(PIPE_MTE3, 1);
+#endif
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+extern "C" aclError launch_prefill(void *x, void *w, void *gamma, void *cache,
+                                    void *out, int length, aclrtStream stream)
+{
+    if (length <= 0 || length > 8192 || length % M) return ACL_ERROR_INVALID_PARAM;
+    int jobs = length / M, groups = jobs < 32 ? jobs : 32;
+    dsk_cube_prefill<<<groups, nullptr, stream>>>(
+        (bfloat16_t *)x, (bfloat16_t *)w, (bfloat16_t *)gamma, (float *)cache,
+        (bfloat16_t *)out, jobs, groups);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}

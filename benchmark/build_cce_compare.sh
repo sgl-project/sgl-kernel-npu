@@ -14,6 +14,8 @@ mkdir "$out"
 cp -r "$src"/{csrc,include} "$out/"
 d="$out/csrc/cce/$op"
 sed -i -e "s/cce_launch_$op/base_launch_$op/g" \
+       -e "s/cce_launch_kda_commit/base_launch_kda_commit/g" \
+       -e "s/kda_commit_kernel/base_kda_commit_kernel/g" \
        -e "s/${op}_kernel/base_${op}_kernel/g" \
        -e "s/TORCH_LIBRARY_FRAGMENT(cce,/TORCH_LIBRARY_FRAGMENT($ns,/" \
        -e "s/TORCH_LIBRARY_IMPL(cce,/TORCH_LIBRARY_IMPL($ns,/" \

@@ -69,8 +69,10 @@ Tensor fused_kda(const Tensor &qkv, const Tensor &a, const Tensor &beta, const T
                     s.scalar_type() == state.scalar_type() && s.dim() == 5 &&
                     s.sizes().slice(1) == at::IntArrayRef({steps, heads, 128, 128}) &&
                     s.stride(0) >= steps * heads * 16384 && s.stride(1) == heads * 16384 &&
-                    s.stride(2) == 16384 && s.stride(3) == 128 && s.stride(4) == 1,
-                    "expected separate VK snapshots in state dtype");
+                    s.stride(2) == 16384 &&
+                    ((s.stride(3) == 128 && s.stride(4) == 1) ||
+                     (state.stride(2) == 1 && s.stride(3) == 1 && s.stride(4) == 128)),
+                    "expected separate VK snapshots or KV snapshots with KV state in state dtype");
     }
     for (float f : {float(scale), float(l2_eps), float(rms_eps)}) {
         TORCH_CHECK(std::isfinite(f) && f > 0, "scale and eps must be positive");
@@ -78,7 +80,7 @@ Tensor fused_kda(const Tensor &qkv, const Tensor &a, const Tensor &beta, const T
     TORCH_CHECK(std::isfinite(float(lower)) && lower <= 0, "invalid decay lower bound");
     FusedKdaConfig cfg{int(batch), int(heads), int(steps), state.scalar_type() == at::kBFloat16,
                        state.stride(2) == 1, verify, ids.scalar_type() == at::kLong,
-                       state.size(0), verify ? snapshots->size(0) : 0, qkv.stride(0), a.stride(0),
+                       verify && snapshots->stride(3) == 1, state.size(0), verify ? snapshots->size(0) : 0, qkv.stride(0), a.stride(0),
                        beta.stride(0), z.stride(0), history.stride(0), state.stride(0),
                        verify ? snapshots->stride(0) : 0, float(scale), float(lower), float(l2_eps), float(rms_eps)};
     const c10::DeviceGuard guard(qkv.device());
@@ -92,10 +94,59 @@ Tensor fused_kda(const Tensor &qkv, const Tensor &a, const Tensor &beta, const T
     TORCH_CHECK(err == ACL_SUCCESS, "CCE fused KDA launch failed: ", err);
     return out;
 }
+
+void kda_commit(const Tensor &history, const Tensor &state, const Tensor &scratch,
+                const Tensor &dst, const Tensor &src, const Tensor &last)
+{
+    TORCH_CHECK(state.device().type() == c10::DeviceType::PrivateUse1 &&
+                state.dim() == 5 && scratch.dim() == 6 && history.dim() == 4 &&
+                (state.scalar_type() == at::kBFloat16 || state.scalar_type() == at::kFloat) &&
+                scratch.scalar_type() == state.scalar_type() && history.scalar_type() == at::kBFloat16,
+                "expected BF16 history and matching BF16 or FP32 state and snapshots");
+    for (const auto *t : {&dst, &src, &last}) {
+        TORCH_CHECK(t->device() == state.device() && t->dim() == 1 && t->sizes() == dst.sizes() &&
+                    t->scalar_type() == at::kInt && t->is_contiguous() &&
+                    !history.is_alias_of(*t) && !state.is_alias_of(*t), "expected int32 [B] metadata");
+    }
+    TORCH_CHECK(history.device() == state.device() && scratch.device() == state.device() &&
+                !history.is_alias_of(state) && !history.is_alias_of(scratch) && !state.is_alias_of(scratch),
+                "commit needs independent caches on one NPU");
+    const auto layers = state.size(0), slots = state.size(1), heads = state.size(2);
+    const auto steps = scratch.size(2), batch = dst.numel();
+    TORCH_CHECK(layers > 0 && slots > 0 && heads > 0 && steps >= 1 && steps <= 8 &&
+                scratch.size(1) > 0 && heads <= INT32_MAX / 768 && layers <= INT32_MAX / heads &&
+                batch <= INT32_MAX / layers / heads, "invalid KDA commit shape");
+    TORCH_CHECK(state.size(3) == 128 && state.size(4) == 128 && scratch.size(0) == layers &&
+                scratch.sizes().slice(3) == state.sizes().slice(2) &&
+                history.sizes() == at::IntArrayRef({layers, slots, steps + 2, heads * 384}),
+                "incompatible KDA commit caches");
+    auto separated = [](const Tensor &t, int64_t width) {
+        return t.stride(1) >= width && (t.size(0) == 1 || t.stride(0) >= t.size(1) * t.stride(1));
+    };
+    TORCH_CHECK(state.stride(2) == 16384 &&
+                ((state.stride(3) == 1 && state.stride(4) == 128) ||
+                 (state.stride(3) == 128 && state.stride(4) == 1)) &&
+                scratch.strides().slice(3) == state.strides().slice(2) &&
+                scratch.stride(2) == heads * 16384 && history.stride(2) == heads * 384 &&
+                history.stride(3) == 1 && separated(state, heads * 16384) &&
+                separated(scratch, steps * heads * 16384) && separated(history, (steps + 2) * heads * 384),
+                "commit expects matching KV or VK layouts and non-overlapping cache rows");
+    if (!batch) return;
+    KdaCommitConfig cfg{int(layers), int(batch), int(heads), int(steps), int(state.element_size()),
+                        slots, scratch.size(1), history.stride(0), history.stride(1), state.stride(0),
+                        state.stride(1), scratch.stride(0), scratch.stride(1)};
+    const c10::DeviceGuard guard(state.device());
+    auto err = cce_launch_kda_commit(history.data_ptr(), state.data_ptr(), scratch.data_ptr(),
+        dst.data_ptr(), src.data_ptr(), last.data_ptr(), cfg,
+        c10_npu::getCurrentNPUStream(state.get_device()).stream());
+    TORCH_CHECK(err == ACL_SUCCESS, "CCE KDA commit failed: ", err);
+}
 }  // namespace
 
 TORCH_LIBRARY_FRAGMENT(cce, m)
 {
+    m.def("kda_commit(Tensor(a!) history, Tensor(b!) state, Tensor scratch, "
+          "Tensor dst, Tensor src, Tensor last) -> ()");
     m.def("fused_kda(Tensor qkv, Tensor a, Tensor beta, Tensor z, Tensor weight, Tensor alog, "
           "Tensor bias, Tensor gamma, Tensor(a!) history, Tensor(b!) state, Tensor ids, "
           "Tensor? accepted, Tensor(c!)? snapshots, Tensor? dest, int steps, float scale, "
@@ -104,6 +155,7 @@ TORCH_LIBRARY_FRAGMENT(cce, m)
 
 TORCH_LIBRARY_IMPL(cce, PrivateUse1, m)
 {
+    m.impl("kda_commit", &kda_commit);
     m.impl("fused_kda", &fused_kda);
 }
 #endif

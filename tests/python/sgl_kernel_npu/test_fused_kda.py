@@ -48,7 +48,13 @@ def case(batch, heads, steps, bf16, kv, lower):
     return kw, device
 
 
-def reference(kw):
+def rounded_silu(x):
+    # Evaluate in double before rounding to the FP32 accumulator. In the
+    # replay fixture one value is within 1 FP32 ulp of a BF16 midpoint.
+    return F.silu(x.double()).float()
+
+
+def reference(kw, silu=F.silu):
     steps, ids = kw["steps"], kw["indices"]
     h = kw["A_log"].numel()
     out = torch.zeros(len(ids) * steps, h, 128, dtype=torch.bfloat16)
@@ -63,7 +69,7 @@ def reference(kw):
         for s in range(steps):
             t = i * steps + s
             x = (seq[s:s + 4].float() * kw["conv_weight"].float()).sum(0)
-            q, k, v = F.silu(x).bfloat16().float().view(3, h, 128)
+            q, k, v = silu(x).bfloat16().float().view(3, h, 128)
             q = q * torch.rsqrt(q.square().sum(-1, True) + kw["l2_eps"]) * 128**-0.5
             k = k * torch.rsqrt(k.square().sum(-1, True) + kw["l2_eps"])
             a = (kw["a"][t].float() + kw["dt_bias"]).view(h, 128)
@@ -83,8 +89,8 @@ def reference(kw):
     return out
 
 
-def check(kw, device, result):
-    ref = reference(kw)
+def check(kw, device, result, silu=F.silu):
+    ref = reference(kw, silu)
     torch.testing.assert_close(result.cpu(), ref, rtol=0.015, atol=0.008)
     torch.testing.assert_close(device["conv_state"].cpu(), kw["conv_state"], rtol=0, atol=0)
     for name in ("state", "snapshots"):
@@ -139,8 +145,11 @@ def test_invalid():
         fused_kda(**{**kw, "lower_bound": 1.0})
 
 
-def test_verify_replay_refreshes_metadata():
-    kw, device = case(4, 12, 4, True, True, -5.0)
+@pytest.mark.parametrize("bf16,kv_snapshots", [(True, False), (True, True), (False, True), (False, False)])
+def test_verify_replay_refreshes_metadata(bf16, kv_snapshots):
+    kw, device = case(4, 12, 4, bf16, True, -5.0)
+    if kv_snapshots:
+        device["snapshots"] = device["snapshots"].transpose(-1, -2)
     stream = torch.npu.Stream()
     stream.wait_stream(torch.npu.current_stream())
     with torch.npu.stream(stream):
@@ -157,4 +166,25 @@ def test_verify_replay_refreshes_metadata():
                 device[key].copy_(kw[key])
             graph.replay()
             stream.synchronize()
-            check(kw, device, out)
+            check(kw, device, out, silu=F.silu if bf16 else rounded_silu)
+
+
+@pytest.mark.parametrize("bf16", [True, False])
+@pytest.mark.parametrize("steps", [1, 2, 6, 8])
+def test_kv_snapshots(bf16, steps):
+    kw, device = case(6, 12, steps, bf16, True, None)
+    if steps == 1:
+        kw.update(accepted=torch.ones(6, dtype=torch.int32),
+                  dest=torch.arange(6, dtype=torch.int32),
+                  snapshots=torch.full((8, 1, 12, 128, 128), -3., dtype=kw["state"].dtype))
+        for name in ("accepted", "dest", "snapshots"):
+            device[name] = kw[name].npu()
+    device["snapshots"] = device["snapshots"].transpose(-1, -2)
+    check(kw, device, fused_kda(**device))
+
+
+def test_reject_mixed_snapshot_layout():
+    _, device = case(2, 12, 4, True, False, None)
+    device["snapshots"] = device["snapshots"].transpose(-1, -2)
+    with pytest.raises(RuntimeError, match="snapshots"):
+        fused_kda(**device)

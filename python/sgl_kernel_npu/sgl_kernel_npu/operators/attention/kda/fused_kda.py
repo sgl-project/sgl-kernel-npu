@@ -48,7 +48,10 @@ def fused_kda(
 
     Decode updates selected state and BF16 conv_state [slots,3,3*H*128].
     For dense verify, supply accepted and dest (int32 [B]) plus separate
-    snapshots [scratch,S,H,V,K] in state dtype. History has S+2 rows and
+    snapshots [scratch,S,H,V,K] in state dtype. VK-contiguous snapshots
+    work with either state layout. With a KV state, snapshots may also be a
+    transpose(-1,-2) view of contiguous [scratch,S,H,K,V] storage to avoid
+    converting the checkpoint. History has S+2 rows and
     shifts from max(accepted-1,0). Verify updates history and snapshots
     but never overwrites checkpoint state. Use unique valid indices and
     destinations. Negative indices are padding, negative dest skips stores.
@@ -62,3 +65,17 @@ def fused_kda(
         conv_state, state, indices, accepted, snapshots, dest, steps,
         scale, 0.0 if lower_bound is None else lower_bound, l2_eps, rms_eps,
     )
+
+
+def commit_kda(conv_state, state, snapshots, indices, source, last_steps):
+    """Commit accepted dense KDA steps and roll back the convolution window.
+
+    Pass all layers together. History [L,pool,S+2,3*H*128], state
+    [L,pool,H,V,K] and snapshots [L,scratch,S,H,V,K] use the same
+    convention as fused_kda. State and snapshots must have matching
+    physical KV or VK layout. All three metadata tensors are int32 [B].
+    indices identifies unique writable slots, source identifies scratch
+    slots, and last_steps is the zero-based last accepted token. Invalid
+    metadata skips the request. This operation does not copy tracking slots.
+    """
+    torch.ops.cce.kda_commit(conv_state, state, snapshots, indices, source, last_steps)
