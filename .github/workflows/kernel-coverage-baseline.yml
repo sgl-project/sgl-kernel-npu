@@ -178,15 +178,15 @@ jobs:
           minimum = int(os.environ.get("MIN_COVERAGE_CASES", "150"))
           cases = report["test_files_with_coverage"]
           print(
-              f"用例目录数: {cases}, 数据文件数: {report['data_files']}, "
-              f"失败用例: {len(report['failed_test_files'])}"
+              f"test files with coverage: {cases}, data files: {report['data_files']}, "
+              f"failed test files: {len(report['failed_test_files'])}"
           )
           if cases < minimum:
-              print(f"::error::覆盖率用例数 {cases} 低于阈值 {minimum}，不发布基线")
+              print(f"::error::only {cases} test files produced coverage, below the minimum {minimum}; baseline not published")
               sys.exit(1)
           xml = output / "coverage.xml"
           if not xml.is_file() or xml.stat().st_size == 0:
-              print("::error::coverage.xml 缺失或为空，不发布基线")
+              print("::error::coverage.xml is missing or empty; baseline not published")
               sys.exit(1)
           PY
       - name: Build test case map
@@ -211,13 +211,13 @@ jobs:
 
           path = pathlib.Path("coverage-out/test_case_map.json")
           if not path.is_file() or path.stat().st_size == 0:
-              print("::error::test_case_map.json 缺失或为空，不发布基线")
+              print("::error::test_case_map.json is missing or empty; baseline not published")
               sys.exit(1)
 
           test_case_map = json.loads(path.read_text(encoding="utf-8"))
           minimum = int(os.environ.get("MIN_COVERAGE_CASES", "150"))
           if len(test_case_map) < minimum:
-              print(f"::error::map 用例数 {len(test_case_map)} 低于阈值 {minimum}，不发布基线")
+              print(f"::error::map holds {len(test_case_map)} test cases, below the minimum {minimum}; baseline not published")
               sys.exit(1)
 
           prefixed = sorted(
@@ -230,8 +230,8 @@ jobs:
           )
           if prefixed:
               print(
-                  "::error::map 文件路径残留 sgl_kernel_npu/ 前缀"
-                  f"（覆盖率应采集已安装 wheel 而非仓库源码）: {prefixed[:5]}"
+                  "::error::map paths still carry the sgl_kernel_npu/ prefix "
+                  f"(coverage must come from the installed wheel, not the repo sources): {prefixed[:5]}"
               )
               sys.exit(1)
 
@@ -239,18 +239,18 @@ jobs:
           maximum_empty = int(os.environ.get("MAX_EMPTY_CASES", "60"))
           if len(empty) > maximum_empty:
               print(
-                  f"::error::map 中无覆盖文件的用例 {len(empty)} 个，超过上限 {maximum_empty}"
-                  "（采集范围可能失效），不发布基线"
+                  f"::error::{len(empty)} test cases in the map have no covered files, above the limit {maximum_empty} "
+                  "(the collection scope may be broken); baseline not published"
               )
               sys.exit(1)
           if empty:
               print(
-                  f"::warning::map 中有 {len(empty)} 个用例无覆盖文件"
-                  f"（门禁仍会运行它们，推荐阶段需按 always-run 处理）: {empty[:5]}"
+                  f"::warning::{len(empty)} test cases in the map have no covered files "
+                  f"(the gate still runs them, so the recommend stage must treat them as always-run): {empty[:5]}"
               )
 
           lines = sum(entry.get("line_count", 0) for entry in test_case_map.values())
-          print(f"map 用例数: {len(test_case_map)}, 覆盖行合计: {lines}")
+          print(f"map test cases: {len(test_case_map)}, covered lines: {lines}")
           PY
       - name: Package baseline
         run: tar -czf coverage.tar.gz coverage-out covstub
@@ -276,7 +276,7 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::未配置 OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION，本次只产出 Actions artifact"
+            echo "::notice::OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION are not configured; this run only produces Actions artifacts"
           fi
       - name: Publish baseline to OBS
         # During the gray period the baseline is written to OBS only on schedule or manual

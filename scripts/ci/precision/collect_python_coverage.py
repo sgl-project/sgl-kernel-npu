@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-# scripts/ci/precision/collect_python_coverage.py -> 仓库根
+# scripts/ci/precision/collect_python_coverage.py -> repository root
 ROOT = Path(__file__).resolve().parents[3]
 TEST_ROOTS = ("tests/python/operators", "tests/python/framework")
 # Measure the installed package only. Framework UT deliberately loads checkout
@@ -36,17 +36,17 @@ SOURCE_INCLUDE = ",".join(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", default="coverage-out", help="覆盖率输出目录")
+    parser.add_argument("--output-dir", default="coverage-out", help="directory for the coverage output")
     parser.add_argument(
         "--merge-only",
         action="store_true",
-        help="跳过采集，只合并已有的 per-file 覆盖率数据",
+        help="skip collection and only merge the existing per-file coverage data",
     )
     return parser.parse_args()
 
 
 def quarantine_entries() -> set[str]:
-    """与 scripts/run_kernel_tests.sh 的 KERNEL_TEST_SKIP 语义保持一致。"""
+    """Kept in sync with the KERNEL_TEST_SKIP semantics of scripts/run_kernel_tests.sh."""
     entries = set()
     for line in os.environ.get("KERNEL_TEST_SKIP", "").splitlines():
         entry = line.split("#", 1)[0].strip()
@@ -120,7 +120,7 @@ def collect(output_dir: Path) -> dict:
 def merge(output_dir: Path) -> int:
     data_files = sorted(output_dir.glob("tests/**/covdata/coverage*"))
     if not data_files:
-        print("::error::未找到任何覆盖率数据文件")
+        print("::error::no coverage data files were found")
         return 1
 
     run_log_path = output_dir / "run_log.json"
