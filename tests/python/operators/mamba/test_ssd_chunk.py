@@ -305,22 +305,18 @@ def test_chunk_state_fwd(dims_key, K):
 )
 def test_chunk_state_fwd_multichunk(dims_key, K):
     """A request spanning multiple chunks."""
-    if get_skip_acc_check():
-        pytest.skip("accuracy checks disabled")
     from sgl_kernel_npu.operators.mamba import ssd_chunk_state_fwd
 
-    impl, impl_ref = get_test_impls()
-    require_distinct_impls(ssd_chunk_state_fwd, impl, impl_ref)
     case = make_case(dims_key, [K - 1, 3 * K + 5], K, seed=2)
     keys = ("B", "x", "dt", "dA_cumsum", "seq_idx")
-    expected = ssd_chunk_state_fwd(**clone_case(case, keys), impl=impl_ref)
-    executor = make_executor(
-        ssd_chunk_state_fwd, kwargs=clone_case(case, keys), impl=impl
+    check_accuracy(
+        ssd_chunk_state_fwd,
+        kwargs=clone_case(case, keys),
+        standard=IMPL_STANDARD,
     )
-    actual = executor()
-    assert_accuracy(actual, expected, standard=IMPL_STANDARD)
 
 
+@pytest.mark.extra_checks
 def test_chunk_state_fwd_interleaved_projection():
     if get_skip_acc_check():
         pytest.skip("accuracy checks disabled")
@@ -413,7 +409,7 @@ def test_chunk_state_varlen(dims_key, K, with_init):
     "flags",
     [
         pytest.param("plain", id="plain"),
-        pytest.param("dz", id="dz"),
+        pytest.param("dz", id="dz", marks=pytest.mark.extra_checks),
         pytest.param("packed_init", id="packed-init"),
     ],
 )
@@ -481,6 +477,7 @@ def _rms_ratio(actual, expected):
     ).item()
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "dims_key,K,lens,with_init",
     [
@@ -582,6 +579,7 @@ def test_chain_vs_token_recurrence(dims_key, K, lens, with_init):
         assert rms_track < 5e-2, f"tracking-point RMS ratio {rms_track}"
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "warm,strided_metadata",
     [
@@ -650,6 +648,7 @@ def test_packed_scan_with_padded_output(warm, strided_metadata):
         assert torch.equal(backing[..., 32:], torch.full_like(backing[..., 32:], -99))
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "empty_request",
     [
@@ -703,6 +702,7 @@ def test_warm_packed_scan_uses_seq_idx_with_gap(empty_request):
         torch.testing.assert_close(out, expected, atol=0, rtol=0)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "warm,dstate",
     [
@@ -746,6 +746,7 @@ def test_packed_scan_request_start_and_state_tiles(warm, dstate):
         torch.testing.assert_close(out, expected, atol=0, rtol=0)
 
 
+@pytest.mark.extra_checks
 def test_cold_packed_scan_full_chunk_and_tail():
     if get_skip_acc_check():
         pytest.skip("accuracy checks disabled")
@@ -780,6 +781,7 @@ def test_cold_packed_scan_full_chunk_and_tail():
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "strided_inputs",
     [
@@ -868,6 +870,7 @@ def test_chunk_state_output_contract(states_in_fp32):
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "residual",
     [
@@ -938,6 +941,7 @@ def test_dense_warm_scan_uses_chunk_entry_states(residual):
         assert torch.all(storage[..., width:] == -1)
 
 
+@pytest.mark.extra_checks
 def test_chunk_metadata_rejected_before_dispatch():
     from sgl_kernel_npu.operators.mamba import ssd_chunk_scan_fwd, ssd_chunk_state_fwd
 
@@ -1001,6 +1005,7 @@ def test_chunk_metadata_rejected_before_dispatch():
         )
 
 
+@pytest.mark.extra_checks
 def test_native_strided_destinations():
     if get_skip_acc_check():
         pytest.skip("accuracy checks disabled")
