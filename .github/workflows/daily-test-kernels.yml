@@ -71,7 +71,11 @@ jobs:
       - name: Set up Triton-Ascend and kernel test dependencies
         run: bash scripts/prepare_kernel_tests.sh
 
-      - name: Build and install DeepInfer and TileLang (Ascend 950)
+      - name: Install TileLang (Ascend 950 / arch35)
+        if: ${{ matrix.npu_hardware == '950' }}
+        run: bash scripts/install_tilelang.sh 0.1.16
+
+      - name: Build and install DeepInfer wheels (Ascend 950)
         if: ${{ matrix.npu_hardware == '950' }}
         run: bash scripts/install_deepinfer.sh
 
