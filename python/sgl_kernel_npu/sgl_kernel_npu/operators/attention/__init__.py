@@ -73,9 +73,9 @@ from .qsa_sort_count_groups import qsa_sort_count_groups
 from .qsa_sparse_attention import qsa_sparse_attention
 from .quant_flash_attn import quant_flash_attn
 from .quant_flash_attn_metadata import quant_flash_attn_metadata
-from .quant_sparse_flash_mla import (
+from .quant_sparse_flash_mla import quant_sparse_flash_mla
+from .quant_sparse_flash_mla_metadata import (
     get_quant_sparse_flash_mla_metadata_size,
-    quant_sparse_flash_mla,
     quant_sparse_flash_mla_metadata,
 )
 from .rain_fusion_attention import rain_fusion_attention, rainfusionattention

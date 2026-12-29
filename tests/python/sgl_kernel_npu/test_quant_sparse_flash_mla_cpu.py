@@ -77,6 +77,7 @@ def bindings(cann920, monkeypatch):
         )
         yield (
             load("attention.quant_sparse_flash_mla"),
+            load("attention.quant_sparse_flash_mla_metadata"),
             load("attention.sparse_flash_mla_metadata"),
             ops,
         )
@@ -88,11 +89,12 @@ def bindings(cann920, monkeypatch):
 
 @pytest.mark.parametrize("cores, size", [((24, 48), 1024), ((64, 128), 2048)])
 def test_cann920_paired_dispatch(bindings, monkeypatch, cores, size):
-    wrapper, sizing, ops = bindings
+    wrapper, metadata, sizing, ops = bindings
     monkeypatch.setattr(sizing, "_get_available_core_counts", lambda device: cores)
     assert wrapper.detect_cann_version() == "9.2.0"
-    assert wrapper.get_quant_sparse_flash_mla_metadata_size() == size
-    plan = wrapper.quant_sparse_flash_mla_metadata(batch_size=2)
+    assert metadata._bindings is wrapper._bindings
+    assert metadata.get_quant_sparse_flash_mla_metadata_size() == size
+    plan = metadata.quant_sparse_flash_mla_metadata(batch_size=2)
     ops.quant_sparse_flash_mla_metadata.assert_called_once_with(
         quant_mode=1, batch_size=2
     )
@@ -103,7 +105,7 @@ def test_cann920_paired_dispatch(bindings, monkeypatch, cores, size):
 
 
 def test_cann920_system_pair_uses_its_own_metadata_size(bindings, monkeypatch):
-    wrapper, sizing, ops = bindings
+    wrapper, metadata, sizing, ops = bindings
     del ops.quant_sparse_flash_mla, ops.quant_sparse_flash_mla_metadata
     native = SimpleNamespace(**{name: Mock() for name in OPS}, QSMLA_METADATA_SIZE=1024)
     monkeypatch.setitem(
@@ -112,8 +114,8 @@ def test_cann920_system_pair_uses_its_own_metadata_size(bindings, monkeypatch):
         native,
     )
     monkeypatch.setattr(sizing, "_get_available_core_counts", lambda device: (64, 128))
-    assert wrapper.get_quant_sparse_flash_mla_metadata_size() == 1024
-    plan = wrapper.quant_sparse_flash_mla_metadata(batch_size=2)
+    assert metadata.get_quant_sparse_flash_mla_metadata_size() == 1024
+    plan = metadata.quant_sparse_flash_mla_metadata(batch_size=2)
     native.quant_sparse_flash_mla_metadata.assert_called_once_with(
         quant_mode=1, batch_size=2
     )
@@ -124,17 +126,17 @@ def test_cann920_system_pair_uses_its_own_metadata_size(bindings, monkeypatch):
 
 
 def test_cann920_incomplete_wheel(bindings):
-    wrapper, _, ops = bindings
+    _, metadata, _, ops = bindings
     del ops.quant_sparse_flash_mla_metadata
     with pytest.raises(RuntimeError, match=r"9\.2\.0.*quant_sparse_flash_mla_metadata"):
-        wrapper.get_quant_sparse_flash_mla_metadata_size()
+        metadata.get_quant_sparse_flash_mla_metadata_size()
     ops.quant_sparse_flash_mla.assert_not_called()
 
 
 def test_reference_paged_hif8_attention(bindings):
     """Exact HiF8 bytes exercise scale direction, page order and live rows."""
     torch = pytest.importorskip("torch")
-    wrapper, _, ops = bindings
+    wrapper, metadata, _, ops = bindings
     common = dict(
         cu_seqlens_q=torch.tensor([0, 3], dtype=torch.int32),
         seqused_q=torch.tensor([2], dtype=torch.int32),
@@ -143,7 +145,7 @@ def test_reference_paged_hif8_attention(bindings):
         layout_q="TND",
         layout_kv="PA_BBND",
     )
-    plan = wrapper.quant_sparse_flash_mla_metadata(
+    plan = metadata.quant_sparse_flash_mla_metadata(
         num_heads_q=1,
         num_heads_kv=1,
         head_dim=512,
