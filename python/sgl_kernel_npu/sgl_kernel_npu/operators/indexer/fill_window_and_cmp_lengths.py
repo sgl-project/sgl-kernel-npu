@@ -63,8 +63,8 @@ def fill_window_and_cmp_lengths(
     """Fill DeepSeek V4.1 prefill metadata in place on Ascend 950.
 
     Args:
-        positions: Integer [T] zero-based positions.
-        win_indices: Contiguous int32 [T, 1, W] window indices padded with -1.
+        positions: Int32 or int64 [T] zero-based positions. Negative means empty.
+        win_indices: Contiguous int32 [T, 1, W], 1 <= W <= 1024, padded with -1.
         win_lengths: Contiguous int32 [T, 1] window lengths.
         index_topk: Nonnegative upper bound for compressed lengths.
         live_mask: Optional bool [T]. Inactive rows have zero lengths.

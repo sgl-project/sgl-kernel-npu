@@ -8,11 +8,8 @@ import triton.language as tl
 
 FP8_BLOCK_SIZE = 32
 
-# E8M0 exponent zero represents 2**-127.
-_E8M0_ZERO = 2.0**-127
 
-
-@triton.jit
+@triton.jit(do_not_specialize=["num_embed", "ids_c", "ids_s0", "ids_s1"])
 def _engram_offload_dequant_kernel(
     staging_ptr,
     scale_ptr,
@@ -24,14 +21,12 @@ def _engram_offload_dequant_kernel(
     ids_s1,
     DIM: tl.constexpr,
     BLK: tl.constexpr,
-    E8M0_ZERO: tl.constexpr,
+    TILE: tl.constexpr,
 ):
-    """Dequantize one gathered row per program: e4m3 codes times the row's
-    e8m0 block scales, written bf16. ``staging`` holds ``entry_bytes == DIM``
-    packed codes at ``row * DIM`` (A5 gathers codes only; scales are
-    device-resident)."""
-    row = tl.program_id(0).to(tl.int64)
-    offs = tl.arange(0, DIM)
+    """Decode a tile of gathered codes using the logical ID's scale row."""
+    pid = tl.program_id(0).to(tl.int64)
+    row = pid // (DIM // TILE)
+    offs = (pid % (DIM // TILE)) * TILE + tl.arange(0, TILE)
     vals = tl.load(
         staging_ptr.to(tl.pointer_type(tl.float8e4nv)) + row * DIM + offs
     ).to(tl.float32)
@@ -44,8 +39,9 @@ def _engram_offload_dequant_kernel(
         + tl.where(safe, idx, 0) * (DIM // BLK)
         + offs // BLK
     ).to(tl.int32)
-    scale = (exps << 23).to(tl.float32, bitcast=True)
-    scale = tl.where(exps == 0, E8M0_ZERO, scale)
+    # For e=0, multiply by 0.5 * 2**-126 to avoid a subnormal scale operand.
+    scale = (tl.maximum(exps, 1) << 23).to(tl.float32, bitcast=True)
+    vals = tl.where(exps == 0, vals * 0.5, vals)
     out = tl.where(safe, vals * scale, 0.0).to(tl.bfloat16)
     tl.store(out_ptr + row * DIM + offs, out)
 
@@ -60,12 +56,14 @@ def engram_offload_dequant(
 ) -> None:
     """Dequantize ``staging`` (uint8 [num_ids * DIM], one gathered code row
     per id) with ``scale`` (uint8 [num_embed, DIM // BLK] e8m0 rows) into ``out``
-    (bf16 [T, C, DIM]). One program per row."""
+    (bf16 [T, C, DIM])."""
     num_rows = ids.numel()
     if num_rows == 0:
         return
     dim = out.shape[-1]
-    _engram_offload_dequant_kernel[(num_rows,)](
+    # Both widths are powers of two, so each tile covers whole scale groups.
+    tile = min(dim, 512)
+    _engram_offload_dequant_kernel[(num_rows * (dim // tile),)](
         staging,
         scale,
         ids,
@@ -76,6 +74,6 @@ def engram_offload_dequant(
         ids.stride(-1),
         DIM=dim,
         BLK=FP8_BLOCK_SIZE,
-        E8M0_ZERO=_E8M0_ZERO,
+        TILE=tile,
         num_warps=4,
     )

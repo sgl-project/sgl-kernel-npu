@@ -3,6 +3,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.common import require_test_impl
 from tests.python.utils.performance import check_performance
 
 # DeepSeek V4.1 offload reads a strided layer slice.
@@ -37,7 +38,6 @@ def test_engram_offload_encode(tokens, cols, mapped):
     check_performance(executor, enable_perf=(tokens, cols) in perf_shape and mapped)
 
 
-@pytest.mark.extra_checks
 def test_owner_bounds():
     from sgl_kernel_npu.operators.embedding import engram_offload_encode
 
@@ -46,6 +46,46 @@ def test_owner_bounds():
     check_accuracy(
         engram_offload_encode, kwargs=kwargs, mutable_kwargs=("out", "count_ptr")
     )
+
+
+@pytest.mark.extra_checks
+def test_encode_graph_replay(impl_pair):
+    from sgl_kernel_npu.operators.embedding import engram_offload_encode
+
+    impl, _ = impl_pair
+    require_test_impl(engram_offload_encode, impl)
+    if impl == "torch_native":
+        pytest.skip("Replay checks the fused implementation")
+    kwargs = generate_data(129, 8, True)
+    engram_offload_encode(**kwargs, impl=impl)
+    torch.npu.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        engram_offload_encode(**kwargs, impl=impl)
+    for offset in (1009, 3027):
+        ref = generate_data(129, 8, True)
+        ref["ids"].add_(offset).remainder_(4036)
+        ref["owners"].add_(1)
+        kwargs["ids"].copy_(ref["ids"])
+        kwargs["owners"].copy_(ref["owners"])
+        kwargs["count_ptr"].fill_(-1)
+        kwargs["out"].fill_(-99)
+        graph.replay()
+        torch.npu.synchronize()
+        engram_offload_encode(**ref, impl="torch_native")
+        # Compare the entire allocation, including the untouched tail.
+        for name in ("out", "count_ptr"):
+            torch.testing.assert_close(kwargs[name], ref[name], atol=0, rtol=0)
+
+
+@pytest.mark.extra_checks
+def test_insufficient_capacity():
+    from sgl_kernel_npu.operators.embedding import engram_offload_encode
+
+    kwargs = generate_data(2, 8, False)
+    kwargs["out"] = kwargs["out"][:15]
+    with pytest.raises(ValueError, match="capacity"):
+        engram_offload_encode(**kwargs)
 
 
 @pytest.mark.extra_checks

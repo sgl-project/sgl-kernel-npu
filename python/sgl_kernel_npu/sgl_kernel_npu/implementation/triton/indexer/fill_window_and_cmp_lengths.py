@@ -9,7 +9,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["num_rows", "index_topk"])
 def _fill_window_and_cmp_lengths_npu_kernel(
     pos_ptr,
     live_ptr,
@@ -132,8 +132,10 @@ def fill_window_and_cmp_lengths(
     raw_c1 = unclamped[1] if (emit_unclamped and write_c1) else dummy
     raw_c2 = unclamped[2] if (emit_unclamped and write_c2) else dummy
 
-    block_r = 8 if t <= 128 else 32
     topk_pad = max(16, triton.next_power_of_2(topk))
+    # Bound the 2-D temporaries by the 32 x 128 production tile, including
+    # padding for non-power-of-two windows. The public API limits W to 1024.
+    block_r = min(8 if t <= 128 else 32, 4096 // topk_pad)
     _fill_window_and_cmp_lengths_npu_kernel[(triton.cdiv(t, block_r),)](
         pos_1d,
         live_1d if live_1d is not None else dummy,
