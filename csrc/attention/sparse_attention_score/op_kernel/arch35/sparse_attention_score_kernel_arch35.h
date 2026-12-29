@@ -87,9 +87,13 @@ public:
 
 #ifdef __DAV_CUBE__
         coreIdx = AscendC::GetBlockIdx();
-        gIdentityIdx.SetValue(0, 0);
-        for (uint32_t i = 1; i < topK_; i++) {
-            gIdentityIdx.SetValue(i, 0);
+        if (coreIdx == 0) {
+            gIdentityIdx.SetValue(0, 0);
+            for (uint32_t i = 1; i < topK_; i++) {
+                gIdentityIdx.SetValue(i, 0);
+            }
+            AscendC::DataCacheCleanAndInvalid<int32_t, AscendC::CacheLine::ENTIRE_DATA_CACHE,
+                                              AscendC::DcciDst::CACHELINE_OUT>(gIdentityIdx);
         }
 #endif
         AscendC::SyncAll<false>();

@@ -150,6 +150,10 @@ private:
 
         if (task_id == this->batch_size - 1) {
             values_gm.SetValue(0, num_new_pages_sum);
+            __asm__ __volatile__("");
+            AscendC::DataCacheCleanAndInvalid<int64_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
+                                              AscendC::DcciDst::CACHELINE_OUT>(this->values_gm);
+            __asm__ __volatile__("");
         }
         out_indices_que.EnQue(out_indices_ub);
         this->input_que.FreeTensor(pre_lens_ub);
