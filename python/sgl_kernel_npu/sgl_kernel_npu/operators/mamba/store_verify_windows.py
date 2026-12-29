@@ -2,7 +2,6 @@
 
 import torch
 
-from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 OP = "mamba.store_verify_windows"
@@ -20,6 +19,10 @@ def _has_disjoint_windows(cache, window_size):
             return False
         span += (size - 1) * stride
     return True
+
+
+def _valid_mask_shape(valid, rows, width):
+    return valid.shape in ((rows, width), (rows * width,))
 
 
 def can_use_store_verify_windows(source, valid, cache, width, destinations) -> bool:
@@ -45,7 +48,7 @@ def can_use_store_verify_windows(source, valid, cache, width, destinations) -> b
         or not _has_disjoint_windows(cache, channels * state)
         or valid.dtype != torch.bool
         or valid.device != source.device
-        or valid.numel() != rows * width
+        or not _valid_mask_shape(valid, rows, width)
         or not valid.is_contiguous()
         or (destinations is None and cache.shape[0] < rows)
         or (
@@ -60,15 +63,14 @@ def can_use_store_verify_windows(source, valid, cache, width, destinations) -> b
     )
 
 
-@register_impl(OP, "auto", supported_generations={Generation.ARCH22, Generation.ARCH35})
-@register_impl(
-    OP, "triton", supported_generations={Generation.ARCH22, Generation.ARCH35}
-)
+@register_impl(OP, "auto")
+@register_impl(OP, "triton")
 def _triton_impl(source, valid, cache, width, destinations, *, skip_slot_zero=False):
     global _triton_fn
     if not can_use_store_verify_windows(source, valid, cache, width, destinations):
         raise ValueError(
-            "Expected source [R,C,S+W] and non-overlapping scratch [slots,steps,C,S]"
+            "Expected source [R,C,S+W], valid [R,W] or [R*W], "
+            "and non-overlapping scratch [slots,steps,C,S]"
         )
     if _triton_fn is None:
         from ...implementation.triton.mamba.store_verify_windows import (
@@ -81,13 +83,13 @@ def _triton_impl(source, valid, cache, width, destinations, *, skip_slot_zero=Fa
     )
 
 
-@register_impl(
-    OP, "torch_native", supported_generations={Generation.ARCH22, Generation.ARCH35}
-)
+@register_impl(OP, "torch_native")
 def _torch_native_impl(
     source, valid, cache, width, destinations, *, skip_slot_zero=False
 ):
     global _torch_native_fn
+    if not _valid_mask_shape(valid, source.shape[0], width):
+        raise ValueError("Expected valid [R,W] or [R*W]")
     if _torch_native_fn is None:
         from ...implementation.torch_native.mamba.store_verify_windows import (
             store_verify_windows,
@@ -105,7 +107,7 @@ def store_verify_windows(
 ):
     """Store four PLE verify windows in place. By default, use Triton.
 
-    Read BF16 source [R, C, 13] and a boolean mask of 4R elements. Write
+    Read BF16 source [R, C, 13] and a boolean mask [R, 4] or [4 * R]. Write
     BF16 or FP32 cache [slots, steps, C, 9] at the first four steps.
     width must be 4. destinations is None or an int32/int64 vector of R
     distinct in-range cache slots. With skip_slot_zero=True, explicit zero

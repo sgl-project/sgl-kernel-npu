@@ -34,7 +34,7 @@ def _store_ple_verify_windows(
     BLOCK: tl.constexpr,
     LOAD: tl.constexpr,
     OUTPUT: tl.constexpr,
-    TASKS: tl.constexpr,
+    TASKS,
     GRID: tl.constexpr,
 ):
     # Reuse the NPU packed-convolution channel tile: DMA a contiguous strip
