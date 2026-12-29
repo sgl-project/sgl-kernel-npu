@@ -79,22 +79,9 @@ def _fused_sigmoid_gating_delta_rule_update_decode_kernel(
             i_hv = i_nhv * BHV + i_bhv
             i_h = i_hv // (HV // H)
 
-            # Gating: compute once per (sequence, value-head).
             b_A_log = tl.load(A_log + i_hv).to(tl.float32)
-            b_a = tl.load(a + bos * HV + i_hv).to(tl.float32)
             b_dt_bias = tl.load(dt_bias + i_hv).to(tl.float32)
-            b_b = tl.load(b + bos * HV + i_hv).to(tl.float32)
-
-            x = b_a + b_dt_bias
-            beta_x = softplus_beta * x
-            softplus_x = tl.where(
-                beta_x <= softplus_threshold,
-                (1.0 / softplus_beta) * tl.log(1.0 + tl.exp(beta_x)),
-                x,
-            )
-            b_g = -tl.exp(b_A_log) * softplus_x
-            b_decay = tl.exp(b_g)
-            b_beta = 1.0 / (1.0 + tl.exp(-b_b))
+            neg_A = -tl.exp(b_A_log)
 
             # q/k are shared across the value dimension; set pointers once.
             p_q = q + (bos * H + i_h) * K + o_k
@@ -108,53 +95,69 @@ def _fused_sigmoid_gating_delta_rule_update_decode_kernel(
                 p_v = v + (bos * HV + i_hv) * V + o_v
                 p_o = o + (bos * HV + i_hv) * V + o_v
 
-                if USE_INITIAL_STATE:
-                    idx = tl.load(h0_indices + i_n)
-                    p_h0 = (
-                        h0_source
-                        + idx * HV * K * V
-                        + i_hv * K * V
-                        + o_v[:, None] * K
-                        + o_k[None, :]
-                    )
-
-                for i in tl.range(0, t_len):
-                    b_q = tl.load(p_q + i * H * K, mask=mask_k).to(tl.float32)
-                    b_k = tl.load(p_k + i * H * K, mask=mask_k).to(tl.float32)
-                    b_v = tl.load(p_v + i * HV * V, mask=mask_v).to(tl.float32)
-
+                if t_len > 0:
+                    b_h = tl.zeros([BV, BK], dtype=tl.float32)
                     if USE_INITIAL_STATE:
+                        idx = tl.load(h0_indices + i_n).to(tl.int64)
+                        p_h0 = (
+                            h0_source
+                            + idx * HV * K * V
+                            + i_hv * K * V
+                            + o_v[:, None] * K
+                            + o_k[None, :]
+                        )
                         if idx >= 0:
-                            b_h = tl.load(p_h0 + i * HV * K * V, mask=mask_h).to(
-                                tl.float32
-                            )
-                        else:
-                            b_h = tl.zeros([BV, BK], dtype=tl.float32)
-                    else:
-                        b_h = tl.zeros([BV, BK], dtype=tl.float32)
+                            b_h = tl.load(p_h0, mask=mask_h, other=0.0).to(tl.float32)
 
-                    if USE_QK_L2NORM_IN_KERNEL:
-                        b_q = b_q / (tl.sqrt(tl.sum(b_q * b_q)) + 1e-6)
-                        b_k = b_k / (tl.sqrt(tl.sum(b_k * b_k)) + 1e-6)
+                    for i in tl.range(0, t_len):
+                        b_a = tl.load(a + (bos + i) * HV + i_hv).to(tl.float32)
+                        b_b = tl.load(b + (bos + i) * HV + i_hv).to(tl.float32)
+                        x = b_a + b_dt_bias
+                        beta_x = softplus_beta * x
+                        softplus_x = tl.where(
+                            beta_x <= softplus_threshold,
+                            (1.0 / softplus_beta) * tl.log(1.0 + tl.exp(beta_x)),
+                            x,
+                        )
+                        b_decay = tl.exp(neg_A * softplus_x)
+                        b_beta = 1.0 / (1.0 + tl.exp(-b_b))
 
-                    b_q = b_q * scale
+                        b_q = tl.load(p_q + i * H * K, mask=mask_k, other=0.0).to(
+                            tl.float32
+                        )
+                        b_k = tl.load(p_k + i * H * K, mask=mask_k, other=0.0).to(
+                            tl.float32
+                        )
+                        b_v = tl.load(p_v + i * HV * V, mask=mask_v, other=0.0).to(
+                            tl.float32
+                        )
 
-                    # Recurrent delta rule update. b_h is [BV, BK] (V row, K col).
-                    b_h *= b_decay
-                    b_v -= tl.sum(b_h * b_k[None, :], 1)
-                    b_v *= b_beta
-                    b_h += b_k[None, :] * b_v[:, None]
-                    b_o = tl.sum(b_h * b_q[None, :], 1)
+                        if USE_QK_L2NORM_IN_KERNEL:
+                            b_q = b_q / (tl.sqrt(tl.sum(b_q * b_q)) + 1e-6)
+                            b_k = b_k / (tl.sqrt(tl.sum(b_k * b_k)) + 1e-6)
+
+                        b_q = b_q * scale
+
+                        # Recurrent delta rule update. b_h is [BV, BK] (V row, K col).
+                        b_h *= b_decay
+                        b_v -= tl.sum(b_h * b_k[None, :], 1)
+                        b_v *= b_beta
+                        b_h += b_k[None, :] * b_v[:, None]
+                        b_o = tl.sum(b_h * b_q[None, :], 1)
+
+                        tl.store(
+                            p_o + i * HV * V,
+                            b_o.to(o.dtype.element_ty),
+                            mask=mask_v,
+                        )
 
                     if USE_INITIAL_STATE:
                         if idx >= 0:
                             tl.store(
-                                p_h0 + i * HV * K * V,
+                                p_h0,
                                 b_h.to(h0_source.dtype.element_ty),
                                 mask=mask_h,
                             )
-
-                    tl.store(p_o + i * HV * V, b_o.to(o.dtype.element_ty), mask=mask_v)
 
 
 def fused_sigmoid_gating_delta_rule_update_decode_npu(

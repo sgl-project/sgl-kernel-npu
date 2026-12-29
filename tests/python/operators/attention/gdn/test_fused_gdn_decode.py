@@ -92,3 +92,45 @@ def test_fused_gdn_decode(shape, varlen, normalize, dtype):
         warmup=warmup,
         active=active,
     )
+
+
+def test_fused_gdn_decode_varlen_unbalanced_cu_seqlens_preserves_adjacent_slots():
+    """Unbalanced cu_seqlens with T == N must not overwrite adjacent state slots."""
+    from sgl_kernel_npu.operators.attention.gdn import fused_gdn_decode
+
+    impl, _ = get_test_impls()
+    require_test_impl(fused_gdn_decode, impl)
+
+    torch.manual_seed(700)
+    heads, value_heads, dim = 4, 8, 64
+    q = torch.randn(1, 2, heads, dim, dtype=torch.float32)
+    k = torch.randn_like(q)
+    v = torch.randn(1, 2, value_heads, dim, dtype=torch.float32)
+    a = torch.randn(2, value_heads, dtype=torch.float32)
+    b = torch.randn_like(a)
+    A_log = torch.randn(value_heads, dtype=torch.float32)
+    bias = torch.randn(value_heads, dtype=torch.float32)
+    state = torch.randn(3, value_heads, dim, dim, dtype=torch.float32)
+    sentinel_slot0 = state[0].clone()
+    sentinel_slot2 = state[2].clone()
+    indices = torch.tensor([0, 1], dtype=torch.int32)
+    offsets = torch.tensor([0, 0, 2], dtype=torch.int32)
+
+    fused_gdn_decode(
+        A_log,
+        a,
+        bias,
+        1.0,
+        20.0,
+        q,
+        k,
+        v,
+        b,
+        state,
+        indices,
+        impl=impl,
+        use_qk_l2norm_in_kernel=True,
+        cu_seqlens=offsets,
+    )
+    torch.testing.assert_close(state[0], sentinel_slot0, atol=0, rtol=0)
+    torch.testing.assert_close(state[2], sentinel_slot2, atol=0, rtol=0)
