@@ -82,7 +82,7 @@ def bindings(cann920, monkeypatch):
         )
     finally:
         for name in list(sys.modules):
-            if name.startswith(package + ".operators."):
+            if name.startswith((package + ".operators.", package + ".implementation")):
                 sys.modules.pop(name)
 
 
@@ -128,4 +128,55 @@ def test_cann920_incomplete_wheel(bindings):
     del ops.quant_sparse_flash_mla_metadata
     with pytest.raises(RuntimeError, match=r"9\.2\.0.*quant_sparse_flash_mla_metadata"):
         wrapper.get_quant_sparse_flash_mla_metadata_size()
+    ops.quant_sparse_flash_mla.assert_not_called()
+
+
+def test_reference_paged_hif8_attention(bindings):
+    """Exact HiF8 bytes exercise scale direction, page order and live rows."""
+    torch = pytest.importorskip("torch")
+    wrapper, _, ops = bindings
+    common = dict(
+        cu_seqlens_q=torch.tensor([0, 3], dtype=torch.int32),
+        seqused_q=torch.tensor([2], dtype=torch.int32),
+        seqused_ori_kv=torch.tensor([2], dtype=torch.int32),
+        ori_topk_length=torch.tensor([[1], [2], [1]], dtype=torch.int32),
+        layout_q="TND",
+        layout_kv="PA_BBND",
+    )
+    plan = wrapper.quant_sparse_flash_mla_metadata(
+        num_heads_q=1,
+        num_heads_kv=1,
+        head_dim=512,
+        batch_size=1,
+        ori_topk=2,
+        impl="torch_native",
+        **common,
+    )
+    # 0x20 encodes 4 and 0x28 encodes 8. Reversed pages give V=[1, 2].
+    q = torch.zeros(3, 1, 512, dtype=torch.uint8)
+    q[..., 0] = 0x20
+    kv = (
+        torch.tensor([0x28, 0x20], dtype=torch.uint8)
+        .view(2, 1, 1, 1)
+        .expand(2, 1, 1, 512)
+    )
+    output, lse = wrapper.quant_sparse_flash_mla(
+        q,
+        q_descale=torch.tensor([0.5]),
+        ori_kv=kv,
+        ori_kv_descale=torch.tensor([0.25]),
+        ori_block_table=torch.tensor([[1, 0]], dtype=torch.int32),
+        ori_sparse_indices=torch.tensor(
+            [[[0, 1]], [[0, 1]], [[1, -1]]], dtype=torch.int32
+        ),
+        metadata=plan,
+        softmax_scale=0.5,
+        return_softmax_lse=True,
+        impl="torch_native",
+        **common,
+    )
+    expected = torch.tensor([1.0, 1.7310586, 0.0], dtype=torch.bfloat16)
+    torch.testing.assert_close(output, expected.view(3, 1, 1).expand_as(output))
+    torch.testing.assert_close(lse.flatten(), torch.tensor([1.0, 2.3132617, 0.0]))
+    ops.quant_sparse_flash_mla_metadata.assert_not_called()
     ops.quant_sparse_flash_mla.assert_not_called()

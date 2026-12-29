@@ -66,6 +66,11 @@ def get_quant_sparse_flash_mla_metadata_size(device=None):
     "auto",
     supported_generations={Generation.ARCH35},
 )
+@register_impl(
+    "attention.quant_sparse_flash_mla_metadata",
+    "cann_ops_transformers_cann920",
+    supported_generations={Generation.ARCH35},
+)
 def _metadata(**kwargs):
     _, producer, _ = _bindings()
     return producer(quant_mode=1, **kwargs)
@@ -76,9 +81,40 @@ def _metadata(**kwargs):
     "auto",
     supported_generations={Generation.ARCH35},
 )
+@register_impl(
+    "attention.quant_sparse_flash_mla",
+    "cann_ops_transformers_cann920",
+    supported_generations={Generation.ARCH35},
+)
 def _attention(q, **kwargs):
     attention, _, _ = _bindings()
     return attention(q, quant_mode=1, **kwargs)
+
+
+@register_impl(
+    "attention.quant_sparse_flash_mla_metadata",
+    "torch_native",
+    supported_generations={Generation.ARCH35},
+)
+def _reference_metadata(**kwargs):
+    from ...implementation.torch_native.attention.dsv4_sparse_mla_metadata import (
+        dsv4_sparse_mla_metadata,
+    )
+
+    return dsv4_sparse_mla_metadata(quant_mode=1, **kwargs)
+
+
+@register_impl(
+    "attention.quant_sparse_flash_mla",
+    "torch_native",
+    supported_generations={Generation.ARCH35},
+)
+def _reference_attention(q, **kwargs):
+    from ...implementation.torch_native.attention.quant_sparse_flash_mla import (
+        quant_sparse_flash_mla,
+    )
+
+    return quant_sparse_flash_mla(q, **kwargs)
 
 
 @register_operator("attention.quant_sparse_flash_mla_metadata")

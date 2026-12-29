@@ -1,32 +1,48 @@
-import torch, torch_npu
-from sgl_kernel_npu.operators.attention.prepare_hif8_qsmla import prepare_hif8_qsmla
+"""GLM fixed-width decode and NEXTN inputs, including padded graph slots."""
 
-def test_fixed_width_qsmla():
-    torch.manual_seed(428)
-    count=0
-    for batch in (1,8,16):
-        for width in (1,4):
-            rows=batch*width
-            empty=torch.empty((rows,1,1),device='npu',dtype=torch.bool)
-            def dst(n):
-                return torch.full((n,),-42,dtype=torch.int32,device='npu')
-            cu,used,lengths=dst(batch+1),dst(batch),dst(rows).view(rows,1)
-            for live in (batch,max(batch-1,0),0,batch):
-                for size in (0,1,2047,2048,2049,2050,2051):
-                    ids=torch.randint(0,131072,(rows,1,2051),dtype=torch.int32)
-                    ids[:,:,size:]=-1
-                    if size==2049:
-                        ids[:,0,5]=-1
-                    ends=torch.arange(1,batch+1,dtype=torch.int64).clamp(max=live)*width
-                    prepare_hif8_qsmla(ids.npu(),ends.npu(),cu,used,lengths,empty)
-                    ref=(ids>=0).sum(-1,dtype=torch.int32)
-                    ref[live*width:]=0
-                    assert torch.equal(lengths.cpu(),ref),(batch,width,live,size,lengths.cpu(),ref)
-                    assert torch.equal(empty.cpu(),(ref==0).unsqueeze(-1))
-                    assert torch.equal(cu.cpu(),torch.arange(batch+1)*width)
-                    assert torch.equal(used.cpu(),torch.diff(ends,prepend=torch.zeros(1,dtype=ends.dtype)))
-                    count+=1
-            print(batch,width,'PASS',count)
-    print('ALL PASS',count)
-if __name__=='__main__':
-    test_fixed_width_qsmla()
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("torch_npu")
+
+from sgl_kernel_npu.operators.attention import prepare_hif8_qsmla
+
+from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.performance import check_performance
+
+perf_shape = [(16, 1, "full", 2051), (16, 4, "full", 2051)]
+
+
+def generate_data(batch, width, padding, count):
+    rows = batch * width
+    live = {"full": batch, "tail": batch - 1, "empty": 0}[padding]
+    indices = torch.arange(2051, dtype=torch.int32).repeat(rows, 1, 1)
+    indices[:, :, count:] = -1
+    if count == 2049:
+        # Count valid entries even when the draft carry has an interior hole.
+        indices[:, :, 5] = -1
+    ends = torch.arange(1, batch + 1, dtype=torch.int64).clamp(max=live) * width
+    return dict(
+        indices=indices,
+        query_ends=ends,
+        cu_q=torch.full((batch + 1,), -42, dtype=torch.int32),
+        used_q=torch.full((batch,), -42, dtype=torch.int32),
+        lengths=torch.full((rows, 1), -42, dtype=torch.int32),
+        empty_rows=torch.empty((rows, 1, 1), dtype=torch.bool),
+    )
+
+
+@pytest.mark.parametrize("batch", [1, 8, 16], ids=lambda b: f"bs{b}")
+@pytest.mark.parametrize("width", [1, 4], ids=["decode", "nextn"])
+@pytest.mark.parametrize("padding", ["full", "tail", "empty"])
+@pytest.mark.parametrize(
+    "count", [0, 1, 2047, 2048, 2049, 2050, 2051], ids=lambda n: f"valid{n}"
+)
+def test_prepare_hif8_qsmla(batch, width, padding, count):
+    shape = batch, width, padding, count
+    executor = check_accuracy(
+        prepare_hif8_qsmla,
+        kwargs=generate_data(*shape),
+        mutable_kwargs=("cu_q", "used_q", "lengths", "empty_rows"),
+    )
+    check_performance(executor, enable_perf=shape in perf_shape)

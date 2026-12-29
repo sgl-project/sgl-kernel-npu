@@ -12,6 +12,15 @@ def _triton_impl(*args):
     return prepare_hif8_qsmla(*args)
 
 
+@register_impl("attention.prepare_hif8_qsmla", "torch_native")
+def _torch_native_impl(*args):
+    from ...implementation.torch_native.attention.prepare_hif8_qsmla import (
+        prepare_hif8_qsmla,
+    )
+
+    return prepare_hif8_qsmla(*args)
+
+
 @register_operator("attention.prepare_hif8_qsmla")
 def prepare_hif8_qsmla(
     indices, query_ends, cu_q, used_q, lengths, empty_rows, *, impl="auto"
