@@ -198,26 +198,40 @@ def publication(before, after, available, selected, wanted="", reason=None):
     """Units to publish per target: the units that `profiles()` shows as added
     or changed since `before`, plus every unit of a builder whose `build.py`
     changed. A `reason` from full_republish_reason publishes every unit of
-    every target instead. `wanted` keeps only the named builders, which is the
-    profile file name unless the profile sets `builder`."""
+    every target instead. `wanted` keeps only the named builders or units,
+    comma-separated: a builder name (the profile file name unless the profile
+    sets `builder`) selects every unit it builds, and a unit name selects
+    that unit alone."""
     new = profiles(after)
     old, changed = {}, ()
     if not reason:
         old, changed = profiles(before), changed_paths(before, after)
     wanted = {name.strip() for name in wanted.split(",") if name.strip()}
+    known = set()
+    for entries in new.values():
+        for builder, unit in entries:
+            known.add(builder)
+            known.add(json.loads(unit)["name"])
+    unknown = wanted - known
+    if unknown:
+        raise ValueError(
+            "Unknown builders or units: "
+            + ", ".join(sorted(unknown))
+            + "; available: "
+            + ", ".join(sorted(known))
+        )
     plan = {}
     for name in available if reason else selected:
         sdk, board, _ = name.split("-")
         previous = old.get((sdk, board), ())
-        names = [
-            json.loads(unit)["name"]
-            for builder, unit in new.get((sdk, board), ())
-            if (not wanted or builder in wanted)
-            and (
+        names = []
+        for builder, unit in new.get((sdk, board), ()):
+            unit_name = json.loads(unit)["name"]
+            if (not wanted or builder in wanted or unit_name in wanted) and (
                 (builder, unit) not in previous
                 or f"third_party/{builder}/build.py" in changed
-            )
-        ]
+            ):
+                names.append(unit_name)
         if names:
             plan[name] = ",".join(sorted(names))
     return plan

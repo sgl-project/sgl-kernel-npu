@@ -265,6 +265,39 @@ class PublishTargetsTest(unittest.TestCase):
             },
         )
 
+    def test_dispatch_selects_a_single_unit(self):
+        # A unit name selects that unit alone, even though the experimental
+        # unit shares its builder.
+        plan = self.units(
+            before="", event="workflow_dispatch", profiles="sgl_ops_transformer"
+        )
+        self.assertEqual(set(plan), self.ALL_TARGETS)
+        self.assertEqual(set(plan.values()), {"sgl_ops_transformer"})
+
+    def test_dispatch_combines_units_with_commas(self):
+        plan = self.units(
+            before="",
+            event="workflow_dispatch",
+            profiles="sgl_ops_transformer_experimental, sgl_cann_recipes_infer",
+        )
+        self.assertEqual(
+            plan,
+            {
+                "9.2.0-a3-x86_64": "sgl_ops_transformer_experimental",
+                "9.2.0-a3-aarch64": "sgl_ops_transformer_experimental",
+                "9.2.0-950-x86_64": "sgl_cann_recipes_infer,sgl_ops_transformer_experimental",
+                "9.2.0-950-aarch64": "sgl_cann_recipes_infer,sgl_ops_transformer_experimental",
+            },
+        )
+
+    def test_dispatch_rejects_unknown_names(self):
+        with self.assertRaisesRegex(ValueError, "sgl_ops_transformer_dsv3"):
+            self.units(
+                before="",
+                event="workflow_dispatch",
+                profiles="sgl_ops_transformer_dsv3",
+            )
+
     def test_dispatch_can_bootstrap_every_profile(self):
         plan = self.units(before="", event="workflow_dispatch")
         self.assertEqual(len(plan), 8)

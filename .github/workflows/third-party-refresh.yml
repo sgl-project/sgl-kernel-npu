@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       profiles:
-        description: Builders to publish, comma-separated (the profile file name unless the profile sets builder). Empty publishes every profile.
+        description: Builders or units to publish, comma-separated. A builder name (the profile file name unless the profile sets builder) publishes every unit it builds; a unit name publishes only that unit. Empty publishes everything.
         type: string
         required: false
         default: ''
