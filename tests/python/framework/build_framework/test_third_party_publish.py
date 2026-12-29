@@ -305,6 +305,30 @@ class PublishTargetsTest(unittest.TestCase):
                     "sgl_cann_recipes_infer,sgl_ops_transformer,sgl_ops_transformer_experimental",
                 )
 
+    def test_cache_plumbing_change_does_not_republish(self):
+        # These shared files decide which CI cache entries are rebuilt, not
+        # what an archive contains.
+        for path in (
+            "scripts/third_party_ci_cache.py",
+            ".github/scripts/third_party_cache_workflow.py",
+            ".github/workflows/build_and_release.yml",
+        ):
+            with self.subTest(path=path):
+                self.extra = {path}
+                self.assertEqual(self.units(), {})
+
+    def test_every_shared_file_is_classified_for_publication(self):
+        # A new SHARED entry has to be either listed as archive-relevant in
+        # PUBLISH_SHARED or added to the plumbing list above.
+        self.assertEqual(
+            planner.SHARED - planner.PUBLISH_SHARED,
+            {
+                "scripts/third_party_ci_cache.py",
+                ".github/scripts/third_party_cache_workflow.py",
+                ".github/workflows/build_and_release.yml",
+            },
+        )
+
     def test_profile_changes_selecting_every_target_stay_filtered(self):
         # Both CANN versions change, so every target is affected; the recipes
         # profile did not change and must not be republished.
@@ -432,6 +456,11 @@ class ObsUploadTest(unittest.TestCase):
             [("sglang", "sgl-kernel-npu/" + name) for name in self.names],
         )
         self.assertEqual(len(keys), 2)
+
+    def test_empty_prefix_does_not_add_a_leading_slash(self):
+        client = self.Client()
+        uploader.upload(client, "sglang", "", self.directory)
+        self.assertEqual(client.keys, [("sglang", name) for name in self.names])
 
     def test_unexpected_names_fail_before_any_upload(self):
         for name in (

@@ -36,8 +36,9 @@ def archives(directory):
 def upload(client, bucket, prefix, directory):
     """Overwrite each object; a failed upload fails the whole step."""
     uploaded = []
+    clean = prefix.strip("/")
     for path in archives(directory):
-        key = f"{prefix.strip('/')}/{path.name}"
+        key = f"{clean}/{path.name}" if clean else path.name
         response = client.putFile(bucket, key, str(path))
         if response.status >= 300:
             raise RuntimeError(

@@ -25,9 +25,16 @@ SHARED = {
 }
 # Archive names carry only the unit commit, so a change to the code that
 # decides their content has to republish every archive under the same name.
-PUBLISH_SHARED = SHARED | {
+# Only files that reach the archive belong here: the CI cache plumbing and the
+# Release matrix in SHARED do not, and must not trigger a full republication.
+PUBLISH_SHARED = {
+    "python/sgl_kernel_npu/build_tools/cann.py",
+    "python/sgl_kernel_npu/build_tools/third_party.py",
     "python/sgl_kernel_npu/build_tools/third_party_package.py",
     "scripts/third_party_publish.py",
+    "scripts/npu_ci_install_dependency.sh",
+    ".github/scripts/release_kernel.sh",
+    ".github/workflows/third-party-refresh-target.yml",
 }
 
 

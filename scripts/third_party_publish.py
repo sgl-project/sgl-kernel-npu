@@ -86,7 +86,9 @@ def main(argv=None):
     if missing:
         raise SystemExit("Units not in this build plan: " + ", ".join(missing))
 
-    # Always compile from source: a publication must never republish a download.
+    # Never publish a download: OBS --bin_deps is off, so each unit is compiled
+    # here or reused from a verified record in build/third_party that the cache
+    # steps restored or an earlier step of this job wrote.
     results = tp.build_dependencies(selected)
     hardware = architecture(args.arch_version)["provider"]
     archives = package_dependencies(results, hardware, args.output)
