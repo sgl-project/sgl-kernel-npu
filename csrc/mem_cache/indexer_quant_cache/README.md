@@ -47,4 +47,4 @@ g++ -std=c++17 -O2 csrc/mem_cache/indexer_quant_cache/test_tiling.cpp -o /tmp/te
 /tmp/test_indexer_tiling
 ```
 
-The A3 tests compare the full destination against dynamic INT8 quantization and independent CPU scatter, including untouched slots. See [FP8 validation notes](arch35/README.md) for the Ascend 950 reference and benchmark requirements.
+The A3 tests compare the full destination against dynamic INT8 quantization and independent CPU scatter, including untouched slots. The Ascend 950 [FP8 validation script](arch35/verify_iq8.py) and [benchmark](arch35/bench_iq8.py) require a full wheel with `indexer_quant_cache` and `scatter_nd_update_`.
