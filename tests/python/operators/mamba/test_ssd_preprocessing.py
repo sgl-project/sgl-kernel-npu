@@ -37,7 +37,9 @@ def generate_cumsum_data(shape, mode):
     [
         pytest.param(PERF_CUMSUM, id="nano_tp1_tail"),
         # Multi-batch, odd head count, non-power-of-two chunk (96) with partial tail.
-        pytest.param((2, 107, 7, 96), id="batched_nonpow2_chunk"),
+        pytest.param(
+            (2, 107, 7, 96), id="batched_nonpow2_chunk", marks=pytest.mark.extra_checks
+        ),
         # Degenerate single-token, single-head, single-element chunk.
         pytest.param((1, 1, 1, 1), id="minimal_1token", marks=pytest.mark.extra_checks),
     ],
@@ -61,6 +63,7 @@ def test_ssd_chunk_cumsum(shape, mode):
     check_performance(executor, enable_perf=shape == PERF_CUMSUM and mode == "softplus")
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "late_step",
     [1e10, pytest.param(float("inf"), marks=pytest.mark.extra_checks)],
@@ -130,6 +133,7 @@ def test_state_passing_rejects_invalid_metadata():
         )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "dt_dtype",
     [pytest.param(torch.float32, marks=pytest.mark.extra_checks), torch.bfloat16],
@@ -171,7 +175,11 @@ def generate_bmm_data(shape, mask, strided):
     [
         pytest.param(PERF_BMM, id="nano_tp1_grouped_tail"),
         # Multi-batch 3-D ungrouped layout with non-power-of-two width (36) and chunk (96).
-        pytest.param((2, 143, 0, 36, 96), id="batched_ungrouped_nonpow2"),
+        pytest.param(
+            (2, 143, 0, 36, 96),
+            id="batched_ungrouped_nonpow2",
+            marks=pytest.mark.extra_checks,
+        ),
         # Grouped layout with strided a/b views (triggered when L==67) and a 3-token tail.
         pytest.param(
             (1, 67, 2, 32, 64),
@@ -209,6 +217,7 @@ def test_ssd_bmm(shape, mode):
     check_performance(executor, enable_perf=shape == PERF_BMM and mode == "masked")
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "a_dtype,b_dtype",
     [
@@ -280,7 +289,12 @@ def generate_state_data(shape, mode):
         ),
         pytest.param(PERF_PASSING, "dense_warm", id="nano_tp1_dense_warm"),
         # Multi-batch, non-power-of-two state dim (37) with a partial tail chunk.
-        pytest.param((2, 141, 2, 37, 128), "zero", id="batched_odd_dim_zero"),
+        pytest.param(
+            (2, 141, 2, 37, 128),
+            "zero",
+            id="batched_odd_dim_zero",
+            marks=pytest.mark.extra_checks,
+        ),
         pytest.param(
             (2, 141, 2, 37, 128),
             "dense_warm",
@@ -288,7 +302,12 @@ def generate_state_data(shape, mode):
             marks=pytest.mark.extra_checks,
         ),
         # Three packed requests crossing chunk boundaries with non-power-of-two state dim (37).
-        pytest.param((1, 269, 3, 37, 128), "packed_cold", id="packed_multi_req_cold"),
+        pytest.param(
+            (1, 269, 3, 37, 128),
+            "packed_cold",
+            id="packed_multi_req_cold",
+            marks=pytest.mark.extra_checks,
+        ),
         pytest.param((1, 269, 3, 37, 128), "packed_warm", id="packed_multi_req_warm"),
     ],
 )
@@ -304,6 +323,7 @@ def test_ssd_state_passing(shape, mode):
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "lengths, offsets",
     [
@@ -358,6 +378,7 @@ def test_ssd_packed_state_passing_empty_requests(lengths, offsets):
     torch.testing.assert_close(final_no_offsets, final)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
 def test_state_passing_int64_request_ids(warm):
     if get_skip_acc_check():
@@ -385,6 +406,7 @@ def test_state_passing_int64_request_ids(warm):
     torch.testing.assert_close(final.flatten(), torch.tensor([14.0 if warm else 3.0]))
 
 
+@pytest.mark.extra_checks
 def test_cumsum_strided_inputs():
     if get_skip_acc_check():
         pytest.skip("accuracy checks disabled")
@@ -396,6 +418,7 @@ def test_cumsum_strided_inputs():
     check_accuracy(ssd_chunk_cumsum_fwd, (dt, A, 96, bias, True), standard=FP32)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "mode",
     [
