@@ -1,0 +1,13 @@
+Python 3.12.16
+safetensors        0.8.0
+torch              2.10.0
+torch_npu          2.10.0.post4
+triton_ascend      3.6.0.post4
+2026-10-23T10:55:39+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+add5cb70f2385d2ac9b511c2bad91b9f9408f6d5d0b5bfef2b29d6b33bb77540  benchmark/experimental/build_dsk_cube.sh
+bd4550a03e3e73219f2279deac2b220240a68e06663816963a132e19b5b85863  benchmark/experimental/dsk_cube128.cce
+4d70fe7d6bb7dca9eb52c7ca0d12d6f80d1777e145efe54dc5a4dcb00139b149  benchmark/experimental/bench_dsk_cube.py
+2faf7722246fb45c36b14a348969451d6c2d3b093408ef2dc141c6bba242da4a  benchmark/experimental/sglang_kda_layer.py
+e9402bd139c2cfb0d847204e1aff200729a4069f339f36e206c6016609e0daad  check_stripe/mix.so
+49bd68c60d4006617620a956b49644e319cba0bc489c2e7fe8d0c4a56c0eb8f9  nr/mix.so

@@ -1,0 +1,143 @@
+{"model": "Kimi-K3-w4a8", "step": 0, "heads": 96, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999963433988, "state_abs": 9.5367431640625e-07, "state_cos": 1.000000000000125, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 1, "heads": 96, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999957555348, "state_abs": 6.103515625e-05, "state_cos": 0.9999999999189713, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 2, "heads": 96, "out_abs": 7.450580596923828e-09, "out_cos": 1.0, "state_abs": 6.103515625e-05, "state_cos": 0.9999999999496185, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 3, "heads": 96, "out_abs": 0.0, "out_cos": 0.9999999999999999, "state_abs": 6.103515625e-05, "state_cos": 0.9999999999547913, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 4, "heads": 96, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999962760717, "state_abs": 6.103515625e-05, "state_cos": 0.9999999998999825, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 5, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999831230963, "state_abs": 6.103515625e-05, "state_cos": 0.9999999999057637, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 6, "heads": 96, "out_abs": 1.9073486328125e-06, "out_cos": 0.9999999999964196, "state_abs": 6.103515625e-05, "state_cos": 0.9999999997952428, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 7, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999865906136, "state_abs": 6.103515625e-05, "state_cos": 0.9999999998019996, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 8, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999829508268, "state_abs": 0.000244140625, "state_cos": 0.9999999994403065, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 9, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999938985255, "state_abs": 0.000244140625, "state_cos": 0.9999999993486777, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 10, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999429085882, "state_abs": 0.0001220703125, "state_cos": 0.9999999996734749, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 11, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999925735346, "state_abs": 0.000244140625, "state_cos": 0.9999999994401824, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 12, "heads": 96, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999876032352, "state_abs": 0.0001220703125, "state_cos": 0.9999999995850346, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 13, "heads": 96, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 0.0001220703125, "state_cos": 0.9999999995615457, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 14, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.99999999431961, "state_abs": 0.000244140625, "state_cos": 0.9999999994110452, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 15, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999497500163, "state_abs": 0.0001220703125, "state_cos": 0.9999999996266513, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 16, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999846468025, "state_abs": 0.0001220703125, "state_cos": 0.999999999586906, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 17, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999764296221, "state_abs": 0.00048828125, "state_cos": 0.9999999986522166, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 18, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999853626861, "state_abs": 0.00048828125, "state_cos": 0.9999999973022604, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 19, "heads": 96, "out_abs": 3.814697265625e-06, "out_cos": 0.9999999999852415, "state_abs": 0.00048828125, "state_cos": 0.9999999969529292, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 20, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999817659263, "state_abs": 0.0009765625, "state_cos": 0.9999999915406323, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 21, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999734412706, "state_abs": 0.0009765625, "state_cos": 0.999999990696737, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 22, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.999999993264076, "state_abs": 0.0009765625, "state_cos": 0.9999999903824075, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 23, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999390207376, "state_abs": 0.0009765625, "state_cos": 0.9999999896943157, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 24, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999542947905, "state_abs": 0.0009765625, "state_cos": 0.9999999905552319, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 25, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999727572806, "state_abs": 0.0009765625, "state_cos": 0.9999999895163784, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 26, "heads": 96, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999972762985, "state_abs": 0.0009765625, "state_cos": 0.9999999892351212, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 27, "heads": 96, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999986119148, "state_abs": 0.0009765625, "state_cos": 0.999999986264183, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 28, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.999999958153601, "state_abs": 0.0009765625, "state_cos": 0.9999999852629778, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 29, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.99999996961903, "state_abs": 0.0009765625, "state_cos": 0.999999983282624, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 30, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998615956034, "state_abs": 0.0009765625, "state_cos": 0.9999999846152587, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 31, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999883773989, "state_abs": 0.0009765625, "state_cos": 0.9999999848980695, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 32, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999871794009, "state_abs": 0.0009765625, "state_cos": 0.9999999861074715, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 33, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999327667229, "state_abs": 0.0009765625, "state_cos": 0.9999999848266247, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 34, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999902501924, "state_abs": 0.0009765625, "state_cos": 0.9999999855836595, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 35, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999816047338, "state_abs": 0.0009765625, "state_cos": 0.9999999858726751, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 36, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999856849646, "state_abs": 0.0009765625, "state_cos": 0.9999999854814515, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 37, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999116837546, "state_abs": 0.0009765625, "state_cos": 0.9999999856836086, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 38, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.999999959058701, "state_abs": 0.0009765625, "state_cos": 0.9999999810010862, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 39, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999731737411, "state_abs": 0.0009765625, "state_cos": 0.9999999818776194, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 40, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999494006724, "state_abs": 0.0009765625, "state_cos": 0.9999999814442675, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 41, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999869779368, "state_abs": 0.0009765625, "state_cos": 0.9999999813136546, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 42, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999997956421268, "state_abs": 0.0009765625, "state_cos": 0.9999999812377739, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 43, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.999999956790868, "state_abs": 0.0009765625, "state_cos": 0.9999999826702803, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 44, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999688963281, "state_abs": 0.0009765625, "state_cos": 0.9999999823028349, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 45, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999568992468, "state_abs": 0.0009765625, "state_cos": 0.9999999814647853, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 46, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999997708443709, "state_abs": 0.0009765625, "state_cos": 0.9999999811066942, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 47, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999611531616, "state_abs": 0.0009765625, "state_cos": 0.9999999805077199, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 48, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998653842819, "state_abs": 0.0009765625, "state_cos": 0.9999999802902688, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 49, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999284826445, "state_abs": 0.0009765625, "state_cos": 0.9999999808754947, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 50, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999752726824, "state_abs": 0.0009765625, "state_cos": 0.9999999796930006, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 51, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998228139158, "state_abs": 0.0009765625, "state_cos": 0.9999999795010516, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 52, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999736919185, "state_abs": 0.0009765625, "state_cos": 0.9999999805299155, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 53, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999213146337, "state_abs": 0.0009765625, "state_cos": 0.9999999766295377, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 54, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999297059031, "state_abs": 0.0009765625, "state_cos": 0.9999999756408107, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 55, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999742784152, "state_abs": 0.0009765625, "state_cos": 0.9999999746166324, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 56, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999145129773, "state_abs": 0.0009765625, "state_cos": 0.9999999743852277, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 57, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999467521183, "state_abs": 0.0009765625, "state_cos": 0.9999999712088082, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 58, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998837650221, "state_abs": 0.0009765625, "state_cos": 0.9999999697531414, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 59, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.999999775769669, "state_abs": 0.0009765625, "state_cos": 0.9999999695708663, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 60, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999721921411, "state_abs": 0.0009765625, "state_cos": 0.9999999685112668, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 61, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.999999938194223, "state_abs": 0.0009765625, "state_cos": 0.9999999667956827, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 62, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998628657949, "state_abs": 0.0009765625, "state_cos": 0.9999999640031123, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 63, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.999999882883837, "state_abs": 0.001953125, "state_cos": 0.999999956058817, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 64, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999770609878, "state_abs": 0.001953125, "state_cos": 0.9999999583086182, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 65, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999997009637576, "state_abs": 0.001953125, "state_cos": 0.9999999589765862, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 66, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999552439033, "state_abs": 0.001953125, "state_cos": 0.9999999589658349, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 67, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999193828486, "state_abs": 0.001953125, "state_cos": 0.9999999561643973, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 68, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999997608972836, "state_abs": 0.001953125, "state_cos": 0.9999999556911685, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 69, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.999999958244503, "state_abs": 0.001953125, "state_cos": 0.9999999526397396, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 70, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998345725851, "state_abs": 0.001953125, "state_cos": 0.9999999539665726, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 71, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999485545373, "state_abs": 0.001953125, "state_cos": 0.9999999553671319, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 72, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999997872119559, "state_abs": 0.001953125, "state_cos": 0.9999999547850148, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 73, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.999999986100184, "state_abs": 0.001953125, "state_cos": 0.9999999556596462, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 74, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999998923062678, "state_abs": 0.001953125, "state_cos": 0.9999999538042541, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 75, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999245302029, "state_abs": 0.001953125, "state_cos": 0.9999999502999461, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 76, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999384337183, "state_abs": 0.001953125, "state_cos": 0.9999999509844504, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 77, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999746815851, "state_abs": 0.001953125, "state_cos": 0.9999999512921597, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 78, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999998462189053, "state_abs": 0.001953125, "state_cos": 0.9999999512948702, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 79, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.999999912872144, "state_abs": 0.001953125, "state_cos": 0.9999999506574294, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 80, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999286968274, "state_abs": 0.001953125, "state_cos": 0.9999999509715976, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 81, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999146095365, "state_abs": 0.001953125, "state_cos": 0.9999999517668069, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 82, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999384618151, "state_abs": 0.001953125, "state_cos": 0.9999999511978193, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 83, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999998191322019, "state_abs": 0.001953125, "state_cos": 0.9999999495326436, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 84, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999998831234723, "state_abs": 0.001953125, "state_cos": 0.99999994893477, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 85, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998547620885, "state_abs": 0.001953125, "state_cos": 0.9999999480682489, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 86, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999223277234, "state_abs": 0.001953125, "state_cos": 0.9999999483970249, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 87, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999670249348, "state_abs": 0.001953125, "state_cos": 0.9999999475587494, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 88, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.999999698755613, "state_abs": 0.001953125, "state_cos": 0.999999947900732, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 89, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999644348405, "state_abs": 0.00390625, "state_cos": 0.9999999138817246, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 90, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999743892065, "state_abs": 0.00390625, "state_cos": 0.9999999103668681, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 91, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999997736004865, "state_abs": 0.00390625, "state_cos": 0.9999999042441137, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 92, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999879327692, "state_abs": 0.00390625, "state_cos": 0.99999990198869, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 93, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999998559827247, "state_abs": 0.00390625, "state_cos": 0.9999999012848814, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 94, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999998926852451, "state_abs": 0.00390625, "state_cos": 0.9999999012545097, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 95, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999436907812, "state_abs": 0.00390625, "state_cos": 0.9999998985789815, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 96, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999998503238986, "state_abs": 0.00390625, "state_cos": 0.9999998977968918, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 97, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999997760873085, "state_abs": 0.00390625, "state_cos": 0.9999998920828654, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 98, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999997926820405, "state_abs": 0.00390625, "state_cos": 0.999999892092869, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 99, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.999999939768252, "state_abs": 0.00390625, "state_cos": 0.9999998918354397, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 100, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998952064632, "state_abs": 0.00390625, "state_cos": 0.9999998903388682, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 101, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.999999834279877, "state_abs": 0.001953125, "state_cos": 0.9999999213668345, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 102, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998574623552, "state_abs": 0.001953125, "state_cos": 0.999999922450592, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 103, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.999999750468662, "state_abs": 0.001953125, "state_cos": 0.9999999225522628, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 104, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999998727922509, "state_abs": 0.001953125, "state_cos": 0.9999999189758273, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 105, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999128507022, "state_abs": 0.001953125, "state_cos": 0.9999999162981525, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 106, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998767197891, "state_abs": 0.001953125, "state_cos": 0.9999999136645865, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 107, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999999315099217, "state_abs": 0.001953125, "state_cos": 0.9999999122584503, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 108, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999765765206, "state_abs": 0.001953125, "state_cos": 0.9999999133181818, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 109, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999998402030943, "state_abs": 0.001953125, "state_cos": 0.999999912816031, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 110, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999384228856, "state_abs": 0.001953125, "state_cos": 0.9999999119055273, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 111, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999101717232, "state_abs": 0.001953125, "state_cos": 0.9999999111430724, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 112, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999998088182096, "state_abs": 0.001953125, "state_cos": 0.9999999116693769, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 113, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999408293903, "state_abs": 0.001953125, "state_cos": 0.9999999139240654, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 114, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.999999725435011, "state_abs": 0.001953125, "state_cos": 0.9999999113546911, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 115, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999998706078119, "state_abs": 0.001953125, "state_cos": 0.9999999093768277, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 116, "heads": 96, "out_abs": 0.000244140625, "out_cos": 0.9999998822346131, "state_abs": 0.001953125, "state_cos": 0.9999999099756521, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 117, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999468418483, "state_abs": 0.001953125, "state_cos": 0.9999999101712747, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 118, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999997988234218, "state_abs": 0.0009765625, "state_cos": 0.9999999184146408, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 119, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999451143983, "state_abs": 0.0009765625, "state_cos": 0.9999999158281618, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 120, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999999141295794, "state_abs": 0.0009765625, "state_cos": 0.9999999145892652, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 121, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999998954139302, "state_abs": 0.00146484375, "state_cos": 0.9999999110267871, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 122, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.999999939559468, "state_abs": 0.00146484375, "state_cos": 0.9999999070235189, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 123, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999997723681506, "state_abs": 0.00146484375, "state_cos": 0.9999998999434896, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 124, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.9999997781162169, "state_abs": 0.00146484375, "state_cos": 0.9999998950415314, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 125, "heads": 96, "out_abs": 6.103515625e-05, "out_cos": 0.999999932120107, "state_abs": 0.00146484375, "state_cos": 0.9999998920218016, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 126, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999997756502605, "state_abs": 0.00146484375, "state_cos": 0.9999998897960569, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "step": 127, "heads": 96, "out_abs": 0.0001220703125, "out_cos": 0.9999998018088103, "state_abs": 0.00146484375, "state_cos": 0.9999998872103899, "history_exact": true}
+{"model": "Kimi-K3-w4a8", "sample": 0, "cce_us": 295.57937383651733, "split_us": 476.6450524330139}
+{"model": "Kimi-K3-w4a8", "sample": 1, "split_us": 476.20588541030884, "cce_us": 295.70937156677246}
+{"model": "Kimi-K3-w4a8", "sample": 2, "cce_us": 294.61386799812317, "split_us": 476.34461522102356}
+{"model": "Kimi-K3-w4a8", "sample": 3, "split_us": 475.9364426136017, "cce_us": 295.87605595588684}
+{"model": "Kimi-K3-w4a8", "sample": 4, "cce_us": 294.82531547546387, "split_us": 476.5758216381073}
+{"model": "Kimi-K3-w4a8", "sample": 5, "split_us": 476.1112630367279, "cce_us": 296.0616946220398}
+{"model": "Kimi-K3-w4a8", "sample": 6, "cce_us": 295.67843675613403, "split_us": 476.8916368484497}
+{"model": "Kimi-K3-w4a8", "sample": 7, "split_us": 475.4222631454468, "cce_us": 295.5705523490906}
+{"model": "Kimi-K3-w4a8", "sample": 8, "cce_us": 295.36744952201843, "split_us": 476.4690697193146}
+{"model": "Kimi-K3-w4a8", "sample": 9, "split_us": 475.51125288009644, "cce_us": 296.35006189346313}
+{"model": "Kimi-K3-w4a8", "sample": 10, "cce_us": 295.00043392181396, "split_us": 476.49550437927246}
+{"model": "Kimi-K3-w4a8", "sample": 11, "split_us": 475.30242800712585, "cce_us": 296.3521182537079}
+{"model": "Kimi-K3-w4a8", "sample": 12, "cce_us": 295.16905546188354, "split_us": 476.0686159133911}
+{"model": "Kimi-K3-w4a8", "sample": 13, "split_us": 476.27517580986023, "cce_us": 295.65176367759705}
+{"model": "Kimi-K3-w4a8", "sample": 14, "cce_us": 295.27413845062256, "split_us": 476.47711634635925}

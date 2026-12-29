@@ -1,0 +1,143 @@
+{"model": "GLM-5.3-Flash-w8a8", "step": 0, "heads": 64, "out_abs": 0.0, "out_cos": 1.0000000000000002, "state_abs": 0.0, "state_cos": 1.0000000000000593, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 1, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 9.5367431640625e-07, "state_cos": 0.9999999999981963, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 2, "heads": 64, "out_abs": 0.0, "out_cos": 1.0000000000000002, "state_abs": 1.9073486328125e-06, "state_cos": 0.9999999999901694, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 3, "heads": 64, "out_abs": 0.0, "out_cos": 1.0000000000000002, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999246529, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 4, "heads": 64, "out_abs": 0.0, "out_cos": 0.9999999999999999, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999287732, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 5, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999987989145, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999281909, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 6, "heads": 64, "out_abs": 9.5367431640625e-07, "out_cos": 0.9999999999967705, "state_abs": 7.62939453125e-06, "state_cos": 0.999999999928533, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 7, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999211551, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 8, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999976387506, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999235207, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 9, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999956299558, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999999003126, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 10, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999998338054, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 11, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.99999996164258, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999998769366, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 12, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999640708399, "state_abs": 7.62939453125e-06, "state_cos": 0.999999999897037, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 13, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999926078221, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999998418637, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 14, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999917715754, "state_abs": 7.62939453125e-06, "state_cos": 0.999999999851894, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 15, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999992089357, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999998847163, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 16, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 7.62939453125e-06, "state_cos": 0.9999999997988656, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 17, "heads": 64, "out_abs": 7.62939453125e-06, "out_cos": 0.9999999998374135, "state_abs": 7.62939453125e-06, "state_cos": 0.999999999747436, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 18, "heads": 64, "out_abs": 0.0, "out_cos": 1.0, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999579266, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 19, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999872085183, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999598615, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 20, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999995625061, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999994324695, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 21, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999895045855, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999992981152, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 22, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999976987053, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999993907681, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 23, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999961283114, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999991244612, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 24, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999159421232, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999993647279, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 25, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999831669275, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999365187, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 26, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999804926126, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999995014102, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 27, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999757521173, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999323632, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 28, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.999999988026121, "state_abs": 1.52587890625e-05, "state_cos": 0.999999999302333, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 29, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999997753097889, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999991498458, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 30, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999993299782, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999992927084, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 31, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999969754856, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999993021543, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 32, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999853346407, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999992512587, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 33, "heads": 64, "out_abs": 0.0, "out_cos": 1.0000000000000002, "state_abs": 1.52587890625e-05, "state_cos": 0.9999999992493243, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 34, "heads": 64, "out_abs": 1.9073486328125e-06, "out_cos": 0.9999999999935466, "state_abs": 1.9073486328125e-05, "state_cos": 0.9999999991954537, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 35, "heads": 64, "out_abs": 7.62939453125e-06, "out_cos": 0.999999999757688, "state_abs": 1.9073486328125e-05, "state_cos": 0.9999999988154005, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 36, "heads": 64, "out_abs": 7.62939453125e-06, "out_cos": 0.9999999999027287, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999984484197, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 37, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999868076286, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999984762742, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 38, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999909440154, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999984090332, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 39, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999988043298, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999987138167, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 40, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999820510324, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999985960537, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 41, "heads": 64, "out_abs": 0.0001220703125, "out_cos": 0.9999999674231792, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999985240088, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 42, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999792492258, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999985058367, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 43, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999919456746, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999986632828, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 44, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999982224548, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999986282327, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 45, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999944753186, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999986733967, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 46, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999881983137, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999986443383, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 47, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999918048617, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999985710996, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 48, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999796619772, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999985036813, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 49, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999891500162, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999983797567, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 50, "heads": 64, "out_abs": 0.0001220703125, "out_cos": 0.9999999739736938, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999983623329, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 51, "heads": 64, "out_abs": 0.0001220703125, "out_cos": 0.9999996443150434, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999981638428, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 52, "heads": 64, "out_abs": 0.0001220703125, "out_cos": 0.9999999669983791, "state_abs": 3.0517578125e-05, "state_cos": 0.999999997962006, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 53, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999840466143, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999978390822, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 54, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.99999999849092, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999976879473, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 55, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999793039398, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999969753641, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 56, "heads": 64, "out_abs": 0.0001220703125, "out_cos": 0.9999999676449864, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999968190494, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 57, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999367617883, "state_abs": 3.0517578125e-05, "state_cos": 0.999999996044873, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 58, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.999999939658716, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999961468533, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 59, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999565316537, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999968678852, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 60, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999852124213, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999968658981, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 61, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.999999980480791, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999966169458, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 62, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999060691082, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999965912322, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 63, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999901818019, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999961299368, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 64, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999970689954, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999953566205, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 65, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999931615452, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999954143465, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 66, "heads": 64, "out_abs": 0.0001220703125, "out_cos": 0.9999999344808805, "state_abs": 3.0517578125e-05, "state_cos": 0.999999995829227, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 67, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999673339597, "state_abs": 3.0517578125e-05, "state_cos": 0.999999995621064, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 68, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999076134899, "state_abs": 3.0517578125e-05, "state_cos": 0.999999995408799, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 69, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999556309166, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999953266195, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 70, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.999999960078319, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999950109252, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 71, "heads": 64, "out_abs": 0.0001220703125, "out_cos": 0.9999999443035368, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999953071357, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 72, "heads": 64, "out_abs": 0.0001220703125, "out_cos": 0.9999999686054535, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999954771832, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 73, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999848728258, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999958076782, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 74, "heads": 64, "out_abs": 0.0001220703125, "out_cos": 0.9999998850148897, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999956718971, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 75, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999694073987, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999958845924, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 76, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999739410849, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999959570156, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 77, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999930412843, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999959889037, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 78, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999487800558, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999956551464, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 79, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999721282273, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999957066887, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 80, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.999999976880583, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999955822637, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 81, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999829338109, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999957463896, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 82, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999746235692, "state_abs": 3.0517578125e-05, "state_cos": 0.999999995794891, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 83, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999847867937, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999953894054, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 84, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999998424840749, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999956807994, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 85, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999860474938, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999957592371, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 86, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.999999980737254, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999957325894, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 87, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999865375057, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999957352733, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 88, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999856285422, "state_abs": 3.0517578125e-05, "state_cos": 0.999999995699654, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 89, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999997859288845, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999954430799, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 90, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999609221218, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999953124931, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 91, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999569725067, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999949286038, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 92, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999998705004353, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999945159987, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 93, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999422410744, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999940465931, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 94, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999998891885509, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999940496072, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 95, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999700078082, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999939933901, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 96, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999789138768, "state_abs": 3.0517578125e-05, "state_cos": 0.999999993555688, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 97, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999516126706, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999936054742, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 98, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999266946468, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999932468615, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 99, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999690318376, "state_abs": 3.0517578125e-05, "state_cos": 0.999999993372834, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 100, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999998417544723, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999934715991, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 101, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999997963632673, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999935195303, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 102, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999998984430053, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999931068686, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 103, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999801479734, "state_abs": 3.0517578125e-05, "state_cos": 0.999999993278038, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 104, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999610895257, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999928754124, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 105, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999557648518, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999928345449, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 106, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999169815936, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999929163833, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 107, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999565570069, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999928440342, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 108, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.999999885757679, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999929680949, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 109, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999641140727, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999930519233, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 110, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.999999967808859, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999930010781, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 111, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999743787975, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999929246618, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 112, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999579985712, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999930522033, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 113, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999654358303, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999930395552, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 114, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999518910446, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999927459139, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 115, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999806799293, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999926437455, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 116, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999490734808, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999922319791, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 117, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999732662193, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999921001108, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 118, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999352256554, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999920170346, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 119, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.999999936426821, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999919243325, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 120, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.999999965923142, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999919357947, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 121, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999700829806, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999920860192, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 122, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999771551449, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999918616382, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 123, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999998930005917, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999905602144, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 124, "heads": 64, "out_abs": 1.52587890625e-05, "out_cos": 0.9999999634080675, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999891926344, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 125, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999256967298, "state_abs": 3.0517578125e-05, "state_cos": 0.9999999898983034, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 126, "heads": 64, "out_abs": 6.103515625e-05, "out_cos": 0.9999999280248975, "state_abs": 6.103515625e-05, "state_cos": 0.9999999882560613, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "step": 127, "heads": 64, "out_abs": 3.0517578125e-05, "out_cos": 0.9999999713635248, "state_abs": 6.103515625e-05, "state_cos": 0.9999999866540473, "history_exact": true}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 0, "cce_us": 102.48756408691406, "split_us": 272.05780148506165}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 1, "split_us": 271.5776860713959, "cce_us": 103.45225036144257}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 2, "cce_us": 102.4460643529892, "split_us": 272.08438515663147}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 3, "split_us": 271.31813764572144, "cce_us": 103.53624820709229}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 4, "cce_us": 102.39062458276749, "split_us": 272.4608778953552}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 5, "split_us": 271.7069983482361, "cce_us": 103.42475026845932}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 6, "cce_us": 102.25500166416168, "split_us": 272.9671895503998}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 7, "split_us": 272.04087376594543, "cce_us": 103.45762223005295}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 8, "cce_us": 102.51018404960632, "split_us": 272.3310589790344}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 9, "split_us": 271.27599716186523, "cce_us": 103.59262675046921}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 10, "cce_us": 104.42031174898148, "split_us": 271.4986205101013}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 11, "split_us": 270.97418904304504, "cce_us": 103.77699881792068}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 12, "cce_us": 102.16662287712097, "split_us": 271.4688777923584}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 13, "split_us": 271.50899171829224, "cce_us": 103.47381234169006}
+{"model": "GLM-5.3-Flash-w8a8", "sample": 14, "cce_us": 102.54944115877151, "split_us": 271.6354429721832}

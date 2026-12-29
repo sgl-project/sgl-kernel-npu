@@ -1,5 +1,5 @@
 // Isolated 950DT B1 prefill experiment. Inputs are dense BF16 [S,5120]
-// and [1024,5120]. One M-row job owns all KV and gate channels.
+// and [1024,5120]. The optional balanced tail splits KV/gate pairs.
 #include <acl/acl.h>
 #include <cstdint>
 #include "../../csrc/cce/dsk_compressor/op_kernel/dsk_pool.h"
@@ -8,8 +8,19 @@ namespace {
 #ifndef DSK_ROWS
 #define DSK_ROWS 128
 #endif
-constexpr int M = DSK_ROWS, K = 128, N = 128, Hidden = 5120;
+#ifdef DSK_NARROW
+constexpr int N = 64;
+#else
+constexpr int N = 128;
+#endif
+constexpr int M = DSK_ROWS, K = 128, Hidden = 5120;
 static_assert(M == 64 || M == 96 || M == 128, "unsupported M tile");
+#ifdef DSK_WIDE
+constexpr int Pack = 2;
+#else
+constexpr int Pack = 1;
+#endif
+constexpr int Chunk = K * Pack;
 constexpr int HalfRows = M / 2;
 constexpr int Weight = HalfRows * 256 * 4 + HalfRows / 2 * D * 4;
 constexpr int Output = Weight + D * 2;
@@ -19,25 +30,26 @@ static_assert(Output + HalfRows / 2 * D * 2 < 248 * 1024, "UB overflow");
 {
     set_mte2_nz_para((uint64_t(height) << 32) | (uint64_t{1} << 16) | 1);
     copy_gm_to_cbuf_multi_nd2nz((__cbuf__ half *)dst, (__gm__ half *)src,
-        0, pitch * 2, 0, height, K, 0, false);
+        0, pitch * 2, 0, height, Chunk, 0, false);
 }
 
-// Four 128-channel fragments arrive as [KV | gate]. Keep the weighted
+// Paired KV and gate fragments arrive as [KV | gate]. Keep the weighted
 // values on chip until all channels of an RMS reduction are available.
 __simd_vf__ inline void partial_pool(__ubuf__ float *rows, __ubuf__ float *out)
 {
     vector_bool m = pset_b32(__cce_simd::PAT_ALL);
     vector_f32 one;
     vbr(one, 1.f);
-    for (int i = 0; i < HalfRows; ++i) {
-        auto p = rows + (i / 2) * 512 + (i & 1) * 64;
+    constexpr int Vectors = N / 64;
+    for (int i = 0; i < (HalfRows / 2) * Vectors; ++i) {
+        auto p = rows + (i / Vectors) * (4 * N) + (i % Vectors) * 64;
         vector_f32 x;
         vlds(x, p, 0, __cce_simd::NORM);
         vector_f32 y, a, b, mx, small, den;
         vector_bool a_larger;
-        vlds(a, p + 128, 0, __cce_simd::NORM);
-        vlds(y, p + 256, 0, __cce_simd::NORM);
-        vlds(b, p + 384, 0, __cce_simd::NORM);
+        vlds(a, p + N, 0, __cce_simd::NORM);
+        vlds(y, p + 2 * N, 0, __cce_simd::NORM);
+        vlds(b, p + 3 * N, 0, __cce_simd::NORM);
         // One centered logit is exactly zero. Keep the smaller
         // probability as exp(min-max) / sum to avoid cancellation.
         vcmp_gt(a_larger, a, b, m);
@@ -52,78 +64,162 @@ __simd_vf__ inline void partial_pool(__ubuf__ float *rows, __ubuf__ float *out)
         vsel(b, small, den, a_larger);
         vmul(x, x, a, m);
         vmula(x, y, b, m);
-        vsts(x, out + (i / 2) * D + (i & 1) * 64, 0, __cce_simd::NORM_B32, m);
+        vsts(x, out + (i / Vectors) * D + (i % Vectors) * 64, 0, __cce_simd::NORM_B32, m);
     }
 }
+#ifdef DSK_BALANCE
+static_assert(M == 128, "split tail requires M128");
+#ifdef DSK_STRIPE
+constexpr int Slice = N;
+#else
+constexpr int Slice = D / 2;
+#endif
+// Only split the final incomplete wave. The output doubles as
+// temporary storage at the reference's BF16 rounding boundary.
+__simd_vf__ inline void round_slice(__ubuf__ float *src, __ubuf__ bfloat16_t *dst)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    for (int i = 0; i < HalfRows / 2 * (Slice / 64); ++i) {
+        vector_f32 x;
+        vector_bf16 y;
+        vlds(x, src + (i / (Slice / 64)) * D + (i % (Slice / 64)) * 64, 0, __cce_simd::NORM);
+        vcvt(y, x, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(y, dst + i * 64, 0, __cce_simd::PK_B32, m);
+    }
+}
+
+__simd_vf__ inline void expand_half(__ubuf__ bfloat16_t *src, __ubuf__ float *dst, int count)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    for (int i = 0; i < count * 8; ++i) {
+        vector_bf16 y;
+        vector_f32 x;
+        vlds(y, src + i * 64, 0, __cce_simd::UNPK_B16);
+        vcvt(x, y, m, __cce_simd::PART_EVEN);
+        vsts(x, dst + i * 64, 0, __cce_simd::NORM_B32, m);
+    }
+}
+#endif
 }  // namespace
+
+#ifdef DSK_BALANCE
+// A second launch on the same stream joins the slices without a global
+// spin barrier or extra allocation. Each AIV owns complete output rows.
+extern "C" __global__ [aicore] __vector__ void dsk_tail_norm(
+    __gm__ bfloat16_t *out, __gm__ bfloat16_t *gamma, int count)
+{
+    auto buf = (__ubuf__ float *)get_imm(0);
+    auto g = (__ubuf__ bfloat16_t *)get_imm(Weight);
+    auto y = (__ubuf__ bfloat16_t *)get_imm(Output);
+    auto p = out + get_block_idx() * count * D;
+    copy_gm_to_ubuf_align_v2(g, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
+    copy_gm_to_ubuf_align_v2(y, p, 0, 1, count * D * 2, 0, 0, false, 0, 0, 0);
+    pipe_barrier(PIPE_ALL);
+    expand_half(y, buf, count);
+    pipe_barrier(PIPE_ALL);
+    pool_norm<1, D>(buf, g, y, count, count, 1.e-6f);
+    pipe_barrier(PIPE_ALL);
+    copy_ubuf_to_gm_align_v2(p, y, 0, 1, count * D * 2, 0, 0, 0);
+    pipe_barrier(PIPE_ALL);
+}
+#endif
 
 extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
     __gm__ bfloat16_t *x, __gm__ bfloat16_t *w, __gm__ bfloat16_t *gamma,
-    __gm__ float *cache, __gm__ bfloat16_t *out, int jobs, int groups)
+    __gm__ float *cache, __gm__ bfloat16_t *out, int jobs, int groups, int full)
 {
-    for (int j = get_block_idx(); j < jobs; j += groups) {
+#ifdef DSK_BALANCE
+    const int tasks = full + (jobs - full) * (D / Slice);
+#else
+    const int tasks = jobs;
+#endif
+    for (int task = get_block_idx(); task < tasks; task += groups) {
+#ifdef DSK_BALANCE
+        const bool split = task >= full;
+        const int j = split ? full + (task - full) / (D / Slice) : task;
+        const int start = split ? ((task - full) % (D / Slice)) * Slice : 0;
+        const int channels = split ? Slice : D;
+#else
+        const int j = task;
+        constexpr int start = 0, channels = D;
+#endif
 #if defined(__DAV_CUBE__)
         constexpr int Tiles = 2;
         constexpr int Width = N * Tiles;
-        constexpr int Panel = (M + Width) * K;
+        constexpr int Panel = (M + Width) * Chunk;
         static_assert(2 * Panel * 2 <= 512 * 1024 && M * Width * 4 <= 128 * 1024, "tile overflow");
-        for (int n = 0; n < D; n += N) {
+        for (int n = 0; n < channels; n += N) {
 #ifdef DSK_DUAL
             // Pipe four KV/gate pairs through alternating 128 KiB accumulators.
             // L1 and L0A/B events carry over between pairs, even at K wrap.
-            constexpr int Panels = D / N * (Hidden / K);
+#ifdef DSK_CHAIN
+            // Count fragments assigned to this group, including the previous
+            // full tile. Keep all three pipelines live across job boundaries.
+            const int prior = split ? (full ? D : 0) + ((task - full) / groups) * Slice
+                                    : (task / groups) * D;
+            const int future = task + groups < full ? D : ((tasks - 1 - task) / groups) * Slice;
+            const int Panels = (prior + channels + future) / N * (Hidden / K);
+            const int first = (prior + n) / N * (Hidden / K);
+#else
+            constexpr int prior = 0, future = 0;
+            const int Panels = channels / N * (Hidden / K);
             const int first = n / N * (Hidden / K);
-            const auto fix = (n / N) & 1 ? EVENT_ID3 : EVENT_ID2;
-            auto c = (__cc__ float *)get_imm(((n / N) & 1) * M * Width * 4);
+#endif
+            const auto fix = ((prior + n) / N) & 1 ? EVENT_ID3 : EVENT_ID2;
+            auto c = (__cc__ float *)get_imm((((prior + n) / N) & 1) * M * Width * 4);
 #else
             constexpr int Panels = Hidden / K;
             constexpr int first = 0;
             auto c = (__cc__ float *)get_imm(0);
 #endif
-            for (int k = 0; k < Hidden; k += K) {
+            for (int k = 0; k < Hidden; k += Chunk) {
                 const int panel_id = first + k / K;
-                const int bank = panel_id & 1;
+                const int bank = (panel_id / Pack) & 1;
                 const auto ev = bank ? EVENT_ID1 : EVENT_ID0;
                 auto al = (__cbuf__ bfloat16_t *)get_imm(bank * Panel * 2);
-                auto bl = al + M * K;
-                auto a = (__ca__ bfloat16_t *)get_imm(bank * M * K * 2);
-                if (panel_id >= 2) wait_flag(PIPE_MTE1, PIPE_MTE2, ev);
+                auto bl = al + M * Chunk;
+                if (panel_id >= 2 * Pack) wait_flag(PIPE_MTE1, PIPE_MTE2, ev);
                 panel(al, x + j * M * Hidden + k, M, Hidden);
 #ifdef DSK_PAIR
                 panel(bl, w + 2 * n * Hidden + k, Width, Hidden);
 #else
-                panel(bl, w + n * Hidden + k, N, Hidden);
-                panel(bl + N * K, w + (n + D) * Hidden + k, N, Hidden);
+                panel(bl, w + (start + n) * Hidden + k, N, Hidden);
+                panel(bl + N * Chunk, w + (start + n + D) * Hidden + k, N, Hidden);
 #endif
                 set_flag(PIPE_MTE2, PIPE_MTE1, ev);
                 wait_flag(PIPE_MTE2, PIPE_MTE1, ev);
-                for (int t = 0; t < Tiles; ++t) {
-                    const int slot = t & 1;
-                    const auto mm = slot ? EVENT_ID1 : EVENT_ID0;
-                    const int index = panel_id * Tiles + t;
-                    auto b = (__cb__ bfloat16_t *)get_imm(slot * N * K * 2);
-                    if (index >= 2) wait_flag(PIPE_M, PIPE_MTE1, mm);
-                    if (t == 0) {
-                        load_cbuf_to_ca(a, al, 0, 0, M / 16, K / 16, M / 16, M / 16, 0);
-                    }
+                // One L1 DMA can feed two consecutive 128-wide MAD steps.
+#pragma unroll
+                for (int u = 0; u < Pack; ++u) {
+                    auto a = (__ca__ bfloat16_t *)get_imm(((panel_id + u) & 1) * M * K * 2);
+                    for (int t = 0; t < Tiles; ++t) {
+                        const int slot = t & 1;
+                        const auto mm = slot ? EVENT_ID1 : EVENT_ID0;
+                        const int index = (panel_id + u) * Tiles + t;
+                        auto b = (__cb__ bfloat16_t *)get_imm(slot * N * K * 2);
+                        if (index >= 2) wait_flag(PIPE_M, PIPE_MTE1, mm);
+                        if (t == 0) {
+                            load_cbuf_to_ca(a, al + u * M * K, 0, 0, M / 16, K / 16, M / 16, M / 16, 0);
+                        }
 #ifdef DSK_PAIR
-                    load_cbuf_to_cb(b, bl + t * N * 16, 0, 0, N / 16, K / 16, Width / 16, N / 16, false);
+                        load_cbuf_to_cb(b, bl + t * N * 16, 0, 0, N / 16, K / 16, Width / 16, N / 16, false);
 #else
-                    load_cbuf_to_cb(b, bl + t * N * K, 0, 0, N / 16, K / 16, N / 16, N / 16, false);
+                        load_cbuf_to_cb(b, bl + t * N * Chunk + u * N * K, 0, 0, N / 16, K / 16, N / 16, N / 16, false);
 #endif
-                    set_flag(PIPE_MTE1, PIPE_M, mm);
-                    wait_flag(PIPE_MTE1, PIPE_M, mm);
+                        set_flag(PIPE_MTE1, PIPE_M, mm);
+                        wait_flag(PIPE_MTE1, PIPE_M, mm);
 #if defined(DSK_DUAL)
-                    if (k == 0 && t == 0 && n >= 2 * N) wait_flag(PIPE_FIX, PIPE_M, fix);
+                        if (k == 0 && u == 0 && t == 0 && prior + n >= 2 * N) wait_flag(PIPE_FIX, PIPE_M, fix);
 #elif defined(DSK_OVERLAP)
-                    if (index == 0 && (n > 0 || j >= groups)) {
-                        wait_flag(PIPE_FIX, PIPE_M, EVENT_ID2);
-                    }
+                        if (index == 0 && (n > 0 || task >= groups)) {
+                            wait_flag(PIPE_FIX, PIPE_M, EVENT_ID2);
+                        }
 #endif
-                    mad(c + t * M * N, a, b, M, K, N, 0, false, false, k == 0);
-                    if (index + 2 < Panels * Tiles) set_flag(PIPE_M, PIPE_MTE1, mm);
+                        mad(c + t * M * N, a, b, M, K, N, 0, false, false, k == 0 && u == 0);
+                        if (index + 2 < Panels * Tiles) set_flag(PIPE_M, PIPE_MTE1, mm);
+                    }
                 }
-                if (panel_id + 2 < Panels) set_flag(PIPE_MTE1, PIPE_MTE2, ev);
+                if (panel_id + 2 * Pack < Panels) set_flag(PIPE_MTE1, PIPE_MTE2, ev);
             }
 #ifdef DSK_DUAL
             set_flag(PIPE_M, PIPE_FIX, fix);
@@ -132,7 +228,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
             pipe_barrier(PIPE_ALL);
 #endif
             // Reuse L0 while the preceding job's AIV pair drains the UB.
-            if (n > 0 || j >= groups) {
+            if (n > 0 || task >= groups) {
                 wait_intra_block(PIPE_S, 1);
                 wait_intra_block(PIPE_S, 17);
             }
@@ -140,21 +236,21 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
             copy_matrix_cc_to_ub((__ubuf__ float *)get_imm(0), c, 0, Width, M, Width, M,
                 1, false, 0, 0, 0, 0, false, true, 0, 0, false, false, 0, false, false, false, false, false, false);
 #if defined(DSK_DUAL)
-            if (n + 2 * N < D) set_flag(PIPE_FIX, PIPE_M, fix);
+            if (n + 2 * N < channels + future) set_flag(PIPE_FIX, PIPE_M, fix);
 #elif defined(DSK_OVERLAP)
             // Permit the next tile's L1 and L0A/B transfers while FixPipe
             // drains L0C. Only MAD must wait before reusing its destination.
-            if (n + N < D || j + groups < jobs) set_flag(PIPE_FIX, PIPE_M, EVENT_ID2);
+            if (n + N < D || task + groups < tasks) set_flag(PIPE_FIX, PIPE_M, EVENT_ID2);
 #else
             pipe_barrier(PIPE_ALL);
 #endif
             set_intra_block(PIPE_FIX, 0);
             set_intra_block(PIPE_FIX, 16);
         }
-#ifdef DSK_DUAL
+#if defined(DSK_DUAL) && !defined(DSK_CHAIN)
         pipe_barrier(PIPE_ALL);
 #endif
-        if (j + groups >= jobs) {
+        if (task + groups >= tasks) {
             wait_intra_block(PIPE_S, 1);
             wait_intra_block(PIPE_S, 17);
         }
@@ -165,18 +261,28 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
         copy_gm_to_ubuf_align_v2(g, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
         auto pooled = (__ubuf__ float *)get_imm(HalfRows * 256 * 4);
         const int sub = get_subblockid();
-        for (int n = 0; n < D; n += N) {
+        for (int n = 0; n < channels; n += N) {
             wait_intra_block(PIPE_S, 0);
             pipe_barrier(PIPE_ALL);
             if (j + 1 == jobs && sub == 1) {
-                auto tail = rows + (HalfRows - 8) * 256;
-                copy_ubuf_to_gm_align_v2(cache + n, tail, 0, 8, N * 4, 0, Row * 4, 256 * 4);
-                copy_ubuf_to_gm_align_v2(cache + D + n, tail + N, 0, 8, N * 4, 0, Row * 4, 256 * 4);
+                auto tail = rows + (HalfRows - 8) * (2 * N);
+                copy_ubuf_to_gm_align_v2(cache + start + n, tail, 0, 8, N * 4, 0, Row * 4, 2 * N * 4);
+                copy_ubuf_to_gm_align_v2(cache + D + start + n, tail + N, 0, 8, N * 4, 0, Row * 4, 2 * N * 4);
             }
             partial_pool(rows, pooled + n);
             pipe_barrier(PIPE_ALL);
             set_intra_block(PIPE_MTE3, 1);
         }
+#ifdef DSK_BALANCE
+        if (split) {
+            round_slice(pooled, y);
+            pipe_barrier(PIPE_ALL);
+            copy_ubuf_to_gm_align_v2(out + (j * M + sub * HalfRows) / 2 * D + start, y,
+                0, HalfRows / 2, Slice * 2, 0, D * 2, Slice * 2);
+            pipe_barrier(PIPE_ALL);
+            continue;
+        }
+#endif
         pool_norm<1, D>(pooled, g, y, HalfRows / 2, HalfRows / 2, 1.e-6f);
         pipe_barrier(PIPE_ALL);
         copy_ubuf_to_gm_align_v2(out + (j * M + sub * HalfRows) / 2 * D, y,
@@ -191,9 +297,31 @@ extern "C" aclError launch_prefill(void *x, void *w, void *gamma, void *cache,
                                     void *out, int length, aclrtStream stream)
 {
     if (length <= 0 || length > 8192 || length % M) return ACL_ERROR_INVALID_PARAM;
-    int jobs = length / M, groups = jobs < 32 ? jobs : 32;
+    const int jobs = length / M;
+    int full = jobs;
+#ifdef DSK_BALANCE
+#ifdef DSK_STRIPE
+    if (jobs % 32 <= 24) full -= jobs % 32;
+#else
+    if (jobs % 32 == 16) full -= 16;
+#endif
+#endif
+#ifdef DSK_BALANCE
+    const int tasks = full + (jobs - full) * (D / Slice);
+#else
+    const int tasks = jobs;
+#endif
+    const int groups = tasks < 32 ? tasks : 32;
     dsk_cube_prefill<<<groups, nullptr, stream>>>(
         (bfloat16_t *)x, (bfloat16_t *)w, (bfloat16_t *)gamma, (float *)cache,
-        (bfloat16_t *)out, jobs, groups);
+        (bfloat16_t *)out, jobs, groups, full);
+#ifdef DSK_BALANCE
+    if (full != jobs) {
+        aclError status = aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+        if (status != ACL_SUCCESS) return status;
+        dsk_tail_norm<<<64, nullptr, stream>>>(
+            (bfloat16_t *)out + full * (M / 2) * D, (bfloat16_t *)gamma, jobs - full);
+    }
+#endif
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
 }

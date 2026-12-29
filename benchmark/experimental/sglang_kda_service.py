@@ -80,16 +80,37 @@ def generate(port, prompt, length):
         conn.close()
 
 
-def summary(rows, elapsed, baseline=None):
+def validate_gold(prompts, gold, length):
+    if not isinstance(gold, list) or len(gold) != len(prompts) or not all(
+        isinstance(g, list) and 0 < len(g) <= length
+        and all(type(t) is int and t >= 0 for t in g) for g in gold
+    ):
+        raise ValueError("expected one nonempty reference token prefix per prompt within budget")
+
+
+def summary(rows, elapsed, baseline=None, gold=None):
     tpots = [r["tpot_ms"] for r in rows if r["tpot_ms"] is not None]
     measured = [r for r in rows if r["proposed"] and r["correct"] is not None]
+    for row in rows:
+        c, p = row["correct"], row["proposed"]
+        if c is None and p is None:
+            continue
+        if type(c) is not int or type(p) is not int or not 0 <= c <= p:
+            raise ValueError("invalid speculative counters")
     proposed = sum(r["proposed"] for r in measured)
+    correct = sum(r["correct"] for r in measured)
     tokens = sum(len(r["output_ids"]) for r in rows)
     result = dict(requests=len(rows), generated_tokens=tokens, elapsed_s=elapsed,
                   output_tokens_per_s=tokens / elapsed,
                   median_tpot_ms=statistics.median(tpots) if tpots else None,
                   tpot_samples=len(tpots), speculative_requests=len(measured),
-                  acceptance_rate=sum(r["correct"] for r in measured) / proposed if proposed else None)
+                  correct_drafts=correct, proposed_drafts=proposed,
+                  acceptance_rate=correct / proposed if proposed else None)
+    if gold is not None:
+        validate_gold(rows, gold, min(len(row["output_ids"]) for row in rows))
+        matched = sum(row["output_ids"][:len(ref)] == ref for row, ref in zip(rows, gold))
+        result["gold_prefix_accuracy"] = matched / len(rows)
+        result["gold_prefix_matches"] = matched
     if baseline is not None:
         if len(rows) != len(baseline) or any(
             a["input_ids"] != b["input_ids"] or len(a["output_ids"]) != len(b["output_ids"])
@@ -113,14 +134,24 @@ if __name__ == "__main__":
     parser.add_argument("--length", type=int, default=128)
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--gold", type=Path, help="JSON array of answer token prefixes in prompt order")
     args = parser.parse_args()
+    if args.concurrency < 1 or args.length < 1:
+        parser.error("length and concurrency must be positive")
     prompts = json.loads(args.prompts.read_text())
-    if not prompts or not all(isinstance(p, list) and p and
+    if not isinstance(prompts, list) or not prompts or not all(isinstance(p, list) and p and
                               all(type(i) is int and i >= 0 for i in p) for p in prompts):
         parser.error("expected nonempty prompt ID arrays")
     baseline = json.loads(args.baseline.read_text()) if args.baseline else None
-    if baseline and baseline["concurrency"] != args.concurrency:
-        parser.error("concurrency mismatch")
+    gold = json.loads(args.gold.read_text()) if args.gold else None
+    if args.gold:
+        validate_gold(prompts, gold, args.length)
+    if args.baseline:
+        if not baseline or baseline["concurrency"] != args.concurrency or baseline.get("gold") != gold:
+            parser.error("baseline concurrency or answer labels differ")
+        if [r["input_ids"] for r in baseline["rows"]] != prompts or any(
+                len(r["output_ids"]) != args.length for r in baseline["rows"]):
+            parser.error("different inputs or generation budgets")
     if args.output.exists():
         parser.error("output file already exists")
     generate(args.port, prompts[0], args.length)
@@ -129,7 +160,7 @@ if __name__ == "__main__":
         futures = [pool.submit(generate, args.port, p, args.length) for p in prompts]
         rows = [dict(input_ids=p, **future.result()) for p, future in zip(prompts, futures)]
         elapsed = time.perf_counter() - start
-    report = summary(rows, elapsed, baseline["rows"] if baseline else None)
+    report = summary(rows, elapsed, baseline["rows"] if baseline else None, gold)
     with args.output.open("x") as f:
-        json.dump(dict(rows=rows, concurrency=args.concurrency, summary=report), f, indent=2)
+        json.dump(dict(rows=rows, gold=gold, concurrency=args.concurrency, summary=report), f, indent=2)
     print(json.dumps(report))
