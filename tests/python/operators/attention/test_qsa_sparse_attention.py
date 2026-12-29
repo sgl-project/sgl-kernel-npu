@@ -288,6 +288,7 @@ def test_qsa_sparse_attention_general_shapes(rows, heads, kv_heads, dim, width):
     [
         pytest.param(1, 12, 1, 256, 2051, id="triton-cube-gqa-decode-g12-d256"),
         pytest.param(4, 16, 2, 256, 2054, id="triton-cube-gqa-qwen4-g8-d256"),
+        pytest.param(64, 8, 1, 256, 2051, id="triton-gqa-qwen4-tp2-tail"),
         pytest.param(3, 6, 1, 128, 150, id="triton-cube-gqa-g6-d128"),
         pytest.param(4, 3, 1, 256, 2051, id="triton-vector-g3-d256"),
     ],

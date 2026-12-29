@@ -700,8 +700,8 @@ def _use_grouped(q, k, wide_offsets):
     )
 
 
-@triton.jit(do_not_specialize=["ROWS", "WIDTH", "PROGRAMS"])
-def _vec_gqa4_arch22(
+@triton.jit
+def _vec_gqa4_units(
     Q,
     K,
     V,
@@ -722,6 +722,8 @@ def _vec_gqa4_arch22(
     DIM: tl.constexpr,
     SCALE: tl.constexpr,
     BLOCK: tl.constexpr,
+    END,
+    SINGLE: tl.constexpr,
 ):
     """Shared-KV 4-head sub-group Vector GQA for arch22 with inline tile scan.
 
@@ -734,14 +736,18 @@ def _vec_gqa4_arch22(
     offs_b = tl.arange(0, BLOCK)
     scan_offs = tl.arange(0, 256)
     total_units = ROWS * KV_HEADS * SUB_GROUPS
+    begin = END * 4 if SINGLE else 0
+    limit = total_units * 4 if SINGLE else END
 
-    for unit in range(tl.program_id(0), total_units, PROGRAMS):
+    for unit in range(begin + tl.program_id(0), limit, PROGRAMS):
         u64 = unit.to(tl.int64)
+        lane = u64 % 4 if SINGLE else 0
+        u64 = u64 // 4 if SINGLE else u64
         sg = u64 % SUB_GROUPS
         tmp = u64 // SUB_GROUPS
         kv_head = tmp % KV_HEADS
         row = tmp // KV_HEADS
-        h0 = (kv_head * SUB_GROUPS + sg) * 4
+        h0 = (kv_head * SUB_GROUPS + sg) * 4 + lane
         q_base = Q + row * Q_ROW + h0 * Q_HEAD
         k_base = K + kv_head * K_HEAD
         v_base = V + kv_head * V_HEAD
@@ -769,21 +775,23 @@ def _vec_gqa4_arch22(
                 ok = 0
 
         q0 = tl.load(q_base + 0 * Q_HEAD + dims).to(tl.float32)
-        q1 = tl.load(q_base + 1 * Q_HEAD + dims).to(tl.float32)
-        q2 = tl.load(q_base + 2 * Q_HEAD + dims).to(tl.float32)
-        q3 = tl.load(q_base + 3 * Q_HEAD + dims).to(tl.float32)
+        if not SINGLE:
+            q1 = tl.load(q_base + 1 * Q_HEAD + dims).to(tl.float32)
+            q2 = tl.load(q_base + 2 * Q_HEAD + dims).to(tl.float32)
+            q3 = tl.load(q_base + 3 * Q_HEAD + dims).to(tl.float32)
         m0 = tl.full((), -float("inf"), tl.float32)
         s0 = tl.full((), 0.0, tl.float32)
         a0 = tl.full((DIM,), 0.0, tl.float32)
-        m1 = tl.full((), -float("inf"), tl.float32)
-        s1 = tl.full((), 0.0, tl.float32)
-        a1 = tl.full((DIM,), 0.0, tl.float32)
-        m2 = tl.full((), -float("inf"), tl.float32)
-        s2 = tl.full((), 0.0, tl.float32)
-        a2 = tl.full((DIM,), 0.0, tl.float32)
-        m3 = tl.full((), -float("inf"), tl.float32)
-        s3 = tl.full((), 0.0, tl.float32)
-        a3 = tl.full((DIM,), 0.0, tl.float32)
+        if not SINGLE:
+            m1 = tl.full((), -float("inf"), tl.float32)
+            s1 = tl.full((), 0.0, tl.float32)
+            a1 = tl.full((DIM,), 0.0, tl.float32)
+            m2 = tl.full((), -float("inf"), tl.float32)
+            s2 = tl.full((), 0.0, tl.float32)
+            a2 = tl.full((DIM,), 0.0, tl.float32)
+            m3 = tl.full((), -float("inf"), tl.float32)
+            s3 = tl.full((), 0.0, tl.float32)
+            a3 = tl.full((DIM,), 0.0, tl.float32)
 
         for tile in range(0, contig_tiles):
             st0 = tl.load(slot_base + tile * BLOCK).to(tl.int64)
@@ -805,35 +813,36 @@ def _vec_gqa4_arch22(
             s0 = s0 * c + tl.sum(w, 0)
             m0 = nm
 
-            sc = tl.sum(keys * q1[None, :], axis=1) * SCALE
-            sc = tl.where(sc == -float("inf"), float("nan"), sc)
-            nm = tl.maximum(m1, tl.max(sc, 0))
-            sm = tl.where(nm == -float("inf"), 0.0, nm)
-            c = tl.exp(m1 - sm)
-            w = tl.exp(sc - sm)
-            a1 = a1 * c + tl.sum(w[:, None] * vals, axis=0)
-            s1 = s1 * c + tl.sum(w, 0)
-            m1 = nm
+            if not SINGLE:
+                sc = tl.sum(keys * q1[None, :], axis=1) * SCALE
+                sc = tl.where(sc == -float("inf"), float("nan"), sc)
+                nm = tl.maximum(m1, tl.max(sc, 0))
+                sm = tl.where(nm == -float("inf"), 0.0, nm)
+                c = tl.exp(m1 - sm)
+                w = tl.exp(sc - sm)
+                a1 = a1 * c + tl.sum(w[:, None] * vals, axis=0)
+                s1 = s1 * c + tl.sum(w, 0)
+                m1 = nm
 
-            sc = tl.sum(keys * q2[None, :], axis=1) * SCALE
-            sc = tl.where(sc == -float("inf"), float("nan"), sc)
-            nm = tl.maximum(m2, tl.max(sc, 0))
-            sm = tl.where(nm == -float("inf"), 0.0, nm)
-            c = tl.exp(m2 - sm)
-            w = tl.exp(sc - sm)
-            a2 = a2 * c + tl.sum(w[:, None] * vals, axis=0)
-            s2 = s2 * c + tl.sum(w, 0)
-            m2 = nm
+                sc = tl.sum(keys * q2[None, :], axis=1) * SCALE
+                sc = tl.where(sc == -float("inf"), float("nan"), sc)
+                nm = tl.maximum(m2, tl.max(sc, 0))
+                sm = tl.where(nm == -float("inf"), 0.0, nm)
+                c = tl.exp(m2 - sm)
+                w = tl.exp(sc - sm)
+                a2 = a2 * c + tl.sum(w[:, None] * vals, axis=0)
+                s2 = s2 * c + tl.sum(w, 0)
+                m2 = nm
 
-            sc = tl.sum(keys * q3[None, :], axis=1) * SCALE
-            sc = tl.where(sc == -float("inf"), float("nan"), sc)
-            nm = tl.maximum(m3, tl.max(sc, 0))
-            sm = tl.where(nm == -float("inf"), 0.0, nm)
-            c = tl.exp(m3 - sm)
-            w = tl.exp(sc - sm)
-            a3 = a3 * c + tl.sum(w[:, None] * vals, axis=0)
-            s3 = s3 * c + tl.sum(w, 0)
-            m3 = nm
+                sc = tl.sum(keys * q3[None, :], axis=1) * SCALE
+                sc = tl.where(sc == -float("inf"), float("nan"), sc)
+                nm = tl.maximum(m3, tl.max(sc, 0))
+                sm = tl.where(nm == -float("inf"), 0.0, nm)
+                c = tl.exp(m3 - sm)
+                w = tl.exp(sc - sm)
+                a3 = a3 * c + tl.sum(w[:, None] * vals, axis=0)
+                s3 = s3 * c + tl.sum(w, 0)
+                m3 = nm
 
         for tile in range(contig_tiles, active_tiles):
             cols = tile * BLOCK + offs_b
@@ -863,51 +872,110 @@ def _vec_gqa4_arch22(
             s0 = s0 * c + tl.sum(w, 0)
             m0 = nm
 
-            sc = tl.sum(keys * q1[None, :], axis=1) * SCALE
-            sc = tl.where(sc == -float("inf"), float("nan"), sc)
-            sc = tl.where(valid, sc, -float("inf"))
-            nm = tl.maximum(m1, tl.max(sc, 0))
-            sm = tl.where(nm == -float("inf"), 0.0, nm)
-            c = tl.exp(m1 - sm)
-            w = tl.where(valid, tl.exp(sc - sm), 0.0)
-            a1 = a1 * c + tl.sum(w[:, None] * vals, axis=0)
-            s1 = s1 * c + tl.sum(w, 0)
-            m1 = nm
+            if not SINGLE:
+                sc = tl.sum(keys * q1[None, :], axis=1) * SCALE
+                sc = tl.where(sc == -float("inf"), float("nan"), sc)
+                sc = tl.where(valid, sc, -float("inf"))
+                nm = tl.maximum(m1, tl.max(sc, 0))
+                sm = tl.where(nm == -float("inf"), 0.0, nm)
+                c = tl.exp(m1 - sm)
+                w = tl.where(valid, tl.exp(sc - sm), 0.0)
+                a1 = a1 * c + tl.sum(w[:, None] * vals, axis=0)
+                s1 = s1 * c + tl.sum(w, 0)
+                m1 = nm
 
-            sc = tl.sum(keys * q2[None, :], axis=1) * SCALE
-            sc = tl.where(sc == -float("inf"), float("nan"), sc)
-            sc = tl.where(valid, sc, -float("inf"))
-            nm = tl.maximum(m2, tl.max(sc, 0))
-            sm = tl.where(nm == -float("inf"), 0.0, nm)
-            c = tl.exp(m2 - sm)
-            w = tl.where(valid, tl.exp(sc - sm), 0.0)
-            a2 = a2 * c + tl.sum(w[:, None] * vals, axis=0)
-            s2 = s2 * c + tl.sum(w, 0)
-            m2 = nm
+                sc = tl.sum(keys * q2[None, :], axis=1) * SCALE
+                sc = tl.where(sc == -float("inf"), float("nan"), sc)
+                sc = tl.where(valid, sc, -float("inf"))
+                nm = tl.maximum(m2, tl.max(sc, 0))
+                sm = tl.where(nm == -float("inf"), 0.0, nm)
+                c = tl.exp(m2 - sm)
+                w = tl.where(valid, tl.exp(sc - sm), 0.0)
+                a2 = a2 * c + tl.sum(w[:, None] * vals, axis=0)
+                s2 = s2 * c + tl.sum(w, 0)
+                m2 = nm
 
-            sc = tl.sum(keys * q3[None, :], axis=1) * SCALE
-            sc = tl.where(sc == -float("inf"), float("nan"), sc)
-            sc = tl.where(valid, sc, -float("inf"))
-            nm = tl.maximum(m3, tl.max(sc, 0))
-            sm = tl.where(nm == -float("inf"), 0.0, nm)
-            c = tl.exp(m3 - sm)
-            w = tl.where(valid, tl.exp(sc - sm), 0.0)
-            a3 = a3 * c + tl.sum(w[:, None] * vals, axis=0)
-            s3 = s3 * c + tl.sum(w, 0)
-            m3 = nm
+                sc = tl.sum(keys * q3[None, :], axis=1) * SCALE
+                sc = tl.where(sc == -float("inf"), float("nan"), sc)
+                sc = tl.where(valid, sc, -float("inf"))
+                nm = tl.maximum(m3, tl.max(sc, 0))
+                sm = tl.where(nm == -float("inf"), 0.0, nm)
+                c = tl.exp(m3 - sm)
+                w = tl.where(valid, tl.exp(sc - sm), 0.0)
+                a3 = a3 * c + tl.sum(w[:, None] * vals, axis=0)
+                s3 = s3 * c + tl.sum(w, 0)
+                m3 = nm
 
         out_base = Output + (row * (KV_HEADS * SUB_GROUPS * 4) + h0) * DIM
         tl.store(
             out_base + 0 * DIM + dims, (a0 / tl.where(s0 > 0, s0, 1.0)).to(tl.bfloat16)
         )
-        tl.store(
-            out_base + 1 * DIM + dims, (a1 / tl.where(s1 > 0, s1, 1.0)).to(tl.bfloat16)
-        )
-        tl.store(
-            out_base + 2 * DIM + dims, (a2 / tl.where(s2 > 0, s2, 1.0)).to(tl.bfloat16)
-        )
-        tl.store(
-            out_base + 3 * DIM + dims, (a3 / tl.where(s3 > 0, s3, 1.0)).to(tl.bfloat16)
+        if not SINGLE:
+            tl.store(
+                out_base + 1 * DIM + dims,
+                (a1 / tl.where(s1 > 0, s1, 1.0)).to(tl.bfloat16),
+            )
+            tl.store(
+                out_base + 2 * DIM + dims,
+                (a2 / tl.where(s2 > 0, s2, 1.0)).to(tl.bfloat16),
+            )
+            tl.store(
+                out_base + 3 * DIM + dims,
+                (a3 / tl.where(s3 > 0, s3, 1.0)).to(tl.bfloat16),
+            )
+
+
+@triton.jit(do_not_specialize=["ROWS", "WIDTH", "PROGRAMS"])
+def _vec_gqa4_arch22(
+    Q,
+    K,
+    V,
+    Slots,
+    Output,
+    ROWS,
+    WIDTH,
+    PROGRAMS,
+    Q_ROW: tl.constexpr,
+    Q_HEAD: tl.constexpr,
+    K_ROW: tl.constexpr,
+    K_HEAD: tl.constexpr,
+    V_ROW: tl.constexpr,
+    V_HEAD: tl.constexpr,
+    SLOT_ROW: tl.constexpr,
+    KV_HEADS: tl.constexpr,
+    SUB_GROUPS: tl.constexpr,
+    DIM: tl.constexpr,
+    SCALE: tl.constexpr,
+    BLOCK: tl.constexpr,
+    TAIL: tl.constexpr,
+):
+    # Keep four heads per KV load for complete waves. Only the last
+    # underfilled wave trades KV reuse for more active vector cores.
+    end = ROWS * KV_HEADS * SUB_GROUPS - TAIL
+    for phase in tl.static_range(2 if TAIL else 1):
+        _vec_gqa4_units(
+            Q,
+            K,
+            V,
+            Slots,
+            Output,
+            ROWS,
+            WIDTH,
+            PROGRAMS,
+            Q_ROW,
+            Q_HEAD,
+            K_ROW,
+            K_HEAD,
+            V_ROW,
+            V_HEAD,
+            SLOT_ROW,
+            KV_HEADS,
+            SUB_GROUPS,
+            DIM,
+            SCALE,
+            BLOCK,
+            end,
+            phase == 1,
         )
 
 
@@ -933,6 +1001,13 @@ def _run_vec_gqa4_arch22(q, k, v, slots, scale: float) -> torch.Tensor:
     output = torch.empty(q.shape, device=q.device, dtype=q.dtype)
     total_units = rows * kv_heads * sub_groups
     programs = min(total_units, _vector_cores(q.device.index or 0))
+    # 128 groups on 40 cores leave eight groups, or 32 independent heads.
+    tail = total_units % programs
+    split_tail = (
+        tail
+        if (rows, heads, kv_heads, dim, width, programs) == (64, 8, 1, 256, 2051, 40)
+        else 0
+    )
     _vec_gqa4_arch22[(programs,)](
         q,
         k,
@@ -954,6 +1029,7 @@ def _run_vec_gqa4_arch22(q, k, v, slots, scale: float) -> torch.Tensor:
         dim,
         scale,
         32,
+        split_tail,
         enable_fp_fusion=False,
     )
     return output
