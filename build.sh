@@ -3,7 +3,7 @@ set -e
 
 readonly PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly OUTPUT_DIR="${PROJECT_ROOT}/output"
-readonly BUILD_DIR="${PROJECT_ROOT}/build"
+readonly BUILD_DIR="${PROJECT_ROOT}/build/deepep"
 readonly DEFAULT_ASCEND_ROOT="/usr/local/Ascend/ascend-toolkit"
 
 export VERSION="${VERSION:-1.0.0}"

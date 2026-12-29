@@ -34,7 +34,7 @@ if(DEFINED ENV{DEBUG_MODE})
 endif()
 
 set(PROJECT_OP_SRC_BASE ${PROJECT_SOURCE_DIR}/csrc)
-set(PROJECT_BUILD_PATH ${PROJECT_SOURCE_DIR}/build)
+set(PROJECT_BUILD_PATH ${CMAKE_BINARY_DIR})
 set(PROJECT_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/output)
 
 include(cmake/config_git_last_commit.cmake)
