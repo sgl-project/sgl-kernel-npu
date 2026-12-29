@@ -57,6 +57,7 @@ jobs:
     runs-on:
       - self-hosted
       - Linux
+      - ${{ inputs.npu_hardware == '950' && 'X64' || 'ARM64' }}
       - cpu
     timeout-minutes: 180
     container:
