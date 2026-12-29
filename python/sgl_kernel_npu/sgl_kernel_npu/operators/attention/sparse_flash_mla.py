@@ -73,7 +73,15 @@ def _ensure_cannbot_dsl_exports():
             and "mask"
             not in inspect.signature(reg.vsqueeze_and_storeunalign).parameters
         ):
+            legacy_squeeze_init = reg.vsqueeze_and_storeunalign_init
+            legacy_squeeze_store = reg.vsqueeze_and_storeunalign
             reg.vsqueeze_and_storeunalign_init = reg.vstore_unalign_begin
+
+            def squeeze_and_storeunalign(tensor, offset, src, ureg, *, mask):
+                squeezed = legacy_squeeze_init(src, mask=mask)
+                return legacy_squeeze_store(tensor, offset, squeezed, ureg)
+
+            reg.vsqueeze_and_storeunalign = squeeze_and_storeunalign
     except (ImportError, AttributeError, TypeError, ValueError):
         pass
 
