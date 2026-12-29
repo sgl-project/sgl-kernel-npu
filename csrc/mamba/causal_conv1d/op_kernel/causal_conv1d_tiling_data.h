@@ -42,7 +42,6 @@ struct CausalConv1dTilingData {
     int64_t width;
 
     int64_t stateLen;
-    int64_t numCacheLines;
     int64_t batch;
     int64_t activationMode;
     int64_t padSlotId;
@@ -60,8 +59,6 @@ struct CausalConv1dTilingData {
     int64_t tokenTileEndSeq[128];
     int64_t hasInitStateWorkspace;
 
-    int64_t dtypeKey;
-    int64_t runModeKey;
     int64_t widthKey;
     int64_t fnPlanKey;
     int64_t useInt32Indices;

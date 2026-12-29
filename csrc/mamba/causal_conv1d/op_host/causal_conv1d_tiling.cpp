@@ -94,11 +94,10 @@ UpdateDimTileChoice ChooseUpdateBaseDimChoice(int64_t batch, int64_t dim, int32_
 }
 
 void ComputeTilingData(int64_t dim, int64_t cuSeqlen, int64_t seqLen, int64_t batch, int64_t inputMode, int64_t width,
-                       int64_t stateLen, int64_t numCacheLines, int64_t activationMode, int64_t padSlotId, bool hasBias,
-                       bool hasCacheIndices, bool hasInitialState, bool hasNumAccept, bool isBf16, int32_t numCores,
-                       int64_t runMode, CausalConv1dTilingData &td)
+                       int64_t stateLen, int64_t activationMode, int64_t padSlotId, bool hasBias, bool hasCacheIndices,
+                       bool hasInitialState, bool hasNumAccept, int32_t numCores, int64_t runMode,
+                       CausalConv1dTilingData &td)
 {
-    (void)padSlotId;
     std::memset(&td, 0, sizeof(td));
 
     td.dim = dim;
@@ -107,7 +106,6 @@ void ComputeTilingData(int64_t dim, int64_t cuSeqlen, int64_t seqLen, int64_t ba
     td.inputMode = inputMode;
     td.width = width;
     td.stateLen = stateLen;
-    td.numCacheLines = numCacheLines;
     td.batch = batch;
     td.activationMode = activationMode;
     td.padSlotId = padSlotId;
@@ -117,8 +115,6 @@ void ComputeTilingData(int64_t dim, int64_t cuSeqlen, int64_t seqLen, int64_t ba
     td.hasInitStateWorkspace = hasInitialState ? 1 : 0;
     td.hasNumAcceptedTokens = hasNumAccept ? 1 : 0;
 
-    td.dtypeKey = isBf16 ? 0 : 1;
-    td.runModeKey = static_cast<uint32_t>(runMode);
     td.widthKey = (width == 2)   ? CAUSAL_CONV1D_TPL_WIDTH_2
                   : (width == 3) ? CAUSAL_CONV1D_TPL_WIDTH_3
                                  : CAUSAL_CONV1D_TPL_WIDTH_4;
@@ -246,9 +242,8 @@ ge::graphStatus TilingCausalConv1d(gert::TilingContext *context)
     platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());
     const int32_t maxAivCore = static_cast<int32_t>(platform.GetCoreNumAiv());
     CausalConv1dTilingData tilingData;
-    ComputeTilingData(dim, cuSeqlen, seqLen, batch, inputMode, width, state.GetDim(1), state.GetDim(0), activationMode,
-                      padSlotId, hasBias, hasCacheIndices, hasInitialState, hasNumAccept, dtype == ge::DT_BF16,
-                      maxAivCore, runMode, tilingData);
+    ComputeTilingData(dim, cuSeqlen, seqLen, batch, inputMode, width, state.GetDim(1), activationMode, padSlotId,
+                      hasBias, hasCacheIndices, hasInitialState, hasNumAccept, maxAivCore, runMode, tilingData);
     tilingData.useInt32Indices = queryInt32;
     const int64_t totalBlocks = (isUpdate ? tilingData.batch : tilingData.tokenBlockCnt) * tilingData.baseDimCnt;
     int32_t blockDim = std::min(maxAivCore, static_cast<int32_t>(totalBlocks));

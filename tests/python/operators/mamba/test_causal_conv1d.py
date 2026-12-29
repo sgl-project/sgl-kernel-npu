@@ -35,11 +35,12 @@ SEED = 20260326
 PERF_WARMUP = 5
 PERF_ACTIVE = 5
 
-# Original prefill shapes and the two confirmed speculative update shapes.
+# Prefill shapes and the two confirmed speculative update shapes.
 perf_shape = [
     (2, 6, 4096),
     (3, 4, 4096),
     (10, 4096),
+    (94, 4096),
     (2, 5, 1024),
     (3, 7, 2048),
     (13, 2048),
@@ -209,7 +210,21 @@ CASES = [
 ]
 
 
+PACKED_T94 = replace(
+    CASES[2],
+    name="packed-prefill-t94",
+    batch=1,
+    lengths=[94],
+    state_len=3,
+    num_cache_lines=3,
+    cache_indices=[1],
+    has_initial_state=[False],
+    use_bias=False,
+)
+
 EXTRA_CASES = {
+    "prefill-t94-cold": PACKED_T94,
+    "prefill-t94-warm": replace(PACKED_T94, has_initial_state=[True]),
     "prefill-cutbsd": replace(CASES[0], dim=4224),
     # Cross token and channel tiles with mixed history, padding and a short tail.
     "packed-prefill": replace(CASES[3], dim=4224, lengths=[31, 2, 60, 1]),
@@ -373,6 +388,8 @@ def check_result(actual_y, actual, reference_y, reference, original, label):
     [(0, index) for index in range(len(CASES))]
     + [(1, index) for index in range(len(UPDATE_CASE_NAMES))]
     + [
+        (0, "prefill-t94-cold"),
+        (0, "prefill-t94-warm"),
         pytest.param(0, "prefill-cutbsd", marks=pytest.mark.extra_checks),
     ],
     ids=[
@@ -383,7 +400,7 @@ def check_result(actual_y, actual, reference_y, reference, original, label):
         for case in CASES
     ]
     + UPDATE_CASE_NAMES[len(CASES) :]
-    + ["extra-prefill-cutbsd-b2-l6-d4224"],
+    + ["prefill-t94-cold", "prefill-t94-warm", "extra-prefill-cutbsd-b2-l6-d4224"],
 )
 def test_causal_conv1d(run_mode, case_index):
     from sgl_kernel_npu.operators.mamba import causal_conv1d
