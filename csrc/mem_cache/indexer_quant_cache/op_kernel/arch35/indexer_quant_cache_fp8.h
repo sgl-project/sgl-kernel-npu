@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ascend 950. Fixed width BF16 -> E4M3, one unrounded FP32 scale per token.
 #include "kernel_operator.h"
-#include "acl/acl_rt.h"
+#pragma once
+#include "../indexer_quant_cache_packed_tiling.h"
 
 namespace iq8 {
 using namespace AscendC;
 constexpr uint32_t DIM = 128;
-constexpr uint32_t PAGE = 128;
-#ifndef IQ8_GROUP
-#define IQ8_GROUP 32
-#endif
-constexpr uint32_t GROUP = IQ8_GROUP;
-constexpr uint32_t TILE = 320;
+constexpr uint32_t PAGE = indexer_cache::kPageSize;
+constexpr uint32_t GROUP = indexer_cache::kFp8Group;
+constexpr uint32_t TILE = indexer_cache::kFp8Tile;
 constexpr uint32_t SCALE_STRIDE = 32 / sizeof(float);  // one aligned UB block per token
 static_assert(GROUP >= 8 && GROUP <= PAGE && PAGE % GROUP == 0);
-constexpr uint32_t MAX_ROWS = TILE / GROUP * GROUP;
 constexpr uint32_t PAGE_BYTES = PAGE * (DIM + sizeof(float));
 
 namespace vec {
@@ -120,7 +117,7 @@ __aicore__ inline void WriteScales(const GlobalTensor<float>& dst, const LocalTe
 }
 
 // Policy 0 = per-row writes, 1 = group only scales, 2 = group both K and scales.
-__global__ __vector__ void IndexerQuantCacheFp8(GM_ADDR input, GM_ADDR mapping, GM_ADDR packed,
+__aicore__ inline void IndexerQuantCacheFp8(GM_ADDR input, GM_ADDR mapping, GM_ADDR packed,
                                                 uint32_t size, uint32_t pages, uint32_t tile, uint32_t policy)
 {
     TPipe pipe;
@@ -143,6 +140,7 @@ __global__ __vector__ void IndexerQuantCacheFp8(GM_ADDR input, GM_ADDR mapping, 
     mapGm.SetGlobalBuffer((__gm__ int32_t*)mapping);
     kGm.SetGlobalBuffer((__gm__ fp8_e4m3fn_t*)packed);
     scaleGm.SetGlobalBuffer((__gm__ float*)packed);
+    const auto original = GetCtrlSpr<60, 60>();
     SetCtrlSpr<60, 60>(0);
     const uint32_t stride = GetBlockNum() * tile;
     for (uint32_t base = GetBlockIdx() * tile; base < size; base += stride) {
@@ -176,24 +174,6 @@ __global__ __vector__ void IndexerQuantCacheFp8(GM_ADDR input, GM_ADDR mapping, 
             PipeBarrier<PIPE_ALL>();
         }
     }
+    SetCtrlSpr<60, 60>(original);
 }
 }  // namespace iq8
-
-extern "C" int launch_iq8(void* stream, void* input, void* mapping, void* packed, uint32_t size,
-                          uint32_t pages, uint32_t cores, uint32_t policy)
-{
-    if (size == 0) return 0;
-    if (cores == 0 || pages == 0 || policy > 2) return -1;
-    // Balance large inputs over complete waves. For small decode batches keep
-    // one or two rows per core. Full pages use a multiple of GROUP rows per tile.
-    const uint32_t max_wave = cores * iq8::MAX_ROWS;
-    const uint32_t waves = (size + max_wave - 1) / max_wave;
-    const uint32_t tiles = cores * waves;
-    uint32_t rows = (size + tiles - 1) / tiles;
-    if (size >= iq8::PAGE || rows > 2) rows = (rows + iq8::GROUP - 1) / iq8::GROUP * iq8::GROUP;
-    uint32_t blocks = (size + rows - 1) / rows;
-    if (blocks > cores) blocks = cores;
-    iq8::IndexerQuantCacheFp8<<<blocks, nullptr, stream>>>(
-        (uint8_t*)input, (uint8_t*)mapping, (uint8_t*)packed, size, pages, rows, policy);
-    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
-}

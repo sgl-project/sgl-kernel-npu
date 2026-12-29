@@ -10,7 +10,7 @@ import torch
 import torch_npu
 from sgl_kernel_npu.operators.mem_cache import indexer_quant_cache, scatter_nd_update_
 
-from iq8 import quant_cache_fp8_
+from .. import quant_cache_fp8_
 
 PAGE = 128
 D = 128

@@ -7,6 +7,7 @@ from .clear_mamba_slots import clear_mamba_slots
 from .copy_rows_metadata import copy_rows_metadata
 from .get_npu_kv_quant_path import NPU_KV_QUANT_PATH, get_npu_kv_quant_path
 from .indexer_quant_cache import indexer_quant_cache
+from .indexer_quant_cache_packed import indexer_quant_cache_packed_
 from .kpool_assemble_softmax_rotate_write_cache import (
     kpool_assemble_softmax_rotate_write_cache,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "free_shm",
     "get_npu_kv_quant_path",
     "indexer_quant_cache",
+    "indexer_quant_cache_packed_",
     "kpool_assemble_softmax_rotate_write_cache",
     "kpool_decode_update_and_maybe_write_cache",
     "kpool_write_tail_and_maybe_compress",

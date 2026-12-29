@@ -7,8 +7,8 @@ from pathlib import Path
 import torch
 from sgl_kernel_npu.operators.mem_cache import indexer_quant_cache
 
-from bench_iq8 import D, PAGE, packed_views
-from iq8 import quant_cache_fp8_
+from .bench_iq8 import D, PAGE, packed_views
+from .. import quant_cache_fp8_
 
 
 def cases():

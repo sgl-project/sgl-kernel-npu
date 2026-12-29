@@ -1,6 +1,6 @@
 # Ascend 950 FP8 Indexer cache write prototype
 
-This opt-in Ascend C kernel quantizes BF16 indexer keys and writes paged FP8 keys and FP32 scales in one device launch. It runs outside the package build and leaves the existing operator and SGLang dispatch unchanged. The Python module uses a direct stream launch through a shared library. It has no ACLNN registration or PyTorch dispatcher schema.
+The arch35 backend of the [packed Indexer cache operator](../README.md) writes paged FP8 keys and unrounded FP32 scales in one device launch. Run the commands below from csrc/mem_cache.
 
 ## Contract
 
@@ -8,24 +8,24 @@ This opt-in Ascend C kernel quantizes BF16 indexer keys and writes paged FP8 key
 - Each page contains 128 rows of 128 FP8 E4M3FN values, then 128 FP32 scales. The scale at byte `16384 + 4 * row` is the per-token unrounded scale. Each page has the original 16896 bytes. The operator has no separate scale padding in GM.
 - Supply unique destination slots in `[0, P * 128)`. Use `-1` for a skipped token. The kernel guards out-of-range slots and leaves those destinations untouched. Repeated valid slots have no defined write order.
 - Only the equivalent of `quant_mode="fp8", round_scale=False` is implemented here. The cache is updated in place. Keep all tensors alive on the current stream until completion and retain stable buffers during graph replay.
-- The Python symbol is a development entry point. Build and import it explicitly. Running it does not redirect any model calls.
+- The Python function forwards to the installed packed operator. Existing model calls stay on their current path.
 
 ## Build and run
 
-Source the matching CANN environment first. Development used CANN 9.2.0 B064, torch 2.13, torch_npu 2.13 on Ascend950DT_9572. The fixed-group comparison and single-scale verification used Ascend950DT_9582. The tests also require a working sgl_kernel_npu with indexer_quant_cache and scatter_nd_update_.
+Source the matching CANN environment first. Development used CANN 9.2.0 B064, torch 2.13, torch_npu 2.13 on Ascend950DT_9572. The fixed-group comparison and single-scale verification used Ascend950DT_9582. The tests require a full wheel with indexer_quant_cache and scatter_nd_update_ as references. Use the single-operator build only for compilation checks.
 
 ```bash
-bash build.sh
-python3 verify_iq8.py --out correctness.jsonl
+(cd ../.. && python3 setup.py --arch-version 3510)
+python3 -m indexer_quant_cache.arch35.verify_iq8 --out correctness.jsonl
 for seed in 42 43 44; do
-    python3 bench_iq8.py --seed "$seed" --out "timing-$seed.jsonl"
+    python3 -m indexer_quant_cache.arch35.bench_iq8 --seed "$seed" --out "timing-$seed.jsonl"
 done
 ```
 
 Use fresh output names for reruns. The scripts open output files in exclusive mode.
 
 ```python
-from iq8 import quant_cache_fp8_
+from indexer_quant_cache import quant_cache_fp8_
 quant_cache_fp8_(packed, x, slots)
 ```
 
@@ -33,7 +33,7 @@ quant_cache_fp8_(packed, x, slots)
 
 The kernel calculates one unrounded FP32 scale per token and stores it once, at the start of an aligned 32-byte UB block. There is no second scale buffer. A single DataCopyPad call with blockCount equal to the group size, blockLen of 4 and both strides zero reads the first FP32 of each successive UB block and packs the results contiguously in GM. The layout of the cache is unchanged.
 
-The group size is a build-time constant. Running `bash build.sh` selects 32 by default. To override it, run a command such as `IQ8_GROUP=8 bash build.sh` and start a fresh Python process. The other supported values are 16, 64 and 128. All groups are independent. Grouping applies only when every destination in a full group is valid, consecutive, and in the same physical page. Any other group falls back to per-token writes. Inputs below one page with at most two rows per core keep their small tiles. For larger inputs the launcher rounds rows per tile up to a multiple of the fixed group size and limits each tile to at most 320 rows.
+The native build uses groups of 32. All groups are independent. Grouping applies only when every destination in a full group is valid, consecutive, and in the same physical page. Any other group falls back to per-token writes. By default, inputs below one page with at most two rows per core keep their small tiles. The shared prefer_grouped hint requests group alignment whenever a full group exists. For larger inputs the launcher rounds rows per tile up to a multiple of the fixed group size and limits each tile to at most 320 rows.
 
 The following table uses the default group size. Counts refer to data-copy API calls and logical GM payloads.
 
