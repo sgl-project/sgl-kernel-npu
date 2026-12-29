@@ -153,6 +153,37 @@ def test_build_dspark_draft_metadata(
     )
 
 
+def _to_device(kwargs, device):
+    out = {}
+    for k, v in kwargs.items():
+        if not isinstance(v, torch.Tensor):
+            out[k] = v
+        elif k == "page_table" and not v.is_contiguous():
+            # Preserve non-contiguous row stride on the target device.
+            backing = torch.full(
+                (v.shape[0], v.stride(0)), -7, dtype=v.dtype, device=device
+            )
+            backing[:, : v.shape[1]].copy_(v.to(device))
+            out[k] = backing[:, : v.shape[1]]
+        else:
+            out[k] = v.to(device)
+    return out
+
+
+def _assert_matches_cpu_native(kwargs, backend):
+    from sgl_kernel_npu.operators.speculative import build_dspark_draft_metadata
+
+    ref_kwargs = {
+        k: v.clone().cpu() if isinstance(v, torch.Tensor) else v
+        for k, v in kwargs.items()
+    }
+    dev_kwargs = _to_device(kwargs, torch.get_default_device())
+    build_dspark_draft_metadata(**ref_kwargs, impl="torch_native")
+    assert build_dspark_draft_metadata(**dev_kwargs, impl=backend) is None
+    for name in MUTABLE_KWARGS:
+        assert torch.equal(dev_kwargs[name].cpu(), ref_kwargs[name].cpu()), name
+
+
 @pytest.mark.extra_checks
 @pytest.mark.parametrize("backend", ["triton", "torch_native"])
 @pytest.mark.parametrize(
@@ -162,180 +193,113 @@ def test_build_dspark_draft_metadata(
     "case_kwargs",
     [
         pytest.param(
-            dict(
-                bs=0,
-                draft_width=4,
-                window=8,
-                ring=64,
-                page_size=16,
-                sparse_width=16,
-                num_reqs=0,
-            ),
+            {
+                "bs": 0,
+                "draft_width": 4,
+                "window": 8,
+                "ring": 64,
+                "page_size": 16,
+                "sparse_width": 16,
+                "num_reqs": 0,
+            },
             id="empty-batch",
         ),
         pytest.param(
-            dict(
-                bs=4,
-                draft_width=4,
-                window=8,
-                ring=64,
-                page_size=16,
-                sparse_width=16,
-                num_reqs=0,
-            ),
+            {
+                "bs": 4,
+                "draft_width": 4,
+                "window": 8,
+                "ring": 64,
+                "page_size": 16,
+                "sparse_width": 16,
+                "num_reqs": 0,
+            },
             id="zero-active-reqs",
         ),
         pytest.param(
-            dict(
-                bs=4,
-                draft_width=4,
-                window=8,
-                ring=64,
-                page_size=16,
-                sparse_width=12,
-                num_reqs=3,
-            ),
+            {
+                "bs": 4,
+                "draft_width": 4,
+                "window": 8,
+                "ring": 64,
+                "page_size": 16,
+                "sparse_width": 12,
+                "num_reqs": 3,
+            },
             id="unaligned-sparse-width",
         ),
         pytest.param(
-            dict(
-                bs=6,
-                draft_width=4,
-                window=16,
-                ring=96,
-                page_size=16,
-                sparse_width=24,
-                num_reqs=4,
-                page_cols=10,
-            ),
+            {
+                "bs": 6,
+                "draft_width": 4,
+                "window": 16,
+                "ring": 96,
+                "page_size": 16,
+                "sparse_width": 24,
+                "num_reqs": 4,
+                "page_cols": 10,
+            },
             id="non-pow2-ring-pages",
         ),
         pytest.param(
-            dict(
-                bs=4,
-                draft_width=4,
-                window=8,
-                ring=64,
-                page_size=16,
-                sparse_width=16,
-                num_reqs=3,
-                sparse_3d=False,
-                extra_capacity=2,
-                page_table_stride_pad=4,
-            ),
+            {
+                "bs": 4,
+                "draft_width": 4,
+                "window": 8,
+                "ring": 64,
+                "page_size": 16,
+                "sparse_width": 16,
+                "num_reqs": 3,
+                "sparse_3d": False,
+                "extra_capacity": 2,
+                "page_table_stride_pad": 4,
+            },
             id="2d-sparse-extra-cap-strided-pt",
         ),
     ],
 )
 def test_build_dspark_draft_metadata_contract(backend, input_dtype, case_kwargs):
-    from sgl_kernel_npu.operators.speculative import build_dspark_draft_metadata
-
     kwargs = generate_test_data(input_dtype=input_dtype, **case_kwargs)
-    ref_kwargs = {
-        k: v.clone().cpu() if isinstance(v, torch.Tensor) else v
-        for k, v in kwargs.items()
-    }
-    device = torch.get_default_device()
-    dev_kwargs = {}
-    for k, v in kwargs.items():
-        if isinstance(v, torch.Tensor):
-            if k == "page_table" and not v.is_contiguous():
-                # Preserve non-contiguous row stride on target device.
-                backing = torch.full(
-                    (v.shape[0], v.stride(0)), -7, dtype=v.dtype, device=device
-                )
-                backing[:, : v.shape[1]].copy_(v.to(device))
-                dev_kwargs[k] = backing[:, : v.shape[1]]
-            else:
-                dev_kwargs[k] = v.to(device)
-        else:
-            dev_kwargs[k] = v
-
-    build_dspark_draft_metadata(**ref_kwargs, impl="torch_native")
-    out = build_dspark_draft_metadata(**dev_kwargs, impl=backend)
-    assert out is None
-
-    for name in MUTABLE_KWARGS:
-        assert torch.equal(dev_kwargs[name].cpu(), ref_kwargs[name].cpu()), name
+    _assert_matches_cpu_native(kwargs, backend)
 
 
 @pytest.mark.extra_checks
 @pytest.mark.parametrize("backend", ["triton", "torch_native"])
 def test_build_dspark_draft_metadata_non_contiguous_inputs(backend):
-    from sgl_kernel_npu.operators.speculative import build_dspark_draft_metadata
-
     device = torch.get_default_device()
     bs, draft_width, window, ring, page_size, sparse_width = 6, 4, 16, 96, 16, 32
     base = generate_test_data(
-        bs * 2,
-        draft_width,
-        window,
-        ring,
-        page_size,
-        sparse_width,
-        num_reqs=bs * 2,
-        with_valid_from=True,
+        bs * 2, draft_width, window, ring, page_size, sparse_width
     )
-    t = bs * draft_width
-    # Strided read-only inputs.
-    seq_lens = base["seq_lens"][::2].to(device)
-    final_lens = base["final_lens"][::2].to(device)
-    req_pool = base["req_pool"][::2].to(device)
-    positions_2d = seq_lens.to(torch.int64).unsqueeze(1) + torch.arange(
-        draft_width, dtype=torch.int64, device=device
+    kwargs = _to_device(
+        generate_test_data(
+            bs, draft_width, window, ring, page_size, sparse_width, num_reqs=4
+        ),
+        device,
     )
-    pos_wide = torch.zeros((t * 2,), dtype=torch.int64, device=device)
-    pos_wide[::2].copy_(positions_2d.reshape(-1))
-    positions = pos_wide[::2]
+    seq_lens = base["seq_lens"].to(device)[::2]
+    positions = (
+        seq_lens.to(torch.int64).unsqueeze(1)
+        + torch.arange(draft_width, dtype=torch.int64, device=device)
+    ).reshape(-1)
+    pos_wide = torch.zeros((positions.numel() * 2,), dtype=torch.int64, device=device)
+    pos_wide[::2].copy_(positions)
     vf_wide = torch.zeros(
-        (base["valid_from"].shape[0] * 2,), dtype=torch.int32, device=device
+        (base["valid_from"].numel() * 2,), dtype=torch.int32, device=device
     )
     vf_wide[::2].copy_(base["valid_from"].to(device))
-    valid_from = vf_wide[::2]
-    assert not seq_lens.is_contiguous()
-    assert not positions.is_contiguous()
-    assert not valid_from.is_contiguous()
 
-    out_bufs = generate_test_data(
-        bs,
-        draft_width,
-        window,
-        ring,
-        page_size,
-        sparse_width,
-        num_reqs=4,
-        page_table_stride_pad=3,
+    kwargs.update(
+        positions=pos_wide[::2],
+        seq_lens=seq_lens,
+        final_lens=base["final_lens"].to(device)[::2],
+        req_pool=base["req_pool"].to(device)[::2],
+        valid_from=vf_wide[::2],
     )
-    kwargs = {
-        **out_bufs,
-        "positions": positions,
-        "seq_lens": seq_lens,
-        "final_lens": final_lens,
-        "req_pool": req_pool,
-        "valid_from": valid_from,
-    }
-    ref_kwargs = {
-        k: v.clone().cpu() if isinstance(v, torch.Tensor) else v
-        for k, v in kwargs.items()
-    }
-    dev_kwargs = {}
-    for k, v in kwargs.items():
-        if isinstance(v, torch.Tensor):
-            if k == "page_table" and not v.is_contiguous():
-                backing = torch.full(
-                    (v.shape[0], v.stride(0)), -7, dtype=v.dtype, device=device
-                )
-                backing[:, : v.shape[1]].copy_(v.to(device))
-                dev_kwargs[k] = backing[:, : v.shape[1]]
-            else:
-                dev_kwargs[k] = v.to(device)
-        else:
-            dev_kwargs[k] = v
-
-    build_dspark_draft_metadata(**ref_kwargs, impl="torch_native")
-    build_dspark_draft_metadata(**dev_kwargs, impl=backend)
-    for name in MUTABLE_KWARGS:
-        assert torch.equal(dev_kwargs[name].cpu(), ref_kwargs[name].cpu()), name
+    assert not kwargs["seq_lens"].is_contiguous()
+    assert not kwargs["positions"].is_contiguous()
+    assert not kwargs["valid_from"].is_contiguous()
+    _assert_matches_cpu_native(kwargs, backend)
 
 
 @pytest.mark.extra_checks

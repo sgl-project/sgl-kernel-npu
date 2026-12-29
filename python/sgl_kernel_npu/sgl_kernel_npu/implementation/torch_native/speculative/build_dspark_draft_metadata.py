@@ -59,13 +59,7 @@ def build_dspark_draft_metadata(
 
     live = final_i64 > draft_width_i
     start_pos[:bs].copy_(seq_i32)
-    seqused[:bs].copy_(
-        torch.where(
-            live,
-            torch.full_like(final_i64, draft_width_i),
-            torch.zeros_like(final_i64),
-        ).to(torch.int32)
-    )
+    seqused[:bs].copy_(live.to(torch.int32) * draft_width_i)
     attn = torch.where(live, final_i64, seq_i32.to(torch.int64)).clamp_min(1)
     actual_kv[:bs].copy_(attn.to(torch.int32))
 
@@ -83,18 +77,14 @@ def build_dspark_draft_metadata(
 
     req_idx = torch.arange(bs, dtype=torch.int64, device=device)
     raw = req_idx < num_reqs_i
-    prefix = torch.where(raw, seq_i64, torch.zeros_like(seq_i64))
+    prefix = torch.where(raw, seq_i64, 0)
     start = (prefix - window_i).clamp_min(0)
     if valid_from is not None and num_reqs_i > 0:
-        safe_slot = torch.where(raw, slot_i64, torch.zeros_like(slot_i64))
-        vf = torch.where(
-            raw, valid_from.to(torch.int64)[safe_slot], torch.zeros_like(prefix)
-        )
+        safe_slot = torch.where(raw, slot_i64, 0)
+        vf = torch.where(raw, valid_from.to(torch.int64)[safe_slot], 0)
         start = torch.maximum(start, vf)
     window_len = (prefix - start).clamp_min(0)
-    length = torch.where(
-        raw & (prefix > 0), window_len + draft_width_i, torch.zeros_like(window_len)
-    )
+    length = torch.where(raw & (prefix > 0), window_len + draft_width_i, 0)
 
     sparse_width = int(sparse_indices.shape[-1])
     cols = torch.arange(sparse_width, dtype=torch.int64, device=device).unsqueeze(0)
@@ -104,10 +94,8 @@ def build_dspark_draft_metadata(
         prefix.unsqueeze(1) + cols - window_len.unsqueeze(1),
     )
     p = torch.remainder(p, ring_i)
-    out = torch.where(cols < length.unsqueeze(1), p, torch.full_like(p, -1))
-    out = torch.where(
-        (length.unsqueeze(1) == 0) & (cols == 0), torch.zeros_like(out), out
-    )
+    out = torch.where(cols < length.unsqueeze(1), p, -1)
+    out = torch.where((length.unsqueeze(1) == 0) & (cols == 0), 0, out)
 
     out_rows = (
         out.to(torch.int32)
@@ -117,7 +105,5 @@ def build_dspark_draft_metadata(
     )
     len_rows = length.to(torch.int32).unsqueeze(1).expand(bs, draft_width_i).reshape(t)
 
-    sparse_indices_2d = sparse_indices.view(-1, sparse_width)
-    sparse_indices_2d[:t].copy_(out_rows)
-    sparse_lengths_1d = sparse_lengths.view(-1)
-    sparse_lengths_1d[:t].copy_(len_rows)
+    sparse_indices.view(-1, sparse_width)[:t].copy_(out_rows)
+    sparse_lengths.view(-1)[:t].copy_(len_rows)
