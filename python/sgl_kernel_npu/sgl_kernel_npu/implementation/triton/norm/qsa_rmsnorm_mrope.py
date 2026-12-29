@@ -7,6 +7,16 @@ import triton.language as tl
 
 
 @triton.jit
+def _saturate_e4m3(x):
+    # Materialize BF16 rounding before widening. A direct cast can fold into
+    # RoPE arithmetic on A5 and change E4M3 tie-breaking by one ULP.
+    bits = x.to(tl.int16, bitcast=True).to(tl.int32)
+    value = (bits << 16).to(tl.float32, bitcast=True)
+    # On arch35 the Triton E4M3 conversion saturates finite overflow at +/-448.
+    return value.to(tl.float8e4nv)
+
+
+@triton.jit
 def _qsa_rmsnorm_mrope_kernel(
     input_ptr,
     weight_ptr,
@@ -30,6 +40,7 @@ def _qsa_rmsnorm_mrope_kernel(
     rope_dim: tl.constexpr,
     has_mrope: tl.constexpr,
     block_dim: tl.constexpr,
+    fp8_output: tl.constexpr,
 ):
     token_id = tl.program_id(0)
     head_id = tl.program_id(1)
@@ -120,9 +131,23 @@ def _qsa_rmsnorm_mrope_kernel(
     output_row = (
         output_ptr + token_id * output_stride_token + head_id * output_stride_head
     )
-    tl.store(output_row + offsets, normalized, mask=mask)
-    tl.store(output_row + rotary_offsets, rotated_first)
-    tl.store(output_row + rotary_offsets + half_rope_dim, rotated_second)
+    if fp8_output:
+        # Preserve BF16 rounding through the rotation, then saturate once on store.
+        if rope_dim < head_dim:
+            tl.store(
+                output_row + offsets,
+                _saturate_e4m3(normalized),
+                mask=mask & (offsets >= rope_dim),
+            )
+        tl.store(output_row + rotary_offsets, _saturate_e4m3(rotated_first))
+        tl.store(
+            output_row + rotary_offsets + half_rope_dim,
+            _saturate_e4m3(rotated_second),
+        )
+    else:
+        tl.store(output_row + offsets, normalized, mask=mask)
+        tl.store(output_row + rotary_offsets, rotated_first)
+        tl.store(output_row + rotary_offsets + half_rope_dim, rotated_second)
 
 
 def qsa_rmsnorm_mrope(
@@ -133,6 +158,8 @@ def qsa_rmsnorm_mrope(
     mrope_section: list[int],
     rope_dim: int,
     positions=None,
+    *,
+    output_dtype=None,
 ) -> torch.Tensor:
     if (
         tensor.stride(-1) != 1
@@ -176,7 +203,7 @@ def qsa_rmsnorm_mrope(
     else:
         cos_sin_stride_axis = 0
 
-    output = torch.empty_like(tensor)
+    output = torch.empty_like(tensor, dtype=output_dtype)
     num_tokens, num_heads, head_dim = tensor.shape
     if not num_tokens:
         return output
@@ -203,6 +230,7 @@ def qsa_rmsnorm_mrope(
         rope_dim=rope_dim,
         has_mrope=has_mrope,
         block_dim=triton.next_power_of_2(head_dim),
+        fp8_output=output_dtype == torch.float8_e4m3fn,
         num_warps=1,
         num_stages=1,
     )

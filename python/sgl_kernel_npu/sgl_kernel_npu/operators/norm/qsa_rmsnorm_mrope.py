@@ -1,5 +1,6 @@
 import torch
 
+from ..utils.generation import Generation, get_hardware
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 OP = "norm.qsa_rmsnorm_mrope"
@@ -24,7 +25,9 @@ def can_use_qsa_rmsnorm_mrope(
 
 @register_impl(OP, "auto")
 @register_impl(OP, "triton")
-def _triton_impl(tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions):
+def _triton_impl(
+    tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions, output_dtype=None
+):
     global _triton_fn
     if tensor.ndim != 3:
         raise ValueError("QSA norm+RoPE input must be [tokens, heads, head_dim]")
@@ -40,12 +43,21 @@ def _triton_impl(tensor, weight, cos_sin, eps, mrope_section, rope_dim, position
         from ...implementation.triton.norm.qsa_rmsnorm_mrope import qsa_rmsnorm_mrope
 
         _triton_fn = qsa_rmsnorm_mrope
-    return _triton_fn(tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions)
+    return _triton_fn(
+        tensor,
+        weight,
+        cos_sin,
+        eps,
+        mrope_section,
+        rope_dim,
+        positions,
+        output_dtype=output_dtype,
+    )
 
 
 @register_impl(OP, "torch_native")
 def _torch_native_impl(
-    tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions
+    tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions, output_dtype=None
 ):
     global _torch_native_fn
     if _torch_native_fn is None:
@@ -55,7 +67,14 @@ def _torch_native_impl(
 
         _torch_native_fn = qsa_rmsnorm_mrope
     return _torch_native_fn(
-        tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions
+        tensor,
+        weight,
+        cos_sin,
+        eps,
+        mrope_section,
+        rope_dim,
+        positions,
+        output_dtype=output_dtype,
     )
 
 
@@ -69,6 +88,7 @@ def qsa_rmsnorm_mrope(
     rope_dim,
     positions=None,
     *,
+    output_dtype=None,
     impl="auto",
 ):
     """Apply RMSNorm and rotate the first R features of each head.
@@ -83,10 +103,23 @@ def qsa_rmsnorm_mrope(
     rope_dim (int): Rotary width R, a power of two from 2 through D.
     positions (Tensor or None): int32/int64 [3,T] indices in [-P,P) for table
         lookup. None (default) uses the supplied rows directly.
+    output_dtype: None keeps BF16. On arch35, torch.float8_e4m3fn converts
+        the BF16 result with unit scale and saturation at +/-448.
     impl (str): "auto" (default) selects "triton". "torch_native" runs the reference.
 
-    Returns the normalized and rotated BF16 [T,H,D] tensor.
+    Returns the normalized and rotated [T,H,D] tensor.
     """
+    if output_dtype not in (None, torch.float8_e4m3fn):
+        raise ValueError("QSA output_dtype must be None or torch.float8_e4m3fn")
+    if output_dtype is not None and get_hardware().generation != Generation.ARCH35:
+        raise ValueError("QSA E4M3 output requires arch35")
     return get_impl_by_name(OP, impl)(
-        tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions
+        tensor,
+        weight,
+        cos_sin,
+        eps,
+        mrope_section,
+        rope_dim,
+        positions,
+        output_dtype=output_dtype,
     )

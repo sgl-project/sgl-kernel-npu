@@ -2,7 +2,15 @@ import torch
 
 
 def qsa_rmsnorm_mrope(
-    tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions=None
+    tensor,
+    weight,
+    cos_sin,
+    eps,
+    mrope_section,
+    rope_dim,
+    positions=None,
+    *,
+    output_dtype=None,
 ):
     x = tensor.float()
     normalized = (
@@ -22,4 +30,8 @@ def qsa_rmsnorm_mrope(
     first, second = normalized[..., :rope_dim].float().chunk(2, dim=-1)
     left = (first * cos).bfloat16() - (second * sin).bfloat16()
     right = (second * cos).bfloat16() + (first * sin).bfloat16()
-    return torch.cat((left, right, normalized[..., rope_dim:]), dim=-1)
+    out = torch.cat((left, right, normalized[..., rope_dim:]), dim=-1)
+    if output_dtype == torch.float8_e4m3fn:
+        limit = torch.finfo(output_dtype).max
+        return out.clamp(-limit, limit).to(output_dtype)
+    return out

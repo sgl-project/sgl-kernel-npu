@@ -95,3 +95,68 @@ def test_reject_head_wider_than_128_with_valid_rope_width():
     args = generate_data((1, 1, 129), "text")
     with pytest.raises(ValueError, match="head dimensions up to 128"):
         qsa_rmsnorm_mrope(*args)
+
+
+@pytest.mark.parametrize(
+    "shape,mode",
+    [
+        ((8, 4, 128), "lookup"),
+        ((32, 1, 128), "lookup-negative"),
+        ((4096, 4, 128), "gathered"),
+        ((1025, 1, 128), "gathered"),
+        ((17, 1, 128), "text"),
+        ((9, 1, 96), "text"),
+        ((4, 1, 64), "text"),
+        ((0, 4, 128), "text"),
+    ],
+)
+def test_e4m3_matches_saturated_bf16(shape, mode):
+    from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation != Generation.ARCH35:
+        pytest.skip("QSA E4M3 output requires arch35")
+    args = generate_data(shape, mode)
+    args[1][::5] = 1024
+    ref = qsa_rmsnorm_mrope(*args)
+    dtype = torch.float8_e4m3fn
+    actual = qsa_rmsnorm_mrope(*args, output_dtype=dtype)
+    assert ref.dtype == torch.bfloat16
+    assert actual.dtype == dtype
+    # Compare the encoding after the original BF16 rounding, including outliers.
+    expected = ref.cpu().float().clamp(-448, 448).to(dtype)
+    assert torch.equal(actual.view(torch.uint8).cpu(), expected.view(torch.uint8))
+
+
+def test_e4m3_output_mode():
+    from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    # Unit RMS and an identity rotation isolate the cast on both sides of R.
+    x = torch.ones((32, 4, 128), dtype=torch.bfloat16)
+    weight = x.new_full((128,), 1024)
+    weight[1::2] = -1024
+    cache = x.new_zeros((32, 64))
+    cache[:, :32] = 1
+    args = (x, weight, cache, 1e-6, [], 64)
+    kwargs = {"output_dtype": torch.float8_e4m3fn}
+    if get_hardware().generation != Generation.ARCH35:
+        with pytest.raises(ValueError, match="arch35"):
+            qsa_rmsnorm_mrope(*args, **kwargs)
+        return
+    executor = check_accuracy(
+        qsa_rmsnorm_mrope,
+        args=args,
+        kwargs=kwargs,
+        result_transform=lambda out: out.view(torch.uint8).cpu(),
+    )
+    check_performance(executor, enable_perf=True)
+
+
+@pytest.mark.extra_checks
+def test_reject_unsupported_output_dtype():
+    from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
+
+    args = generate_data((1, 1, 128), "text")
+    with pytest.raises(ValueError, match="output_dtype"):
+        qsa_rmsnorm_mrope(*args, output_dtype=torch.float16)
