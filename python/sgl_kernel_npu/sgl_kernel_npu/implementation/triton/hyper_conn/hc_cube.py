@@ -16,7 +16,13 @@ def _hc_down_cube(
     k = tl.arange(0, BK)
     acc = tl.full((BM, BN), 0.0, tl.float32)
     for block in range(8192 // BK):
-        if ROWS == 8:
+        if ROWS == 64:
+            # A3 ND linear staggers K by row tile for 64 rows.
+            tile = pid % 4
+            start = (tile // 2) * 16
+            step = tl.where(tile % 2 == 0, block, -1 - block)
+            cols = ((start + step + 32) % 32) * BK + k
+        elif ROWS == 8:
             # A short prefill can also enter this path during 32-row decode.
             step = tl.where(pid % 2 == 0, block, -1 - block)
             cols = ((pid // 2 + step + 8) % 8) * BK + k
@@ -43,10 +49,10 @@ def _hc_down_cube(
 def project(x, down):
     """Called only after the public operator validates device, layout and shape."""
     rows = x.shape[0]
-    bm = 16 if rows <= 16 else 32
-    bn = 16 if rows == 8 else 32
+    bm = 32 if rows == 32 else 16
+    bn = {8: 16, 64: 64}.get(rows, 32)
     grid = (triton.cdiv(rows, bm) * (256 // bn),)
     out = x.new_empty((rows, 256))
-    bk = {8: 1024, 32: 256}.get(rows, 512)
+    bk = {8: 1024, 32: 256, 64: 256}.get(rows, 512)
     _hc_down_cube[grid](x, down, out, rows, bm, bn, bk, enable_fp_fusion=False)
     return out

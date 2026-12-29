@@ -681,6 +681,34 @@ def _combine_norm_project(
         )
 
 
+@triton.jit
+def _gate_combine_norm_a3(B, R, X, W, NW, Y, YN, EPS: tl.constexpr):
+    # One program per token and branch. Keep the gate reduction in the
+    # same order as _combine_gate_full with BLOCK_K=2048.
+    pid = tl.program_id(0)
+    row = pid // 4
+    head = pid % 4
+    cols = tl.arange(0, 2048)
+    block = tl.load(B + row * 2048 + cols).to(tl.float32)
+    acc = tl.full((2048,), 0.0, tl.float32)
+    for k in tl.static_range(4):
+        x = tl.load(X + row * 8192 + k * 2048 + cols).to(tl.float32)
+        w = tl.load(W + head * 8192 + k * 2048 + cols).to(tl.float32)
+        acc += w * x
+    gate = 2.0 * tl.sigmoid(tl.sum(acc, axis=0) * 0.25)
+    offsets = head * 2048 + cols
+    residual = tl.load(R + row * 8192 + offsets).to(tl.float32)
+    y = (block * gate + residual).to(tl.bfloat16)
+    tl.store(Y + row * 8192 + offsets, y)
+
+    # Match grouped_gemma_rmsnorm on the rounded residual, including
+    # the rounding of the reciprocal of sqrt.
+    yf = y.to(tl.float32)
+    rstd = 1.0 / tl.sqrt(tl.sum(yf * yf, axis=0) / 2048 + EPS)
+    nw = tl.load(NW + offsets).to(tl.float32) + 1.0
+    tl.store(YN + row * 8192 + offsets, (yf * rstd * nw).to(tl.bfloat16))
+
+
 def combine_and_norm(
     block,
     residual,
@@ -694,6 +722,23 @@ def combine_and_norm(
 ):
     y = torch.empty_like(residual)
     y_normed = torch.empty_like(residual)
+    if (
+        precomputed_gates is None
+        and (residual.shape[0], hc, hs) == (64, 4, 2048)
+        and 250 <= torch.npu.get_soc_version() < 260
+    ):
+        _gate_combine_norm_a3[(64 * 4,)](
+            block,
+            residual,
+            normed,
+            weight,
+            norm_weight,
+            y,
+            y_normed,
+            float(norm_eps),
+            enable_fp_fusion=False,
+        )
+        return y, y_normed
     _combine_norm_project(
         block,
         residual,
