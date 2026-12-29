@@ -39,29 +39,32 @@ def _as_batch_threshold(
     return value.to(device=probs.device, dtype=dtype)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["R", "V", "NB", "THRESHOLD_STRIDE"])
 def _filter_encode_kernel(
     values,
     indices,
     cumulative,
     thresholds,
     keys,
-    R: tl.constexpr,
-    V: tl.constexpr,
-    NB: tl.constexpr,
-    THRESHOLD_STRIDE: tl.constexpr,
+    R,
+    V,
+    NB,
+    THRESHOLD_STRIDE,
     TOP_P: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
-    for flat in tl.range(tl.program_id(0), R * NB, tl.num_programs(0)):
+    total_blocks = R * NB
+    v64 = V.to(tl.int64)
+    stride64 = THRESHOLD_STRIDE.to(tl.int64)
+    for flat in tl.range(tl.program_id(0), total_blocks, tl.num_programs(0)):
         row = (flat // NB).to(tl.int64)
         offsets = (flat % NB) * BLOCK + tl.arange(0, BLOCK)
         valid = offsets < V
-        address = row * V + offsets
+        address = row * v64 + offsets
         value = tl.load(values + address, valid, other=0.0)
         token = tl.load(indices + address, valid, other=0).to(tl.float32)
         if TOP_P:
-            threshold = tl.load(thresholds + row * THRESHOLD_STRIDE)
+            threshold = tl.load(thresholds + row * stride64)
             prefix = tl.load(cumulative + address, valid, other=0.0)
             # Preserve inclusive cumsum minus current value, including its
             # rounding. Do not substitute a different exclusive scan.
@@ -69,7 +72,7 @@ def _filter_encode_kernel(
             value = tl.where(removed, 0.0, value)
             tl.store(values + address, value, valid)
         else:
-            threshold = tl.load(thresholds + row * THRESHOLD_STRIDE)
+            threshold = tl.load(thresholds + row * stride64)
             value = tl.where(offsets >= threshold, 0.0, value)
             tl.store(values + address, value, valid)
         # V <= 2**23 makes every encoded integer exactly representable in FP32.
@@ -77,22 +80,24 @@ def _filter_encode_kernel(
         tl.store(keys + address, key, valid)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["R", "V", "NB"])
 def _restore_kernel(
     probs,
     ordered_keys,
     denominator,
     output,
-    R: tl.constexpr,
-    V: tl.constexpr,
-    NB: tl.constexpr,
+    R,
+    V,
+    NB,
     BLOCK: tl.constexpr,
 ):
-    for flat in tl.range(tl.program_id(0), R * NB, tl.num_programs(0)):
+    total_blocks = R * NB
+    v64 = V.to(tl.int64)
+    for flat in tl.range(tl.program_id(0), total_blocks, tl.num_programs(0)):
         row = (flat // NB).to(tl.int64)
         offsets = (flat % NB) * BLOCK + tl.arange(0, BLOCK)
         valid = offsets < V
-        address = row * V + offsets
+        address = row * v64 + offsets
         value = tl.load(probs + address, valid, other=0.0)
         key = tl.load(ordered_keys + address, valid, other=0.0)
         removed = key == offsets.to(tl.float32) * 2.0
@@ -193,7 +198,7 @@ def top_p_renorm_prob(
 _JOINT_BLOCK_LIMIT = 2048
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["W"])
 def _joint_filter_kernel(
     values,
     cumulative,
