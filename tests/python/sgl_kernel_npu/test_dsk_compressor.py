@@ -61,3 +61,21 @@ def test_projection_and_cache(length):
     expected = reference(rows, cache, blocks, starts, gamma, 2)
     torch.testing.assert_close(npu_cache.cpu(), cache, rtol=1e-4, atol=2e-5)
     torch.testing.assert_close(y.cpu(), expected, rtol=0.015, atol=0.002)
+
+
+@pytest.mark.parametrize("batch,length,ratio", [(21, 7, 1), (32, 8, 2), (65, 7, 2)])
+def test_short_batch_schedule(batch, length, ratio):
+    torch.manual_seed(123)
+    blocks = torch.arange(batch, dtype=torch.int32).flip(0)
+    blocks[::9] = -1
+    starts = torch.arange(batch, dtype=torch.int32)
+    rows = torch.randn(batch, length, 1024)
+    gamma = torch.randn(512).bfloat16()
+    cache = torch.randn(batch, 8, 1024)
+    device_cache = cache.npu()
+    actual = torch.ops.cce.dsk_compressor(
+        rows.npu(), device_cache, blocks.npu(), starts.npu(), gamma.npu(), ratio, 1e-6
+    )
+    expected = reference(rows, cache, blocks, starts, gamma, ratio)
+    torch.testing.assert_close(device_cache.cpu(), cache, rtol=0, atol=0)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0.015, atol=0.002)

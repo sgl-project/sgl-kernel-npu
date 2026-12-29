@@ -23,7 +23,8 @@ constexpr int Af = Qkv + 3 * D * 2;
 constexpr int Bf = Af + D * 4;
 constexpr int Values = Bf + 256;
 constexpr int Proj = Values + D * 4;
-constexpr int Raw = Proj + D * 4;
+// KV decode reuses Values and Proj plus one vector for [Q, K, decay].
+constexpr int Raw = Values + 3 * D * 4;
 constexpr int Out = Raw + D * 2;
 static_assert(Out + MaxSteps * D * 2 <= 248 * 1024, "fused KDA exceeds UB");
 
@@ -107,18 +108,13 @@ __simd_vf__ inline void gated_norm(
 }
 
 __simd_vf__ inline void pad_state(
-    __ubuf__ float *dst, __ubuf__ float *src, __ubuf__ bfloat16_t *bf, int convert)
+    __ubuf__ float *dst, __ubuf__ bfloat16_t *bf)
 {
     vector_bool m = pset_b32(__cce_simd::PAT_ALL);
     for (int r = 0; r < D; ++r) {
         vector_f32 x, y;
-        if (convert) {
-            unpack(x, bf + r * D, m);
-            unpack(y, bf + r * D + 64, m);
-        } else {
-            vlds(x, src + r * D, 0, __cce_simd::NORM);
-            vlds(y, src + r * D + 64, 0, __cce_simd::NORM);
-        }
+        unpack(x, bf + r * D, m);
+        unpack(y, bf + r * D + 64, m);
         vsts(x, dst + r * Pitch, 0, __cce_simd::NORM_B32, m);
         vsts(y, dst + r * Pitch + 64, 0, __cce_simd::NORM_B32, m);
     }
@@ -133,10 +129,97 @@ __simd_vf__ inline void clear_output(__ubuf__ bfloat16_t *out, int steps)
         pack(out + i * 64, zero, m);
     }
 }
-__simd_vf__ inline void fused_step(
+// KV decode owns the entire head. Reduce K with independent even/odd FMA
+// chains across two V vectors. Only the decayed state crosses the two passes.
+template <typename T>
+__simd_callee__ inline void predict_row(
+    __ubuf__ T *src, __ubuf__ float *row, __ubuf__ float *k, vector_f32 &lo, vector_f32 &hi, vector_bool m)
+{
+    vector_f32 x, y, key, decay;
+    load_row(x, y, src, m);
+    vlds(key, k, 0, __cce_simd::BRC_B32);
+    vlds(decay, k + D, 0, __cce_simd::BRC_B32);
+    vmul(x, x, decay, m);
+    vmul(y, y, decay, m);
+    vmula(lo, x, key, m);
+    vmula(hi, y, key, m);
+    vsts(x, row, 0, __cce_simd::NORM_B32, m);
+    vsts(y, row + 64, 0, __cce_simd::NORM_B32, m);
+}
+
+template <typename T>
+__simd_callee__ inline void update_row(
+    __ubuf__ float *row, __ubuf__ T *dst, __ubuf__ float *q, vector_f32 d0, vector_f32 d1,
+    vector_f32 &lo, vector_f32 &hi, vector_bool m)
+{
+    vector_f32 x, y, key, query;
+    vlds(x, row, 0, __cce_simd::NORM);
+    vlds(y, row + 64, 0, __cce_simd::NORM);
+    vlds(key, q + D, 0, __cce_simd::BRC_B32);
+    vlds(query, q, 0, __cce_simd::BRC_B32);
+    vmula(x, d0, key, m);
+    vmula(y, d1, key, m);
+    vmula(lo, x, query, m);
+    vmula(hi, y, query, m);
+    store_row(dst, x, y, m);
+}
+
+template <typename T>
+__simd_vf__ inline void kv_decode(
     __ubuf__ bfloat16_t *qkv, __ubuf__ float *a, __ubuf__ float *b,
     __ubuf__ float *bias, __ubuf__ float *alog, __ubuf__ float *state,
-    __ubuf__ float *next, __ubuf__ float *values, __ubuf__ float *proj,
+    __ubuf__ T *src, __ubuf__ T *next, __ubuf__ float *q, __ubuf__ bfloat16_t *out,
+    float scale, float l2_eps, float lower, int bounded)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 q0, q1, k0, k1, g0, g1, beta;
+    normalize(q0, q1, qkv, scale, l2_eps, m);
+    normalize(k0, k1, qkv + D, 1.f, l2_eps, m);
+    gates(g0, g1, beta, a, b, bias, alog, 1, lower, bounded, m);
+    vsts(q0, q, 0, __cce_simd::NORM_B32, m);
+    vsts(q1, q + 64, 0, __cce_simd::NORM_B32, m);
+    vsts(k0, q + D, 0, __cce_simd::NORM_B32, m);
+    vsts(k1, q + D + 64, 0, __cce_simd::NORM_B32, m);
+    vsts(g0, q + 2 * D, 0, __cce_simd::NORM_B32, m);
+    vsts(g1, q + 2 * D + 64, 0, __cce_simd::NORM_B32, m);
+    mem_bar(__cce_simd::VST_VLD);
+    vector_f32 x0, x1, y0, y1, d0, d1;
+    vbr(x0, 0.f);
+    vbr(x1, 0.f);
+    vbr(y0, 0.f);
+    vbr(y1, 0.f);
+    for (int r = 0; r < D; r += 2) {
+        predict_row(src + r * D, state + r * D, q + D + r, x0, x1, m);
+        predict_row(src + (r + 1) * D, state + (r + 1) * D, q + D + r + 1, y0, y1, m);
+    }
+    unpack(d0, qkv + 2 * D, m);
+    unpack(d1, qkv + 2 * D + 64, m);
+    vadd(x0, x0, y0, m);
+    vadd(x1, x1, y1, m);
+    vsub(d0, d0, x0, m);
+    vsub(d1, d1, x1, m);
+    vmul(d0, d0, beta, m);
+    vmul(d1, d1, beta, m);
+    mem_bar(__cce_simd::VST_VLD);
+    vbr(x0, 0.f);
+    vbr(x1, 0.f);
+    vbr(y0, 0.f);
+    vbr(y1, 0.f);
+    for (int r = 0; r < D; r += 2) {
+        update_row(state + r * D, next + r * D, q + r, d0, d1, x0, x1, m);
+        update_row(state + (r + 1) * D, next + (r + 1) * D, q + r + 1, d0, d1, y0, y1, m);
+    }
+    vadd(x0, x0, y0, m);
+    vadd(x1, x1, y1, m);
+    pack(out, x0, m);
+    pack(out + 64, x1, m);
+}
+
+template <typename T>
+__simd_vf__ inline void fused_step(
+    __ubuf__ bfloat16_t *qkv, __ubuf__ float *a, __ubuf__ float *b,
+    __ubuf__ float *bias, __ubuf__ float *alog, __ubuf__ T *state,
+    __ubuf__ T *next, __ubuf__ float *values, __ubuf__ float *proj,
     __ubuf__ bfloat16_t *out, float scale, float l2_eps, float lower, int bounded)
 {
     recurrence(qkv, qkv + D, qkv + 2 * D, a, b, bias, alog, state, next, values, proj,
@@ -169,6 +252,7 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
     auto raw = (__ubuf__ bfloat16_t *)get_imm(Raw);
     auto ou = (__ubuf__ bfloat16_t *)get_imm(Out);
     const int steps = cfg.steps, p = cfg.heads * D, channels = 3 * p;
+    const bool direct_kv = cfg.transposed && !cfg.verify;
     const int element = cfg.bf16 ? 2 : 4;
     for (int task = get_block_idx(); task < cfg.batch * cfg.heads; task += get_block_num()) {
         const int batch = task / cfg.heads, h = task % cfg.heads, token = batch * steps;
@@ -202,9 +286,10 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
             copy_gm_to_ubuf_align_v2(biasu, bias + h * D, 0, 1, D * 4, 0, 0, false, 0, 0, 0);
             copy_gm_to_ubuf_align_v2(alogu, alog + h, 0, 1, 4, 0, 0, false, 0, 0, 0);
             set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-            auto initial = cfg.transposed ? s1 : s0;
+            const bool transpose_in = cfg.transposed && cfg.verify;
+            auto initial = transpose_in ? s1 : s0;
             auto load = cfg.bf16 ? (__ubuf__ uint8_t *)packed : (__ubuf__ uint8_t *)initial;
-            if (cfg.transposed && !cfg.bf16) {
+            if (transpose_in && !cfg.bf16) {
                 copy_gm_to_ubuf_align_v2(load, checkpoint, 0, D, D * 4, 0, 0, false, 0, D * 4, Pitch * 4);
             } else {
                 copy_gm_to_ubuf_align_v2(load, checkpoint, 0, 1, N * element, 0, 0, false, 0, 0, 0);
@@ -223,10 +308,10 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
                 conv_gate(hist + t * D, wu, au + t * D, bu + t * 16, qu, af, bf);
                 if (t == 0) {
                     wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
-                    if (cfg.transposed) {
-                        if (cfg.bf16) pad_state(s1, s0, packed, 1);
+                    if (transpose_in) {
+                        if (cfg.bf16) pad_state(s1, packed);
                         prepare_state(s0, s1, D, 0, Pitch);
-                    } else if (cfg.bf16) {
+                    } else if (cfg.bf16 && cfg.verify) {
                         expand_state(s0, packed, N / 64);
                     }
                 }
@@ -235,19 +320,24 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
                 }
                 auto cur = (t & 1) ? s1 : s0;
                 auto next = (t & 1) ? s0 : s1;
-                fused_step(qu, af, bf, biasu, alogu, cur, next, values,
-                           proj, raw, cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                if (direct_kv && cfg.bf16) {
+                    kv_decode(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
+                              cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                } else if (direct_kv) {
+                    kv_decode(qu, af, bf, biasu, alogu, cur, cur, next, values, raw,
+                              cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                } else if (cfg.bf16 && !cfg.verify) {
+                    fused_step(qu, af, bf, biasu, alogu, packed, packed + N, values,
+                               proj, raw, cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                } else {
+                    fused_step(qu, af, bf, biasu, alogu, cur, next, values,
+                               proj, raw, cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                }
                 if (save) {
-                    auto write = next;
-                    if (!cfg.verify && cfg.transposed) {
-                        // Decode always reads s0 and writes s1. Pad into s0
-                        // before transposing back into s1 for KV storage.
-                        pad_state(cur, next, packed, 0);
-                        prepare_state(next, cur, D, 0, Pitch);
-                    }
-                    auto slot_bf = packed + (t & 1) * N;
-                    if (cfg.bf16) compress_state(slot_bf, write, N / 64);
-                    auto source = cfg.bf16 ? (__ubuf__ uint8_t *)slot_bf : (__ubuf__ uint8_t *)write;
+                    // Decode rounds only the checkpoint, never the projected output's input.
+                    auto slot_bf = packed + (cfg.verify ? (t & 1) : 1) * N;
+                    if (cfg.bf16 && cfg.verify) compress_state(slot_bf, next, N / 64);
+                    auto source = cfg.bf16 ? (__ubuf__ uint8_t *)slot_bf : (__ubuf__ uint8_t *)next;
                     auto target = cfg.verify ? snapshots + (dst * cfg.scratch_stride +
                         (int64_t(t) * cfg.heads + h) * N) * element : checkpoint;
                     set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);

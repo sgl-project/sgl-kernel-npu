@@ -108,8 +108,10 @@ def test_complete_kda(bf16, kv, batch, heads, steps, lower):
     check(kw, device, fused_kda(**device))
 
 
-def test_replay():
-    kw, device = case(4, 16, 1, True, False, -5.0)
+@pytest.mark.parametrize("bf16,kv,lower", [(True, False, -5.0), (True, True, -5.0),
+                                           (False, True, None)])
+def test_replay(bf16, kv, lower):
+    kw, device = case(4, 16, 1, bf16, kv, lower)
     stream = torch.npu.Stream()
     stream.wait_stream(torch.npu.current_stream())
     with torch.npu.stream(stream):

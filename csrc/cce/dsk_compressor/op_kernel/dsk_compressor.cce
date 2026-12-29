@@ -78,7 +78,7 @@ __simd_vf__ inline void pool_norm(
 extern "C" __global__ [aicore] __vector__ void dsk_compressor_kernel(
     __gm__ float *rows, __gm__ float *cache, __gm__ int32_t *blocks, __gm__ int32_t *starts,
     __gm__ bfloat16_t *gamma, __gm__ bfloat16_t *out, int batch, int length, int capacity,
-    int ratio, float eps)
+    int ratio, float eps, int width)
 {
     auto weights = (__ubuf__ bfloat16_t *)get_imm(0);
     auto ring = (__ubuf__ float *)get_imm(1024);
@@ -86,17 +86,17 @@ extern "C" __global__ [aicore] __vector__ void dsk_compressor_kernel(
     constexpr int Bytes = Tile * (2 * Row * 4 + D * 2);
     static_assert(Base + 2 * Bytes < 248 * 1024, "compressor UB overflow");
     const int groups = (length + ratio - 1) / ratio;
-    const int tiles = (groups + Tile - 1) / Tile;
+    const int tiles = (groups + width - 1) / width;
     const int stride = get_block_num();
     const int tasks = batch * tiles;
     copy_gm_to_ubuf_align_v2(weights, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
     int iter = 0;
     for (int task = get_block_idx(); task < tasks; task += stride, ++iter) {
-        const int b = task / tiles, first = task % tiles * Tile;
+        const int b = task / tiles, first = task % tiles * width;
         const int block = blocks[b], start = starts[b];
         const bool active = block >= 0 && block < capacity && start >= 0;
         const int odd = active ? start % ratio : 0;
-        const int count = groups - first < Tile ? groups - first : Tile;
+        const int count = groups - first < width ? groups - first : width;
         const int valid = active ? ((length + odd) / ratio - first < count ?
                                     (length + odd) / ratio - first : count) : 0;
         const int prefix = first == 0 ? odd : 0;
@@ -136,8 +136,12 @@ extern "C" __global__ [aicore] __vector__ void dsk_compressor_kernel(
                 if (span < n) {
                     copy_ubuf_to_gm_align_v2(page, ring + span * Row, 0, 1, (n - span) * Row * 4, 0, 0, 0);
                 }
-                set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID2);
-                wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID2);
+                // Only a later iteration can reuse the ring source. The
+                // final barrier drains stores from the last iteration.
+                if (task + stride < tasks) {
+                    set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID2);
+                    wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID2);
+                }
             }
         }
         set_flag(PIPE_MTE2, PIPE_V, event);
@@ -164,10 +168,14 @@ extern "C" aclError cce_launch_dsk_compressor(
     status = aclrtGetDeviceInfo(device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &cores);
     if (status != ACL_SUCCESS) return status;
     if (cores <= 0) return ACL_ERROR_INVALID_PARAM;
-    const int tasks = batch * ((length + ratio * Tile - 1) / (ratio * Tile));
+    // Only split when one AIV per group fits in a single wave.
+    // Otherwise keep each short request on one AIV to reuse its ring data.
+    const int groups = (length + ratio - 1) / ratio;
+    const int width = length <= Ring && batch * groups <= cores ? 1 : Tile;
+    const int tasks = batch * ((length + ratio * width - 1) / (ratio * width));
     const int grid = tasks < cores ? tasks : cores;
     dsk_compressor_kernel<<<grid, nullptr, stream>>>(
         (float *)rows, (float *)cache, (int32_t *)blocks, (int32_t *)starts, (bfloat16_t *)gamma,
-        (bfloat16_t *)out, batch, length, capacity, ratio, eps);
+        (bfloat16_t *)out, batch, length, capacity, ratio, eps, width);
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
 }

@@ -1,0 +1,7 @@
+Python 3.12.16
+torch              2.10.0
+torch_npu          2.10.0.post4
+torchvision        0.25.0
+triton_ascend      3.6.0.post4
+2026-10-23T10:55:39+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu

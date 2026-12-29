@@ -71,17 +71,10 @@ __simd_vf__ inline void prepare_state(__ubuf__ float *dst, __ubuf__ float *kv, i
     }
 }
 
-__simd_callee__ inline void recurrence(
-    __ubuf__ bfloat16_t *q, __ubuf__ bfloat16_t *k, __ubuf__ bfloat16_t *v,
-    __ubuf__ float *a, __ubuf__ float *b, __ubuf__ float *bias, __ubuf__ float *alog,
-    __ubuf__ float *state, __ubuf__ float *next, __ubuf__ float *values,
-    __ubuf__ float *proj, __ubuf__ bfloat16_t *out, int rows, int row_offset, int raw, float scale, float norm_eps, float lower_bound, int bounded = 0)
+__simd_callee__ inline void gates(
+    vector_f32 &g0, vector_f32 &g1, vector_f32 &beta, __ubuf__ float *a, __ubuf__ float *b,
+    __ubuf__ float *bias, __ubuf__ float *alog, int raw, float lower_bound, int bounded, vector_bool m)
 {
-    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
-    vector_bool first = pset_b32(__cce_simd::PAT_VL1);
-    vector_f32 q0, q1, k0, k1, g0, g1, beta;
-    normalize(q0, q1, q, scale, norm_eps, m);
-    normalize(k0, k1, k, 1.f, norm_eps, m);
     vlds(g0, a, 0, __cce_simd::NORM);
     vlds(g1, a + 64, 0, __cce_simd::NORM);
     vlds(beta, b, 0, __cce_simd::BRC_B32);
@@ -118,6 +111,52 @@ __simd_callee__ inline void recurrence(
     }
     vexp(g0, g0, m);
     vexp(g1, g1, m);
+}
+
+__simd_callee__ inline void pack(__ubuf__ bfloat16_t *dst, vector_f32 x, vector_bool m)
+{
+    vector_bf16 b;
+    vcvt(b, x, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+    vsts(b, dst, 0, __cce_simd::PK_B32, m);
+}
+
+template <typename T>
+__simd_callee__ inline void load_row(vector_f32 &x, vector_f32 &y, __ubuf__ T *src, vector_bool m)
+{
+    if constexpr (sizeof(T) == 2) {
+        unpack(x, src, m);
+        unpack(y, src + 64, m);
+    } else {
+        vlds(x, src, 0, __cce_simd::NORM);
+        vlds(y, src + 64, 0, __cce_simd::NORM);
+    }
+}
+
+template <typename T>
+__simd_callee__ inline void store_row(__ubuf__ T *dst, vector_f32 x, vector_f32 y, vector_bool m)
+{
+    if constexpr (sizeof(T) == 2) {
+        pack(dst, x, m);
+        pack(dst + 64, y, m);
+    } else {
+        vsts(x, dst, 0, __cce_simd::NORM_B32, m);
+        vsts(y, dst + 64, 0, __cce_simd::NORM_B32, m);
+    }
+}
+
+template <typename T>
+__simd_callee__ inline void recurrence(
+    __ubuf__ bfloat16_t *q, __ubuf__ bfloat16_t *k, __ubuf__ bfloat16_t *v,
+    __ubuf__ float *a, __ubuf__ float *b, __ubuf__ float *bias, __ubuf__ float *alog,
+    __ubuf__ T *state, __ubuf__ T *next, __ubuf__ float *values,
+    __ubuf__ float *proj, __ubuf__ bfloat16_t *out, int rows, int row_offset, int raw, float scale, float norm_eps, float lower_bound, int bounded = 0)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_bool first = pset_b32(__cce_simd::PAT_VL1);
+    vector_f32 q0, q1, k0, k1, g0, g1, beta;
+    normalize(q0, q1, q, scale, norm_eps, m);
+    normalize(k0, k1, k, 1.f, norm_eps, m);
+    gates(g0, g1, beta, a, b, bias, alog, raw, lower_bound, bounded, m);
     for (int i = 0; i < rows; i += 64) {
         vector_f32 val;
         unpack(val, v + i, m);
@@ -127,8 +166,7 @@ __simd_callee__ inline void recurrence(
 #pragma unroll 4
     for (int r = 0; r < rows; ++r) {
         vector_f32 x, y, dot, delta, value, output;
-        vlds(x, state + r * D, 0, __cce_simd::NORM);
-        vlds(y, state + r * D + 64, 0, __cce_simd::NORM);
+        load_row(x, y, state + r * D, m);
         vlds(value, values + row_offset + r, 0, __cce_simd::BRC_B32);
         vmul(x, x, g0, m);
         vmul(y, y, g1, m);
@@ -140,8 +178,7 @@ __simd_callee__ inline void recurrence(
         vdup(delta, delta, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
         vmula(x, delta, k0, m);
         vmula(y, delta, k1, m);
-        vsts(x, next + r * D, 0, __cce_simd::NORM_B32, m);
-        vsts(y, next + r * D + 64, 0, __cce_simd::NORM_B32, m);
+        store_row(next + r * D, x, y, m);
         vmul(dot, x, q0, m);
         vmula(dot, y, q1, m);
         vcadd(output, dot, m);
@@ -160,13 +197,6 @@ __simd_callee__ inline void recurrence(
 [aicore] inline int64_t slot(__gm__ void *indices, int is64, int batch)
 {
     return is64 ? ((__gm__ int64_t *)indices)[batch] : ((__gm__ int32_t *)indices)[batch];
-}
-
-__simd_callee__ inline void pack(__ubuf__ bfloat16_t *dst, vector_f32 x, vector_bool m)
-{
-    vector_bf16 b;
-    vcvt(b, x, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
-    vsts(b, dst, 0, __cce_simd::PK_B32, m);
 }
 
 __simd_vf__ inline void expand_state(
