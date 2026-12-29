@@ -139,8 +139,22 @@ def reference(model, norm, x, batch, hist, state, eps, kimi):
     return model.o_proj(r.bfloat16().view(1, -1))[0]
 
 
+def unpack_state(cache, bits):
+    state = cache.temporal.cpu().float()
+    if bits:
+        lanes = 16 // bits
+        packed = cache.kda_decode_residual.cpu().view(torch.int16).int().view(1, state.size(1), -1, 1, 64)
+        shift = torch.arange(lanes, dtype=torch.int32).view(1, 1, 1, lanes, 1) * bits
+        codes = (packed >> shift) & ((1 << bits) - 1)
+        sign = 1 << (bits - 1)
+        delta = ((codes ^ sign) - sign) << (16 - bits)
+        correction = delta.view_as(state).transpose(-1, -2)
+        state = (state.view(torch.int32) + correction).view(torch.float32)
+    return state.double()
+
+
 @torch.no_grad()
-def run(root, count, drift_interval=0, fp32_cache=False):
+def run(root, count, drift_interval=0, fp32_cache=False, bits=0, fp16_cache=False, dither=False):
     model, norm, hidden, eps, kimi = load_layer(root, count)
     h = model.attn.num_v_heads
     cache = LayerCache(h)
@@ -158,6 +172,11 @@ def run(root, count, drift_interval=0, fp32_cache=False):
                          input_ids=idx.clone(), req_pool_indices=idx, seq_lens=idx + 1,
                          out_cache_loc=idx, seq_lens_sum=1)
     hist, state = cache.conv[0].clone(), cache.temporal.clone()
+    if bits:
+        cache.kda_decode_residual = torch.zeros((1, h, 2048 * bits), dtype=torch.uint8, device="npu")
+    cache.kda_dither = dither
+    if fp16_cache:
+        cache.temporal = cache.temporal.half()
     if fp32_cache:
         cache.temporal = cache.temporal.float()
     if hidden.shape[0] != count:
@@ -181,6 +200,8 @@ def run(root, count, drift_interval=0, fp32_cache=False):
             out = invoke()
         cache.conv[0].zero_()
         cache.temporal.zero_()
+        if bits:
+            cache.kda_decode_residual.zero_()
         for step in range(count):
             buf.copy_(hidden[step:step + 1])
             ref = reference(model, norm, buf, batch, hist, state, eps, kimi)
@@ -191,11 +212,11 @@ def run(root, count, drift_interval=0, fp32_cache=False):
                     continue
             actual = out.cpu().double()
             target = ref.cpu().double()
-            s, r = cache.temporal.cpu().double(), state.cpu().double()
+            s, r = unpack_state(cache, bits), state.cpu().double()
             torch.testing.assert_close(cache.conv[0].cpu(), hist.cpu(), rtol=0, atol=0)
             if not torch.isfinite(actual).all() or not torch.isfinite(s).all():
                 raise ArithmeticError("non-finite layer or state output")
-            drift = {"cache_dtype": str(cache.temporal.dtype)}
+            drift = {"cache_dtype": str(cache.temporal.dtype), "residual_bits": bits, "dither": dither}
             if drift_interval:
                 torch.testing.assert_close(fp_hist.cpu(), hist.cpu(), rtol=0, atol=0)
                 for key, left, right in (
@@ -229,6 +250,8 @@ def run(root, count, drift_interval=0, fp32_cache=False):
             state.zero_()
             cache.conv[0].zero_()
             cache.temporal.zero_()
+            if bits:
+                cache.kda_decode_residual.zero_()
             timing = {}
             order = [("split", split), ("cce", graph)]
             for name, replay in (order if i % 2 else reversed(order)):
@@ -241,7 +264,8 @@ def run(root, count, drift_interval=0, fp32_cache=False):
                 end.synchronize()
                 timing[name + "_us"] = begin.elapsed_time(end) * 1000 / 16
             if i >= 2:
-                print(json.dumps(dict(model=root.name, sample=i - 2, **timing)), flush=True)
+                print(json.dumps(dict(model=root.name, sample=i - 2, cache_dtype=str(cache.temporal.dtype),
+                                      residual_bits=bits, dither=dither, **timing)), flush=True)
 
 
 if __name__ == "__main__":
@@ -252,11 +276,26 @@ if __name__ == "__main__":
                         help="Track FP32-state reference at this interval, skipping graph timing")
     parser.add_argument("--fp32-cache", action="store_true",
                         help="Run CCE with FP32 temporal state alongside both split references")
+    parser.add_argument("--residual-bits", type=int, choices=[0, 2, 4], default=0)
+    parser.add_argument("--fp16-cache", action="store_true", help="Experimental KV-only FP16 storage")
+    parser.add_argument("--dither", action="store_true")
+    parser.add_argument("--compare-caches", action="store_true",
+                        help="Time all decode storage variants on the same first-layer inputs")
     args = parser.parse_args()
+    if sum((args.fp16_cache, args.fp32_cache, args.dither, bool(args.residual_bits), args.compare_caches)) > 1:
+        parser.error("choose one cache mode")
+    if args.compare_caches and args.drift_interval:
+        parser.error("--compare-caches is a timing pass")
     if args.fp32_cache and not args.drift_interval:
         parser.error("--fp32-cache requires --drift-interval")
     if args.count < 1 or args.drift_interval < 0:
         parser.error("count must be positive and drift interval nonnegative")
     load_plugins()
     with torch.npu.stream(torch.npu.Stream()):
-        run(args.root, args.count, args.drift_interval, args.fp32_cache)
+        if args.compare_caches:
+            for params in ({}, {"dither": True}, {"bits": 2}, {"bits": 4},
+                           {"fp16_cache": True}, {"fp32_cache": True}):
+                run(args.root, args.count, **params)
+        else:
+            run(args.root, args.count, args.drift_interval, args.fp32_cache, args.residual_bits,
+                args.fp16_cache, args.dither)

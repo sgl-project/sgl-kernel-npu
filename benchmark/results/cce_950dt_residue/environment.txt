@@ -1,0 +1,26 @@
+Python 3.12.16
+safetensors        0.8.0
+torch              2.10.0
+torch_npu          2.10.0.post4
+triton_ascend      3.6.0.post4
+2026-10-23T10:55:39+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+74a6a78bbe7269b804f21b719e82fd2478a0c1680e6344fceb6a7dd187d80d55  benchmark/experimental/build_dsk_cube.sh
+ddbcf0d1794230b03f29c4f31367f98f5e9e5773e3cf945407cf6729b92fe025  benchmark/experimental/dsk_cube128.cce
+f2b35f029f76e8d6dd51dfd9e54fda8f35af53d1c75fe213ab83816a396c58ea  benchmark/experimental/bench_dsk_cube.py
+718efb9f9b6e9548bfcbaff140d19d87a0a83948c69119c557a186bc45f64752  benchmark/experimental/sglang_kda_layer.py
+b50ebf5ada41fa7a917911b073765ef92a6c3d63ced11ac400a2265d1c1b19de  csrc/cce/fused_kda/op_kernel/fused_kda.cce
+a5feb9a87be87fa0315a404fe9887205da4d458846792938529a5b397e5de2b7  tiles/vjoined/mix.so
+7c771d96326f5ecf741eb41994bc8b955f22da2c1579218cca70a86f1ead85e0  tiles/vmid/mix.so
+09e4bf4278505ee7a0c53485c00b81ca10d12c57e5c001ec97fe9bb537774efb  tiles/vshort/mix.so
+eeb300e122bdf5a8579df51951e2c4f2d79d6911eef99c67bf1f5486c5cca976  tiles/vsingle/mix.so
+70fa8c45d41fbc4c5e2fb73808be718c336c18231e56e292e7a5a455d03fd635  tiles/vtall144/mix.so
+6a66864cbb47a244aa3da378863468764ef5cd5697e976997132c123e39503fc  tiles/vtall160/mix.so
+cb1dd66e16f897ae2d767fd1a0fe318ae677251b978d5ea5076ad5aae8c89643  tiles/vtall176/mix.so
+9f1361ba8e6160a815233cbfb73e70b9e516a0685016c2fa5156a833c01b55e8  tiles/vtall208/mix.so
+6e7cde6d2c037ba86cf83c43b04b6ee1b35b439d18b0ce297ad6d474b8f7bb23  tiles/vtall240/mix.so
+dea003f1f0aea81224ef28100af2fde99f46e86873a37312c1d45b96b216fe43  tiles/vtile112/mix.so
+0a5a97a8795e69c77b752036a25e563d445dd06451fd2b70461aaeb330d83f50  tiles/vtile80/mix.so
+15155942e66904233e3ab693914b03e8d2e467b7a87a5aeb9c655a45aa5fdd99  tiles/vtile96/mix.so
+9c2b3af482f6c7fa156e8fc7297c11f6a51c7e4cfb790b38194a4de44cef9db5  tiles/vtiny/mix.so
+64f88a701dd1d748509a17e834308ff681e40d1170e01d0f025c4b97311872e7  dith/sgl_kernel_npu/lib/libsgl_kernel_npu.so

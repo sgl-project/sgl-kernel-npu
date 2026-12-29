@@ -5,6 +5,21 @@ mkdir "$out"
 flags=()
 source=benchmark/experimental/dsk_cube.cce
 case ${2:-} in
+    --tall144|--tall160|--tall176|--tall192|--tall208|--tall224|--tall240|--tall256)
+        source=benchmark/experimental/dsk_cube128.cce
+        flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_STRIPE -DDSK_SINGLE
+                -DDSK_JOIN -DDSK_TALL "-DDSK_ROWS=${2#--tall}")
+        ;;
+    --nz80|--nz96|--nz112|--nz128)
+        source=benchmark/experimental/dsk_cube128.cce
+        flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_WIDE -DDSK_STRIPE -DDSK_SINGLE
+                -DDSK_NZ "-DDSK_ROWS=${2#--nz}")
+        ;;
+    --contig80|--contig96|--contig112|--contig128)
+        source=benchmark/experimental/dsk_cube128.cce
+        flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_WIDE -DDSK_STRIPE -DDSK_SINGLE
+                -DDSK_CONTIG "-DDSK_ROWS=${2#--contig}")
+        ;;
     --tile80|--tile96|--tile112|--mid)
         source=benchmark/experimental/dsk_cube128.cce
         flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_WIDE -DDSK_STRIPE -DDSK_SINGLE)

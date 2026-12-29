@@ -16,7 +16,11 @@ Tensor fused_kda(const Tensor &qkv, const Tensor &a, const Tensor &beta, const T
                  const Tensor &weight, const Tensor &alog, const Tensor &bias, const Tensor &gamma,
                  const Tensor &history, const Tensor &state, const Tensor &ids, const Opt &accepted,
                  const Opt &snapshots, const Opt &dest, int64_t steps, double scale, double lower,
-                 double l2_eps, double rms_eps)
+                 double l2_eps, double rms_eps
+#ifdef SGL_KDA_RESIDUAL
+                 , const Opt &residual, bool dither
+#endif
+                 )
 {
     const bool verify = snapshots.has_value();
     TORCH_CHECK(verify == dest.has_value() && verify == accepted.has_value() && (verify || steps == 1),
@@ -53,8 +57,12 @@ Tensor fused_kda(const Tensor &qkv, const Tensor &a, const Tensor &beta, const T
                 history.stride(2) == 1 && history.stride(1) == channels &&
                 history.stride(0) >= (steps + 2) * channels && history.scalar_type() == at::kBFloat16,
                 "expected BF16 history [slots,S+2,3*H*128]");
+    bool valid_state = state.scalar_type() == at::kBFloat16 || state.scalar_type() == at::kFloat;
+#ifdef SGL_KDA_RESIDUAL
+    valid_state |= state.scalar_type() == at::kHalf && !verify && !residual;
+#endif
     TORCH_CHECK(state.sizes() == at::IntArrayRef({history.size(0), heads, 128, 128}) &&
-                (state.scalar_type() == at::kBFloat16 || state.scalar_type() == at::kFloat) &&
+                valid_state &&
                 state.stride(0) >= heads * 16384 && state.stride(1) == 16384 &&
                 ((state.stride(2) == 128 && state.stride(3) == 1) ||
                  (state.stride(2) == 1 && state.stride(3) == 128)), "expected VK or KV state pool");
@@ -83,12 +91,35 @@ Tensor fused_kda(const Tensor &qkv, const Tensor &a, const Tensor &beta, const T
                        verify && snapshots->stride(3) == 1, state.size(0), verify ? snapshots->size(0) : 0, qkv.stride(0), a.stride(0),
                        beta.stride(0), z.stride(0), history.stride(0), state.stride(0),
                        verify ? snapshots->stride(0) : 0, float(scale), float(lower), float(l2_eps), float(rms_eps)};
+    void *workspace = verify ? snapshots->data_ptr() : nullptr;
+#ifdef SGL_KDA_RESIDUAL
+    if (state.scalar_type() == at::kHalf) {
+        TORCH_CHECK(cfg.transposed, "half cache requires KV decode");
+        cfg.bf16 = 2;
+    }
+    if (dither) {
+        TORCH_CHECK(!verify && cfg.bf16 == 1 && cfg.transposed && !residual, "dither needs BF16 KV decode");
+        cfg.bf16 = 3;
+    }
+    if (residual) {
+        const auto &r = *residual;
+        TORCH_CHECK(!verify && cfg.bf16 && cfg.transposed, "correction requires BF16 KV decode");
+        TORCH_CHECK(r.dim() == 3 && r.size(0) == state.size(0) && r.size(1) == heads &&
+                    (r.size(2) == 4096 || r.size(2) == 8192) && r.scalar_type() == at::kByte &&
+                    r.is_contiguous() && r.device() == state.device() && !r.is_alias_of(state) &&
+                    !r.is_alias_of(history), "invalid correction pool");
+        for (const auto *t : {&qkv, &a, &beta, &z, &weight, &alog, &bias, &gamma, &ids})
+            TORCH_CHECK(!r.is_alias_of(*t), "correction pool aliases input");
+        cfg.scratch_stride = r.size(2);
+        workspace = r.data_ptr();
+    }
+#endif
     const c10::DeviceGuard guard(qkv.device());
     auto out = at::empty({tokens, heads, 128}, qkv.options());
     auto err = cce_launch_fused_kda(
         qkv.data_ptr(), a.data_ptr(), beta.data_ptr(), z.data_ptr(), weight.data_ptr(), alog.data_ptr(),
         bias.data_ptr(), gamma.data_ptr(), history.data_ptr(), state.data_ptr(), ids.data_ptr(),
-        verify ? accepted->data_ptr() : nullptr, verify ? snapshots->data_ptr() : nullptr,
+        verify ? accepted->data_ptr() : nullptr, workspace,
         verify ? dest->data_ptr() : nullptr, out.data_ptr(), cfg,
         c10_npu::getCurrentNPUStream(qkv.get_device()).stream());
     TORCH_CHECK(err == ACL_SUCCESS, "CCE fused KDA launch failed: ", err);
@@ -150,7 +181,11 @@ TORCH_LIBRARY_FRAGMENT(cce, m)
     m.def("fused_kda(Tensor qkv, Tensor a, Tensor beta, Tensor z, Tensor weight, Tensor alog, "
           "Tensor bias, Tensor gamma, Tensor(a!) history, Tensor(b!) state, Tensor ids, "
           "Tensor? accepted, Tensor(c!)? snapshots, Tensor? dest, int steps, float scale, "
-          "float lower, float l2_eps, float rms_eps) -> Tensor");
+          "float lower, float l2_eps, float rms_eps"
+#ifdef SGL_KDA_RESIDUAL
+          ", Tensor(d!)? residual=None, bool dither=False"
+#endif
+          ") -> Tensor");
 }
 
 TORCH_LIBRARY_IMPL(cce, PrivateUse1, m)

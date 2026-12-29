@@ -43,6 +43,22 @@ def single_tile(length):
     return "single"
 
 
+def balanced_tile(length):
+    # K64 allows M>128 in one L0A bank. Keep jobs near a multiple of
+    # eight (four N fragments per job across 32 paired Cube groups).
+    if length in (1152, 2176, 2304, 4608, 5760, 6528, 6656):
+        return "tall144"
+    if length in (1280, 2432, 2560, 6272, 6400, 7296, 7424, 7552, 7680):
+        return "tall160"
+    if length in (1408, 5504, 5632):
+        return "tall176"
+    if length in (1536, 1664, 3200, 3328):
+        return "tall208"
+    if length in (1920, 3712, 3840):
+        return "tall240"
+    return single_tile(length)
+
+
 # Experimental 950DT fallback. Exclude tiles with <1.01x median speedup
 # or fewer than 36/45 paired wins on either validation pass.
 FALLBACK = frozenset((
@@ -54,7 +70,11 @@ FALLBACK = frozenset((
 def bench(length, launch, stream, writer, path=None):
     x = torch.randn(1, length, 5120, dtype=torch.bfloat16, device="npu")
     w = torch.randn(1024, 5120, dtype=torch.bfloat16, device="npu") * 0.01
-    if args.pair:
+    if args.nz_weight:
+        w_cube = w.view(2, 4, 128, 20, 16, 16).permute(1, 3, 0, 4, 2, 5).contiguous()
+    elif args.contiguous_weight:
+        w_cube = w.view(2, 4, 128, 20, 256).permute(1, 3, 0, 2, 4).contiguous()
+    elif args.pair:
         w_cube = w.view(2, 4, 128, 5120).transpose(0, 1).contiguous()
     elif args.packed:
         w_cube = w.view(1024, 40, 128).transpose(0, 1).contiguous()
@@ -127,9 +147,13 @@ if __name__ == "__main__":
                         help="With --stripe, use the measured shape allowlist and MM+CCE fallback")
     parser.add_argument("--seed", type=int, default=624)
     parser.add_argument("--lengths", type=int, nargs="+")
+    parser.add_argument("--nz-weight", action="store_true")
+    parser.add_argument("--contiguous-weight", action="store_true")
     parser.add_argument("--guarded", action="store_true", help="Keep MM+CCE on marginal or slower lengths")
     parser.add_argument("--check-mutation", action="store_true", help="Check a second replay with negated X")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--tuned", action="store_true",
+                       help="Select single-launch variants including K64 tall tiles, no baseline fallback")
     modes.add_argument("--schedule", action="store_true",
                        help="Pass a directory containing v<mode>/mix.so instead of one library")
     for name in ("packed", "reuse2", "reuse4", "m128", "overlap", "pair", "dual", "dual96", "dual64",
@@ -137,8 +161,12 @@ if __name__ == "__main__":
                  "tile80", "tile96", "tile112", "mid"):
         modes.add_argument("--" + name, action="store_true")
     args = parser.parse_args()
+    if (args.nz_weight or args.contiguous_weight) and (not args.single or (args.nz_weight and args.contiguous_weight)):
+        parser.error("choose one fixed weight layout with --single")
+    choose = balanced_tile if args.tuned else single_tile
     if args.guarded and not args.schedule:
         parser.error("--guarded requires --schedule")
+    args.schedule = args.schedule or args.tuned
     if args.route and not args.stripe:
         parser.error("--route expects the --stripe library as the first argument")
     if args.short or args.tiny:
@@ -160,7 +188,7 @@ if __name__ == "__main__":
     stream = torch.npu.Stream()
     launch = None if args.schedule else load_launcher(args.library)
     tiles = {mode: load_launcher(str(Path(args.library) / ("v" + mode) / "mix.so"))
-             for mode in sorted({single_tile(n) for n in lengths})} if args.schedule else {}
+             for mode in sorted({choose(n) for n in lengths})} if args.schedule else {}
     narrow = load_launcher(args.route) if args.route else None
     print("S,max_output_abs,max_cache_abs,mm_cce_us,mix_us,speedup,projection_TF_s"
           + (",path" if args.route or args.schedule else ""), flush=True)
@@ -170,7 +198,7 @@ if __name__ == "__main__":
         for length in lengths:
             path, fn = select_path(length, launch, narrow) if args.route else (None, launch)
             if args.schedule:
-                path = single_tile(length)
+                path = choose(length)
                 fn = tiles[path]
                 if args.guarded and length in FALLBACK:
                     path, fn = "mm_cce", None

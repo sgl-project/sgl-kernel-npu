@@ -15,9 +15,14 @@ constexpr int N = 64;
 #else
 constexpr int N = 128;
 #endif
-constexpr int M = DSK_ROWS, K = 128, Hidden = 5120;
-static_assert(M >= 64 && M <= 128 && M % 16 == 0, "unsupported M tile");
-#ifdef DSK_SHORT
+#ifdef DSK_TALL
+constexpr int K = 64;
+#else
+constexpr int K = 128;
+#endif
+constexpr int M = DSK_ROWS, Hidden = 5120;
+static_assert(M >= 64 && M <= 256 && M % 16 == 0, "unsupported M tile");
+#if defined(DSK_SHORT) || defined(DSK_TALL)
 constexpr int Pack = 4;
 #elif defined(DSK_WIDE)
 constexpr int Pack = 2;
@@ -26,9 +31,12 @@ constexpr int Pack = 1;
 #endif
 constexpr int Chunk = K * Pack;
 constexpr int HalfRows = M / 2;
-constexpr int Weight = HalfRows * 256 * 4 + HalfRows / 2 * D * 4;
+// M > 192 is only used for split jobs. Keep just the current
+// channel fragment in UB and reserve the remaining space for FixPipe.
+constexpr int Pitch = M > 192 ? N : D;
+constexpr int Weight = HalfRows * 256 * 4 + HalfRows / 2 * Pitch * 4;
 constexpr int Output = Weight + D * 2;
-static_assert(Output + HalfRows / 2 * D * 2 < 248 * 1024, "UB overflow");
+static_assert(Output + HalfRows / 2 * Pitch * 2 < 248 * 1024, "UB overflow");
 
 [aicore] inline void panel(__cbuf__ bfloat16_t *dst, __gm__ bfloat16_t *src, int height, int pitch)
 {
@@ -72,7 +80,7 @@ __simd_vf__ inline void partial_pool(__ubuf__ float *rows, __ubuf__ float *out)
         vsel(b, small, den, a_larger);
         vmul(x, x, a, m);
         vmula(x, y, b, m);
-        vsts(x, out + (i / Vectors) * D + (i % Vectors) * 64, 0, __cce_simd::NORM_B32, m);
+        vsts(x, out + (i / Vectors) * Pitch + (i % Vectors) * 64, 0, __cce_simd::NORM_B32, m);
     }
 }
 #ifdef DSK_BALANCE
@@ -96,7 +104,7 @@ __simd_vf__ inline void round_slice(__ubuf__ float *src, __ubuf__ bfloat16_t *ds
     for (int i = 0; i < HalfRows / 2 * ((Slice + 63) / 64); ++i) {
         vector_f32 x;
         vector_bf16 y;
-        vlds(x, src + (i / ((Slice + 63) / 64)) * D + (i % ((Slice + 63) / 64)) * 64, 0, __cce_simd::NORM);
+        vlds(x, src + (i / ((Slice + 63) / 64)) * Pitch + (i % ((Slice + 63) / 64)) * 64, 0, __cce_simd::NORM);
         vcvt(y, x, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
         vsts(y, dst + i * (Slice < 64 ? Slice : 64), 0, __cce_simd::PK_B32, m);
     }
@@ -209,7 +217,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
         constexpr int Tiles = 2;
         constexpr int Width = N * Tiles;
         constexpr int Panel = (M + Width) * Chunk;
-        static_assert(2 * Panel * 2 <= 512 * 1024 && M * Width * 4 <= 128 * 1024, "tile overflow");
+        static_assert(2 * Panel * 2 <= 512 * 1024 && M * Width * 4 <= 256 * 1024, "tile overflow");
         for (int n = 0; n < channels; n += N) {
 #ifdef DSK_DUAL
             // Pipe four KV/gate pairs through alternating 128 KiB accumulators.
@@ -227,8 +235,18 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
             const int Panels = channels / N * (Hidden / K);
             const int first = n / N * (Hidden / K);
 #endif
+#ifdef DSK_TALL
+            // The taller M tiles use more than half the accumulator file.
+            // Reuse the single bank after FixPipe, keeping the MTE queues live.
+            constexpr int Banks = 1;
+#define DSK_FIX_EVENT EVENT_ID2
+            auto c = (__cc__ float *)get_imm(0);
+#else
+            constexpr int Banks = 2;
+#define DSK_FIX_EVENT fix
             const auto fix = ((prior + n) / N) & 1 ? EVENT_ID3 : EVENT_ID2;
             auto c = (__cc__ float *)get_imm((((prior + n) / N) & 1) * M * Width * 4);
+#endif
 #else
             constexpr int Panels = Hidden / K;
             constexpr int first = 0;
@@ -242,7 +260,14 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                 auto bl = al + M * Chunk;
                 if (panel_id >= 2 * Pack) wait_flag(PIPE_MTE1, PIPE_MTE2, ev);
                 panel(al, x + row0 * Hidden + k, M, Hidden);
-#ifdef DSK_PAIR
+#ifdef DSK_NZ
+                copy_gm_to_cbuf_align_v2((__cbuf__ uint16_t *)bl,
+                    (__gm__ uint16_t *)(w + (start + n) * 2 * Hidden + k * Width),
+                    0, 1, Width * Chunk * 2, 0, 0, true, 0, 0, 0);
+#elif defined(DSK_CONTIG)
+                // [channel group, K chunk, KV/gate, N, Chunk] in ND order.
+                panel(bl, w + ((start + n) * 2 * Hidden + k * Width), Width, Chunk);
+#elif defined(DSK_PAIR)
                 panel(bl, w + 2 * n * Hidden + k, Width, Hidden);
 #else
                 panel(bl, w + (start + n) * Hidden + k, N, Hidden);
@@ -250,14 +275,14 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 #endif
                 set_flag(PIPE_MTE2, PIPE_MTE1, ev);
                 wait_flag(PIPE_MTE2, PIPE_MTE1, ev);
-                // One L1 DMA can feed two consecutive 128-wide MAD steps.
+                // Split the L1 chunk into independent L0 transfers.
 #pragma unroll
                 for (int u = 0; u < Pack; ++u) {
                     auto a = (__ca__ bfloat16_t *)get_imm(((panel_id + u) & 1) * M * K * 2);
 #ifdef DSK_JOIN
                     // Gather the two narrow NZ tiles into one L0B bank so
                     // a single MAD consumes both KV and gate.
-                    static_assert(Width <= 128, "joined L0B overflow");
+                    static_assert(Width * K <= 16384, "joined L0B overflow");
                     const int index = panel_id + u;
                     const auto mm = (index & 1) ? EVENT_ID1 : EVENT_ID0;
                     auto b = (__cb__ bfloat16_t *)get_imm((index & 1) * Width * K * 2);
@@ -268,7 +293,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                         N / 16, K / 16, N / 16, Width / 16, false);
                     set_flag(PIPE_MTE1, PIPE_M, mm);
                     wait_flag(PIPE_MTE1, PIPE_M, mm);
-                    if (k == 0 && u == 0 && prior + n >= 2 * N) wait_flag(PIPE_FIX, PIPE_M, fix);
+                    if (k == 0 && u == 0 && prior + n >= Banks * N) wait_flag(PIPE_FIX, PIPE_M, DSK_FIX_EVENT);
                     mad(c, a, b, M, K, Width, 0, false, false, k == 0 && u == 0);
                     if (index + 2 < Panels) set_flag(PIPE_M, PIPE_MTE1, mm);
 #else
@@ -281,7 +306,10 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                         if (t == 0) {
                             load_cbuf_to_ca(a, al + u * M * K, 0, 0, M / 16, K / 16, M / 16, M / 16, 0);
                         }
-#ifdef DSK_PAIR
+#ifdef DSK_CONTIG
+                        load_cbuf_to_cb(b, bl + t * N * 16 + u * Width * K, 0, 0,
+                            N / 16, K / 16, Width / 16, N / 16, false);
+#elif defined(DSK_PAIR)
                         load_cbuf_to_cb(b, bl + t * N * 16, 0, 0, N / 16, K / 16, Width / 16, N / 16, false);
 #else
                         load_cbuf_to_cb(b, bl + t * N * Chunk + u * N * K, 0, 0, N / 16, K / 16, N / 16, N / 16, false);
@@ -289,7 +317,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                         set_flag(PIPE_MTE1, PIPE_M, mm);
                         wait_flag(PIPE_MTE1, PIPE_M, mm);
 #if defined(DSK_DUAL)
-                        if (k == 0 && u == 0 && t == 0 && prior + n >= 2 * N) wait_flag(PIPE_FIX, PIPE_M, fix);
+                        if (k == 0 && u == 0 && t == 0 && prior + n >= Banks * N) wait_flag(PIPE_FIX, PIPE_M, DSK_FIX_EVENT);
 #elif defined(DSK_OVERLAP)
                         if (index == 0 && (n > 0 || task >= groups)) {
                             wait_flag(PIPE_FIX, PIPE_M, EVENT_ID2);
@@ -303,8 +331,8 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                 if (panel_id + 2 * Pack < Panels) set_flag(PIPE_MTE1, PIPE_MTE2, ev);
             }
 #ifdef DSK_DUAL
-            set_flag(PIPE_M, PIPE_FIX, fix);
-            wait_flag(PIPE_M, PIPE_FIX, fix);
+            set_flag(PIPE_M, PIPE_FIX, DSK_FIX_EVENT);
+            wait_flag(PIPE_M, PIPE_FIX, DSK_FIX_EVENT);
 #else
             pipe_barrier(PIPE_ALL);
 #endif
@@ -317,7 +345,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
             copy_matrix_cc_to_ub((__ubuf__ float *)get_imm(0), c, 0, Width, M, Width, M,
                 1, false, 0, 0, 0, 0, false, true, 0, 0, false, false, 0, false, false, false, false, false, false);
 #if defined(DSK_DUAL)
-            if (n + 2 * N < channels + future) set_flag(PIPE_FIX, PIPE_M, fix);
+            if (n + Banks * N < channels + future) set_flag(PIPE_FIX, PIPE_M, DSK_FIX_EVENT);
 #elif defined(DSK_OVERLAP)
             // Permit the next tile's L1 and L0A/B transfers while FixPipe
             // drains L0C. Only MAD must wait before reusing its destination.
@@ -403,12 +431,13 @@ extern "C" aclError launch_prefill(void *x, void *w, void *gamma, void *cache,
                                     void *out, int length, aclrtStream stream)
 {
 #ifdef DSK_SINGLE
-    if (length <= 0 || length > 8192 || length % 128) return ACL_ERROR_INVALID_PARAM;
+    if (length < M || length > 8192 || length % 128) return ACL_ERROR_INVALID_PARAM;
     const int jobs = (length + M - 1) / M;
 #else
     if (length <= 0 || length > 8192 || length % M) return ACL_ERROR_INVALID_PARAM;
     const int jobs = length / M;
 #endif
+    if (M > 192 && jobs > 24) return ACL_ERROR_INVALID_PARAM;
     int full = jobs;
 #ifdef DSK_BALANCE
 #ifdef DSK_STRIPE

@@ -16,7 +16,12 @@ arch=${ARCH:-3510}
 flags=()
 suffix=
 case "$arch" in
-    3510) ops=(kda_target_verify fused_kda mhc_post dsk_compressor) ;;
+    3510)
+        ops=(kda_target_verify fused_kda mhc_post dsk_compressor)
+        if [[ ${KDA_RESIDUAL:-0} == 1 ]]; then
+            flags+=(-DSGL_KDA_RESIDUAL)
+        fi
+        ;;
     2201)
         ops=(mhc_post)
         suffix=_arch22
@@ -34,7 +39,9 @@ for op in "${ops[@]}"; do
     dir=csrc/cce/$op
     bisheng -std=c++17 --npu-arch="dav-$arch" "${flags[@]}" -O2 -Werror -fPIC -c \
         -I"$ASCEND_HOME_PATH/include" "$dir/op_kernel/$op$suffix.cce" -o "$out/$op.o"
-    g++ -std=c++17 -O2 -fPIC -c "-DSGL_CPP_CCE_${op^^}" "-D_GLIBCXX_USE_CXX11_ABI=$abi" \
+    extra=()
+    if [[ $arch == 3510 && ${KDA_RESIDUAL:-0} == 1 ]]; then extra+=(-DSGL_KDA_RESIDUAL); fi
+    g++ "${extra[@]}" -std=c++17 -O2 -fPIC -c "-DSGL_CPP_CCE_${op^^}" "-D_GLIBCXX_USE_CXX11_ABI=$abi" \
         -I"$torch/include" -I"$torch/include/torch/csrc/api/include" \
         -I"$npu/include" -I"$ASCEND_HOME_PATH/include" \
         "$dir/torch_adapter.cpp" -o "$out/${op}_adapter.o"

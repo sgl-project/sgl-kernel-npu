@@ -131,12 +131,71 @@ __simd_vf__ inline void clear_output(__ubuf__ bfloat16_t *out, int steps)
 }
 // KV recurrence owns the entire head. Reduce K with independent even/odd FMA
 // chains across two V vectors. Only the decayed state crosses the two passes.
-template <typename T>
+#ifdef SGL_KDA_RESIDUAL
+// Eight (or four) consecutive 64-element fragments share one vector of
+// packed signed corrections. A zero sidecar is exactly a BF16 checkpoint.
+template <int Bits, int Lane>
+__simd_callee__ inline void refine(vector_f32 &x, vector_u32 word, vector_bool m)
+{
+    vector_u32 top, mask;
+    vector_s32 delta;
+    vshls(top, word, 32 - (Lane + 1) * Bits, m);
+    vshrs(delta, (vector_s32 &)top, 16, m);
+    vbr(mask, uint32_t(0xffffffffu << (16 - Bits)));
+    vand(top, (vector_u32 &)delta, mask, m);
+    vadd((vector_u32 &)x, (vector_u32 &)x, top, m);
+}
+
+template <int Bits, int Lane>
+__simd_callee__ inline void encode(__ubuf__ bfloat16_t *dst, vector_f32 x, vector_u32 &word, vector_bool m)
+{
+    // Round the extended mantissa to nearest-even. The BF16 base rounds up
+    // for codes with their sign bit set, so that residuals can be negative.
+    constexpr int Shift = 16 - Bits;
+    vector_u32 u = (vector_u32 &)x, bias, one, lsb, high, code, mask;
+    vbr(bias, uint32_t((1 << (Shift - 1)) - 1));
+    vbr(one, uint32_t(1));
+    vshrs(lsb, u, Shift, m);
+    vand(lsb, lsb, one, m);
+    vadd(u, u, bias, m);
+    vadd(u, u, lsb, m);
+    vbr(bias, uint32_t(0x8000));
+    vadd(high, u, bias, m);
+    vshrs(high, high, 16, m);
+    vsts((vector_bf16 &)high, dst, 0, __cce_simd::PK_B32, m);
+    vbr(mask, uint32_t((1 << Bits) - 1));
+    vshrs(code, u, Shift, m);
+    vand(code, code, mask, m);
+    vshls(code, code, Lane * Bits, m);
+    vor(word, word, code, m);
+}
+#endif
+
+template <typename T, int Bits = 0, int Lane = 0>
 __simd_callee__ inline void predict_row(
-    __ubuf__ T *src, __ubuf__ float *row, __ubuf__ float *k, vector_f32 &lo, vector_f32 &hi, vector_bool m)
+    __ubuf__ T *src, __ubuf__ float *row, __ubuf__ float *k, vector_f32 &lo, vector_f32 &hi, vector_bool m
+#ifdef SGL_KDA_RESIDUAL
+    , vector_u32 *word = nullptr
+#endif
+    )
 {
     vector_f32 x, y, key, decay;
+#ifdef SGL_KDA_RESIDUAL
+    if constexpr (Bits == -1) {
+        vector_f16 a, b;
+        vlds(a, (__ubuf__ half *)src, 0, __cce_simd::UNPK_B16);
+        vlds(b, (__ubuf__ half *)src + 64, 0, __cce_simd::UNPK_B16);
+        vcvt(x, a, m, __cce_simd::PART_EVEN);
+        vcvt(y, b, m, __cce_simd::PART_EVEN);
+    } else
+#endif
     load_row(x, y, src, m);
+#ifdef SGL_KDA_RESIDUAL
+    if constexpr (Bits > 0) {
+        refine<Bits, Lane>(x, *word, m);
+        refine<Bits, Lane + 1>(y, *word, m);
+    }
+#endif
     vlds(key, k, 0, __cce_simd::BRC_B32);
     vlds(decay, k + D, 0, __cce_simd::BRC_B32);
     vmul(x, x, decay, m);
@@ -147,10 +206,14 @@ __simd_callee__ inline void predict_row(
     vsts(y, row + 64, 0, __cce_simd::NORM_B32, m);
 }
 
-template <typename T>
+template <typename T, int Bits = 0, int Lane = 0>
 __simd_callee__ inline void update_row(
     __ubuf__ float *row, __ubuf__ T *dst, __ubuf__ float *q, vector_f32 d0, vector_f32 d1,
-    vector_f32 &lo, vector_f32 &hi, vector_bool m)
+    vector_f32 &lo, vector_f32 &hi, vector_bool m
+#ifdef SGL_KDA_RESIDUAL
+    , vector_u32 *word = nullptr
+#endif
+    )
 {
     vector_f32 x, y, key, query;
     vlds(x, row, 0, __cce_simd::NORM);
@@ -161,10 +224,40 @@ __simd_callee__ inline void update_row(
     vmula(y, d1, key, m);
     vmula(lo, x, query, m);
     vmula(hi, y, query, m);
+#ifdef SGL_KDA_RESIDUAL
+    if constexpr (Bits == -2) {
+        // Deterministic dither from the opposite half of the same row.
+        // No RNG state, and exactly representable BF16 values remain fixed.
+        vector_u32 mult, dx, dy, lx, ly;
+        vbr(mult, uint32_t(0x9e3779b9));
+        vmul(dx, (vector_u32 &)y, mult, m);
+        vmul(dy, (vector_u32 &)x, mult, m);
+        vshrs(dx, dx, 16, m);
+        vshrs(dy, dy, 16, m);
+        vadd(lx, (vector_u32 &)x, dx, m);
+        vadd(ly, (vector_u32 &)y, dy, m);
+        vshrs(lx, lx, 16, m);
+        vshrs(ly, ly, 16, m);
+        vsts((vector_bf16 &)lx, dst, 0, __cce_simd::PK_B32, m);
+        vsts((vector_bf16 &)ly, dst + 64, 0, __cce_simd::PK_B32, m);
+        return;
+    } else if constexpr (Bits > 0) {
+        encode<Bits, Lane>(dst, x, *word, m);
+        encode<Bits, Lane + 1>(dst + 64, y, *word, m);
+        return;
+    } else if constexpr (Bits == -1) {
+        vector_f16 a, b;
+        vcvt(a, x, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vcvt(b, y, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+        vsts(a, (__ubuf__ half *)dst, 0, __cce_simd::PK_B32, m);
+        vsts(b, (__ubuf__ half *)dst + 64, 0, __cce_simd::PK_B32, m);
+        return;
+    }
+#endif
     store_row(dst, x, y, m);
 }
 
-template <typename T>
+template <int Bits = 0, typename T>
 __simd_vf__ inline void kv_step(
     __ubuf__ bfloat16_t *qkv, __ubuf__ float *a, __ubuf__ float *b,
     __ubuf__ float *bias, __ubuf__ float *alog, __ubuf__ float *state,
@@ -188,9 +281,27 @@ __simd_vf__ inline void kv_step(
     vbr(x1, 0.f);
     vbr(y0, 0.f);
     vbr(y1, 0.f);
+#ifdef SGL_KDA_RESIDUAL
+    if constexpr (Bits > 0) {
+        constexpr int Rows = 8 / Bits;
+        auto extra = (__ubuf__ uint16_t *)get_imm(D * Pitch * 4);
+        for (int r = 0; r < D; r += Rows) {
+            vector_u32 word;
+            vlds((vector_u16 &)word, extra + (r / Rows) * 64, 0, __cce_simd::UNPK_B16);
+            if constexpr (Rows > 0) predict_row<T, Bits, 0>(
+                src + (r + 0) * D, state + (r + 0) * D, q + D + (r + 0), x0, x1, m, &word);
+            if constexpr (Rows > 1) predict_row<T, Bits, 2>(
+                src + (r + 1) * D, state + (r + 1) * D, q + D + (r + 1), y0, y1, m, &word);
+            if constexpr (Rows > 2) predict_row<T, Bits, 4>(
+                src + (r + 2) * D, state + (r + 2) * D, q + D + (r + 2), x0, x1, m, &word);
+            if constexpr (Rows > 3) predict_row<T, Bits, 6>(
+                src + (r + 3) * D, state + (r + 3) * D, q + D + (r + 3), y0, y1, m, &word);
+        }
+    } else
+#endif
     for (int r = 0; r < D; r += 2) {
-        predict_row(src + r * D, state + r * D, q + D + r, x0, x1, m);
-        predict_row(src + (r + 1) * D, state + (r + 1) * D, q + D + r + 1, y0, y1, m);
+        predict_row<T, Bits>(src + r * D, state + r * D, q + D + r, x0, x1, m);
+        predict_row<T, Bits>(src + (r + 1) * D, state + (r + 1) * D, q + D + r + 1, y0, y1, m);
     }
     unpack(d0, qkv + 2 * D, m);
     unpack(d1, qkv + 2 * D + 64, m);
@@ -205,9 +316,28 @@ __simd_vf__ inline void kv_step(
     vbr(x1, 0.f);
     vbr(y0, 0.f);
     vbr(y1, 0.f);
+#ifdef SGL_KDA_RESIDUAL
+    if constexpr (Bits > 0) {
+        constexpr int Rows = 8 / Bits;
+        auto extra = (__ubuf__ uint16_t *)get_imm(D * Pitch * 4);
+        for (int r = 0; r < D; r += Rows) {
+            vector_u32 word;
+            vbr(word, uint32_t(0));
+            if constexpr (Rows > 0) update_row<T, Bits, 0>(
+                state + (r + 0) * D, next + (r + 0) * D, q + (r + 0), d0, d1, x0, x1, m, &word);
+            if constexpr (Rows > 1) update_row<T, Bits, 2>(
+                state + (r + 1) * D, next + (r + 1) * D, q + (r + 1), d0, d1, y0, y1, m, &word);
+            if constexpr (Rows > 2) update_row<T, Bits, 4>(
+                state + (r + 2) * D, next + (r + 2) * D, q + (r + 2), d0, d1, x0, x1, m, &word);
+            if constexpr (Rows > 3) update_row<T, Bits, 6>(
+                state + (r + 3) * D, next + (r + 3) * D, q + (r + 3), d0, d1, y0, y1, m, &word);
+            vsts((vector_u16 &)word, extra + (r / Rows) * 64, 0, __cce_simd::PK_B32, m);
+        }
+    } else
+#endif
     for (int r = 0; r < D; r += 2) {
-        update_row(state + r * D, next + r * D, q + r, d0, d1, x0, x1, m);
-        update_row(state + (r + 1) * D, next + (r + 1) * D, q + r + 1, d0, d1, y0, y1, m);
+        update_row<T, Bits>(state + r * D, next + r * D, q + r, d0, d1, x0, x1, m);
+        update_row<T, Bits>(state + (r + 1) * D, next + (r + 1) * D, q + r + 1, d0, d1, y0, y1, m);
     }
     vadd(x0, x0, y0, m);
     vadd(x1, x1, y1, m);
@@ -294,6 +424,17 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
             } else {
                 copy_gm_to_ubuf_align_v2(load, checkpoint, 0, 1, N * element, 0, 0, false, 0, 0, 0);
             }
+#ifdef SGL_KDA_RESIDUAL
+            // Decode owns only s0 as its FP32 scratch. Use the otherwise
+            // idle second buffer for the sidecar and its writeback.
+            const int bytes = cfg.verify ? 0 : int(cfg.scratch_stride);
+            auto extra = (__ubuf__ uint8_t *)get_imm(D * Pitch * 4);
+            auto sidecar = snapshots;
+            if (bytes) {
+                sidecar += (index * cfg.heads + h) * bytes;
+                copy_gm_to_ubuf_align_v2(extra, sidecar, 0, 1, bytes, 0, 0, false, 0, 0, 0);
+            }
+#endif
             set_flag(PIPE_MTE2, PIPE_V, EVENT_ID1);
 
             // Keep the last two prior rows and the whole candidate sequence.
@@ -321,6 +462,21 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
                 auto cur = (t & 1) ? s1 : s0;
                 auto next = (t & 1) ? s0 : s1;
                 if (direct_kv && cfg.bf16 && !cfg.verify) {
+#ifdef SGL_KDA_RESIDUAL
+                    if (cfg.bf16 == 3) {
+                        kv_step<-2>(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
+                                    cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                    } else if (cfg.bf16 == 2) {
+                        kv_step<-1>(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
+                                    cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                    } else if (bytes == N / 4) {
+                        kv_step<2>(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
+                                   cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                    } else if (bytes == N / 2) {
+                        kv_step<4>(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
+                                   cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
+                    } else
+#endif
                     kv_step(qu, af, bf, biasu, alogu, cur, packed, packed + N, values, raw,
                               cfg.scale, cfg.l2_eps, cfg.lower_bound, cfg.lower_bound < 0.f);
                 } else if (direct_kv) {
@@ -345,6 +501,9 @@ extern "C" __global__ [aicore] __vector__ void fused_kda_kernel(
                     set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
                     wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
                     copy_ubuf_to_gm_align_v2(target, source, 0, 1, N * element, 0, 0, 0);
+#ifdef SGL_KDA_RESIDUAL
+                    if (bytes) copy_ubuf_to_gm_align_v2(sidecar, extra, 0, 1, bytes, 0, 0, 0);
+#endif
                     if (t + 2 < steps) {
                         set_flag(PIPE_MTE3, PIPE_V, (t & 1) ? EVENT_ID1 : EVENT_ID0);
                     }

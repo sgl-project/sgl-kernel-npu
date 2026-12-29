@@ -4,9 +4,11 @@ import unittest
 
 class Coverage(unittest.TestCase):
     def test_tail(self):
-        for m in (64, 80, 96, 112, 128):
+        for m in range(64, 257, 16):
             for length in range(128, 8193, 128):
                 jobs = (length + m - 1) // m
+                if length < m or (m > 192 and jobs > 24):
+                    continue
                 full = jobs - jobs % 32 if jobs % 32 <= 24 else jobs
                 written = []
                 for j in range(jobs):
@@ -21,7 +23,7 @@ class Coverage(unittest.TestCase):
                 if jobs != full:
                     count, remainder = divmod(length - full * m, 128)
                     self.assertEqual(remainder, 0)
-                    self.assertTrue(1 <= count <= 24)
+                    self.assertTrue(1 <= count <= 48)
                     self.assertEqual(full * m // 2 + count * 64, length // 2)
 
 
