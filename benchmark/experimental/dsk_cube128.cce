@@ -8,14 +8,18 @@ namespace {
 #ifndef DSK_ROWS
 #define DSK_ROWS 128
 #endif
-#ifdef DSK_NARROW
+#ifdef DSK_TINY
+constexpr int N = 32;
+#elif defined(DSK_NARROW)
 constexpr int N = 64;
 #else
 constexpr int N = 128;
 #endif
 constexpr int M = DSK_ROWS, K = 128, Hidden = 5120;
-static_assert(M == 64 || M == 96 || M == 128, "unsupported M tile");
-#ifdef DSK_WIDE
+static_assert(M >= 64 && M <= 128 && M % 16 == 0, "unsupported M tile");
+#ifdef DSK_SHORT
+constexpr int Pack = 4;
+#elif defined(DSK_WIDE)
 constexpr int Pack = 2;
 #else
 constexpr int Pack = 1;
@@ -37,10 +41,14 @@ static_assert(Output + HalfRows / 2 * D * 2 < 248 * 1024, "UB overflow");
 // values on chip until all channels of an RMS reduction are available.
 __simd_vf__ inline void partial_pool(__ubuf__ float *rows, __ubuf__ float *out)
 {
+#ifdef DSK_TINY
+    vector_bool m = pset_b32(__cce_simd::PAT_VL32);
+#else
     vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+#endif
     vector_f32 one;
     vbr(one, 1.f);
-    constexpr int Vectors = N / 64;
+    constexpr int Vectors = (N + 63) / 64;
     for (int i = 0; i < (HalfRows / 2) * Vectors; ++i) {
         auto p = rows + (i / Vectors) * (4 * N) + (i % Vectors) * 64;
         vector_f32 x;
@@ -68,7 +76,9 @@ __simd_vf__ inline void partial_pool(__ubuf__ float *rows, __ubuf__ float *out)
     }
 }
 #ifdef DSK_BALANCE
-static_assert(M == 128, "split tail requires M128");
+#ifndef DSK_SINGLE
+static_assert(M == 128, "two-launch tail requires M128");
+#endif
 #ifdef DSK_STRIPE
 constexpr int Slice = N;
 #else
@@ -78,16 +88,63 @@ constexpr int Slice = D / 2;
 // temporary storage at the reference's BF16 rounding boundary.
 __simd_vf__ inline void round_slice(__ubuf__ float *src, __ubuf__ bfloat16_t *dst)
 {
+#ifdef DSK_TINY
+    vector_bool m = pset_b32(__cce_simd::PAT_VL32);
+#else
     vector_bool m = pset_b32(__cce_simd::PAT_ALL);
-    for (int i = 0; i < HalfRows / 2 * (Slice / 64); ++i) {
+#endif
+    for (int i = 0; i < HalfRows / 2 * ((Slice + 63) / 64); ++i) {
         vector_f32 x;
         vector_bf16 y;
-        vlds(x, src + (i / (Slice / 64)) * D + (i % (Slice / 64)) * 64, 0, __cce_simd::NORM);
+        vlds(x, src + (i / ((Slice + 63) / 64)) * D + (i % ((Slice + 63) / 64)) * 64, 0, __cce_simd::NORM);
         vcvt(y, x, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
-        vsts(y, dst + i * 64, 0, __cce_simd::PK_B32, m);
+        vsts(y, dst + i * (Slice < 64 ? Slice : 64), 0, __cce_simd::PK_B32, m);
     }
 }
 
+#ifdef DSK_SINGLE
+// Each vector core normalizes complete rows after all channel slices land.
+// Read BF16 directly, avoiding a second rounding and the expanded UB tile.
+__simd_vf__ inline void norm_bf16(__ubuf__ bfloat16_t *data, __ubuf__ bfloat16_t *gamma, int count)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 inv, eps, one, w[8];
+    vbr(inv, 1.f / D);
+    vbr(eps, 1.e-6f);
+    vbr(one, 1.f);
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        vector_bf16 b;
+        vlds(b, gamma + j * 64, 0, __cce_simd::UNPK_B16);
+        vcvt(w[j], b, m, __cce_simd::PART_EVEN);
+    }
+    for (int i = 0; i < count; ++i) {
+        vector_f32 x[8], sum, r;
+        vbr(sum, 0.f);
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            vector_bf16 b;
+            vlds(b, data + i * D + j * 64, 0, __cce_simd::UNPK_B16);
+            vcvt(x[j], b, m, __cce_simd::PART_EVEN);
+            vmula(sum, x[j], x[j], m);
+        }
+        vcadd(r, sum, m);
+        vmul(r, r, inv, m);
+        vadd(r, r, eps, m);
+        vsqrt(r, r, m);
+        vdiv(r, one, r, m);
+        vdup(r, r, m, __cce_simd::POS_LOWEST, __cce_simd::MODE_ZEROING);
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            vector_bf16 b;
+            vmul(x[j], x[j], r, m);
+            vmul(x[j], x[j], w[j], m);
+            vcvt(b, x[j], m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(b, data + i * D + j * 64, 0, __cce_simd::PK_B32, m);
+        }
+    }
+}
+#else
 __simd_vf__ inline void expand_half(__ubuf__ bfloat16_t *src, __ubuf__ float *dst, int count)
 {
     vector_bool m = pset_b32(__cce_simd::PAT_ALL);
@@ -100,9 +157,10 @@ __simd_vf__ inline void expand_half(__ubuf__ bfloat16_t *src, __ubuf__ float *ds
     }
 }
 #endif
+#endif
 }  // namespace
 
-#ifdef DSK_BALANCE
+#if defined(DSK_BALANCE) && !defined(DSK_SINGLE)
 // A second launch on the same stream joins the slices without a global
 // spin barrier or extra allocation. Each AIV owns complete output rows.
 extern "C" __global__ [aicore] __vector__ void dsk_tail_norm(
@@ -126,7 +184,7 @@ extern "C" __global__ [aicore] __vector__ void dsk_tail_norm(
 
 extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
     __gm__ bfloat16_t *x, __gm__ bfloat16_t *w, __gm__ bfloat16_t *gamma,
-    __gm__ float *cache, __gm__ bfloat16_t *out, int jobs, int groups, int full)
+    __gm__ float *cache, __gm__ bfloat16_t *out, int jobs, int groups, int full, int length)
 {
 #ifdef DSK_BALANCE
     const int tasks = full + (jobs - full) * (D / Slice);
@@ -143,6 +201,10 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
         const int j = task;
         constexpr int start = 0, channels = D;
 #endif
+        // Overlap the last input tile instead of reading past the tensor.
+        // Only the non-overlapping suffix owns output rows.
+        const int overlap = j + 1 == jobs ? jobs * M - length : 0;
+        const int row0 = j * M - overlap;
 #if defined(__DAV_CUBE__)
         constexpr int Tiles = 2;
         constexpr int Width = N * Tiles;
@@ -179,7 +241,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                 auto al = (__cbuf__ bfloat16_t *)get_imm(bank * Panel * 2);
                 auto bl = al + M * Chunk;
                 if (panel_id >= 2 * Pack) wait_flag(PIPE_MTE1, PIPE_MTE2, ev);
-                panel(al, x + j * M * Hidden + k, M, Hidden);
+                panel(al, x + row0 * Hidden + k, M, Hidden);
 #ifdef DSK_PAIR
                 panel(bl, w + 2 * n * Hidden + k, Width, Hidden);
 #else
@@ -192,6 +254,24 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
 #pragma unroll
                 for (int u = 0; u < Pack; ++u) {
                     auto a = (__ca__ bfloat16_t *)get_imm(((panel_id + u) & 1) * M * K * 2);
+#ifdef DSK_JOIN
+                    // Gather the two narrow NZ tiles into one L0B bank so
+                    // a single MAD consumes both KV and gate.
+                    static_assert(Width <= 128, "joined L0B overflow");
+                    const int index = panel_id + u;
+                    const auto mm = (index & 1) ? EVENT_ID1 : EVENT_ID0;
+                    auto b = (__cb__ bfloat16_t *)get_imm((index & 1) * Width * K * 2);
+                    if (index >= 2) wait_flag(PIPE_M, PIPE_MTE1, mm);
+                    load_cbuf_to_ca(a, al + u * M * K, 0, 0, M / 16, K / 16, M / 16, M / 16, 0);
+                    load_cbuf_to_cb(b, bl + u * N * K, 0, 0, N / 16, K / 16, N / 16, Width / 16, false);
+                    load_cbuf_to_cb(b + N * 16, bl + N * Chunk + u * N * K, 0, 0,
+                        N / 16, K / 16, N / 16, Width / 16, false);
+                    set_flag(PIPE_MTE1, PIPE_M, mm);
+                    wait_flag(PIPE_MTE1, PIPE_M, mm);
+                    if (k == 0 && u == 0 && prior + n >= 2 * N) wait_flag(PIPE_FIX, PIPE_M, fix);
+                    mad(c, a, b, M, K, Width, 0, false, false, k == 0 && u == 0);
+                    if (index + 2 < Panels) set_flag(PIPE_M, PIPE_MTE1, mm);
+#else
                     for (int t = 0; t < Tiles; ++t) {
                         const int slot = t & 1;
                         const auto mm = slot ? EVENT_ID1 : EVENT_ID0;
@@ -218,6 +298,7 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
                         mad(c + t * M * N, a, b, M, K, N, 0, false, false, k == 0 && u == 0);
                         if (index + 2 < Panels * Tiles) set_flag(PIPE_M, PIPE_MTE1, mm);
                     }
+#endif
                 }
                 if (panel_id + 2 * Pack < Panels) set_flag(PIPE_MTE1, PIPE_MTE2, ev);
             }
@@ -273,31 +354,61 @@ extern "C" __global__ [aicore] __mix__(1, 2) void dsk_cube_prefill(
             pipe_barrier(PIPE_ALL);
             set_intra_block(PIPE_MTE3, 1);
         }
+        const int skip = overlap > sub * HalfRows ? (overlap - sub * HalfRows) / 2 : 0;
+        if (skip >= HalfRows / 2) continue;
+        const int valid = HalfRows / 2 - skip;
+        auto dst = out + ((row0 + sub * HalfRows) / 2 + skip) * D;
 #ifdef DSK_BALANCE
         if (split) {
             round_slice(pooled, y);
             pipe_barrier(PIPE_ALL);
-            copy_ubuf_to_gm_align_v2(out + (j * M + sub * HalfRows) / 2 * D + start, y,
-                0, HalfRows / 2, Slice * 2, 0, D * 2, Slice * 2);
+            copy_ubuf_to_gm_align_v2(dst + start, y + skip * Slice,
+                0, valid, Slice * 2, 0, D * 2, Slice * 2);
             pipe_barrier(PIPE_ALL);
             continue;
         }
 #endif
         pool_norm<1, D>(pooled, g, y, HalfRows / 2, HalfRows / 2, 1.e-6f);
         pipe_barrier(PIPE_ALL);
-        copy_ubuf_to_gm_align_v2(out + (j * M + sub * HalfRows) / 2 * D, y,
-            0, 1, HalfRows / 2 * D * 2, 0, 0, 0);
+        copy_ubuf_to_gm_align_v2(dst, y + skip * D,
+            0, 1, valid * D * 2, 0, 0, 0);
         pipe_barrier(PIPE_ALL);
 #endif
     }
     pipe_barrier(PIPE_ALL);
+#if defined(DSK_SINGLE) && defined(__DAV_VEC__)
+    if (full != jobs) {
+        // dav-3510 AIV-only barrier, mode 0, flag 14. All 64 AIVs,
+        // including lanes without a projection, must participate.
+        constexpr int flag = 14;
+        ffts_cross_core_sync(PIPE_MTE3, 1 | (flag << 8));
+        wait_flag_dev(PIPE_S, flag);
+        const int count = (length - full * M) / 128;
+        const int lane = get_block_idx() * 2 + get_subblockid();
+        auto p = out + (full * (M / 2) + lane * count) * D;
+        auto data = (__ubuf__ bfloat16_t *)get_imm(0);
+        auto g = (__ubuf__ bfloat16_t *)get_imm(Weight);
+        copy_gm_to_ubuf_align_v2(g, gamma, 0, 1, D * 2, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(data, p, 0, 1, count * D * 2, 0, 0, false, 0, 0, 0);
+        pipe_barrier(PIPE_ALL);
+        norm_bf16(data, g, count);
+        pipe_barrier(PIPE_ALL);
+        copy_ubuf_to_gm_align_v2(p, data, 0, 1, count * D * 2, 0, 0, 0);
+        pipe_barrier(PIPE_ALL);
+    }
+#endif
 }
 
 extern "C" aclError launch_prefill(void *x, void *w, void *gamma, void *cache,
                                     void *out, int length, aclrtStream stream)
 {
+#ifdef DSK_SINGLE
+    if (length <= 0 || length > 8192 || length % 128) return ACL_ERROR_INVALID_PARAM;
+    const int jobs = (length + M - 1) / M;
+#else
     if (length <= 0 || length > 8192 || length % M) return ACL_ERROR_INVALID_PARAM;
     const int jobs = length / M;
+#endif
     int full = jobs;
 #ifdef DSK_BALANCE
 #ifdef DSK_STRIPE
@@ -306,16 +417,20 @@ extern "C" aclError launch_prefill(void *x, void *w, void *gamma, void *cache,
     if (jobs % 32 == 16) full -= 16;
 #endif
 #endif
+#ifdef DSK_SINGLE
+    constexpr int groups = 32;
+#else
 #ifdef DSK_BALANCE
     const int tasks = full + (jobs - full) * (D / Slice);
 #else
     const int tasks = jobs;
 #endif
     const int groups = tasks < 32 ? tasks : 32;
+#endif
     dsk_cube_prefill<<<groups, nullptr, stream>>>(
         (bfloat16_t *)x, (bfloat16_t *)w, (bfloat16_t *)gamma, (float *)cache,
-        (bfloat16_t *)out, jobs, groups, full);
-#ifdef DSK_BALANCE
+        (bfloat16_t *)out, jobs, groups, full, length);
+#if defined(DSK_BALANCE) && !defined(DSK_SINGLE)
     if (full != jobs) {
         aclError status = aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
         if (status != ACL_SUCCESS) return status;

@@ -4,6 +4,7 @@ import argparse
 import csv
 import ctypes
 import statistics
+from pathlib import Path
 
 import torch
 import torch_npu  # noqa: F401
@@ -26,6 +27,28 @@ def select_path(length, stripe, narrow):
     if length in range(1024, 8193, 1024):
         return "stripe", stripe
     return "mm_cce", None
+
+
+def single_tile(length):
+    """Frozen from the seed-624 sweep. Always execute a single kernel, even on losses."""
+    if length <= 1024:
+        return ("tiny", "short", "mid", "joined", "tile80", "tile96", "tile112", "single")[length // 128 - 1]
+    if length <= 1280:
+        return "tile80"
+    if length in (1408, 1536, 2176, 2304):
+        return "tile96"
+    if length in (1664, 1792, 2432, 2560, 2688, 3200, 3328, 3456, 3584,
+                  4224, 4352, 4480, 5248, 5376, 6272):
+        return "tile112"
+    return "single"
+
+
+# Experimental 950DT fallback. Exclude tiles with <1.01x median speedup
+# or fewer than 36/45 paired wins on either validation pass.
+FALLBACK = frozenset((
+    1152, 1280, 1408, 1920, 2176, 2304, 2432, 3200, 4608, 5504,
+    5632, 5760, 6400, 6528, 6656, 7296, 7424, 7552, 7680,
+))
 
 
 def bench(length, launch, stream, writer, path=None):
@@ -71,6 +94,18 @@ def bench(length, launch, stream, writer, path=None):
         stream.synchronize()
         torch.testing.assert_close(result.cpu(), out, rtol=0.02, atol=0.004)
         torch.testing.assert_close(cache.cpu(), expected, rtol=1e-4, atol=2e-5)
+        if args.check_mutation:
+            # The captured graph must consume new values at the same pointers.
+            x.neg_()
+            changed = split().cpu()
+            updated = cache.cpu()
+            result.fill_(float("nan"))
+            cache.fill_(float("nan"))
+            graph.replay()
+            stream.synchronize()
+            torch.testing.assert_close(result.cpu(), changed, rtol=0.02, atol=0.004)
+            torch.testing.assert_close(cache.cpu(), updated, rtol=1e-4, atol=2e-5)
+            x.neg_()
         graphs.append(graph)
     for i in range(17):
         for j in (i % 2, 1 - i % 2):
@@ -92,14 +127,27 @@ if __name__ == "__main__":
                         help="With --stripe, use the measured shape allowlist and MM+CCE fallback")
     parser.add_argument("--seed", type=int, default=624)
     parser.add_argument("--lengths", type=int, nargs="+")
+    parser.add_argument("--guarded", action="store_true", help="Keep MM+CCE on marginal or slower lengths")
+    parser.add_argument("--check-mutation", action="store_true", help="Check a second replay with negated X")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--schedule", action="store_true",
+                       help="Pass a directory containing v<mode>/mix.so instead of one library")
     for name in ("packed", "reuse2", "reuse4", "m128", "overlap", "pair", "dual", "dual96", "dual64",
-                 "balance", "chain", "wide", "stripe", "narrow"):
+                 "balance", "chain", "wide", "stripe", "narrow", "single", "single64", "joined", "short", "tiny",
+                 "tile80", "tile96", "tile112", "mid"):
         modes.add_argument("--" + name, action="store_true")
     args = parser.parse_args()
+    if args.guarded and not args.schedule:
+        parser.error("--guarded requires --schedule")
     if args.route and not args.stripe:
         parser.error("--route expects the --stripe library as the first argument")
-    balanced = args.balance or args.chain or args.wide or args.stripe or args.narrow
+    if args.short or args.tiny:
+        args.lengths = args.lengths or [128, 256, 384, 512]
+        if any(n % 128 or n > 2048 for n in args.lengths):
+            parser.error("short tiles require multiples of 128 through 2048")
+    balanced = (args.schedule or args.balance or args.chain or args.wide or args.stripe or args.narrow
+                or args.single or args.single64 or args.joined or args.mid
+                or args.tile80 or args.tile96 or args.tile112)
     multiple = 128 if args.m128 or args.overlap or args.pair or args.dual or balanced else 64
     if args.dual96:
         multiple = 96
@@ -110,13 +158,20 @@ if __name__ == "__main__":
         parser.error(f"lengths must be multiples of {multiple} through 8192")
     torch.manual_seed(args.seed)
     stream = torch.npu.Stream()
-    launch = load_launcher(args.library)
+    launch = None if args.schedule else load_launcher(args.library)
+    tiles = {mode: load_launcher(str(Path(args.library) / ("v" + mode) / "mix.so"))
+             for mode in sorted({single_tile(n) for n in lengths})} if args.schedule else {}
     narrow = load_launcher(args.route) if args.route else None
     print("S,max_output_abs,max_cache_abs,mm_cce_us,mix_us,speedup,projection_TF_s"
-          + (",path" if args.route else ""), flush=True)
+          + (",path" if args.route or args.schedule else ""), flush=True)
     with torch.npu.stream(stream), open(args.samples, "w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["S", "round", "mm_cce_us", "mix_us"])
         for length in lengths:
             path, fn = select_path(length, launch, narrow) if args.route else (None, launch)
+            if args.schedule:
+                path = single_tile(length)
+                fn = tiles[path]
+                if args.guarded and length in FALLBACK:
+                    path, fn = "mm_cce", None
             bench(length, fn, stream, writer, path)

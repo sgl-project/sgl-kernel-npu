@@ -5,6 +5,23 @@ mkdir "$out"
 flags=()
 source=benchmark/experimental/dsk_cube.cce
 case ${2:-} in
+    --tile80|--tile96|--tile112|--mid)
+        source=benchmark/experimental/dsk_cube128.cce
+        flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_WIDE -DDSK_STRIPE -DDSK_SINGLE)
+        if [[ $2 == --mid ]]; then
+            flags+=(-DDSK_NARROW -DDSK_JOIN -DDSK_SHORT -DDSK_ROWS=96)
+        else
+            flags+=("-DDSK_ROWS=${2#--tile}")
+        fi
+        ;;
+    --single|--single64|--joined|--short|--tiny)
+        source=benchmark/experimental/dsk_cube128.cce
+        flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_WIDE -DDSK_STRIPE -DDSK_SINGLE)
+        if [[ $2 != --single ]]; then flags+=(-DDSK_NARROW); fi
+        if [[ $2 == --joined || $2 == --short || $2 == --tiny ]]; then flags+=(-DDSK_JOIN); fi
+        if [[ $2 == --short || $2 == --tiny ]]; then flags+=(-DDSK_SHORT -DDSK_ROWS=64); fi
+        if [[ $2 == --tiny ]]; then flags+=(-DDSK_TINY); fi
+        ;;
     --narrow) source=benchmark/experimental/dsk_cube128.cce; flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_WIDE -DDSK_STRIPE -DDSK_NARROW) ;;
     --stripe) source=benchmark/experimental/dsk_cube128.cce; flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_WIDE -DDSK_STRIPE) ;;
     --wide) source=benchmark/experimental/dsk_cube128.cce; flags+=(-DDSK_DUAL -DDSK_BALANCE -DDSK_CHAIN -DDSK_WIDE) ;;

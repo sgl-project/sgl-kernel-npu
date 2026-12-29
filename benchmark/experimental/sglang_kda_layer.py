@@ -140,7 +140,7 @@ def reference(model, norm, x, batch, hist, state, eps, kimi):
 
 
 @torch.no_grad()
-def run(root, count):
+def run(root, count, drift_interval=0, fp32_cache=False):
     model, norm, hidden, eps, kimi = load_layer(root, count)
     h = model.attn.num_v_heads
     cache = LayerCache(h)
@@ -158,6 +158,14 @@ def run(root, count):
                          input_ids=idx.clone(), req_pool_indices=idx, seq_lens=idx + 1,
                          out_cache_loc=idx, seq_lens_sum=1)
     hist, state = cache.conv[0].clone(), cache.temporal.clone()
+    if fp32_cache:
+        cache.temporal = cache.temporal.float()
+    if hidden.shape[0] != count:
+        raise ValueError("requested token count exceeds available embeddings")
+    if drift_interval:
+        # Identical weights, inputs and gate math. Only the persistent state
+        # precision changes between these two independent trajectories.
+        fp_hist, fp_state = hist.clone(), state.float()
     buf = hidden[:1].clone()
 
     def invoke():
@@ -177,18 +185,38 @@ def run(root, count):
             buf.copy_(hidden[step:step + 1])
             ref = reference(model, norm, buf, batch, hist, state, eps, kimi)
             graph.replay()
+            if drift_interval:
+                fp_out = reference(model, norm, buf, batch, fp_hist, fp_state, eps, kimi)
+                if (step + 1) % drift_interval and step + 1 not in (1, 32, 128, count):
+                    continue
             actual = out.cpu().double()
             target = ref.cpu().double()
             s, r = cache.temporal.cpu().double(), state.cpu().double()
             torch.testing.assert_close(cache.conv[0].cpu(), hist.cpu(), rtol=0, atol=0)
             if not torch.isfinite(actual).all() or not torch.isfinite(s).all():
                 raise ArithmeticError("non-finite layer or state output")
-            print(json.dumps(dict(model=root.name, step=step, heads=h,
+            drift = {"cache_dtype": str(cache.temporal.dtype)}
+            if drift_interval:
+                torch.testing.assert_close(fp_hist.cpu(), hist.cpu(), rtol=0, atol=0)
+                for key, left, right in (
+                    ("state", s, r), ("out", actual, target),
+                    ("state_vs_fp32", s, fp_state.cpu().double()),
+                    ("ref_state_vs_fp32", r, fp_state.cpu().double()),
+                    ("out_vs_fp32", actual, fp_out.cpu().double()),
+                    ("ref_out_vs_fp32", target, fp_out.cpu().double()),
+                ):
+                    err = left - right
+                    drift[key + "_rel_l2"] = (err.norm() / right.norm().clamp_min(1e-20)).item()
+                    drift[key + "_max_abs"] = err.abs().max().item()
+            print(json.dumps(dict(model=root.name, step=step, heads=h, **drift,
                                   out_abs=(actual - target).abs().max().item(),
                                   out_cos=F.cosine_similarity(actual, target).item(),
                                   state_abs=(s - r).abs().max().item(),
                                   state_cos=F.cosine_similarity(s.flatten(), r.flatten(), dim=0).item(),
-                                  history_exact=True)), flush=True)
+                                  history_exact=True), allow_nan=False), flush=True)
+
+        if drift_interval:
+            return
 
         # Fixed-input graph timings including the in/out projections.
         # These are not language-model TPOT or generated-token throughput.
@@ -220,7 +248,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--count", type=int, default=8)
+    parser.add_argument("--drift-interval", type=int, default=0,
+                        help="Track FP32-state reference at this interval, skipping graph timing")
+    parser.add_argument("--fp32-cache", action="store_true",
+                        help="Run CCE with FP32 temporal state alongside both split references")
     args = parser.parse_args()
+    if args.fp32_cache and not args.drift_interval:
+        parser.error("--fp32-cache requires --drift-interval")
+    if args.count < 1 or args.drift_interval < 0:
+        parser.error("count must be positive and drift interval nonnegative")
     load_plugins()
     with torch.npu.stream(torch.npu.Stream()):
-        run(args.root, args.count)
+        run(args.root, args.count, args.drift_interval, args.fp32_cache)

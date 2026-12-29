@@ -1,0 +1,21 @@
+Python 3.12.16
+safetensors        0.8.0
+torch              2.10.0
+torch_npu          2.10.0.post4
+triton_ascend      3.6.0.post4
+2026-10-23T10:55:39+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+6e0ac3bc706b1f551f2ef6678745328103590d3a8ac36860635d31f19e0190c2  benchmark/experimental/build_dsk_cube.sh
+d428c7fc3f63527eae2252706387fa79ca5cec908a9ed84905015181eb4c5b14  benchmark/experimental/dsk_cube128.cce
+2f9cdcc94be67bed32534b02b1d97f92b51d177eddefa497b508e5b875b0da12  benchmark/experimental/bench_dsk_cube.py
+e9b490c35a1f19b506118499cefdb30b39fbc67f7e3c7acc01b253448a5d5145  benchmark/experimental/sglang_kda_layer.py
+9326f893cc5c0954b91012056810376f7f185266748c084e4ed100c6161b9a18  vjoined/mix.so
+7716edee3e40563eabf0589d9322a660be5e07f32ae838d17b9185fcb803f475  vmid/mix.so
+f80a954d7bcd7d4cfaf1b530f1f784a3235e5a9395d4db1be87ef4c8f5d44026  vshort/mix.so
+745581534f56e9f1a63ccfa0a2ccefa492764ca88af3a45119204606e7fa21de  vsingle/mix.so
+72a3e6908a8dac1809902508618109572865d577747abe23cf2082080e2e53a1  vsingle64/mix.so
+fcaacc4552e8eab8ef40a0f31138288210e6d7ef36e453eb2dc694e4701f606e  vstripe/mix.so
+8f4e608cf787dccc324c3feff60e7b5875bdf7673e5d204041cc9930c4fa0ee5  vtile112/mix.so
+a4cb1b2d026be3055401c66f8dc2ed783d6ba898ce95f6abafad795ab3fac34a  vtile80/mix.so
+96454e54965dd064834b97fcbc354ab6982ed7223a5f3b463a2f173919a5ea73  vtile96/mix.so
+0916c04071a19c070046ff146882bb275ea403bc1caca0c74667c1c6a580c645  vtiny/mix.so
