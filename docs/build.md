@@ -70,20 +70,22 @@ The wheel build tag contains the architecture, `all` or `custom`, a hash of the 
 
 ## DeepSeek V4.1 runtime wheels for A5
 
-On Ascend 950 (A5, `arch35`), SGLang imports the following packages directly for the indicated DeepSeek V4.1 paths. Building `sgl-kernel-npu` with `--arch-version 3510` does not install these external wheels.
+On Ascend 950 (A5, `arch35`), SGLang imports the packages below for the corresponding DeepSeek V4.1 operators. Building `sgl-kernel-npu` with `--arch-version 3510` does not install these packages.
 
-The AArch64 image `quay.io/ascend/sglang:cann9.3.0.P250-950-20261224.post1` already includes these versions. It uses Python 3.12, `torch==2.13.0+cpu`, `torch_npu==2.13.0.post1` and the Ascend build of `tilelang==0.1.15`.
+The [SGLang NPU Dockerfile](https://github.com/sgl-project/sglang/blob/234fce5648a79a34d839a834a40f88d31747ddfc/docker/npu.Dockerfile#L163-L177) installs these four wheels on Linux AArch64. Its default CANN 9.2.0 build uses CPython 3.12, `torch==2.13.0`, `torch_npu==2.13.0`, `triton-ascend==3.6.0.post3`, `apache-tvm-ffi==0.1.12` and `tilelang==0.1.15`.
 
-| SGLang path | Distribution and version in this image | Python import |
+| SGLang path | AArch64 distribution and version | Python import |
 | --- | --- | --- |
 | FlashMLA sparse prefill and decode | `flash_mla==1.0.0+d19c68a` | `flash_mla` |
 | TileKernels Engram and mHC | `tile_kernels==2.2.0` | `tile_kernels.engram`, `tile_kernels.mhc` |
-| MegaMoE, MegaGate and MegaMHC | `sgl-deepgemm-ascend==0.1.6+sgl.c9e670fb7ff9.torch2.13.0.full` | `deep_gemm` |
+| MegaMoE, MegaGate and MegaMHC | `sgl-deepgemm-ascend==0.1.6+sgl.e6f54c1d3b4e.torch2.13.0.cann92.nosyrk` | `deep_gemm` |
 | Indexer top-k with DeepSelect | `deep_select==1.1.0+e90f113.20261222.63804` | `deep_select.interface` |
 
-Use the full DeepGEMM wheel for all three Mega operators. The separate `deep_gemm_pod` package lacks MegaGate. Avoid installing `deep-gemm` alongside `sgl-deepgemm-ascend` because both provide `deep_gemm`.
+The `cann92.nosyrk` build provides all three Mega operators on CANN 9.2.0 and 9.3.0.P250. It omits `batched_syrk` because CANN 9.2.0 lacks `aclnnGemmSyrk`. The AArch64 image `quay.io/ascend/sglang:cann9.3.0.P250-950-20261224.post1` ships with `torch_npu==2.13.0.post1` and `sgl-deepgemm-ascend==0.1.6+sgl.c9e670fb7ff9.torch2.13.0.full`. Keep that build if you need `batched_syrk` on P250. The other three wheels match the table.
 
-To check the preinstalled packages, load the CANN environment before starting Python. This checks imports and versions only. Omit the DeepSelect import and version query if your indexer does not use it.
+The separate `deep_gemm_pod` package lacks MegaGate. Avoid installing `deep-gemm` alongside `sgl-deepgemm-ascend` because both provide `deep_gemm`.
+
+Check the packages in the image first. This verifies imports and prints versions without running kernels. If your indexer does not use DeepSelect, omit its import and version query.
 
 ```bash
 source /usr/local/Ascend/cann/set_env.sh
@@ -98,17 +100,18 @@ from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache
 from tile_kernels.engram import engram_gate_fwd, fused_weight
 from tile_kernels.mhc import mhc_pre_apply_mix_fwd
 
-for name in ("flash_mla", "tile_kernels", "sgl-deepgemm-ascend", "deep_select"):
+for name in (
+    "flash_mla", "tile_kernels", "sgl-deepgemm-ascend", "deep_select",
+    "tilelang", "apache-tvm-ffi", "triton-ascend",
+):
     print(name, version(name))
 PY
 ```
 
-For a fresh environment with the same platform, CANN and Python dependencies, download the four [community wheels and their checksums](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/7f90650d1b54936e31c1581a8f166c4b4356cfc7/wheels) into an empty directory. Run the following there, then repeat the import check. Skip installation if the image already provides these packages.
+If the required packages are missing, prepare the Python dependencies listed above in a fresh environment. For offline installation, copy the [pinned community bundle](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/5e443a5a9e7f7c0e86cb13e2bbdca7f402aeac79) including `install.sh`, `install.py` and the entire `wheels/` directory. Run the command below from the bundle root. It detects 28 or 32 Cube cores, verifies all four wheels against the [checksums in `wheels/README.md`](https://github.com/vstone-w/sglang-cann93-p250-wheels/blob/5e443a5a9e7f7c0e86cb13e2bbdca7f402aeac79/wheels/README.md#sha-256) and reinstalls them with `--no-deps --force-reinstall`. Repeat the import check after installation.
 
 ```bash
-sha256sum -c SHA256SUMS &&
-python3 -m pip install --no-index --no-deps --find-links . \
-  flash_mla tile_kernels sgl-deepgemm-ascend deep_select
+bash install.sh
 ```
 
 ## Optional TileLang backends (`arch35` and `arch22`)

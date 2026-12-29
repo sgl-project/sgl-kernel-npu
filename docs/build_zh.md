@@ -72,18 +72,20 @@ wheel 文件名的构建标签包括架构、`all` 或 `custom`、实际原生�
 
 在昇腾 950（A5，`arch35`）上，SGLang 运行下表中的 DeepSeek V4.1 算子时会直接导入相应的 Python 包。使用 `--arch-version 3510` 构建 `sgl-kernel-npu` 不会安装这些独立的 wheel。
 
-AArch64 镜像 `quay.io/ascend/sglang:cann9.3.0.P250-950-20261224.post1` 已预装下表中的版本。镜像使用 Python 3.12、`torch==2.13.0+cpu`、`torch_npu==2.13.0.post1` 和昇腾版 `tilelang==0.1.15`。
+[SGLang NPU Dockerfile](https://github.com/sgl-project/sglang/blob/234fce5648a79a34d839a834a40f88d31747ddfc/docker/npu.Dockerfile#L163-L177) 在 Linux AArch64 环境中安装以下四个 wheel。默认的 CANN 9.2.0 构建使用 CPython 3.12、`torch==2.13.0`、`torch_npu==2.13.0`、`triton-ascend==3.6.0.post3`、`apache-tvm-ffi==0.1.12` 和 `tilelang==0.1.15`。
 
-| SGLang 算子路径 | 镜像中的发行包及版本 | Python 导入名 |
+| SGLang 算子路径 | AArch64 发行包及版本 | Python 导入名 |
 | --- | --- | --- |
 | FlashMLA 稀疏 prefill 和 decode | `flash_mla==1.0.0+d19c68a` | `flash_mla` |
 | TileKernels 的 Engram 和 mHC | `tile_kernels==2.2.0` | `tile_kernels.engram`、`tile_kernels.mhc` |
-| MegaMoE、MegaGate 和 MegaMHC | `sgl-deepgemm-ascend==0.1.6+sgl.c9e670fb7ff9.torch2.13.0.full` | `deep_gemm` |
+| MegaMoE、MegaGate 和 MegaMHC | `sgl-deepgemm-ascend==0.1.6+sgl.e6f54c1d3b4e.torch2.13.0.cann92.nosyrk` | `deep_gemm` |
 | 索引器使用 DeepSelect 选取 top-k | `deep_select==1.1.0+e90f113.20261222.63804` | `deep_select.interface` |
 
-三个 Mega 算子共用完整版 DeepGEMM。独立的 `deep_gemm_pod` 包缺少 MegaGate。`deep-gemm` 和 `sgl-deepgemm-ascend` 都提供 `deep_gemm` 模块，请避免在同一环境中混装。
+`cann92.nosyrk` 共用版在 CANN 9.2.0 和 9.3.0.P250 上都提供三个 Mega 算子。由于 CANN 9.2.0 缺少 `aclnnGemmSyrk`，共用版省去了 `batched_syrk`。AArch64 镜像 `quay.io/ascend/sglang:cann9.3.0.P250-950-20261224.post1` 预装了 `torch_npu==2.13.0.post1` 和 `sgl-deepgemm-ascend==0.1.6+sgl.c9e670fb7ff9.torch2.13.0.full`。在 P250 上需要 `batched_syrk` 时，请保留该完整版。其余三个 wheel 与上表一致。
 
-检查预装包时，先加载 CANN 环境再启动 Python。以下命令只检查导入和版本。如果索引器未使用 DeepSelect，可省略对应的导入和版本查询。
+独立的 `deep_gemm_pod` 包缺少 MegaGate。`deep-gemm` 和 `sgl-deepgemm-ascend` 都提供 `deep_gemm` 模块，请避免在同一环境中混装。
+
+先检查镜像中的预装包。以下命令只检查导入并打印版本，不运行算子。如果索引器未使用 DeepSelect，可省略对应的导入和版本查询。
 
 ```bash
 source /usr/local/Ascend/cann/set_env.sh
@@ -98,17 +100,18 @@ from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache
 from tile_kernels.engram import engram_gate_fwd, fused_weight
 from tile_kernels.mhc import mhc_pre_apply_mix_fwd
 
-for name in ("flash_mla", "tile_kernels", "sgl-deepgemm-ascend", "deep_select"):
+for name in (
+    "flash_mla", "tile_kernels", "sgl-deepgemm-ascend", "deep_select",
+    "tilelang", "apache-tvm-ffi", "triton-ascend",
+):
     print(name, version(name))
 PY
 ```
 
-如果新环境的平台、CANN 和 Python 依赖与上述镜像一致，可将[社区提供的四个 wheel 和校验清单](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/7f90650d1b54936e31c1581a8f166c4b4356cfc7/wheels)下载到空目录，在该目录执行以下命令，再重复上面的导入检查。镜像已提供这些包时可跳过安装。
+如果缺少所需的包，请先在新环境中准备好上面列出的 Python 依赖。离线安装时，复制[固定版本的社区安装包](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/5e443a5a9e7f7c0e86cb13e2bbdca7f402aeac79)中的 `install.sh`、`install.py` 和完整的 `wheels/` 目录。在安装包根目录执行以下命令。脚本自动识别 28 或 32 个 Cube 核，读取 [wheels/README.md 中的 SHA-256 清单](https://github.com/vstone-w/sglang-cann93-p250-wheels/blob/5e443a5a9e7f7c0e86cb13e2bbdca7f402aeac79/wheels/README.md#sha-256)校验四个 wheel，再以 `--no-deps --force-reinstall` 方式安装。安装后请重复导入检查。
 
 ```bash
-sha256sum -c SHA256SUMS &&
-python3 -m pip install --no-index --no-deps --find-links . \
-  flash_mla tile_kernels sgl-deepgemm-ascend deep_select
+bash install.sh
 ```
 
 ## 可选 TileLang 后端（`arch35` 与 `arch22`）
