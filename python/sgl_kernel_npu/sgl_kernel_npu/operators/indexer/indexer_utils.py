@@ -2,6 +2,20 @@
 
 import torch
 
+from ..utils.a3_int8 import A3_INT8_IMPL
+
+
+def get_quant_indexer_backend(cann_version, kwargs):
+    if not cann_version.startswith(("9.2.", "9.3.")):
+        raise RuntimeError(
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
+        )
+    if "candidate_topk_blocks" in kwargs or "candidate_block_size" in kwargs:
+        raise ValueError(f"Candidate selection requires impl={A3_INT8_IMPL!r}")
+    from ...implementation.cann import dsv4
+
+    return dsv4
+
 
 def build_qblock_mappings(
     cu_seqlens: torch.Tensor,

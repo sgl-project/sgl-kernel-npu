@@ -4,6 +4,7 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
+| `cann_ops_transformer_a3_int8` | 仅 A3，CANN 9.2.0 | 不支持 |
 | `cann_ops_transformers_cann920` | 不支持 | 支持 |
 | `ops_transformers_cann910` | 不支持 | 支持 |
 | `ascendc` | 不支持 | 支持 |
@@ -18,11 +19,11 @@ def mixed_quant_sparse_flash_mla(q, *, quant_mode=1, rope_head_dim=64, cmp_ratio
     ...
 ```
 
-`auto` 在 CANN 9.1 上使用旧绑定，在 9.2.x 和 9.3.x 上使用随包的 `cann_ops_transformers_cann920`。执行失败时直接返回错误。
+arch35 的 `auto` 在 CANN 9.1 上使用旧绑定，在 9.2.x 和 9.3.x 上使用随包的 `cann_ops_transformers_cann920`。执行失败时直接返回错误。
 
 ## 说明
 
-仅 arch35；迁移布局为 448 个 NoPE 和 64 个 RoPE 特征，reader 与 writer 必须使用同一 SDK 选择的打包格式。
+迁移布局为 448 个 NoPE 和 64 个 RoPE 特征，reader 与 writer 必须使用同一 SDK 选择的打包格式。
 
 每 64 个 NoPE 值按 `K = payload × scale` 反量化，拼接未量化的 RoPE 尾部，再计算稀疏注意力。旧格式每行 640 字节、E8M0 scale；正式格式每行 608 字节、BF16 scale。
 
@@ -31,7 +32,7 @@ def mixed_quant_sparse_flash_mla(q, *, quant_mode=1, rope_head_dim=64, cmp_ratio
 | 参数 | 类型 | 默认值 | 约束 |
 | --- | --- | --- | --- |
 | q | Tensor | 必填 | [T,H,D] TND or [B,S,H,D] BSND; NPU in production |
-| quant_mode | int / str | 1 | Indexer 1=FP8, 2=INT8; packed KV None selects SDK format |
+| quant_mode | int | 1 | Packed KV attention: 1 (both A3 INT8 and arch35 FP8) |
 | rope_head_dim | int | 64 | 64 RoPE features in the migrated mixed-quant layout |
 | cmp_ratio | int | 1 | Compression ratio for compressed-KV visibility |
 | softmax_scale | float | 1.0 | Multiplier on QK logits before softmax |
@@ -62,6 +63,10 @@ def mixed_quant_sparse_flash_mla(q, *, quant_mode=1, rope_head_dim=64, cmp_ratio
 | --- | --- | --- |
 | out | Tensor | Query token/head geometry with KV value width, query activation dtype. |
 | lse | FP32 Tensor | Per-query/head LSE if requested, otherwise empty. |
+
+## cann_ops_transformer_a3_int8
+
+仅 A3、CANN 9.2.0。传入 BF16 查询 `q`、`quant_mode=1` 和 `rope_head_dim=64`。`ori_kv`、可选 `cmp_kv` 是由[同一实现的写入算子](../mem_cache/kv_compress_epilog.md)生成的 `int8 [pages,page_size,1,608]`，不能与同宽的 FP8 缓存混用。使用[配套调度表](mixed_quant_sparse_flash_mla_metadata.md)；页表、稀疏位置、`sinks` 和 `softmax_scale` 仅传给计算接口。
 
 ## cann_ops_transformers_cann920
 

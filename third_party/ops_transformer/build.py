@@ -4,6 +4,7 @@ import ast
 import hashlib
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -25,6 +26,12 @@ def configure(config, jobs):
         raise ValueError("python_bindings must be a boolean")
     values = dict(config, jobs=jobs or 8)
     values["ops"] = ",".join(config["ops"])
+    # DSV4 exports metadata through each compute binding.
+    if any("--ops={torch_ops}" in command for command in config["commands"]):
+        config["torch_ops"] = [
+            op for op in config["ops"] if not op.endswith("_metadata")
+        ]
+        values["torch_ops"] = ",".join(config["torch_ops"])
     config["commands"] = [
         [arg.format(**values) for arg in command] for command in config["commands"]
     ]
@@ -189,6 +196,15 @@ def stage_python(wheel, item, package):
         )
     if not modules:
         raise RuntimeError("No selected Python bindings found in upstream wheel")
+    if "torch_ops" in item:
+        sources = {
+            path.parent.name: destination / "csrc" / path.parent.parent.name
+            for path in ops_root.glob("*/*/__init__.py")
+        }
+        for op in item["torch_ops"]:
+            cpp = op.removesuffix("_v2") + ".cpp"
+            if op not in sources or not (sources[op] / cpp).is_file():
+                raise RuntimeError(f"Missing {name} Python/JIT binding for {op}")
     qualified = "sgl_kernel_npu._third_party." + name
     # Upstream's builder still contains absolute imports of the unsuffixed package.
     # CANN 9.3+ isolates system and bundled Torch registrations/JIT caches.
@@ -286,6 +302,75 @@ def inspect_vendor(vendor, item):
             covered.add(normalize(op))
         if normalize(op) not in covered:
             raise RuntimeError("No installed AICore/AICPU implementation for " + op)
+
+
+def _prepare_a3_int8(item, source, directory):
+    """Backport only the verified arch22 kernels into this private checkout."""
+    # CANN PR 20200: the 9.2 compiler needs an explicit int32 conversion.
+    reader = source / (
+        "attention/mixed_quant_sparse_flash_mla/op_kernel/arch22/"
+        "mixed_quant_sparse_flash_mla_int8_csa_input.h"
+    )
+    data = reader.read_bytes()
+    if hashlib.sha256(data).hexdigest() != (
+        "ef77e736e65ba416407e933b997a0bdbb3c91194d45effaab879ba1fcbb68011"
+    ):
+        raise RuntimeError(f"Unexpected INT8 reader before CANN PR 20200: {reader}")
+    for expr in (b"tokenStart", b"tokenStart + count - 1U"):
+        data = data.replace(
+            b"static_cast<float>(%s)" % expr,
+            b"static_cast<float>(static_cast<int32_t>(%s))" % expr,
+        )
+    if hashlib.sha256(data).hexdigest() != (
+        "603c6f85d99da1546fb1fd402905f313694521aabb1a783cd18d9209fa162fd7"
+    ):
+        raise RuntimeError(f"Unexpected INT8 reader after CANN PR 20200: {reader}")
+    reader.write_bytes(data)
+
+    # PR 19592 is not necessarily reachable from the cloned branch heads.
+    fix = item["a3_int8_writer_commit"]
+    writer = "attention/kv_compress_epilog/op_kernel/arch22/kv_compress_epilog_kernel_arch22.h"
+    if not re.fullmatch(r"[0-9a-f]{40}", fix):
+        raise ValueError("a3_int8_writer_commit must be a full SHA")
+    if subprocess.call(["git", "cat-file", "-e", fix], cwd=source) != 0:
+        run(
+            ["git", "fetch", "--no-tags", "--depth=1", "origin", fix],
+            directory / "fetch-writer.log",
+            cwd=source,
+        )
+    blobs = subprocess.check_output(
+        ["git", "rev-parse", "HEAD:" + writer, fix + ":" + writer],
+        cwd=source,
+        text=True,
+    ).splitlines()
+    if blobs != [
+        "e017a1241ba856858c94d34507e345b1302f4570",
+        "67d1e594765e54dba1c6b2b14c334c6a32115934",
+    ]:
+        raise RuntimeError(f"Unexpected INT8 writer blobs for CANN PR 19592: {blobs}")
+    run(
+        ["git", "restore", "--source=" + fix, "--worktree", "--", writer],
+        directory / "restore-writer.log",
+        cwd=source,
+    )
+
+    # The SDK loads custom AiCPU libraries by basename across all vendors.
+    # Keep the linker output, OpDef defaults and installed declarations together.
+    paths = [
+        source / "cmake/symbol.cmake",
+        source / "common/include/common/aicpu_op_def.h",
+    ]
+    paths.extend(
+        source / "attention" / op / "op_kernel_aicpu" / (op + "_aicpu.json")
+        for op in item["ops"]
+        if op.endswith("_metadata")
+    )
+    for path in paths:
+        original = b"libtransformer_aicpu_kernels.so"
+        data = path.read_bytes()
+        if data.count(original) != 1:
+            raise RuntimeError(f"Unexpected AiCPU library declaration: {path}")
+        path.write_bytes(data.replace(original, b"libsgl_dsv4_aicpu_kernels.so"))
 
 
 def _isolate_mhc_pre_sinkhorn(source):
@@ -388,6 +473,8 @@ def _filter_torch_extension_command(source, item, command):
 
 
 def build(item, source, directory):
+    if "a3_int8_writer_commit" in item and item["arch_version"] == "2201":
+        _prepare_a3_int8(item, source, directory)
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
     if "sgl_mega_moe" in item["ops"]:

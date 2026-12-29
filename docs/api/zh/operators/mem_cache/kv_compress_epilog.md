@@ -65,12 +65,22 @@ kv_compress_epilog(cache, x, slots, quant_group_size=64, quant_mode=2,
                    round_scale_flag=True, layout=1, impl="ascendc")
 ```
 
+## A3 INT8 打包缓存（CANN 9.2.0）
+
+传 `int8 [pages,page_size,1,608]` 的缓存、BF16 `[N,512]` 的 `x` 和 `int32` 或 `int64 [N]` 的 `slot_mapping`。写入端只将原缓存按字节视为 `uint8`，不复制数据；槽位 -1 跳过，返回传入的同一个有符号缓存。每行依次是 128 字节 BF16 RoPE、448 字节 INT8 NoPE、7 个 BF16 scale 和 18 字节填充。该格式不能混用同宽 FP8 行。使用[同一实现的读取接口](../attention/mixed_quant_sparse_flash_mla.md)，读取时 `quant_mode=1`。`auto` 不选择此实现。
+
+```python
+kv_compress_epilog(cache, x, slot_mapping, quant_group_size=64,
+                   quant_mode="int8_bf16", impl="cann_ops_transformer_a3_int8")
+```
+
 ## 按 SDK 选择 DSV4 打包缓存格式
 
 ### 硬件支持
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
+| `cann_ops_transformer_a3_int8` | 仅 A3，CANN 9.2.0 | 不支持 |
 | `cann_ops_transformers_cann920` | 不支持 | 支持 |
 | `ascendc` | 不支持 | 支持 |
 | `torch_native` | 不支持 | 支持 |

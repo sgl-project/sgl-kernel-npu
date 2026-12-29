@@ -5,6 +5,7 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `auto` | Unsupported | Supported |
+| `cann_ops_transformer_a3_int8` | A3, CANN 9.2.0 only | unsupported |
 | `cann_ops_transformers_cann920` | Unsupported | Supported |
 | `ops_transformers_cann910` | Unsupported | Supported |
 | `torch_native` | Unsupported | Supported |
@@ -18,11 +19,11 @@ def mixed_quant_sparse_flash_mla_metadata(*, impl='auto', **kwargs):
     ...
 ```
 
-`auto` uses the original bindings on CANN 9.1 and the bundled `cann_ops_transformers_cann920` on CANN 9.2.x and 9.3.x. Execution failures propagate to the caller.
+On arch35, `auto` uses the original bindings on CANN 9.1 and the bundled `cann_ops_transformers_cann920` on CANN 9.2.x and 9.3.x. Execution failures propagate to the caller.
 
 ## Description
 
-arch35 only; use matching packing and ABI for mixed_quant_sparse_flash_mla. On the CANN 9.1 DSpark path, metadata `impl="auto"` privately selects CPU scheduling paired with `ascendc` compute.
+Use matching packing and ABI for mixed_quant_sparse_flash_mla. On the CANN 9.1 DSpark path, metadata `impl="auto"` privately selects CPU scheduling paired with `ascendc` compute.
 
 Prepare scheduling for mixed-quant attention. Explicit sparse visibility is translated to the vendor window convention inside the adapter.
 
@@ -50,7 +51,7 @@ Prepare scheduling for mixed-quant attention. Explicit sparse visibility is tran
 | layout_q / layout_kv | str | Reference defaults TND / PA_BBND; BSND queries also supported. |
 | return_softmax_lse | bool | Default False; unused LSE is an empty FP32 tensor. |
 | quant_mode / rope_head_dim | int / int | Mixed-quant mode 1 and 64 RoPE features in the migrated layout. |
-| num_heads_q / num_heads_k / head_dim / batch_size / max_seqlen_q | int | Native scheduling geometry; use the same values as paired compute. |
+| num_heads_q / num_heads_kv / head_dim / batch_size / max_seqlen_q | int | Native scheduling geometry; use the same values as paired compute. |
 | has_ori_kv / has_cmp_kv | bool | Whether original/compressed streams participate. |
 | cu_seqlens_q_cpu / seqused_ori_kv_cpu | CPU int32 Tensor / None | Existing host mirrors required by CANN 9.1 explicit sparse metadata; no device-to-host copy is introduced. |
 
@@ -59,6 +60,10 @@ Prepare scheduling for mixed-quant attention. Explicit sparse visibility is tran
 | Name | Type | Contract |
 | --- | --- | --- |
 | metadata | Native Tensor or DSV4SparseMLAMetadata | Opaque native scheduling storage, or reference-only descriptor. Never compare bytes across implementations. |
+
+## cann_ops_transformer_a3_int8
+
+Select explicitly on A3 with CANN 9.2.0. Supply `num_heads_q`, `num_heads_kv=1`, `head_dim=512`, `quant_mode=1`, `batch_size`, per-stream `max_seqlen_*` and `has_ori_kv` / `has_cmp_kv`. For `layout_q="TND"`, `layout_kv="PA_BBND"`, use the same `cu_seqlens_q`, visible lengths and masks as compute. Set `cmp_topk` for a compressed stream and provide `seqused_cmp_kv` plus `cmp_residual_kv` for ratio 2. Returns 1024 int32 entries on device. Do not pass KV, page tables, sparse positions or `sinks` to this implementation.
 
 ## cann_ops_transformers_cann920
 

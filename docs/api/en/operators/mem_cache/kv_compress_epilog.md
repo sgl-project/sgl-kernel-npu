@@ -4,8 +4,8 @@ Quantize KV-cache rows and scatter them to the slots selected by
 `slot_mapping`. The cache is updated in place. A slot of `-1` skips the input
 row; slot `0` is valid, and unwritten slots retain their contents.
 
-The public API supports an integer compatibility interface and an SDK-selected
-DSV4 packed-cache interface. `quant_mode` determines which interface is used.
+Use the explicit A3 INT8 implementation, or the arch35 integer compatibility
+interface or SDK-selected packed FP8 interface.
 
 ## Hardware support
 
@@ -13,11 +13,12 @@ DSV4 packed-cache interface. `quant_mode` determines which interface is used.
 | --- | --- | --- |
 | `auto` | Unsupported | Supported |
 | `ascendc` | Unsupported | Supported |
+| `cann_ops_transformer_a3_int8` | A3, CANN 9.2.0 only | unsupported |
 | `cann_ops_transformers_cann920` | Unsupported | Supported |
 | `torch_native` | Supported | Supported |
 
 `torch_native` is an independent correctness reference. Production execution
-uses arch35 and requires the matching installed kernel wheel and initialized SDK.
+requires a matching installed kernel wheel and initialized SDK.
 
 ## Signature
 
@@ -41,6 +42,15 @@ def kv_compress_epilog(
 ```
 
 ## Calling modes
+
+### A3 INT8 packed mode (CANN 9.2.0 only)
+
+Supply an `int8 [pages,page_size,1,608]` cache, BF16 `[N,512]` input and `int32` or `int64 [N]` slots. The writer uses a zero-copy `uint8` view, skips slot -1 and returns the same signed cache. Each row contains 128 BF16 RoPE bytes, 448 INT8 NoPE bytes, seven BF16 scales and 18 padding bytes. Same-width FP8 rows are not interchangeable. Use the [matching reader](../attention/mixed_quant_sparse_flash_mla.md) with `quant_mode=1`. `auto` never selects the A3 writer.
+
+```python
+kv_compress_epilog(cache, x, slot_mapping, quant_group_size=64,
+                   quant_mode="int8_bf16", impl="cann_ops_transformer_a3_int8")
+```
 
 ### Integer compatibility mode
 
@@ -89,16 +99,16 @@ Use input tensors on the same NPU for production execution.
 
 | Parameter | Type | Default | Contract |
 | --- | --- | --- | --- |
-| `kv_compress_cache` | Tensor | Required | Mutable cache. Integer mode: `float8_e4m3fn` or `float8_e5m2`, with layout-dependent dimensions. Packed mode: byte storage (`uint8` or a `float8_e4m3fn` view), shape `[num_pages, page_size, 1, row_bytes]`, with `row_bytes` selected above. |
+| `kv_compress_cache` | Tensor | Required | Mutable cache. Integer mode: `float8_e4m3fn` or `float8_e5m2`, with layout-dependent dimensions. A3: signed int8 cache as above. arch35 packed mode: byte storage (`uint8` or a `float8_e4m3fn` view), shape `[num_pages, page_size, 1, row_bytes]`, with `row_bytes` selected above. |
 | `x` | BF16 Tensor `[N, D]` | Required | Dense input rows with `N > 0` and a 64-column RoPE suffix. Packed mode requires `D=512`. |
 | `slot_mapping` | int32 / int64 Tensor `[N]` | Required | One destination slot per input row. Valid slots must be in cache bounds and unique; `-1` skips a write. |
 | `quant_group_size` | int | `64` | Integer MXFP8: `64` or `128`; integer FP8 uses fixed 128-value groups. Packed mode requires `64`. |
-| `quant_mode` | int / str / None | `None` | Integer `1`/`2` selects the compatibility interface. `None` selects the SDK-specific packed format; an explicit string must match that format. |
+| `quant_mode` | int / str / None | `None` | Integer `1`/`2` selects the compatibility interface. `None` selects the SDK-specific packed format; on arch35 an explicit string must match that format. A3 requires `int8_bf16`. |
 | `round_scale_flag` | bool / None | `None` | Required in integer mode. For MXFP8, increments each nonzero biased scale exponent by one when true. Leave unset in packed mode. |
 | `layout` | int / None | `None` | Required in integer mode: `1` for packed slot rows, `2` for separate block value/scale regions. Layout `2` is MXFP8 only. Leave unset in packed mode. |
 | `round_scale` | bool, keyword only | `True` | Packed-mode scale rounding. CANN 9.1 requires `True`. Keep the default in integer mode. |
 | `x_scale` | float, keyword only | `1.0` | Keep `1.0` for the supported FP8/MXFP8 contracts. CANN 9.1 packed mode and the integer interface enforce this value; the released FP8 writer reserves this attribute. |
-| `impl` | str, keyword only | `"auto"` | `"auto"`, `"ascendc"`, `"cann_ops_transformers_cann920"`, or `"torch_native"`. |
+| `impl` | str, keyword only | `"auto"` | `"cann_ops_transformer_a3_int8"`, `"auto"`, `"ascendc"`, `"cann_ops_transformers_cann920"`, or `"torch_native"`. |
 
 In integer layout `1`, the cache accepts slot rows, including
 `[slots, 1, width]`. Layout `2` accepts
@@ -109,7 +119,7 @@ In integer layout `1`, the cache accepts slot rows, including
 | Calling mode | Return value | Mutation |
 | --- | --- | --- |
 | Integer compatibility | `None` | Updates the supplied cache in place. |
-| SDK-selected DSV4 packed | The supplied `kv_compress_cache` tensor | Updates the same cache in place. |
+| A3 INT8 or SDK-selected DSV4 packed | The supplied `kv_compress_cache` tensor | Updates the same cache in place. |
 
 ## Backend selection
 
