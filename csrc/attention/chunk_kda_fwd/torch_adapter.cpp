@@ -79,23 +79,8 @@ bool HasShape(const at::Tensor &tensor, std::initializer_list<int64_t> expected)
     return true;
 }
 
-int64_t CountChunks(const c10::optional<at::Tensor> &cuSeqlens, int64_t seqlen, int64_t chunkSize)
-{
-    if (!cuSeqlens.has_value()) {
-        return (seqlen + chunkSize - 1) / chunkSize;
-    }
-    const at::Tensor cu = cuSeqlens->cpu().contiguous();
-    const int64_t *cuPtr = reinterpret_cast<const int64_t *>(cu.data_ptr());
-    const int64_t n = cu.numel();
-    int64_t chunks = 0;
-    for (int64_t idx = 0; idx + 1 < n; ++idx) {
-        chunks += (cuPtr[idx + 1] - cuPtr[idx] + chunkSize - 1) / chunkSize;
-    }
-    return chunks;
-}
-
 void ResolveShapeInfo(const at::Tensor &q, const at::Tensor &v, const c10::optional<at::Tensor> &beta,
-                      const c10::optional<at::Tensor> &g, KdaFwdLayout layout, int64_t chunkSize,
+                      const c10::optional<at::Tensor> &g, KdaFwdLayout layout,
                       const c10::optional<at::Tensor> &cuSeqlens, KdaShapeInfo &info)
 {
     info.isRank3 = layout == KdaFwdLayout::TND || layout == KdaFwdLayout::NTD;
@@ -152,7 +137,6 @@ void ResolveShapeInfo(const at::Tensor &q, const at::Tensor &v, const c10::optio
     }
 
     info.seqNum = cuSeqlens.has_value() ? cuSeqlens->numel() - 1 : info.batch;
-    info.totalChunks = CountChunks(cuSeqlens, info.seqlen, chunkSize);
 }
 
 std::tuple<at::Tensor, c10::optional<at::Tensor>, c10::optional<at::Tensor>, at::Tensor, at::Tensor,
@@ -163,7 +147,8 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
               const c10::optional<at::Tensor> &initialState, const c10::optional<at::Tensor> &cuSeqlens,
               const c10::optional<at::Tensor> &chunkIndices, const std::string &layout, double scale, int64_t chunkSize,
               bool safeGate, double lowerBound, bool useGateInKernel, bool stateVFirst, bool outputFinalState,
-              bool outputGk, bool outputW, bool outputU, bool outputQG, bool outputKg, bool outputVNew, bool outputH)
+              bool outputGk, bool outputW, bool outputU, bool outputQG, bool outputKg, bool outputVNew, bool outputH,
+              const c10::optional<int64_t> &totalChunks)
 {
     TORCH_CHECK(q.defined() && k.defined() && v.defined() && g.defined() && beta.defined(),
                 "chunk_kda_fwd: q, k, v, g and beta must be defined");
@@ -200,7 +185,7 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
     }
 
     KdaShapeInfo info;
-    ResolveShapeInfo(q, v, beta, g, parsedLayout, chunkSize, cuSeqlens, info);
+    ResolveShapeInfo(q, v, beta, g, parsedLayout, cuSeqlens, info);
 
     TORCH_CHECK(info.hNum > 0 && info.hvNum >= info.hNum && info.hvNum % info.hNum == 0,
                 "chunk_kda_fwd: H and HV must be positive, HV must be a multiple of H");
@@ -210,21 +195,35 @@ chunk_kda_fwd(const at::Tensor &q, const at::Tensor &k, const at::Tensor &v, con
                     info.vDim <= 256 && info.vDim % 16 == 0,
                 "chunk_kda_fwd: K/V must be multiples of 16, K <= 256 and V <= 256");
     TORCH_CHECK(SameShape(q, k) && q.dim() == k.dim(), "chunk_kda_fwd: q and k must have identical shape");
-    TORCH_CHECK(info.seqlen > 0 && info.totalChunks > 0, "chunk_kda_fwd: invalid sequence length");
+    const int64_t minChunks = (info.seqlen + chunkSize - 1) / chunkSize;
     if (cuSeqlens.has_value() && cuSeqlens->defined()) {
         TORCH_CHECK(cuSeqlens->scalar_type() == at::kLong, "chunk_kda_fwd: cu_seqlens must be int64");
         TORCH_CHECK(cuSeqlens->numel() >= 2, "chunk_kda_fwd: cu_seqlens must contain at least [0, T]");
-        TORCH_CHECK(!isRank3 || info.batch == 1, "chunk_kda_fwd: rank4 varlen requires B=1");
+        TORCH_CHECK(isRank3 || info.batch == 1, "chunk_kda_fwd: rank4 varlen requires B=1");
         TORCH_CHECK(info.seqNum <= MAX_KDA_VARLEN_SEQUENCES, "chunk_kda_fwd: varlen supports at most 1024 sequences");
-        const at::Tensor cuCpu = cuSeqlens->cpu().contiguous();
-        const int64_t *cuPtr = reinterpret_cast<const int64_t *>(cuCpu.data_ptr());
-        TORCH_CHECK(cuPtr[0] == 0, "chunk_kda_fwd: cu_seqlens[0] must be 0");
-        TORCH_CHECK(cuPtr[cuCpu.numel() - 1] == info.seqlen,
-                    "chunk_kda_fwd: cu_seqlens last element must equal the sequence length");
-        for (int64_t idx = 0; idx + 1 < cuCpu.numel(); ++idx) {
-            TORCH_CHECK(cuPtr[idx] <= cuPtr[idx + 1], "chunk_kda_fwd: cu_seqlens must be nondecreasing");
+        if (totalChunks.has_value()) {
+            TORCH_CHECK(*totalChunks >= minChunks,
+                        "chunk_kda_fwd: total_chunks must be at least ceil(seqlen / chunk_size)");
+            info.totalChunks = *totalChunks;
+        } else {
+            const at::Tensor cuCpu = cuSeqlens->cpu().contiguous();
+            const int64_t *cuPtr = reinterpret_cast<const int64_t *>(cuCpu.data_ptr());
+            TORCH_CHECK(cuPtr[0] == 0, "chunk_kda_fwd: cu_seqlens[0] must be 0");
+            TORCH_CHECK(cuPtr[cuCpu.numel() - 1] == info.seqlen,
+                        "chunk_kda_fwd: cu_seqlens last element must equal the sequence length");
+            for (int64_t idx = 0; idx + 1 < cuCpu.numel(); ++idx) {
+                TORCH_CHECK(cuPtr[idx] <= cuPtr[idx + 1], "chunk_kda_fwd: cu_seqlens must be nondecreasing");
+                info.totalChunks += (cuPtr[idx + 1] - cuPtr[idx] + chunkSize - 1) / chunkSize;
+            }
         }
+    } else {
+        if (totalChunks.has_value()) {
+            TORCH_CHECK(*totalChunks == minChunks,
+                        "chunk_kda_fwd: total_chunks must equal ceil(seqlen / chunk_size) without cu_seqlens");
+        }
+        info.totalChunks = minChunks;
     }
+    TORCH_CHECK(info.seqlen > 0 && info.totalChunks > 0, "chunk_kda_fwd: invalid sequence length");
     if (chunkIndices.has_value() && chunkIndices->defined()) {
         TORCH_CHECK(cuSeqlens.has_value() && cuSeqlens->defined(), "chunk_kda_fwd: chunk_indices requires cu_seqlens");
         TORCH_CHECK(chunkIndices->scalar_type() == at::kLong, "chunk_kda_fwd: chunk_indices must be int64");
@@ -506,7 +505,8 @@ TORCH_LIBRARY_FRAGMENT(npu, m)
         "bool safe_gate=False, float lower_bound=-5.0, bool use_gate_in_kernel=False, "
         "bool state_v_first=False, bool output_final_state=True, bool output_gk=False, "
         "bool output_w=False, bool output_u=False, bool output_qg=False, "
-        "bool output_kg=False, bool output_v_new=False, bool output_h=False) "
+        "bool output_kg=False, bool output_v_new=False, bool output_h=False, "
+        "int? total_chunks=None) "
         "-> (Tensor, Tensor?, Tensor?, Tensor, Tensor, Tensor?, Tensor?, Tensor?, Tensor?, Tensor?, Tensor?)");
 }
 TORCH_LIBRARY_IMPL(npu, PrivateUse1, m)

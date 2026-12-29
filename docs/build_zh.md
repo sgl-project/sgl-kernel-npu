@@ -129,11 +129,13 @@ python3 setup.py --make-clean --arch-version 3510 \
 | `--ops all` 或 `--ops ID[,ID...]` | `all` | 选择当前架构支持的仓内原生算子。构建会拒绝未知、重复、不支持的 ID 以及 `all` 和具体 ID 混用。 |
 | `--artifact wheel` 或 `run` | `wheel` | 生成 Python wheel 或原生安装包。 |
 | `-j N`、`--jobs N` | `16` | 编译并行度，取正整数。 |
+| `--ccache [PROGRAM]` | 关闭 | 使用 ccache 缓存 C/C++ 编译和 CANN AscendC 内核编译，`PROGRAM` 缺省为 PATH 中的 `ccache`；找不到可执行文件会直接报错。 |
 | `--third-party NAME[,NAME...]` | 所有匹配的配置 | 为 wheel 选择第三方配置文件名，名称不能重复。与 `--ops` 独立。 |
 | `--without-third-party` | 关闭 | 跳过第三方库，与 `--third-party` 互斥。 |
+| `--bin_deps all` 或 `--bin_deps NAME[,NAME...]` | 关闭 | 在 Linux 构建 wheel 时优先使用已发布的第三方二进制（别名 `--bin-deps`）。`all` 表示全部支持的模块；指定名称时必须属于当前构建计划，未列出的模块仍从源码编译。压缩包不可用或校验失败时自动回退源码编译。`all` 不能与具体名称混用。 |
 | `--plan` | 关闭 | 输出第三方构建计划 JSON 后退出，省去下载和编译。仓内原生算子的最终选择由 CMake 在实际构建时解析。 |
 | `--cann-version X.Y.Z` | 已安装工具包的版本 | 仅在 `--plan` 中覆盖查找配置所用的版本。 |
 | `--make-clean` | 关闭 | 单独使用会清理中间产物后退出，与构建参数合用时先清理再构建。 |
 | `-h`、`--help` | 关闭 | 打印命令帮助，无需指定架构或安装工具包。 |
 
-配置相同的情况下，原生算子和 Torch 编译步骤会复用 `build/cann` 和 `build/torch` 中的 CMake 构建目录。每次构建 wheel 都会重建 `build/wheel` 并重新整理待打包文件。切换架构、原生算子集合、CANN 工具包位置或 Python/Torch 环境时，加上 `--make-clean`。它会清理这三个目录，并保留 `build/third_party`。重新构建时，程序会先移除 `output/` 下同类的旧 `sgl_kernel_npu-*.whl` 或 `sgl_kernel_npu-*.run`；需保留的产物请事先另存。不同构建入口共享部分目录，同一工作目录内请依次构建。
+配置相同的情况下，原生算子和 Torch 编译步骤会复用 `build/cann` 和 `build/torch` 中的 CMake 构建目录。每次构建 wheel 都会重建 `build/wheel` 并重新整理待打包文件。切换架构、原生算子集合、CANN 工具包位置或 Python/Torch 环境时，加上 `--make-clean`。开启、关闭或更换 `--ccache` 可执行文件会原地重新配置 `build/cann` 和 `build/torch`，无需 `--make-clean`，已有的设备内核构建产物会保留。它会清理这三个目录，并保留 `build/third_party`。重新构建时，程序会先移除 `output/` 下同类的旧 `sgl_kernel_npu-*.whl` 或 `sgl_kernel_npu-*.run`；需保留的产物请事先另存。不同构建入口共享部分目录，同一工作目录内请依次构建。

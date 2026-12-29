@@ -10,6 +10,8 @@ from .compressor import compressor
 from .compressor_v2 import compressor_v2
 from .copy_qsa_fia_output import copy_qsa_fia_output
 from .fia_prep import fia_prep
+from .flash_attn import flash_attn
+from .flash_attn_metadata import flash_attn_metadata
 from .flash_decode_bnsd_with_gqa_share_sparse import (
     flash_decode_bnsd_with_gqa_share_sparse,
 )
@@ -65,6 +67,7 @@ from .paged_attention_sink_decode import paged_attention_sink_decode
 from .paged_attention_sink_prefill import paged_attention_sink_prefill
 from .paged_mtp_attention import paged_mtp_attention_decode
 from .prepare_copy_sfa_metadata import prepare_copy_sfa_metadata
+from .qsa_prefill import qsa_prefill
 from .qsa_sort_count_groups import qsa_sort_count_groups
 from .qsa_sparse_attention import qsa_sparse_attention
 from .quant_flash_attn import quant_flash_attn
@@ -97,6 +100,8 @@ __all__ = [
     "compressor_v2",
     "copy_qsa_fia_output",
     "fia_prep",
+    "flash_attn",
+    "flash_attn_metadata",
     "flash_attention_qlens",
     "flash_decode_bnsd_with_gqa_share_sparse",
     "flash_mla",
@@ -136,6 +141,7 @@ __all__ = [
     "paged_attention_sink_prefill",
     "paged_mtp_attention_decode",
     "prepare_copy_sfa_metadata",
+    "qsa_prefill",
     "qsa_sort_count_groups",
     "qsa_sparse_attention",
     "quant_flash_attn",
