@@ -18,7 +18,8 @@ def _positions(start, end, blocks, block_size):
         return torch.arange(start, end, device="cpu")
     # A short row may have repeated padding blocks after its visible prefix.
     count = (end - start + block_size - 1) // block_size
-    base = blocks[:count, None] * block_size
+    # Absolute block IDs omit the request's offset within its first block.
+    base = blocks[:count, None] * block_size + start % block_size
     positions = (base + torch.arange(block_size, device="cpu")).flatten()
     return positions[(positions >= start) & (positions < end)]
 

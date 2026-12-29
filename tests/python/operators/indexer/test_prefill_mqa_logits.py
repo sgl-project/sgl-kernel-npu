@@ -141,6 +141,33 @@ def test_prefill_sparse_mqa_logits(page_size, rows, width, capacity, size):
     )
 
 
+@pytest.mark.parametrize("size", [8, 16])
+def test_prefill_sparse_unaligned_starts(size):
+    if find_spec("deep_gemm") is None:
+        pytest.skip("requires DeepGEMM-Ascend")
+    from sgl_kernel_npu.operators.indexer import (
+        prefill_sparse_mqa_logits,
+        prefill_sparse_mqa_logits_metadata,
+    )
+
+    inputs, _, _ = generate_data(64, 2, 512)
+    # Row 0 skips the middle block and ends in a partial block. Row 1
+    # selects two full blocks with a different offset within the first block.
+    starts = torch.tensor([size + 3, 4 * size + 1], dtype=torch.int32, device="npu")
+    ends = starts + torch.tensor(
+        [2 * size + 3, 2 * size], dtype=torch.int32, device="npu"
+    )
+    blocks = torch.tensor([[1, 3], [4, 5]], dtype=torch.int32, device="npu")
+    check_scheduled_logits(
+        prefill_sparse_mqa_logits,
+        inputs,
+        prefill_sparse_mqa_logits_metadata,
+        (starts, ends, inputs[3][0].size(0), blocks, size),
+        torch.tensor([size + 3, 2 * size], device="cpu"),
+        enable_perf=False,
+    )
+
+
 @pytest.mark.parametrize("capacity,size", [(0, 8), (4097, 8), (4096, 16), (1, 4)])
 def test_prefill_sparse_capacity(capacity, size):
     from sgl_kernel_npu.operators.indexer import prefill_sparse_mqa_logits_metadata
