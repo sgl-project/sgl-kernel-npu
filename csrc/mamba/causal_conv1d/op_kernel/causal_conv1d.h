@@ -33,8 +33,8 @@ using namespace AscendC;
 using namespace NsCausalConv1dCommon;
 
 #define CAUSAL_CONV1D_TEMPLATE_ARGS \
-    typename T, uint32_t runModeKey, uint32_t widthKey, uint32_t fnPlanKey, typename IndexT
-#define CAUSAL_CONV1D_CLASS CausalConv1d<T, runModeKey, widthKey, fnPlanKey, IndexT>
+    typename T, uint32_t runModeKey, uint32_t widthKey, uint32_t fnPlanKey, typename IndexType
+#define CAUSAL_CONV1D_CLASS CausalConv1d<T, runModeKey, widthKey, fnPlanKey, IndexType>
 
 enum SeqTaskWindowMode : int32_t {
     SEQ_TASK_WINDOW_MODE_VARLEN = 0,
@@ -109,7 +109,7 @@ __aicore__ inline constexpr int32_t DecodeWidthTplKey(uint32_t widthKey)
     }
 }
 
-template <typename T, uint32_t runModeKey, uint32_t widthKey, uint32_t fnPlanKey, typename IndexT = int64_t>
+template <typename T, uint32_t runModeKey, uint32_t widthKey, uint32_t fnPlanKey, typename IndexType = int64_t>
 class CausalConv1d
 {
 public:
@@ -203,8 +203,8 @@ protected:
     GlobalTensor<T> weightGm;
     GlobalTensor<T> biasGm;
     GlobalTensor<T> convStatesGm;
-    GlobalTensor<IndexT> queryStartLocGm;
-    GlobalTensor<IndexT> cacheIndicesGm;
+    GlobalTensor<IndexType> queryStartLocGm;
+    GlobalTensor<IndexType> cacheIndicesGm;
     GlobalTensor<int32_t> queryStartLocInt32Gm;
     GlobalTensor<int32_t> cacheIndicesInt32Gm;
     bool useInt32Indices{false};
