@@ -5,9 +5,9 @@
 | impl | arch22 | arch35 |
 | --- | --- | --- |
 | `tilelang` | 不支持 | 支持 |
-| `torch_native` | 支持 | 支持 |
+| `torch_native` | 不支持 | 支持 |
 
-`impl="auto"` 在 arch35 上优先使用 `tilelang`（TileLang-Ascend 工具链就绪时），设备为 arch22 或 TileLang 不可用、被 `SGL_NPU_DISABLE_TILELANG=1` 禁用时回退到 `torch_native`。
+`impl="auto"` 在 arch35 上优先使用 `tilelang`（TileLang-Ascend 工具链就绪时），TileLang 不可用或被 `SGL_NPU_DISABLE_TILELANG=1` 禁用时回退到 `torch_native`。在 arch22 上所有实现均抛出 `UnsupportedGenerationError`。测试要求 arch35 与 CANN 9.3.x。
 
 ## 函数签名
 
@@ -55,7 +55,7 @@ def convert_kv_index(
 
 ## torch_native 后端
 
-- 纯 PyTorch 参考实现，不依赖 `tile_kernels`，在 arch22 与 arch35 均可用。
+- 纯 PyTorch 参考实现，不依赖 `tile_kernels`，仅支持 arch35。
 - 计算映射后将结果拷贝回 `topk_idxs`，返回值与原地修改语义一致。
 
 ## 示例

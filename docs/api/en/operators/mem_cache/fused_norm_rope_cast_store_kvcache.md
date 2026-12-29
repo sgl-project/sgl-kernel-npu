@@ -5,9 +5,9 @@
 | impl | arch22 | arch35 |
 | --- | --- | --- |
 | `tilelang` | Unsupported | Supported |
-| `torch_native` | Supported | Supported |
+| `torch_native` | Unsupported | Supported |
 
-`impl="auto"` prefers `tilelang` on arch35 when the TileLang-Ascend toolchain is ready, and falls back to `torch_native` on arch22 or when TileLang is unavailable or disabled with `SGL_NPU_DISABLE_TILELANG=1`.
+`impl="auto"` prefers `tilelang` on arch35 when the TileLang-Ascend toolchain is ready, and falls back to `torch_native` when TileLang is unavailable or disabled with `SGL_NPU_DISABLE_TILELANG=1`. On arch22, all implementations raise `UnsupportedGenerationError`. Tests require arch35 with CANN 9.3.x.
 
 ## Signature
 
@@ -76,7 +76,7 @@ Quantization constraints: `e2m1` supports `(num_per_channels=16, round_sf=False,
 
 ## torch_native backend
 
-- Independent pure-PyTorch unfused reference with no `tile_kernels` dependency; available on arch22 and arch35.
+- Independent pure-PyTorch unfused reference with no `tile_kernels` dependency; available only on arch35.
 - Implements the same structured arguments, output stages, and three cache layouts for per-operator accuracy and performance comparison.
 
 ## Example
