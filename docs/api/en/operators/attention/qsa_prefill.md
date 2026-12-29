@@ -117,8 +117,10 @@ four are supported. For a 16 Q / 2 KV model such as Whittle-Next they are
   metadata produced by this operator, not hand-written run descriptors.
 - Query packing, the full 512-entry selection equality check and the per-query
   causal tail merge are Triton NPU kernels, so this backend needs both
-  runtimes. Base attention is shared only within exact 16/8/4/2/1 query groups
-  whose selected block lists are equal entry by entry, in the same order.
+  runtimes. In addition to exact groups of 16/8/4/2/1 queries, 16 queries
+  can share up to 1024 distinct blocks at sequence lengths up to 131072.
+  Per-token masks preserve each query's selection. Repeated valid blocks in
+  one query or a query without valid slots force exact grouping.
 - Base output and LSE stay in float32 through the tail merge. Results are not
   bitwise equal to other attention implementations.
 - A 16-query sharing group occupies `16 * (H / KV)` rows of the per-stage GM

@@ -49,6 +49,21 @@ public:
     static constexpr uint32_t SOFTMAX_READY_ID = 2;
     static constexpr uint32_t PV_READY_ID = 3;
 
+    struct Membership {
+        AscendC::LocalTensor<float> bias;
+        uint32_t heads;
+        bool active;
+        __aicore__ inline void operator()(AscendC::LocalTensor<float> scores, uint32_t first, uint32_t rows,
+                                          uint32_t cols) const
+        {
+            if (!active) return;
+            for (uint32_t r = 0; r < rows; ++r) {
+                AscendC::Add(scores[r * cols], scores[r * cols], bias[((first + r) / heads) * 256], cols);
+            }
+            AscendC::PipeBarrier<PIPE_V>();
+        }
+    };
+
     __aicore__ inline QsaPrefillKernel() {}
 
     __aicore__ inline void operator()(SasaKernelParamsArch22 const &params)
@@ -186,12 +201,9 @@ public:
                 int64_t gmOffsetO = gmOffsetQ;
                 uint32_t validCount = static_cast<uint32_t>(gSelectNumIdx.GetValue(descriptorRow * 16));
                 if (validCount == 0) continue;
-                // validCount comes from global memory; clamp to topK_ so
-                // descriptor reads stay within [R, topK_] and stack arrays
-                // never overflow even on malformed metadata.
-                if (validCount > topK_) {
-                    validCount = topK_;
-                }
+                // A union spans two slot rows inside a complete 16-query group.
+                const bool useUnion = shared16 && gSelectNumIdx.GetValue(originalRow * 16 + 1) == 2;
+                validCount = min(validCount, useUnion ? 4096u : topK_);
                 constexpr uint32_t MAX_KV_S_LOOP = 64;
                 uint32_t kvSLoopNum = (validCount + 255) / 256;
                 if (kvSLoopNum > MAX_KV_S_LOOP) {
@@ -253,10 +265,48 @@ public:
                         LayoutP ubPLayout(rowNumRound, RoundUp(kvSTileSizeAct, 16));
                         GemmCoord actualBlockShapeQK{rowNum, kvSTileSizeAct, embed_};
 
+                        // Each vector subcore owns eight whole queries. Use the final
+                        // 16 KiB of UB above the online softmax and rescale buffers.
+                        auto bias = resource.ubBuf.template GetBufferByByte<float>(180224);
+                        if (useUnion) {
+                            auto mask = resource.ubBuf.template GetBufferByByte<uint16_t>(189440);
+                            auto bit = resource.ubBuf.template GetBufferByByte<uint16_t>(189952);
+                            auto selected = resource.ubBuf.template GetBufferByByte<uint16_t>(190464);
+                            auto expanded = resource.ubBuf.template GetBufferByByte<half>(190976);
+                            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID7);
+                            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID7);
+                            AscendC::DataCopy(
+                                mask.template ReinterpretCast<int32_t>(),
+                                gSelectIdx[static_cast<uint64_t>(descriptorRow + 2) * topK_ + kvBlockIdx * 128], 128);
+                            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID7);
+                            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID7);
+                            for (uint32_t i = 0; i < 8; ++i) {
+                                uint16_t flag = 1u << (i + 8 * AscendC::GetSubBlockIdx());
+                                AscendC::Duplicate<uint16_t>(bit, flag, 256);
+                                AscendC::PipeBarrier<PIPE_V>();
+                                AscendC::And(selected, mask, bit, 256);
+                                AscendC::PipeBarrier<PIPE_V>();
+                                AscendC::Cast(expanded[i * 256], selected.template ReinterpretCast<int16_t>(),
+                                              AscendC::RoundMode::CAST_NONE, 256);
+                                AscendC::PipeBarrier<PIPE_V>();
+                            }
+                            AscendC::Cast(bias, expanded, AscendC::RoundMode::CAST_NONE, 2048);
+                            AscendC::PipeBarrier<PIPE_V>();
+                            // The high bit is negative when interpreted as int16.
+                            AscendC::Abs(bias, bias, 2048);
+                            AscendC::PipeBarrier<PIPE_V>();
+                            AscendC::Mins(bias, bias, 1.0f, 2048);
+                            AscendC::PipeBarrier<PIPE_V>();
+                            AscendC::Adds(bias, bias, -1.0f, 2048);
+                            AscendC::PipeBarrier<PIPE_V>();
+                            AscendC::Muls(bias, bias, 1.0e20f, 2048);
+                            AscendC::PipeBarrier<PIPE_V>();
+                        }
                         NpuArch::Arch::CrossCoreWaitFlag(qkReady_);
 
                         epilogueOnlineSoftmax(gP[gmOffsetP], gS[gmOffsetS], ubPLayout, ubSLayout, actualBlockShapeQK,
-                                              (kvBlockIdx == 0), 0, 1, groupSize, stageId, softmaxReady_);
+                                              (kvBlockIdx == 0), 0, 1, groupSize, stageId, softmaxReady_,
+                                              Membership{bias, headsPerQuery, useUnion});
 #endif
                     }
 

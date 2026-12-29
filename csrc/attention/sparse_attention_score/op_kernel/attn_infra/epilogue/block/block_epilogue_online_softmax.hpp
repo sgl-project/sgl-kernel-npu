@@ -641,11 +641,17 @@ public:
                            isFirstStackTile);
     }
 
+    struct NoScoreMask {
+        __aicore__ inline void operator()(AscendC::LocalTensor<float>, uint32_t, uint32_t, uint32_t) const {}
+    };
+
+    template <typename ScoreMask = NoScoreMask>
     __aicore__ inline void operator()(AscendC::GlobalTensor<ElementOutput> gOutput,
                                       AscendC::GlobalTensor<ElementInput> gInput, const LayoutOutput &layoutOutput,
                                       const LayoutInput &layoutInput, GemmCoord actualBlockShape,
                                       uint32_t isFirstStackTile, uint32_t isLastNoMaskStackTile, uint32_t qSBlockSize,
-                                      uint32_t qNBlockSize, uint32_t curStackTileMod, Arch::CrossCoreFlag softmaxFlag)
+                                      uint32_t qNBlockSize, uint32_t curStackTileMod, Arch::CrossCoreFlag softmaxFlag,
+                                      ScoreMask scoreMask = {})
     {
         uint32_t rowNum = actualBlockShape.m();
         uint32_t columnNum = actualBlockShape.n();
@@ -701,6 +707,8 @@ public:
                 auto layoutOutputCurLoop = layoutOutput.GetTileLayout(MatrixCoord(rowNumCurLoop, columnNum));
                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(pingpongFlag);
                 ScaleS((pingpongFlag * MAX_UB_S_ELEM_NUM), rowNumCurLoop, columnNumRound);
+                scoreMask(lsUbTensor[pingpongFlag * MAX_UB_S_ELEM_NUM], rowOffsetCurLoop, rowNumCurLoop,
+                          columnNumRound);
                 SubCoreCompute<false>(gOutputCurLoop, layoutOutputCurLoop, rowOffsetCurLoop, isFirstStackTile,
                                       isLastNoMaskStackTile, (delayedRowLoopIdx == 0),
                                       (delayedRowLoopIdx == rowLoopNum - 1), columnNumRound, pingpongFlag,

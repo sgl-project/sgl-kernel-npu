@@ -553,3 +553,37 @@ def test_qsa_prefill_rejects_invalid_arguments(invalid, message):
         raise ValueError(f"Unknown invalid case: {invalid}")
     with pytest.raises(ValueError, match=message):
         qsa_prefill(q, k, v, blocks, table, request_row, length, base, scale)
+
+
+@pytest.mark.parametrize(
+    "heads,kv_heads", [(16, 2), (8, 1), (6, 1), (3, 1), (2, 1), (24, 2), (12, 1)]
+)
+@pytest.mark.parametrize("case", ["partial", "limit", "overflow", "duplicate", "empty"])
+def test_qsa_prefill_block_union(heads, kv_heads, case):
+    from sgl_kernel_npu.operators.attention import qsa_prefill
+
+    rows, length = 17, 8192
+    inputs = generate_data((rows, heads, kv_heads), "shared", length)
+    _, k, _, blocks, table, request = inputs
+    # The second half can have a fully masked first tile. Include the high
+    # membership bit, an incomplete final group and fragmented physical slots.
+    ids = torch.randperm(1800, device="cpu").int()
+    shift = {"limit": 512, "overflow": 513}.get(case, 32)
+    blocks[:8] = ids[:512].npu()
+    blocks[8:16] = ids[shift : shift + 512].npu()
+    blocks[1] = blocks[0].flip(0)
+    table[:, ::13] = -1
+    if case == "overflow":
+        blocks[1, 0] = ids[512].item()
+    if case == "duplicate":
+        blocks[15, 0] = blocks[15, 1]
+    elif case == "empty":
+        blocks[15].fill_(-1)
+
+    flags = torch.zeros(rows * 16, device=blocks.device, dtype=torch.int32)
+    _, _, counts = torch.ops.npu.qsa_prefill_prepare(
+        blocks, table, request, flags, length, length - rows, k.shape[0]
+    )
+    assert (counts.flatten()[1].item() == 2) == (case in ("partial", "limit"))
+    executor = check_accuracy(qsa_prefill, args=(*inputs, length, length - rows))
+    check_performance(executor, enable_perf=False)

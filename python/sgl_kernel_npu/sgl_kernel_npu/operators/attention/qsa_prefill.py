@@ -241,3 +241,7 @@ def qsa_prefill(
     _check_inputs(q, k, v, blocks, request_table, request_row, length, base, scale)
     impl_fn = get_impl_by_name("attention.qsa_prefill", impl)
     return impl_fn(q, k, v, blocks, request_table, request_row, length, base, scale)
+
+
+# Allow consumers to distinguish the union kernel from exact-only wheels.
+qsa_prefill.supports_block_union = True

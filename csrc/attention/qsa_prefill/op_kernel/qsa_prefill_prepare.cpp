@@ -17,7 +17,10 @@ public:
         base = tiling.base;
         cap = tiling.cap;
         outWidth = tiling.outWidth;
-        pipe.InitBuffer(bb, 2048 * 4);
+        pipe.InitBuffer(bb, 16 * 512 * 4);
+        pipe.InitBuffer(bitsBuf, 32768 * 2);
+        pipe.InitBuffer(idsBuf, 1024 * 4);
+        pipe.InitBuffer(maskBuf, 4096 * 2);
         pipe.InitBuffer(tb, 4096 * 4);
         pipe.InitBuffer(sb, 4096 * 4);
         pipe.InitBuffer(rb, 4096 * 4);
@@ -114,6 +117,78 @@ public:
         SetFlag<HardEvent::S_MTE2>(0);
         WaitFlag<HardEvent::S_MTE2>(0);
     }
+    // A full group owns 16 descriptor rows. Use two for up to 4096 slots
+    // and runs, and the third slot row for one 16-bit membership per token.
+    // Return without publishing anything if exact processing is required.
+    __aicore__ inline bool TryUnion(uint32_t begin)
+    {
+        constexpr uint32_t maxBlocks = 32768;
+        if (length == 0 || length > maxBlocks * 4 || cc.GetValue(1) != 0) return false;
+        // Two identical octets already need just two exact launches.
+        if (cc.GetValue(2) && cc.GetValue(3)) return false;
+        auto bits = bitsBuf.Get<uint16_t>();
+        auto ids = idsBuf.Get<int32_t>();
+        auto masks = maskBuf.Get<uint16_t>();
+        SetFlag<HardEvent::S_V>(0);
+        WaitFlag<HardEvent::S_V>(0);
+        Duplicate<uint16_t>(bits, static_cast<uint16_t>(0), maxBlocks);
+        SetFlag<HardEvent::S_MTE2>(0);
+        WaitFlag<HardEvent::S_MTE2>(0);
+        DataCopy(bi, gb[static_cast<uint64_t>(begin) * blocks], 16 * 512);
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+        SetFlag<HardEvent::V_S>(0);
+        WaitFlag<HardEvent::V_S>(0);
+        // The exact path batches a linear selection into a single table read.
+        int32_t first = bi.GetValue(0);
+        if (first >= 0 && first < maxBlocks && IsLinear(bi, first, 512)) return false;
+        uint32_t size = 0;
+        for (uint32_t r = 0; r < 16; ++r) {
+            uint16_t bit = 1u << r;
+            for (uint32_t j = 0; j < 512; ++j) {
+                uint32_t b = bi.GetValue(r * 512 + j);
+                if (b >= (length + 3) / 4) continue;
+                uint16_t prev = bits.GetValue(b);
+                // Duplicates carry extra softmax weight in the public API.
+                if (prev & bit) return false;
+                if (!prev) {
+                    if (size == 1024) return false;
+                    ids.SetValue(size++, b);
+                }
+                bits.SetValue(b, prev | bit);
+            }
+        }
+        count = runBegin = runSize = 0;
+        previous = -2;
+        uint32_t present = 0;
+        for (uint32_t j = 0; j < size; ++j) {
+            uint32_t b = ids.GetValue(j);
+            uint32_t old = count;
+            uint32_t start = b * 4;
+            Consume(start, min(4u, length - start));
+            if (old == count) continue;
+            uint16_t membership = bits.GetValue(b);
+            present |= membership;
+            for (uint32_t k = old; k < count; ++k)
+                masks.SetValue(k, membership);
+        }
+        // Fully masked rows need the exact path's zero output and -inf LSE.
+        if (present != 0xffffu) return false;
+        if (runSize) rr.SetValue(runBegin, runSize);
+        cc.SetValue(0, count);
+        cc.SetValue(1, 2);
+        uint64_t offset = static_cast<uint64_t>(begin) * outWidth;
+        SetFlag<HardEvent::S_MTE3>(0);
+        WaitFlag<HardEvent::S_MTE3>(0);
+        DataCopy(gs[offset], ss, 4096);
+        DataCopy(gr[offset], rr, 4096);
+        DataCopy(gs[offset + 2 * outWidth], masks.ReinterpretCast<int32_t>(), 2048);
+        DataCopy(gc[begin * 16], cc, 16);
+        SetFlag<HardEvent::MTE3_S>(0);
+        WaitFlag<HardEvent::MTE3_S>(0);
+        return true;
+    }
+
     __aicore__ inline void Process()
     {
         for (uint32_t group = GetBlockIdx(); group < (rows + 15) / 16; group += GetBlockNum()) {
@@ -121,6 +196,9 @@ public:
             DataCopy(cc, gf[begin * 16], 16);
             SetFlag<HardEvent::MTE2_S>(0);
             WaitFlag<HardEvent::MTE2_S>(0);
+            if (queries == 16 && TryUnion(begin)) continue;
+            SetFlag<HardEvent::S_MTE2>(0);
+            WaitFlag<HardEvent::S_MTE2>(0);
             for (uint32_t sub = 0; sub < queries;) {
                 const bool shared16 = sub == 0 && queries == 16 && cc.GetValue(1) != 0;
                 const bool shared8 = sub % 8 == 0 && sub + 7 < queries && cc.GetValue(2 + sub / 8) != 0;
@@ -177,7 +255,7 @@ public:
 
 private:
     TPipe pipe;
-    TBuf<TPosition::VECCALC> bb, tb, sb, rb, cb, fb, eb, mb;
+    TBuf<TPosition::VECCALC> bitsBuf, idsBuf, maskBuf, bb, tb, sb, rb, cb, fb, eb, mb;
     LocalTensor<int32_t> bi, ti, ss, rr, cc;
     GlobalTensor<int32_t> gb, gt, gf, gs, gr, gc;
     uint32_t rows, blocks, length, cap, outWidth, count, runBegin, runSize;

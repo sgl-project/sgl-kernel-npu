@@ -34,8 +34,14 @@ produced by that implementation, not hand-written run descriptors.
 ## Implementation notes
 
 1. Compare **all 512 selected blocks**, including interior entries, ordering,
-   padding and duplicates. Share base attention only within exact 16/8/4/2/1
-   query groups. Packing, native task geometry and the tail merge use the
+   padding and duplicates. Prefer exact 16/8/4/2/1 query groups for
+   linear selections and identical halves. For a full group with partial
+   overlap, prepare up to 1024 distinct blocks from at most 131072 tokens.
+   The leader's sharing flag is 2 for a union. Two descriptor rows store
+   up to 4096 slots and runs. A third slot row stores a 16-bit membership
+   mask per retained token, applied to the scaled scores before softmax.
+   A repeated valid block within one query, a row without any valid slot
+   or an oversized union falls back to exact grouping. Packing, native task geometry and the tail merge use the
    actual local Q/KV counts; Q/K/V are not duplicated to emulate 16/2. Each
    original query keeps its independent causal tail.
 2. Pack Q with one contiguous 256-element copy per head row. Addressing a
