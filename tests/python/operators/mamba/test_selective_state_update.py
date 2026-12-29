@@ -169,11 +169,9 @@ def assert_pool_untouched(actual_state, ref_state, touched_rows):
 def _decode_cases():
     core = {
         (1, "nano_tp1", FP32, False),
-        (2, "nano_tp2", BF16, True),
-        (3, "super_tp1", FP32, True),
         (4, "super_tp2", BF16, False),
         (8, "super_tp8", FP32, False),
-        (8, "super_tp2", FP32, True),
+        (8, "super_tp2", FP32, False),
     }
     for case in product(
         (1, 2, 3, 4, 8),
@@ -203,10 +201,11 @@ def test_decode(bsz, dims_key, state_dtype, with_z):
         assert_pool_untouched(case["state"], state_before, case["state_batch_indices"])
     check_performance(
         executor,
-        enable_perf=with_z and (dims_key, bsz, 1, state_dtype) in PERF_CASES,
+        enable_perf=(not with_z) and (dims_key, bsz, 1, state_dtype) in PERF_CASES,
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
 )
@@ -256,13 +255,12 @@ def _mtp_verify_cases():
     for T, dims_key, state_dtype in product(
         (2, 4), ("nano_tp1", "super_tp2"), (FP32, BF16)
     ):
-        is_core = (T, dims_key, state_dtype) == (4, "super_tp2", FP32)
         yield pytest.param(
             3,
             T,
             dims_key,
             state_dtype,
-            marks=() if is_core else pytest.mark.extra_checks,
+            marks=pytest.mark.extra_checks,
         )
     # Match the default MTP profiler shape in PERF_CASES.
     yield pytest.param(8, 4, "super_tp2", FP32)
@@ -354,6 +352,7 @@ def test_mtp_commit_and_next_decode(T, dims_key):
         )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("T", [pytest.param(2, marks=pytest.mark.extra_checks), 4])
 @pytest.mark.parametrize(
     "dims_key", [pytest.param("nano_tp1", marks=pytest.mark.extra_checks), "super_tp2"]
@@ -495,7 +494,7 @@ def test_rerun_with_different_slot_layout(dims_key):
 
 
 @pytest.mark.parametrize("dims_key", ["super_tp2"])
-@pytest.mark.parametrize("T", [1, 4])
+@pytest.mark.parametrize("T", [1, pytest.param(4, marks=pytest.mark.extra_checks)])
 def test_npu_graph(dims_key, T):
     """NPU Graph capture/replay: fixed shapes, fresh contents per replay.
 
@@ -594,6 +593,7 @@ def test_npu_graph(dims_key, T):
     replay_and_check(padded)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("slot_mode", ["strided", "implicit"])
 def test_slot_addressing(slot_mode):
     if get_skip_acc_check():
@@ -658,6 +658,7 @@ def test_empty_batch_or_steps_leaves_state_unchanged(batch, steps, impl):
     torch.testing.assert_close(state, before)
 
 
+@pytest.mark.extra_checks
 def test_rejects_invalid_metadata_before_dispatch():
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
@@ -729,6 +730,7 @@ def test_rejects_invalid_metadata_before_dispatch():
         )
 
 
+@pytest.mark.extra_checks
 def test_zero_steps_without_state_slots():
     if get_skip_acc_check():
         pytest.skip("accuracy checks disabled")
@@ -745,6 +747,7 @@ def test_zero_steps_without_state_slots():
     )
 
 
+@pytest.mark.extra_checks
 def test_snapshot_capacity_exceeds_steps():
     from sgl_kernel_npu.operators.mamba import selective_state_update
 
