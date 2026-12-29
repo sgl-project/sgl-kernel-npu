@@ -11,7 +11,7 @@ from tests.python.utils.common import (
 from tests.python.utils.performance import check_performance
 
 # Qwen3.8-Flash-Next PLE: 4 HC streams of 2560 channels, four verify steps.
-perf_shape = [(1, 10240), (32, 10240)]
+perf_shape = [(1, 10240), (2, 10240), (32, 10240)]
 
 
 def generate_data(shape, cache_dtype, index_dtype):
@@ -29,8 +29,13 @@ def generate_data(shape, cache_dtype, index_dtype):
 @pytest.mark.parametrize(
     "shape,cache_dtype,index_dtype",
     [
+        pytest.param(shape, torch.bfloat16, None, id=f"verify-bs{shape[0]}-direct-bf16")
+        for shape in perf_shape
+    ]
+    + [
         pytest.param(shape, torch.float32, torch.int64, id=f"verify-bs{shape[0]}")
         for shape in perf_shape
+        if shape[0] in (1, 32)
     ]
     + [
         pytest.param((1, 128), torch.bfloat16, None, id="one-channel-tile"),
@@ -82,6 +87,41 @@ def test_unsupported_verify_layout(channels, width):
 
 
 @pytest.mark.extra_checks
+@pytest.mark.parametrize("shape", [(4, 2), (2, 2, 2)])
+def test_verify_mask_shape(shape):
+    from sgl_kernel_npu.operators.mamba.store_verify_windows import (
+        can_use_store_verify_windows,
+        store_verify_windows,
+    )
+
+    source, valid, cache, width, dst = generate_data((2, 128), torch.float32, None)
+    args = (source, valid.view(shape), cache, width, dst)
+    assert not can_use_store_verify_windows(*args)
+    for impl in ("triton", "torch_native"):
+        require_test_impl(store_verify_windows, impl)
+        with pytest.raises(ValueError, match="valid"):
+            store_verify_windows(*args, impl=impl)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("layout", ["padded", "transposed"])
+def test_verify_cache_views(layout):
+    from sgl_kernel_npu.operators.mamba import store_verify_windows
+
+    def view(base):
+        return base[:, :4] if layout == "padded" else base.transpose(0, 1)
+
+    source, valid, cache, width, dst = generate_data((2, 128), torch.float32, None)
+    valid = valid.view(2, width)
+    expected = cache.clone()
+    for impl, base in (("torch_native", expected), ("triton", cache)):
+        require_test_impl(store_verify_windows, impl)
+        store_verify_windows(source, valid, view(base), width, dst, impl=impl)
+    # Compare the backing tensors so a write into padding also fails the test.
+    assert torch.equal(cache, expected)
+
+
+@pytest.mark.extra_checks
 def test_verify_cache_strides():
     from sgl_kernel_npu.operators.mamba.store_verify_windows import (
         can_use_store_verify_windows,
@@ -105,15 +145,16 @@ def test_verify_cache_strides():
 
 @pytest.mark.parametrize("impl", ["auto", "torch_native"])
 @pytest.mark.parametrize(
-    "slots,skip_zero",
+    "slots,skip_zero,zero_valid",
     [
-        pytest.param([3, 0, 2, 0, 0], True, id="pp-mixed"),
-        pytest.param([0, 0, 0], True, id="pp-all-padding"),
-        pytest.param([1, 0, 2], False, id="explicit-zero"),
-        pytest.param(None, True, id="direct-zero"),
+        pytest.param([3, 0, 2, 0, 0], True, False, id="pp-mixed"),
+        pytest.param([0, 0, 0], True, False, id="pp-all-padding"),
+        pytest.param([3, 0, 2], True, True, id="skip-zero-valid"),
+        pytest.param([1, 0, 2], False, False, id="explicit-zero"),
+        pytest.param(None, True, False, id="direct-zero"),
     ],
 )
-def test_verify_reserved_slot_zero(impl, slots, skip_zero):
+def test_verify_reserved_slot_zero(impl, slots, skip_zero, zero_valid):
     from sgl_kernel_npu.operators.mamba import store_verify_windows
 
     require_test_impl(store_verify_windows, impl)
@@ -124,7 +165,7 @@ def test_verify_reserved_slot_zero(impl, slots, skip_zero):
     expected = cache.clone()
     for row, slot in enumerate(range(rows) if slots is None else slots):
         if skip_zero and slots is not None and slot == 0:
-            valid[row * width : (row + 1) * width] = False
+            valid[row * width : (row + 1) * width] = zero_valid
             continue
         for step in range(width):
             expected[slot, step] = torch.where(
