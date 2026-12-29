@@ -74,6 +74,7 @@ def test_causal_conv1d_fn(shape, initial, activation):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "width",
     [

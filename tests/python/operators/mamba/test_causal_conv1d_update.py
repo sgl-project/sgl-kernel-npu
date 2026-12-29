@@ -2,15 +2,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import assert_accuracy
-from tests.python.utils.common import (
-    get_skip_acc_check,
-    get_test_impls,
-    make_executor,
-    require_distinct_impls,
-)
+from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.common import get_skip_acc_check
 from tests.python.utils.performance import check_performance
-from tests.python.utils.standards import AccuracyStandard
 
 perf_shape = [(32, 2048, 4, 1), (4, 4096, 4, 4)]
 
@@ -44,20 +38,6 @@ def generate_data(shape, dtype, has_bias, speculative):
     )
 
 
-def _assert_original_standard(actual, expected):
-    delta = (actual.float() - expected.float()).abs()
-    if delta.max() <= 1e-6:
-        return
-    ratio = delta.square().mean().sqrt() / (
-        expected.float().square().mean().sqrt() + 1e-8
-    )
-    assert_accuracy(
-        ratio,
-        torch.zeros_like(ratio),
-        standard={"torch.float32": AccuracyStandard(1e-3, 0)},
-    )
-
-
 @pytest.mark.parametrize(
     "shape,has_bias",
     [
@@ -75,58 +55,21 @@ def test_decode(shape, has_bias):
     from sgl_kernel_npu.operators.mamba import causal_conv1d_update
 
     kwargs = generate_data(shape, torch.float16, has_bias, False)
-    _check(causal_conv1d_update, kwargs, shape, original_standard=True)
+    _check(causal_conv1d_update, kwargs, shape)
 
 
-def _check(operator, kwargs, shape, original_standard):
-    impl, impl_ref = get_test_impls()
-    executor = make_executor(operator, kwargs=kwargs)
-    if not get_skip_acc_check():
-        require_distinct_impls(operator, impl, impl_ref)
-        reference = {
-            key: value.clone() if isinstance(value, torch.Tensor) else value
-            for key, value in kwargs.items()
-        }
-        expected = operator(**reference, impl=impl_ref)
-        actual = executor()
-        if kwargs["num_accepted_tokens"] is not None:
-            assert actual.data_ptr() == kwargs["x"].data_ptr()
-        if original_standard:
-            _assert_original_standard(actual, expected)
-        else:
-            assert_accuracy(actual, expected)
-        assert_accuracy(
-            kwargs["conv_state"],
-            reference["conv_state"],
-            standard={str(kwargs["conv_state"].dtype): AccuracyStandard(0, 0)},
-        )
-        if kwargs["intermediate_conv_window"] is not None:
-            assert_accuracy(
-                kwargs["intermediate_conv_window"],
-                reference["intermediate_conv_window"],
-                standard={str(kwargs["conv_state"].dtype): AccuracyStandard(0, 0)},
-            )
-        executor.accuracy_checked = True
-    # State and input restoration are included in this stateful end-to-end measurement.
-    initial = generate_data(
-        shape,
-        kwargs["x"].dtype,
-        kwargs["bias"] is not None,
-        kwargs["num_accepted_tokens"] is not None,
+def _check(operator, kwargs, shape):
+    mutable_kwargs = ["conv_state"]
+    if kwargs["num_accepted_tokens"] is not None:
+        mutable_kwargs.append("x")
+    if kwargs["intermediate_conv_window"] is not None:
+        mutable_kwargs.append("intermediate_conv_window")
+    executor = check_accuracy(
+        operator,
+        kwargs=kwargs,
+        mutable_kwargs=tuple(mutable_kwargs),
     )
-
-    def run():
-        kwargs["x"].copy_(initial["x"])
-        kwargs["conv_state"].copy_(initial["conv_state"])
-        return executor()
-
-    run.func = executor.func
-    run.impl, run.impl_ref, run.accuracy_checked = (
-        executor.impl,
-        executor.impl_ref,
-        executor.accuracy_checked,
-    )
-    check_performance(run, enable_perf=shape in perf_shape)
+    check_performance(executor, enable_perf=shape in perf_shape)
 
 
 @pytest.mark.parametrize(
@@ -137,9 +80,10 @@ def test_speculative(shape, dtype):
     from sgl_kernel_npu.operators.mamba import causal_conv1d_update
 
     kwargs = generate_data(shape, dtype, True, True)
-    _check(causal_conv1d_update, kwargs, shape, original_standard=False)
+    _check(causal_conv1d_update, kwargs, shape)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "impl,dtype,pad_slot_id,extra",
     [
@@ -214,6 +158,7 @@ def test_decode_graph_padding(impl, dtype, pad_slot_id, extra):
                 torch.testing.assert_close(out[rows], expected, rtol=0, atol=0)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("impl", ["auto", "triton"])
 @pytest.mark.parametrize("shape", [(0, 128), (0, 128, 1)])
 @pytest.mark.parametrize("indices_present", [True, False])
@@ -237,6 +182,7 @@ def test_decode_empty_batch(impl, shape, indices_present):
         torch.testing.assert_close(state, original, rtol=0, atol=0)
 
 
+@pytest.mark.extra_checks
 def test_decode_without_state_indices():
     if not get_skip_acc_check():
         from sgl_kernel_npu.operators.mamba import causal_conv1d_update
@@ -258,6 +204,7 @@ def test_decode_without_state_indices():
         torch.testing.assert_close(state, expected_state, rtol=0, atol=0)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("window_start", [0, 1, 2])
 @pytest.mark.parametrize(
     "dtype",
@@ -311,6 +258,7 @@ def test_decode_graph_state_view_with_storage_offset(window_start, dtype):
                 )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "indices,expected_indices,pad_slot_id",
     [([-1, 1], [3, 1], None), ([-2, -1], [2, -1], -1)],
@@ -339,6 +287,7 @@ def test_decode_negative_index_without_padding(indices, expected_indices, pad_sl
         torch.testing.assert_close(state, expected_state, rtol=0, atol=0)
 
 
+@pytest.mark.extra_checks
 def test_decode_rejects_float_indices():
     from sgl_kernel_npu.operators.mamba import causal_conv1d_update
 
@@ -352,6 +301,7 @@ def test_decode_rejects_float_indices():
     torch.testing.assert_close(state, torch.zeros_like(state))
 
 
+@pytest.mark.extra_checks
 def test_decode_all_padding_empty_pool():
     from sgl_kernel_npu.operators.mamba import causal_conv1d_update
 
