@@ -4,6 +4,7 @@ torch = pytest.importorskip("torch")
 
 from tests.python.utils.common import (
     get_skip_acc_check,
+    get_test_impls,
     make_executor,
     require_distinct_impls,
     require_test_impl,
@@ -103,10 +104,21 @@ def test_verify_mask_shape(shape):
             store_verify_windows(*args, impl=impl)
 
 
+def _accuracy_impls(operator):
+    impl, impl_ref = get_test_impls()
+    if get_skip_acc_check():
+        require_test_impl(operator, impl)
+        pytest.skip("Accuracy checks disabled")
+    require_distinct_impls(operator, impl, impl_ref)
+    return impl, impl_ref
+
+
 @pytest.mark.extra_checks
 @pytest.mark.parametrize("layout", ["padded", "transposed"])
 def test_verify_cache_views(layout):
     from sgl_kernel_npu.operators.mamba import store_verify_windows
+
+    impl, impl_ref = _accuracy_impls(store_verify_windows)
 
     def view(base):
         return base[:, :4] if layout == "padded" else base.transpose(0, 1)
@@ -114,9 +126,8 @@ def test_verify_cache_views(layout):
     source, valid, cache, width, dst = generate_data((2, 128), torch.float32, None)
     valid = valid.view(2, width)
     expected = cache.clone()
-    for impl, base in (("torch_native", expected), ("triton", cache)):
-        require_test_impl(store_verify_windows, impl)
-        store_verify_windows(source, valid, view(base), width, dst, impl=impl)
+    store_verify_windows(source, valid, view(expected), width, dst, impl=impl_ref)
+    store_verify_windows(source, valid, view(cache), width, dst, impl=impl)
     # Compare the backing tensors so a write into padding also fails the test.
     assert torch.equal(cache, expected)
 
@@ -143,7 +154,6 @@ def test_verify_cache_strides():
     assert not supported(cache.as_strided(cache.shape, (slot, step - 1, *inner)))
 
 
-@pytest.mark.parametrize("impl", ["auto", "torch_native"])
 @pytest.mark.parametrize(
     "slots,skip_zero,zero_valid",
     [
@@ -154,10 +164,10 @@ def test_verify_cache_strides():
         pytest.param(None, True, False, id="direct-zero"),
     ],
 )
-def test_verify_reserved_slot_zero(impl, slots, skip_zero, zero_valid):
+def test_verify_reserved_slot_zero(slots, skip_zero, zero_valid):
     from sgl_kernel_npu.operators.mamba import store_verify_windows
 
-    require_test_impl(store_verify_windows, impl)
+    impl, impl_ref = _accuracy_impls(store_verify_windows)
     rows = len(slots) if slots is not None else 3
     source, valid, cache, width, _ = generate_data((rows, 256), torch.float32, None)
     destinations = None if slots is None else torch.tensor(slots, dtype=torch.int32)
@@ -173,5 +183,9 @@ def test_verify_reserved_slot_zero(impl, slots, skip_zero, zero_valid):
             )
 
     kwargs = {"skip_slot_zero": True} if skip_zero else {}
-    store_verify_windows(source, valid, cache, width, destinations, impl=impl, **kwargs)
-    assert torch.equal(cache, expected)
+    for backend in (impl_ref, impl):
+        actual = cache.clone()
+        store_verify_windows(
+            source, valid, actual, width, destinations, impl=backend, **kwargs
+        )
+        assert torch.equal(actual, expected), backend
