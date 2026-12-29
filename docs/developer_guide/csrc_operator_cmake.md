@@ -4,7 +4,7 @@
 
 This reference covers native operators under `csrc/` that the repository-root `setup.py --ops` can build. The build reads `sgl_register_operator()` declarations from registered domains and selects sources by operator ID and target architecture. DeepEP has a separate build target. The legacy `build.sh -a kernels` target builds implementations listed only in `cmake/legacy_kernels.cmake`.
 
-SGLang can also call operators supplied by its CANN runtime. For example, building an arch 2201 wheel with `--ops layer_norm` compiles this repository's host C++ wrapper and Torch adapter. At runtime the wrapper calls `aclnnLayerNormWithImplMode` provided by CANN. External operator libraries bundled in the wheel are selected separately through `--third-party` profiles. [LayerNorm wrapper](../../csrc/norm/layer_norm/layer_norm.cpp) · [Third-party libraries](../build.md#third-party-libraries)
+External operator libraries bundled in the wheel are selected separately through `--third-party` profiles. See [Third-party libraries](../build.md#third-party-libraries).
 
 For a first operator, follow the [ELU tutorial](ascendc_operator_tutorial.md) from source to a Python call. For wheel and native installer commands, see the [build guide](../build.md).
 
@@ -18,7 +18,7 @@ Choose `EXECUTION_UNIT` according to the implementation.
 | --- | --- | --- |
 | `AICORE` | A CANN operator definition (OpDef), host tiling code that prepares the device launch, and one device kernel entry per selected architecture | [Combined host file](../../csrc/sampler/apply_token_bitmask/CMakeLists.txt) |
 | `AICPU` | One or more CpuKernel sources and a registration JSON for packaging. The example supplies a handwritten ACLNN host interface. | [AddExample](../../csrc/examples/add_example/CMakeLists.txt) |
-| `HOST` | Host C++ sources and a Torch adapter. A shared source or adapter can guard per-operator code with `SGL_CPP_<UPPERCASE_ID>`. | [Layer norm](../../csrc/norm/layer_norm/CMakeLists.txt) |
+| `HOST` | Host C++ sources and a Torch adapter. A shared source or adapter can guard per-operator code with `SGL_CPP_<UPPERCASE_ID>`. | [transfer_mamba_state](../../csrc/data_move/CMakeLists.txt) |
 | `CCE` | Device code compiled with `bisheng`, a Torch adapter and optional host C++ dispatch sources. The current device compiler mapping covers arch 3510. | [Causal convolution](../../csrc/cce/causal_conv1d/CMakeLists.txt) |
 
 For a single AI Core implementation shared by two architectures, the following complete declaration uses one host file for three roles. The OpDef gives CANN the operator interface, inference computes output shapes and types, and tiling prepares work assignments for the kernel. Separate files can implement each role when needed. [Token bitmask declaration](../../csrc/sampler/apply_token_bitmask/CMakeLists.txt)
