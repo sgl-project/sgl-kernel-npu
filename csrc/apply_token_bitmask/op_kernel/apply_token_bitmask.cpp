@@ -104,12 +104,12 @@ private:
             negInfBits.u16 = 0xFF80u;  // -inf in bfloat16
             auto logitsAsHalf = logitsLocal.template ReinterpretCast<half>();
             auto outAsHalf = outLocal.template ReinterpretCast<half>();
-            AscendC::Select(outAsHalf, maskU8, logitsAsHalf, negInfBits.f16,
-                            AscendC::SELMODE::VSEL_TENSOR_SCALAR_MODE, curTileLen);
+            AscendC::Select(outAsHalf, maskU8, logitsAsHalf, negInfBits.f16, AscendC::SELMODE::VSEL_TENSOR_SCALAR_MODE,
+                            curTileLen);
         } else {
             T negInf = static_cast<T>(-1.0f / 0.0f);
-            AscendC::Select(outLocal, maskU8, logitsLocal, negInf,
-                            AscendC::SELMODE::VSEL_TENSOR_SCALAR_MODE, curTileLen);
+            AscendC::Select(outLocal, maskU8, logitsLocal, negInf, AscendC::SELMODE::VSEL_TENSOR_SCALAR_MODE,
+                            curTileLen);
         }
 
         outQueueLogits.EnQue(outLocal);
