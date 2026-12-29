@@ -55,7 +55,7 @@ jobs:
       actions: read
     name: Build wheel (CANN ${{ inputs.cann_version }}, ${{ inputs.npu_hardware }})
     runs-on: ${{ inputs.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
-    timeout-minutes: ${{ inputs.cann_version == '9.2.0' && inputs.npu_hardware == '950' && 210 || 180 }}
+    timeout-minutes: ${{ inputs.npu_hardware == '950' && 210 || 180 }}
     container:
       # CANN 9.3.0 先用日构建镜像 tag 9.3.0.P250（与 build_and_release.yml 一致），正式版发布后另提 PR 替换
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ inputs.cann_version == '9.3.0' && '9.3.0.P250' || inputs.cann_version }}-${{ inputs.npu_hardware }}-ubuntu22.04-py3.12
@@ -185,7 +185,7 @@ jobs:
             bash scripts/prepare_kernel_tests.sh
           fi
       - name: Build DeepInfer wheels for the test groups
-        if: ${{ inputs.cann_version == '9.2.0' && inputs.npu_hardware == '950' }}
+        if: ${{ inputs.npu_hardware == '950' }}
         run: bash scripts/install_deepinfer.sh --build-only output/deepinfer
       - name: Upload kernel and test dependency wheels
         uses: actions/upload-artifact@v4

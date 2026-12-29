@@ -122,7 +122,8 @@ case "${1:-}" in
         ;;
 esac
 
-bash "$scripts/install_tilelang.sh" 0.1.15
+python3 -m pip install --no-cache-dir --only-binary=:all: 'apache-tvm-ffi==0.1.12'
+bash "$scripts/install_tilelang.sh" 0.1.16
 python3 -m pip install --no-cache-dir --no-deps --force-reinstall \
     "$wheels"/deep_select-*.whl \
     "$wheels"/flash_mla-*.whl \
