@@ -145,6 +145,7 @@
 | [fused_sigmoid_mul_broadcast](operators/activation/fused_sigmoid_mul_broadcast.md) | `triton`、`torch_native` |
 | [fused_gate_sigmoid_mul_add](operators/activation/fused_gate_sigmoid_mul_add.md) | `triton`、`torch_native` |
 | [silu_mul](operators/diffusion/silu_mul.md) | `triton`、`torch_native` |
+| [minimax_h3（DiT 与 VAE 融合算子套件）](operators/diffusion/minimax_h3.md) | `tilelang`（ARCH35）、`torch_native` |
 | [row_argmax](operators/sample/row_argmax.md) | `triton`、`torch_native` |
 | [div_argmax](operators/sample/div_argmax.md) | `triton`、`torch_native` |
 | [build_tree](operators/speculative/build_tree.md) | `ascendc`、`torch_native` |
@@ -190,6 +191,10 @@
 | [chunk_delta_h](operators/attention/gdn/chunk_delta_h.md) | `triton`, `torch_native` |
 | [fia_prep](operators/attention/fia_prep.md) | `triton`, `torch_native` |
 | [fused_gdn_decode](operators/attention/gdn/fused_gdn_decode.md) | `triton`, `torch_native` |
+| [fused_gdn_decode_rmsnorm](operators/attention/gdn/fused_gdn_decode_rmsnorm.md) | `tilelang` (ARCH35), `torch_native` |
+| [fused_gdn_prefill](operators/attention/gdn/fused_gdn_prefill.md) | `tilelang` (ARCH35), `torch_native` |
+| [fused_gdn_verify_rmsnorm](operators/attention/gdn/fused_gdn_verify_rmsnorm.md) | `tilelang` (ARCH35), `torch_native` |
+| [fused_gdn_commit](operators/attention/gdn/fused_gdn_commit.md) | `tilelang` (ARCH35), `torch_native` |
 | [gqa_share_sparse_decode](operators/attention/gqa_share_sparse_decode.md) | `triton`, `torch_native` |
 | [mhc_pre_sinkhorn](operators/hyper_conn/mhc_pre_sinkhorn.md) | `cann_ops_transformer`, `torch_native` |
 | [mhc_post](operators/hyper_conn/mhc_post.md) | `cann_ops_transformer`, `torch_native` |
