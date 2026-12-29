@@ -35,8 +35,9 @@ build_wheels() (
     trap 'rm -rf "$work"' EXIT
     cd "$work"
 
-    # Match the 1224 wheels. FlashMLA and DeepGEMM select 28/32 AICs at runtime.
-    fetch_source deepseek-ai/DeepSelect e90f113014a2b8ad49082ecc4829c4511b1e9c13
+    # DeepSelect includes the host build fixes for both CANN versions.
+    # FlashMLA and DeepGEMM select 28/32 AICs at runtime.
+    fetch_source vstone-w/DeepSelect aea8eca722c6e827af0c26b7afc9ea6f4b4f2eff
     fetch_source vstone-w/FlashMLA d19c68a0968f0588c8b4740d3c3ae7edfd20a934
     fetch_source deepseek-ai/TileKernels 370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18
     fetch_source AkiYangDev/DeepGEMM-Ascend e6f54c1d3b4e3884c92ce3e4b5725abbfcaa51b3
@@ -52,17 +53,8 @@ build_wheels() (
     export MAX_JOBS="${MAX_JOBS:-8}"
     export ASCEND_NPU_ARCH=dav-3510
     export DEEP_SELECT_BUILD_TARGET_PLATFORM=ASCEND FLASH_MLA_BUILD_TARGET_PLATFORM=ASCEND
-    # Both setup scripts hard-code the ARM CANN headers and libascendc_runtime.a.
-    sed -i "s/aarch64-linux/$arch-linux/g" DeepSelect/setup.py FlashMLA/setup.py
-    # DeepSelect probes PCI devices before honoring the explicit build target.
-    sed -i 's|os.path.exists("/dev/davinci_manager")|os.environ.get("DEEP_SELECT_BUILD_TARGET_PLATFORM") == "ASCEND"|' \
-        DeepSelect/tests/kernelkit/platform.py
-    # Bisheng also uses Ubuntu 22.04's GCC 11 headers. Use TORCH_CHECK's variadic
-    # diagnostics instead of std::format in the single stride check.
-    sed -i '/std::format("{}.stride(0)/,/^            )$/c\
-            tensor_name, ".stride(0) (currently ", cur_stride, " numbers) must be a multiple of ",\
-            alignment_requirement_bytes, " Bytes (", alignment_requirement_bytes / itemsize, " numbers)"' \
-        DeepSelect/csrc/api.cpp
+    # FlashMLA hard-codes the ARM CANN headers and libascendc_runtime.a.
+    sed -i "s/aarch64-linux/$arch-linux/g" FlashMLA/setup.py
     # GCC 11's std::string is not a literal type. This diagnostic runs on the host.
     sed -i 's/constexpr std::string get_dynamic_enum_name/inline std::string get_dynamic_enum_name/' \
         FlashMLA/csrc/api/common.h
