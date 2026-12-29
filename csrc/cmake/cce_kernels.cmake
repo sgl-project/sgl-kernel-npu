@@ -62,8 +62,13 @@ function(sgl_add_cce_kernels target)
             # Track project headers conservatively without relying on mixed-mode depfile support.
             get_filename_component(op_root "${source}" DIRECTORY)
             get_filename_component(op_root "${op_root}" DIRECTORY)
+            # csrc/utils/ is outside every operator tree, so it is listed explicitly;
+            # otherwise editing a shared header would not recompile CCE objects.
             file(GLOB_RECURSE headers CONFIGURE_DEPENDS
                 "${op_root}/*.h" "${op_root}/*.hpp" "${op_root}/*.inc"
+                "${PROJECT_SOURCE_DIR}/utils/*.h"
+                "${PROJECT_SOURCE_DIR}/utils/*.hpp"
+                "${PROJECT_SOURCE_DIR}/utils/*.inc"
                 "${PROJECT_SOURCE_DIR}/../include/*.h" "${PROJECT_SOURCE_DIR}/../include/*.hpp")
             # file(CONFIGURE) preserves the timestamp when the command is unchanged.
             file(CONFIGURE OUTPUT "${object}.command" CONTENT "${cce_compiler};${source};${flags};${headers}" @ONLY)

@@ -10,6 +10,8 @@ Covers the shared facilities under `csrc/utils/`: data types, common macros/cons
 
 ## Current directory responsibilities
 
+Headers present today. Add a row when a new header lands under `csrc/utils/`.
+
 | Path | Responsibility |
 | --- | --- |
 | `csrc/utils/dtype.h` | Cross-layer data-type enum; no ATen/ACL dependency |

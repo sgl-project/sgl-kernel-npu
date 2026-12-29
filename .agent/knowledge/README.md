@@ -33,5 +33,5 @@ This is not a documentation site: it only answers "what must I know before makin
 ## Adding knowledge
 
 1. Create `domain/topic.md` under the matching domain (create the directory plus its `README.md` for a new domain).
-2. Update the index above and the index table in section 4 of `AGENTS.md`.
+2. Update the index above. Add a row to the index in section 4 of `AGENTS.md` only when creating a new domain; new topics inside an existing domain go into that domain's `README.md`.
 3. Run `pre-commit run --files .agent/knowledge/**`.

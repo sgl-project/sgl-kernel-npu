@@ -4,15 +4,18 @@ This file is the entry point for AI agents working in this repository. Read it f
 
 ## 1. What this repository is
 
-`sgl-kernel-npu` is the Ascend NPU kernel library used by SGLang. It contains three kinds of operators:
+`sgl-kernel-npu` is the Ascend NPU kernel library used by SGLang. Native operators live under `csrc/` and are declared with `sgl_register_operator()`; their `EXECUTION_UNIT` (`csrc/cmake/operators.cmake`) decides how they are built. There are four units on two build paths:
 
-| Kind | Location | Notes |
-| --- | --- | --- |
-| CANN / AscendC operators | `csrc/<domain>/<op>/` | Built through the CANN op_host / op_kernel toolchain |
-| Raw CCE operators | `csrc/cce/<op>/` | Device `.cce` compiled by bisheng, host side uses ACL Runtime, Torch binding in `torch_adapter.cpp` |
-| HOST / AICPU operators | `csrc/<domain>/<op>/` | Pure host implementations or AICPU |
+| EXECUTION_UNIT | Location | Build path | Notes |
+| --- | --- | --- | --- |
+| `AICORE` | `csrc/<domain>/<op>/` (`op_host/`, `op_kernel/`) | CANN: opdef + tiling + kernel; `CANN_OP_TYPE` required | AscendC kernels through the CANN toolchain |
+| `AICPU` | `csrc/<domain>/<op>/` (`op_host/`, `op_kernel/`, `torch_adapter.cpp`) | CANN: host-side kernel packaged as JSON (`csrc/cmake/aicpu/`); `CANN_OP_TYPE` required | Runs on the AI CPU, not on AI Core |
+| `HOST` | `csrc/<domain>/<op>/` (flat `.cpp` + `torch_adapter.cpp`) | Direct launch: `csrc/cmake/host_ops.cmake` (`CPP_SOURCES` + `TORCH_ADAPTER`) | Pure host C++; no CANN OpType |
+| `CCE` | `csrc/cce/<op>/` (`op_host/`, `op_kernel/`, `torch_adapter.cpp`) | Direct launch: device `.cce` compiled by bisheng via `csrc/cmake/cce_kernels.cmake` | Raw CCE intrinsics; host side uses ACL Runtime |
 
-Public Python interfaces live in `python/sgl_kernel_npu/sgl_kernel_npu/operators/<domain>/`, with backends selected through `impl=` (`auto` / `ops-nn` / `ascendc` / `cce` / `torch_native` / `triton`).
+`AICORE` and `AICPU` are both CANN operators (OpType/API alias rules in `operators.cmake`); `HOST` and `CCE` are direct-launch operators. They are not interchangeable in one declaration.
+
+Public Python interfaces live in `python/sgl_kernel_npu/sgl_kernel_npu/operators/<domain>/`. Each operator selects an implementation through `impl=`, a free-form string registered with `register_impl(op_name, impl)` in `operators/utils/registry.py`: the name identifies where the implementation comes from (`torch_native`, `triton`, `ascendc`, `cce`, `ops-nn`, `ops-transformer`, `aclrt`, ...). The set is open, not an enum; registration only rejects a duplicate `(operator, impl)` pair on overlapping hardware generations. `auto` picks the default for the current device.
 
 ## 2. Two build paths (do not mix them)
 
@@ -51,12 +54,11 @@ Rules:
 4. Do not paste whole functions; cite `path:line`. Never include machine-specific paths, credentials or one-off logs.
 5. When a conclusion expires (code change, toolchain upgrade), update or delete it instead of keeping a stale claim.
 
-Current index:
+Current index (one row per domain; topics are listed in each domain's `README.md`):
 
-| Domain | File | Read when |
+| Domain | Entry | Covers |
 | --- | --- | --- |
-| utils | [utils/dtype.md](.agent/knowledge/utils/dtype.md) | Adding/changing a dtype, passing a dtype across layers, checking Ascend support for FP32/FP16/BF16 |
-| utils | [utils/README.md](.agent/knowledge/utils/README.md) | Adding knowledge to the utils domain |
+| utils | [utils/README.md](.agent/knowledge/utils/README.md) | Shared facilities under `csrc/utils/`: data types, common macros, host and device helper headers |
 
 ## 5. Hard engineering constraints
 
