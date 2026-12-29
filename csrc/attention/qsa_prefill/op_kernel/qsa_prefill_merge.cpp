@@ -206,8 +206,12 @@ extern "C" __global__ __aicore__ void sgl_qsa_prefill_merge(GM_ADDR qPtr, GM_ADD
             }
             AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
-            AscendC::Cast(ubKF32, ubKVBf[0u], AscendC::RoundMode::CAST_NONE, maxValidTail * kEmbed);
-            AscendC::Cast(ubVF32, ubKVBf[4u * kEmbed], AscendC::RoundMode::CAST_NONE, maxValidTail * kEmbed);
+            for (uint32_t t = 0u; t < maxValidTail; ++t) {
+                if (slots3[t] >= 0) {
+                    AscendC::Cast(ubKF32[t * kEmbed], ubKVBf[t * kEmbed], AscendC::RoundMode::CAST_NONE, kEmbed);
+                    AscendC::Cast(ubVF32[t * kEmbed], ubKVBf[(4u + t) * kEmbed], AscendC::RoundMode::CAST_NONE, kEmbed);
+                }
+            }
             AscendC::PipeBarrier<PIPE_V>();
         }
 

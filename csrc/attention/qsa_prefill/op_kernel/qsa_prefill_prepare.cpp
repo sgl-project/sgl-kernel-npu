@@ -175,6 +175,9 @@ public:
         }
         // Fully masked rows need the exact path's zero output and -inf LSE.
         if (present != 0xffffu) return false;
+        const uint32_t maskPadEnd = min(4096u, (count + 255u) & ~255u);
+        for (uint32_t k = count; k < maskPadEnd; ++k)
+            masks.SetValue(k, static_cast<uint16_t>(0));
         if (runSize) rr.SetValue(runBegin, runSize);
         cc.SetValue(0, count);
         cc.SetValue(1, 2);

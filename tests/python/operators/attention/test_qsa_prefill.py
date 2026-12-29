@@ -556,12 +556,34 @@ def test_qsa_prefill_rejects_invalid_arguments(invalid, message):
 
 
 @pytest.mark.parametrize(
-    "heads,kv_heads", [(16, 2), (8, 1), (6, 1), (3, 1), (2, 1), (24, 2), (12, 1)]
+    "heads,kv_heads",
+    [
+        pytest.param(
+            heads,
+            kv_heads,
+            id=f"{heads}x{kv_heads}",
+            marks=(
+                ()
+                if (heads, kv_heads) in _DEFAULT_REGRESSION_HEADS
+                else pytest.mark.extra_checks
+            ),
+        )
+        for heads, kv_heads in [
+            (16, 2),
+            (8, 1),
+            (6, 1),
+            (3, 1),
+            (2, 1),
+            (24, 2),
+            (12, 1),
+        ]
+    ],
 )
 @pytest.mark.parametrize("case", ["partial", "limit", "overflow", "duplicate", "empty"])
 def test_qsa_prefill_block_union(heads, kv_heads, case):
     from sgl_kernel_npu.operators.attention import qsa_prefill
 
+    require_test_impl(qsa_prefill, "ascendc")
     rows, length = 17, 8192
     inputs = generate_data((rows, heads, kv_heads), "shared", length)
     _, k, _, blocks, table, request = inputs

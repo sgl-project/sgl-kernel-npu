@@ -249,6 +249,10 @@ public:
 
                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(static_cast<AscendC::TEventID>(pp));
                 AscendC::SetVectorMask<int8_t>((uint64_t)-1, (uint64_t)-1);
+                AscendC::Muls<float, false>(lsUb[sOff], lsUb[sOff], scaleValue_, 1ull,
+                                            CeilDiv(rCnt * colPad, kFloatVecSize),
+                                            AscendC::UnaryRepeatParams(1, 1, 8, 8));
+                AscendC::PipeBarrier<PIPE_V>();
                 if (applyMask) {
                     if (colPad == 256u && headsPerQuery >= 2u && ((rSubStart + rOff) % headsPerQuery == 0u) &&
                         (rCnt % headsPerQuery == 0u)) {
@@ -274,10 +278,6 @@ public:
                     }
                     AscendC::PipeBarrier<PIPE_V>();
                 }
-                AscendC::Muls<float, false>(lsUb[sOff], lsUb[sOff], scaleValue_, 1ull,
-                                            CeilDiv(rCnt * colPad, kFloatVecSize),
-                                            AscendC::UnaryRepeatParams(1, 1, 8, 8));
-                AscendC::PipeBarrier<PIPE_V>();
 
                 RowmaxTile(lsUb[sOff], lmUb[rOff], tvUb, rCntRound, colNum, colPad);
 
@@ -571,6 +571,7 @@ public:
 
                 uint32_t validCount = (rawValid > 0) ? static_cast<uint32_t>(rawValid) : 0u;
                 if (validCount == 0u) {
+                    step = 1u;
 #ifdef __DAV_C220_VEC__
                     // Only one vector subcore needs to clear an empty query.
                     const uint32_t emptyRowNum = headsPerQuery;

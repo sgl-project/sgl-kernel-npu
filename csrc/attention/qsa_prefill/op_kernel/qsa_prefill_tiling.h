@@ -29,6 +29,8 @@ struct SglQsaPrefillMergeTilingData {
     uint64_t maxTableRow;
 };
 
+static_assert(sizeof(SglQsaPrefillMergeTilingData) == 40, "SglQsaPrefillMergeTilingData layout mismatch");
+
 struct SglQsaPrefillRunsTilingData {
     uint64_t mm1OutSize;
     uint64_t smOnlineOutSize;
