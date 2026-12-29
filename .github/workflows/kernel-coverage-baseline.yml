@@ -47,6 +47,11 @@ jobs:
   # Note: the build and coverage matrices must stay in sync.
   build-kernel-wheel:
     name: build wheel (CANN ${{ matrix.cann_version }}, ${{ matrix.npu_hardware }})
+    # The called workflow requests actions: read in its nested jobs (third-party cache
+    # lookup and wheel build), so the caller has to grant it explicitly.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
