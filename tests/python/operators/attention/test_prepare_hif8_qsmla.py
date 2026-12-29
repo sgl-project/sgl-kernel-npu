@@ -1,5 +1,7 @@
 """GLM fixed-width decode and NEXTN inputs, including padded graph slots."""
 
+from itertools import product
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -11,6 +13,32 @@ from tests.python.utils.accuracy import check_accuracy
 from tests.python.utils.performance import check_performance
 
 perf_shape = [(16, 1, "full", 2051), (16, 4, "full", 2051)]
+default_shapes = {
+    *perf_shape,
+    (1, 1, "full", 0),
+    (1, 4, "full", 1),
+    (8, 1, "full", 2047),
+    (8, 4, "full", 2048),
+    (8, 1, "full", 2049),  # Interior hole in the draft carry.
+    (8, 4, "tail", 2050),
+    (16, 1, "empty", 2051),
+}
+
+
+def _cases():
+    for batch, width, padding, count in product(
+        (1, 8, 16),
+        (1, 4),
+        ("full", "tail", "empty"),
+        (0, 1, 2047, 2048, 2049, 2050, 2051),
+    ):
+        shape = batch, width, padding, count
+        mode = "decode" if width == 1 else "nextn"
+        yield pytest.param(
+            shape,
+            id=f"bs{batch}-{mode}-{padding}-count{count}",
+            marks=() if shape in default_shapes else pytest.mark.extra_checks,
+        )
 
 
 def generate_data(batch, width, padding, count):
@@ -32,14 +60,8 @@ def generate_data(batch, width, padding, count):
     )
 
 
-@pytest.mark.parametrize("batch", [1, 8, 16], ids=lambda b: f"bs{b}")
-@pytest.mark.parametrize("width", [1, 4], ids=["decode", "nextn"])
-@pytest.mark.parametrize("padding", ["full", "tail", "empty"])
-@pytest.mark.parametrize(
-    "count", [0, 1, 2047, 2048, 2049, 2050, 2051], ids=lambda n: f"valid{n}"
-)
-def test_prepare_hif8_qsmla(batch, width, padding, count):
-    shape = batch, width, padding, count
+@pytest.mark.parametrize("shape", list(_cases()))
+def test_prepare_hif8_qsmla(shape):
     executor = check_accuracy(
         prepare_hif8_qsmla,
         kwargs=generate_data(*shape),

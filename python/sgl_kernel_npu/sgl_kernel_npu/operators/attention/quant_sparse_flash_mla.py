@@ -7,6 +7,9 @@ from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 from .sparse_flash_mla_metadata import get_sparse_flash_mla_metadata_size
 
+_torch_metadata_fn = None
+_torch_attention_fn = None
+
 
 @lru_cache(maxsize=1)
 def _bindings():
@@ -97,11 +100,14 @@ def _attention(q, **kwargs):
     supported_generations={Generation.ARCH35},
 )
 def _reference_metadata(**kwargs):
-    from ...implementation.torch_native.attention.dsv4_sparse_mla_metadata import (
-        dsv4_sparse_mla_metadata,
-    )
+    global _torch_metadata_fn
+    if _torch_metadata_fn is None:
+        from ...implementation.torch_native.attention.dsv4_sparse_mla_metadata import (
+            dsv4_sparse_mla_metadata,
+        )
 
-    return dsv4_sparse_mla_metadata(quant_mode=1, **kwargs)
+        _torch_metadata_fn = dsv4_sparse_mla_metadata
+    return _torch_metadata_fn(quant_mode=1, **kwargs)
 
 
 @register_impl(
@@ -110,20 +116,35 @@ def _reference_metadata(**kwargs):
     supported_generations={Generation.ARCH35},
 )
 def _reference_attention(q, **kwargs):
-    from ...implementation.torch_native.attention.quant_sparse_flash_mla import (
-        quant_sparse_flash_mla,
-    )
+    global _torch_attention_fn
+    if _torch_attention_fn is None:
+        from ...implementation.torch_native.attention.quant_sparse_flash_mla import (
+            quant_sparse_flash_mla,
+        )
 
-    return quant_sparse_flash_mla(q, **kwargs)
+        _torch_attention_fn = quant_sparse_flash_mla
+    return _torch_attention_fn(q, **kwargs)
 
 
 @register_operator("attention.quant_sparse_flash_mla_metadata")
 def quant_sparse_flash_mla_metadata(*, impl="auto", **kwargs):
-    """Build the core-split plan for per-tensor HiF8 Q and KV."""
+    """Build the core-split plan for per-tensor HiF8 Q and KV.
+
+    ``auto`` selects ``cann_ops_transformers_cann920`` on CANN 9.2.x and 9.3.x.
+    Pass the same lengths, layouts and TopK width as the paired attention
+    call. Returns a flat int32 plan or a ``torch_native`` reference descriptor.
+    """
     return get_impl_by_name("attention.quant_sparse_flash_mla_metadata", impl)(**kwargs)
 
 
 @register_operator("attention.quant_sparse_flash_mla")
 def quant_sparse_flash_mla(q, *, impl="auto", **kwargs):
-    """Read raw HiFloat8 bytes using FP32 descales and return BF16 output and LSE."""
+    """Run sparse MLA with per-tensor HiF8 Q and shared KV.
+
+    ``auto`` selects ``cann_ops_transformers_cann920`` on CANN 9.2.x and 9.3.x.
+    For GLM, q is [T, H, 512] and ori_kv is [pages, page_size, 1, 512].
+    Pass FP32 q_descale and ori_kv_descale of shape [1] and matching metadata.
+    CANN 9.2.0 also requires FP32 sinks [H], one logit per query head.
+    Returns BF16 output shaped like q and FP32 LSE when requested.
+    """
     return get_impl_by_name("attention.quant_sparse_flash_mla", impl)(q, **kwargs)

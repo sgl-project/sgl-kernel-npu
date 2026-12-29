@@ -34,7 +34,7 @@ def quant_sparse_flash_mla(q, *, impl="auto", **kwargs): ...
 | `cu_seqlens_q` / `seqused_q` / `seqused_ori_kv` | int32 [B+1] / [B] / [B] | Q 偏移和有效 Q、KV 长度。 |
 | `layout_q` / `layout_kv` | str | 设为 TND / PA_BBND。 |
 | `metadata` | Tensor / descriptor | 由 [quant_sparse_flash_mla_metadata](quant_sparse_flash_mla_metadata.md) 生成。 |
-| `softmax_scale` / `sinks` | float / float32 [H] | 分数乘数和可选的逐头 sink 分数（默认 None）。 |
+| `softmax_scale` / `sinks` | float / float32 [H] | 分数乘数和逐头 sink 分数。CANN 9.2.0 必须传入 `sinks`，不使用时填 FP32 最小值。 |
 | `return_softmax_lse` | bool | 是否返回 log-sum-exp，默认 False。 |
 
 ## 返回值
@@ -80,7 +80,8 @@ out, _ = attention.quant_sparse_flash_mla(
     encode((1, 16, 512)), q_descale=scale,
     ori_kv=encode((1, 128, 1, 512)), ori_kv_descale=scale,
     ori_block_table=i32([[0]]), ori_sparse_indices=i32([[[0] + [-1] * 2047]]),
+    sinks=torch.full((16,), torch.finfo(torch.float32).min, dtype=torch.float32, device="npu"),
     metadata=plan, softmax_scale=512**-0.5, impl="auto", **common,
 )
-assert out.shape == (1, 16, 512)
+torch.testing.assert_close(out, torch.ones_like(out))
 ```

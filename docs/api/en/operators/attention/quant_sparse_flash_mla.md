@@ -34,7 +34,7 @@ GLM KPool arguments use tensors on the same NPU. Pass all arguments after `q` by
 | `cu_seqlens_q` / `seqused_q` / `seqused_ori_kv` | int32 [B+1] / [B] / [B] | Q offsets and live Q/KV lengths. |
 | `layout_q` / `layout_kv` | str | Set TND / PA_BBND. |
 | `metadata` | Tensor / descriptor | Plan from [quant_sparse_flash_mla_metadata](quant_sparse_flash_mla_metadata.md). |
-| `softmax_scale` / `sinks` | float / float32 [H] | Score multiplier and optional per-head sink logits (None). |
+| `softmax_scale` / `sinks` | float / float32 [H] | Score multiplier and per-head sink logits. CANN 9.2.0 requires `sinks`. Fill with the FP32 minimum to disable sinks. |
 | `return_softmax_lse` | bool | Return log-sum-exp (default False). |
 
 ## Return value
@@ -80,7 +80,8 @@ out, _ = attention.quant_sparse_flash_mla(
     encode((1, 16, 512)), q_descale=scale,
     ori_kv=encode((1, 128, 1, 512)), ori_kv_descale=scale,
     ori_block_table=i32([[0]]), ori_sparse_indices=i32([[[0] + [-1] * 2047]]),
+    sinks=torch.full((16,), torch.finfo(torch.float32).min, dtype=torch.float32, device="npu"),
     metadata=plan, softmax_scale=512**-0.5, impl="auto", **common,
 )
-assert out.shape == (1, 16, 512)
+torch.testing.assert_close(out, torch.ones_like(out))
 ```
