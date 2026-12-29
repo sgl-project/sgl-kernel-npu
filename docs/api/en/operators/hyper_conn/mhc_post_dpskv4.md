@@ -9,7 +9,10 @@
 | `cann_ops_transformers_cann920` | supported | supported |
 | `cann_ops_transformers_cann930` | supported | supported |
 | `cann_recipes_infer_cann910` | supported | supported |
+| `cce` | supported | supported |
 | `torch_native` | supported | supported |
+
+`impl="cce"` accepts contiguous BF16 inputs `[T,H]` and `[T,4,H]` and contiguous FP32 weights `[T,4]` and `[T,4,4]`. H must be a multiple of 64 up to 16384. The SDK dispatch for `auto` is unchanged.
 
 ## Signature
 

@@ -5,6 +5,7 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Supported | Supported |
+| `cce` | Unsupported | Supported |
 | `torch_native` | Supported | Supported |
 
 ## Signature
@@ -64,6 +65,14 @@ All tensors must be on the same NPU device.
 | Return | Type | Description |
 | --- | --- | --- |
 | result | Tensor | [1,tokens,Hv,V], same dtype/device as v; writes snapshot buffer. |
+
+## cce backend
+
+Select `impl="cce"` to fuse Q/K normalization, gate evaluation, FP32 recurrence, projection and snapshot writes in one launch.
+
+- Use 1–8 steps and BF16 Q/K/V with equal head counts and width 128. Heads and channels within a token must be contiguous. Packed token strides are supported.
+- Gates, raw decay parameters, initial state and snapshots are FP32. Both VK and KV physical initial layouts are supported. Use separate VK snapshot storage.
+- Use contiguous int32 or int64 indices. Negative sources initialize to zero and negative destinations skip stores. Keep valid destination slots unique and all nonnegative indices in range. Use `impl="triton"` for other shapes.
 
 ## triton backend
 

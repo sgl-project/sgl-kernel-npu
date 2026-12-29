@@ -9,7 +9,10 @@
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
 | `cann_ops_transformers_cann930` | 支持 | 支持 |
 | `cann_recipes_infer_cann910` | 支持 | 支持 |
+| `cce` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
+
+`impl="cce"` 适用于连续 BF16 输入 `[T,H]`、`[T,4,H]` 及连续 FP32 权重 `[T,4]`、`[T,4,4]`。H 为 64 的倍数，最大 16384。显式选择该后端不会改变 `auto` 的 SDK 分派。
 
 ## 接口
 

@@ -1,5 +1,6 @@
 """Public kda target verify."""
 
+from ...utils.generation import Generation
 from ...utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
@@ -93,6 +94,53 @@ def _torch_native_impl(
     )
 
 
+@register_impl(
+    "attention.kda.kda_target_verify", "cce", supported_generations=[Generation.ARCH35]
+)
+def _cce_impl(
+    *,
+    A_log,
+    dt_bias,
+    q,
+    k,
+    v,
+    a,
+    b,
+    initial_state_source,
+    initial_state_indices,
+    intermediate_states_buffer,
+    intermediate_state_indices,
+    cache_steps,
+    scale=None,
+    gates_are_preactivated=None,
+):
+    import torch
+
+    if a.ndim == 4 and b.ndim == 3 and a.size(0) == b.size(0) == 1:
+        a, b = a.squeeze(0), b.squeeze(0)
+        inferred = True
+    elif a.ndim == 3 and b.ndim == 2:
+        inferred = False
+    else:
+        raise ValueError("a and b must use the leading singleton together")
+    return torch.ops.cce.kda_target_verify(
+        A_log,
+        dt_bias,
+        q,
+        k,
+        v,
+        a,
+        b,
+        initial_state_source,
+        initial_state_indices,
+        intermediate_states_buffer,
+        intermediate_state_indices,
+        cache_steps,
+        128**-0.5 if scale is None else scale,
+        inferred if gates_are_preactivated is None else gates_are_preactivated,
+    )
+
+
 @register_operator("attention.kda.kda_target_verify")
 def kda_target_verify(
     *,
@@ -129,7 +177,8 @@ def kda_target_verify(
         cache_steps (int): Positive steps per request; total tokens must be divisible by it. Default: Required.
         scale (float or None): QK scaling; KDA defaults to key_dim**-0.5 and requires positive values. Default: None.
         gates_are_preactivated (bool or None): True: a is log-decay and b is sigmoid output. None infers true when both have leading singleton dimensions. Default: None.
-        impl (str): auto selects triton; explicit backend selection. Default: 'auto'.
+        impl (str): auto selects triton. Use cce for arch35, BF16 QKV with equal
+            head counts, FP32 gates and states, width 128, and 1 to 8 steps. Default: 'auto'.
 
     Returns:
         [1,tokens,Hv,V], same dtype/device as v; writes snapshot buffer.

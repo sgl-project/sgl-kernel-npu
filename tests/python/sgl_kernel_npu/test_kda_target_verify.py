@@ -428,3 +428,70 @@ def test_kda_target_verify_graph(batch, steps, scale_mode):
         graph.replay()
         torch.npu.synchronize()
         _check_result(output, kwargs, inputs, expected)
+
+
+@pytest.fixture
+def cce_verify():
+    from sgl_kernel_npu.operators.attention.kda import kda_target_verify
+
+    if not hasattr(torch.ops.cce, "kda_target_verify"):
+        pytest.skip("requires arch35 with cce_kda_target_verify enabled")
+    return lambda **kw: kda_target_verify(impl="cce", **kw)
+
+
+@pytest.mark.parametrize("mode", ["preactivated", "raw_softplus"])
+@pytest.mark.parametrize(
+    "batch,heads,steps,layout,qk_scale",
+    [
+        (1, 8, 1, "contiguous", 1.0),
+        (1, 16, 4, "framework", 1.0),
+        (2, 12, 3, "framework", 1e-7),
+        (4, 16, 4, "contiguous", 0.0),
+        (8, 12, 8, "framework", 1.0),
+    ],
+)
+def test_cce_verify(cce_verify, mode, batch, heads, steps, layout, qk_scale):
+    kw, ref = _make_case(
+        batch, steps, layout, mode, "omitted", torch.float32,
+        qk_scale=qk_scale, heads=(heads,) * 3, infer_gates=True,
+        negative_initial=batch > 1, negative_snapshot=batch > 2,
+        index_dtype=torch.int64,
+    )
+    kw["intermediate_state_indices"] = kw["intermediate_state_indices"].int()
+    _check_result(cce_verify(**kw), kw, ref, _reference(ref))
+
+
+def test_cce_verify_replay(cce_verify):
+    kw, ref = _make_case(
+        2, 4, "framework", "raw_softplus", "explicit", torch.float32, heads=(16,) * 3
+    )
+    stream = torch.npu.Stream()
+    stream.wait_stream(torch.npu.current_stream())
+    with torch.npu.stream(stream):
+        cce_verify(**kw)
+        graph = torch.npu.NPUGraph()
+        with torch.npu.graph(graph, stream=stream, auto_dispatch_capture=True):
+            output = cce_verify(**kw)
+        for step in range(2):
+            if step:
+                ref["initial_indices"][0] = -1
+                ref["snapshot_indices"][1] = -1
+                kw["initial_state_indices"].copy_(ref["initial_indices"].int())
+                kw["intermediate_state_indices"].copy_(ref["snapshot_indices"].int())
+            output.fill_(float("nan"))
+            kw["intermediate_states_buffer"].fill_(SENTINEL)
+            graph.replay()
+            stream.synchronize()
+            _check_result(output, kw, ref, _reference(ref))
+
+
+def test_cce_verify_invalid_inputs(cce_verify):
+    kw, _ = _make_case(1, 4, "framework", "preactivated", "omitted", torch.float32)
+    with pytest.raises(RuntimeError, match="disjoint"):
+        cce_verify(**{**kw, "initial_state_source": kw["intermediate_states_buffer"][:, 0]})
+    with pytest.raises(RuntimeError, match="FP32 gates"):
+        cce_verify(**{**kw, "b": kw["b"].bfloat16()})
+    with pytest.raises(RuntimeError, match="positive"):
+        cce_verify(**kw, scale=0.0)
+    with pytest.raises(RuntimeError, match="dimensions"):
+        cce_verify(**{**kw, "cache_steps": 9})

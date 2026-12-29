@@ -1,0 +1,99 @@
+#include "mhc_post.h"
+#include <kernel_operator.h>
+
+using namespace AscendC;
+
+namespace {
+constexpr int MaxTile = 4096;
+constexpr int Streams = 4;
+}  // namespace
+
+extern "C" __global__ __aicore__ void mhc_post_arch22_kernel(
+    GM_ADDR x, GM_ADDR residual, GM_ADDR post, GM_ADDR comb, GM_ADDR out,
+    int tokens, int hidden, int tile)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    const int tiles = (hidden + tile - 1) / tile;
+    const int workers = GetBlockNum() * GetTaskRation();
+    GlobalTensor<bfloat16_t> gx, gr, gy;
+    GlobalTensor<float> gp, gc;
+    gx.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(x));
+    gr.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(residual));
+    gy.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t *>(out));
+    gp.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(post));
+    gc.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(comb));
+
+    TPipe pipe;
+    TQue<TPosition::VECIN, 1> in, weights;
+    TQue<TPosition::VECOUT, 1> result;
+    TBuf<TPosition::VECCALC> inputs, accum;
+    pipe.InitBuffer(in, 1, tile * 5 * 2);
+    pipe.InitBuffer(weights, 1, 96);
+    pipe.InitBuffer(result, 1, tile * Streams * 2);
+    pipe.InitBuffer(inputs, tile * 5 * 4);
+    // Reuse one FP32 accumulator. Peak tile storage is 42 B per channel.
+    pipe.InitBuffer(accum, tile * 4);
+    auto f = inputs.Get<float>();
+    auto y = accum.Get<float>();
+    for (int task = GetBlockIdx(); task < tokens * tiles; task += workers) {
+        const int t = task / tiles;
+        const int col = task % tiles * tile;
+        const int width = hidden - col < tile ? hidden - col : tile;
+        const int offset = t * Streams * hidden + col;
+        auto w = weights.AllocTensor<float>();
+        DataCopy(w, gc[t * 16], 16);
+        DataCopyExtParams postCopy{1, 16, 0, 0, 0};
+        DataCopyPadExtParams<float> noPad{false, 0, 0, 0};
+        DataCopyPad(w[16], gp[t * 4], postCopy, noPad);
+        weights.EnQue(w);
+        auto data = in.AllocTensor<bfloat16_t>();
+        DataCopyParams read{4, static_cast<uint16_t>(width / 16),
+                            static_cast<uint16_t>((hidden - width) / 16), 0};
+        DataCopy(data, gr[offset], read);
+        DataCopy(data[4 * width], gx[t * hidden + col], width);
+        in.EnQue(data);
+        data = in.DeQue<bfloat16_t>();
+        Cast(f, data, RoundMode::CAST_NONE, width * 5);
+        in.FreeTensor(data);
+        w = weights.DeQue<float>();
+        auto dst = result.AllocTensor<bfloat16_t>();
+#pragma unroll
+        for (int i = 0; i < Streams; ++i) {
+            Muls(y, f, w.GetValue(i), width);
+#pragma unroll
+            for (int j = 1; j < 5; ++j) {
+                Axpy(y, f[j * width], w.GetValue(j * Streams + i), width);
+            }
+            Cast(dst[i * width], y, RoundMode::CAST_RINT, width);
+        }
+        weights.FreeTensor(w);
+        result.EnQue(dst);
+        dst = result.DeQue<bfloat16_t>();
+        DataCopyParams write{4, static_cast<uint16_t>(width / 16), 0,
+                             static_cast<uint16_t>((hidden - width) / 16)};
+        DataCopy(gy[offset], dst, write);
+        result.FreeTensor(dst);
+    }
+}
+
+extern "C" aclError cce_launch_mhc_post(
+    void *x, void *residual, void *post, void *comb, void *out,
+    int tokens, int hidden, aclrtStream stream)
+{
+    int32_t device;
+    int64_t cores;
+    auto status = aclrtGetDevice(&device);
+    if (status != ACL_SUCCESS) return status;
+    status = aclrtGetDeviceInfo(device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &cores);
+    if (status != ACL_SUCCESS) return status;
+    if (cores <= 0) return ACL_ERROR_INVALID_PARAM;
+    const int splits = tokens < cores ? cores / tokens : 1;
+    int tile = ((hidden + splits * 64 - 1) / (splits * 64)) * 64;
+    if (tile > MaxTile) tile = MaxTile;
+    const int tasks = tokens * ((hidden + tile - 1) / tile);
+    const int grid = ((tasks < cores ? tasks : cores) + 1) / 2;
+    mhc_post_arch22_kernel<<<grid, nullptr, stream>>>(
+        (uint8_t *)x, (uint8_t *)residual, (uint8_t *)post, (uint8_t *)comb,
+        (uint8_t *)out, tokens, hidden, tile);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}

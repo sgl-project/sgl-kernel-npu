@@ -1,0 +1,102 @@
+#include "mhc_post.h"
+#include <cstdint>
+
+namespace {
+constexpr int MaxTile = 4096;
+constexpr int Streams = 4;
+
+__simd_callee__ inline void load_bf16(vector_f32 &x, __ubuf__ bfloat16_t *p, vector_bool m)
+{
+    vector_bf16 b;
+    vlds(b, p, 0, __cce_simd::UNPK_B16);
+    vcvt(x, b, m, __cce_simd::PART_EVEN);
+}
+
+// Reuse the five activation vectors for all four outputs. The post gates
+// are the last row of the 5x4 coefficient matrix in UB.
+__simd_vf__ inline void mix(__ubuf__ bfloat16_t *x, __ubuf__ bfloat16_t *residual,
+                           __ubuf__ float *weights, __ubuf__ bfloat16_t *out, int width)
+{
+    vector_bool m = pset_b32(__cce_simd::PAT_ALL);
+    vector_f32 coeff[5][Streams];
+#pragma unroll
+    for (int j = 0; j < 5; ++j) {
+#pragma unroll
+        for (int i = 0; i < Streams; ++i) {
+            vlds(coeff[j][i], weights + j * Streams + i, 0, __cce_simd::BRC_B32);
+        }
+    }
+#pragma unroll 1
+    for (int c = 0; c < width; c += 64) {
+        vector_f32 block, r0, r1, r2, r3;
+        load_bf16(block, x + c, m);
+        load_bf16(r0, residual + c, m);
+        load_bf16(r1, residual + width + c, m);
+        load_bf16(r2, residual + 2 * width + c, m);
+        load_bf16(r3, residual + 3 * width + c, m);
+#pragma unroll
+        for (int i = 0; i < Streams; ++i) {
+            vector_f32 y;
+            vector_bf16 result;
+            vmul(y, r0, coeff[0][i], m);
+            vmula(y, r1, coeff[1][i], m);
+            vmula(y, r2, coeff[2][i], m);
+            vmula(y, r3, coeff[3][i], m);
+            vmula(y, block, coeff[4][i], m);
+            vcvt(result, y, m, __cce_simd::ROUND_R, __cce_simd::RS_DISABLE, __cce_simd::PART_EVEN);
+            vsts(result, out + i * width + c, 0, __cce_simd::PK_B32, m);
+        }
+    }
+}
+}  // namespace
+
+extern "C" __global__ [aicore] __vector__ void mhc_post_kernel(
+    __gm__ bfloat16_t *x, __gm__ bfloat16_t *residual, __gm__ float *post,
+    __gm__ float *comb, __gm__ bfloat16_t *out, int tokens, int hidden, int tile)
+{
+    auto weights = (__ubuf__ float *)get_imm(0);
+    auto block = (__ubuf__ bfloat16_t *)get_imm(256);
+    auto res = block + MaxTile;
+    auto result = res + Streams * MaxTile;
+    const int tiles = (hidden + tile - 1) / tile;
+    for (int task = get_block_idx(); task < tokens * tiles; task += get_block_num()) {
+        const int t = task / tiles;
+        const int col = task % tiles * tile;
+        const int width = hidden - col < tile ? hidden - col : tile;
+        const int offset = t * Streams * hidden + col;
+        copy_gm_to_ubuf_align_v2(weights, comb + t * 16, 0, 1, 64, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(weights + 16, post + t * 4, 0, 1, 16, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(block, x + t * hidden + col, 0, 1, width * 2, 0, 0, false, 0, 0, 0);
+        copy_gm_to_ubuf_align_v2(res, residual + offset, 0, Streams, width * 2, 0, 0, false,
+                                 0, hidden * 2, width * 2);
+        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+        mix(block, res, weights, result, width);
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+        copy_ubuf_to_gm_align_v2(out + offset, result, 0, Streams, width * 2, 0, hidden * 2, width * 2);
+        pipe_barrier(PIPE_ALL);
+    }
+}
+
+extern "C" aclError cce_launch_mhc_post(
+    void *x, void *residual, void *post, void *comb, void *out,
+    int tokens, int hidden, aclrtStream stream)
+{
+    int32_t device;
+    int64_t cores;
+    auto status = aclrtGetDevice(&device);
+    if (status != ACL_SUCCESS) return status;
+    status = aclrtGetDeviceInfo(device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &cores);
+    if (status != ACL_SUCCESS) return status;
+    if (cores <= 0) return ACL_ERROR_INVALID_PARAM;
+    const int splits = tokens < cores ? cores / tokens : 1;
+    int tile = ((hidden + splits * 64 - 1) / (splits * 64)) * 64;
+    if (tile > MaxTile) tile = MaxTile;
+    const int tasks = tokens * ((hidden + tile - 1) / tile);
+    const int grid = tasks < cores ? tasks : cores;
+    mhc_post_kernel<<<grid, nullptr, stream>>>(
+        (bfloat16_t *)x, (bfloat16_t *)residual, (float *)post, (float *)comb,
+        (bfloat16_t *)out, tokens, hidden, tile);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+}

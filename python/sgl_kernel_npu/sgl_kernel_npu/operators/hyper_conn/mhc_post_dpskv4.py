@@ -79,6 +79,13 @@ def _cann_9_1_mhc_post(x, residual, post, comb):
     return _cann_910_fn(x, residual, post, comb)
 
 
+@register_impl(
+    "hyper_conn.mhc_post_dpskv4", "cce", supported_generations=[Generation.ARCH22, Generation.ARCH35]
+)
+def _cce_mhc_post(x, residual, post, comb):
+    return torch.ops.cce.mhc_post(x, residual, post, comb)
+
+
 @register_impl("hyper_conn.mhc_post_dpskv4", "torch_native")
 def _torch_mhc_post(x, residual, post, comb):
     global _torch_native_fn
@@ -95,7 +102,7 @@ def _torch_mhc_post(x, residual, post, comb):
 def mhc_post_dpskv4(x, residual, post, comb, *, impl="auto"):
     """Mix the layer output and residual streams, preserving the output dtype.
 
-    impl: auto (SDK-selected), cann_recipes_infer_cann910, cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
+    impl: auto (SDK-selected), cce (four streams), cann_recipes_infer_cann910, cann_ops_transformers_cann920, cann_ops_transformers_cann930, or torch_native.
     torch_native is an eager correctness reference, not a graph fallback.
     Inputs requiring gradients are detached before backend dispatch, even when
     gradients are enabled. This inference-only operator does not propagate gradients.
