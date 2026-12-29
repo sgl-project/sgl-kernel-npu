@@ -18,8 +18,8 @@
 
 namespace NsCausalConv1d {
 
-template <typename T, uint32_t widthKey, uint32_t fnPlanKey>
-class CausalConv1dFn : public CausalConv1d<T, CAUSAL_CONV1D_TPL_RUN_MODE_FN, widthKey, fnPlanKey>
+template <typename T, uint32_t widthKey, uint32_t fnPlanKey, typename IndexT>
+class CausalConv1dFn : public CausalConv1d<T, CAUSAL_CONV1D_TPL_RUN_MODE_FN, widthKey, fnPlanKey, IndexT>
 {
 public:
     __aicore__ inline void Init(GM_ADDR x, GM_ADDR weight, GM_ADDR bias, GM_ADDR convStates, GM_ADDR queryStartLoc,
@@ -32,8 +32,8 @@ public:
         this->weightGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(weight));
         this->biasGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(bias));
         this->convStatesGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(convStates));
-        this->queryStartLocGm.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(queryStartLoc));
-        this->cacheIndicesGm.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(cacheIndices));
+        this->queryStartLocGm.SetGlobalBuffer(reinterpret_cast<__gm__ IndexT *>(queryStartLoc));
+        this->cacheIndicesGm.SetGlobalBuffer(reinterpret_cast<__gm__ IndexT *>(cacheIndices));
         this->initialStateModeGm.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(initialStateMode));
         this->yGm.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(y));
         if (tilingData->hasInitStateWorkspace != 0) {
@@ -63,10 +63,17 @@ __aicore__ inline void RunCausalConv1dFn(GM_ADDR x, GM_ADDR weight, GM_ADDR bias
                                          GM_ADDR numAcceptedTokens, GM_ADDR y, GM_ADDR workspace,
                                          const __gm__ CausalConv1dTilingData *tilingData)
 {
-    CausalConv1dFn<T, widthKey, fnPlanKey> op;
-    op.Init(x, weight, bias, convStates, queryStartLoc, cacheIndices, initialStateMode, numAcceptedTokens, y, workspace,
-            tilingData);
-    op.Process();
+    if (tilingData->useInt32Indices != 0) {
+        CausalConv1dFn<T, widthKey, fnPlanKey, int32_t> op;
+        op.Init(x, weight, bias, convStates, queryStartLoc, cacheIndices, initialStateMode, numAcceptedTokens, y,
+                workspace, tilingData);
+        op.Process();
+    } else {
+        CausalConv1dFn<T, widthKey, fnPlanKey, int64_t> op;
+        op.Init(x, weight, bias, convStates, queryStartLoc, cacheIndices, initialStateMode, numAcceptedTokens, y,
+                workspace, tilingData);
+        op.Process();
+    }
 }
 
 }  // namespace NsCausalConv1d
