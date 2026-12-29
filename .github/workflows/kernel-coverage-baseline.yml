@@ -1,20 +1,23 @@
 name: Kernel Coverage Baseline
 
-# 每日基线：全量采集算子模块（tests/python/operators + tests/python/framework）覆盖率，
-# 生成 test_case_map.json 并发布到 OBS，供 PR 侧精准测试下载。
-# A3 与 A5 各跑一条腿，基线按芯片分开存（obs://sglang-npu/kernel/coverage/{chip}）；
-# CANN 版本固定，避免跨环境覆盖噪声；新增 CANN 版本时在两处 matrix include 里加条目即可。
-# OBS 发布沿用 obsutil + 静态 AK/SK（OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION）：
-# 未配置这两个 secrets 时只产出 Actions artifact，不写 OBS。
+# Daily baseline: collect coverage for the operator modules (tests/python/operators +
+# tests/python/framework), build test_case_map.json and publish it to OBS so that the
+# PR-side precision testing can download it.
+# One leg per chip and CANN version; baselines are stored per CANN version and chip
+# (obs://sglang-npu/kernel/coverage/{cann}/{chip}). To add a CANN version, add entries to
+# both matrix include blocks below.
+# OBS publishing reuses obsutil with static AK/SK (OBS_ACCESS_KEY_PRECISION /
+# OBS_SECRET_ACCESS_KEY_PRECISION): when these two secrets are missing, only Actions
+# artifacts are produced and nothing is written to OBS.
 
 on:
   schedule:
-    # UTC 20:00 = 北京时间 04:00
+    # UTC 20:00 = 04:00 Beijing time
     - cron: '0 20 * * *'
   workflow_dispatch:
     inputs:
       upload_obs:
-        description: 发布基线到 OBS（覆盖已有文件）
+        description: Publish the baseline to OBS (overwrites existing files)
         type: boolean
         default: false
   pull_request:
@@ -32,31 +35,18 @@ concurrency:
 
 env:
   GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
-  # 与 daily-test-kernels.yml 的 KERNEL_TEST_SKIP 保持一致；
-  # 采集脚本按 CANN|HARDWARE|path 全等匹配，两条腿各自只跳过自己的条目
+  # Kept in sync with KERNEL_TEST_SKIP in daily-test-kernels.yml.
+  # The collector matches CANN|HARDWARE|path exactly, so each leg only skips its own entries.
   KERNEL_TEST_SKIP: |
-    9.2.0|950|tests/python/operators/attention/test_paged_mtp_attention.py
-    9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py
-    9.2.0|a3|tests/python/operators/attention/test_mlaprolog_v4.py   # torch_extensions lock flake
-    9.2.0|a3|tests/python/operators/hyper_conn/test_hc_post.py
-    9.2.0|950|tests/python/operators/hyper_conn/test_hc_post.py
-    9.2.0|a3|tests/python/operators/hyper_conn/test_mhc_pre_sinkhorn.py
-    9.2.0|950|tests/python/operators/hyper_conn/test_mhc_pre_sinkhorn.py
-    9.2.0|a3|tests/python/operators/hyper_conn/test_mhc_post_dpskv4.py   # torch_extensions lock flake
-    9.2.0|a3|tests/python/operators/indexer/test_flash_prefill_bnsd_indexer.py
-    9.2.0|a3|tests/python/operators/indexer/test_flash_prefill_bnsd_with_topk_idx.py
-    9.2.0|a3|tests/python/operators/lora/test_sgemmc_expand.py
-    9.2.0|950|tests/python/operators/lora/test_sgemmc_expand.py
-    9.2.0|a3|tests/python/operators/lora/test_sgemmc_shrink.py
-    9.2.0|950|tests/python/operators/lora/test_sgemmc_shrink.py
-    9.2.0|950|tests/python/operators/mem_cache/test_kpool_assemble_softmax_rotate_write_cache.py
-    9.2.0|a3|tests/python/operators/moe/lplb/test_lplb_solve_ipm.py
-    9.2.0|950|tests/python/operators/moe/lplb/test_lplb_solve_ipm.py
+    9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
+    9.3.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
+    9.3.0|950|tests/python/operators/lora/test_sgemmc_expand.py   # AICore 507015 on arch35 (known issue, see #1151)
+    9.3.0|950|tests/python/operators/lora/test_sgemmc_shrink.py   # AICore 507015 on arch35 (known issue, see #1151)
 
 jobs:
-  # 注意：build 与 coverage 两个 job 的 matrix 必须保持一致
+  # Note: the build and coverage matrices must stay in sync.
   build-kernel-wheel:
-    name: build wheel (${{ matrix.npu_hardware }})
+    name: build wheel (CANN ${{ matrix.cann_version }}, ${{ matrix.npu_hardware }})
     strategy:
       fail-fast: false
       matrix:
@@ -65,6 +55,10 @@ jobs:
             cann_version: '9.2.0'
           - npu_hardware: '950'
             cann_version: '9.2.0'
+          - npu_hardware: a3
+            cann_version: '9.3.0'
+          - npu_hardware: '950'
+            cann_version: '9.3.0'
     uses: ./.github/workflows/pr-build-kernel-wheel.yml
     with:
       cann_version: ${{ matrix.cann_version }}
@@ -85,10 +79,21 @@ jobs:
             cann_version: '9.2.0'
             chip: a5
             runner: linux-amd64-a5-1
+          - npu_hardware: a3
+            cann_version: '9.3.0'
+            chip: a3
+            runner: linux-aarch64-a3-800t-2
+          - npu_hardware: '950'
+            cann_version: '9.3.0'
+            chip: a5
+            runner: linux-amd64-a5-1
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     container:
-      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:kernel-${{ matrix.cann_version }}-${{ matrix.chip }}-ubuntu22.04-py3.12
+      # 9.2.0 uses the packaged kernel-* image. 9.3.0 has no packaged image yet, so the base
+      # CANN daily image 9.3.0.P250 is used (same mapping as daily-test-kernels.yml);
+      # cannbot-dsl and MemFabric are installed by the step below.
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ matrix.cann_version == '9.3.0' && format('9.3.0.P250-{0}', matrix.npu_hardware) || format('kernel-{0}-{1}', matrix.cann_version, matrix.chip) }}-ubuntu22.04-py3.12
     env:
       CANN_VERSION: ${{ matrix.cann_version }}
       NPU_HARDWARE: ${{ matrix.npu_hardware }}
@@ -117,8 +122,23 @@ jobs:
           path: .ci-wheel
       - name: Set up test dependencies and install kernel wheel
         run: bash scripts/prepare_kernel_tests.sh --wheel .ci-wheel/sgl_kernel_npu-*.whl
+      - name: Install TileLang (Ascend 950 / arch35)
+        if: ${{ matrix.npu_hardware == '950' }}
+        run: bash scripts/install_tilelang.sh 0.1.16
+      - name: Install kernel image extras (CANN 9.3.0)
+        if: ${{ matrix.cann_version == '9.3.0' }}
+        shell: bash
+        run: |
+          # The 9.3.0 base image lacks the two packages preinstalled in the kernel-* image:
+          # cannbot-dsl (needed by DSL operator cases) and MemFabric (needed by mem_cache cases).
+          # cannbot-dsl is pinned to 0.8.5 per third_party/profiles/cann-9.3.0/python_deps.json (#1298);
+          # no `pip show` guard, so another version in the base image cannot silently win.
+          pip install --no-cache-dir cannbot-dsl==0.8.5
+          if ! command -v mfcli >/dev/null 2>&1; then
+            pip install --no-cache-dir "memfabric-hybrid==1.5.0.dev20261220" -i https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/
+          fi
       - name: Install MemFabric kernels
-        # 与 daily-test-kernels.yml 一致：只有 a3 镜像需要/提供 mfcli
+        # Same as daily-test-kernels.yml: only the a3 leg needs and provides mfcli.
         if: ${{ matrix.npu_hardware == 'a3' }}
         shell: bash
         run: |
@@ -165,7 +185,7 @@ jobs:
               sys.exit(1)
           PY
       - name: Build test case map
-        # 固定到个人 fork 的提交（EdwardXuy/precision-test），避免上游 tag 漂移
+        # Pinned to a personal fork commit (EdwardXuy/precision-test) so the upstream tag cannot drift.
         uses: EdwardXuy/precision-test@0bc0b0d0c3add07edb52312fa946e2d96b499268
         with:
           repo: sglang-kernel
@@ -232,7 +252,7 @@ jobs:
       - name: Upload baseline artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-coverage-${{ matrix.chip }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: kernel-coverage-${{ matrix.cann_version }}-${{ matrix.chip }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             coverage.tar.gz
             coverage-out/test_case_map.json
@@ -254,7 +274,8 @@ jobs:
             echo "::notice::未配置 OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION，本次只产出 Actions artifact"
           fi
       - name: Publish baseline to OBS
-        # 灰度期只在 schedule / 手动 upload_obs 时写 OBS，PR 上只验证采集与建图
+        # During the gray period the baseline is written to OBS only on schedule or manual
+        # upload_obs; PR runs only validate collection and map building.
         if: ${{ steps.obs.outputs.enabled == 'true' && (github.event_name == 'schedule' || inputs.upload_obs) }}
         shell: bash
         env:
@@ -263,7 +284,7 @@ jobs:
         run: |
           set -euo pipefail
           OBS_ENDPOINT="obs.cn-southwest-2.myhuaweicloud.com"
-          OBS_DEST="obs://sglang-npu/kernel/coverage/${{ matrix.chip }}"
+          OBS_DEST="obs://sglang-npu/kernel/coverage/${{ matrix.cann_version }}/${{ matrix.chip }}"
           FILES=(coverage.tar.gz coverage-out/test_case_map.json)
           for file in "${FILES[@]}"; do
             test -s "$file"
