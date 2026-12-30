@@ -7,8 +7,11 @@
       "quant_lightning_indexer_v2_metadata"
     ],
     "arch35": [
+      "mixed_quant_sparse_flash_mla",
+      "mixed_quant_sparse_flash_mla_metadata",
       "quant_lightning_indexer_v2",
-      "quant_lightning_indexer_v2_metadata"
+      "quant_lightning_indexer_v2_metadata",
+      "kv_compress_epilog"
     ]
   },
   "ops_pr": {
