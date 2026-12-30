@@ -1001,13 +1001,9 @@ def _run_vec_gqa4_arch22(q, k, v, slots, scale: float) -> torch.Tensor:
     output = torch.empty(q.shape, device=q.device, dtype=q.dtype)
     total_units = rows * kv_heads * sub_groups
     programs = min(total_units, _vector_cores(q.device.index or 0))
-    # 128 groups on 40 cores leave eight groups, or 32 independent heads.
+    # Split only when all remaining heads fit into one wave.
     tail = total_units % programs
-    split_tail = (
-        tail
-        if (rows, heads, kv_heads, dim, width, programs) == (64, 8, 1, 256, 2051, 40)
-        else 0
-    )
+    split_tail = tail if tail * 4 <= programs else 0
     _vec_gqa4_arch22[(programs,)](
         q,
         k,

@@ -88,20 +88,22 @@ def test_hc_cube(rows):
     check_performance(executor, enable_perf=rows in perf_shape)
 
 
+@pytest.mark.parametrize(
+    "rows,hc,hs",
+    [(17, 1, 256), (32, 2, 1024), (64, 4, 2048), (96, 4, 4096), (128, 8, 1024)],
+)
 @torch.inference_mode()
-def test_hc_gate_combine_norm_replay():
-    if not 250 <= torch.npu.get_soc_version() < 260:
-        pytest.skip("requires A3")
+def test_hc_gate_combine_norm_replay(rows, hc, hs):
     from sgl_kernel_npu.operators.hyper_conn import hc_combine
     from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
 
     torch.manual_seed(123)
-    block = torch.randn(64, 2048, dtype=torch.bfloat16, device="npu")
-    residual = torch.randn(64, 8192, dtype=torch.bfloat16, device="npu")
+    block = torch.randn(rows, hs, dtype=torch.bfloat16, device="npu")
+    residual = torch.randn(rows, hc * hs, dtype=torch.bfloat16, device="npu")
     normed = torch.randn_like(residual)
-    gate = torch.randn(4, 8192, dtype=torch.bfloat16, device="npu") / 90
-    weight = torch.randn(8192, dtype=torch.bfloat16, device="npu")
-    args = (block, residual, normed, gate, 4, 2048)
+    gate = torch.randn(hc, hc * hs, dtype=torch.bfloat16, device="npu") / 90
+    weight = torch.randn(hc * hs, dtype=torch.bfloat16, device="npu")
+    args = (block, residual, normed, gate, hc, hs)
 
     def fused():
         return hc_combine(*args, norm_weight=weight, norm_eps=1e-6, impl="triton")
@@ -115,7 +117,7 @@ def test_hc_gate_combine_norm_replay():
         graph.replay()
         torch.npu.synchronize()
         ref = hc_combine(*args, impl="triton")
-        ref_norm = grouped_gemma_rmsnorm(ref, weight, 2048, 1e-6)
+        ref_norm = grouped_gemma_rmsnorm(ref, weight, hs, 1e-6)
         torch.testing.assert_close(y, ref, atol=0, rtol=0)
         torch.testing.assert_close(yn, ref_norm, atol=0, rtol=0)
         normed.normal_()

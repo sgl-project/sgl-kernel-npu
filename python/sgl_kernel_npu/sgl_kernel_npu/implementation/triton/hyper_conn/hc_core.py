@@ -682,31 +682,43 @@ def _combine_norm_project(
 
 
 @triton.jit
-def _gate_combine_norm_a3(B, R, X, W, NW, Y, YN, EPS: tl.constexpr):
-    # One program per token and branch. Keep the gate reduction in the
-    # same order as _combine_gate_full with BLOCK_K=2048.
+def _gate_combine_norm(
+    B,
+    R,
+    X,
+    W,
+    NW,
+    Y,
+    YN,
+    EPS: tl.constexpr,
+    HC: tl.constexpr,
+    HS: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
+    # Match _combine_gate_full's FP32 accumulation order.
     pid = tl.program_id(0)
-    row = pid // 4
-    head = pid % 4
-    cols = tl.arange(0, 2048)
-    block = tl.load(B + row * 2048 + cols).to(tl.float32)
-    acc = tl.full((2048,), 0.0, tl.float32)
-    for k in tl.static_range(4):
-        x = tl.load(X + row * 8192 + k * 2048 + cols).to(tl.float32)
-        w = tl.load(W + head * 8192 + k * 2048 + cols).to(tl.float32)
+    row = pid // HC
+    head = pid % HC
+    width: tl.constexpr = HC * HS
+    k = tl.arange(0, BLOCK_K)
+    acc = tl.full((BLOCK_K,), 0.0, tl.float32)
+    for start in tl.static_range(0, width, BLOCK_K):
+        x = tl.load(X + row * width + start + k).to(tl.float32)
+        w = tl.load(W + head * width + start + k).to(tl.float32)
         acc += w * x
-    gate = 2.0 * tl.sigmoid(tl.sum(acc, axis=0) * 0.25)
-    offsets = head * 2048 + cols
-    residual = tl.load(R + row * 8192 + offsets).to(tl.float32)
+    gate = 2.0 * tl.sigmoid(tl.sum(acc, axis=0) * (1.0 / HC))
+    cols = tl.arange(0, HS)
+    block = tl.load(B + row * HS + cols).to(tl.float32)
+    offsets = head * HS + cols
+    residual = tl.load(R + row * width + offsets).to(tl.float32)
     y = (block * gate + residual).to(tl.bfloat16)
-    tl.store(Y + row * 8192 + offsets, y)
+    tl.store(Y + row * width + offsets, y)
 
-    # Match grouped_gemma_rmsnorm on the rounded residual, including
-    # the rounding of the reciprocal of sqrt.
+    # Normalize the BF16-rounded residual consumed by the next layer.
     yf = y.to(tl.float32)
-    rstd = 1.0 / tl.sqrt(tl.sum(yf * yf, axis=0) / 2048 + EPS)
+    rstd = 1.0 / tl.sqrt(tl.sum(yf * yf, axis=0) / HS + EPS)
     nw = tl.load(NW + offsets).to(tl.float32) + 1.0
-    tl.store(YN + row * 8192 + offsets, (yf * rstd * nw).to(tl.bfloat16))
+    tl.store(YN + row * width + offsets, (yf * rstd * nw).to(tl.bfloat16))
 
 
 def combine_and_norm(
@@ -722,12 +734,17 @@ def combine_and_norm(
 ):
     y = torch.empty_like(residual)
     y_normed = torch.empty_like(residual)
+    rows = residual.shape[0]
+    # Smaller batches use split-K gates. Keep full, aligned tiles here.
     if (
         precomputed_gates is None
-        and (residual.shape[0], hc, hs) == (64, 4, 2048)
-        and 250 <= torch.npu.get_soc_version() < 260
+        and 16 < rows <= 128
+        and hc in (1, 2, 4, 8)
+        and 256 <= hs <= 4096
+        and hs & (hs - 1) == 0
     ):
-        _gate_combine_norm_a3[(64 * 4,)](
+        block_k = min(hc * hs, 2048, 8192 // hc)
+        _gate_combine_norm[(rows * hc,)](
             block,
             residual,
             normed,
@@ -736,6 +753,9 @@ def combine_and_norm(
             y,
             y_normed,
             float(norm_eps),
+            hc,
+            hs,
+            block_k,
             enable_fp_fusion=False,
         )
         return y, y_normed
