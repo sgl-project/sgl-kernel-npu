@@ -9,13 +9,27 @@ on:
       npu_hardware:
         required: true
         type: string
+      ref:
+        description: Commit SHA to build
+        required: true
+        type: string
+      is_pull_request:
+        description: Whether this run belongs to a pull request
+        required: false
+        type: boolean
+        default: false
+      is_fork:
+        description: Whether the pull request head comes from a fork
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   locate-third-party-cache:
     if: >-
-      github.event_name == 'pull_request' &&
+      inputs.is_pull_request &&
       (vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' ||
-       github.event.pull_request.head.repo.full_name != github.repository)
+       inputs.is_fork)
     permissions:
       contents: read
       actions: read
@@ -34,7 +48,7 @@ jobs:
       - name: Checkout cache helper
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Locate verified main artifacts
         id: locate
@@ -75,7 +89,7 @@ jobs:
       # because the variable may be unavailable in that context. A restore
       # failure is reported, and the build below falls back to the existing
       # cold-build path.
-      USE_SHARED_CACHE: ${{ github.event_name == 'pull_request' && (vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' || github.event.pull_request.head.repo.full_name != github.repository) && 'true' || 'false' }}
+      USE_SHARED_CACHE: ${{ inputs.is_pull_request && (vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true' || inputs.is_fork) && 'true' || 'false' }}
       EXPECTED_HOST: ${{ inputs.npu_hardware == '950' && 'x86_64' || 'aarch64' }}
       ARCH_VERSION: ${{ inputs.npu_hardware == '950' && '3510' || '2201' }}
       GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
@@ -90,7 +104,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.ref }}
           clean: true
           submodules: recursive
       - name: Install dependencies
@@ -103,9 +117,10 @@ jobs:
       - name: Report third-party cache mode
         run: |
           echo "Third-party shared cache: $USE_SHARED_CACHE"
-          echo "Pull request head repository: ${{ github.event.pull_request.head.repo.full_name || 'none' }}"
-          echo "Pull request base repository: ${{ github.repository }}"
-          echo "Cross-repository pull request: ${{ github.event.pull_request.head.repo.full_name != github.repository }}"
+          echo "Pull request run: ${{ inputs.is_pull_request }}"
+          echo "Cross-repository pull request: ${{ inputs.is_fork }}"
+          echo "Repository: ${{ github.repository }}"
+          echo "Checkout ref: ${{ inputs.ref }}"
       - name: Download main verified manifest in the container job
         if: >-
           env.USE_SHARED_CACHE == 'true' &&
@@ -191,7 +206,7 @@ jobs:
       - name: Upload kernel wheel
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-wheel-${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ github.sha }}
+          name: kernel-wheel-${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ inputs.ref }}
           path: output/sgl_kernel_npu-*.whl
           if-no-files-found: error
           compression-level: 0

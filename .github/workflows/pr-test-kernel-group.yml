@@ -13,6 +13,10 @@ on:
       npu_hardware:
         required: true
         type: string
+      ref:
+        description: Commit SHA checked out for the test run
+        required: true
+        type: string
       timeout_minutes:
         required: false
         type: number
@@ -50,7 +54,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.ref }}
           clean: true
           submodules: recursive
       - name: Install dependencies
@@ -60,7 +64,7 @@ jobs:
       - name: Download kernel wheel
         uses: actions/download-artifact@v4
         with:
-          name: kernel-wheel-${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ github.sha }}
+          name: kernel-wheel-${{ inputs.cann_version }}-${{ inputs.npu_hardware }}-${{ inputs.ref }}
           path: .ci-wheel
       - name: Set up test dependencies and install kernel wheel
         run: bash scripts/prepare_kernel_tests.sh --wheel .ci-wheel/sgl_kernel_npu-*.whl

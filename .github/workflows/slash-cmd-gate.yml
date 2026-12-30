@@ -4,6 +4,11 @@ name: Slash Command Gate
 #
 # !!! This workflow is and ONLY can be triggered by the `issue_comment` event. !!!
 #
+# Supported commands:
+#   /pr-review -> agentic-workflow_pr-review.yml
+#   /run_build -> build_and_release.yml (PR build)
+#   /run_test  -> pr-test-kernels.yml (PR kernel tests)
+#
 # Architecture:
 #   cmd-gate:
 #     - filter slash commands & bots
@@ -41,6 +46,11 @@ jobs:
       is_pull_request: ${{ github.event.issue.pull_request != null }}
       is_authorized: ${{ steps.auth.outputs.is_authorized }}
       command: ${{ steps.parse.outputs.command}}
+      pr_number: ${{ github.event.issue.number }}
+      pr_state: ${{ steps.pr.outputs.state }}
+      pr_head_sha: ${{ steps.pr.outputs.head_sha }}
+      pr_base_sha: ${{ steps.pr.outputs.base_sha }}
+      pr_is_fork: ${{ steps.pr.outputs.is_fork }}
 
     steps:
       - name: Check Authorization
@@ -69,6 +79,33 @@ jobs:
           first_line="$(printf '%s' ${COMMENT_BODY} | head -n 1)"
           command="$(printf '%s\n' ${first_line} | sed -nE 's#^/([A-Za-z0-9_-]+).*#\1#p' | tr '[:upper:]' '[:lower:]')"
           echo "command=${command}" >> "${GITHUB_OUTPUT}"
+
+      - name: Resolve Pull Request
+        id: pr
+        if: |
+          steps.auth.outputs.is_authorized == 'true' &&
+          github.event.issue.pull_request != null &&
+          (steps.parse.outputs.command == 'run_build' || steps.parse.outputs.command == 'run_test')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh pr view '${{ github.event.issue.number }}' \
+            --repo '${{ github.repository }}' \
+            --json state,headRefOid,baseRefOid,isCrossRepository |
+            jq -r '[
+              (.state | ascii_downcase),
+              .headRefOid,
+              .baseRefOid,
+              (.isCrossRepository | tostring)
+            ] | @tsv' > /tmp/pr-info.tsv
+          IFS=$'\t' read -r pr_state head_sha base_sha is_fork < /tmp/pr-info.tsv
+          {
+            echo "state=${pr_state}"
+            echo "head_sha=${head_sha}"
+            echo "base_sha=${base_sha}"
+            echo "is_fork=${is_fork}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Acknowledge Comment
         if: |
@@ -121,6 +158,72 @@ jobs:
             --field "pr_number=${{ github.event.issue.number }}" \
             --field "comment_id=${{ github.event.comment.id }}"
 
+
+  ###
+  # run_build command -> build_and_release.yml
+  ###
+  run-build:
+    name: Handle run_build Command
+    needs: cmd-gate
+    runs-on: ubuntu-latest
+    if: |
+      needs.cmd-gate.outputs.is_pull_request == 'true' &&
+      needs.cmd-gate.outputs.is_authorized == 'true' &&
+      needs.cmd-gate.outputs.pr_state == 'open' &&
+      needs.cmd-gate.outputs.command == 'run_build'
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPOSITORY: ${{ github.repository }}
+    permissions:
+      actions: write
+
+    steps:
+      - name: Dispatch Build and Release Workflow
+        env:
+          PR_NUMBER: ${{ needs.cmd-gate.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.cmd-gate.outputs.pr_head_sha }}
+          BASE_SHA: ${{ needs.cmd-gate.outputs.pr_base_sha }}
+        run: |
+          gh workflow run build_and_release.yml \
+            --repo "${REPOSITORY}" \
+            --ref "${{ github.event.repository.default_branch }}" \
+            --field "pr_number=${PR_NUMBER}" \
+            --field "pr_head_sha=${HEAD_SHA}" \
+            --field "pr_base_sha=${BASE_SHA}"
+
+  ###
+  # run_test command -> pr-test-kernels.yml
+  ###
+  run-test:
+    name: Handle run_test Command
+    needs: cmd-gate
+    runs-on: ubuntu-latest
+    if: |
+      needs.cmd-gate.outputs.is_pull_request == 'true' &&
+      needs.cmd-gate.outputs.is_authorized == 'true' &&
+      needs.cmd-gate.outputs.pr_state == 'open' &&
+      needs.cmd-gate.outputs.command == 'run_test'
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPOSITORY: ${{ github.repository }}
+    permissions:
+      actions: write
+
+    steps:
+      - name: Dispatch Kernel Tests Workflow
+        env:
+          PR_NUMBER: ${{ needs.cmd-gate.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.cmd-gate.outputs.pr_head_sha }}
+          BASE_SHA: ${{ needs.cmd-gate.outputs.pr_base_sha }}
+          IS_FORK: ${{ needs.cmd-gate.outputs.pr_is_fork }}
+        run: |
+          gh workflow run pr-test-kernels.yml \
+            --repo "${REPOSITORY}" \
+            --ref "${{ github.event.repository.default_branch }}" \
+            --field "pr_number=${PR_NUMBER}" \
+            --field "pr_head_sha=${HEAD_SHA}" \
+            --field "pr_base_sha=${BASE_SHA}" \
+            --field "pr_is_fork=${IS_FORK}"
 
   ###
   # Command Template

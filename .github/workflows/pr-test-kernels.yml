@@ -1,60 +1,35 @@
 name: PR Test - Kernel Operators (Ascend NPU)
 # Build one wheel per environment and share it across operator test groups.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    branches: [main]
-    paths:
-      - "csrc/**"
-      - "!csrc/deepep/**"
-      - "python/sgl_kernel_npu/**"
-      - "tests/python/operators/**"
-      - "tests/python/framework/**"
-      - "tests/python/conftest.py"
-      - "tests/python/__init__.py"
-      - "tests/python/utils/**"
-      - "tests/__init__.py"
-      - "pytest.ini"
-      - "build.sh"
-      - "setup.py"
-      - "config.ini"
-      - "include/**/*.h"
-      - "include/**/*.hpp"
-      - "cmake/**"
-      - "scripts/npu_ci_install_dependency.sh"
-      - "scripts/prepare_kernel_tests.sh"
-      - "scripts/third_party_ci_cache.py"
-      - "third_party/__init__.py"
-      - "third_party/opapi.py"
-      - "third_party/profiles/**"
-      - "third_party/*/build.py"
-      - "third_party/cann_recipes_infer/**"
-      - "third_party/ops_transformer/**"
-      - "scripts/run_kernel_tests.sh"
-      - "scripts/install_tilelang.sh"
-      - "scripts/smoke_test_tilelang_add.py"
-      - "third_party/pto-isa"
-      - "third_party/pto-isa/**"
-      - "third_party/catlass"
-      - "third_party/catlass/**"
-      - ".gitmodules"
-      - ".github/workflows/pr-test-kernels.yml"
-      - ".github/workflows/pr-test-kernel-group.yml"
-      - ".github/workflows/pr-build-kernel-wheel.yml"
-      - ".github/scripts/third_party_cache_bundle.py"
-      - ".github/scripts/third_party_cache_workflow.py"
-      - ".github/scripts/third_party_activation.py"
-      - ".github/actions/publish-cache-entry/action.yml"
-      - ".github/actions/restore-third-party/action.yml"
   workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number to test (set by /run_test; leave empty for a full manual run)"
+        required: false
+        type: string
+        default: ''
+      pr_head_sha:
+        description: "PR head commit SHA to test"
+        required: false
+        type: string
+        default: ''
+      pr_base_sha:
+        description: "PR base commit SHA used for change detection"
+        required: false
+        type: string
+        default: ''
+      pr_is_fork:
+        description: "Whether the PR head comes from a fork ('true'/'false')"
+        required: false
+        type: string
+        default: 'false'
 
 concurrency:
-  group: pr-test-kernels-${{ github.ref }}
+  group: pr-test-kernels-${{ inputs.pr_number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   get-changed-files:
-    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     outputs:
       has_tests: ${{ steps.select.outputs.has_tests }}
@@ -86,12 +61,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ inputs.pr_head_sha || github.sha }}
       - name: Select test groups
         id: select
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          BASE_SHA: ${{ inputs.pr_base_sha }}
+          HEAD_SHA: ${{ inputs.pr_head_sha }}
         run: |
           python3 - <<'PY'
           import os
@@ -129,18 +105,87 @@ jobs:
               if any(path.is_file() for path in Path(directory).rglob("test_*.py"))
           }
 
+          # Paths that used to gate the workflow when it ran on pull_request.
+          # workflow_dispatch has no `paths` filter, so the same whitelist is
+          # enforced here: a PR that only touches other paths runs no tests.
+          exact_trigger_paths = {
+              "tests/python/conftest.py",
+              "tests/python/__init__.py",
+              "tests/__init__.py",
+              "pytest.ini",
+              "build.sh",
+              "setup.py",
+              "config.ini",
+              "scripts/npu_ci_install_dependency.sh",
+              "scripts/prepare_kernel_tests.sh",
+              "scripts/third_party_ci_cache.py",
+              "scripts/run_kernel_tests.sh",
+              "scripts/install_tilelang.sh",
+              "scripts/smoke_test_tilelang_add.py",
+              "third_party/__init__.py",
+              "third_party/opapi.py",
+              "third_party/pto-isa",
+              "third_party/catlass",
+              ".gitmodules",
+              ".github/workflows/pr-test-kernels.yml",
+              ".github/workflows/pr-test-kernel-group.yml",
+              ".github/workflows/pr-build-kernel-wheel.yml",
+              ".github/scripts/third_party_cache_bundle.py",
+              ".github/scripts/third_party_cache_workflow.py",
+              ".github/scripts/third_party_activation.py",
+              ".github/actions/publish-cache-entry/action.yml",
+              ".github/actions/restore-third-party/action.yml",
+          }
+          trigger_prefixes = (
+              "python/sgl_kernel_npu/",
+              "tests/python/operators/",
+              "tests/python/framework/",
+              "tests/python/utils/",
+              "cmake/",
+              "third_party/profiles/",
+              "third_party/cann_recipes_infer/",
+              "third_party/ops_transformer/",
+              "third_party/pto-isa/",
+              "third_party/catlass/",
+          )
+
+          def matches_trigger(path):
+              # Original paths: "csrc/**" with "!csrc/deepep/**".
+              if path.startswith("csrc/"):
+                  return not path.startswith("csrc/deepep/")
+              if path in exact_trigger_paths or path.startswith(trigger_prefixes):
+                  return True
+              if path.startswith(("include/",)) and path.endswith((".h", ".hpp")):
+                  return True
+              return (
+                  path.startswith("third_party/")
+                  and path.count("/") == 2
+                  and path.endswith("/build.py")
+              )
+
           selected = set()
-          if os.environ["EVENT_NAME"] == "workflow_dispatch":
+          pr_number = os.environ["PR_NUMBER"].strip()
+          if not pr_number:
+              # Manual workflow_dispatch without PR inputs runs the full suite.
               selected = active
           else:
-              revision = os.environ["BASE_SHA"] + "..." + os.environ["HEAD_SHA"]
-              changed = subprocess.check_output(
-                  ["git", "diff", "--name-only", "--no-renames", "-z", revision, "--"]
-              )
-              for raw_path in changed.split(b"\0"):
-                  if not raw_path:
-                      continue
-                  path = os.fsdecode(raw_path)
+              base_sha = os.environ["BASE_SHA"].strip()
+              head_sha = os.environ["HEAD_SHA"].strip()
+              if not base_sha or not head_sha:
+                  raise SystemExit(
+                      "pr_number requires both pr_base_sha and pr_head_sha"
+                  )
+              revision = base_sha + "..." + head_sha
+              changed = [
+                  os.fsdecode(raw_path)
+                  for raw_path in subprocess.check_output(
+                      ["git", "diff", "--name-only", "--no-renames", "-z", revision, "--"]
+                  ).split(b"\0")
+                  if raw_path
+              ]
+              if not any(matches_trigger(path) for path in changed):
+                  changed = []
+              for path in changed:
                   # CPU tests in a mixed PR must not expand its device test selection.
                   if path.startswith((
                       "csrc/deepep/",
@@ -186,6 +231,9 @@ jobs:
     with:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
+      is_pull_request: ${{ inputs.pr_number != '' }}
+      is_fork: ${{ inputs.pr_is_fork == 'true' }}
 
   test-attention-ops:
     needs: [get-changed-files, build-kernel-wheel]
@@ -200,6 +248,7 @@ jobs:
       group: attention
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
       skip_tests: |
         9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
@@ -218,6 +267,7 @@ jobs:
       group: batch_invariant
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-elementwise-ops:
@@ -233,6 +283,7 @@ jobs:
       group: elementwise
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-examples-ops:
@@ -248,6 +299,7 @@ jobs:
       group: examples
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-hyper-conn-ops:
@@ -263,6 +315,7 @@ jobs:
       group: hyper_conn
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-indexer-ops:
@@ -278,6 +331,7 @@ jobs:
       group: indexer
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-lora-ops:
@@ -293,6 +347,7 @@ jobs:
       group: lora
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
       skip_tests: |
         9.3.0|950|tests/python/operators/lora/test_sgemmc_expand.py   # AICore 507015 on arch35 (known issue, see #1151)
@@ -311,6 +366,7 @@ jobs:
       group: mem_cache
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-multimodal-ops:
@@ -326,6 +382,7 @@ jobs:
       group: multimodal
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-norm-ops:
@@ -341,6 +398,7 @@ jobs:
       group: norm
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-quant-ops:
@@ -356,6 +414,7 @@ jobs:
       group: quant
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-rope-ops:
@@ -371,6 +430,7 @@ jobs:
       group: rope
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-sample-ops:
@@ -386,6 +446,7 @@ jobs:
       group: sample
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-sampler-ops:
@@ -401,6 +462,7 @@ jobs:
       group: sampler
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-operator-framework-ops:
@@ -416,6 +478,7 @@ jobs:
       group: operator_framework
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-testing-framework-ops:
@@ -431,6 +494,7 @@ jobs:
       group: testing_framework
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-activation-ops:
@@ -446,6 +510,7 @@ jobs:
       group: activation
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-diffusion-ops:
@@ -461,6 +526,7 @@ jobs:
       group: diffusion
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-data_move-ops:
@@ -476,6 +542,7 @@ jobs:
       group: data_move
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-embedding-ops:
@@ -491,6 +558,7 @@ jobs:
       group: embedding
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-matmul-ops:
@@ -506,6 +574,7 @@ jobs:
       group: matmul
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-speculative-ops:
@@ -521,6 +590,7 @@ jobs:
       group: speculative
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-mamba-ops:
@@ -536,6 +606,7 @@ jobs:
       group: mamba
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   test-moe-ops:
@@ -551,6 +622,7 @@ jobs:
       group: moe
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
+      ref: ${{ inputs.pr_head_sha || github.sha }}
       timeout_minutes: 240
 
   finish:
