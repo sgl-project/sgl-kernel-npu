@@ -149,15 +149,18 @@ private:
     static constexpr bool PAGE_ATTENTION = SFAT::pageAttention;
     static constexpr int TEMPLATE_MODE = SFAT::templateMode;
     static constexpr bool FLASH_DECODE = SFAT::flashDecode;
+    static constexpr bool HAS_ROPE = SFAT::hasRope;
     static constexpr SFA_LAYOUT LAYOUT_T = SFAT::layout;
     static constexpr SFA_LAYOUT KV_LAYOUT_T = SFAT::kvLayout;
 
     static constexpr uint32_t M_SPLIT_SIZE = 128;      // m方向切分
     static constexpr uint32_t N_SPLIT_SIZE = 128;      // n方向切分
-    static constexpr uint32_t N_WORKSPACE_SIZE = 512;  // n方向切分
+    static constexpr uint32_t N_WORKSPACE_SIZE = 544;  // n方向切分 (512 + 32 tail-absorb)
 
-    static constexpr uint32_t L1_BLOCK_SIZE = (64 * (512 + 64) * sizeof(Q_T));
-    static constexpr uint32_t L1_BLOCK_OFFSET = 64 * (512 + 64);  // 72K的元素个数
+    static constexpr uint32_t kKvMergeHeadStride = HAS_ROPE ? 576U : 512U;
+    static constexpr uint32_t L1_BLOCK_SIZE = (64 * kKvMergeHeadStride * sizeof(Q_T));
+    static constexpr uint32_t L1_BLOCK_OFFSET = 64 * kKvMergeHeadStride;  // 72K or 64K elements
+    static constexpr uint32_t QRES_EVENT = EVENT_ID0;
 
     static constexpr uint32_t L0A_PP_SIZE = (32 * 1024);
     static constexpr uint32_t L0B_PP_SIZE = (32 * 1024);
@@ -190,6 +193,9 @@ private:
     uint32_t kvL1BufIter = -1;
     uint32_t abL0BufIter = 0;
     uint32_t cL0BufIter = 0;
+    bool useQRes_ = false;
+    bool qResLoaded_ = false;
+    uint32_t qpL1SlotOffset_ = L1_BLOCK_OFFSET;
 
     // mm1
     GlobalTensor<Q_T> queryGm;
@@ -211,12 +217,14 @@ private:
 
     TBuf<TPosition::A1> bufQPL1;
     TBuf<TPosition::A1> bufKVL1;
+    TBuf<TPosition::A1> bufQResL1;
     TBuf<TPosition::A2> tmpBufL0A;
     TBuf<TPosition::B2> tmpBufL0B;
     TBuf<TPosition::CO1> tmpBufL0C;
 
     LocalTensor<Q_T> l1QPTensor;
     LocalTensor<Q_T> l1KVTensor;
+    LocalTensor<Q_T> l1QResTensor;
     LocalTensor<KV_T> aL0TensorPingPong;
     LocalTensor<KV_T> bL0TensorPingPong;
     LocalTensor<MM_OUT_T> cL0TensorPingPong;
@@ -305,10 +313,22 @@ __aicore__ inline void SFAMatmulService<SFAT>::InitPageAttentionInfo(const Globa
 template <typename SFAT>
 __aicore__ inline void SFAMatmulService<SFAT>::InitBuffers(TPipe *pipe)
 {
-    pipe->InitBuffer(bufQPL1, L1_BLOCK_SIZE * 4);  // (64K + 8K) * 4
-    l1QPTensor = bufQPL1.Get<Q_T>();
-    pipe->InitBuffer(bufKVL1, L1_BLOCK_SIZE * 3);  // (64K + 8K) * 3
-    l1KVTensor = bufKVL1.Get<KV_T>();
+    useQRes_ = (constInfo.mBaseSize <= 64);
+    if (useQRes_) {
+        qpL1SlotOffset_ = 64 * (HAS_ROPE ? 288U : 256U);
+        pipe->InitBuffer(bufQPL1, qpL1SlotOffset_ * sizeof(Q_T) * 4);
+        l1QPTensor = bufQPL1.Get<Q_T>();
+        pipe->InitBuffer(bufKVL1, L1_BLOCK_SIZE * 3);
+        l1KVTensor = bufKVL1.Get<KV_T>();
+        pipe->InitBuffer(bufQResL1, qpL1SlotOffset_ * sizeof(Q_T) * 2);
+        l1QResTensor = bufQResL1.Get<Q_T>();
+    } else {
+        qpL1SlotOffset_ = L1_BLOCK_OFFSET;
+        pipe->InitBuffer(bufQPL1, L1_BLOCK_SIZE * 4);  // (64K + 8K) * 4
+        l1QPTensor = bufQPL1.Get<Q_T>();
+        pipe->InitBuffer(bufKVL1, L1_BLOCK_SIZE * 3);  // (64K + 8K) * 3
+        l1KVTensor = bufKVL1.Get<KV_T>();
+    }
 
     // L0A
     pipe->InitBuffer(tmpBufL0A, L0A_PP_SIZE * 2);  // 64K
@@ -336,6 +356,9 @@ __aicore__ inline void SFAMatmulService<SFAT>::UpdateValue(GlobalTensor<KV_T> va
 template <typename SFAT>
 __aicore__ inline void SFAMatmulService<SFAT>::AllocEventID()
 {
+    if (useQRes_) {
+        SetFlag<HardEvent::MTE1_MTE2>(QRES_EVENT);
+    }
     SetFlag<HardEvent::MTE1_MTE2>(L1_EVENT0);
     SetFlag<HardEvent::MTE1_MTE2>(L1_EVENT1);
     SetFlag<HardEvent::MTE1_MTE2>(L1_EVENT2);
@@ -350,6 +373,9 @@ __aicore__ inline void SFAMatmulService<SFAT>::AllocEventID()
 template <typename SFAT>
 __aicore__ inline void SFAMatmulService<SFAT>::FreeEventID()
 {
+    if (useQRes_) {
+        WaitFlag<HardEvent::MTE1_MTE2>(QRES_EVENT);
+    }
     WaitFlag<HardEvent::MTE1_MTE2>(L1_EVENT0);
     WaitFlag<HardEvent::MTE1_MTE2>(L1_EVENT1);
     WaitFlag<HardEvent::MTE1_MTE2>(L1_EVENT2);
@@ -584,12 +610,12 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo &info, c
     uint32_t nL1SizeAlign = SFAAlign(N_SPLIT_SIZE, 16U);
     uint32_t nL1Loops = (nSize + N_SPLIT_SIZE - 1) / N_SPLIT_SIZE;
 
-    uint32_t kSize = 576;
-    uint32_t kL1Size = 288;
-    uint32_t kL1Loops = 2;  // 2 : 576/288, mla专用 这里不考虑d泛化
+    constexpr uint32_t kSize = HAS_ROPE ? 576U : 512U;
+    constexpr uint32_t kL1Size = HAS_ROPE ? 288U : 256U;
+    constexpr uint32_t kL1Loops = 2;  // 2 : 576/288 or 512/256
 
-    uint32_t kL0Size = 96;
-    uint32_t kL0Loops = (kL1Size + kL0Size - 1) / kL0Size;  // 288 / 96 = 3 kloops
+    constexpr uint32_t kL0Size = HAS_ROPE ? 96U : 128U;
+    constexpr uint32_t kL0Loops = (kL1Size + kL0Size - 1) / kL0Size;  // 288/96=3 or 256/128=2
 
     LocalTensor<KV_T> bL1Tensor;
     LocalTensor<KV_T> kRopeTensor;
@@ -597,10 +623,15 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo &info, c
     // ka表示左矩阵4buf选择哪一块buf, kb表示右矩阵3buf选择哪一块buf
     uint32_t ka = 0, kb = 0;
 
-    uint32_t curTopKIdx = info.curTopKIdx;
-    uint64_t curOffsetInSparseBlock = info.curOffsetInSparseBlock;  // sparse Block块内偏移
+    uint32_t curTopKIdx = 0;
+    uint64_t curOffsetInSparseBlock = 0;
     uint32_t copyRowCnt = 0;
-    int64_t idInTopK = topKGm.GetValue(info.topKBaseOffset + curTopKIdx);
+    int64_t idInTopK = 0;
+    if constexpr (TEMPLATE_MODE != V_TEMPLATE) {
+        curTopKIdx = info.curTopKIdx;
+        curOffsetInSparseBlock = info.curOffsetInSparseBlock;  // sparse Block块内偏移
+        idInTopK = topKGm.GetValue(info.topKBaseOffset + curTopKIdx);
+    }
 
     uint32_t curTopKIdxTmp = 0;
     uint64_t curOffsetInSparseBlockTmp = 0;
@@ -634,49 +665,65 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo &info, c
             copyRowCnt = copyRowCntTmp;
             idInTopK = idInTopKTmp;
             if constexpr (TEMPLATE_MODE == V_TEMPLATE) {
-                if (kL1 == 0) {
-                    Nd2NzParams nd2nzPara;
-                    nd2nzPara.ndNum = 1;
-                    nd2nzPara.nValue = nL1Size;                 // 行数
-                    nd2nzPara.dValue = constInfo.headDim >> 1;  // constInfo.headDim;
-                    nd2nzPara.srcDValue = constInfo.headDim;
-                    nd2nzPara.dstNzC0Stride = nL1SizeAlign;
-                    nd2nzPara.dstNzNStride = 1;
-                    nd2nzPara.srcNdMatrixStride = 0;
-                    nd2nzPara.dstNzMatrixStride = 0;
-                    DataCopy(
-                        bL1Tensor,
-                        kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kSize + nL1 * N_SPLIT_SIZE * constInfo.headDim],
-                        nd2nzPara);
-                    nd2nzPara.dValue = constInfo.headDimRope >> 1;
-                    nd2nzPara.srcDValue = constInfo.headDimRope;
-                    DataCopy(
-                        bL1Tensor[nL1SizeAlign * (constInfo.headDim >> 1)],
-                        kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kSize + N_WORKSPACE_SIZE * constInfo.headDim +
-                                   nL1 * N_SPLIT_SIZE * constInfo.headDimRope],
-                        nd2nzPara);
+                if constexpr (HAS_ROPE) {
+                    if (kL1 == 0) {
+                        Nd2NzParams nd2nzPara;
+                        nd2nzPara.ndNum = 1;
+                        nd2nzPara.nValue = nL1Size;                 // 行数
+                        nd2nzPara.dValue = constInfo.headDim >> 1;  // constInfo.headDim;
+                        nd2nzPara.srcDValue = constInfo.headDim;
+                        nd2nzPara.dstNzC0Stride = nL1SizeAlign;
+                        nd2nzPara.dstNzNStride = 1;
+                        nd2nzPara.srcNdMatrixStride = 0;
+                        nd2nzPara.dstNzMatrixStride = 0;
+                        DataCopy(bL1Tensor,
+                                 kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kSize +
+                                            nL1 * N_SPLIT_SIZE * constInfo.headDim],
+                                 nd2nzPara);
+                        nd2nzPara.dValue = constInfo.headDimRope >> 1;
+                        nd2nzPara.srcDValue = constInfo.headDimRope;
+                        DataCopy(
+                            bL1Tensor[nL1SizeAlign * (constInfo.headDim >> 1)],
+                            kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kSize + N_WORKSPACE_SIZE * constInfo.headDim +
+                                       nL1 * N_SPLIT_SIZE * constInfo.headDimRope],
+                            nd2nzPara);
+                    } else {
+                        LocalTensor<Q_T> kTmpTensor = bL1Tensor[(constInfo.headDimRope >> 1) * nL1SizeAlign];
+                        Nd2NzParams nd2nzPara;
+                        nd2nzPara.ndNum = 1;
+                        nd2nzPara.nValue = nL1Size;                 // 行数
+                        nd2nzPara.dValue = constInfo.headDim >> 1;  // constInfo.headDim;
+                        nd2nzPara.srcDValue = constInfo.headDim;
+                        nd2nzPara.dstNzC0Stride = nL1SizeAlign;
+                        nd2nzPara.dstNzNStride = 1;
+                        nd2nzPara.srcNdMatrixStride = 0;
+                        nd2nzPara.dstNzMatrixStride = 0;
+                        DataCopy(kTmpTensor,
+                                 kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kSize + (constInfo.headDim >> 1) +
+                                            nL1 * N_SPLIT_SIZE * constInfo.headDim],
+                                 nd2nzPara);
+                        nd2nzPara.dValue = constInfo.headDimRope >> 1;
+                        nd2nzPara.srcDValue = constInfo.headDimRope;
+                        DataCopy(
+                            bL1Tensor,
+                            kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kSize + N_WORKSPACE_SIZE * constInfo.headDim +
+                                       (constInfo.headDimRope >> 1) + nL1 * N_SPLIT_SIZE * constInfo.headDimRope],
+                            nd2nzPara);
+                    }
                 } else {
-                    LocalTensor<Q_T> kTmpTensor = bL1Tensor[(constInfo.headDimRope >> 1) * nL1SizeAlign];
                     Nd2NzParams nd2nzPara;
                     nd2nzPara.ndNum = 1;
-                    nd2nzPara.nValue = nL1Size;                 // 行数
-                    nd2nzPara.dValue = constInfo.headDim >> 1;  // constInfo.headDim;
+                    nd2nzPara.nValue = nL1Size;
+                    nd2nzPara.dValue = constInfo.headDim >> 1;
                     nd2nzPara.srcDValue = constInfo.headDim;
                     nd2nzPara.dstNzC0Stride = nL1SizeAlign;
                     nd2nzPara.dstNzNStride = 1;
                     nd2nzPara.srcNdMatrixStride = 0;
                     nd2nzPara.dstNzMatrixStride = 0;
-                    DataCopy(kTmpTensor,
-                             kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kSize + (constInfo.headDim >> 1) +
+                    DataCopy(bL1Tensor,
+                             kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kSize + kL1 * (constInfo.headDim >> 1) +
                                         nL1 * N_SPLIT_SIZE * constInfo.headDim],
                              nd2nzPara);
-                    nd2nzPara.dValue = constInfo.headDimRope >> 1;
-                    nd2nzPara.srcDValue = constInfo.headDimRope;
-                    DataCopy(
-                        bL1Tensor,
-                        kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kSize + N_WORKSPACE_SIZE * constInfo.headDim +
-                                   (constInfo.headDimRope >> 1) + nL1 * N_SPLIT_SIZE * constInfo.headDimRope],
-                        nd2nzPara);
                 }
             } else {
                 while (copyFinishRowCnt < nL1Size) {
@@ -764,32 +811,67 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo &info, c
                     // 尾块重新计算size
                     mL1Size = mSize - (mL1Loops - 1) * M_SPLIT_SIZE;
                     mL1SizeAlign = SFAAlign(mL1Size, 16U);
-                    // mL1SizeAlign<128 kL1=0时需要偏移, 确保qRope能一半拷贝到当前tensor, 一半拷贝到下一个tensor
-                    aL1PaddingSize = (M_SPLIT_SIZE - mL1SizeAlign) * 288;
+                    if constexpr (HAS_ROPE) {
+                        // mL1SizeAlign<128 kL1=0时需要偏移, 确保qRope能一半拷贝到当前tensor, 一半拷贝到下一个tensor
+                        aL1PaddingSize = ((useQRes_ ? 64U : M_SPLIT_SIZE) - mL1SizeAlign) * 288U;
+                    }
                 }
 
-                // 左矩阵L1选择12块还是34块的index, 由m l1 index决定
-                // 左矩阵L1选择12块或34块的前一块还是后一块, 由k l1 index决定
-                uint32_t mIdx = qpL1BufIter + mL1;
-                ka = GetQPL1RealIdx(mIdx, kL1);
-                LocalTensor<Q_T> aL1Tensor =
-                    l1QPTensor[ka * L1_BLOCK_OFFSET + (1 - kL1) * aL1PaddingSize];  // kL1=0时需要偏移
-                if (nL1 == 0) {                                                     // mL1=0, mL1=1两次
-                    if (kL1 == 0) {
-                        WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka]);
-                        WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka + 1]);
-                        CopyInMm1AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, 256, 0);
-                        // 由于L1里面是NZ, 这里q rope的偏移为整块q nope切k的后大小, 256为headDim的一半
-                        LocalTensor<Q_T> qRopeTensor = aL1Tensor[mL1SizeAlign * 256];
-                        CopyInMm1ARopeToL1(qRopeTensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size);
-                    } else {
-                        // 32为rope headDim的一半
-                        LocalTensor<Q_T> qTmpTensor = aL1Tensor[mL1SizeAlign * 32];
-                        CopyInMm1AToL1(qTmpTensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, 256,
-                                       256);
+                LocalTensor<Q_T> aL1Tensor;
+                if (useQRes_) {
+                    aL1Tensor = l1QResTensor[kL1 * qpL1SlotOffset_ + (1 - kL1) * aL1PaddingSize];
+                    if (info.isFirstSInnerLoop && nL1 == 0) {
+                        if (kL1 == 0) {
+                            WaitFlag<HardEvent::MTE1_MTE2>(QRES_EVENT);
+                            qResLoaded_ = true;
+                            CopyInMm1AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM, mL1Size, 256, 0);
+                            if constexpr (HAS_ROPE) {
+                                LocalTensor<Q_T> qRopeTensor = aL1Tensor[mL1SizeAlign * 256];
+                                CopyInMm1ARopeToL1(qRopeTensor, info, mSplitInfo.nBufferStartM, mL1Size);
+                            }
+                        } else {
+                            if constexpr (HAS_ROPE) {
+                                LocalTensor<Q_T> qTmpTensor = aL1Tensor[mL1SizeAlign * 32];
+                                CopyInMm1AToL1(qTmpTensor, info, mSplitInfo.nBufferStartM, mL1Size, 256, 256);
+                            } else {
+                                CopyInMm1AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM, mL1Size, 256, 256);
+                            }
+                        }
+                        SetFlag<HardEvent::MTE2_MTE1>(QRES_EVENT);
+                        WaitFlag<HardEvent::MTE2_MTE1>(QRES_EVENT);
                     }
-                    SetFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
-                    WaitFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
+                } else {
+                    // 左矩阵L1选择12块还是34块的index, 由m l1 index决定
+                    // 左矩阵L1选择12块或34块的前一块还是后一块, 由k l1 index决定
+                    uint32_t mIdx = qpL1BufIter + mL1;
+                    ka = GetQPL1RealIdx(mIdx, kL1);
+                    aL1Tensor = l1QPTensor[ka * L1_BLOCK_OFFSET + (1 - kL1) * aL1PaddingSize];  // kL1=0时需要偏移
+                    if (nL1 == 0) {                                                             // mL1=0, mL1=1两次
+                        if (kL1 == 0) {
+                            WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka]);
+                            WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka + 1]);
+                            CopyInMm1AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, 256,
+                                           0);
+                            if constexpr (HAS_ROPE) {
+                                // 由于L1里面是NZ, 这里q rope的偏移为整块q nope切k的后大小, 256为headDim的一半
+                                LocalTensor<Q_T> qRopeTensor = aL1Tensor[mL1SizeAlign * 256];
+                                CopyInMm1ARopeToL1(qRopeTensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE,
+                                                   mL1Size);
+                            }
+                        } else {
+                            if constexpr (HAS_ROPE) {
+                                // 32为rope headDim的一半
+                                LocalTensor<Q_T> qTmpTensor = aL1Tensor[mL1SizeAlign * 32];
+                                CopyInMm1AToL1(qTmpTensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size,
+                                               256, 256);
+                            } else {
+                                CopyInMm1AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size,
+                                               256, 256);
+                            }
+                        }
+                        SetFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
+                        WaitFlag<HardEvent::MTE2_MTE1>(mte21QPIds[ka]);
+                    }
                 }
 
                 // 使用unitflag同步
@@ -823,8 +905,15 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo &info, c
                     abL0BufIter++;
                 }
 
-                if (nL1 == (nL1Loops - 1)) {
-                    SetFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka]);  // 反向同步, 表示L1中的A已经被mte1消费完
+                if (useQRes_) {
+                    if (info.isLastS2Loop && nL1 == (nL1Loops - 1) && kL1 == 1 && qResLoaded_) {
+                        SetFlag<HardEvent::MTE1_MTE2>(QRES_EVENT);
+                        qResLoaded_ = false;
+                    }
+                } else {
+                    if (nL1 == (nL1Loops - 1)) {
+                        SetFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka]);  // 反向同步, 表示L1中的A已经被mte1消费完
+                    }
                 }
 
                 if (kL1 == 1) {  // 最后一轮kL1循环
@@ -853,7 +942,14 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo &info, c
             cL0BufIter++;
         }
     }
-    qpL1BufIter += mL1Loops;
+    if (useQRes_) {
+        if (info.isLastS2Loop && qResLoaded_) {
+            SetFlag<HardEvent::MTE1_MTE2>(QRES_EVENT);
+            qResLoaded_ = false;
+        }
+    } else {
+        qpL1BufIter += mL1Loops;
+    }
 }
 
 template <typename SFAT>
@@ -894,10 +990,15 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm2(const RunInfo &info, c
         kL1Size = 256;
         kL1SizeAlign = SFAAlign(kL1Size, 16U);
 
-        uint32_t curTopKIdx = info.curTopKIdx;
-        uint64_t curOffsetInSparseBlock = info.curOffsetInSparseBlock;
+        uint32_t curTopKIdx = 0;
+        uint64_t curOffsetInSparseBlock = 0;
         uint32_t copyRowCnt = 0;
-        int64_t idInTopK = topKGm.GetValue(info.topKBaseOffset + curTopKIdx);
+        int64_t idInTopK = 0;
+        if constexpr (TEMPLATE_MODE != V_TEMPLATE) {
+            curTopKIdx = info.curTopKIdx;
+            curOffsetInSparseBlock = info.curOffsetInSparseBlock;
+            idInTopK = topKGm.GetValue(info.topKBaseOffset + curTopKIdx);
+        }
 
         for (uint32_t k1 = 0; k1 < kL1Loops; k1++) {  // k切L1, 这里套了一层l0来操作
             if (k1 == (kL1Loops - 1)) {
@@ -909,7 +1010,7 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm2(const RunInfo &info, c
             uint32_t kb = kvL1BufIter % 3;
             WaitFlag<HardEvent::MTE1_MTE2>(mte21KVIds[kb]);
             bL1Tensor = l1KVTensor[kb * L1_BLOCK_OFFSET];
-            uint32_t kOffset = k1 * kL0Loops;
+            uint32_t kOffset = k1 * 2U;
             kL0Size = 128;
             // 此处必须先初始化kL0Size, 再求kL0Loops, 否则由于循环会改变kL0Size大小, 导致kL0Loops错误
             kL0Loops = (kL1Size + kL0Size - 1) / kL0Size;
@@ -934,8 +1035,8 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm2(const RunInfo &info, c
                     nd2nzPara.srcNdMatrixStride = 0;
                     nd2nzPara.dstNzMatrixStride = 0;
                     DataCopy(bL1Tensor[(kL1 - kOffset) * 128 * N_SPLIT_SIZE],
-                             kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * 576 + kL1 * 128 * constInfo.headDim +
-                                        nL1 * N_SPLIT_SIZE],
+                             kvMergeGm_[info.loop % 4 * N_WORKSPACE_SIZE * kKvMergeHeadStride +
+                                        kL1 * 128 * constInfo.headDim + nL1 * N_SPLIT_SIZE],
                              nd2nzPara);
                 } else {
                     while (copyFinishRowCnt < kL0Size) {
@@ -995,7 +1096,7 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm2(const RunInfo &info, c
 
                 uint32_t mIdx = mBaseIdx + mL1;
                 ka = GetQPL1RealIdx(mIdx, k1);
-                LocalTensor<KV_T> aL1Tensor = l1QPTensor[ka * L1_BLOCK_OFFSET];
+                LocalTensor<KV_T> aL1Tensor = l1QPTensor[ka * qpL1SlotOffset_];
                 if (nL1 == 0) {
                     WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[ka]);
                     CopyInMm2AToL1(aL1Tensor, info, mSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, kL1Size,
@@ -1128,7 +1229,14 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm2(const RunInfo &info, c
             cL0BufIter++;
         }
     }
-    qpL1BufIter += mL1Loops;
+    if (useQRes_) {
+        if (info.isLastS2Loop && qResLoaded_) {
+            SetFlag<HardEvent::MTE1_MTE2>(QRES_EVENT);
+            qResLoaded_ = false;
+        }
+    } else {
+        qpL1BufIter += mL1Loops;
+    }
 }
 
 #endif  // SPARSE_FLASH_ATTENTION_SERVICE_CUBE_MLA_H

@@ -254,7 +254,11 @@ void SFAMlaTiling::CalcUbBmm()
         cubeMSize = maxMSize;
     }
     // Kernel writes 16-element aligned tiles, so tiling reserves the same size.
-    mmResUbSize_ = sInnerSizeAlign_ * Align(cubeMSize, 16U);
+    uint32_t sInnerReserve = sInnerSizeAlign_;
+    if (!sfaInfo_->isA5 && perfMode_ == SFAPerfMode::V_TEMPLATE_MODE && sfaInfo_->gSize <= 64U && sInnerSize_ == 512U) {
+        sInnerReserve = 544U;  // Reserve up to 512+32 aligned tail-absorbed last s2 chunk
+    }
+    mmResUbSize_ = sInnerReserve * Align(cubeMSize, 16U);
     bmm2ResUbSize_ = headDimAlign_ * Align(cubeMSize, 16U);
 
     qPreSizeMla_ = sfaInfo_->gSize * (headDimAlign_ + 64U) * sfaInfo_->s1Size;
@@ -429,9 +433,8 @@ void SFAMlaTiling::GetWorkspaceSize()
         workspaceSize_ += preLoadNum * mBaseSize_ * actCoreNum * nUpdateElemSize;
         workspaceSize_ += preLoadNum * mBaseSize_ * actCoreNum * softmaxSumElemSize;
         // topk BlkSize == 1场景, 需要额外空间缓存离散聚合的值
-        //              bufNum  s2Base   D   dRope  sizeOf(half)
-        // 4:bufNum  512:s2Base  512:D  64:dRope  2:sizeOf(half)
-        workspaceSize_ += 4 * 512 * (512 + 64) * 2 * actCoreNum;
+        //              bufNum  s2Base(544 for tail-absorb)  D   dRope  sizeOf(half)
+        workspaceSize_ += 4 * 544 * (512 + 64) * 2 * actCoreNum;
         // 缓存有效mte2 size的长度 份数  512B对齐的长度  sizeof(int32_t)   aiv核数
         workspaceSize_ +=
             4 * 128 * 4 * (2 * actCoreNum);  // cache MTE2 size: 128 entries, 512-byte alignment, two AIV cores
