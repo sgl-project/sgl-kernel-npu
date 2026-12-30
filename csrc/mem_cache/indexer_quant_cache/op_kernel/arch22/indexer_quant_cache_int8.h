@@ -5,7 +5,7 @@
 #pragma once
 #include "../indexer_quant_cache_packed_tiling.h"
 
-namespace iq8a3 {
+namespace indexer_cache::arch22 {
 using namespace AscendC;
 constexpr uint32_t D = 128, PAGE = indexer_cache::kPageSize, BYTES = 16640;
 constexpr uint32_t TILE = indexer_cache::kInt8Tile, GROUP = indexer_cache::kInt8Group, SROW = 16;
@@ -67,8 +67,8 @@ __aicore__ inline void Quant(LocalTensor<bfloat16_t> x, LocalTensor<int8_t> k, L
     Cast(k,halves,RoundMode::CAST_TRUNC,len);
 }
 
-__aicore__ inline void IndexerInt8(GM_ADDR input, GM_ADDR mapping, GM_ADDR dst,
-                                       uint32_t size,uint32_t pages,uint32_t tile) {
+__aicore__ inline void IndexerQuantCacheInt8(GM_ADDR input, GM_ADDR mapping, GM_ADDR dst,
+                                            uint32_t size, uint32_t pages, uint32_t tile) {
     TPipe pipe;
     TBuf<TPosition::VECCALC> storage;
     constexpr uint32_t ID = K;
@@ -123,4 +123,4 @@ __aicore__ inline void IndexerInt8(GM_ADDR input, GM_ADDR mapping, GM_ADDR dst,
         if(size-base>step) PipeBarrier<PIPE_ALL>();
     }
 }
-} // namespace iq8a3
+} // namespace indexer_cache::arch22

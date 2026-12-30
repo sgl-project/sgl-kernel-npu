@@ -4,7 +4,7 @@
 #pragma once
 #include "../indexer_quant_cache_packed_tiling.h"
 
-namespace iq8 {
+namespace indexer_cache::arch35 {
 using namespace AscendC;
 constexpr uint32_t DIM = 128;
 constexpr uint32_t PAGE = indexer_cache::kPageSize;
@@ -173,4 +173,4 @@ __aicore__ inline void IndexerQuantCacheFp8(GM_ADDR input, GM_ADDR mapping, GM_A
     }
     SetCtrlSpr<60, 60>(original);
 }
-}  // namespace iq8
+}  // namespace indexer_cache::arch35

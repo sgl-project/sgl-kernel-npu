@@ -15,8 +15,8 @@ extern "C" __global__ __aicore__ void sgl_indexer_quant_cache_packed(
     REGISTER_TILING_DEFAULT(optiling::IndexerQuantCachePackedTilingData);
     GET_TILING_DATA(data, tiling);
 #if (__CCE_AICORE__ == 310)
-    iq8::IndexerQuantCacheFp8(x, slots, cacheRef, data.tokens, data.pages, data.rows);
+    indexer_cache::arch35::IndexerQuantCacheFp8(x, slots, cacheRef, data.tokens, data.pages, data.rows);
 #else
-    iq8a3::IndexerInt8(x, slots, cacheRef, data.tokens, data.pages, data.rows);
+    indexer_cache::arch22::IndexerQuantCacheInt8(x, slots, cacheRef, data.tokens, data.pages, data.rows);
 #endif
 }
