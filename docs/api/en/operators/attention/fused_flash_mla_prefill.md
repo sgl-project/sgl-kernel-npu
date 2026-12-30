@@ -47,7 +47,9 @@ Tensor inputs must be on the same device. Use finite values for Q and KV.
 
 ## flash_mla
 
-Requires the Ascend build of [FlashMLA](https://github.com/deepseek-ai/FlashMLA/tree/98cea9223f942d0dac14e19a7151da860207d169) with the fused prefill entry on a full 32-core Ascend 950. It is loaded on the first call. The operator allocates both outputs and reads its inputs.
+On first use, this implementation loads `flash_mla.fused_norm_rope_attn_rope_cast.prefill` from the external FlashMLA package. The operator reads its inputs and allocates both outputs.
+
+For CANN 9.3.0 P250, download and install `flash_mla` version `1.0.0+d2b6d3f` from the [1229-kernel-ci wheels directory](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/1229-kernel-ci/wheels). This wheel was built from [FlashMLA commit `d2b6d3f`](https://github.com/vstone-w/FlashMLA/commit/d2b6d3f56a2d1ce2749945600aba1a618bedfe02). Select the `aarch64` or `x86_64` subdirectory for the host CPU. Both 28-core and 32-core Ascend 950 devices use the same wheel for a given host architecture.
 
 ## torch_native
 
