@@ -3,7 +3,7 @@
   "_comment": "Mainline operators, including the bundled MegaMoE, and the A3 pool_key_indexer snapshot share this pinned commit and internal package. DSV4 bindings not supplied by this profile are built by ops_transformer_dsv4.json.",
   "ops": {
     "arch22": ["lightning_indexer_v2", "lightning_indexer_v2_metadata", "sparse_lightning_indexer", "sparse_flash_mla", "sparse_flash_mla_metadata", "mhc_pre_sinkhorn", "mhc_post", "pool_key_indexer", "generic_block_sparse_attention", "generic_block_sparse_attention_metadata", "sgl_mega_moe"],
-    "arch35": ["flash_mla", "flash_mla_metadata", "mhc_pre_sinkhorn", "mhc_post", "generic_block_sparse_attention", "generic_block_sparse_attention_metadata", "lightning_indexer_v2", "lightning_indexer_v2_metadata", "sgl_mega_moe"]
+    "arch35": ["flash_mla", "flash_mla_metadata", "quant_sparse_flash_mla", "quant_sparse_flash_mla_metadata", "mhc_pre_sinkhorn", "mhc_post", "generic_block_sparse_attention", "generic_block_sparse_attention_metadata", "lightning_indexer_v2", "lightning_indexer_v2_metadata", "sgl_mega_moe"]
   },
   "repository": "https://gitcode.com/cann/ops-transformer.git",
   "commit": "e833181cec603620c2b167ce05e842e9cadf85b3",

@@ -12,6 +12,9 @@ outputs:
   environment:
     description: Fingerprint of the installed build dependencies
     value: ${{ steps.identity.outputs.id }}
+  legacy_artifact:
+    description: True when the selected artifact needs a split-artifact migration
+    value: ${{ steps.previous.outputs.legacy_artifact || 'false' }}
 runs:
   using: composite
   steps:

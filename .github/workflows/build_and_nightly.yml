@@ -45,10 +45,11 @@ jobs:
       image: quay.io/huangxiaojun/cann:${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-ubuntu22.04-py3.12-nightly
     env:
       CACHE_PROFILE: release
-      # ARM64 arch 3510 keeps the previous schedule even on a partial cache hit.
+      # Keep ARM64 builds at -j16, matching build_and_release.yml. ARM64/A3
+      # keeps native overlap with one third-party unit; ARM64/950 stays serial.
       BUILD_JOBS: >-
         ${{ (vars.KERNEL_RELEASE_SERIAL == 'true' ||
-            (matrix.arch == 'aarch64' && matrix.npu_hardware == '950')) && '16' || '32' }}
+            matrix.arch == 'aarch64') && '16' || '32' }}
       ARCH_VERSION: ${{ matrix.npu_hardware == '950' && '3510' || '2201' }}
       EXPECTED_HOST: ${{ matrix.arch }}
       CANN_VERSION: ${{ matrix.cann_version }}
@@ -72,7 +73,11 @@ jobs:
       - name: Build SGL-Kernel-NPU for ${{ matrix.npu_hardware }}
         run: |
           options=()
-          if [[ "$BUILD_JOBS" == 32 ]]; then
+          if [[ "${{ vars.KERNEL_RELEASE_SERIAL }}" != "true" &&
+                "${{ matrix.arch }}" == "aarch64" &&
+                "${{ matrix.npu_hardware }}" == "a3" ]]; then
+            options=(--overlap-native)
+          elif [[ "$BUILD_JOBS" == 32 ]]; then
             options=(--third-party-workers 2 --overlap-native)
           fi
           echo "Kernel build: --jobs $BUILD_JOBS ${options[*]}"
@@ -114,8 +119,8 @@ jobs:
       - name: Upload packages to OBS
         if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
         env:
-          OBS_ACCESS_KEY: ${{ secrets.OBS_ACCESS_KEY_ID }}
-          OBS_SECRET_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+          OBS_ACCESS_KEY: ${{ secrets.OBS_ACCESS_KEY_ID_NIGHTLY }}
+          OBS_SECRET_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY_NIGHTLY }}
         run: |
           obsutil config -i=${OBS_ACCESS_KEY} -k=${OBS_SECRET_KEY} -e=obs.cn-southwest-2.myhuaweicloud.com
           obsutil cp output/*.zip "obs://sglang-npu/kernel-npu/$(date +%Y%m%d)/" -f
