@@ -62,10 +62,17 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Restore verified third-party units
+        # 随 build context 进 worker，setup.py 跳过已验证的第三方构建单元（最贵部分）
+        if: github.event_name == 'release' && vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true'
+        uses: ./.github/actions/restore-third-party
+        continue-on-error: true
+
       - name: Build wheels via buildkitd
         # job pod postStart 已建好名为 buildkitd 的 buildx remote builder，
         # 本 action 把 Dockerfile 交给 buildkitd worker 执行；
         # push: false + type=local 把 worker 上的 wheel 拉回 job 容器 ./output。
+        # cache-from/to 走 SWR registry buildcache（同 triton 口径），按 matrix 维度隔离。
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -75,6 +82,8 @@ jobs:
           # 本地导出不需要 provenance attestation；不设会默认加 mode=max，浪费构建时间
           provenance: false
           outputs: type=local,dest=./output
+          cache-from: type=registry,ref=swr.cn-southwest-2.myhuaweicloud.com/modelfoundry/sgl-kernel-npu-buildcache:${{ matrix.arch }}-${{ matrix.cann_version }}-${{ matrix.npu_hardware }}
+          cache-to: type=registry,ref=swr.cn-southwest-2.myhuaweicloud.com/modelfoundry/sgl-kernel-npu-buildcache:${{ matrix.arch }}-${{ matrix.cann_version }}-${{ matrix.npu_hardware }},mode=max
           build-args: |
             BASE_IMAGE=${{ env.BASE_IMAGE }}
             CANN_VERSION=${{ matrix.cann_version }}

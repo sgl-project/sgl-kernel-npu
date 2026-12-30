@@ -5,6 +5,9 @@
 # 把本文件交给 buildkitd 执行（job pod postStart 已配好 buildx remote builder）。
 # 最后用 scratch 收尾 stage 只导出 wheel，避免 type=local 把整个 CANN rootfs
 # 拉回 job 容器。
+#
+# 缓存：依赖安装层与源码隔离（先只拷 install 脚本、后拷全仓），配合 workflow
+# 的 cache-from/to（type=registry），kernel 源码变更时 apt/pip/torch 层仍可命中。
 
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE} AS build
@@ -14,10 +17,13 @@ ARG ARCH_VERSION
 ARG BUILD_JOBS
 
 WORKDIR /app
-COPY . /app
 
-# 等价原 workflow 的 "Install dependency" 步骤
+# 等价原 workflow 的 "Install dependency" 步骤（先拷脚本，隔离源码变更对缓存的影响）
+COPY scripts/npu_ci_install_dependency.sh /app/scripts/
 RUN bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
+
+# 全量源码（含 third_party 子模块与 restore-third-party 恢复的缓存单元）
+COPY . /app
 
 # 等价原 workflow 的 "Build SGL-Kernel-NPU" 步骤。
 # release_kernel.sh 以 login shell 载入 CANN 环境（与 job 容器行为一致）。
