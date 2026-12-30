@@ -71,6 +71,15 @@ discover_tests() {
     while IFS= read -r test_file; do
         [[ -n "$test_file" ]] || continue
         relative_path="${test_file#"$WORKSPACE"/}"
+        # build_framework holds CPU-only packaging/publish unit tests, covered by
+        # pr-test-build-framework.yml. Under the NPU daily run they inherit
+        # tests/python/framework/conftest.py, whose session fixture imports the
+        # installed sgl_kernel_npu wheel, so a module under test that mutates
+        # sys.path at import time breaks the whole daily job (#1341).
+        if [[ "$relative_path" == tests/python/framework/build_framework/* ]]; then
+            echo "[daily scope] Skipping $relative_path (CPU packaging tests run in pr-test-build-framework)"
+            continue
+        fi
         if should_skip "$relative_path"; then
             echo "[quarantine] Skipping $relative_path (CANN ${CANN_VERSION:-} ${NPU_HARDWARE:-})"
             continue
