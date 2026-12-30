@@ -142,6 +142,7 @@ def main(argv=None):
         profiles, index = collect_targets(profile_dir)
         updates = []
         skipped = []
+        selected = []
         seen = set()
         for name in args.profiles:
             candidates = index.get(name, [])
@@ -167,6 +168,7 @@ def main(argv=None):
             seen.add(target)
             path, position = target
             entry = target_entry(profiles, target)
+            selected.append((name, entry))
             where = "{}: profile '{}'".format(describe_target(path, position), name)
             if entry.get("ops_pr") is None:
                 skipped.append((name, path, position))
@@ -213,6 +215,16 @@ def main(argv=None):
             path.write_text(
                 json.dumps(profiles[path], indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
+            )
+    for name, entry in selected:
+        ops = entry.get("ops")
+        if not isinstance(ops, dict):
+            continue
+        for arch, selected_ops in ops.items():
+            print(
+                "{}.ops.{} = {}".format(
+                    name, arch, json.dumps(selected_ops, ensure_ascii=False)
+                )
             )
     return 0
 
