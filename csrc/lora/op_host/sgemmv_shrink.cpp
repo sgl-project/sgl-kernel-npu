@@ -88,7 +88,23 @@ HOST_API void sgemmv_shrink(at::Tensor &x, at::Tensor &weight, at::Tensor &lora_
                            batch_size, num_tokens_per_core, input_hidden_token, max_lora_rank, slices_count);
         return 0;
     });
-    cmd.Run();
+    // Same entry/failure logging contract as EXEC_OP_API_CMD.
+
+    SGL_LOG_DEBUG("launch kernel %s", "sgemmv_shrink");
+
+    try {
+        cmd.Run();
+
+    } catch (const std::exception &e) {
+        SGL_LOG_ERROR("kernel sgemmv_shrink launch failed: %s", e.what());
+
+        throw;
+
+    } catch (...) {
+        SGL_LOG_ERROR("kernel sgemmv_shrink launch failed with a non-standard exception");
+
+        throw;
+    }
     return;
 }
 

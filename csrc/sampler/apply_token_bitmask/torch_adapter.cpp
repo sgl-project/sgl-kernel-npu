@@ -2,6 +2,7 @@
 // Copyright (c) 2024, Huawei Technologies Co., Ltd. All rights reserved.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_apply_token_bit_mask.h"
 #include <torch/library.h>
 #include <c10/core/DeviceGuard.h>
@@ -117,7 +118,7 @@ at::Tensor apply_token_bitmask(at::Tensor logits, at::Tensor bitmask, c10::optio
         TORCH_CHECK(result == ACL_SUCCESS, "Bitmask ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglApplyTokenBitMask", launch);
+    EXEC_OP_API_CMD("aclnnSglApplyTokenBitMask", launch);
 
     // Copy results back
     auto result = needsPadding ? workingLogits.narrow(1, 0, vocabSize) : workingLogits;

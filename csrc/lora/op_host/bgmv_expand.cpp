@@ -85,7 +85,23 @@ HOST_API at::Tensor bgmv_expand(at::Tensor &x, at::Tensor &weight, at::Tensor &i
                          batch_size, num_tokens_per_core, lora_rank, slice_size, slice_offset, output_full_dim);
         return 0;
     });
-    cmd.Run();
+    // Same entry/failure logging contract as EXEC_OP_API_CMD.
+
+    SGL_LOG_DEBUG("launch kernel %s", "bgmv_expand");
+
+    try {
+        cmd.Run();
+
+    } catch (const std::exception &e) {
+        SGL_LOG_ERROR("kernel bgmv_expand launch failed: %s", e.what());
+
+        throw;
+
+    } catch (...) {
+        SGL_LOG_ERROR("kernel bgmv_expand launch failed with a non-standard exception");
+
+        throw;
+    }
     return y_out;
 }
 

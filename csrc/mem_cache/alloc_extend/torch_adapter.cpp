@@ -1,4 +1,5 @@
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_alloc_extend.h"
 #include <array>
 #include <c10/core/DeviceGuard.h>
@@ -40,7 +41,7 @@ void alloc_extend(at::Tensor pre_lens, at::Tensor seq_lens, at::Tensor last_loc,
         TORCH_CHECK(result == ACL_SUCCESS, "AllocExtend execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglAllocExtend", launch);
+    EXEC_OP_API_CMD("aclnnSglAllocExtend", launch);
 }
 }  // namespace
 

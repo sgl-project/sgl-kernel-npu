@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_grouped_matmul_swiglu_quant.h"
 
 #include <c10/core/DeviceGuard.h>
@@ -121,7 +122,7 @@ std::tuple<at::Tensor, at::Tensor> grouped_matmul_swiglu_quant(
         TORCH_CHECK(result == ACL_SUCCESS, "GMM execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglGroupedMatmulSwigluQuant", launch);
+    EXEC_OP_API_CMD("aclnnSglGroupedMatmulSwigluQuant", launch);
     return {output, scale};
 }
 } // namespace

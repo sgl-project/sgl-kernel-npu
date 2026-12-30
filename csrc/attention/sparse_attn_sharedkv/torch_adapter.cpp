@@ -6,6 +6,7 @@
 // copied arch32 kernel.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_sparse_attn_sharedkv.h"
 
 #include <c10/core/DeviceGuard.h>
@@ -206,7 +207,7 @@ std::tuple<at::Tensor, at::Tensor> sgl_sparse_attn_sharedkv(
         TORCH_CHECK(result == ACL_SUCCESS, "sparse_attn_sharedkv ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSparseAttnSharedkv", launch);
+    EXEC_OP_API_CMD("aclnnSglSparseAttnSharedkv", launch);
     return std::make_tuple(attentionOut, softmaxLse);
 }
 

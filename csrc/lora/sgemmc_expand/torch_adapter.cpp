@@ -6,6 +6,7 @@
 // separately copied Kernel.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_sgemmc_expand.h"
 #include "../common/torch/lora_common_torch.h"
 
@@ -87,7 +88,7 @@ at::Tensor sgemmc_expand(at::Tensor x, at::Tensor weight, at::Tensor lora_indice
         TORCH_CHECK(result == ACL_SUCCESS, "sgemmc_expand ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSgemmcExpand", launch);
+    EXEC_OP_API_CMD("aclnnSglSgemmcExpand", launch);
 
     // The Ref output is the caller's tensor; no copy-back is needed.
     return y;

@@ -1,4 +1,5 @@
 #include "build_kv_sparse_metadata_args.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_build_kv_sparse_metadata.h"
 #include <ATen/record_function.h>
@@ -175,7 +176,7 @@ static SparseMetadata BuildMetadataImpl(const at::Tensor &device_indices, const 
         TORCH_CHECK(stream.stream() != nullptr, "KV metadata: failed to drain the host task queue");
         launch();
     } else {
-        at_npu::native::OpCommand::RunOpApi("aclnnSglBuildKvSparseMetadata", launch);
+        EXEC_OP_API_CMD("aclnnSglBuildKvSparseMetadata", launch);
     }
     return {src, dst, lengths, count};
 }

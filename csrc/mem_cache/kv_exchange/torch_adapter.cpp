@@ -14,6 +14,7 @@
 // limitations under the License.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_kv_exchange.h"
 #include "op_kernel/kv_exchange_tiling.h"
 
@@ -220,7 +221,7 @@ void kv_exchange_submit(const at::Tensor &device_indices, const at::Tensor &host
         TORCH_CHECK(result == ACL_SUCCESS, "KV exchange ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglKvExchange", launch);
+    EXEC_OP_API_CMD("aclnnSglKvExchange", launch);
 }
 
 }  // namespace

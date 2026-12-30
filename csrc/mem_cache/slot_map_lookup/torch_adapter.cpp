@@ -12,6 +12,7 @@
 // limitations under the License.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_slot_map_lookup.h"
 #include <acl/acl_rt.h>
 #include <array>
@@ -152,7 +153,7 @@ void slot_map_lookup(const at::Tensor &slot_map, const at::Tensor &req_indices, 
         TORCH_CHECK(result == ACL_SUCCESS, "slot_map_lookup execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSlotMapLookup", launch);
+    EXEC_OP_API_CMD("aclnnSglSlotMapLookup", launch);
 }
 
 }  // namespace

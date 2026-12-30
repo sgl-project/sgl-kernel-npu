@@ -3,6 +3,7 @@
 // computation remains in the separately copied native implementation.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_laser_attention.h"
 
 #include <c10/core/DeviceGuard.h>
@@ -122,7 +123,18 @@ std::tuple<at::Tensor, at::Tensor> la(const at::Tensor &query, const at::Tensor 
     at_npu::native::OpCommand cmd;
     cmd.Name("aclnnSglLaserAttention");
     cmd.SetCustomHandler(launch);
-    cmd.Run();
+    // Same entry/failure logging contract as EXEC_OP_API_CMD, for the
+    // OpCommand-object launch form.
+    SGL_LOG_DEBUG("launch kernel %s", "aclnnSglLaserAttention");
+    try {
+        cmd.Run();
+    } catch (const std::exception &e) {
+        SGL_LOG_ERROR("kernel aclnnSglLaserAttention launch failed: %s", e.what());
+        throw;
+    } catch (...) {
+        SGL_LOG_ERROR("kernel aclnnSglLaserAttention launch failed with a non-standard exception");
+        throw;
+    }
     if (unInitMemFunc) {
         unInitMemFunc(nullptr, false);
     }

@@ -6,6 +6,7 @@
 // separately copied Kernel.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_sgemmc_shrink.h"
 #include "../common/torch/lora_common_torch.h"
 
@@ -89,7 +90,7 @@ void sgemmc_shrink(at::Tensor x, at::Tensor weight, at::Tensor lora_indices, at:
         TORCH_CHECK(result == ACL_SUCCESS, "sgemmc_shrink ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSgemmcShrink", launch);
+    EXEC_OP_API_CMD("aclnnSglSgemmcShrink", launch);
 }
 
 }  // namespace

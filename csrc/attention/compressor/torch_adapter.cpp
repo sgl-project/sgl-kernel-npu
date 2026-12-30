@@ -10,6 +10,7 @@
  */
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_compressor.h"
 #include <c10/core/DeviceGuard.h>
 #include <torch/library.h>
@@ -138,7 +139,7 @@ at::Tensor compressor(const at::Tensor &x, const at::Tensor &wkv, const at::Tens
         TORCH_CHECK(stream.stream() != nullptr, "compressor: failed to drain the host task queue");
         launch();
     } else {
-        at_npu::native::OpCommand::RunOpApi("aclnnSglCompressor", launch);
+        EXEC_OP_API_CMD("aclnnSglCompressor", launch);
     }
     return output;
 }

@@ -6,6 +6,7 @@
 // and queues the launch.
 
 #include "layer_norm.h"
+#include "../../utils/torch_helper.h"
 
 #include <ATen/ATen.h>
 #include <acl/acl.h>
@@ -76,7 +77,7 @@ void launch_layer_norm(const LayerNormArgs &args)
         }
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi(kOpName, launch);
+    EXEC_OP_API_CMD(kOpName, launch);
 
     if (unInitHugeMem != nullptr) {
         unInitHugeMem(nullptr, false);

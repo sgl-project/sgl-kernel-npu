@@ -6,6 +6,7 @@
 // copied Device kernel.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_sparse_flash_attention.h"
 #include "op_kernel/sparse_flash_attention_tiling_data.h"
 
@@ -247,7 +248,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
         TORCH_CHECK(result == ACL_SUCCESS, "sparse_flash_attention ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSparseFlashAttention", launch);
+    EXEC_OP_API_CMD("aclnnSglSparseFlashAttention", launch);
     return {attention_out, softmax_max, softmax_sum};
 }
 

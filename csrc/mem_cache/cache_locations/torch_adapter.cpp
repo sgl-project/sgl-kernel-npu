@@ -1,4 +1,5 @@
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include <array>
 #include <c10/core/DeviceGuard.h>
 #include <limits>
@@ -34,7 +35,7 @@ inline at::Tensor Launch(at::Tensor req_indices, at::Tensor token_pool, at::Tens
         TORCH_CHECK(result == ACL_SUCCESS, name, " execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi(name, launch);
+    EXEC_OP_API_CMD(name, launch);
     return target;
 }
 

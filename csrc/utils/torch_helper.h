@@ -26,6 +26,7 @@
 #include "torch_npu/csrc/core/npu/NPUStream.h"
 #include "torch_npu/csrc/framework/OpCommand.h"
 #include "common_tiling.h"
+#include "sgl_log.h"
 
 namespace sglang {
 namespace npu_kernel {
@@ -117,20 +118,52 @@ public:
  * @param kernel_name      [in] name of kernel
  * @param blockdim         [in] dim size of block
  */
-#define EXEC_KERNEL_CMD(kernel_name, blockdim, ...)                                            \
-    do {                                                                                       \
-        auto acl_stream = c10_npu::getCurrentNPUStream().stream(false);                        \
-        auto converted_params = sglang::npu_kernel::TorchNpuHelper::ConvertTypes(__VA_ARGS__); \
-        auto acl_call = [acl_stream, blockdim, converted_params]() -> int {                    \
-            std::apply(                                                                        \
-                [&](auto &&...params) {                                                        \
-                    ACLRT_LAUNCH_KERNEL(kernel_name)                                           \
-                    (blockdim, acl_stream, params...);                                         \
-                },                                                                             \
-                converted_params);                                                             \
-            return 0;                                                                          \
-        };                                                                                     \
-        at_npu::native::OpCommand::RunOpApi(#kernel_name, acl_call);                           \
+#define EXEC_KERNEL_CMD(kernel_name, blockdim, ...)                                               \
+    do {                                                                                          \
+        SGL_LOG_DEBUG("launch kernel %s", #kernel_name);                                          \
+        auto acl_stream = c10_npu::getCurrentNPUStream().stream(false);                           \
+        auto converted_params = sglang::npu_kernel::TorchNpuHelper::ConvertTypes(__VA_ARGS__);    \
+        auto acl_call = [acl_stream, blockdim, converted_params]() -> int {                       \
+            std::apply(                                                                           \
+                [&](auto &&...params) {                                                           \
+                    ACLRT_LAUNCH_KERNEL(kernel_name)                                              \
+                    (blockdim, acl_stream, params...);                                            \
+                },                                                                                \
+                converted_params);                                                                \
+            return 0;                                                                             \
+        };                                                                                        \
+        try {                                                                                     \
+            at_npu::native::OpCommand::RunOpApi(#kernel_name, acl_call);                          \
+        } catch (const std::exception &e) {                                                       \
+            SGL_LOG_ERROR("kernel %s launch failed: %s", #kernel_name, e.what());                 \
+            throw;                                                                                \
+        } catch (...) {                                                                           \
+            SGL_LOG_ERROR("kernel %s launch failed with a non-standard exception", #kernel_name); \
+            throw;                                                                                \
+        }                                                                                         \
+    } while (false)
+
+/**
+ * @brief Run an ACLNN operator through OpCommand::RunOpApi with the standard
+ *        entry/failure logging — the direct-launch counterpart of
+ *        EXEC_KERNEL_CMD for adapters that resolve their ACLNN entry points
+ *        and build their own launch closure.
+ *
+ * @param op_name   [in] operator name string used in the log lines
+ * @param launch_fn [in] nullary callable returning int (the custom handler)
+ */
+#define EXEC_OP_API_CMD(op_name, launch_fn)                                                  \
+    do {                                                                                     \
+        SGL_LOG_DEBUG("launch kernel %s", op_name);                                          \
+        try {                                                                                \
+            at_npu::native::OpCommand::RunOpApi(op_name, launch_fn);                         \
+        } catch (const std::exception &e) {                                                  \
+            SGL_LOG_ERROR("kernel %s launch failed: %s", op_name, e.what());                 \
+            throw;                                                                           \
+        } catch (...) {                                                                      \
+            SGL_LOG_ERROR("kernel %s launch failed with a non-standard exception", op_name); \
+            throw;                                                                           \
+        }                                                                                    \
     } while (false)
 
 #endif  // SGL_KERNEL_NPU_TORCH_NPU_HELPER_H

@@ -1,4 +1,5 @@
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_update_oe_token_table.h"
 
 #include <array>
@@ -78,7 +79,7 @@ at::Tensor update_oe_token_table(const at::Tensor &tokens, const at::Tensor &req
         TORCH_CHECK(result == ACL_SUCCESS, "UpdateOeTokenTable ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglUpdateOeTokenTable", launch);
+    EXEC_OP_API_CMD("aclnnSglUpdateOeTokenTable", launch);
     return oe_token_table;
 }
 

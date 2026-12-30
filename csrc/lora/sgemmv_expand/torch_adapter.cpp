@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_sgemmv_expand.h"
 #include "../common/torch/lora_common_torch.h"
 
@@ -81,7 +82,7 @@ at::Tensor sgemmv_expand(at::Tensor x, at::Tensor weight, at::Tensor lora_indice
         TORCH_CHECK(result == ACL_SUCCESS, "sgemmv_expand ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglSgemmvExpand", launch);
+    EXEC_OP_API_CMD("aclnnSglSgemmvExpand", launch);
 
     // The Ref output is the caller's tensor; no copy-back is needed.
     return y;

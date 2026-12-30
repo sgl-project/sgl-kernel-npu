@@ -1,4 +1,5 @@
 #include "aclnn_runtime.h"
+#include "../../utils/torch_helper.h"
 #include "aclnn_sgl_compute_n_gram_ids.h"
 
 #include <array>
@@ -80,7 +81,7 @@ at::Tensor compute_n_gram_ids(const at::Tensor &oe_weights, const at::Tensor &oe
         TORCH_CHECK(result == ACL_SUCCESS, "ComputeNGramIds ACLNN execution failed: ", aclGetRecentErrMsg());
         return result;
     };
-    at_npu::native::OpCommand::RunOpApi("aclnnSglComputeNGramIds", launch);
+    EXEC_OP_API_CMD("aclnnSglComputeNGramIds", launch);
     return output;
 }
 
