@@ -16,11 +16,9 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 By default the wheel includes the Python package, all registered native operators supported on the target architecture and the third-party libraries configured for that CANN version and architecture. To compile a single operator while developing it, select its ID with `--ops`. For prerequisites, third-party selection, standalone CANN installers and a public API test, see the [build and installation guide](docs/build.md).
 
-The default arch 2201 main wheel includes all five operators from the original `attentions` plugin. Use the public APIs in `sgl_kernel_npu.operators`. Applications that still call `torch.ops.attentions.*` can use the separate plugin wheel. See the [API mapping and compatibility build](docs/build.md#migrated-attentions-operators).
+The default arch 2201 main wheel includes all five operators migrated from the former `attentions` plugin. Use the public APIs in `sgl_kernel_npu.operators`. See the [API mapping](docs/build.md#migrated-attentions-operators).
 
 Prebuilt packages are available on the [releases page](https://github.com/sgl-project/sgl-kernel-npu/releases). Match the archive to your NPU, CPU architecture, CANN, PyTorch and Python versions.
-
-**Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`.
 
 ### Speed up wheel builds
 
@@ -35,9 +33,26 @@ python3 setup.py --arch-version 2201 -j 16 --third-party-workers 2 --overlap-nat
 
 This example runs up to three builds at once, **each with its own `-j 16` setting**. On hosts with limited memory, omit both options.
 
+To reuse compiler results across rebuilds, install [ccache](https://ccache.dev/) and add `--ccache` (or `--ccache /path/to/ccache`). It caches host C/C++ compilations and CANN AscendC kernel compilations. Toggling or switching the ccache executable reconfigures `build/cann` and `build/torch` in place without `--make-clean`, so existing kernel build outputs are kept. If the executable is missing, setup stops with an error.
+
+```bash
+python3 setup.py --arch-version 2201 -j 16 --ccache
+```
+
 For repeat builds, keep `build/third_party/`. `setup.py` automatically reuses matching, verified third-party artifacts and prints `Third-party cache hit` for each match. `--make-clean` preserves this directory.
 
-GitHub Actions sharing is off by default. Set the repository variable `KERNEL_THIRD_PARTY_CACHE_ENABLED=true` to let the next push to `main` populate the cache. The refresh workflow verifies a wheel before ordinary PR builds and releases can reuse those units. Missing or incompatible units build from source. Set the variable to `false` to disable sharing.
+To skip compiling third-party dependencies from source, pass `--bin_deps` on Linux (requires `--artifact wheel`). Setup downloads the published archive for the matching CANN version, architecture and source commit instead:
+
+```bash
+python3 setup.py --arch-version 2201 --bin_deps all
+```
+
+- `--bin_deps all` uses published binaries for every supported third-party module. `--bin_deps NAME[,NAME...]` (alias `--bin-deps`) limits them to the listed modules; unlisted modules still build from source.
+- Archives are verified before use and kept at `build/third_party/<archive>.zip`, so later builds reuse the local copy without downloading again. If an archive is unavailable or fails verification, setup falls back to a source build for that module.
+- `all` cannot be combined with module names, and module names must match entries in the build plan (otherwise setup reports the available names).
+- **This is intended for local developer use only, for quick verification. It is not suitable for release builds**
+
+The third-party refresh workflow (`.github/workflows/third-party-refresh.yml`) publishes prebuilt third-party archives to OBS. When a push to `main` adds or changes a unit in a profile under `third_party/profiles/` (ignoring `_comment` edits), changes a builder's `build.py`, or changes the shared toolchain files, each affected unit is rebuilt for every Release target that builds it, packaged as `<name>-<commit>_cann-<X.Y.Z>_<provider>_<machine>.zip` and uploaded to `https://sglang.obs.cn-north-4.myhuaweicloud.com/sgl-kernel-npu/`, replacing any archive with the same name. Dispatch the workflow manually with `profiles` set to publish only the listed builders or units, comma-separated: a builder name (the profile file name unless the profile sets `builder`) publishes every unit it builds, and a unit name such as `sgl_ops_transformer_dsv4` publishes only that unit. Leave it empty to publish everything.
 
 ## Other packages in this repository
 

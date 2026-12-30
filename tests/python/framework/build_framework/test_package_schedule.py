@@ -18,7 +18,7 @@ SPEC = importlib.util.spec_from_file_location("kernel_package_entry", ROOT / "se
 entry = importlib.util.module_from_spec(SPEC)
 with patch.object(sys, "path", sys.path.copy()):
     SPEC.loader.exec_module(entry)
-    from build_tools import third_party, torch_wheel
+    from build_tools import third_party, third_party_package, torch_wheel
 
 BASE = ["--arch-version", "3510", "--jobs", "32"]
 PARALLEL = ["--third-party-workers", "2", "--overlap-native"]
@@ -36,6 +36,7 @@ class PackageScheduleTest(unittest.TestCase):
             patch.object(third_party, "detect_cann_version", return_value="9.2.0")
         )
         self.deps = stack(patch.object(third_party, "build_dependencies"))
+        self.package = stack(patch.object(third_party_package, "package_dependencies"))
         self.native = stack(patch.object(entry, "build_cann"))
         self.torch = stack(patch.object(torch_wheel, "build_torch"))
         self.wheel = stack(patch.object(torch_wheel, "build_wheel"))
@@ -54,9 +55,42 @@ class PackageScheduleTest(unittest.TestCase):
         self.assertEqual(args.third_party_workers, 1)
         self.assertFalse(args.overlap_native)
 
+    def test_ccache_option_is_resolved_and_passed_to_both_builds(self):
+        with patch.object(
+            entry, "resolve_ccache", return_value="/opt/ccache"
+        ) as resolve:
+            args = entry.arguments(BASE + ["--ccache"])
+        resolve.assert_called_once_with("ccache")
+        self.assertEqual(args.ccache, "/opt/ccache")
+
+        with patch.object(entry, "resolve_ccache", return_value="/opt/ccache"):
+            entry.main(BASE + ["--without-third-party", "--ccache", "/opt/ccache"])
+        self.native.assert_called_once_with(
+            "3510", ("ALL",), jobs=32, ccache="/opt/ccache"
+        )
+        self.torch.assert_called_once_with(
+            self.native_result,
+            "3510",
+            jobs=32,
+            ccache="/opt/ccache",
+            dependencies=[],
+            cann_version="9.2.0",
+            python_dependencies=self.python_deps,
+        )
+
+        with patch.object(
+            entry,
+            "resolve_ccache",
+            side_effect=ValueError("ccache executable not found: missing"),
+        ), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                entry.arguments(BASE + ["--ccache", "missing"])
+
     def test_serial_build_assembles_in_order(self):
         calls = []
-        self.deps.side_effect = lambda plan: calls.append("third-party") or plan
+        self.deps.side_effect = lambda plan, **kw: calls.append("third-party") or [
+            {"config": item} for item in plan
+        ]
         self.native.side_effect = (
             lambda *a, **kw: calls.append("native") or self.native_result
         )
@@ -66,8 +100,8 @@ class PackageScheduleTest(unittest.TestCase):
         )
         entry.main(BASE)
         self.assertEqual(calls, ["third-party", "native", "torch", "wheel"])
-        self.deps.assert_called_once_with(self.plan)
-        self.native.assert_called_once_with("3510", ("ALL",), jobs=32)
+        self.deps.assert_called_once_with(self.plan, bin_deps=())
+        self.native.assert_called_once_with("3510", ("ALL",), jobs=32, ccache=None)
         self.assertEqual(
             (self.root / "output/sgl_kernel_npu-test.whl").read_bytes(),
             b"complete wheel",
@@ -81,7 +115,7 @@ class PackageScheduleTest(unittest.TestCase):
         completed = []
         active = peak = 0
 
-        def dependency(plan):
+        def dependency(plan, **kwargs):
             nonlocal active, peak
             (item,) = plan
             index = names.index(item["name"])
@@ -98,7 +132,7 @@ class PackageScheduleTest(unittest.TestCase):
             with count_lock:
                 active -= 1
                 completed.append(index)
-            return [index]
+            return [{"config": item}]
 
         def native(*args, **kwargs):
             first_wave.wait(timeout=5)
@@ -109,12 +143,13 @@ class PackageScheduleTest(unittest.TestCase):
         entry.main(BASE + PARALLEL)
         self.assertLess(completed.index(1), completed.index(0))
         self.assertEqual(peak, 2)
-        self.native.assert_called_once_with("3510", ("ALL",), jobs=32)
+        self.native.assert_called_once_with("3510", ("ALL",), jobs=32, ccache=None)
         self.torch.assert_called_once_with(
             self.native_result,
             "3510",
             jobs=32,
-            dependencies=list(range(len(names))),
+            ccache=None,
+            dependencies=[{"config": item} for item in self.plan],
             cann_version="9.2.0",
             python_dependencies=self.python_deps,
         )
@@ -124,13 +159,13 @@ class PackageScheduleTest(unittest.TestCase):
         barrier = threading.Barrier(2)
         entered = []
 
-        def dependency(plan):
+        def dependency(plan, **kwargs):
             (item,) = plan
             entered.append(item)
             if len(entered) == 1:
                 barrier.wait(timeout=5)
                 self.assertEqual(len(entered), 1)
-            return [item]
+            return [{"config": item}]
 
         def native(*args, **kwargs):
             barrier.wait(timeout=5)
@@ -144,13 +179,14 @@ class PackageScheduleTest(unittest.TestCase):
             self.native_result,
             "3510",
             jobs=32,
-            dependencies=self.plan,
+            ccache=None,
+            dependencies=[{"config": item} for item in self.plan],
             cann_version="9.2.0",
             python_dependencies=self.python_deps,
         )
 
     def test_units_only_wait_for_all_before_native(self):
-        self.deps.side_effect = lambda plan: plan
+        self.deps.side_effect = lambda plan, **kw: [{"config": item} for item in plan]
 
         def native(*args, **kwargs):
             self.assertEqual(self.deps.call_count, len(self.plan))
@@ -162,7 +198,8 @@ class PackageScheduleTest(unittest.TestCase):
             self.native_result,
             "3510",
             jobs=32,
-            dependencies=self.plan,
+            ccache=None,
+            dependencies=[{"config": item} for item in self.plan],
             cann_version="9.2.0",
             python_dependencies=self.python_deps,
         )
@@ -178,7 +215,7 @@ class PackageScheduleTest(unittest.TestCase):
                 self.deps.side_effect = (
                     RuntimeError("unit failed")
                     if fault == "unit"
-                    else lambda plan: plan
+                    else lambda plan, **kw: [{"config": item} for item in plan]
                 )
                 self.native.side_effect = (
                     RuntimeError("native failed") if fault == "native" else None
@@ -186,7 +223,7 @@ class PackageScheduleTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, fault + " failed"):
                     entry.main(BASE + ["--overlap-native"])
                 if fault == "unit":
-                    self.deps.assert_called_once_with([self.plan[0]])
+                    self.deps.assert_called_once_with([self.plan[0]], bin_deps=())
                 self.torch.assert_not_called()
                 self.wheel.assert_not_called()
                 self.assertFalse(list((self.root / "output").glob("*.whl")))
@@ -203,6 +240,7 @@ class PackageScheduleTest(unittest.TestCase):
             self.native_result,
             "3510",
             jobs=32,
+            ccache=None,
             dependencies=[],
             cann_version="9.2.0",
             python_dependencies=self.python_deps,
@@ -216,6 +254,7 @@ class PackageScheduleTest(unittest.TestCase):
             self.native_result,
             "3510",
             jobs=32,
+            ccache=None,
             dependencies=[],
             cann_version=None,
             python_dependencies={},

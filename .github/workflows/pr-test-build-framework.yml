@@ -11,7 +11,7 @@ on:
       - 'third_party/*.py'
       - 'third_party/profiles/**'
       - 'third_party/*/build.py'
-      - 'scripts/third_party_ci_cache.py'
+      - 'scripts/third_party_*.py'
       - '.github/scripts/third_party_*.py'
       - '.github/workflows/pr-test-build-framework.yml'
       - '.github/workflows/third-party-refresh*.yml'

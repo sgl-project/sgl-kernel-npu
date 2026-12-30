@@ -137,21 +137,31 @@ def _isolate_python_bindings(source, namespaces, name, vendor_name, *, op_builde
 
 
 def _isolate_cpp_bindings(destination, alternatives, name):
-    cpp_namespace = re.compile(
+    """Isolate Torch namespaces and make pybind11 classes module-local."""
+    cpp_binding = re.compile(
         r"(\bTORCH_LIBRARY(?:_IMPL|_FRAGMENT)?\s*\(\s*)(?:"
         + alternatives
         + r")(?=\s*,)"
+        r"|(\b(?:py|pybind11)::(?:class_|enum_)\s*<\s*[^;{}]*?>\s*"
+        r"\(\s*[A-Za-z_]\w*\s*,\s*\"(?:[^\"\\]|\\.)*\")"
+        r"(?!\s*,\s*(?:py|pybind11)::module_local\b)"
         r"""|//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
     )
+
+    def rewrite(match):
+        if match[1] is not None:
+            return match[1] + name
+        if match[2] is not None:
+            return match[2] + ", pybind11::module_local()"
+        return match[0]
+
     for path in destination.rglob("*"):
         if (
             path.suffix in {".cpp", ".h"}
             and "csrc" in path.relative_to(destination).parts
         ):
             source = path.read_text()
-            rewritten = cpp_namespace.sub(
-                lambda m: m[1] + name if m[1] else m[0], source
-            )
+            rewritten = cpp_binding.sub(rewrite, source)
             if rewritten != source:
                 path.write_text(rewritten)
 
@@ -181,10 +191,11 @@ def stage_python(wheel, item, package):
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
     # Upstream's builder still contains absolute imports of the unsuffixed package.
-    # Starting with CANN 9.3, system and bundled ops overlap. Isolate Torch
-    # registrations and JIT caches only where PrivateUse1 collisions can occur.
+    # CANN 9.3+ isolates system and bundled Torch registrations/JIT caches.
+    # Older releases can opt in per profile when a bundled binding may coexist
+    # with a system cann_ops_transformer package in the same process.
     version = tuple(map(int, item["cann_version"].split(".")))
-    isolate_bindings = version >= (9, 3, 0)
+    isolate_bindings = version >= (9, 3, 0) or bool(item.get("isolate_bindings", False))
     namespaces = {upstream_package, "cann_ops_transformer"}
     alternatives = "|".join(map(re.escape, sorted(namespaces)))
     pattern = r"(?m)^(\s*(?:from|import)\s+)(?:" + alternatives + r")(?=[.\s])"
@@ -306,10 +317,83 @@ def _isolate_mhc_pre_sinkhorn(source):
     op.rename(source / "experimental/mhc/mhc_pre_sinkhorn_v2")
 
 
+def _isolate_megamoe(source):
+    """Give the bundled MegaMoE its own OPP type and ACLNN symbols."""
+    op = source / "mc2/mega_moe"
+
+    def rename(text):
+        changes = (
+            (r"(?<!aclnn_)(?<!sgl_)mega_moe", "sgl_mega_moe"),
+            (r"(?<!aclnn)(?<!Sgl)MegaMoe", "SglMegaMoe"),
+            (r"aclnn_mega_moe", "aclnn_sgl_mega_moe"),
+            (r"aclnnMegaMoe", "aclnnSglMegaMoe"),
+        )
+        for original, private in changes:
+            text = re.sub(original, private, text)
+        return text
+
+    for path in sorted(op.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+        if path.is_file() and (
+            path.suffix in (".cpp", ".h", ".hpp", ".py", ".json", ".ini")
+            or path.name == "CMakeLists.txt"
+        ):
+            path.write_text(rename(path.read_text(encoding="utf-8")), encoding="utf-8")
+        name = rename(path.name)
+        if name != path.name:
+            path.rename(path.with_name(name))
+    op.rename(source / "mc2/sgl_mega_moe")
+
+    dump_header = source / "mc2/common/utils/mc2_exception_dump.h"
+    if dump_header.is_file():
+        text = dump_header.read_text(encoding="utf-8")
+        old = '{"MegaMoe", "Mc2MoeContext"}'
+        new = '{"MegaMoe", "Mc2MoeContext"}, {"SglMegaMoe", "Mc2MoeContext"}'
+        if old in text and '"SglMegaMoe"' not in text:
+            dump_header.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def _torch_extension_ops(source, ops, *, experimental):
+    """Return requested ops that upstream exposes with torch_extension bindings."""
+    available = set()
+    for category in source.iterdir():
+        if (
+            not category.is_dir()
+            or category.name.startswith((".", "_"))
+            or (category.name == "experimental") != experimental
+        ):
+            continue
+        for child in category.iterdir():
+            if not child.is_dir():
+                continue
+            if (child / "torch_extension").is_dir():
+                available.add(child.name)
+                continue
+            for op in child.iterdir():
+                if op.is_dir() and (op / "torch_extension").is_dir():
+                    available.add(op.name)
+    return [op for op in ops if op in available]
+
+
+def _filter_torch_extension_command(source, item, command):
+    if "--torch_extension" not in command:
+        return command
+    experimental = "--experimental" in command
+    ops = _torch_extension_ops(source, item["ops"], experimental=experimental)
+    if not ops:
+        raise RuntimeError("No selected torch_extension bindings found upstream")
+    return [
+        "--ops=" + ",".join(ops) if argument.startswith("--ops=") else argument
+        for argument in command
+    ]
+
+
 def build(item, source, directory):
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
+    if "sgl_mega_moe" in item["ops"]:
+        _isolate_megamoe(source)
     for index, command in enumerate(item["commands"]):
+        command = _filter_torch_extension_command(source, item, command)
         run(command, directory / ("build-{}.log".format(index)), cwd=source)
     # The pinned 9.1 build.sh has no --torch_extension option.
     if item["python_bindings"] and not any(

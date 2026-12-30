@@ -59,24 +59,40 @@ static ge::graphStatus TilingApplyTokenBitMask(gert::TilingContext *context)
         return ge::GRAPH_FAILED;
     }
     constexpr int64_t ALIGN_UNIT = 256;
-    uint32_t blockDim = static_cast<uint32_t>(std::min(numIndices, coreNum));
-    if (blockDim == 0) blockDim = 1;
-    uint32_t baseRows = static_cast<uint32_t>(numIndices) / blockDim;
-    uint32_t extraCores = static_cast<uint32_t>(numIndices) % blockDim;
-
     constexpr int32_t hostBufferNum = 2;
     uint64_t usableUb = (ubSize > 16384) ? (ubSize - 16384) : ubSize;
     int64_t bytesPerUnit = static_cast<int64_t>(hostBufferNum) *
                            (2 * ALIGN_UNIT * dtypeSize + (ALIGN_UNIT / 32) * static_cast<int64_t>(sizeof(int32_t)));
     if (usableUb < static_cast<uint64_t>(bytesPerUnit)) return ge::GRAPH_FAILED;
-    uint32_t tileLength =
-        static_cast<uint32_t>((usableUb / static_cast<uint64_t>(bytesPerUnit)) * static_cast<uint64_t>(ALIGN_UNIT));
-    if (tileLength > static_cast<uint32_t>(paddedVocabSize)) {
-        tileLength = static_cast<uint32_t>(paddedVocabSize);
+    uint64_t maxTileLength = (usableUb / static_cast<uint64_t>(bytesPerUnit)) * static_cast<uint64_t>(ALIGN_UNIT);
+    if (maxTileLength > static_cast<uint64_t>(paddedVocabSize)) {
+        maxTileLength = static_cast<uint64_t>(paddedVocabSize);
     }
-    if (tileLength < static_cast<uint32_t>(ALIGN_UNIT)) {
-        tileLength = static_cast<uint32_t>(ALIGN_UNIT);
+    if (maxTileLength < static_cast<uint64_t>(ALIGN_UNIT)) {
+        maxTileLength = static_cast<uint64_t>(ALIGN_UNIT);
     }
+
+    uint64_t tileLength64 = maxTileLength;
+    if (numIndices > 0 && numIndices < coreNum) {
+        uint64_t targetTilesPerRow = static_cast<uint64_t>((coreNum + numIndices - 1) / numIndices);
+        uint64_t desiredTile = (static_cast<uint64_t>(paddedVocabSize) + targetTilesPerRow - 1) / targetTilesPerRow;
+        desiredTile = ((desiredTile + static_cast<uint64_t>(ALIGN_UNIT) - 1) / static_cast<uint64_t>(ALIGN_UNIT)) *
+                      static_cast<uint64_t>(ALIGN_UNIT);
+        if (desiredTile < static_cast<uint64_t>(ALIGN_UNIT)) {
+            desiredTile = static_cast<uint64_t>(ALIGN_UNIT);
+        }
+        if (desiredTile < tileLength64) {
+            tileLength64 = desiredTile;
+        }
+    }
+    uint32_t tileLength = static_cast<uint32_t>(tileLength64);
+    uint64_t numTiles = (static_cast<uint64_t>(paddedVocabSize) + tileLength - 1) / tileLength;
+    uint64_t totalWork = static_cast<uint64_t>(numIndices) * numTiles;
+    if (totalWork > maxIndex) return ge::GRAPH_FAILED;
+    uint32_t blockDim = static_cast<uint32_t>(std::min(totalWork, static_cast<uint64_t>(coreNum)));
+    if (blockDim == 0) blockDim = 1;
+    uint32_t baseRows = 0;
+    uint32_t extraCores = 0;
 
     if (static_cast<uint64_t>(paddedVocabSize) + tileLength - 1 > maxIndex) return ge::GRAPH_FAILED;
     auto *raw = context->GetRawTilingData();

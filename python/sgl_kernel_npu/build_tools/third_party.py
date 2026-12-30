@@ -7,14 +7,19 @@ import json
 import os
 import platform
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
-from build_tools.cann import PROJECT_ROOT, run
+from build_tools.cann import PROJECT_ROOT, architecture, run
+from build_tools.third_party_package import artifact_stem
 
 # Explicit allowlist: configuration cannot import arbitrary Python code.
 _ADAPTERS = {"ops_transformer", "cann_recipes_infer"}
@@ -27,6 +32,14 @@ _ARCH_NAME_BY_VERSION = {"2201": "arch22", "3510": "arch35"}
 _PYTHON_DEPS_FILENAME = "python_deps.json"
 _PYTHON_PACKAGE_PATTERN = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
 _PYTHON_SPEC_CLAUSE_PATTERN = r"(?:==|!=|>=|<=|>|<|~=)\s*[0-9A-Za-z.*+!-]+"
+
+# Prebuilt ops-transformer archives published for remote caching.
+_BINARY_ROOT = "https://sglang.obs.cn-north-4.myhuaweicloud.com/sgl-kernel-npu/"
+
+# Builders whose archives can be downloaded instead of compiled. Their Python
+# wheels come from different source trees, but every archive stores the wheel
+# directly under the archive root.
+_BINARY_BUILDERS = {"ops_transformer", "cann_recipes_infer"}
 
 # SDK metadata and --cann-version select profiles by the exact X.Y.Z release.
 _CANN_VERSION_PATTERN = r"(\d+\.\d+\.\d+)(?:[-.][a-z][a-z0-9]*(?:[.-][a-z0-9]+)*)?"
@@ -394,14 +407,20 @@ def _load_cached(path, root, item, fingerprint):
         return None
 
 
-def build_dependencies(plan, source_root=PROJECT_ROOT):
-    """Reuse verified builds; publish a cache record only after full success."""
+def build_dependencies(plan, source_root=PROJECT_ROOT, bin_deps=()):
+    """Reuse verified builds; publish a cache record only after full success.
+
+    bin_deps names the third-party modules allowed to use published binaries:
+    an iterable of profile names, or True for every supported module. Other
+    modules always build from source.
+    """
     if plan and platform.system() != "Linux":
         raise RuntimeError("Third-party CANN compilation requires Linux")
     if not plan:
         return []
     import fcntl
 
+    binary_modules = None if bin_deps is True else set(bin_deps or ())
     results = []
     root = Path(source_root) / "build/third_party"
     root.mkdir(parents=True, exist_ok=True)
@@ -413,12 +432,28 @@ def build_dependencies(plan, source_root=PROJECT_ROOT):
         # Serialize builders of the same recipe across setup processes.
         with (cache / (fingerprint + ".lock")).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = _load_cached(record_path, root, item, fingerprint)
-            if result is not None:
-                print("Third-party cache hit: " + item["name"], flush=True)
-            else:
-                print("Third-party cache miss: " + item["name"], flush=True)
-                result = _build_dependency(item, root)
+            result = None
+            fingerprint_gen_flag = False
+
+            # bin deps mode, for local building
+            if item["builder"] in _BINARY_BUILDERS and (
+                binary_modules is None or item["name"] in binary_modules
+            ):
+                print(
+                    "Third-party binary built ahead used: " + item["name"], flush=True
+                )
+                result = _load_remote(item, root, source_root)
+
+            if result is None:
+                result = _load_cached(record_path, root, item, fingerprint)
+                if result is not None:
+                    print("Third-party cache hit: " + item["name"], flush=True)
+                else:
+                    print("Third-party cache miss: " + item["name"], flush=True)
+                    result = _build_dependency(item, root)
+                    fingerprint_gen_flag = True
+
+            if fingerprint_gen_flag:
                 record = {
                     "fingerprint": fingerprint,
                     "inputs": details,
@@ -459,6 +494,123 @@ def _build_dependency(item, root):
         cwd=source,
     )
     return get_adapter(item["builder"]).build(item, source, directory)
+
+
+def _extract_binary(archive, destination, stem):
+    """Safely unpack a binary archive under <stem>/ directly into destination."""
+    resolved_root = destination.resolve()
+    for info in archive.infolist():
+        member = PurePosixPath(info.filename)
+        if (
+            member.is_absolute()
+            or ".." in member.parts
+            or not member.parts
+            or member.parts[0] != stem
+        ):
+            raise ValueError("Unexpected binary archive member: " + info.filename)
+        # Drop the archive's top-level <stem>/ directory from the layout.
+        parts = member.parts[1:]
+        if not parts:
+            if info.is_dir():
+                continue
+            raise ValueError("Unexpected binary archive member: " + info.filename)
+        target = destination.joinpath(*parts)
+        if info.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        data = archive.read(info)
+        if stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
+            link = data.decode("utf-8")
+            link_target = (target.parent / link).resolve()
+            if (
+                resolved_root != link_target
+                and resolved_root not in link_target.parents
+            ):
+                raise ValueError("External binary archive symlink: " + info.filename)
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            os.symlink(link, target)
+        else:
+            target.write_bytes(data)
+
+
+def _load_remote(item, root, source_root=PROJECT_ROOT):
+    """Try a local or published binary archive; return None for source builds."""
+    directory = Path(root) / (item["name"] + "-bin_deps")
+    if directory.is_symlink() or directory.is_file():
+        directory.unlink()
+    elif directory.exists():
+        shutil.rmtree(directory)
+    directory.mkdir(parents=True)
+    try:
+        hardware = architecture(item["arch_version"], source_root)["provider"]
+        stem = artifact_stem(item, hardware)
+        # A same-named archive already staged in build/third_party needs no download.
+        local_archive = Path(root) / (stem + ".zip")
+        downloaded = None
+        if local_archive.is_file() and local_archive.stat().st_size:
+            print("Third-party binary local archive: " + str(local_archive), flush=True)
+            archive_path = local_archive
+        else:
+            url = _BINARY_ROOT + stem + ".zip"
+            downloaded = directory / (stem + ".zip")
+            print("Third-party binary download: " + url, flush=True)
+            request = urllib.request.Request(
+                url, headers={"User-Agent": "sgl-kernel-npu"}
+            )
+            with urllib.request.urlopen(request, timeout=120) as response:
+                with downloaded.open("wb") as output:
+                    shutil.copyfileobj(response, output, 1024 * 1024)
+            archive_path = downloaded
+        with zipfile.ZipFile(archive_path) as archive:
+            _extract_binary(archive, directory, stem)
+        base = directory
+        vendors = base / "vendors"
+        if not vendors.is_dir():
+            raise RuntimeError("Binary archive is missing vendors/")
+        # The installed directory name is assigned by CANN, not by vendor_name.
+        installed = [path for path in vendors.iterdir() if path.is_dir()]
+        if len(installed) != 1 or installed[0].is_symlink():
+            raise RuntimeError(
+                "Binary archive must contain exactly one vendor directory"
+            )
+        vendor = installed[0]
+        license_path = base / "LICENSE"
+        if not license_path.is_file() or not license_path.stat().st_size:
+            raise RuntimeError("Binary archive is missing LICENSE")
+        wheel = None
+        if item.get("python_bindings", True):
+            # Archives store the wheel flat; tolerate nested source-like layouts.
+            wheels = sorted(base.glob("*.whl"))
+            if not wheels:
+                wheels = sorted(path for path in base.rglob("*.whl") if path.is_file())
+            if len(wheels) != 1:
+                raise RuntimeError(
+                    "Binary archive must contain exactly one Python wheel"
+                )
+            wheel = wheels[0]
+        get_adapter(item["builder"]).inspect_vendor(vendor, item)
+        if downloaded is not None:
+            # Publish the verified download as this build's local archive.
+            os.replace(downloaded, local_archive)
+        print("Third-party binary ready: " + item["name"], flush=True)
+        return dict(
+            config=item,
+            vendor=vendor,
+            wheel=wheel,
+            license=license_path,
+            binary=True,
+        )
+    except Exception as error:
+        shutil.rmtree(directory, ignore_errors=True)
+        print(
+            "Third-party binary unavailable ({}): {}; falling back to source build".format(
+                item["name"], error
+            ),
+            flush=True,
+        )
+        return None
 
 
 def stage_dependencies(results, package):
