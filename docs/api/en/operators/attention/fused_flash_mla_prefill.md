@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| flash_mla | Unsupported | Verified |
-| torch_native | Verified | Verified |
+| flash_mla | Unsupported | Supported |
+| torch_native | Supported | Supported |
 
 ## Signature
 
