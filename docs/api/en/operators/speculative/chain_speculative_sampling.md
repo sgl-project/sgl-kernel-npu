@@ -29,6 +29,7 @@ def chain_speculative_sampling(
     threshold_single=1.0,
     threshold_acc=1.0,
     deterministic=True,
+    block_verification=False,
     *,
     impl="auto",
 ):
@@ -47,6 +48,15 @@ weights are `target_probs[b,a]` when all drafts are accepted, or
 `max(target_probs[b,a] - draft_probs[b,a], 0)` after a rejection. Select the first
 token whose cumulative weight exceeds
 `uniform_samples_for_final_sampling[b] * sum(weights)`.
+
+With `block_verification=True`, block verification replaces the token-wise
+scan. Per-step prefix acceptance products
+`r_i = min(r_{i-1} * target_probs[b,i-1,x_i] / draft_probs[b,i-1,x_i], 1)` are
+computed for the whole chain, then the longest accepted prefix is selected by
+a backward scan reusing the same `uniform_samples`. The correction token is
+sampled from `max(r_tau * target_probs[b,a] - draft_probs[b,a], 0)`, where
+`r_tau` is the prefix product of the accepted block; a non-probability draft
+value (NaN, +-inf, negative, or above 1) is treated as zero in the residual.
 
 ## Parameters and return value
 
@@ -70,6 +80,7 @@ random samples.
 | `draft_probs` | `[B,R,V]`, float32 | Draft probabilities on the same vocabulary. Extra rows are allowed. |
 | `threshold_single`, `threshold_acc` | float, default `1.0` | Ignored compatibility arguments; do not alter acceptance. |
 | `deterministic` | bool, default `True` | Ignored compatibility argument; this operator draws no random numbers. |
+| `block_verification` | bool, default `False` | Selects block verification instead of the linear Leviathan/Chen scan; see Description. |
 | `impl` | str, default `"auto"` | `"auto"`, `"triton"`, or `"torch_native"`. |
 
 Returns `None`. The caller allocates and initializes the three output buffers.

@@ -34,6 +34,8 @@ CATLASS_PATH=${CATLASS_DIR}/include
 CATLASS_REF="${CATLASS_REF_A3}"
 if [[ "${ASCEND_COMPUTE_UNIT}" =~ ^ascend950 ]]; then
     CATLASS_REF="${CATLASS_REF_A5}"
+elif [[ "${ASCEND_COMPUTE_UNIT}" =~ ^ascend960 ]]; then
+    CATLASS_REF="${CATLASS_REF_A5}"
 fi
 
 echo "using ASCEND_COMPUTE_UNIT: ${ASCEND_COMPUTE_UNIT:-<unset>}"

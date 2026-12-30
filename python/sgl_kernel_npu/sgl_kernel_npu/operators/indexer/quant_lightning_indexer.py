@@ -17,15 +17,15 @@ def _auto_quant_lightning_indexer(
 ):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = "ops_transformers_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+        return _cann_9_1_quant_lightning_indexer(
+            q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
         )
-    return get_impl_by_name("indexer.quant_lightning_indexer", backend)(
-        q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
+    if cann_version.startswith(("9.2.", "9.3.")):
+        return _cann_quant_lightning_indexer(
+            q, k, weights, q_scale, k_scale, topk, quant_mode, **kwargs
+        )
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 
@@ -35,9 +35,9 @@ def _cann_quant_lightning_indexer(
 ):
     global _cann_920_fn
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
         from ..._third_party.sgl_ops_transformer_dsv4 import ops

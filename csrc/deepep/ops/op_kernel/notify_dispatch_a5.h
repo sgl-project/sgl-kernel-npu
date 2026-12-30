@@ -311,6 +311,9 @@ private:
         __ubuf__ T *inputUB = (__ubuf__ T *)get_imm(96);
         int32_t copyOffset = blockIdx * rankNumPerCore;
         copyLen = rankSize - copyOffset < rankNumPerCore ? rankSize - copyOffset : rankNumPerCore;
+        if (copyLen > MAX_RANK_PER_CORE) {
+            copyLen = MAX_RANK_PER_CORE;
+        }
         if (copyLen > 0) {
             int checkRank[MAX_RANK_PER_CORE];
             for (int i = copyOffset; i < copyOffset + copyLen; ++i) {

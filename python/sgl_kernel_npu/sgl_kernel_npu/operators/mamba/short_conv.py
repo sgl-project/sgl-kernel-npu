@@ -44,14 +44,14 @@ def _short_conv_torch(conv_input, weight, dilation, *, single_token=False):
 
 @register_operator("mamba.short_conv")
 def short_conv(conv_input, weight, dilation, *, single_token=False, impl="auto"):
-    """Apply depthwise convolution with dilation 3 to PLE inputs.
+    """Apply dilated depthwise 1D convolution to short-conv / PLE inputs.
 
-    conv_input is contiguous [B,10240,9+W], W=1..4. weight is contiguous
-    [10240,1,4] on the same NPU, with the same BF16 or FP16 dtype.
-    Integer dilation must be 3. Boolean single_token defaults to False;
-    True requires W=1. Return [B,W,10240], or [B,10240] when single_token
-    is True, in the input dtype. Inputs are unchanged. impl defaults to auto,
-    selecting Triton.
+    conv_input is contiguous [B, C, (K-1)*dilation + W] with W >= 1. weight is
+    contiguous [C, 1, K] on the same NPU, with the same BF16 or FP16 dtype.
+    dilation is a positive integer. Boolean single_token defaults to False;
+    True requires W=1. Return [B, W, C], or [B, C] when single_token is True,
+    in the input dtype. Inputs are unchanged. impl defaults to auto, selecting
+    Triton.
 
     torch_native is an independent accuracy reference for use outside graph
     capture; it is never selected automatically after a failure.

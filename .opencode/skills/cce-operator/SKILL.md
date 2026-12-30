@@ -11,9 +11,9 @@ Device 侧直接使用 CCE Intrinsic 编写 `.cce`。Ascend C 源码可用于查
 
 ## 先读仓库规范
 
-- 新建或扩展算子前读[贡献指南](<../../../docs/developer_guide/contribution_guide_zh.md>)，构建时查[构建安装说明](<../../../python/sgl_kernel_npu/README.md>)，测试时查[测试规范](<../../../tests/python/README.md>)。
+- 新建或扩展算子前读[贡献指南](<../../../docs/developer_guide/contribution_guide_zh.md>)，构建时查[构建安装说明](<../../../docs/build_zh.md>)，测试时查[测试规范](<../../../tests/python/README.md>)。
 - 完成后按 [PR review Skill](<../pr-review/SKILL.md>)检查适用的贡献要求。该文件的审查输出格式只用于审查任务，不代替本 Skill 的开发交付说明。
-- [Legacy 指南](<../../../docs/developer_guide/contribution_guide_legacy.md>)用于理解历史代码，新增 CCE 接入以当前构建、注册与测试代码为准。架构快照不能证明当前代码行为。
+- 新增 CCE 接入以当前构建、注册与测试代码为准。架构快照不能证明当前代码行为。
 - 常规算子开发复用公共构建、注册、测试工具。确需修改公共设施时，先说明依赖、影响和验证范围，交由维护者审查，不顺带重构。
 
 ## 开发流程

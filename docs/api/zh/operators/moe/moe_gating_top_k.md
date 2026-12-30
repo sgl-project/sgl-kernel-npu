@@ -19,7 +19,7 @@ def moe_gating_top_k(x, k, *, bias=None, input_ids=None, tid2eid=None, k_group=1
     ...
 ```
 
-`auto` 根据初始化的 CANN SDK 选择生产路径：9.1 使用旧绑定，9.2 使用正式绑定；不在执行失败后重试其他后端。
+`auto` 在 CANN 9.1 选择 `cann_recipes_infer_cann910`，在 CANN 9.2 和 9.3 选择 `cann_ops_transformers_cann920`。执行失败时不会重试其他后端。
 
 ## 说明
 
@@ -56,7 +56,7 @@ def moe_gating_top_k(x, k, *, bias=None, input_ids=None, tid2eid=None, k_group=1
 
 ## cann_ops_transformers_cann920
 
-使用 CANN 9.2 绑定，并拒绝不匹配的 SDK。auto 按缓存的 SDK 版本选择实现；A5 KV 格式也由同一版本确定。每个算子仅查找自身绑定。
+在 CANN 9.2.x 和 9.3.x 上调用 `torch.ops.npu.npu_moe_gating_top_k`，其他 SDK 版本会报错。
 
 ## cann_recipes_infer_cann910
 

@@ -39,6 +39,9 @@ public:
         numExperts_ = tilingData->dispatchLayoutInfo.numExperts;
         numTopk_ = tilingData->dispatchLayoutInfo.numTopk;
         perRoundTokens_ = tilingData->dispatchLayoutInfo.perRoundTokens;
+        if (perRoundTokens_ == 0) {
+            perRoundTokens_ = 1;
+        }
         rankId_ = tilingData->dispatchLayoutInfo.rankId;
         round_ = (numTokens_ + perRoundTokens_ - 1) / perRoundTokens_;
         tpipe_ = pipe;

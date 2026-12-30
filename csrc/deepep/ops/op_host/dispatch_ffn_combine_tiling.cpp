@@ -120,11 +120,23 @@ static ge::graphStatus DispatchFFNCombineCheckShapeAndSetTiling(gert::TilingCont
     OP_TILING_CHECK(aStorageShape == nullptr, OP_LOGE(nodeName, "aStorageShape is nullptr."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(expertIdxTensor == nullptr, OP_LOGE(nodeName, "expertIdxTensor is nullptr."),
                     return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(aStorageShape->GetStorageShape().GetDimNum() < 2,
+                    OP_LOGE(nodeName, "x storage shape dim num must be >= 2, but got %zu.",
+                            aStorageShape->GetStorageShape().GetDimNum()),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(expertIdxTensor->GetStorageShape().GetDimNum() < 2,
+                    OP_LOGE(nodeName, "expertIdx storage shape dim num must be >= 2, but got %zu.",
+                            expertIdxTensor->GetStorageShape().GetDimNum()),
+                    return ge::GRAPH_FAILED);
     uint32_t M = aStorageShape->GetStorageShape().GetDim(0);
     uint32_t K = aStorageShape->GetStorageShape().GetDim(1);
 
     auto wTensor = context->GetInputShape(WEIGHT_INDEX);
     OP_TILING_CHECK(wTensor == nullptr, OP_LOGE(nodeName, "wTensor is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(wTensor->GetStorageShape().GetDimNum() < 3,
+                    OP_LOGE(nodeName, "weight storage shape dim num must be >= 3, but got %zu.",
+                            wTensor->GetStorageShape().GetDimNum()),
+                    return ge::GRAPH_FAILED);
     uint32_t expertPerRank = wTensor->GetStorageShape().GetDim(0);
     uint32_t N = wTensor->GetStorageShape().GetDim(2);
 
@@ -137,6 +149,7 @@ static ge::graphStatus DispatchFFNCombineCheckShapeAndSetTiling(gert::TilingCont
     info.expertPerRank = expertPerRank;
     info.topK = topK;
     info.listLen = listLen;
+    OP_TILING_CHECK(info.M == 0, OP_LOGE(nodeName, "M must not be 0."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(info.K == 0, OP_LOGE(nodeName, "K must not be 0."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(info.topK == 0, OP_LOGE(nodeName, "topK must not be 0."), return ge::GRAPH_FAILED);
     OP_LOGD(K_INNER_DEBUG, "M=%d ", info.M);

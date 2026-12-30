@@ -93,8 +93,8 @@ A3 使用 `python3 setup.py --arch-version 2201 --ops kv_exchange` 构建，A5 �
 
     python3 setup.py --arch-version 2201 --ops kv_exchange,build_kv_sparse_metadata --artifact wheel
 
-默认 `--ops all` 也会发现这两个算子。环境要求见官方
-[AICPU 构建说明](../../../../../python/sgl_kernel_npu/README.md#building-and-installing-aicpu-operators)。
+默认 `--ops all` 也会发现这两个算子。环境要求见
+[AICPU 构建说明](../../../../build_zh.md#aicpu)。
 
 一次 AICPU 任务读取 NPU 上实时的页起始 indices，生成 `src`、`dst`（int64 地址位模式）
 及 `lengths`、`count`（int32），记录按组件、页、层排列。组件描述通过 ACLNN 整数数组

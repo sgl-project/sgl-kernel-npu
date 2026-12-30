@@ -1,4 +1,4 @@
-#if defined(__DAV_C310__)
+#if defined(DEEPEP_USE_MX_FUSED_MOE)
 #include <cstdint>
 #include <string>
 
@@ -658,11 +658,13 @@ static ge::graphStatus CheckData(const char *nodeName, FusedDeepMoeTilingData &t
                return ge::GRAPH_FAILED);
     uint32_t globalBatchSize = tilingData.fusedDeepMoeInfo.globalBs;
     uint32_t epRankSize = tilingData.fusedDeepMoeInfo.epRankSize;
+    OPS_ERR_IF(batchSize != 0 && epRankSize > UINT32_MAX / batchSize,
+               OPS_LOG_E(nodeName, "epRankSize(%u) * batchSize(%u) overflows uint32.", epRankSize, batchSize),
+               return ge::GRAPH_FAILED);
     if (globalBatchSize == 0) {
         globalBatchSize = epRankSize * batchSize;
         tilingData.fusedDeepMoeInfo.globalBs = globalBatchSize;
     } else {
-        OPS_ERR_IF(globalBatchSize < 0, OPS_LOG_E(nodeName, "globalBatchSize must >= 0."), return ge::GRAPH_FAILED);
         OPS_ERR_IF(globalBatchSize % epRankSize > 0,
                    OPS_LOG_E(nodeName, "globalBatchSize must be divisible by epRankSize."), return ge::GRAPH_FAILED);
     }
@@ -725,9 +727,10 @@ static ge::graphStatus GetAttrAndSetTilingData(const gert::TilingContext &contex
     tilingData.fusedDeepMoeInfo.epRankId = epRankId;
     tilingData.fusedDeepMoeInfo.moeExpertNum = moeExpertNum;
     tilingData.fusedDeepMoeInfo.quantMode = static_cast<uint32_t>(*quantModePtr);
-    tilingData.fusedDeepMoeInfo.activationType = static_cast<uint32_t>(*activationTypePtr);
-    tilingData.fusedDeepMoeInfo.beta = *betaPtr;
-    tilingData.fusedDeepMoeInfo.linearBeta = *linearBetaPtr;
+    tilingData.fusedDeepMoeInfo.activationType =
+        activationTypePtr != nullptr ? static_cast<uint32_t>(*activationTypePtr) : 0U;
+    tilingData.fusedDeepMoeInfo.beta = betaPtr != nullptr ? *betaPtr : 0.0f;
+    tilingData.fusedDeepMoeInfo.linearBeta = linearBetaPtr != nullptr ? *linearBetaPtr : 0.0f;
     tilingData.fusedDeepMoeInfo.profileEnable = static_cast<uint32_t>(*profileEnablePtr);
     tilingData.fusedDeepMoeInfo.profileBufferBytes = static_cast<uint64_t>(*profileBufferBytesPtr);
     tilingData.fusedDeepMoeInfo.profileLaunchId = static_cast<uint32_t>(*profileLaunchIdPtr);
@@ -960,11 +963,24 @@ static ge::graphStatus FusedDeepMoeTilingFuncImpl(gert::TilingContext &context)
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context.GetPlatformInfo());
     uint32_t aicNum = ascendcPlatform.GetCoreNumAic();
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
+#if defined(__DAV_C310__)
     OPS_ERR_IF(aicNum == 0 || aivNum != aicNum * 2,
                OPS_LOG_E(nodeName, "A5 fused requires 1C2V, but got aicNum=%u and aivNum=%u.", aicNum, aivNum),
                return ge::GRAPH_FAILED);
-    tilingData->fusedDeepMoeInfo.aicNum = aicNum;
     tilingData->fusedDeepMoeInfo.aivNum = aivNum;
+#else
+    const auto npuArch = ascendcPlatform.GetCurNpuArch();
+    OPS_ERR_IF(npuArch != NpuArch::DAV_9201 && npuArch != NpuArch::DAV_9202,
+               OPS_LOG_E(nodeName, "FusedDeepMoe 1C1V requires DAV_9201 or DAV_9202, but got arch=%u.",
+                         static_cast<uint32_t>(npuArch)),
+               return ge::GRAPH_FAILED);
+    OPS_ERR_IF(aicNum == 0 || aivNum < aicNum,
+               OPS_LOG_E(nodeName, "FusedDeepMoe 1C1V requires %u AIVs for %u blocks, but %u are available.", aicNum,
+                         aicNum, aivNum),
+               return ge::GRAPH_FAILED);
+    tilingData->fusedDeepMoeInfo.aivNum = aicNum;
+#endif
+    tilingData->fusedDeepMoeInfo.aicNum = aicNum;
     OPS_ERR_IF(CheckData(nodeName, *tilingData) != ge::GRAPH_SUCCESS, OPS_LOG_E(nodeName, "CheckData failed."),
                return ge::GRAPH_FAILED);
     const gert::StorageShape *xActiveMaskStorageShape = context.GetOptionalInputShape(INPUT_SHARE_X_ACTIVE_MASK_INDEX);
@@ -1033,4 +1049,4 @@ IMPL_OP_OPTILING(FusedDeepMoe)
     .Tiling(FusedDeepMoeTilingFunc)
     .TilingParse<FusedDeepMoeCompileInfo>(TilingParseForFusedDeepMoe);
 }  // namespace optiling
-#endif  // defined(__DAV_C310__)
+#endif

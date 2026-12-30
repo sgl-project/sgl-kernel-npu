@@ -135,7 +135,7 @@ $$
 | 返回值 | 类型 | Shape | Dtype | 描述与约束 |
 | --- | --- | --- | --- | --- |
 | `o` | `torch.Tensor` 或 `None` | `[B, QH, D]` | 同 `q` | 只选块路径为 `None`；全量注意力路径（仅 Triton）为新建输出。 |
-| `topk_idx` | `torch.Tensor` | `[QH, B, topk]`，或 ② 且 `topk>0` 且 `fused_append_local` 时 `[QH, B, topk+1]` | `int32` | 无效、越界或被去重的槽为 `-1`；有效候选耗尽后重复块 0。同分次序未定义。 |
+| `topk_idx` | `torch.Tensor` | `[QH, B, topk]`，或 ② 且 `topk>0` 且 `fused_append_local` 时 `[QH, B, topk+1]` | `int32` | 无效、越界或被去重的槽为 `-1`。有效候选耗尽后，融合合并路径用 `-1` 填充，非融合路径重复块 0。同分次序未定义。 |
 
 附加说明：空 topk 分支返回 `[QH, B, 0]`；直连 page source 只支持只选块路径；`sink` 只影响全量注意力的
 softmax 分母。

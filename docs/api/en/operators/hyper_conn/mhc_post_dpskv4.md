@@ -1,10 +1,13 @@
 # mHC post mixing
 
+**Autograd:** This inference-only operator detaches inputs requiring gradients before backend dispatch, even when gradient recording is enabled; gradients do not propagate through these inputs.
+
 ## Hardware support
 
 | Implementation | ARCH22 / A3 | ARCH35 / A5 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | supported | supported |
+| `cann_ops_transformers_cann930` | supported | supported |
 | `cann_recipes_infer_cann910` | supported | supported |
 | `torch_native` | supported | supported |
 
@@ -17,7 +20,7 @@ def mhc_post_dpskv4(x, residual, post, comb, *, impl='auto'):
     ...
 ```
 
-`auto` selects the initialized SDK production path: original bindings on CANN 9.1, released bindings on CANN 9.2. Execution failures never trigger another backend.
+`auto` selects Recipes on CANN 9.1, the bundled DSV4 binding on 9.2, and the system `mhc_post` binding on 9.3. Execution failures never trigger another backend.
 
 ## Description
 
@@ -43,7 +46,11 @@ Combines a layer output with n residual streams; public operand order is stable 
 
 ## cann_ops_transformers_cann920
 
-Uses the CANN 9.2 binding and rejects a different initialized SDK. `auto` dispatches by the cached SDK version. A5 KV reader/writer formats are derived from the same version before allocation; each operator requires only its own binding.
+Uses the bundled `sgl_ops_transformer_dsv4.ops.mhc_post` on CANN 9.2.x only.
+
+## cann_ops_transformers_cann930
+
+On CANN 9.3.x, the wrapper calls the system binding `cann_ops_transformer.ops.mhc_post(residual, comb, x, post)`.
 
 ## cann_recipes_infer_cann910
 

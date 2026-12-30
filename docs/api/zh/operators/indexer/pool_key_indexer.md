@@ -2,7 +2,7 @@
 
 ## 芯片支持
 
-| 实现 | A3 (arch22) | A5 (arch35) |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformer` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
@@ -35,7 +35,7 @@ def pool_key_indexer(
     ...
 ```
 
-`auto` 选择 `cann_ops_transformer`，首次执行时加载随 wheel 打包的绑定。
+`auto` 选择 `cann_ops_transformer`，首次执行时按当前架构加载相应绑定。
 
 ## 功能说明
 
@@ -78,7 +78,7 @@ TND 空历史或全 padding 场景先调用 `prepare_pool_key_indexer_inputs`，
 
 ## cann_ops_transformer 后端
 
-要求 CANN 9.2.0。A3 由 sgl-kernel-npu wheel 随包提供 ops-transformer 绑定和 vendor；A5 加载系统 `cann_ops_transformer` 包。绑定原样转发参数并返回完整的 CANN 结果元组。
+CANN 9.3.x 在 arch22 和 arch35 上均使用随包的 ops-transformer 绑定。CANN 9.2.x 在 arch22 上使用随包绑定，在 arch35 上加载系统 `cann_ops_transformer` 包。绑定原样转发参数并返回完整的 CANN 结果元组。
 
 `auto`/`cann_ops_transformer` 为同一实现。
 
@@ -96,7 +96,7 @@ INT8 模式要求 query 和 pooled key 为 INT8，weights 和两个 descale 为 
 
 ## 调用示例
 
-示例使用 A3 和 CANN 9.2.0 wheel，演示 INT8 分页 key。
+示例使用 arch22 和 CANN 9.2.0 wheel，演示 INT8 分页 key。
 
 ```python
 import torch

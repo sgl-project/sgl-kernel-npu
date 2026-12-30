@@ -45,10 +45,11 @@ request `r` 的打包 query 行范围为 `cu_seqlens[r]:cu_seqlens[r + 1]`。令
 `p = b * P + j`（`0 <= j < P`）。索引头 `h` 使用 KV 头 `floor(h / gqa_group_size)`，其中
 `gqa_group_size = num_idx_heads / num_kv_heads`。
 
-**可见范围。** 当前实现只对 `0 <= p < L_r` 且 `p <= t` 的 key 打分，
-其中 `t` 是打包后的全局 query 行号，不是 request 内行号，也不会加上已有 KV 前缀长度。
-`per_query_seq_lens` 只用于后续选块，不改变这一掩码；`idx_o` 使用同一掩码。
-因此，有 KV 前缀或多个 request 时，不能将其视为按 request 内位置计算的标准 causal attention。
+**可见范围。** 每个请求的 query 对应其 KV 序列的最后
+`Q_r = cu_seqlens[r + 1] - cu_seqlens[r]` 个位置。缓存前缀长度为 `L_r - Q_r`。
+打包行 `t` 在该请求中的位置为 `L_r - Q_r + (t - cu_seqlens[r])`。
+只有位置 0 到该位置（含）之间的 key 参与块打分。
+`per_query_seq_lens` 仅用于后续选块。计算 `idx_o` 时使用相同的可见范围。
 
 对 query 打包行 `t` 与 key 位置 `p`，先算 log2 域 logits：
 
@@ -96,7 +97,7 @@ x_{t,p} = (q_t \cdot k_p)\,\text{sm\_scale}\,\log_2 e
 | `k_cache_bnsd` | `torch.Tensor` | `[num_pages, page_size, num_kv_heads, head_dim]` | 与 `q` 相同 | 必填 | 分页索引 K cache。`page_size == block_size_k`；物理页号必须有效（调用方约定）。 |
 | `v_cache_bnsd` | `torch.Tensor` | `[num_pages, page_size, num_kv_heads, head_dim]` | 与 `k_cache_bnsd` 相同 | 必填 | 分页索引 V cache；与 K 使用同一 block table 和 KV 头。 |
 | `cu_seqlens` | `torch.Tensor` | `[bs + 1]` | `int32` 或 `int64` | 必填 | 各 request 打包 query 行的前缀和；从 0 开始、单调不减，末项等于 `total_q`（调用方约定）。 |
-| `seq_lens` | `torch.Tensor` | `[bs]` | `int32` 或 `int64` | 必填 | 每个 request 的 KV 总长度，决定块数与分数宽度。`bs > 0` 由调用方保证；有 query 的 request 应有正 KV 长度。 |
+| `seq_lens` | `torch.Tensor` | `[bs]` | `int32` 或 `int64` | 必填 | 每个 request 的 KV 总长度，决定块数与分数宽度。`bs > 0` 由调用方保证。若 `Q_r > L_r`，两个后端均抛出 `ValueError`，给出从 0 开始的请求下标及两个长度。 |
 | `req_to_token` | `torch.Tensor` | `[num_reqs, max_context]` | `int32` 或 `int64` | 必填 | request token 位置到 token slot 的映射；仅在 `qblock_mappings` 为 `None` 时使用。逻辑块 `b` 的物理页号为 `req_to_token[req_pool_indices[r], b * block_size_k] // block_size_k`；列宽需覆盖读取的块起始列。 |
 | `req_pool_indices` | `torch.Tensor` | `[bs]` | `int32` 或 `int64` | 必填 | `req_to_token` 中的行号；仅在 `qblock_mappings` 为 `None` 时使用。 |
 | `block_size_q` | `int` | — | — | 必填 | 正数 query 分组大小；允许非 2 的幂。 |

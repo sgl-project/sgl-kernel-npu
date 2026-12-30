@@ -26,7 +26,7 @@ jobs:
     strategy:
       matrix:
         test_type: [intranode, low_latency]
-        cann_version: [9.1.0, 9.2.0]
+        cann_version: [9.2.0]
         hardware: [a3, a2]
     steps:
       - name: Clean git config

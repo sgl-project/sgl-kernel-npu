@@ -386,6 +386,13 @@ def test_causal_conv1d(run_mode, case_index):
 
     original = generate_test_data(case_index, run_mode)
     impl, impl_ref = get_test_impls()
+    if "cce" in (impl, impl_ref) and (
+        original["x"].dtype != torch.bfloat16
+        or original["weight"].shape[0] != 3
+        or original["x"].shape[-1] > 2048
+        or original["x"].shape[-1] % 128
+    ):
+        pytest.skip("CCE supports BF16 K=3, D<=2048 divisible by 128")
     skip_accuracy = bool(get_skip_acc_check())
     if skip_accuracy:
         require_test_impl(causal_conv1d, impl)
@@ -398,6 +405,32 @@ def test_causal_conv1d(run_mode, case_index):
         y = causal_conv1d(**actual, impl=impl)
         assert actual["conv_states"].data_ptr() == state_ptr
         check_result(y, actual, y_ref, reference, original, f"{impl}-vs-{impl_ref}")
+        if "cce" in (impl, impl_ref) and original["x"].ndim == 3:
+            # Reuse the same tensors; repartition tokens into short/long packed sequences.
+            packed = {
+                **original,
+                "x": original["x"].reshape(-1, original["x"].shape[-1]),
+            }
+            total = packed["x"].shape[0]
+            batch = original["x"].shape[0]
+            if total >= batch:
+                packed["query_start_loc"] = torch.tensor(
+                    [*range(batch), total],
+                    dtype=original["query_start_loc"].dtype,
+                    device="cpu",
+                )
+            packed_actual = clone_test_data(packed, "npu")
+            packed_ref = clone_test_data(packed, "npu")
+            packed_y = causal_conv1d(**packed_actual, impl=impl)
+            packed_y_ref = causal_conv1d(**packed_ref, impl=impl_ref)
+            check_result(
+                packed_y,
+                packed_actual,
+                packed_y_ref,
+                packed_ref,
+                packed,
+                f"packed-{impl}-vs-{impl_ref}",
+            )
 
     inputs = clone_test_data(original, "npu")
     executor = make_executor(
@@ -433,3 +466,49 @@ def test_causal_conv1d(run_mode, case_index):
         warmup=PERF_WARMUP,
         active=PERF_ACTIVE,
     )
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("tokens_per_seq", [1, 4], ids=["decode", "verify"])
+@pytest.mark.parametrize("indices", ["int32", "mixed", "strided"])
+def test_causal_conv1d_packed_update_indices(tokens_per_seq, indices):
+    from sgl_kernel_npu.operators.mamba import causal_conv1d
+
+    impl, impl_ref = get_test_impls()
+    if get_skip_acc_check() or "cce" in (impl, impl_ref):
+        pytest.skip("This packed update case checks K=4 accuracy")
+    require_distinct_impls(causal_conv1d, impl, impl_ref)
+
+    original = generate_test_data(0, run_mode=1)
+    x = original["x"]
+    original.update(
+        x=x.reshape(-1, x.shape[-1])[: 3 * tokens_per_seq],
+        conv_states=original["conv_states"].repeat(1, 2, 1),
+        query_start_loc=torch.arange(4, dtype=torch.int32, device="cpu")
+        * tokens_per_seq,
+        cache_indices=torch.tensor(
+            [4, PAD_SLOT_ID, 1], dtype=torch.int32, device="cpu"
+        ),
+        has_initial_state=None,
+        num_accepted_tokens=(
+            torch.tensor([1, 4, 2], dtype=torch.int32, device="cpu")
+            if tokens_per_seq == 4
+            else None
+        ),
+        activation_mode=1,
+    )
+    if indices == "mixed":
+        original["cache_indices"] = original["cache_indices"].to(torch.int64)
+
+    actual = clone_test_data(original, "npu")
+    reference = clone_test_data(original, "npu")
+    if indices == "strided":
+        for inputs in (actual, reference):
+            slots = inputs["cache_indices"]
+            slot_storage = torch.stack((slots, torch.zeros_like(slots)), dim=1)
+            inputs["cache_indices"] = slot_storage[:, 0]
+            assert not inputs["cache_indices"].is_contiguous()
+
+    y_ref = causal_conv1d(**reference, impl=impl_ref)
+    y = causal_conv1d(**actual, impl=impl)
+    check_result(y, actual, y_ref, reference, original, f"{impl}-vs-{impl_ref}")

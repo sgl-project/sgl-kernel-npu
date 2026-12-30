@@ -1,5 +1,7 @@
 # mhc_post
 
+**自动求导：** 此算子仅用于推理。需要梯度的输入在后端调用前会被 detach，即使启用了梯度记录也不会通过这些输入传播梯度。
+
 ## 芯片支持
 
 | 实现 | arch22（A3） | arch35（950DT） |
@@ -40,7 +42,7 @@ def mhc_post(x, h_res, h_out, h_post, *, impl="auto"):
 
 ## cann_ops_transformer
 
-使用 wheel 内置的 `sgl_kernel_npu._third_party.sgl_ops_transformer.ops.mhc_post`，构建时须包含匹配 CANN 9.1 或 9.2 的第三方 profile，无需单独安装 `cann_ops_transformer`。首次执行时加载缓存；错误直接上抛，不回退旧算子。不设置额外架构白名单。
+使用 wheel 内置的 `sgl_kernel_npu._third_party.sgl_ops_transformer.ops.mhc_post`，构建时须包含匹配 CANN 9.1 或 9.2 的第三方 profile。CANN 9.3.x 使用系统绑定 `cann_ops_transformer.ops.mhc_post`。首次执行时加载缓存；错误直接上抛，不回退旧算子。不设置额外架构白名单。
 
 参数顺序与 vendor API 一致：残差流、残差矩阵、层输出、post 门值。
 

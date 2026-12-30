@@ -49,4 +49,4 @@ assert result.data_ptr() == logits.data_ptr()
 torch.testing.assert_close(result, expected, atol=0, rtol=0)
 ```
 
-完整 Python 接口会进入每个 REFACTOR wheel，但只编译本次 `--ops` 选择的 CANN 和 host C++ 算子。不同子集 wheel 使用同一发行包身份，安装后相互替换，不会叠加；完整清单见安装包内 `_build_manifest.json`。
+使用原生实现时，构建 wheel 需选入 `apply_token_bitmask`。单算子构建命令和已安装算子的核对方法见[构建指南](../../../../build_zh.md#只构建所需算子)。

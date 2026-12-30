@@ -1,9 +1,7 @@
 """Triton implementation of the prefill score + index-head attention operator.
 
-Standalone copy of ``flash_prefill_bnsd_score_attn`` from
-``indexer/flash_block_score_prefill.py``: the kernel is byte-identical, the
-wrapper only gains a ``score_type`` assertion, and the two helpers it needs are
-copied here instead of importing the legacy module.
+Derived from ``indexer/flash_block_score_prefill.py``. Small dot tiles
+are padded for A3 compatibility while logical block sizes stay unchanged.
 """
 
 from typing import Optional
@@ -11,6 +9,8 @@ from typing import Optional
 import torch
 import triton
 import triton.language as tl
+
+from .flash_prefill_bnsd_score import _checked_prefill_max_blocks
 
 # Tunable launch configs for the score kernels (deterministic, cuda-graph safe).
 _SCORE_ATTN_NW = 8
@@ -89,8 +89,11 @@ def _prefill_bnsd_score_attn_kernel(
     qi = off_qh // BLOCK_SIZE_H
     hh = off_qh % BLOCK_SIZE_H
     pid_h_base = pid_kh * gqa_group_size
-    # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
     q_token_raw = q_start + q_block_local * BLOCK_SIZE_Q + qi
+    # Q is packed across requests. Align each request's last query with its
+    # last KV token, including the prefix already in the cache.
+    query_pos = seq_len - (q_end - q_token_raw)
+    # Clamp q_token to [q_start, q_end-1] so phantom tail rows stay in-request.
     row_valid = (q_token_raw < q_end) & (hh < gqa_group_size)
     q_token_flat = tl.maximum(q_start, tl.minimum(q_token_raw, q_end - 1))
     head_flat = pid_h_base + hh
@@ -118,6 +121,9 @@ def _prefill_bnsd_score_attn_kernel(
         ).to(tl.int64)
         key_pos = logical_block * block_size + off_n
         pos_mask = key_pos < seq_len
+        if BLOCK_SIZE_N > block_size:
+            # Padded columns must not read into another physical page.
+            pos_mask = (off_n < block_size) & pos_mask
 
         k_offsets = (
             physical_block * stride_k_block
@@ -131,7 +137,7 @@ def _prefill_bnsd_score_attn_kernel(
             other=0.0,
         )
         qk = tl.dot(q, k) * sm_scale_log2e  # [M, N]
-        causal = q_token_raw[:, None] >= key_pos[None, :]
+        causal = query_pos[:, None] >= key_pos[None, :]
         qk = tl.where(causal & pos_mask[None, :], qk, float("-inf"))
 
         # per-block score
@@ -255,7 +261,7 @@ def flash_prefill_bnsd_score_attn(
     assert score_type in ("max", "lse"), f"unsupported score_type: {score_type!r}"
     gqa_group_size = num_idx_heads // num_kv_heads
     page_size = block_size_k
-    max_seqblock_k = (int(seq_lens.max().item()) + page_size - 1) // page_size
+    max_seqblock_k = _checked_prefill_max_blocks(cu_seqlens, seq_lens, page_size)
     max_blocks = max_seqblock_k
     device = q.device
 
@@ -340,7 +346,7 @@ def flash_prefill_bnsd_score_attn(
             BLOCK_SIZE_Q,
             triton.next_power_of_2(gqa_group_size),
             triton.next_power_of_2(head_dim),
-            triton.next_power_of_2(page_size),
+            max(32, triton.next_power_of_2(page_size)),
             score_type,
             num_warps=_SCORE_ATTN_NW,
             num_stages=_SCORE_ATTN_NS,

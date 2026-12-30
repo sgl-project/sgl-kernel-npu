@@ -69,7 +69,7 @@ kv_compress_epilog(cache, x, slots, quant_group_size=64, quant_mode=2,
 
 ### 硬件支持
 
-| 实现 | ARCH22 / A3 | ARCH35 / A5 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 不支持 | 支持 |
 | `ascendc` | 不支持 | 支持 |
@@ -84,11 +84,11 @@ def kv_compress_epilog(kv_compress_cache, x, slot_mapping, *, quant_group_size=6
     ...
 ```
 
-`auto` 根据初始化的 CANN SDK 选择生产路径：9.1 使用旧绑定，9.2 使用正式绑定；不在执行失败后重试其他后端。
+`auto` 在 CANN 9.1 上使用 `ascendc`，在 9.2.x 和 9.3.x 上使用随包的 `cann_ops_transformers_cann920`。执行失败时直接返回错误。
 
 ### 说明
 
-仅 A5；64 元素量化组，输入宽度 448+64，先通过 get_npu_kv_quant_path() 确定分配格式。
+仅 arch35；64 元素量化组，输入宽度 448+64，先通过 get_npu_kv_quant_path() 确定分配格式。
 
 分组量化 NoPE 并散写打包行，RoPE 尾部保持未量化；-1 槽跳过，0 槽有效。比较有效语义字节，不比较对齐填充。
 
@@ -103,7 +103,7 @@ def kv_compress_epilog(kv_compress_cache, x, slot_mapping, *, quant_group_size=6
 | quant_mode | int / str | None | Indexer 1=FP8, 2=INT8; packed KV None selects SDK format |
 | round_scale | bool | True | Scale rounding; CANN 9.1 normal FP8 ignores it |
 | x_scale | float | 1.0 | Additional vendor quantization scale; migrated packed KV requires 1.0 |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | `auto`、`ascendc`、`cann_ops_transformers_cann920` 或 `torch_native`。 |
 
 ### 返回值
 
@@ -113,7 +113,7 @@ def kv_compress_epilog(kv_compress_cache, x, slot_mapping, *, quant_group_size=6
 
 ### cann_ops_transformers_cann920
 
-使用 CANN 9.2 绑定，并拒绝不匹配的 SDK。auto 按缓存的 SDK 版本选择实现；A5 KV 格式也由同一版本确定。每个算子仅查找自身绑定。
+CANN 9.2.x 和 9.3.x 在 arch35 上使用相同的随包 DSV4 绑定和每行 608 字节的 KV 格式。
 
 ### ascendc
 
@@ -131,7 +131,7 @@ import torch_npu
 from sgl_kernel_npu.operators.mem_cache import kv_compress_epilog
 
 from sgl_kernel_npu.operators.mem_cache import get_npu_kv_quant_path
-path = get_npu_kv_quant_path()  # Resolve before allocation; A5 only.
+path = get_npu_kv_quant_path()  # Resolve before allocation; arch35 only.
 cache = torch.empty(1, 128, 1, path.packed_dim(448, 64), device="npu", dtype=torch.uint8)
 x = torch.randn(1, 512, device="npu", dtype=torch.bfloat16)
 slots = torch.tensor([0], device="npu", dtype=torch.int32)

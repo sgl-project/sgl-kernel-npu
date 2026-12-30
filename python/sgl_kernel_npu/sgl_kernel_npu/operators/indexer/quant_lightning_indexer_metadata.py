@@ -1,7 +1,5 @@
 """Public quant_lightning_indexer_metadata operator with registered implementations."""
 
-import torch
-
 from ..utils.cann import detect_cann_version
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 from .indexer_utils import _cann_9_1_indexer_kwargs
@@ -14,12 +12,10 @@ _torch_native_fn = None
 def get_quant_lightning_indexer_metadata_size():
     """Return this operator's int32 metadata length without launching a kernel."""
     cann_version = detect_cann_version()
-    if cann_version.startswith("9.1."):
-        return 1024
-    if cann_version.startswith("9.2."):
+    if cann_version.startswith(("9.1.", "9.2.", "9.3.")):
         return 1024
     raise RuntimeError(
-        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 
@@ -29,15 +25,15 @@ def _auto_quant_lightning_indexer_metadata(
 ):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = "ops_transformers_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
+        return _cann_9_1_quant_lightning_indexer_metadata(
+            num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
         )
-    return get_impl_by_name("indexer.quant_lightning_indexer_metadata", backend)(
-        num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
+    if cann_version.startswith(("9.2.", "9.3.")):
+        return _cann_quant_lightning_indexer_metadata(
+            num_heads_q, num_heads_k, head_dim, topk, quant_mode, **kwargs
+        )
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
     )
 
 
@@ -49,9 +45,9 @@ def _cann_quant_lightning_indexer_metadata(
 ):
     global _cann_920_fn
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     if _cann_920_fn is None:
         from ..._third_party.sgl_ops_transformer_dsv4 import ops

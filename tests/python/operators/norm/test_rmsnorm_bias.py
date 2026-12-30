@@ -9,6 +9,7 @@ from tests.python.utils.performance import check_performance
 perf_shape = [
     (1, 4096),
     (16, 7168),
+    (128, 4096),
 ]
 
 
@@ -61,6 +62,9 @@ def generate_test_data(shape, dtype, mode, seed=42):
         pytest.param(
             (7, 1025), id="edge-7x1025"
         ),  # Odd rows and a one-element tile tail.
+        pytest.param(
+            (128, 4096), id="big-batch-128x4096"
+        ),  # Batch larger than vector core count; rows loop with hoisted bias.
     ],
 )
 @pytest.mark.parametrize(
