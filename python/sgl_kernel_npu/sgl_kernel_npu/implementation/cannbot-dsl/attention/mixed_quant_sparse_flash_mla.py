@@ -1794,7 +1794,8 @@ class MqsmlaKernel:
         is_cmp=False,
     ):
         # Each AIV handles four 16-token subblocks of a 128-token tile.
-        # Pair DMA sorts KV and inline scales together; otherwise copy rows individually.
+        # Keep sparse-index order. Sorting a pair by physical address can change
+        # BF16 rounding when the same KV rows move to different pages.
         # Tail rows repeat the last valid index; masked P excludes them from PV.
         # Both pools use 544-byte UB rows; cmp reads only its 320-byte payload.
         # Reuse launch-level hints for both paired and fallback row loads.
@@ -1834,8 +1835,6 @@ class MqsmlaKernel:
             # Clamp padded rows to the final token in the valid prefix before addressing.
             last_off = n_rt - 1 - sub_row
             addresses = []
-            pair_first = []
-            pair_gap = []
             all_pairs_ok = dtypes.int32(1)
             if const_expr(_consumer_vec):
                 # 两种预处理均补齐完整 128-token tile，尾列已经重复最后一个有效地址。
@@ -1848,12 +1847,9 @@ class MqsmlaKernel:
                     second_row_index = _i64(tab, idx_row, second_index_col)
                     addr0 = first_row_index * row_bytes
                     addr1 = second_row_index * row_bytes
-                    first = min(addr0, addr1)
-                    gap = max(addr0, addr1) - first
+                    gap = addr1 - addr0
                     addresses.append(addr0)
                     addresses.append(addr1)
-                    pair_first.append(first)
-                    pair_gap.append(gap)
                     all_pairs_ok = (
                         (
                             all_pairs_ok
@@ -1878,12 +1874,9 @@ class MqsmlaKernel:
                     )
                     addr0 = blk0 * page_stride + off0 * row_bytes
                     addr1 = blk1 * page_stride + off1 * row_bytes
-                    first = min(addr0, addr1)
-                    gap = max(addr0, addr1) - first
+                    gap = addr1 - addr0
                     addresses.append(addr0)
                     addresses.append(addr1)
-                    pair_first.append(first)
-                    pair_gap.append(gap)
                     all_pairs_ok = (
                         (
                             all_pairs_ok
@@ -1893,16 +1886,15 @@ class MqsmlaKernel:
                         if gap >= row_bytes
                         else dtypes.int32(0)
                     )
-            # Deterministic level 3 requires sparse-index order, so disable pair sorting.
+            # Level 3 always uses single-row copies, even for ascending pairs.
             all_pairs_ok = (
                 dtypes.int32(0) if self._batch_consistency != 0 else all_pairs_ok
             )
-            # Fill all 16 rows before publishing the slot. Reorder KV with inline scales;
-            # QK/PV share that order. Duplicate tail addresses use per-row copies.
+            # Reversed or repeated addresses need individual row copies.
             if all_pairs_ok != 0:
                 for pair in range_constexpr(subtile_rows // 2):
-                    first = pair_first[pair]
-                    second = first + pair_gap[pair]
+                    first = addresses[2 * pair]
+                    second = addresses[2 * pair + 1]
                     dst = tile_slice(buf, (2, row_bytes), (pair, 0))
                     mem_copy(
                         dst,

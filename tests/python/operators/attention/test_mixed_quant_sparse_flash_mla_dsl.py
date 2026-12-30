@@ -161,6 +161,17 @@ def test_mixed_quant_sparse_flash_mla_dsl(shape):
             ref_lse,
             {"torch.float32": AccuracyStandard(atol=2e-4, rtol=2e-4)},
         )
+        if shape == (6, 128, 512):
+            # Reverse the physical pages but keep every logical KV row unchanged.
+            remapped = dict(kwargs, out=ref_out, lse=ref_lse)
+            for side in ("ori", "cmp"):
+                kv = kwargs[f"{side}_kv"]
+                remapped[f"{side}_kv"] = kv.flip(0)
+                remapped[f"{side}_block_table"] = (
+                    kv.shape[0] - 1 - kwargs[f"{side}_block_table"]
+                )
+            mixed_quant_sparse_flash_mla_dsl(**remapped, impl=executor.impl)
+            assert torch.equal(ref_out, kwargs["out"])
         executor.accuracy_checked = True
     # Caller outputs are overwritten, so repeated profiling does not accumulate state.
     check_performance(executor, enable_perf=shape in perf_shape)
