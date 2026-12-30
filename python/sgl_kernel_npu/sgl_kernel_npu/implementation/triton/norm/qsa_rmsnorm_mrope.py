@@ -23,6 +23,8 @@ def _qsa_rmsnorm_mrope_kernel(
     cos_sin_ptr,
     positions_ptr,
     output_ptr,
+    slots_ptr,
+    output_rows_count,
     input_stride_token,
     input_stride_head,
     cos_sin_stride_axis,
@@ -41,8 +43,15 @@ def _qsa_rmsnorm_mrope_kernel(
     has_mrope: tl.constexpr,
     block_dim: tl.constexpr,
     fp8_output: tl.constexpr,
+    store_keys: tl.constexpr,
 ):
     token_id = tl.program_id(0)
+    if store_keys:
+        # One program owns one E4M3 key. Check its slot before any row access
+        # so each store only needs the static feature bounds. Slot zero is valid.
+        slot = tl.load(slots_ptr + token_id).to(tl.int64)
+        if (slot < 0) | (slot >= output_rows_count):
+            return
     head_id = tl.program_id(1)
     offsets = tl.arange(0, block_dim)
     mask = offsets < head_dim
@@ -128,9 +137,12 @@ def _qsa_rmsnorm_mrope_kernel(
     rotated_first = (first_cos - second_sin).to(tl.bfloat16)
     rotated_second = (second_cos + first_sin).to(tl.bfloat16)
 
-    output_row = (
-        output_ptr + token_id * output_stride_token + head_id * output_stride_head
-    )
+    if store_keys:
+        output_row = output_ptr + slot * head_dim
+    else:
+        output_row = (
+            output_ptr + token_id * output_stride_token + head_id * output_stride_head
+        )
     if fp8_output:
         # Preserve BF16 rounding through the rotation, then saturate once on store.
         if rope_dim < head_dim:
@@ -160,6 +172,8 @@ def qsa_rmsnorm_mrope(
     positions=None,
     *,
     output_dtype=None,
+    cache=None,
+    cache_slots=None,
 ) -> torch.Tensor:
     if (
         tensor.stride(-1) != 1
@@ -203,8 +217,10 @@ def qsa_rmsnorm_mrope(
     else:
         cos_sin_stride_axis = 0
 
-    output = torch.empty_like(tensor, dtype=output_dtype)
     num_tokens, num_heads, head_dim = tensor.shape
+    output = (
+        cache if cache is not None else torch.empty_like(tensor, dtype=output_dtype)
+    )
     if not num_tokens:
         return output
     _qsa_rmsnorm_mrope_kernel[(num_tokens, num_heads)](
@@ -213,6 +229,8 @@ def qsa_rmsnorm_mrope(
         cos_sin,
         positions if positions is not None else cos_sin,
         output,
+        cache_slots if cache is not None else tensor,
+        output.shape[0],
         tensor.stride(0),
         tensor.stride(1),
         cos_sin_stride_axis,
@@ -231,6 +249,7 @@ def qsa_rmsnorm_mrope(
         has_mrope=has_mrope,
         block_dim=triton.next_power_of_2(head_dim),
         fp8_output=output_dtype == torch.float8_e4m3fn,
+        store_keys=cache is not None,
         num_warps=1,
         num_stages=1,
     )

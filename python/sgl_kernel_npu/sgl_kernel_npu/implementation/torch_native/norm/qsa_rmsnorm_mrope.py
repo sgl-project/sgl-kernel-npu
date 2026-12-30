@@ -11,6 +11,8 @@ def qsa_rmsnorm_mrope(
     positions=None,
     *,
     output_dtype=None,
+    cache=None,
+    cache_slots=None,
 ):
     x = tensor.float()
     normalized = (
@@ -33,5 +35,12 @@ def qsa_rmsnorm_mrope(
     out = torch.cat((left, right, normalized[..., rope_dim:]), dim=-1)
     if output_dtype == torch.float8_e4m3fn:
         limit = torch.finfo(output_dtype).max
-        return out.clamp(-limit, limit).to(output_dtype)
+        out = out.clamp(-limit, limit).to(output_dtype)
+    if cache is not None:
+        from ..mem_cache.qsa_store_cache_rows import qsa_store_cache_rows
+
+        qsa_store_cache_rows(
+            cache.view(torch.uint8).unsqueeze(1), cache_slots, out.view(torch.uint8)
+        )
+        return cache
     return out

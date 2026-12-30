@@ -26,7 +26,17 @@ def can_use_qsa_rmsnorm_mrope(
 @register_impl(OP, "auto")
 @register_impl(OP, "triton")
 def _triton_impl(
-    tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions, output_dtype=None
+    tensor,
+    weight,
+    cos_sin,
+    eps,
+    mrope_section,
+    rope_dim,
+    positions,
+    *,
+    output_dtype=None,
+    cache=None,
+    cache_slots=None,
 ):
     global _triton_fn
     if tensor.ndim != 3:
@@ -52,12 +62,24 @@ def _triton_impl(
         rope_dim,
         positions,
         output_dtype=output_dtype,
+        cache=cache,
+        cache_slots=cache_slots,
     )
 
 
 @register_impl(OP, "torch_native")
 def _torch_native_impl(
-    tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions, output_dtype=None
+    tensor,
+    weight,
+    cos_sin,
+    eps,
+    mrope_section,
+    rope_dim,
+    positions,
+    *,
+    output_dtype=None,
+    cache=None,
+    cache_slots=None,
 ):
     global _torch_native_fn
     if _torch_native_fn is None:
@@ -75,6 +97,8 @@ def _torch_native_impl(
         rope_dim,
         positions,
         output_dtype=output_dtype,
+        cache=cache,
+        cache_slots=cache_slots,
     )
 
 
@@ -89,6 +113,8 @@ def qsa_rmsnorm_mrope(
     positions=None,
     *,
     output_dtype=None,
+    cache=None,
+    cache_slots=None,
     impl="auto",
 ):
     """Apply RMSNorm and rotate the first R features of each head.
@@ -105,14 +131,43 @@ def qsa_rmsnorm_mrope(
         lookup. None (default) uses the supplied rows directly.
     output_dtype: None keeps BF16. On arch35, torch.float8_e4m3fn converts
         the BF16 result with unit scale and saturation at +/-448.
+    cache: Writable contiguous E4M3 [S,1,D] for direct FP8 key stores.
+    cache_slots: Integer [T] slot IDs, required with cache. Out-of-range slots
+        are skipped. Only dummy slots may repeat.
     impl (str): "auto" (default) selects "triton". "torch_native" runs the reference.
 
-    Returns the normalized and rotated [T,H,D] tensor.
+    Returns cache itself for direct stores or a [T,H,D] tensor otherwise.
     """
     if output_dtype not in (None, torch.float8_e4m3fn):
         raise ValueError("QSA output_dtype must be None or torch.float8_e4m3fn")
     if output_dtype is not None and get_hardware().generation != Generation.ARCH35:
         raise ValueError("QSA E4M3 output requires arch35")
+    if (cache is None) != (cache_slots is None):
+        raise ValueError("QSA cache and cache_slots must be supplied together")
+    if cache is not None:
+        if (
+            output_dtype != torch.float8_e4m3fn
+            or tensor.ndim != 3
+            or tensor.shape[1] != 1
+            or cache.ndim != 3
+            or not cache.shape[0]
+            or cache.shape[1:] != tensor.shape[1:]
+            or cache.dtype != output_dtype
+            or cache.device != tensor.device
+            or not cache.is_contiguous()
+        ):
+            raise ValueError(
+                "QSA direct stores require a contiguous E4M3 [S,1,D] cache"
+            )
+        if (
+            cache_slots.shape != (tensor.shape[0],)
+            or cache_slots.dtype not in (torch.int32, torch.int64)
+            or cache_slots.device != tensor.device
+            or not cache_slots.is_contiguous()
+        ):
+            raise ValueError(
+                "QSA direct stores require one contiguous integer slot per key"
+            )
     return get_impl_by_name(OP, impl)(
         tensor,
         weight,
@@ -122,4 +177,6 @@ def qsa_rmsnorm_mrope(
         rope_dim,
         positions,
         output_dtype=output_dtype,
+        cache=cache,
+        cache_slots=cache_slots,
     )

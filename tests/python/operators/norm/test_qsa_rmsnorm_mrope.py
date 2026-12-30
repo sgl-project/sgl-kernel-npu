@@ -128,6 +128,34 @@ def test_e4m3_matches_saturated_bf16(shape, mode):
     assert torch.equal(actual.view(torch.uint8).cpu(), expected.view(torch.uint8))
 
 
+@pytest.mark.parametrize("mode", ["text", "lookup-negative", "gathered"])
+@pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
+def test_e4m3_direct_key_store(mode, index_dtype):
+    from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation != Generation.ARCH35:
+        pytest.skip("QSA E4M3 output requires arch35")
+    args = generate_data((8, 1, 128), mode)
+    args[1][::5] = 1024
+    dtype = torch.float8_e4m3fn
+    device = args[0].device
+    slots = torch.tensor(
+        [4, -1, 0, 7, 2, 2**30, 6, -2], dtype=index_dtype, device=device
+    )
+    cache = torch.full((7, 1, 128), 0x5A, dtype=torch.uint8, device=device).view(dtype)
+    expected = cache.view(torch.uint8).cpu().clone()
+    dense = qsa_rmsnorm_mrope(*args, output_dtype=dtype).view(torch.uint8).cpu()
+    for row, slot in enumerate(slots.cpu().tolist()):
+        if 0 <= slot < expected.size(0):
+            expected[slot] = dense[row]
+    result = qsa_rmsnorm_mrope(
+        *args, output_dtype=dtype, cache=cache, cache_slots=slots
+    )
+    assert result is cache
+    assert torch.equal(cache.view(torch.uint8).cpu(), expected)
+
+
 def test_e4m3_output_mode():
     from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
     from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware

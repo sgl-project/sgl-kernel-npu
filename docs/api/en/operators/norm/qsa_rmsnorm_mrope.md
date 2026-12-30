@@ -12,7 +12,10 @@
 ```python
 from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
 
-qsa_rmsnorm_mrope(tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions=None, *, output_dtype=None, impl="auto")
+qsa_rmsnorm_mrope(
+    tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions=None,
+    *, output_dtype=None, cache=None, cache_slots=None, impl="auto",
+)
 ```
 
 The default, `auto`, selects `triton`. The table lists output types. Inputs and weights remain BF16.
@@ -37,11 +40,14 @@ All tensors are on the same NPU.
 | `rope_dim` | int | R, a power of two between 2 and D inclusive. |
 | `positions` | int32/int64 [3, T] or None | Default None uses pregathered rows. For lookup supply three axes with indices in [-P, P). |
 | `output_dtype` | `None` or `torch.float8_e4m3fn` | `None` keeps BF16. On arch35, E4M3 output uses unit scale and saturates finite overflow at ±448. |
+| `cache` | E4M3 [S,1,D] | Writable contiguous key cache with S > 0 and H = 1. Requires cache_slots and FP8 output. |
+| `cache_slots` | int32/int64 [T] | Contiguous IDs. Slots outside [0,S) are skipped. Slot zero is valid. Only dummy slots may repeat. |
 | `impl` | str | Keyword-only, one of `"auto"`, `"triton"`, `"torch_native"`. |
 
 | Return value | Meaning |
 | --- | --- |
 | BF16 / FP8 E4M3 [T, H, D] | Normalized features with the rotary prefix replaced. |
+| FP8 E4M3 [S, 1, D] | With cache, returns the same cache after in-place updates. |
 
 ## triton backend
 

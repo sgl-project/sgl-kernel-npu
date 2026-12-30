@@ -12,7 +12,10 @@
 ```python
 from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
 
-qsa_rmsnorm_mrope(tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions=None, *, output_dtype=None, impl="auto")
+qsa_rmsnorm_mrope(
+    tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions=None,
+    *, output_dtype=None, cache=None, cache_slots=None, impl="auto",
+)
 ```
 
 `auto` 默认选择 `triton`。表中列出的是输出类型，输入特征和权重仍使用 BF16。
@@ -37,11 +40,14 @@ qsa_rmsnorm_mrope(tensor, weight, cos_sin, eps, mrope_section, rope_dim, positio
 | `rope_dim` | int | 旋转宽度 R，在 [2, D] 内且为 2 的幂。 |
 | `positions` | int32/int64 [3, T] 或 None | 默认 None 表示已选好旋转行。直接查表时传三轴坐标，索引范围 [-P, P)。 |
 | `output_dtype` | `None` 或 `torch.float8_e4m3fn` | `None` 保留 BF16。仅 arch35 支持 E4M3 输出，缩放系数为 1，溢出的有限值饱和至 ±448。 |
+| `cache` | E4M3 [S,1,D] | 连续且可写的压缩 K 缓存，S > 0，H = 1。与 cache_slots 同时传入。 |
+| `cache_slots` | int32/int64 [T] | 连续向量。跳过 [0,S) 之外的槽，槽 0 可写。只有占位槽可以重复。 |
 | `impl` | str | 仅限关键字，可选 `"auto"`、`"triton"`、`"torch_native"`。 |
 
 | 返回值 | 含义 |
 | --- | --- |
 | BF16 / FP8 E4M3 [T, H, D] | 已归一化的特征，前 R 维已旋转。 |
+| FP8 E4M3 [S, 1, D] | 传入 cache 时，就地写入并返回该缓存。 |
 
 ## triton 后端
 
