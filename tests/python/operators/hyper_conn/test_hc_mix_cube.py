@@ -1,4 +1,4 @@
-"""A3 HC projection, public dispatch and live graph replay checks."""
+"""Ascend HC projection, public dispatch and live graph replay checks."""
 
 import pytest
 
@@ -25,8 +25,6 @@ def generate_data(rows):
 @pytest.mark.parametrize("rows", perf_shape)
 @torch.inference_mode()
 def test_hc_cube(rows):
-    if not 250 <= torch.npu.get_soc_version() < 260:
-        pytest.skip("requires A3")
     from sgl_kernel_npu.implementation.triton.hyper_conn.hc_cube import project
 
     args = generate_data(rows)

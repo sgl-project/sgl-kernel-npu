@@ -1,4 +1,4 @@
-"""Small-row hyper-connection projection for Atlas A3."""
+"""Small-row hyper-connection projection for Ascend."""
 
 import triton
 import triton.language as tl

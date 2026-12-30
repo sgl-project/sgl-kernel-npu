@@ -135,7 +135,6 @@ def _hc_mix_triton(x, down, up, hc, hs, return_extra_rows=0):
         and (hc, hs) == (4, 2048)
         and x.shape[0] in (8, 16, 32, 64)
         and down.shape[0] == 256
-        and 250 <= torch.npu.get_soc_version() < 260
         and all(torch_npu.get_npu_format(t) in (ND_FORMAT, "ND") for t in (x, down))
     ):
         from ...implementation.triton.hyper_conn.hc_core import mix
