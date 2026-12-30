@@ -94,6 +94,14 @@ HOST_API at::Tensor apply_token_bitmask(at::Tensor logits, at::Tensor bitmask, c
     auto ascendcPlatform = platform_ascendc::PlatformAscendCManager::GetInstance();
     int64_t coreNum = ascendcPlatform->GetCoreNumAiv();
 
+    // Block dimension: one block per row, capped at coreNum
+    uint32_t blockDim = static_cast<uint32_t>(std::min(static_cast<int64_t>(numIndices), coreNum));
+    if (blockDim == 0) blockDim = 1;
+
+    // Evenly distribute rows: first (numIndices % blockDim) cores get one extra row
+    uint32_t baseRows = static_cast<uint32_t>(numIndices) / blockDim;
+    uint32_t extraCores = static_cast<uint32_t>(numIndices) % blockDim;
+
     // Compute tileLength from UB size
     // UB per tile (double buffered, BUFFER_NUM=2):
     //   logitsQueue:  2 * tileLength * sizeof(T)
@@ -109,39 +117,18 @@ HOST_API at::Tensor apply_token_bitmask(at::Tensor logits, at::Tensor bitmask, c
 
     int64_t bytesPerUnit = static_cast<int64_t>(hostBufferNum) *
                            (2 * ALIGN_UNIT * dtypeSize + (ALIGN_UNIT / 32) * static_cast<int64_t>(sizeof(int32_t)));
-    uint64_t maxTileLength = (usableUb / static_cast<uint64_t>(bytesPerUnit)) * static_cast<uint64_t>(ALIGN_UNIT);
+    uint32_t tileLength =
+        static_cast<uint32_t>((usableUb / static_cast<uint64_t>(bytesPerUnit)) * static_cast<uint64_t>(ALIGN_UNIT));
 
-    // Cap maxTileLength to paddedVocabSize
-    if (maxTileLength > static_cast<uint64_t>(paddedVocabSize)) {
-        maxTileLength = static_cast<uint64_t>(paddedVocabSize);
+    // Cap tileLength to paddedVocabSize
+    if (tileLength > static_cast<uint32_t>(paddedVocabSize)) {
+        tileLength = static_cast<uint32_t>(paddedVocabSize);
     }
 
     // Safety floor
-    if (maxTileLength < static_cast<uint64_t>(ALIGN_UNIT)) {
-        maxTileLength = static_cast<uint64_t>(ALIGN_UNIT);
+    if (tileLength < static_cast<uint32_t>(ALIGN_UNIT)) {
+        tileLength = static_cast<uint32_t>(ALIGN_UNIT);
     }
-
-    // Flatten (row, vocab_tile) work space so small batches utilize all AIV cores
-    uint64_t tileLength64 = maxTileLength;
-    if (numIndices > 0 && numIndices < coreNum) {
-        uint64_t targetTilesPerRow = static_cast<uint64_t>((coreNum + numIndices - 1) / numIndices);
-        uint64_t desiredTile = (static_cast<uint64_t>(paddedVocabSize) + targetTilesPerRow - 1) / targetTilesPerRow;
-        desiredTile = ((desiredTile + static_cast<uint64_t>(ALIGN_UNIT) - 1) / static_cast<uint64_t>(ALIGN_UNIT)) *
-                      static_cast<uint64_t>(ALIGN_UNIT);
-        if (desiredTile < static_cast<uint64_t>(ALIGN_UNIT)) {
-            desiredTile = static_cast<uint64_t>(ALIGN_UNIT);
-        }
-        if (desiredTile < tileLength64) {
-            tileLength64 = desiredTile;
-        }
-    }
-    uint32_t tileLength = static_cast<uint32_t>(tileLength64);
-    uint64_t numTiles = (static_cast<uint64_t>(paddedVocabSize) + tileLength - 1) / tileLength;
-    uint64_t totalWork = static_cast<uint64_t>(numIndices) * numTiles;
-    uint32_t blockDim = static_cast<uint32_t>(std::min(totalWork, static_cast<uint64_t>(coreNum)));
-    if (blockDim == 0) blockDim = 1;
-    uint32_t baseRows = 0;
-    uint32_t extraCores = 0;
 
     // Prevent NPU storage from being reclaimed before async kernel completes
     auto npuStream = c10_npu::getCurrentNPUStream();
