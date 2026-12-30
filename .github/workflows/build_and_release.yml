@@ -89,7 +89,7 @@ jobs:
           fi
           # 2. 确保 base 提交可达；不带 --depth，避免重新引入 shallow 边界
           git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch origin "$BASE_REF"
-          # 3. 验证 merge-base 能算出来，失败就早停并打印诊断
+
           git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null || {
             echo "merge-base failed: BASE=$BASE_SHA HEAD=$HEAD_SHA"
             echo "shallow=$(git rev-parse --is-shallow-repository)"
