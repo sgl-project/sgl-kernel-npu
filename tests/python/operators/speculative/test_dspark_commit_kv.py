@@ -11,7 +11,7 @@ from tests.python.utils.performance import check_performance
 perf_shape = [(8, 5120)]
 
 
-def generate_data(shape):
+def generate_data(shape, slot_dtype=torch.int64):
     rows, width = shape
     # Signed powers of two and sparse WKV rows keep exact byte comparisons
     # stable across GEMM accumulation orders while distinguishing all stages.
@@ -43,7 +43,7 @@ def generate_data(shape):
         )
         if width == 5120:
             cos, sin = cos[1], sin[1]
-        slots = torch.arange(rows, dtype=torch.int64).flip(0)
+        slots = torch.arange(rows, dtype=slot_dtype).flip(0)
         if rows > 1:
             slots[1] = -1
         if rows > 4:
@@ -67,19 +67,22 @@ def generate_data(shape):
 
 
 @pytest.mark.parametrize(
-    "shape",
+    "shape, slot_dtype",
     [
-        pytest.param((8, 5120), id="dspark-b8-v41-flash-width"),
-        pytest.param((5, 128), id="partial-tile-multiple-sink-rows"),
-        pytest.param((1, 128), id="one-live-row"),
-        pytest.param((0, 128), id="empty-commit", marks=pytest.mark.extra_checks),
+        pytest.param((8, 5120), torch.int64, id="dspark-b8-v41-flash-width"),
+        pytest.param((5, 128), torch.int64, id="partial-tile-multiple-sink-rows"),
+        pytest.param((5, 128), torch.int32, id="partial-tile-int32-slots"),
+        pytest.param((1, 128), torch.int64, id="one-live-row"),
+        pytest.param(
+            (0, 128), torch.int64, id="empty-commit", marks=pytest.mark.extra_checks
+        ),
     ],
 )
-def test_dspark_commit_kv(shape):
+def test_dspark_commit_kv(shape, slot_dtype):
     from sgl_kernel_npu.operators.speculative import dspark_commit_kv
 
     require_test_impl(dspark_commit_kv, get_test_impls()[0])
-    kwargs = generate_data(shape)
+    kwargs = generate_data(shape, slot_dtype)
     executor = check_accuracy(
         dspark_commit_kv, kwargs=kwargs, mutable_kwargs=("caches",)
     )
