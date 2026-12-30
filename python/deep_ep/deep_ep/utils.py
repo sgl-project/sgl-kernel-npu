@@ -36,7 +36,6 @@ class EventOverlap:
 
 
 logger = logging.getLogger()
-torch.set_printoptions(profile="full")
 
 
 def _resolve_quant_mode(
@@ -88,6 +87,19 @@ def get_simplify_tensor(arg):
     return str(arg)
 
 
+def get_limited_tensor(arg, max_elements=32):
+    if type(arg) in (tuple, list):
+        return ", ".join([get_limited_tensor(a, max_elements) for a in arg])
+    elif isinstance(arg, torch.Tensor):
+        flat = arg.flatten()
+        if flat.numel() > max_elements:
+            return (
+                f"{str(flat[:max_elements])[:-1]} ...] (total {flat.numel()} elements)"
+            )
+        return str(arg)
+    return str(arg)
+
+
 def log_parameters(input_name_full_tensor=None, output_idx_full_tensor=None):
     """
     A decorator for printing the input and output of functions.
@@ -117,7 +129,7 @@ def log_parameters(input_name_full_tensor=None, output_idx_full_tensor=None):
 
                 param_str = "\n".join(
                     [
-                        f"{k}: {v if k in input_name_full_tensor else get_simplify_tensor(v)}"
+                        f"{k}: {get_limited_tensor(v) if k in input_name_full_tensor else get_simplify_tensor(v)}"
                         for k, v in bound_args.arguments.items()
                         if k not in ("self", "cls")
                     ]

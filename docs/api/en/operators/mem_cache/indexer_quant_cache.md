@@ -2,9 +2,10 @@
 
 ## Hardware support
 
-| Implementation | ARCH22 / A3 | ARCH35 / A5 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | supported | supported |
+| `cann_ops_transformers_cann930` | unsupported | supported |
 | `cann_recipes_infer_cann910` | supported | supported |
 | `torch_native` | supported | supported |
 
@@ -17,11 +18,11 @@ def indexer_quant_cache(cache, scale_cache, x, slot_mapping, *, impl='auto', **k
     ...
 ```
 
-`auto` selects the initialized SDK production path: original bindings on CANN 9.1, released bindings on CANN 9.2. Execution failures never trigger another backend.
+On arch35, `auto` uses the Recipes binding on CANN 9.1 and the bundled DSV4 binding on CANN 9.2. On CANN 9.3.0, it calls `cann_ops_transformer.ops.indexer_quant_cache` from the system package. Execution failures never trigger another backend.
 
 ## Description
 
-The reference supports finite normal-FP8 rows up to 128 values; A3 availability depends on installed kernel binaries.
+The reference supports finite normal-FP8 rows up to 128 values. Availability on arch22 depends on the installed kernel binaries.
 
 `scale = max(abs(x))/448`, `payload = cast_fp8(clamp(x/scale))`. CANN 9.1 uses unrounded FP32 scales and division. CANN 9.2 honors round_scale (round up to a power of two) and uses FP32 reciprocal multiplication. Zero rows store scale=0. x_scale is HiFloat8-only.
 
@@ -33,7 +34,7 @@ The reference supports finite normal-FP8 rows up to 128 values; A3 availability 
 | scale_cache | Tensor | required | Mutable FP32 indexer block scales, one per cache row |
 | x | Tensor | required | Input activation; shape described below; production device NPU |
 | slot_mapping | Tensor | required | int32 [T] destination slot; -1 skips a write |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x uses `cann_ops_transformers_cann930`. |
 
 ### Keyword arguments
 
@@ -49,7 +50,7 @@ The reference supports finite normal-FP8 rows up to 128 values; A3 availability 
 
 ## cann_ops_transformers_cann920
 
-Uses the CANN 9.2 binding and rejects a different initialized SDK. `auto` dispatches by the cached SDK version. A5 KV reader/writer formats are derived from the same version before allocation; each operator requires only its own binding.
+Uses the bundled DSV4 binding and requires CANN 9.2.x.
 
 ## cann_recipes_infer_cann910
 

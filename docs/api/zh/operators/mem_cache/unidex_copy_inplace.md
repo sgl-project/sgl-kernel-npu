@@ -4,8 +4,10 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `ascendc` | 支持 | 不支持 |
-| `torch_native` | 支持 | 不支持 |
+| `ascendc` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
+
+arch35 上的 AscendC 支持范围为 656 字节 packed C8 KV 记录。
 
 ## 函数签名
 
@@ -27,7 +29,7 @@ def unidex_copy_inplace(
 
 ## 参数与返回值
 
-所有张量必须连续。索引和掩码张量位于同一 NPU。没有地址覆盖参数的端点也须在该 NPU 上。
+AscendC 的所有张量参数必须连续。索引和掩码张量位于同一 NPU。没有地址覆盖参数的端点也须在该 NPU 上。每个端点的逻辑行数与每行字节数的乘积须能用 `uint32` 表示。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -50,11 +52,12 @@ def unidex_copy_inplace(
 ## ascendc 后端
 
 - 直接在 NPU 缓冲区之间或 NPU 与已注册的主机内存之间按字节复制。
-- 调用者须保证覆盖地址在当前流执行完成前有效。可通过 `sgl_kernel_npu.operators.mem_cache` 中的 [`create_shm_tensor`](shm_allocator.md) 和 `free_shm` 管理注册的共享内存。
+- 在调用方当前 NPU stream 上提交。对于跨流输入，调用方负责保证生产和消费顺序，适配层负责跟踪拷贝使用的 NPU 张量存储生命周期。
+- 原始地址须在当前流上的拷贝完成前保持有效。arch22 可使用 [`create_shm_tensor`](shm_allocator.md) 和 `free_shm` 管理注册共享内存。arch35 须传入 ACL 或 MemFabric 注册后设备可见的 Host 地址。
 
 ## torch_native 后端
 
-- 用 PyTorch 索引复制有效行，读写地址来自源和目标张量。
+- 用 PyTorch 索引复制有效行，读写地址来自源和目标张量。传入原始地址覆盖时请选择 AscendC。
 
 ## 示例
 

@@ -19,7 +19,7 @@ def kv_compress_epilog_v2(
 ): ...
 ```
 
-The default `auto` selects `cann_recipes_infer` (the bundled CANN 9.2.0 recipes kernel, which requires an initialized CANN 9.2.x SDK and arch35).
+On arch35 with CANN 9.2.x or 9.3.x, `auto` selects the bundled `cann_recipes_infer` kernel.
 
 ## Description
 
@@ -44,7 +44,7 @@ No return value; `cache` is updated in place.
 
 ## cann_recipes_infer backend
 
-arch35 only and requires an initialized CANN 9.2.x SDK; the kernel ships in the wheel's bundled cann-recipes-infer vendor (`torch.ops.sgl_cann_recipes_infer.kv_compress_epilog_v2`). A missing binding raises a clear error instead of falling back to another backend. Input validation happens in that binding; cache row width and block stride are checked by host tiling.
+Requires arch35 and an initialized CANN 9.2.x or 9.3.x SDK. The kernel ships in the wheel's bundled cann-recipes-infer vendor (`torch.ops.sgl_cann_recipes_infer.kv_compress_epilog_v2`). A missing binding raises a clear error instead of falling back to another backend. Input validation happens in that binding; cache row width and block stride are checked by host tiling.
 
 ## torch_native backend
 
@@ -73,6 +73,6 @@ python3 -m pytest tests/python/operators/mem_cache/test_kv_compress_epilog_v2.py
   --impl auto --impl-ref torch_native --skip-acc-check=false --enable-perf=false -v -s -rs
 ```
 
-These tests run only on CANN 9.2.x with arch35: a version mismatch skips the whole file, and arch22 is skipped by the registry.
+These tests run on arch35 with CANN 9.2.x or 9.3.x. A version mismatch skips the whole file, and the registry skips arch22.
 
 [Upstream operator repository](https://gitcode.com/cann/cann-recipes-infer)

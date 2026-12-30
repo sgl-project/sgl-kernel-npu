@@ -1,5 +1,6 @@
 """Build and package the custom ops-transformer vendor and Python bindings."""
 
+import ast
 import hashlib
 import re
 import shutil
@@ -30,6 +31,141 @@ def configure(config, jobs):
     return config
 
 
+def _isolate_python_bindings(source, namespaces, name, vendor_name, *, op_builder):
+    """Give staged bindings private Torch registrations and JIT cache names.
+
+    The system and bundled CANN 9.3 bindings can register the same operators.
+    Rewrite the relevant AST spans so both packages can load in one process.
+    """
+    nodes = list(ast.walk(ast.parse(source)))
+    library_calls = {"torch.library.Library"}
+    jit_calls = {"torch.utils.cpp_extension.load"}
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if node.module == "torch.library" and alias.name == "Library":
+                    library_calls.add(alias.asname or alias.name)
+                if node.module == "torch.utils.cpp_extension" and alias.name == "load":
+                    jit_calls.add(alias.asname or alias.name)
+
+    # AST columns are UTF-8 byte offsets. Edit only matched spans so the wheel
+    # keeps its formatting, comments and unrelated string literals.
+    data = source.encode("utf-8")
+    offsets = [0]
+    for line in data.splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(line))
+    edits = {}
+
+    def replace(node, replacement):
+        start = offsets[node.lineno - 1] + node.col_offset
+        end = offsets[node.end_lineno - 1] + node.end_col_offset
+        edits[start, end] = replacement.encode("utf-8")
+
+    def argument(call, keyword):
+        for arg in call.keywords:
+            if arg.arg == keyword:
+                return arg.value
+        if call.args and not isinstance(call.args[0], ast.Starred):
+            return call.args[0]
+
+    def rename_namespace(node):
+        if isinstance(node, ast.Constant) and node.value in namespaces:
+            replace(node, repr(name))
+
+    def rename_extension(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if not node.value.startswith((name + "_", vendor_name + "_")):
+                replace(node, repr(name + "_" + node.value))
+        elif node is not None:
+            replace(node, f"({name + '_'!r} + ({ast.unparse(node)}))")
+
+    # Literal chunks of f-strings share their parent's offsets in older Python.
+    fstring_parts = {
+        value
+        for node in nodes
+        if isinstance(node, ast.JoinedStr)
+        for value in node.values
+    }
+    for node in nodes:
+        if isinstance(node, ast.Attribute) and node.attr in namespaces:
+            if ast.unparse(node.value) == "torch.ops":
+                replace(node, "torch.ops." + name)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            namespace, separator, op = node.value.partition("::")
+            if separator and namespace in namespaces and node not in fstring_parts:
+                replace(node, repr(name + separator + op))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(
+                re.fullmatch(
+                    r"(?:[A-Z0-9_]+_)?(?:NAMESPACE|LIBRARY_NAME)",
+                    ast.unparse(target),
+                )
+                for target in targets
+            ):
+                rename_namespace(node.value)
+        elif isinstance(node, ast.Call):
+            function = ast.unparse(node.func)
+            if function in library_calls:
+                rename_namespace(argument(node, "ns"))
+            elif function in jit_calls or (
+                op_builder
+                and function in {"_get_build_directory", "_import_module_from_library"}
+            ):
+                rename_extension(argument(node, "name"))
+            elif (
+                function == "getattr"
+                and len(node.args) >= 2
+                and ast.unparse(node.args[0]) == "torch.ops"
+            ):
+                rename_namespace(node.args[1])
+        elif (
+            op_builder
+            and isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Mod)
+            and isinstance(node.left, ast.Constant)
+            and node.left.value in ("%s.compile.lock", "%s.compile.fprint", "%s.so")
+            and ast.unparse(node.right) == "self.name"
+        ):
+            # The pinned builders share these paths with their JIT cache lookup.
+            # Keep self.name itself for Torch schemas and operator lookups.
+            rename_extension(node.right)
+
+    for (start, end), replacement in sorted(edits.items(), reverse=True):
+        data = data[:start] + replacement + data[end:]
+    return data.decode("utf-8")
+
+
+def _isolate_cpp_bindings(destination, alternatives, name):
+    """Isolate Torch namespaces and make pybind11 classes module-local."""
+    cpp_binding = re.compile(
+        r"(\bTORCH_LIBRARY(?:_IMPL|_FRAGMENT)?\s*\(\s*)(?:"
+        + alternatives
+        + r")(?=\s*,)"
+        r"|(\b(?:py|pybind11)::(?:class_|enum_)\s*<\s*[^;{}]*?>\s*"
+        r"\(\s*[A-Za-z_]\w*\s*,\s*\"(?:[^\"\\]|\\.)*\")"
+        r"(?!\s*,\s*(?:py|pybind11)::module_local\b)"
+        r"""|//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
+    )
+
+    def rewrite(match):
+        if match[1] is not None:
+            return match[1] + name
+        if match[2] is not None:
+            return match[2] + ", pybind11::module_local()"
+        return match[0]
+
+    for path in destination.rglob("*"):
+        if (
+            path.suffix in {".cpp", ".h"}
+            and "csrc" in path.relative_to(destination).parts
+        ):
+            source = path.read_text()
+            rewritten = cpp_binding.sub(rewrite, source)
+            if rewritten != source:
+                path.write_text(rewritten)
+
+
 def stage_python(wheel, item, package):
     name = item["name"]
     destination = package / "_third_party" / item["python_package"]
@@ -55,12 +191,14 @@ def stage_python(wheel, item, package):
         raise RuntimeError("No selected Python bindings found in upstream wheel")
     qualified = "sgl_kernel_npu._third_party." + name
     # Upstream's builder still contains absolute imports of the unsuffixed package.
-    # Rewrite Python module paths; Torch operator namespaces must remain intact.
-    pattern = (
-        r"(?m)^(\s*(?:from|import)\s+)(?:"
-        + re.escape(upstream_package)
-        + r"|cann_ops_transformer)(?=[.\s])"
-    )
+    # CANN 9.3+ isolates system and bundled Torch registrations/JIT caches.
+    # Older releases can opt in per profile when a bundled binding may coexist
+    # with a system cann_ops_transformer package in the same process.
+    version = tuple(map(int, item["cann_version"].split(".")))
+    isolate_bindings = version >= (9, 3, 0) or bool(item.get("isolate_bindings", False))
+    namespaces = {upstream_package, "cann_ops_transformer"}
+    alternatives = "|".join(map(re.escape, sorted(namespaces)))
+    pattern = r"(?m)^(\s*(?:from|import)\s+)(?:" + alternatives + r")(?=[.\s])"
     for path in destination.rglob("*.py"):
         source = re.sub(pattern, lambda m: m[1] + qualified, path.read_text())
         # The flat 9.1 builder references the package by its original root name.
@@ -73,7 +211,17 @@ def stage_python(wheel, item, package):
             'sys.modules["cann_ops_transformer.ops"]',
             'sys.modules["{}.ops"]'.format(qualified),
         )
+        if isolate_bindings:
+            source = _isolate_python_bindings(
+                source,
+                namespaces,
+                name,
+                item["vendor_name"],
+                op_builder="op_builder" in path.relative_to(destination).parts,
+            )
         path.write_text(source)
+    if isolate_bindings:
+        _isolate_cpp_bindings(destination, alternatives, name)
     # Do not discover globally installed entry points or import unrelated operators.
     (destination / "__init__.py").write_text("from .ops import *  # noqa: F403\n")
     (destination / "ops/__init__.py").write_text(
@@ -169,10 +317,83 @@ def _isolate_mhc_pre_sinkhorn(source):
     op.rename(source / "experimental/mhc/mhc_pre_sinkhorn_v2")
 
 
+def _isolate_megamoe(source):
+    """Give the bundled MegaMoE its own OPP type and ACLNN symbols."""
+    op = source / "mc2/mega_moe"
+
+    def rename(text):
+        changes = (
+            (r"(?<!aclnn_)(?<!sgl_)mega_moe", "sgl_mega_moe"),
+            (r"(?<!aclnn)(?<!Sgl)MegaMoe", "SglMegaMoe"),
+            (r"aclnn_mega_moe", "aclnn_sgl_mega_moe"),
+            (r"aclnnMegaMoe", "aclnnSglMegaMoe"),
+        )
+        for original, private in changes:
+            text = re.sub(original, private, text)
+        return text
+
+    for path in sorted(op.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+        if path.is_file() and (
+            path.suffix in (".cpp", ".h", ".hpp", ".py", ".json", ".ini")
+            or path.name == "CMakeLists.txt"
+        ):
+            path.write_text(rename(path.read_text(encoding="utf-8")), encoding="utf-8")
+        name = rename(path.name)
+        if name != path.name:
+            path.rename(path.with_name(name))
+    op.rename(source / "mc2/sgl_mega_moe")
+
+    dump_header = source / "mc2/common/utils/mc2_exception_dump.h"
+    if dump_header.is_file():
+        text = dump_header.read_text(encoding="utf-8")
+        old = '{"MegaMoe", "Mc2MoeContext"}'
+        new = '{"MegaMoe", "Mc2MoeContext"}, {"SglMegaMoe", "Mc2MoeContext"}'
+        if old in text and '"SglMegaMoe"' not in text:
+            dump_header.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def _torch_extension_ops(source, ops, *, experimental):
+    """Return requested ops that upstream exposes with torch_extension bindings."""
+    available = set()
+    for category in source.iterdir():
+        if (
+            not category.is_dir()
+            or category.name.startswith((".", "_"))
+            or (category.name == "experimental") != experimental
+        ):
+            continue
+        for child in category.iterdir():
+            if not child.is_dir():
+                continue
+            if (child / "torch_extension").is_dir():
+                available.add(child.name)
+                continue
+            for op in child.iterdir():
+                if op.is_dir() and (op / "torch_extension").is_dir():
+                    available.add(op.name)
+    return [op for op in ops if op in available]
+
+
+def _filter_torch_extension_command(source, item, command):
+    if "--torch_extension" not in command:
+        return command
+    experimental = "--experimental" in command
+    ops = _torch_extension_ops(source, item["ops"], experimental=experimental)
+    if not ops:
+        raise RuntimeError("No selected torch_extension bindings found upstream")
+    return [
+        "--ops=" + ",".join(ops) if argument.startswith("--ops=") else argument
+        for argument in command
+    ]
+
+
 def build(item, source, directory):
     if "mhc_pre_sinkhorn_v2" in item["ops"]:
         _isolate_mhc_pre_sinkhorn(source)
+    if "sgl_mega_moe" in item["ops"]:
+        _isolate_megamoe(source)
     for index, command in enumerate(item["commands"]):
+        command = _filter_torch_extension_command(source, item, command)
         run(command, directory / ("build-{}.log".format(index)), cwd=source)
     # The pinned 9.1 build.sh has no --torch_extension option.
     if item["python_bindings"] and not any(

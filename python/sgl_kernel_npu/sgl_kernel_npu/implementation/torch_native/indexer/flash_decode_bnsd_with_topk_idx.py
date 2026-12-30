@@ -295,8 +295,11 @@ def flash_decode_bnsd_with_topk_idx(
             query_pos.div(block_size, rounding_mode="floor"),
             torch.full_like(query_pos, max_num_blocks - 1),
         )
+        # The unfused selector repeats block 0 after the last visible block.
+        ranks = torch.arange(topk, device=q.device)
         valid = (
-            (picked >= 0)
+            (ranks < num_blocks.view(batch_size, 1, gqa, 1))
+            & (picked >= 0)
             & (picked < max_num_blocks)
             & (picked * block_size <= query_pos)
         )

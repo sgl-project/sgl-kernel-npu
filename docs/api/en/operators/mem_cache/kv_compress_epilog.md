@@ -9,7 +9,7 @@ DSV4 packed-cache interface. `quant_mode` determines which interface is used.
 
 ## Hardware support
 
-| Implementation | arch22 / A3 | arch35 / A5 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `auto` | Unsupported | Supported |
 | `ascendc` | Unsupported | Supported |
@@ -17,7 +17,7 @@ DSV4 packed-cache interface. `quant_mode` determines which interface is used.
 | `torch_native` | Supported | Supported |
 
 `torch_native` is an independent correctness reference. Production execution
-uses A5 and requires the matching installed kernel wheel and initialized SDK.
+uses arch35 and requires the matching installed kernel wheel and initialized SDK.
 
 ## Signature
 
@@ -56,7 +56,7 @@ NoPE values, then scales. Each row is aligned to 128 bytes. Layout `2` supports
 MXFP8 only: it stores all value rows before the scale region within each block,
 with scale storage rounded up to 8 bytes per slot.
 
-`auto` selects `ascendc` for integer mode on either supported CANN version.
+`auto` selects `ascendc` for integer mode on all supported CANN versions.
 Keep `round_scale=True` and `x_scale=1.0`; scale rounding is controlled by
 `round_scale_flag` in this interface. The call returns `None`.
 
@@ -69,7 +69,7 @@ with a quantization group size of 64.
 | Initialized SDK | Selected `quant_mode` | Scale format | Packed row width | `auto` backend |
 | --- | --- | --- | --- | --- |
 | CANN 9.1.x | `"fp8_e8m0"` | E8M0, 1 byte per group | 640 bytes | `ascendc` |
-| CANN 9.2.x | `"fp8_bf16"` | BF16, 2 bytes per group | 608 bytes | `cann_ops_transformers_cann920` |
+| CANN 9.2.x / 9.3.x | `"fp8_bf16"` | BF16, 2 bytes per group | 608 bytes | `cann_ops_transformers_cann920` |
 
 Allocate the cache with `get_npu_kv_quant_path()` before calling. The writer and
 the matching mixed-quant attention reader must use the same format. A cache
@@ -79,9 +79,9 @@ The packed row contains 128 bytes of BF16 RoPE, 448 bytes of FP8 NoPE, then
 value and should be excluded from accuracy comparisons.
 
 Leave `round_scale_flag` and `layout` as `None` in packed mode. CANN 9.1 requires
-`round_scale=True` and `x_scale=1.0`. CANN 9.2 forwards `round_scale` to the
-released writer; use `x_scale=1.0` for this FP8 contract. The call returns the
-same mutated cache tensor.
+`round_scale=True` and `x_scale=1.0`. On CANN 9.2.x and 9.3.x, the bundled writer
+forwards `round_scale` to the kernel. Use `x_scale=1.0` for this FP8 contract.
+The call returns the same mutated cache tensor.
 
 ## Parameters
 
@@ -114,11 +114,11 @@ In integer layout `1`, the cache accepts slot rows, including
 ## Backend selection
 
 - `auto`: integer mode uses the repository's `ascendc` implementation. Packed
-  mode selects the backend from the initialized CANN 9.1/9.2 version.
-- `ascendc`: provides the integer interface on A5 and the 640-byte packed
-  interface on CANN 9.1. The packed interface rejects a CANN 9.2 SDK.
-- `cann_ops_transformers_cann920`: provides the 608-byte packed interface on
-  CANN 9.2 and rejects integer mode or another SDK version.
+  mode selects the backend from the initialized CANN 9.1/9.2/9.3 version.
+- `ascendc`: provides the integer interface on arch35 and the 640-byte packed
+  interface on CANN 9.1.x.
+- `cann_ops_transformers_cann920`: uses the bundled 608-byte packed writer on
+  CANN 9.2.x and 9.3.x. It rejects integer mode.
 - `torch_native`: provides independent reference implementations of both
   interfaces. For packed mode, it selects the format from the cache width,
   allowing both encodings to be checked without switching SDKs.
@@ -169,7 +169,7 @@ assert result is cache
 
 ## Testing
 
-Run the operator tests on an A5 host after installing the current wheel and
+Run the operator tests on an arch35 host after installing the current wheel and
 initializing the target CANN SDK:
 
 ```bash

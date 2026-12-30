@@ -5,6 +5,8 @@ import torch
 
 def sparse_attention(q, k, v, slots, softmax_scale=None):
     device = q.device
+    dim = q.shape[2]
+    scale = float(softmax_scale if softmax_scale else dim**-0.5)
     q, k, v = (x.detach().cpu().double() for x in (q, k, v))
     slots = slots.cpu().long()
     out = torch.zeros_like(q)
@@ -14,7 +16,7 @@ def sparse_attention(q, k, v, slots, softmax_scale=None):
         if not ids.numel():
             continue
         for head in range(q.shape[1]):
-            scores = (k[ids, head // group] @ q[row, head]) * (softmax_scale or 1 / 16)
+            scores = (k[ids, head // group] @ q[row, head]) * scale
             out[row, head] = scores.softmax(0) @ v[ids, head // group]
     # Direct BF16 lattice rounding in FP64, avoiding an FP32 midpoint.
     _, exponent = torch.frexp(out)

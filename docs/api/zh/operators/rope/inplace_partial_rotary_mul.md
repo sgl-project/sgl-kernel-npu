@@ -2,9 +2,10 @@
 
 ## 硬件支持
 
-| 实现 | ARCH22 / A3 | ARCH35 / A5 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
+| `cann_ops_transformers_cann930` | 支持 | 支持 |
 | `cann_recipes_infer_cann910` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
 
@@ -17,7 +18,7 @@ def inplace_partial_rotary_mul(x, cos, sin, *, rotary_mode='interleave', partial
     ...
 ```
 
-`auto` 根据初始化的 CANN SDK 选择生产路径：9.1 使用旧绑定，9.2 使用正式绑定；不在执行失败后重试其他后端。
+在 arch22 和 arch35 上，`auto` 根据 CANN 版本选择实现。9.1 使用 Recipes 绑定，9.2 使用随包提供的 DSV4 绑定，9.3.0 直接调用系统包的 `cann_ops_transformer.ops.inplace_partial_rotary_mul`。执行失败时不会重试其他后端。
 
 ## 说明
 
@@ -34,7 +35,7 @@ def inplace_partial_rotary_mul(x, cos, sin, *, rotary_mode='interleave', partial
 | sin | Tensor | 必填 | Broadcast-compatible sine factors, matching cos |
 | rotary_mode | str / int | 'interleave' | RoPE public API: interleave or half; compressor uses native integer mode |
 | partial_slice | sequence[int] / None | None | [begin,end), None selects the full last dimension; even rotary width |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. CANN 9.3.x 对应 `cann_ops_transformers_cann930`。 |
 
 ## 返回值
 
@@ -44,7 +45,7 @@ def inplace_partial_rotary_mul(x, cos, sin, *, rotary_mode='interleave', partial
 
 ## cann_ops_transformers_cann920
 
-使用 CANN 9.2 绑定，并拒绝不匹配的 SDK。auto 按缓存的 SDK 版本选择实现；A5 KV 格式也由同一版本确定。每个算子仅查找自身绑定。
+使用随包提供的 DSV4 绑定，仅支持 CANN 9.2.x。
 
 ## cann_recipes_infer_cann910
 

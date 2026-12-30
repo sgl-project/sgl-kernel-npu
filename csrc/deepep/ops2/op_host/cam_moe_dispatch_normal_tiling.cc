@@ -405,6 +405,14 @@ static ge::graphStatus CheckAttrs(gert::TilingContext *context, const char *node
     OP_TILING_CHECK(perRoundTokensPtr == nullptr, OP_LOGE(nodeName, "perRoundTokensPtr is nullptr."),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(realMaxBsPtr == nullptr, OP_LOGE(nodeName, "realMaxBsPtr is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((*perRoundTokensPtr <= 0) || (*perRoundTokensPtr > static_cast<int64_t>(UINT32_MAX)),
+                    OP_LOGE(nodeName, "perRoundTokens must be in (0, %ld], but got %ld.",
+                            static_cast<int64_t>(UINT32_MAX), *perRoundTokensPtr),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (*roundPtr <= 0) || (*roundPtr > static_cast<int64_t>(UINT32_MAX)),
+        OP_LOGE(nodeName, "round must be in (0, %ld], but got %ld.", static_cast<int64_t>(UINT32_MAX), *roundPtr),
+        return ge::GRAPH_FAILED);
     tilingData.camMoeDispatchNormalInfo.round = static_cast<uint32_t>(*roundPtr);
     tilingData.camMoeDispatchNormalInfo.perRoundTokens = static_cast<uint32_t>(*perRoundTokensPtr);
     tilingData.camMoeDispatchNormalInfo.realMaxBs = static_cast<uint32_t>(*realMaxBsPtr);

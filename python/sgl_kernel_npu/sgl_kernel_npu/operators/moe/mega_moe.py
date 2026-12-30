@@ -1,4 +1,4 @@
-"""Registered MegaMoE interface backed by cann_ops_transformer MC2."""
+"""Registered MegaMoE interface backed by the bundled cann_ops_transformer provider."""
 
 from typing import Any
 
@@ -12,14 +12,16 @@ _get_symm_buffer_fn = None
 def _load_backend():
     global _mega_moe_fn, _get_symm_buffer_fn
     if _mega_moe_fn is None or _get_symm_buffer_fn is None:
-        from cann_ops_transformer.ops import get_symm_buffer_for_mega_moe, mega_moe
+        from ..._third_party.sgl_ops_transformer.ops import (
+            get_symm_buffer_for_sgl_mega_moe,
+            sgl_mega_moe,
+        )
 
-        _mega_moe_fn = mega_moe
-        _get_symm_buffer_fn = get_symm_buffer_for_mega_moe
+        _mega_moe_fn = sgl_mega_moe
+        _get_symm_buffer_fn = get_symm_buffer_for_sgl_mega_moe
     return _mega_moe_fn, _get_symm_buffer_fn
 
 
-# Only ARCH22 and ARCH35 are supported; do not opt future architectures in.
 _SUPPORTED_GENERATIONS = frozenset({Generation.ARCH22, Generation.ARCH35})
 
 
@@ -36,14 +38,12 @@ def _cann_ops_transformer_impl(*args: Any, **kwargs: Any):
 def mega_moe(*args: Any, impl: str = "auto", **kwargs: Any):
     """Dispatch tokens, run expert FFNs, and combine.
 
-    auto selects cann_ops_transformer (CANN 9.2).
+    On ARCH22 and ARCH35, auto selects cann_ops_transformer, the bundled
+    ops-transformer@e833181ce MegaMoE provider from the ops_transformer profile.
 
     Forward provider arguments unchanged: x [T,H], topk_ids/topk_weights [T,K],
-    per-expert l1_weights/l2_weights and a live sym_buffer. Optional scales,
-    biases, active mask and activation parameters follow the installed CANN
-    provider. Return (output [T,H], local expert token counts). Tensor dtypes
-    and layouts depend on architecture/quantization; see the bilingual API docs.
-    The caller owns buffer lifetime and collective ordering on every EP rank.
+    per-expert l1_weights/l2_weights and a live sym_buffer. Return
+    (output [T,H], local expert token counts).
     """
 
     return get_impl_by_name("moe.mega_moe", impl)(*args, **kwargs)
@@ -68,12 +68,8 @@ def _cann_ops_transformer_buffer_impl(*args: Any, **kwargs: Any):
 def get_symm_buffer_for_mega_moe(*args: Any, impl: str = "auto", **kwargs: Any):
     """Create an EP communication buffer.
 
-    auto selects cann_ops_transformer (CANN 9.2).
-
-    Forward the process group and num_experts, num_max_tokens_per_rank,
-    num_topk, hidden, intermediate_hidden and quantization options unchanged.
-    All ranks must use compatible capacity/layout settings. The returned
-    provider object is not cached here; synchronize work before destroy().
+    auto selects cann_ops_transformer, the bundled ops-transformer@e833181ce
+    provider from the ops_transformer profile.
     """
 
     return get_impl_by_name("moe.get_symm_buffer_for_mega_moe", impl)(*args, **kwargs)

@@ -47,7 +47,7 @@ sgl_register_operator(
 )
 ```
 
-- `EXECUTION_UNIT` selects the execution unit: `AICORE`, `AICPU` or `HOST`.
+- ELU uses `EXECUTION_UNIT AICORE`. For the fields accepted by `AICORE`, `AICPU`, `HOST` and `CCE`, see the [CMake reference for `csrc` operators](csrc_operator_cmake.md).
 - `CANN_OP_TYPE` is the operator type used by GE and by the generated ACLNN
   interface (`SglElu` produces `aclnnSglElu*` and `aclnn_sgl_elu.h`).
 - `SUPPORTED_ARCHS` limits the operator to the architectures that were really
@@ -62,9 +62,9 @@ sgl_register_operator(
 - `TORCH_ADAPTER` is compiled into `libsgl_kernel_npu.so` so Python can reach the
   operator through `torch.ops.npu`.
 
-The same file also shows the sources that are *not* here: no `include/` change and
-no edit to `csrc/pytorch_extensions.cpp`. Registration lives in the declaration,
-and the torch binding lives in `torch_adapter.cpp`.
+Registration lives in the CMake declaration, and the torch binding lives in
+`torch_adapter.cpp`—no separate global registration file or `include/` edit is
+needed.
 
 ## 3. Host side: OpDef and shape inference
 

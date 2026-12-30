@@ -1066,7 +1066,7 @@ static ge::graphStatus CheckTensorShape(const gert::TilingContext *context, cons
     if (quantMode != NO_SCALES) {
         const gert::StorageShape *dynamicScalesStorageShape = context->GetOutputShape(OUTPUT_DYNAMIC_SCALES_INDEX);
         const int64_t dynamicScalesDim0 = dynamicScalesStorageShape->GetStorageShape().GetDim(0);
-        int64_t expectedDynamicScalesDim0 = (quantMode == MXFP4_SCALES || quantMode == MXFP4_SCALES)
+        int64_t expectedDynamicScalesDim0 = (quantMode == MXFP8_SCALES || quantMode == MXFP4_SCALES)
                                                 ? ((static_cast<int64_t>(A) * xDim1) / MX_BLOCK_SIZE) * tpWorldSize
                                                 : static_cast<int64_t>(A) * tpWorldSize;
         OP_TILING_CHECK(dynamicScalesDim0 < expectedDynamicScalesDim0,

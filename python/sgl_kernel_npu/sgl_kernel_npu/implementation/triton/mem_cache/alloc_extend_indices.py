@@ -2,7 +2,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["max_num_extend_tokens"])
 def alloc_extend_kernel(
     pre_lens_ptr,
     seq_lens_ptr,
@@ -11,7 +11,7 @@ def alloc_extend_kernel(
     out_indices,
     bs_upper: tl.constexpr,
     page_size: tl.constexpr,
-    max_num_extend_tokens: tl.constexpr,
+    max_num_extend_tokens,
     BLOCK_SIZE: tl.constexpr = 2048,
 ):
     pid = tl.program_id(0)

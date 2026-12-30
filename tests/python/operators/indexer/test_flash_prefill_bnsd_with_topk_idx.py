@@ -24,6 +24,12 @@ CASES = {
     "empty": ((0,), (0,), 16, 1, 1, 128, 16),
     "kv-tail": ((129,), (257,), 16, 1, 1, 128, 8),
     "tie": ((37,), (300,), 16, 1, 1, 16, 4),
+    "short": ((37,), (37,), 16, 1, 1, 16, 4),
+    # MiniMax M3.1 Flash: 768 of 946 tokens cached. Append a synthetic fresh request.
+    "prefix-packed": ((178, 129), (946, 129), 16, 1, 1, 128, 16),
+    # One cached page, one new page, and a single token on the last page.
+    "two-page-step": ((33,), (65,), 16, 1, 1, 32, 8),
+    "gather-limit": ((65,), (129,), 16, 1, 1, 64, 8),
 }
 
 
@@ -141,6 +147,8 @@ def test_fallback_without_per_query_seq_lens(topk):
     inputs = generate_test_data("tail", topk=topk)
     inputs.pop("per_query_seq_lens")
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
+    if not executor.accuracy_checked:
+        return
     result = executor()
     assert result.shape == (1, 37, topk)
 
@@ -158,26 +166,58 @@ def test_prebuilt_qblock_mappings_match_built_in():
         flash_prefill_bnsd_with_topk_idx,
         kwargs={**inputs, "qblock_mappings": build_qblock_mappings(inputs)},
     )
-    built_in = flash_prefill_bnsd_with_topk_idx(**inputs, impl=executor.impl)
-    assert_accuracy(executor(), built_in)
+    if executor.accuracy_checked:
+        built_in = flash_prefill_bnsd_with_topk_idx(**inputs, impl=executor.impl)
+        assert_accuracy(executor(), built_in)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("score_type", ["max", "lse"])
+def test_cached_and_fresh_query_positions(score_type):
+    from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_with_topk_idx
+
+    inputs = generate_test_data("prefix-packed")
+    inputs["qblock_mappings"] = build_qblock_mappings(inputs)
+    inputs["score_type"] = score_type
+    executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
+    if executor.accuracy_checked:
+        # Scores increase with block ID. All visible blocks fit, including the
+        # local block, so the appended slot must remain empty.
+        indices = executor()[0]
+        for row, last in ((0, 6), (127, 6), (128, 7), (177, 7), (178, 0), (306, 1)):
+            assert indices[row].tolist() == list(range(last, -1, -1)) + [-1] * (
+                16 - last
+            )
+    check_performance(executor, enable_perf=False)
 
 
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(
-    "mode,local_len,expected",
+    "case,mode,expected",
     [
-        ("tie", 300, [0, 1, 2, -1, 18]),  # Ties and unfilled slots.
-        ("encoded", 300, [2, 1, 0, -1, 18]),  # Append distant local block.
-        ("encoded", 37, [2, 1, 0, -1, -1]),  # Local already selected.
+        pytest.param("tie", "tie", [0, 1, 2, 3, 18], id="tie-append-local"),
+        pytest.param("tie", "encoded", [18, 17, 16, 15, -1], id="local-selected"),
+        pytest.param("short", "encoded", [2, 1, 0, -1, -1], id="unfilled-slots"),
     ],
 )
-def test_topk_contract(mode, local_len, expected):
+def test_topk_contract(case, mode, expected):
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_with_topk_idx
 
-    inputs = generate_test_data("tie", mode=mode)
-    inputs["per_query_seq_lens"][-1] = local_len
+    inputs = generate_test_data(case, mode=mode)
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
-    assert executor()[0, 36].tolist() == expected
+    if executor.accuracy_checked:
+        assert executor()[0, -1].tolist() == expected
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("impl", ["triton", "torch_native"])
+def test_query_longer_than_kv(impl):
+    from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_with_topk_idx
+
+    inputs = generate_test_data("packed")
+    inputs["seq_lens"][2] = 128
+    with pytest.raises(ValueError, match=r"request 2.*q_len=129.*seq_len=128"):
+        flash_prefill_bnsd_with_topk_idx(**inputs, impl=impl)
 
 
 @pytest.mark.extra_checks
@@ -203,29 +243,38 @@ def test_invalid_inputs(impl, invalid):
 
 @pytest.mark.extra_checks
 @pytest.mark.parametrize("score_type", ["max", "lse"])
-def test_score_tiling(monkeypatch, score_type):
-    """Max and LSE must rank blocks differently; also check tiling and both APIs.
-
-    Only blocks_per_step=1 is exercised: 2 doubles the K and score tiles and
-    overflows the unified buffer on A5.
-    """
+@pytest.mark.parametrize(
+    "case,blocks_per_step",
+    [
+        pytest.param("kv-tail", 1, id="one-page-128"),
+        pytest.param("two-page-step", 2, id="two-pages-32"),
+        pytest.param("gather-limit", 2, id="limit-two-pages-64"),
+    ],
+)
+def test_score_tiling(monkeypatch, score_type, case, blocks_per_step):
+    """Check the single-page, multi-page and oversized gather paths."""
     from sgl_kernel_npu.operators.indexer import (
         flash_prefill_bnsd_indexer,
         flash_prefill_bnsd_with_topk_idx,
     )
 
-    monkeypatch.setenv("MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP", "1")
-    inputs = generate_test_data("kv-tail")
+    monkeypatch.setenv(
+        "MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP", str(blocks_per_step)
+    )
+    inputs = generate_test_data(case)
     inputs["q"].zero_()
     inputs["q"][..., 0] = 1
     inputs["k_cache_bnsd"].zero_()
-    page = int(inputs["req_to_token"][0, 128].item()) // 128
+    page_size = inputs["block_size_k"]
+    page = int(inputs["req_to_token"][0, page_size].item()) // page_size
     inputs["k_cache_bnsd"][page, :, :, 0] = 1
     inputs.update(sm_scale=1.0, score_type=score_type)
     executor = check_accuracy(flash_prefill_bnsd_with_topk_idx, kwargs=inputs)
+    if not executor.accuracy_checked:
+        return
     result = executor()
-    # At row 128: block 0 has 128 zero logits, block 1 has one logit of 1.
-    assert result[0, 128, :2].tolist() == ([1, 0] if score_type == "max" else [0, 1])
+    # Row 0 sees a full page of zeros and a single logit of 1 on the next page.
+    assert result[0, 0, :2].tolist() == ([1, 0] if score_type == "max" else [0, 1])
     fused = flash_prefill_bnsd_indexer(
         **inputs,
         v_cache_bnsd=torch.zeros_like(inputs["k_cache_bnsd"]),

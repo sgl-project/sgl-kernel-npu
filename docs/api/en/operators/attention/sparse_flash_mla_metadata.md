@@ -1,14 +1,14 @@
 # sparse_flash_mla_metadata
 
-The CANN 9.2 native contract below is also exposed through the cross-SDK public API.
-The preserved mainline CANN 9.2 binding returns 2048 int32 entries; CANN 9.1 retains 1024 entries. Query `get_sparse_flash_mla_metadata_size()` before allocating graph buffers.
+The public API exposes the same bundled interface on CANN 9.2.x and 9.3.x.
+The bundled binding on CANN 9.2.x and 9.3.x sizes metadata dynamically from available AI Core counts aligned to 1024 int32 entries (`((9 * cubes + 8 * vectors + 1023) // 1024) * 1024`); CANN 9.1 retains 1024 entries. Query `get_sparse_flash_mla_metadata_size()` before allocating graph buffers.
 
 Upstream documentation: [Sparse Flash MLA Torch API](https://gitcode.com/cann/ops-transformer/blob/e7da18105f08b06e01ef0fff78f439098d483746/attention/sparse_flash_mla/docs/torchapi_sparse_flash_mla.md).
 
 
 ## CANN 9.1 compatibility
 
-`cann_ops_transformers_cann920` selects the bundled CANN 9.2 implementation.
+`cann_ops_transformers_cann920` selects the bundled implementation on CANN 9.2.x and 9.3.x.
 On CANN 9.1, window-only inputs select `ops_transformers_cann910`; explicit
 original-KV sparse inputs select `ascendc` compute and CPU metadata internally
 through metadata `impl="auto"`. No separate `host` implementation name is
@@ -16,7 +16,7 @@ registered by the metadata adapter. Those explicit inputs cannot also include
 compressed KV. CPU metadata requires the
 existing CPU int32 `cu_seqlens_q_cpu` and `seqused_ori_kv_cpu` mirrors.
 All production bindings are bundled in the wheel; no standalone operator wheel
-is required. A5 uses the separate mixed-quant sparse APIs.
+is required. arch35 uses the separate mixed-quant sparse APIs.
 
 The migrated `torch_native` metadata API returns a reference descriptor, not
 native tiling bytes. Paired migrated tests build that descriptor independently.
@@ -34,7 +34,7 @@ SWA/CSA/HCA and BSND inputs; native metadata byte layouts are SDK-specific.
 
 ## Signature
 
-On arch22, `auto` selects the matching CANN 9.1 or 9.2 implementation. The expanded arguments below describe the CANN 9.2 binding; omitted arguments retain the selected binding's defaults.
+On arch22, `auto` selects the matching CANN 9.1, 9.2, or 9.3 implementation. The expanded arguments below describe the shared 9.2/9.3 binding. Omitted arguments retain the selected binding's defaults.
 
 ```python
 from sgl_kernel_npu.operators.attention import sparse_flash_mla_metadata
@@ -86,14 +86,14 @@ otherwise behaviour is undefined. In particular this operator defaults `cmp_rati
 the main operator defaults them to `1`, `0`, `0`, `-1` and `-1`, so pass these five
 arguments explicitly instead of relying on defaults.
 
-Returns an opaque `int32[2048]` tensor whose contents are implementation defined and
+Returns an opaque 1D `int32` tensor (length given by `get_sparse_flash_mla_metadata_size()`) whose contents are implementation defined and
 must not be interpreted by callers.
 
 ## Parameters and return value
 
 | Parameter | Type / shape / dtype | Default | Meaning and constraints |
 | --- | --- | --- | --- |
-| `num_heads_q` | `int` | Required | Query head count; on Atlas A2/A3 one of 1, 2, 4, 8, 16, 32, 64, 128. |
+| `num_heads_q` | `int` | Required | Query head count; on arch22 one of 1, 2, 4, 8, 16, 32, 64, 128. |
 | `num_heads_kv` | `int` | Required | KV head count; only 1. |
 | `head_dim` | `int` | Required | Head width; only 512. |
 | `cu_seqlens_q`, `cu_seqlens_ori_kv`, `cu_seqlens_cmp_kv` | Optional Tensor `[B+1]`; int32 | `None` | Packed TND boundaries starting at zero and non-decreasing. |
@@ -103,18 +103,18 @@ must not be interpreted by callers.
 | `cmp_topk_length` | Optional Tensor; int32; `[T,N2]` (TND) or `[B,S,N2]` | `None` | Valid length of `cmp_sparse_indices`. |
 | `batch_size` | `int` | `None` | Batch size for the BSND layout. |
 | `max_seqlen_q`, `max_seqlen_ori_kv`, `max_seqlen_cmp_kv` | `int` | `None` | Maximum valid length of each input. |
-| `ori_topk` | `int` | `None` | Sparse token count on the original side; only 0 on Atlas A2/A3. |
+| `ori_topk` | `int` | `None` | Sparse token count on the original side; only 0 on arch22. |
 | `cmp_topk` | `int` | `None` | Compressed TopK length; required for CSA and equal to the last dimension of `cmp_sparse_indices`. |
 | `cmp_ratio` | `int` | `None` | Compression ratio: 1 for SWA, 1/2/4 for CSA, 128 for HCA. |
 | `ori_mask_mode` | `int` | `None` | `0` unmasked, `3` causal, `4` sliding window. |
 | `cmp_mask_mode` | `int` | `None` | `0` unmasked, `3` causal. |
-| `ori_win_left`, `ori_win_right` | `int` | `None` | Sliding-window bounds; Atlas A3 requires 127 and 0. |
+| `ori_win_left`, `ori_win_right` | `int` | `None` | Sliding-window bounds; arch22 requires 127 and 0. |
 | `layout_q` | `str` | `None` | `BSND` or `TND`. |
 | `layout_kv` | `str` | `None` | `BSND`, `TND`, or `PA_BBND`. |
 | `has_ori_kv`, `has_cmp_kv` | `bool` | `None` | Must match whether the main operator receives `ori_kv` and `cmp_kv`. |
 | `impl` | `str`, keyword only | `"auto"` | `auto`, `ops_transformers_cann910`, `cann_ops_transformers_cann920`, or `torch_native`. CANN 9.1 explicit sparse inputs require `auto`. |
 
-Returns `metadata`: Tensor, `int32`, shape `[2048]`, on the input device.
+Returns `metadata`: Tensor, `int32`, 1D shape `[get_sparse_flash_mla_metadata_size()]`, on the input device.
 
 ## Example
 
@@ -145,5 +145,5 @@ metadata = sparse_flash_mla_metadata(
     has_ori_kv=True,
     has_cmp_kv=False,
 )
-print(metadata.shape, metadata.dtype)  # [2048], int32
+print(metadata.shape, metadata.dtype)  # [get_sparse_flash_mla_metadata_size()], int32
 ```

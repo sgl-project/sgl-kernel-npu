@@ -8,12 +8,12 @@ from typing import Optional
 import torch
 import triton
 import triton.language as tl
-from sgl_kernel_npu.indexer.flash_block_score_decode import (
+
+from ..utils.triton_utils import _floor_power_of_2, get_device_properties
+from .flash_decode_bnsd_with_gqa_share_sparse import (
     _native_sanitize_topk_kernel,
     _normalize_topk_idx_for_gqa,
 )
-
-from ..utils.triton_utils import _floor_power_of_2, get_device_properties
 
 # --- Native Ascend block-sparse attention (npu_sparse_attention_score) ---
 # Routes decode/verify main attention through the native op; falls back to Triton split-K.

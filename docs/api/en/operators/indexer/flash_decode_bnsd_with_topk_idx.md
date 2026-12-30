@@ -138,7 +138,7 @@ responsibility.
 | Return | Type | Shape | Dtype | Description and constraints |
 | --- | --- | --- | --- | --- |
 | `o` | `torch.Tensor` or `None` | `[B, QH, D]` | same as `q` | `None` on the score-only path; a new tensor on the full attention path (Triton only). |
-| `topk_idx` | `torch.Tensor` | `[QH, B, topk]`, or `[QH, B, topk+1]` for ② with `topk>0` and `fused_append_local` | `int32` | `-1` marks an invalid, out-of-range or de-duplicated slot; once valid candidates are exhausted block 0 is repeated. The order of equally scored blocks is undefined. |
+| `topk_idx` | `torch.Tensor` | `[QH, B, topk]`, or `[QH, B, topk+1]` for ② with `topk>0` and `fused_append_local` | `int32` | `-1` marks an invalid, out-of-range or de-duplicated slot. After exhausting valid candidates, the fused merge pads with `-1` and the unfused merge repeats block 0. The order of equally scored blocks is undefined. |
 
 Additional notes: the empty-topk branch returns `[QH, B, 0]`; the direct page source only supports the
 score-only path; `sink` only affects the full attention denominator.
