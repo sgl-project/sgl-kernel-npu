@@ -61,7 +61,7 @@ def _make_kv(batch, tokens, block_size, fp4, generator):
     return physical, table
 
 
-def generate_data(rows, ori_count, cmp_count):
+def generate_data(rows, ori_count, cmp_count, page_padding):
     # Model geometry Q[T,64,512], FP8/FP4 KV; synthetic values, not a request dump.
     with torch.device("cpu"):
         generator = torch.Generator().manual_seed(42)
@@ -79,9 +79,7 @@ def generate_data(rows, ori_count, cmp_count):
             physical, table = _make_kv(1, 1024, 128, fp4, generator)
             row_bytes = 320 if fp4 else 544
             physical = physical.reshape(-1, 128, 1, row_bytes)
-            stride0 = (
-                128 * row_bytes + 64
-            )  # Serving caches can have padding between pages.
+            stride0 = 128 * row_bytes + page_padding
             backing = torch.full(
                 (physical.shape[0] * stride0,), 0xA5, dtype=torch.uint8
             )
@@ -110,22 +108,23 @@ def generate_data(rows, ori_count, cmp_count):
 
 
 @pytest.mark.parametrize(
-    "shape",
+    "shape, page_padding",
     [
-        pytest.param((1, 128, 512), id="dsv41-decode-mixed-kv"),
-        pytest.param((6, 128, 512), id="dsv41-static-verify6-mixed-kv"),
-        pytest.param((1, 128, None), id="dsv41-decode-original-kv-no-lse"),
-        pytest.param((1, 0, 0), id="edge-empty-sparse-row"),
+        pytest.param((1, 128, 512), 64, id="dsv41-decode-mixed-kv"),
+        pytest.param((6, 128, 512), 64, id="dsv41-static-verify6-mixed-kv"),
+        pytest.param((6, 128, 512), 0, id="dsv41-static-verify6-mixed-kv-dense"),
+        pytest.param((1, 128, None), 64, id="dsv41-decode-original-kv-no-lse"),
+        pytest.param((1, 0, 0), 64, id="edge-empty-sparse-row"),
     ],
 )
-def test_mixed_quant_sparse_flash_mla_dsl(shape):
+def test_mixed_quant_sparse_flash_mla_dsl(shape, page_padding):
     from sgl_kernel_npu.operators.attention import (
         mixed_quant_sparse_flash_mla_dsl,
         mixed_quant_sparse_flash_mla_metadata_dsl,
     )
 
     require_test_impl(mixed_quant_sparse_flash_mla_metadata_dsl, "auto")
-    kwargs = generate_data(*shape)
+    kwargs = generate_data(*shape, page_padding=page_padding)
     cmp_length = kwargs.get("cmp_topk_length")
     if cmp_length is None:
         # Metadata requires both length tensors even when compressed KV is absent.
@@ -162,16 +161,21 @@ def test_mixed_quant_sparse_flash_mla_dsl(shape):
             {"torch.float32": AccuracyStandard(atol=2e-4, rtol=2e-4)},
         )
         if shape == (6, 128, 512):
-            # Reverse the physical pages but keep every logical KV row unchanged.
+            # Preserve the page stride so both runs use the same addressing path.
             remapped = dict(kwargs, out=ref_out, lse=ref_lse)
             for side in ("ori", "cmp"):
                 kv = kwargs[f"{side}_kv"]
-                remapped[f"{side}_kv"] = kv.flip(0)
+                reversed_kv = torch.empty_strided(
+                    kv.shape, kv.stride(), dtype=kv.dtype, device=kv.device
+                )
+                reversed_kv.copy_(kv.flip(0))
+                remapped[f"{side}_kv"] = reversed_kv
                 remapped[f"{side}_block_table"] = (
                     kv.shape[0] - 1 - kwargs[f"{side}_block_table"]
                 )
             mixed_quant_sparse_flash_mla_dsl(**remapped, impl=executor.impl)
             assert torch.equal(ref_out, kwargs["out"])
+            assert torch.equal(ref_lse, kwargs["lse"])
         executor.accuracy_checked = True
     # Caller outputs are overwritten, so repeated profiling does not accumulate state.
     check_performance(executor, enable_perf=shape in perf_shape)
