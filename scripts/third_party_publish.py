@@ -22,7 +22,11 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "python/sgl_kernel_npu"), str(ROOT)]
+# Only the command line adjusts sys.path. Importing this module must not put
+# the in-tree sgl_kernel_npu package ahead of the installed wheel, which a
+# pytest session loads through the NPU conftest.
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT / "python/sgl_kernel_npu"))
 
 from build_tools import third_party as tp  # noqa: E402
 from build_tools.cann import architecture  # noqa: E402

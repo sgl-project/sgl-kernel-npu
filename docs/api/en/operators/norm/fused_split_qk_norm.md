@@ -67,8 +67,6 @@ No input tensor, weight or bias is modified. Each backend validates metadata wit
 
 Retains fused_split_qk_norm_kernel unchanged: one program per token, FP32 variance and affine arithmetic, then an output-dtype cast. Metadata is checked before launch. Empty token batches return empty outputs without launching a kernel.
 
-The original script under `sgl_kernel_npu.norm` is unchanged. The checks documented here belong to the migrated implementation.
-
 ## torch_native backend
 
 Uses torch split and independent FP32 RMSNorm arithmetic. K rotary features are cloned; all returned tensors have fresh storage. Input, norm weights and biases are not modified.
