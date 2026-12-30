@@ -186,6 +186,10 @@ def _gqa_share_sparse_decode_bnsd_kernel(
                     tl.where(off_t_pf == step, phys_pf32, 0), axis=0
                 ).to(tl.int64)
                 valid_block = logical_block >= 0
+                # The minimum loop width is two. With only one prefetched
+                # index, the extra reduction returns 0, a valid page ID.
+                if BLOCK_SIZE_T < CHUNK_SIZE_T:
+                    valid_block = valid_block & (step < BLOCK_SIZE_T)
             else:
                 topk_pos = chunk_start_topk + step
                 in_topk_range = topk_pos < max_topk
