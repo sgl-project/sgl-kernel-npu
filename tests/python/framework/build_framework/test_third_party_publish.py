@@ -19,7 +19,6 @@ SCRIPTS = ROOT / ".github/scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     planner = importlib.import_module("third_party_refresh_targets")
     uploader = importlib.import_module("third_party_obs_upload")
-ORIGINAL_PATH = list(sys.path)
 SPEC = importlib.util.spec_from_file_location(
     "third_party_publish", ROOT / "scripts/third_party_publish.py"
 )
@@ -96,7 +95,14 @@ class PublishTargetsTest(unittest.TestCase):
     def test_import_leaves_sys_path_untouched(self):
         # A daily session collects this file before its NPU conftest imports the
         # installed wheel; an in-tree sgl_kernel_npu ahead of it has no library.
-        self.assertEqual(sys.path, ORIGINAL_PATH)
+        # Assert on the patched list itself: sys.path is restored when the
+        # context exits, so checking it afterwards cannot observe a mutation.
+        patched = [str(ROOT / "python/sgl_kernel_npu"), *sys.path]
+        expected = list(patched)
+        with patch.object(sys, "path", patched):
+            module = importlib.util.module_from_spec(SPEC)
+            SPEC.loader.exec_module(module)
+        self.assertEqual(patched, expected)
 
     matrix = {
         "arch": ["x86_64", "aarch64"],
