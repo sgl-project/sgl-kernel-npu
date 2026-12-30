@@ -42,8 +42,8 @@
       "install": "optional",
       "extra": "memfabric",
       "urls": {
-        "aarch64": "https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/memfabric_hybrid-1.5.0.dev20261220-{pytag}-{pytag}-linux_{arch}.whl",
-        "x86_64": "https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/memfabric_hybrid-1.5.0.dev20261220-{pytag}-{pytag}-linux_{arch}.whl"
+        "aarch64": "https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/memfabric-hybrid/memfabric_hybrid-1.5.0.dev20261220-{pytag}-{pytag}-manylinux_2_27_{arch}.manylinux_2_28_{arch}.whl",
+        "x86_64": "https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/memfabric-hybrid/memfabric_hybrid-1.5.0.dev20261220-{pytag}-{pytag}-manylinux_2_27_{arch}.manylinux_2_28_{arch}.whl"
       },
       "check_on_import": true,
       "warn_if_missing": false,
@@ -53,15 +53,10 @@
       "spec": "==1.0.0",
       "import_name": "batch_invariant_ops",
       "arch": ["arch22", "arch35"],
-      "install": "optional",
-      "extra": "batch-invariant",
-      "urls": {
-        "aarch64": "https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/ops-batchinvariant/beta/20260901/batch_invariant_ops-1.0.0-{pytag}-{pytag}-linux_{arch}.whl",
-        "x86_64": "https://ascend-cann-open.obs.cn-north-4.myhuaweicloud.com/ops-batchinvariant/beta/20260901/batch_invariant_ops-1.0.0-{pytag}-{pytag}-linux_{arch}.whl"
-      },
+      "install": "none",
       "check_on_import": true,
-      "warn_if_missing": false,
-      "description": "Optional extension for batch-invariant operators (also requires the matching CANN batch_invariant .run op package)."
+      "warn_if_missing": true,
+      "description": "Required by batch-invariant operators. See the installation guide: https://github.com/sgl-project/sgl-kernel-npu/blob/main/docs/api/en/operators/batch_invariant/installation.md"
     }
   }
 }

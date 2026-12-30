@@ -97,12 +97,15 @@ class PythonDependencyProfileTest(unittest.TestCase):
                 self.assertIn("urls", deps["memfabric-hybrid"])
                 self.assertIs(deps["memfabric-hybrid"]["warn_if_missing"], False)
 
-                self.assertEqual(deps["batch-invariant-ops"]["install"], "optional")
-                self.assertEqual(
-                    deps["batch-invariant-ops"]["extra"], "batch-invariant"
+                self.assertEqual(deps["batch-invariant-ops"]["install"], "none")
+                self.assertNotIn("extra", deps["batch-invariant-ops"])
+                self.assertNotIn("urls", deps["batch-invariant-ops"])
+                self.assertIs(deps["batch-invariant-ops"]["warn_if_missing"], True)
+                self.assertIn(
+                    "https://github.com/sgl-project/sgl-kernel-npu/blob/main/"
+                    "docs/api/en/operators/batch_invariant/installation.md",
+                    deps["batch-invariant-ops"]["description"],
                 )
-                self.assertIn("urls", deps["batch-invariant-ops"])
-                self.assertIs(deps["batch-invariant-ops"]["warn_if_missing"], False)
 
     def test_resolve_python_deps_arch22_excludes_arch35_only_packages(self):
         expected_names = [
@@ -123,7 +126,7 @@ class PythonDependencyProfileTest(unittest.TestCase):
                 self.assertNotIn("urls", deps["triton-ascend"])
                 self.assertEqual(deps["einops"]["install"], "required")
                 self.assertEqual(deps["memfabric-hybrid"]["install"], "optional")
-                self.assertEqual(deps["batch-invariant-ops"]["install"], "optional")
+                self.assertEqual(deps["batch-invariant-ops"]["install"], "none")
 
     def test_resolve_python_deps_empty_when_not_applicable(self):
         cases = (
