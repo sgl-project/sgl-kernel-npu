@@ -144,7 +144,9 @@ def test_single_key_inverse_rope_and_scale_packing():
         fused_flash_mla_prefill, kwargs=kwargs, result_transform=_dequantize
     )
     out, sf = executor()
-    expected = value.cpu().clone()
+    # Use the exact BF16 value supplied to attention. Device exp2 may
+    # differ by one FP32 ULP before the input is rounded to BF16.
+    expected = kv[0, 0].cpu().float()
     expected[-63::2].neg_()
     assert torch.equal(_dequantize((out, sf)), expected.repeat(64).reshape(1, 8, 4096))
     # 2**(p-8) is the smallest power-of-two scale that keeps 2**p in E4M3.
