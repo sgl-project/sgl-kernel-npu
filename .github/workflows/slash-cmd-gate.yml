@@ -12,7 +12,7 @@ name: Slash Command Gate
 # Architecture:
 #   cmd-gate:
 #     - filter slash commands & bots
-#     - check authorization of commenter (OWNER / MEMBER / COLLABORATOR)
+#     - check authorization of commenter (OWNER / MEMBER / COLLABORATOR, or explicit allowlist)
 #     - parse command
 #     - detect issue or pull request
 #     - respond acknowledgment comment (if authorized)
@@ -57,16 +57,26 @@ jobs:
         id: auth
         env:
           ASSOCIATION: ${{ github.event.comment.author_association }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
         run: |
-          # Only allow OWNER / MEMBER / COLLABORATOR
-          case "${ASSOCIATION}" in
-            "OWNER"|"MEMBER"|"COLLABORATOR")
+          # Allow OWNER / MEMBER / COLLABORATOR, plus explicitly allowed logins.
+          # GitHub logins are case-insensitive, so compare in lowercase.
+          allowed_users="ranyikui"
+          author_lc="$(printf '%s' "${COMMENT_AUTHOR}" | tr '[:upper:]' '[:lower:]')"
+          is_authorized=false
+          for user in ${allowed_users}; do
+            if [ "${author_lc}" = "${user}" ]; then
               is_authorized=true
-              ;;
-            *)
-              is_authorized=false
-              ;;
-          esac
+            fi
+          done
+          if [ "${is_authorized}" != "true" ]; then
+            case "${ASSOCIATION}" in
+              "OWNER"|"MEMBER"|"COLLABORATOR")
+                is_authorized=true
+                ;;
+            esac
+          fi
+          echo "author=${COMMENT_AUTHOR} association=${ASSOCIATION} authorized=${is_authorized}"
           echo "is_authorized=${is_authorized}" >> "${GITHUB_OUTPUT}"
 
       - name: Parse Command
