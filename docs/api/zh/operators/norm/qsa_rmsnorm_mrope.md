@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | BF16 | BF16、FP8 E4M3 |
-| `torch_native` | BF16 | BF16、FP8 E4M3 |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
 
 ## 函数原型
 
@@ -18,7 +18,7 @@ qsa_rmsnorm_mrope(
 )
 ```
 
-`auto` 默认选择 `triton`。表中列出的是输出类型，输入特征和权重仍使用 BF16。
+`auto` 默认选择 `triton`。
 
 收集 RoPE 行之前，可调用 `can_use_qsa_rmsnorm_mrope(input_dtype, weight_dtype, rope_dim, head_dim=tensor.shape[-1])` 检查 Triton 是否支持输入和权重类型、旋转宽度及头宽。省略 `head_dim` 时，按头宽 128 判断。
 

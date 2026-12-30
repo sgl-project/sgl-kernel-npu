@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | BF16 | BF16, FP8 E4M3 |
-| `torch_native` | BF16 | BF16, FP8 E4M3 |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 ## Signature
 
@@ -18,7 +18,7 @@ qsa_rmsnorm_mrope(
 )
 ```
 
-The default, `auto`, selects `triton`. The table lists output types. Inputs and weights remain BF16.
+The default, `auto`, selects `triton`.
 
 Before gathering RoPE rows, call `can_use_qsa_rmsnorm_mrope(input_dtype, weight_dtype, rope_dim, head_dim=tensor.shape[-1])` to check whether Triton supports the dtypes and widths. The check assumes a head width of 128 if you omit `head_dim`.
 
@@ -39,7 +39,7 @@ All tensors are on the same NPU.
 | `mrope_section` | list[int] | Three section widths for interleaved axes. Ignored for text rows. |
 | `rope_dim` | int | R, a power of two between 2 and D inclusive. |
 | `positions` | int32/int64 [3, T] or None | Default None uses pregathered rows. For lookup supply three axes with indices in [-P, P). |
-| `output_dtype` | `None` or `torch.float8_e4m3fn` | `None` keeps BF16. On arch35, E4M3 output uses unit scale and saturates finite overflow at ±448. |
+| `output_dtype` | `None` or `torch.float8_e4m3fn` | `None` keeps BF16. E4M3 output requires arch35, uses unit scale and saturates finite overflow at ±448. |
 | `cache` | E4M3 [S,1,D] | Writable contiguous key cache with S > 0 and H = 1. Requires cache_slots and FP8 output. |
 | `cache_slots` | int32/int64 [T] | Contiguous IDs. Slots outside [0,S) are skipped. Slot zero is valid. Only dummy slots may repeat. |
 | `impl` | str | Keyword-only, one of `"auto"`, `"triton"`, `"torch_native"`. |
