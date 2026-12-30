@@ -22,32 +22,15 @@ def build_dspark_draft_metadata(
     valid_from: torch.Tensor | None = None,
 ) -> None:
     """Reference PyTorch implementation of build_dspark_draft_metadata."""
+    t = int(positions.numel())
+    if t == 0:
+        return
+
     draft_width_i = int(draft_width)
     window_i = int(window)
     ring_i = int(ring)
     page_size_i = int(page_size)
     num_reqs_i = int(num_reqs)
-
-    if (
-        draft_width_i <= 0
-        or ring_i <= 0
-        or page_size_i <= 0
-        or ring_i % page_size_i != 0
-    ):
-        raise ValueError(
-            "draft_width, ring, and page_size must be > 0 and ring must be "
-            "divisible by page_size"
-        )
-
-    t = int(positions.numel())
-    if t == 0:
-        return
-    if int(sparse_indices.shape[0]) < t:
-        raise ValueError(
-            "sparse_indices capacity mismatch: "
-            f"positions={t} sparse={tuple(sparse_indices.shape)}"
-        )
-
     bs = t // draft_width_i
     device = positions.device
 

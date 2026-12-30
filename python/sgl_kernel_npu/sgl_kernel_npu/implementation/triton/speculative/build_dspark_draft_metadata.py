@@ -2,6 +2,8 @@ import torch
 import triton
 import triton.language as tl
 
+_MAX_COL_BLOCK = 1024
+
 
 @triton.jit(do_not_specialize=["RAW_ROWS", "RAW_REQ", "PAGE_STRIDE"])
 def _dspark_draft_metadata_kernel(
@@ -21,14 +23,14 @@ def _dspark_draft_metadata_kernel(
     RAW_REQ,
     PAGE_STRIDE,
     SPARSE_WIDTH: tl.constexpr,
-    SPARSE_P2: tl.constexpr,
+    BLOCK_SPARSE: tl.constexpr,
     DRAFT_WIDTH: tl.constexpr,
     WINDOW: tl.constexpr,
     HAS_VALID_FROM: tl.constexpr,
     RING: tl.constexpr,
     RING_PAGES: tl.constexpr,
     PAGE_COLS: tl.constexpr,
-    PAGE_P2: tl.constexpr,
+    BLOCK_PAGE: tl.constexpr,
     IS_POW2_RING: tl.constexpr,
     IS_POW2_RING_PAGES: tl.constexpr,
 ):
@@ -51,21 +53,22 @@ def _dspark_draft_metadata_kernel(
         start = tl.maximum(start, vf)
     window_len = tl.maximum(prefix - start, 0)
     length = tl.where(raw & (prefix > 0), window_len + DRAFT_WIDTH, 0)
-    cols = tl.arange(0, SPARSE_P2)
-    p = tl.where(cols < window_len, start + cols, prefix + cols - window_len)
-    if IS_POW2_RING:
-        p = p & (RING - 1)
-    else:
-        p = p % RING
-    out = tl.where(cols < length, p, -1)
-    # Zero-length / padded rows keep a legal first column for sparse attention.
-    # Remaining columns stay -1 because attention does not read past length == 0.
-    out = tl.where((length == 0) & (cols == 0), 0, out)
-    tl.store(
-        SparseIndices + row * SPARSE_WIDTH + cols,
-        out.to(tl.int32),
-        cols < SPARSE_WIDTH,
-    )
+    for col0 in range(0, SPARSE_WIDTH, BLOCK_SPARSE):
+        cols = col0 + tl.arange(0, BLOCK_SPARSE)
+        p = tl.where(cols < window_len, start + cols, prefix + cols - window_len)
+        if IS_POW2_RING:
+            p = p & (RING - 1)
+        else:
+            p = p % RING
+        out = tl.where(cols < length, p, -1)
+        # Zero-length / padded rows keep a legal first column for sparse attention.
+        # Remaining columns stay -1 because attention does not read past length == 0.
+        out = tl.where((length == 0) & (cols == 0), 0, out)
+        tl.store(
+            SparseIndices + row * SPARSE_WIDTH + cols,
+            out.to(tl.int32),
+            cols < SPARSE_WIDTH,
+        )
     tl.store(SparseLengths + row, length.to(tl.int32))
 
     # Ring row for the SWA slot map: slot * ring + position % ring.
@@ -86,14 +89,15 @@ def _dspark_draft_metadata_kernel(
         attn = tl.where(live, final, live_len.to(tl.int64))
         tl.store(ActualKv + request, tl.maximum(attn, 1).to(tl.int32))
 
-        q = tl.arange(0, PAGE_P2)
-        if IS_POW2_RING_PAGES:
-            q_mod = q & (RING_PAGES - 1)
-        else:
-            q_mod = q % RING_PAGES
-        pt = slot_full.to(tl.int32) * RING_PAGES + q_mod
-        pt_mask = (q < PAGE_COLS) & (request < RAW_REQ)
-        tl.store(PageTable + request * PAGE_STRIDE + q, pt, pt_mask)
+        for q0 in range(0, PAGE_COLS, BLOCK_PAGE):
+            q = q0 + tl.arange(0, BLOCK_PAGE)
+            if IS_POW2_RING_PAGES:
+                q_mod = q & (RING_PAGES - 1)
+            else:
+                q_mod = q % RING_PAGES
+            pt = slot_full.to(tl.int32) * RING_PAGES + q_mod
+            pt_mask = (q < PAGE_COLS) & (request < RAW_REQ)
+            tl.store(PageTable + request * PAGE_STRIDE + q, pt, pt_mask)
 
 
 def build_dspark_draft_metadata(
@@ -117,32 +121,15 @@ def build_dspark_draft_metadata(
     valid_from: torch.Tensor | None = None,
 ) -> None:
     """Build DSpark SWA-ring draft replay metadata in place in one Triton launch."""
+    t = int(positions.numel())
+    if t == 0:
+        return
+
     draft_width_i = int(draft_width)
     window_i = int(window)
     ring_i = int(ring)
     page_size_i = int(page_size)
     num_reqs_i = int(num_reqs)
-
-    if (
-        draft_width_i <= 0
-        or ring_i <= 0
-        or page_size_i <= 0
-        or ring_i % page_size_i != 0
-    ):
-        raise ValueError(
-            "draft_width, ring, and page_size must be > 0 and ring must be "
-            "divisible by page_size"
-        )
-
-    t = int(positions.numel())
-    if t == 0:
-        return
-    if int(sparse_indices.shape[0]) < t:
-        raise ValueError(
-            "sparse_indices capacity mismatch: "
-            f"positions={t} sparse={tuple(sparse_indices.shape)}"
-        )
-
     sparse_width = int(sparse_indices.shape[-1])
     page_cols = int(page_table.shape[1])
     ring_pages = ring_i // page_size_i
@@ -166,14 +153,14 @@ def build_dspark_draft_metadata(
         num_reqs_i,
         int(page_table.stride(0)),
         sparse_width,
-        max(2, triton.next_power_of_2(sparse_width)),
+        min(max(2, triton.next_power_of_2(sparse_width)), _MAX_COL_BLOCK),
         draft_width_i,
         window_i,
         valid_from is not None,
         ring_i,
         ring_pages,
         page_cols,
-        max(2, triton.next_power_of_2(page_cols)),
+        min(max(2, triton.next_power_of_2(page_cols)), _MAX_COL_BLOCK),
         (ring_i & (ring_i - 1)) == 0,
         (ring_pages & (ring_pages - 1)) == 0,
         num_warps=4,
