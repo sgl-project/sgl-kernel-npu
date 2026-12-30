@@ -33,8 +33,8 @@ extended with zero rows before inversion and only valid rows are returned.
 With `cu_seqlens`, chunk numbering restarts at each sequence boundary.
 
 This is the triangular inverse stage of chunked Gated DeltaNet linear attention,
-used between `chunk_scaled_dot_kkt_fwd` and `recompute_w_u_fwd` in
-`sgl_kernel_npu.fla.chunk`. SGLang's NPU `TritonGDNKernel.extend` calls this
+used between `chunk_scaled_dot_kkt` and `recompute_w_u_fwd` in
+`sgl_kernel_npu.operators.attention.gdn`. SGLang's NPU `TritonGDNKernel.extend` calls this
 chunk pipeline for GDN prefill/extend, including Qwen3-Next. For a chunk,
 $A_{ij}=\beta_i\exp(G_i-G_j)k_i^\top k_j$ for $i>j$, where $G$ is the cumulative
 log decay. The inverse resolves dependencies between delta-rule updates.

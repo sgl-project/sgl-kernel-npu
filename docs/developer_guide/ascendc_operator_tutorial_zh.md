@@ -57,8 +57,7 @@ sgl_register_operator(
 - `TORCH_ADAPTER` 会被编译进 `libsgl_kernel_npu.so`，使 Python 可以通过
   `torch.ops.npu` 访问该算子。
 
-同一个文件也说明了*不需要*改动哪些源码：无需修改 `include/`，也无需修改
-`csrc/pytorch_extensions.cpp`。注册信息位于声明中，torch 绑定位于 `torch_adapter.cpp` 中。
+注册信息位于 CMake 声明中，torch 绑定位于 `torch_adapter.cpp` 中，无需修改单独的全局注册文件或 `include/`。
 
 ## 3. Host 侧：OpDef 与 shape 推导
 

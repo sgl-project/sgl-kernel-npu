@@ -76,8 +76,6 @@ floating 指 float16、bfloat16 或 float32；参与运算的 tensor 须与输�
 
 保留 split_qkvgate_gemma_rmsnorm_rope_kernel。沿用原 wrapper 的限制，head_dim 必须为 2 的幂。每列处理一个 KV head 及对应 Q/gate 组；必选模型用例使用 D=256、R=64 的部分 RoPE。空 token 输入不启动 kernel。
 
-原 `sgl_kernel_npu.norm` 脚本保持不变；这里的输入检查属于迁移后的实现。
-
 ## torch_native 后端
 
 将 Q/gate 视为 [N,Hq,2,D]，通过 unbind 分离。FP32 归一化仅对原始 weight 加一次 1；NeoX 旋转保留非旋转尾部，V/gate 复制为连续输出。
