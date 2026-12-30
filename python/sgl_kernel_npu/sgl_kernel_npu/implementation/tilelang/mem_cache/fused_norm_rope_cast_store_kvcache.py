@@ -45,8 +45,6 @@ from ..utils.kv_quant import (
     make_kv_scale_impl,
 )
 
-_L2_CACHE_SIZE = 126 * 1024 * 1024
-
 
 @tilelang.jit(target="ascend")
 def _fused_norm_rope_cast_store_kvcache_kernel(
@@ -78,7 +76,6 @@ def _fused_norm_rope_cast_store_kvcache_kernel(
     store_cache: bool,
     token_interleaved: bool,
     block_size: int,
-    small_batch: bool,
     heads_per_simd: int = 0,
     pipeline_stages: int = 0,
     post_rows: int = 1,
@@ -114,7 +111,6 @@ def _fused_norm_rope_cast_store_kvcache_kernel(
     head_loop = T.serial if serial_rows else partial(T.unroll, explicit=True)
     row_loop = partial(T.unroll, explicit=True) if retain_input else T.serial
     assert not cache_only_earlyout or post_rows == 1
-    del small_batch
     assert head_dim in (128, 512)
     assert head_dim % _VL_B16 == 0
     assert positions_dtype in ("int32", "int64")
@@ -232,7 +228,7 @@ def _fused_norm_rope_cast_store_kvcache_kernel(
     def pack_bf16(even_bf16: Any, odd_bf16: Any) -> Any:
         """Merge already-rounded even/odd bf16 lanes, only at an output boundary."""
         return T.reinterpret(
-            S.vor(
+            S.vor(  # codespell:ignore vor
                 T.reinterpret(even_bf16, "uint16x128"),
                 T.reinterpret(odd_bf16, "uint16x128"),
             ),
@@ -260,12 +256,17 @@ def _fused_norm_rope_cast_store_kvcache_kernel(
                 S.vcmps(magnitude, 0x7F00, op="ge"),
             )
             scale_bf16 = T.reinterpret(
-                S.vor(scale_bits, S.vand(bits, S.vdup(0x8000, T.uint16))),
+                S.vor(  # codespell:ignore vor
+                    scale_bits, S.vand(bits, S.vdup(0x8000, T.uint16))
+                ),
                 "bfloat16x128",
             )
             even = T.reinterpret(S.vcvt(q, T.float32, part=0), "uint32x64")
             odd = T.reinterpret(S.vcvt(q, T.float32, part=1), "uint32x64")
-            decoded = T.reinterpret(S.vor(S.vshrs(even, 16), odd), "bfloat16x128")
+            decoded = T.reinterpret(
+                S.vor(S.vshrs(even, 16), odd),  # codespell:ignore vor
+                "bfloat16x128",
+            )
             return S.vmul(decoded, scale_bf16)
         else:
             scale = S.vdiv(S.vdup(1.0, T.float32), inverse)
@@ -1217,7 +1218,6 @@ def fused_norm_rope_cast_store_kvcache_tl(
         store_cache=store_cache,
         token_interleaved=store_cache and cache_layout.token_interleaved,
         block_size=block_size,
-        small_batch=False,
         round_rope_coefficients=kwargs.get("round_rope_coefficients", False),
         native_mx_ceil=kwargs.get("native_mx_ceil", False),
     )
@@ -1717,7 +1717,6 @@ def fused_norm_rope_cast_store_kvcache(
         return_quant=return_quant,
         cache_layout=cache_layout,
         block_size=block_size,
-        small_batch=x.numel() * x.element_size() <= _L2_CACHE_SIZE,
         round_rope_coefficients=(
             rope_args.round_coefficients if rope_args is not None else False
         ),

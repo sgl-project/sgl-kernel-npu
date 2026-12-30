@@ -229,7 +229,6 @@ _CASES = [
 ]
 
 
-@skip_unless_tilelang_available()
 @pytest.mark.parametrize(
     "layout,block_size,total_k,pattern,use_out,seed",
     _CASES,
@@ -345,6 +344,8 @@ def test_load_paged_kv_cache_explicit_sf_format(layout):
             "layout": layout,
             "sf_format": layout.sf_format,
         },
+        impl="tilelang",
+        impl_ref="torch_native",
     )
 
 
@@ -375,6 +376,8 @@ def test_load_paged_kv_cache_empty_segments_preserves_out(layout):
             "total_k": total_k,
             "out": out,
         },
+        impl="tilelang",
+        impl_ref="torch_native",
         mutable_kwargs=("out",),
     )
     result = executor()

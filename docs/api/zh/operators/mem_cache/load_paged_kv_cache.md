@@ -69,11 +69,9 @@ def load_paged_kv_cache(
 ```python
 import torch
 import torch_npu
-from sgl_kernel_npu.implementation.utils.kv_cache_layout import (
+from sgl_kernel_npu.operators.mem_cache import (
     V41_FORMAT,
     alloc_kv_cache,
-)
-from sgl_kernel_npu.operators.mem_cache import (
     load_paged_kv_cache,
     store_kv_cache,
 )

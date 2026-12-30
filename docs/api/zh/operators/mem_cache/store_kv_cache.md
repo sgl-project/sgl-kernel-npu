@@ -68,11 +68,11 @@ def store_kv_cache(
 ```python
 import torch
 import torch_npu
-from sgl_kernel_npu.implementation.utils.kv_cache_layout import (
+from sgl_kernel_npu.operators.mem_cache import (
     V41_FORMAT,
     alloc_kv_cache,
+    store_kv_cache,
 )
-from sgl_kernel_npu.operators.mem_cache import store_kv_cache
 
 kv = torch.randn(4, 512, device="npu", dtype=torch.bfloat16)
 cache = alloc_kv_cache(V41_FORMAT, 2, 64, device="npu")
