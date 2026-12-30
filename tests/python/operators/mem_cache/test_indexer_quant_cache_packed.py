@@ -73,8 +73,6 @@ def test_packed_cache_compatibility(a3):
     indexer_quant_cache_packed_(x, slots, cache, impl="ascendc")
     torch.ops.npu.sgl_indexer_quant_cache_int8(x, slots, expected, prefer_grouped=False)
     assert torch.equal(cache.cpu(), expected.cpu())
-    with pytest.raises(RuntimeError, match="policy"):
-        indexer_quant_cache_packed_(x, slots, cache, policy=0)
     with pytest.raises(RuntimeError, match="page width"):
         indexer_quant_cache_packed_(x, slots, torch.empty(2, 16896, dtype=torch.uint8, device=a3))
     with pytest.raises(RuntimeError, match="INT32"):

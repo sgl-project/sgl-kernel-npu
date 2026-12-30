@@ -116,9 +116,8 @@ __aicore__ inline void WriteScales(const GlobalTensor<float>& dst, const LocalTe
                 DataCopyExtParams{static_cast<uint16_t>(n), sizeof(float), 0, 0, 0});
 }
 
-// Policy 0 = per-row writes, 1 = group only scales, 2 = group both K and scales.
 __aicore__ inline void IndexerQuantCacheFp8(GM_ADDR input, GM_ADDR mapping, GM_ADDR packed,
-                                                uint32_t size, uint32_t pages, uint32_t tile, uint32_t policy)
+                                           uint32_t size, uint32_t pages, uint32_t tile)
 {
     TPipe pipe;
     TBuf<TPosition::VECCALC> storage;
@@ -154,10 +153,9 @@ __aicore__ inline void IndexerQuantCacheFp8(GM_ADDR input, GM_ADDR mapping, GM_A
                       (__ubuf__ float*)scales.GetPhyAddr(), count);
         SyncPipe<HardEvent::V_MTE3>();
         for (uint32_t r = 0; r < count; r += GROUP) {
-            uint32_t start = static_cast<uint32_t>(slots.GetValue(r));
-            const bool merge = policy != 0 && r + GROUP <= count && start / PAGE < pages &&
-                               start % PAGE <= PAGE - GROUP && CheckGroup(slots, r, start);
-            if (merge && policy == 2) {
+            const uint32_t start = static_cast<uint32_t>(slots.GetValue(r));
+            if (r + GROUP <= count && start / PAGE < pages &&
+                start % PAGE <= PAGE - GROUP && CheckGroup(slots, r, start)) {
                 DataCopy(kGm[KeyOffset(start)], k[r * DIM], GROUP * DIM);
                 WriteScales(scaleGm, scales, start, r, GROUP);
                 continue;
@@ -166,9 +164,8 @@ __aicore__ inline void IndexerQuantCacheFp8(GM_ADDR input, GM_ADDR mapping, GM_A
                 const uint32_t slot = static_cast<uint32_t>(slots.GetValue(j));
                 if (slot / PAGE >= pages) continue;  // includes -1 padding
                 DataCopy(kGm[KeyOffset(slot)], k[j * DIM], DIM);
-                if (!merge) WriteScales(scaleGm, scales, slot, j, 1);
+                WriteScales(scaleGm, scales, slot, j, 1);
             }
-            if (merge) WriteScales(scaleGm, scales, start, r, GROUP);
         }
         if (size - base > stride) {
             PipeBarrier<PIPE_ALL>();

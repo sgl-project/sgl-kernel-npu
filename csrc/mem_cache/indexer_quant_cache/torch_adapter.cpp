@@ -19,7 +19,7 @@ constexpr int64_t kInt8Page = 128 * (128 + 2);
 constexpr int64_t kFp8Page = 128 * (128 + 4);
 
 void IndexerQuantCachePacked(const at::Tensor &x, const at::Tensor &slots, const at::Tensor &cache,
-                             bool preferGrouped, int64_t policy)
+                             bool preferGrouped)
 {
     TORCH_CHECK(x.dim() == 2 && x.size(1) == 128 && x.scalar_type() == at::kBFloat16, "expected BF16 x [T,128]");
     TORCH_CHECK(slots.dim() == 1 && slots.size(0) == x.size(0) && slots.scalar_type() == at::kInt,
@@ -32,8 +32,6 @@ void IndexerQuantCachePacked(const at::Tensor &x, const at::Tensor &slots, const
     TORCH_CHECK(x.is_contiguous() && slots.is_contiguous() && cache.is_contiguous(),
                 "x, slots and cache must be contiguous");
     TORCH_CHECK(x.device() == slots.device() && x.device() == cache.device(), "all inputs must share one device");
-    TORCH_CHECK(policy >= 0 && policy <= 2 && (cache.size(1) == kFp8Page || policy == 2),
-                "INT8 requires policy=2. FP8 accepts 0, 1 or 2.");
     if (x.is_meta()) return;
 
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "expected NPU tensors");
@@ -63,7 +61,7 @@ void IndexerQuantCachePacked(const at::Tensor &x, const at::Tensor &slots, const
         sgl_cann::op_api_symbol("aclnnSglIndexerQuantCachePacked"));
     uint64_t bytes = 0;
     aclOpExecutor *executor = nullptr;
-    auto status = query(desc[0].get(), desc[1].get(), desc[2].get(), preferGrouped, policy, &bytes, &executor);
+    auto status = query(desc[0].get(), desc[1].get(), desc[2].get(), preferGrouped, &bytes, &executor);
     TORCH_CHECK(status == ACL_SUCCESS, "packed indexer workspace query failed: ", aclGetRecentErrMsg());
     TORCH_CHECK(bytes <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()), "workspace size overflow");
     at::Tensor workspace;
@@ -80,7 +78,7 @@ void IndexerQuantCachePacked(const at::Tensor &x, const at::Tensor &slots, const
 void IndexerQuantCacheInt8(const at::Tensor &x, const at::Tensor &slots, const at::Tensor &cache, bool preferGrouped)
 {
     TORCH_CHECK(cache.dim() == 2 && cache.size(1) == kInt8Page, "the INT8 entry requires 16640 bytes per page");
-    IndexerQuantCachePacked(x, slots, cache, preferGrouped, 2);
+    IndexerQuantCachePacked(x, slots, cache, preferGrouped);
 }
 
 }  // namespace
@@ -88,7 +86,7 @@ void IndexerQuantCacheInt8(const at::Tensor &x, const at::Tensor &slots, const a
 TORCH_LIBRARY_FRAGMENT(npu, m)
 {
     m.def("sgl_indexer_quant_cache_packed(Tensor x, Tensor slots, Tensor(a!) cache, "
-          "*, bool prefer_grouped=False, int policy=2) -> ()");
+          "*, bool prefer_grouped=False) -> ()");
     m.def("sgl_indexer_quant_cache_int8(Tensor x, Tensor slots, Tensor(a!) cache, "
           "*, bool prefer_grouped=False) -> ()");
 }

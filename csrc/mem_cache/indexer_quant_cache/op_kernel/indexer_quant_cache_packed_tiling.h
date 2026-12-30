@@ -7,7 +7,6 @@ struct IndexerQuantCachePackedTilingData {
     uint32_t tokens;
     uint32_t pages;
     uint32_t rows;
-    uint32_t policy;
 };
 } // namespace optiling
 

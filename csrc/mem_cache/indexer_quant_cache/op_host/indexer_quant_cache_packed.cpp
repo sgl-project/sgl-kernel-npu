@@ -66,8 +66,7 @@ static ge::graphStatus TilePackedIndexer(gert::TilingContext *ctx)
     const auto &indices = slots->GetStorageShape();
     const auto &pages = cache->GetStorageShape();
     const auto *hint = attrs->GetBool(0);
-    const auto *policy = attrs->GetInt(1);
-    if (!hint || !policy || *policy < 0 || *policy > 2 || keys.GetDimNum() != 2 ||
+    if (!hint || keys.GetDimNum() != 2 ||
         keys.GetDim(1) != 128 || keys.GetDim(0) <= 0 || keys.GetDim(0) >= (1LL << 31) ||
         indices.GetDimNum() != 1 || indices.GetDim(0) != keys.GetDim(0) ||
         pages.GetDimNum() != 2 || pages.GetDim(0) <= 0 || pages.GetDim(0) > (1LL << 24)) {
@@ -83,7 +82,7 @@ static ge::graphStatus TilePackedIndexer(gert::TilingContext *ctx)
     // separately checks the exact device name before calling ACLNN.
     const bool arch22 = soc == platform_ascendc::SocVersion::ASCEND910B ||
                         soc == platform_ascendc::SocVersion::ASCEND910_93;
-    if (arch22 && pages.GetDim(1) == 16640 && *policy == 2) {
+    if (arch22 && pages.GetDim(1) == 16640) {
         plan = indexer_cache::Int8Tiling(n, cores, *hint);
     } else if (soc == platform_ascendc::SocVersion::ASCEND950 && pages.GetDim(1) == 16896) {
         plan = indexer_cache::Fp8Tiling<indexer_cache::kFp8Group>(n, cores, *hint);
@@ -93,7 +92,7 @@ static ge::graphStatus TilePackedIndexer(gert::TilingContext *ctx)
 
     auto *data = ctx->GetTilingData<IndexerQuantCachePackedTilingData>();
     if (!data || !plan.blocks) return ge::GRAPH_FAILED;
-    *data = {n, static_cast<uint32_t>(pages.GetDim(0)), plan.rows, static_cast<uint32_t>(*policy)};
+    *data = {n, static_cast<uint32_t>(pages.GetDim(0)), plan.rows};
     raw->SetDataSize(sizeof(*data));
     ctx->SetBlockDim(plan.blocks);
     ctx->SetTilingKey(0);
@@ -134,7 +133,6 @@ public:
         this->Output("cache").ParamType(REQUIRED).DataType({ge::DT_UINT8})
             .Format({ge::FORMAT_ND}).UnknownShapeFormat({ge::FORMAT_ND});
         this->Attr("prefer_grouped").AttrType(OPTIONAL).Bool(false);
-        this->Attr("policy").AttrType(OPTIONAL).Int(2);
         this->SetInferShape(optiling::InferShape).SetInferDataType(optiling::InferType);
         this->AICore().SetTiling(optiling::TilePackedIndexer);
         for (const auto *config : SGL_CANN_CONFIGS) this->AICore().AddConfig(config);
