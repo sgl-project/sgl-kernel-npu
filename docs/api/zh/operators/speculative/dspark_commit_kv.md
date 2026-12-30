@@ -4,8 +4,10 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| triton | 不支持 | 未验证 |
-| torch_native | 未验证 | 未验证 |
+| triton | 不支持 | 支持 |
+| torch_native | 未验证 | 支持 |
+
+在 Ascend 950（arch35）上，`auto` 选择 Triton。Atlas A2/A3（arch22）不支持该实现依赖的[动态 MX 量化](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnDynamicMxQuant.md)和 [MXFP8 矩阵乘模式](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnQuantMatmulV5.md)。在 arch22 上，`auto` 和 `triton` 会抛出 `UnsupportedGenerationError`。CPU 参考实现需要显式指定 `impl="torch_native"`。
 
 ## 接口签名
 

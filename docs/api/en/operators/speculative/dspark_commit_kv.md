@@ -4,8 +4,10 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| triton | Unsupported | Unverified |
-| torch_native | Unverified | Unverified |
+| triton | Unsupported | Supported |
+| torch_native | Unverified | Supported |
+
+`auto` selects Triton on Ascend 950 (arch35). Atlas A2/A3 (arch22) lack both [dynamic MX quantization](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnDynamicMxQuant.md) and the [MXFP8 matmul mode](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/920/API/aolapi/context/ops-nn/aclnnQuantMatmulV5.md) required by this implementation. On arch22, `auto` and `triton` raise `UnsupportedGenerationError`. The CPU reference requires explicit `impl="torch_native"`.
 
 ## Signature
 
