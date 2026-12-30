@@ -26,8 +26,23 @@ def generate_data(tokens, cols, mapped):
     )
 
 
-@pytest.mark.parametrize("tokens,cols", [(0, 8), (1, 8), (129, 8), (1024, 8)])
-@pytest.mark.parametrize("mapped", [False, True])
+# Exercise owner mapping at production size and across a partial token tile.
+@pytest.mark.parametrize(
+    "tokens,cols",
+    [
+        pytest.param(0, 8, id="empty", marks=pytest.mark.extra_checks),
+        pytest.param(1, 8, id="single-token", marks=pytest.mark.extra_checks),
+        pytest.param(129, 8, id="unaligned-tail"),
+        pytest.param(1024, 8, id="deepseek-v4.1-production"),
+    ],
+)
+@pytest.mark.parametrize(
+    "mapped",
+    [
+        pytest.param(False, id="unmapped", marks=pytest.mark.extra_checks),
+        pytest.param(True, id="mapped"),
+    ],
+)
 def test_engram_offload_encode(tokens, cols, mapped):
     from sgl_kernel_npu.operators.embedding import engram_offload_encode
 

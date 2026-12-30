@@ -33,9 +33,17 @@ def generate_data(tokens, cols, dim, seed=42):
     )
 
 
+# Keep the production shape and an unaligned token tail in smoke tests.
 @pytest.mark.parametrize(
     "tokens,cols,dim",
-    [(0, 8, 32), (1, 8, 32), (17, 8, 128), (1024, 8, 256), (3, 8, 512), (5, 3, 2048)],
+    [
+        pytest.param(0, 8, 32, id="empty", marks=pytest.mark.extra_checks),
+        pytest.param(1, 8, 32, id="single-token", marks=pytest.mark.extra_checks),
+        pytest.param(17, 8, 128, id="unaligned-tail"),
+        pytest.param(1024, 8, 256, id="deepseek-v4.1-production"),
+        pytest.param(3, 8, 512, id="wide-vector", marks=pytest.mark.extra_checks),
+        pytest.param(5, 3, 2048, id="wide-odd-columns", marks=pytest.mark.extra_checks),
+    ],
 )
 def test_engram_offload_dequant(tokens, cols, dim):
     from sgl_kernel_npu.operators.embedding import engram_offload_dequant

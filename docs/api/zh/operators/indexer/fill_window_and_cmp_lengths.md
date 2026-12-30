@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 (Ascend 950) |
 | --- | --- | --- |
-| `triton` | 不支持 | 已注册，待实机验证 |
-| `torch_native` | 不支持 | 已注册，待实机验证 |
+| `triton` | 不支持 | 支持 |
+| `torch_native` | 不支持 | 支持 |
 
 ## 函数原型
 

@@ -4,10 +4,10 @@
 
 | Implementation | arch22 | arch35 (Ascend 950) |
 | --- | --- | --- |
-| `triton` | Unsupported | Registered, device validation pending |
-| `torch_native` | Unsupported | Registered, device validation pending |
+| `triton` | Unsupported | Supported |
+| `torch_native` | Unsupported | Supported |
 
-## Function signature
+## Signature
 
 The default `impl="auto"` selects `triton`. There is no automatic fallback to `torch_native`.
 
@@ -18,7 +18,7 @@ def engram_offload_dequant(staging, scale, ids, out, *, num_embed, impl="auto"):
     ...
 ```
 
-## Operation
+## Description
 
 Decode gathered Engram rows in lookup order. For `j = t*C + c`, column `d` uses the E4M3FN value `x` at `staging[j*D + d]`. The ID selects only the scale row. If `i = ids[t, c]` is outside `[0, num_embed)`, the whole output row is zero.
 

@@ -29,16 +29,26 @@ def generate_data(rows, width, ratios, masked, raw):
     return kwargs
 
 
+# Cover the production mask and both compression outputs at full and odd widths.
 @pytest.mark.parametrize(
-    "rows,width", [(0, 128), (1, 1), (9, 31), (129, 128), (1024, 128)]
+    "rows,width",
+    [
+        pytest.param(0, 128, id="empty", marks=pytest.mark.extra_checks),
+        pytest.param(1, 1, id="minimal-window", marks=pytest.mark.extra_checks),
+        pytest.param(9, 31, id="unaligned-tail"),
+        pytest.param(129, 128, id="row-tail", marks=pytest.mark.extra_checks),
+        pytest.param(1024, 128, id="deepseek-v4.1-production"),
+    ],
 )
 @pytest.mark.parametrize(
     "ratios,masked,raw",
     [
-        ((1, 2), True, False),
-        ((1,), False, True),
-        ((2,), True, True),
-        ((), False, False),
+        pytest.param((1, 2), True, False, id="masked-c1-c2"),
+        pytest.param((1,), False, True, id="raw-c1", marks=pytest.mark.extra_checks),
+        pytest.param(
+            (2,), True, True, id="masked-raw-c2", marks=pytest.mark.extra_checks
+        ),
+        pytest.param((), False, False, id="window-only", marks=pytest.mark.extra_checks),
     ],
 )
 def test_fill_window_and_cmp_lengths(rows, width, ratios, masked, raw):
@@ -54,8 +64,14 @@ def test_fill_window_and_cmp_lengths(rows, width, ratios, masked, raw):
     )
 
 
-@pytest.mark.parametrize("rows", [128, 129])
-@pytest.mark.parametrize("width", [128, 129, 512, 513, 1024])
+# Cross the row and width tile thresholds and include the maximum window.
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("rows", [128, 129], ids=["full-tile", "row-tail"])
+@pytest.mark.parametrize(
+    "width",
+    [128, 129, 512, 513, 1024],
+    ids=["width-128", "pad-129", "width-512", "pad-513", "max-width"],
+)
 def test_window_tile_boundaries(rows, width):
     from sgl_kernel_npu.operators.indexer import fill_window_and_cmp_lengths
 
@@ -122,7 +138,9 @@ def test_window_graph_replay(impl_pair):
 
 
 @pytest.mark.extra_checks
-@pytest.mark.parametrize("width", [0, 1025])
+@pytest.mark.parametrize(
+    "width", [0, 1025], ids=["zero-width", "above-max-width"]
+)
 def test_invalid_width(width):
     from sgl_kernel_npu.operators.indexer import fill_window_and_cmp_lengths
 

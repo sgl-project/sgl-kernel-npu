@@ -4,10 +4,10 @@
 
 | Implementation | arch22 | arch35 (Ascend 950) |
 | --- | --- | --- |
-| `triton` | Unsupported | Registered, device validation pending |
-| `torch_native` | Unsupported | Registered, device validation pending |
+| `triton` | Unsupported | Supported |
+| `torch_native` | Unsupported | Supported |
 
-## Function signature
+## Signature
 
 The default `impl="auto"` selects `triton`. There is no automatic fallback to `torch_native`.
 
@@ -20,7 +20,7 @@ def engram_offload_encode(
     ...
 ```
 
-## Operation
+## Description
 
 Encode a layer's Engram IDs before gathering host table entries. For a nonnegative ID `i`, let `q, r = divmod(i, table_rows)`. Use `rank = q` for identity mapping or `rank = owners[q]` for an explicit mapping. Write `rank * rows_per_slot + block_off + r` in row-major order.
 

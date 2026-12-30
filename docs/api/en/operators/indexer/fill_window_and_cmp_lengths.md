@@ -4,10 +4,10 @@
 
 | Implementation | arch22 | arch35 (Ascend 950) |
 | --- | --- | --- |
-| `triton` | Unsupported | Registered, device validation pending |
-| `torch_native` | Unsupported | Registered, device validation pending |
+| `triton` | Unsupported | Supported |
+| `torch_native` | Unsupported | Supported |
 
-## Function signature
+## Signature
 
 The default `impl="auto"` selects `triton`. There is no automatic fallback to `torch_native`.
 
@@ -30,7 +30,7 @@ def fill_window_and_cmp_lengths(
     ...
 ```
 
-## Operation
+## Description
 
 Prepare DeepSeek V4.1 prefill metadata. For each position `p`, set `end = max(p + 1, 0)` and `start = max(0, end - W, floor)`, using zero for an omitted floor. Write the ascending indices in `[start, end)`, then pad on the right with `-1`. The length is `max(end - start, 0)`.
 
