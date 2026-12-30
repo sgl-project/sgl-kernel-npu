@@ -155,9 +155,7 @@ def _validate_and_build_python_dep_entry(package, rule):
                 "extra name: " + package
             )
     elif extra is not None:
-        raise ValueError(
-            "extra is only allowed when install is 'optional': " + package
-        )
+        raise ValueError("extra is only allowed when install is 'optional': " + package)
     if (
         install_mode != "none"
         and package.replace("-", "_").lower() in _MANAGED_WHEEL_PACKAGES
