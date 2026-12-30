@@ -165,7 +165,8 @@ jobs:
           cp -r python/sgl_kernel_npu/sgl_kernel_npu covstub/
       - name: Validate collection
         env:
-          MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '150' }}
+          # Calibrated on run 52514592714: 251-252 test files produced coverage.
+          MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '200' }}
         run: |
           python3 - <<'PY'
           import json
@@ -174,8 +175,21 @@ jobs:
           import sys
 
           output = pathlib.Path("coverage-out")
-          report = json.loads((output / "collection_report.json").read_text(encoding="utf-8"))
-          minimum = int(os.environ.get("MIN_COVERAGE_CASES", "150"))
+          report_path = output / "collection_report.json"
+          if not report_path.is_file():
+              run_log_path = output / "run_log.json"
+              executed = 0
+              if run_log_path.is_file():
+                  run_log = json.loads(run_log_path.read_text(encoding="utf-8"))
+                  executed = len(run_log.get("returncodes", {}))
+              print(
+                  "::error::collection_report.json is missing, so the collector did not finish "
+                  f"(test files executed before the interruption: {executed}); baseline not published. "
+                  "Re-run this workflow; if it keeps failing, check the self-hosted runner."
+              )
+              sys.exit(1)
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          minimum = int(os.environ.get("MIN_COVERAGE_CASES", "200"))
           cases = report["test_files_with_coverage"]
           print(
               f"test files with coverage: {cases}, data files: {report['data_files']}, "
@@ -200,8 +214,9 @@ jobs:
           map-file: ${{ github.workspace }}/coverage-out/test_case_map.json
       - name: Validate test case map
         env:
-          MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '150' }}
-          MAX_EMPTY_CASES: ${{ vars.PRECISION_MAX_EMPTY_CASES || '60' }}
+          # Calibrated on run 52514592714: 251-252 test cases, 11-12 of them without covered files.
+          MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '200' }}
+          MAX_EMPTY_CASES: ${{ vars.PRECISION_MAX_EMPTY_CASES || '25' }}
         run: |
           python3 - <<'PY'
           import json
@@ -215,15 +230,17 @@ jobs:
               sys.exit(1)
 
           test_case_map = json.loads(path.read_text(encoding="utf-8"))
-          minimum = int(os.environ.get("MIN_COVERAGE_CASES", "150"))
-          if len(test_case_map) < minimum:
-              print(f"::error::map holds {len(test_case_map)} test cases, below the minimum {minimum}; baseline not published")
+          # The plugin keeps its own metadata under __meta__; it is not a test case.
+          cases = {name: entry for name, entry in test_case_map.items() if name != "__meta__"}
+          minimum = int(os.environ.get("MIN_COVERAGE_CASES", "200"))
+          if len(cases) < minimum:
+              print(f"::error::map holds {len(cases)} test cases, below the minimum {minimum}; baseline not published")
               sys.exit(1)
 
           prefixed = sorted(
               {
                   name
-                  for entry in test_case_map.values()
+                  for entry in cases.values()
                   for name in entry.get("files", {})
                   if name.startswith("sgl_kernel_npu/")
               }
@@ -235,8 +252,8 @@ jobs:
               )
               sys.exit(1)
 
-          empty = sorted(name for name, entry in test_case_map.items() if not entry.get("files"))
-          maximum_empty = int(os.environ.get("MAX_EMPTY_CASES", "60"))
+          empty = sorted(name for name, entry in cases.items() if not entry.get("files"))
+          maximum_empty = int(os.environ.get("MAX_EMPTY_CASES", "25"))
           if len(empty) > maximum_empty:
               print(
                   f"::error::{len(empty)} test cases in the map have no covered files, above the limit {maximum_empty} "
@@ -249,8 +266,8 @@ jobs:
                   f"(the gate still runs them, so the recommend stage must treat them as always-run): {empty[:5]}"
               )
 
-          lines = sum(entry.get("line_count", 0) for entry in test_case_map.values())
-          print(f"map test cases: {len(test_case_map)}, covered lines: {lines}")
+          lines = sum(entry.get("line_count", 0) for entry in cases.values())
+          print(f"map test cases: {len(cases)}, covered lines: {lines}")
           PY
       - name: Package baseline
         run: tar -czf coverage.tar.gz coverage-out covstub

@@ -100,21 +100,27 @@ def collect(output_dir: Path) -> dict:
 
     skipped: list[str] = []
     returncodes: dict[str, int] = {}
+
+    def flush() -> dict:
+        run_log = {
+            "skipped_test_files": sorted(skipped),
+            "returncodes": returncodes,
+        }
+        (output_dir / "run_log.json").write_text(
+            json.dumps(run_log, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        return run_log
+
     for test_file in discover_tests():
         relative = test_file.relative_to(ROOT).as_posix()
         if prefix + relative in entries:
             skipped.append(relative)
             continue
         returncodes[relative] = run_test_file(test_file, output_dir)
+        # Flush after every file so an interrupted collection still records how far it got.
+        flush()
 
-    run_log = {
-        "skipped_test_files": sorted(skipped),
-        "returncodes": returncodes,
-    }
-    (output_dir / "run_log.json").write_text(
-        json.dumps(run_log, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    return run_log
+    return flush()
 
 
 def merge(output_dir: Path) -> int:
