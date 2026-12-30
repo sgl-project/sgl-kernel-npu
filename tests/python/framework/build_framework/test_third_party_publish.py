@@ -19,11 +19,15 @@ SCRIPTS = ROOT / ".github/scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     planner = importlib.import_module("third_party_refresh_targets")
     uploader = importlib.import_module("third_party_obs_upload")
+ORIGINAL_PATH = list(sys.path)
 SPEC = importlib.util.spec_from_file_location(
     "third_party_publish", ROOT / "scripts/third_party_publish.py"
 )
-publish = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(publish)
+# build_tools sits in the source tree next to the sgl_kernel_npu package, so the
+# path is patched only while the module and its imports are loaded.
+with patch.object(sys, "path", [str(ROOT / "python/sgl_kernel_npu"), *sys.path]):
+    publish = importlib.util.module_from_spec(SPEC)
+    SPEC.loader.exec_module(publish)
 
 BEFORE = "a" * 40
 AFTER = "b" * 40
@@ -89,6 +93,11 @@ def git_tree(profiles, extra_changed=()):
 
 
 class PublishTargetsTest(unittest.TestCase):
+    def test_import_leaves_sys_path_untouched(self):
+        # A daily session collects this file before its NPU conftest imports the
+        # installed wheel; an in-tree sgl_kernel_npu ahead of it has no library.
+        self.assertEqual(sys.path, ORIGINAL_PATH)
+
     matrix = {
         "arch": ["x86_64", "aarch64"],
         "npu_hardware": ["a3", "950"],
