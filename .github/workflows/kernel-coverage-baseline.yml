@@ -6,14 +6,16 @@ name: Kernel Coverage Baseline
 # One leg per chip and CANN version; baselines are stored per CANN version and chip
 # (obs://sglang-npu/kernel/coverage/{cann}/{chip}). To add a CANN version, add entries to
 # both matrix include blocks below.
-# OBS publishing reuses obsutil with static AK/SK (OBS_ACCESS_KEY_PRECISION /
+# OBS publishing runs in a separate job (publish-obs) that only starts on schedule or a
+# manual upload_obs dispatch, so the credentials never reach the job that runs the test
+# suite. It reuses obsutil with static AK/SK (OBS_ACCESS_KEY_PRECISION /
 # OBS_SECRET_ACCESS_KEY_PRECISION): when these two secrets are missing, only Actions
 # artifacts are produced and nothing is written to OBS.
 
 on:
   schedule:
-    # UTC 20:00 = 04:00 Beijing time
-    - cron: '0 20 * * *'
+    # UTC 01:00 = 09:00 Beijing time, after daily-test-kernels.yml (UTC 18:00, up to 360 min)
+    - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
       upload_obs:
@@ -30,8 +32,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: kernel-coverage-baseline
-  cancel-in-progress: false
+  # One group per ref: PR pushes can be cancelled without dropping a queued nightly run.
+  group: kernel-coverage-baseline-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
@@ -102,6 +105,11 @@ jobs:
     env:
       CANN_VERSION: ${{ matrix.cann_version }}
       NPU_HARDWARE: ${{ matrix.npu_hardware }}
+      # Same as scripts/run_kernel_tests.sh (ACL_OP_SELECT_IMPL_MODE) and
+      # daily-test-kernels.yml / pr-test-kernel-group.yml (TORCH_EXTENSIONS_DIR), so the
+      # collected cases take the same code paths as the gate.
+      ACL_OP_SELECT_IMPL_MODE: high_precision
+      TORCH_EXTENSIONS_DIR: /tmp/torch_extensions
     steps:
       - name: Clean git config
         run: |
@@ -156,17 +164,27 @@ jobs:
       - name: Install coverage
         run: pip install coverage
       - name: Collect per-file coverage
+        # Keep going so "Validate collection" can report an interrupted collection instead of
+        # the job dying on a bare exit code; the validation step still fails the job.
+        continue-on-error: true
         env:
           HCCL_BUFFSIZE: 4096
-        run: python3 scripts/ci/precision/collect_python_coverage.py --output-dir coverage-out
+        run: |
+          python3 scripts/ci/precision/collect_python_coverage.py \
+            --output-dir coverage-out \
+            --per-file-timeout 1800
       - name: Build covstub
         run: |
           mkdir -p covstub
           cp -r python/sgl_kernel_npu/sgl_kernel_npu covstub/
       - name: Validate collection
+        if: always()
         env:
           # Calibrated on run 52514592714: 251-252 test files produced coverage.
           MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '200' }}
+          # Newline or comma separated test paths whose collection failure is tolerated, for
+          # example a temporary upstream regression. Empty means every failure blocks publishing.
+          ALLOWED_FAILED_TESTS: ${{ vars.PRECISION_ALLOWED_FAILED_TESTS }}
         run: |
           python3 - <<'PY'
           import json
@@ -195,6 +213,24 @@ jobs:
               f"test files with coverage: {cases}, data files: {report['data_files']}, "
               f"failed test files: {len(report['failed_test_files'])}"
           )
+          allowed = {
+              entry.strip()
+              for entry in os.environ.get("ALLOWED_FAILED_TESTS", "")
+              .replace(",", "\n")
+              .splitlines()
+              if entry.strip()
+          }
+          unexpected = sorted(
+              name for name in report["failed_test_files"] if name not in allowed
+          )
+          if unexpected:
+              print(
+                  f"::error::{len(unexpected)} test files failed during collection ({unexpected[:5]}); "
+                  "a failed case can still import the measured package and leave a nonempty map "
+                  "entry, so the baseline is not published. Fix the failures or list them in "
+                  "vars.PRECISION_ALLOWED_FAILED_TESTS"
+              )
+              sys.exit(1)
           if cases < minimum:
               print(f"::error::only {cases} test files produced coverage, below the minimum {minimum}; baseline not published")
               sys.exit(1)
@@ -282,6 +318,59 @@ jobs:
             coverage-out/coverage.xml
           retention-days: 7
           if-no-files-found: error
+      - name: Upload diagnostics
+        # Keep the evidence when a guard fails: without this step a failed validation would
+        # discard run_log.json / collection_report.json / test_case_map.json.
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-coverage-diagnostics-${{ matrix.cann_version }}-${{ matrix.chip }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            coverage-out/run_log.json
+            coverage-out/collection_report.json
+            coverage-out/test_case_map.json
+            coverage-out/coverage.xml
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Kernel coverage baseline (${{ matrix.chip }}, CANN ${{ matrix.cann_version }})"
+            echo "- commit: $GITHUB_SHA"
+            echo "- map: coverage-out/test_case_map.json"
+            echo "- report: coverage-out/collection_report.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-obs:
+    name: publish OBS (CANN ${{ matrix.cann_version }}, ${{ matrix.chip }})
+    needs: coverage
+    # Publishing only happens on schedule or a manual dispatch; PR runs never touch OBS and
+    # the credentials stay out of the job that runs the test suite.
+    if: ${{ github.event_name == 'schedule' || inputs.upload_obs }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cann_version: '9.2.0'
+            chip: a3
+          - cann_version: '9.2.0'
+            chip: a5
+          - cann_version: '9.3.0'
+            chip: a3
+          - cann_version: '9.3.0'
+            chip: a5
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Download baseline artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-coverage-${{ matrix.cann_version }}-${{ matrix.chip }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: baseline
       - name: Check OBS configuration
         id: obs
         shell: bash
@@ -295,48 +384,50 @@ jobs:
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "::notice::OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION are not configured; this run only produces Actions artifacts"
           fi
+      - name: Install obsutil
+        if: ${{ steps.obs.outputs.enabled == 'true' }}
+        shell: bash
+        env:
+          # Optional checksum pin; without it the downloaded tarball is not verified.
+          OBSUTIL_SHA256: ${{ vars.PRECISION_OBSUTIL_SHA256_AMD64 }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 5 --retry-all-errors \
+            "https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/obsutil_linux_amd64.tar.gz" \
+            -o "$RUNNER_TEMP/obsutil.tar.gz"
+          if [ -n "${OBSUTIL_SHA256:-}" ]; then
+            echo "$OBSUTIL_SHA256  $RUNNER_TEMP/obsutil.tar.gz" | sha256sum -c -
+          else
+            echo "::warning::PRECISION_OBSUTIL_SHA256_AMD64 is not set, so the obsutil tarball is not checksum-verified"
+          fi
+          mkdir -p "$RUNNER_TEMP/obsutil-extract" "$RUNNER_TEMP/obsutil-bin"
+          tar -xzf "$RUNNER_TEMP/obsutil.tar.gz" -C "$RUNNER_TEMP/obsutil-extract"
+          OBSUTIL="$(find "$RUNNER_TEMP/obsutil-extract" -type f -name obsutil -print -quit)"
+          test -n "$OBSUTIL"
+          install -m 0755 "$OBSUTIL" "$RUNNER_TEMP/obsutil-bin/obsutil"
       - name: Publish baseline to OBS
-        # During the gray period the baseline is written to OBS only on schedule or manual
-        # upload_obs; PR runs only validate collection and map building.
-        if: ${{ steps.obs.outputs.enabled == 'true' && (github.event_name == 'schedule' || inputs.upload_obs) }}
+        if: ${{ steps.obs.outputs.enabled == 'true' }}
         shell: bash
         env:
           OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_PRECISION }}
           OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY_PRECISION }}
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/obsutil-bin:$PATH"
           OBS_ENDPOINT="obs.cn-southwest-2.myhuaweicloud.com"
           OBS_DEST="obs://sglang-npu/kernel/coverage/${{ matrix.cann_version }}/${{ matrix.chip }}"
-          FILES=(coverage.tar.gz coverage-out/test_case_map.json)
+          FILES=(baseline/coverage.tar.gz baseline/coverage-out/test_case_map.json)
           for file in "${FILES[@]}"; do
             test -s "$file"
           done
-          if ! command -v obsutil >/dev/null 2>&1; then
-            case "$(uname -m)" in
-              aarch64|arm64) OBS_ARCH=arm64 ;;
-              x86_64|amd64) OBS_ARCH=amd64 ;;
-              *) echo "Unsupported obsutil architecture" >&2; exit 1 ;;
-            esac
-            curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
-              "https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/obsutil_linux_${OBS_ARCH}.tar.gz" \
-              -o "$RUNNER_TEMP/obsutil.tar.gz"
-            mkdir -p "$RUNNER_TEMP/obsutil-extract" "$RUNNER_TEMP/obsutil-bin"
-            tar -xzf "$RUNNER_TEMP/obsutil.tar.gz" -C "$RUNNER_TEMP/obsutil-extract"
-            OBSUTIL="$(find "$RUNNER_TEMP/obsutil-extract" -type f -name obsutil -print -quit)"
-            test -n "$OBSUTIL"
-            install -m 0755 "$OBSUTIL" "$RUNNER_TEMP/obsutil-bin/obsutil"
-            export PATH="$RUNNER_TEMP/obsutil-bin:$PATH"
-          fi
           obsutil config -i="$OBS_ACCESS_KEY_ID" -k="$OBS_SECRET_ACCESS_KEY" -e="$OBS_ENDPOINT"
           for file in "${FILES[@]}"; do
-            obsutil cp "$file" "$OBS_DEST/${file##*/}" -f -acl=public-read
+            # No -acl=public-read: the baseline is read back with the same credentials.
+            obsutil cp "$file" "$OBS_DEST/${file##*/}" -f
           done
-      - name: Summary
+      - name: Clean up obsutil credentials
         if: always()
+        shell: bash
         run: |
-          {
-            echo "### Kernel coverage baseline (${{ matrix.chip }}, CANN ${{ matrix.cann_version }})"
-            echo "- commit: $GITHUB_SHA"
-            echo "- map: coverage-out/test_case_map.json"
-            echo "- report: coverage-out/collection_report.json"
-          } >> "$GITHUB_STEP_SUMMARY"
+          rm -f "$HOME/.obsutilconfig" "$HOME/.obsutilconfig.bak" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/obsutil-extract" "$RUNNER_TEMP/obsutil-bin" "$RUNNER_TEMP/obsutil.tar.gz" 2>/dev/null || true

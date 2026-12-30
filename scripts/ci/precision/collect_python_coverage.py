@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -34,6 +35,13 @@ SOURCE_INCLUDE = ",".join(
 )
 
 
+# scripts/run_kernel_tests.sh skips this case on 950 outside KERNEL_TEST_SKIP (Philox
+# mismatches); mirror it here so both A5 legs collect exactly what the gate runs.
+GATE_EXTRA_SKIPS = {
+    ("950", "tests/python/operators/sample/test_markov_sample_step_triton.py"),
+}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -43,6 +51,12 @@ def parse_args() -> argparse.Namespace:
         "--merge-only",
         action="store_true",
         help="skip collection and only merge the existing per-file coverage data",
+    )
+    parser.add_argument(
+        "--per-file-timeout",
+        type=int,
+        default=1800,
+        help="seconds allowed for one test file before it is recorded as failed (0 disables)",
     )
     return parser.parse_args()
 
@@ -64,7 +78,7 @@ def discover_tests() -> list[Path]:
     return sorted(tests)
 
 
-def run_test_file(test_file: Path, output_dir: Path) -> int:
+def run_test_file(test_file: Path, output_dir: Path, timeout: int) -> tuple[int, bool]:
     covdata_dir = output_dir / test_file.relative_to(ROOT) / "covdata"
     covdata_dir.mkdir(parents=True, exist_ok=True)
 
@@ -73,6 +87,10 @@ def run_test_file(test_file: Path, output_dir: Path) -> int:
     env["PYTHONPATH"] = os.pathsep.join(
         filter(None, [str(ROOT), env.get("PYTHONPATH", "")])
     )
+    # Keep standalone runs aligned with the gate: scripts/run_kernel_tests.sh exports
+    # ACL_OP_SELECT_IMPL_MODE and the daily/PR workflows set TORCH_EXTENSIONS_DIR.
+    env.setdefault("ACL_OP_SELECT_IMPL_MODE", "high_precision")
+    env.setdefault("TORCH_EXTENSIONS_DIR", "/tmp/torch_extensions")
     command = [
         sys.executable,
         "-m",
@@ -89,24 +107,36 @@ def run_test_file(test_file: Path, output_dir: Path) -> int:
         "--enable-perf=false",
     ]
     print(f"::group::{test_file.relative_to(ROOT)}", flush=True)
-    result = subprocess.run(command, cwd=ROOT, env=env)
+    try:
+        result = subprocess.run(
+            command, cwd=ROOT, env=env, timeout=timeout if timeout > 0 else None
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            f"::warning::{test_file.relative_to(ROOT)} exceeded the per-file timeout "
+            f"of {timeout}s and is recorded as failed",
+            flush=True,
+        )
+        print("::endgroup::", flush=True)
+        return 124, True
     print("::endgroup::", flush=True)
-    return result.returncode
+    return result.returncode, False
 
 
-def collect(output_dir: Path) -> dict:
+def collect(output_dir: Path, per_file_timeout: int) -> dict:
     entries = quarantine_entries()
-    prefix = (
-        f"{os.environ.get('CANN_VERSION', '')}|{os.environ.get('NPU_HARDWARE', '')}|"
-    )
+    hardware = os.environ.get("NPU_HARDWARE", "")
+    prefix = f"{os.environ.get('CANN_VERSION', '')}|{hardware}|"
 
     skipped: list[str] = []
     returncodes: dict[str, int] = {}
+    timed_out: list[str] = []
 
     def flush() -> dict:
         run_log = {
             "skipped_test_files": sorted(skipped),
             "returncodes": returncodes,
+            "timed_out_test_files": sorted(timed_out),
         }
         (output_dir / "run_log.json").write_text(
             json.dumps(run_log, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -115,10 +145,13 @@ def collect(output_dir: Path) -> dict:
 
     for test_file in discover_tests():
         relative = test_file.relative_to(ROOT).as_posix()
-        if prefix + relative in entries:
+        if prefix + relative in entries or (hardware, relative) in GATE_EXTRA_SKIPS:
             skipped.append(relative)
             continue
-        returncodes[relative] = run_test_file(test_file, output_dir)
+        returncode, is_timeout = run_test_file(test_file, output_dir, per_file_timeout)
+        returncodes[relative] = returncode
+        if is_timeout:
+            timed_out.append(relative)
         # Flush after every file so an interrupted collection still records how far it got.
         flush()
 
@@ -146,6 +179,7 @@ def merge(output_dir: Path) -> int:
         "failed_test_files": sorted(
             relative for relative, code in run_log["returncodes"].items() if code != 0
         ),
+        "timed_out_test_files": run_log.get("timed_out_test_files", []),
         "data_files": len(data_files),
     }
     (output_dir / "collection_report.json").write_text(
@@ -183,6 +217,19 @@ def merge(output_dir: Path) -> int:
     ).returncode
 
 
+def reset_output(output_dir: Path) -> None:
+    """Drop data from earlier runs so a rerun cannot inherit stale per-file coverage."""
+    tests_dir = output_dir / "tests"
+    if tests_dir.is_dir():
+        shutil.rmtree(tests_dir)
+    for name in ("run_log.json", "collection_report.json", "coverage.xml"):
+        stale = output_dir / name
+        if stale.exists():
+            stale.unlink()
+    for stale in output_dir.glob(".coverage*"):
+        stale.unlink()
+
+
 def main() -> int:
     args = parse_args()
     output_dir = Path(args.output_dir)
@@ -191,7 +238,10 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if not args.merge_only:
-        collect(output_dir)
+        # combine --keep leaves the parallel data files in place, so a rerun would otherwise
+        # merge coverage of cases that were deleted or newly quarantined.
+        reset_output(output_dir)
+        collect(output_dir, args.per_file_timeout)
     return merge(output_dir)
 
 
