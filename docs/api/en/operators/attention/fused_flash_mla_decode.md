@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| flash_mla | Unsupported | Unverified |
-| torch_native | Unverified | Unverified |
+| flash_mla | Unsupported | Supported |
+| torch_native | Supported | Supported |
 
 ## Signature
 
@@ -49,11 +49,15 @@ Use contiguous tensors on the same NPU.
 
 ## flash_mla
 
-Install the Ascend build of [FlashMLA](https://github.com/deepseek-ai/FlashMLA/tree/98cea9223f942d0dac14e19a7151da860207d169) with fused decode on a full 32-core Ascend 950. The wheel is loaded on first use. Pass in-range physical rows and positions. The operator reads its inputs and allocates both outputs.
+On first use, this implementation loads `flash_mla.fused_norm_rope_attn_rope_cast.decode` from the external FlashMLA package. Pass in-range physical rows and positions. The operator reads its inputs and allocates both outputs.
+
+For CANN 9.3.0 P250, download and install `flash_mla` version `1.0.0+d2b6d3f` from the [1229-kernel-ci wheels directory](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/1229-kernel-ci/wheels). This wheel was built from [FlashMLA commit `d2b6d3f`](https://github.com/vstone-w/FlashMLA/commit/d2b6d3f56a2d1ce2749945600aba1a618bedfe02). Select the `aarch64` or `x86_64` subdirectory for the host CPU. Both 28-core and 32-core Ascend 950 devices use the same wheel for a given host architecture.
 
 ## torch_native
 
 The independent CPU reference transfers results back to the input device. Use it for correctness checks.
+
+The reference clears invalid gathered rows before unpacking. For FP8 KV, a scale byte of 0 gives zero and bytes above 224 use the scale for 224, matching the Ascend kernel.
 
 ## Example
 

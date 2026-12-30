@@ -73,7 +73,7 @@ def _decode(
     if live_rows is not None:
         dead = dead | ~live_rows
     out_fp8.view(torch.int8).masked_fill_(dead[:, None, None], 0)
-    out_sf.masked_fill_(dead[:, None, None], 0)
+    out_sf.permute(1, 2, 0).masked_fill_(dead[None, None, :], 0)
     return out_fp8, out_sf
 
 

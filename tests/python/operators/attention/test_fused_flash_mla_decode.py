@@ -9,7 +9,18 @@ from tests.python.utils.common import get_test_impls, require_test_impl
 from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
-perf_shape = [(8, 64, 128, 288)]
+perf_shape = [(8, 64, 128, 288), (8, 64, 128, 0), (16, 64, 128, 0)]
+
+
+def _require_decode(op):
+    impl = get_test_impls()[0]
+    require_test_impl(op, impl)
+    if impl in ("auto", "flash_mla"):
+        provider = pytest.importorskip("flash_mla")
+        if not hasattr(
+            getattr(provider, "fused_norm_rope_attn_rope_cast", None), "decode"
+        ):
+            pytest.skip("FlashMLA wheel lacks fused decode")
 
 
 def generate_data(shape):
@@ -29,7 +40,9 @@ def generate_data(shape):
     extra_indices = (indices + 37) % 256
     lengths = torch.full((rows,), topk, dtype=torch.int32)
     live = torch.ones(rows, dtype=torch.bool)
-    if rows > 2:
+    if shape in perf_shape and not extra_width:
+        live = None
+    elif rows > 2:
         lengths[-2:] = 0
         indices[-2:] = -1
         live[-3] = False
@@ -74,6 +87,8 @@ def _dequantize(result):
     "shape,norm",
     [
         pytest.param((8, 64, 128, 288), False, id="v41-64h-window-fp4-extra"),
+        pytest.param((8, 64, 128, 0), False, id="window-8-no-mask"),
+        pytest.param((16, 64, 128, 0), False, id="window-16-aligned-no-mask"),
         pytest.param((1, 64, 128, 0), False, id="v41-window-only"),
         pytest.param(
             (5, 128, 64, 528),
@@ -86,7 +101,7 @@ def _dequantize(result):
 def test_fused_flash_mla_decode(shape, norm):
     from sgl_kernel_npu.operators.attention import fused_flash_mla_decode
 
-    require_test_impl(fused_flash_mla_decode, get_test_impls()[0])
+    _require_decode(fused_flash_mla_decode)
     kwargs = generate_data(shape)
     kwargs.update(enable_q_norm=norm, rms_norm_eps=1e-4)
     # Compare decoded values across exponent boundaries, using FlashMLA's
@@ -100,7 +115,7 @@ def test_fused_flash_mla_decode(shape, norm):
     out, sf = executor()
     assert out.shape == (shape[0], 8, shape[1] * 64)
     assert sf.shape == (shape[0], 8, shape[1])
-    if shape[0] > 2:
+    if shape[0] > 2 and kwargs["live_rows"] is not None:
         for t in (-3, -1):
             assert not out[t].view(torch.uint8).any()
             assert not sf[t].any()
@@ -114,7 +129,7 @@ def test_fused_flash_mla_decode(shape, norm):
 def test_fused_flash_mla_decode_dead_rows_and_padding(extra_width):
     from sgl_kernel_npu.operators.attention import fused_flash_mla_decode
 
-    require_test_impl(fused_flash_mla_decode, get_test_impls()[0])
+    _require_decode(fused_flash_mla_decode)
     kwargs = generate_data((4, 64, 65, extra_width))
     indices = kwargs["indices"][:, 0]
     indices.fill_(-1)
@@ -157,3 +172,53 @@ def test_partial_extra_pool():
     kwargs = generate_data((1, 64, 128, 0))
     with pytest.raises(ValueError, match="provide extra"):
         fused_flash_mla_decode(**kwargs, extra_k_cache=kwargs["k_cache"])
+
+
+@pytest.mark.parametrize("extra_width", [0, 288])
+def test_unused_cache_row_does_not_affect_reference(extra_width):
+    from sgl_kernel_npu.implementation.torch_native.attention.fused_flash_mla_decode import (
+        fused_flash_mla_decode as reference,
+    )
+
+    with torch.device("cpu"):
+        data = generate_data((1, 64, 64, extra_width))
+        data["indices"] = data["indices"][:, 0]
+        data["indices"].fill_(-1)
+        data["indices"][0, 0] = 1
+        data["topk_length"].fill_(1)
+        if extra_width:
+            data["extra_indices"].fill_(-1)
+            data["extra_indices"][0, 0] = 1
+            data["extra_topk_length"].fill_(1)
+        else:
+            data.update(
+                extra_k_cache=None,
+                extra_indices=None,
+                extra_topk_length=None,
+                sinks=None,
+            )
+        data.update(enable_q_norm=False, rms_norm_eps=0.0, n_wv_group=8)
+        expected = reference(**data)
+        if extra_width:
+            data["extra_k_cache"][0, 0, 0, 256] = 0x7F
+        else:
+            data["k_cache"][0, 0, 0, 0] = 0x7F
+        actual = reference(**data)
+        assert torch.isfinite(_dequantize(actual)).all()
+        for a, b in zip(actual, expected):
+            assert torch.equal(
+                a.contiguous().view(torch.uint8), b.contiguous().view(torch.uint8)
+            )
+
+
+def test_decode_cache_scale_boundaries():
+    from sgl_kernel_npu.implementation.torch_native.attention.fused_flash_mla_decode import (
+        _gather,
+    )
+
+    with torch.device("cpu"):
+        cache = torch.zeros((1, 2, 1, 528), dtype=torch.uint8)
+        cache[..., :512] = 0x38  # E4M3 one
+        cache[0, 1, 0, 512:517] = torch.tensor([0, 1, 224, 225, 255])
+        kv, _ = _gather(cache, torch.tensor([[1]]), torch.tensor([1]))
+        assert kv[0, 0, :160:32].tolist() == [0, 2**-126, 2**97, 2**97, 2**97]

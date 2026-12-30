@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| flash_mla | 不支持 | 未验证 |
-| torch_native | 未验证 | 未验证 |
+| flash_mla | 不支持 | 支持 |
+| torch_native | 支持 | 支持 |
 
 ## 接口签名
 
@@ -49,11 +49,15 @@ fused_flash_mla_decode(q, k_cache, indices, topk_length, positions, cos_sin_cach
 
 ## flash_mla
 
-在完整 32 核 Ascend 950 上安装支持融合解码的 [FlashMLA](https://github.com/deepseek-ai/FlashMLA/tree/98cea9223f942d0dac14e19a7151da860207d169) 昇腾版本，首次调用时加载。物理行和位置索引需在有效范围内。算子只读输入并分配两个输出。
+该实现首次调用时加载外部 FlashMLA 包中的 `flash_mla.fused_norm_rope_attn_rope_cast.decode`。物理行和位置索引需在有效范围内。算子只读输入并分配两个输出。
+
+在 CANN 9.3.0 P250 环境中，可从 [1229-kernel-ci 的 wheels 目录](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/1229-kernel-ci/wheels) 下载并单独安装 `flash_mla` 版本 `1.0.0+d2b6d3f`（[FlashMLA 构建源码](https://github.com/vstone-w/FlashMLA/commit/d2b6d3f56a2d1ce2749945600aba1a618bedfe02)）。按主机 CPU 架构选择 `aarch64` 或 `x86_64` 子目录。同一主机架构下，28 核和 32 核 Ascend 950 共用同一个 wheel。
 
 ## torch_native
 
 独立参考实现在 CPU 上计算，结果传回输入设备，供精度校验使用。
+
+参考实现会在解包前将无效位置的临时 KV 清零。FP8 KV 的缩放字节为 0 时取零，大于 224 时按 224 计算，与 Ascend 内核一致。
 
 ## 示例
 

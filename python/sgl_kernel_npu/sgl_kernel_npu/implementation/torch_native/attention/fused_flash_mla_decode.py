@@ -12,9 +12,13 @@ def _gather(cache, indices, lengths):
     )
     slots = slots.masked_fill(~valid, 0)
     rows = cache.view(torch.uint8).reshape(-1, width)[slots.to(cache.device)].cpu()
+    # Padding aliases slot zero. Mask before unpacking: zero probability times NaN
+    # still contaminates the value reduction.
+    rows.masked_fill_(~valid[..., None], 0)
     if width == 528:
         payload = rows[..., :512].view(torch.float8_e4m3fn).float()
-        scales = torch.exp2(rows[..., 512:].float() - 127)
+        # FlashMLA caps UE8M0 at 0xe0 and copies it into BF16 exponent bits.
+        scales = (rows[..., 512:].clamp_max(224).int() << 23).view(torch.float32)
         return payload * scales.repeat_interleave(32, -1), valid
 
     # E2M1 stores even channels in the low nibble, followed by E4M3 scales.
