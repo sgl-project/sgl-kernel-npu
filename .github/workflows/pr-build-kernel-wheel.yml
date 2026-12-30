@@ -54,7 +54,11 @@ jobs:
       contents: read
       actions: read
     name: Build wheel (CANN ${{ inputs.cann_version }}, ${{ inputs.npu_hardware }})
-    runs-on: ${{ inputs.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
+    runs-on:
+      - self-hosted
+      - Linux
+      - ${{ inputs.npu_hardware == '950' && 'X64' || 'ARM64' }}
+      - cpu
     timeout-minutes: 180
     container:
       # CANN 9.3.0 先用日构建镜像 tag 9.3.0.P250（与 build_and_release.yml 一致），正式版发布后另提 PR 替换
