@@ -23,6 +23,7 @@ def kv_quant_sparse_flash_attention(
     scale_value,
     *,
     return_softmax_lse=True,
+    sparse_mode=0,
     impl="auto",
 ):
     ...
@@ -39,7 +40,12 @@ and four FP32 scales at byte offset 640. A scale covers 128 contiguous latent
 values. Latent multiplication is in FP32 and the result is rounded to BF16
 before attention. A RoPE0 record contains 528 bytes, with the four scales at
 byte offset 512. Pass an empty final dimension in query_rope for RoPE0.
-For causal attention, pass indices that already encode causal visibility.
+Use `sparse_mode=0` (default) for prefiltered indices, including rank-local
+DCP indices. Mode 3 uses a right-aligned causal mask. Place visible indices
+first, followed by any future positions and then trailing `-1` padding.
+
+For selective builds, include `kv_quant_sparse_flash_attention` explicitly.
+Building `sparse_flash_attention` alone only registers non-quantized SFA.
 
 ```text
 latent[d] = BF16(FP32(quantized_latent[d]) * scale[d // 128])
@@ -60,7 +66,7 @@ query head count, `B` counts requests, and `K` is the Top-K capacity.
 
 | Parameter | Type and shape | Description |
 | --- | --- | --- |
-| `query` | BF16 `[T, H, 512]` | TND query latent. `H` is 1–64 or 128. |
+| `query` | BF16 `[T, H, 512]` | TND query latent. `H` is 1–128. |
 | `query_rope` | BF16 `[T, H, 64]` or `[T, H, 0]` | Query RoPE. |
 | `packed_kv` | INT8 or UINT8 `[pages, page_size, 1, 656 or 528]` | PA_BSND packed KV with one KV head. Page size is a positive multiple of 16 up to 1024. |
 | `sparse_indices` | INT32 `[T, 1, K]` | Selected logical positions in each request, followed by `-1` padding. |
@@ -69,6 +75,7 @@ query head count, `B` counts requests, and `K` is the Top-K capacity.
 | `actual_seq_lengths_kv` | INT32 `[B]` | Number of valid KV tokens per request on this rank. |
 | `scale_value` | float | Score multiplier applied before softmax. |
 | `return_softmax_lse` | bool, default `True` | Keyword-only flag that controls whether to return softmax statistics. |
+| `sparse_mode` | int, default `0` | `0` for prefiltered indices or `3` for right-aligned causal attention. |
 | `impl` | str, default `"auto"` | Keyword-only implementation selector. |
 
 | Return | Type and shape | Description |
@@ -79,8 +86,8 @@ query head count, `B` counts requests, and `K` is the Top-K capacity.
 
 ## Ascend C backend
 
-On A2/A3 (arch22), pass packed KV as `torch.int8`. On A5 (arch35), pass the
-E4M3 FP8 records as `torch.uint8` bytes. Both kernels read paged packed KV and
+On A2/A3 (arch22), pass packed KV as `torch.int8`. On A5 (arch35), use `torch.int8` for INT8 or
+store E4M3 FP8 records as `torch.uint8` bytes. Both kernels read paged packed KV and
 can return softmax statistics for cross-rank LSE merging.
 
 ## torch_native backend

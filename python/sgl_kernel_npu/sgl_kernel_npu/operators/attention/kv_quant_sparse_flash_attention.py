@@ -16,7 +16,7 @@ _OP_NAME = "attention.kv_quant_sparse_flash_attention"
     _OP_NAME, "ascendc", supported_generations={Generation.ARCH22, Generation.ARCH35}
 )
 def _ascendc_impl(*args, **kwargs):
-    # Calls the PyTorch binding in csrc/attention/sparse_flash_attention/torch_adapter.cpp.
+    # Calls the PyTorch binding shared by ordinary prefiltered attention and DCP.
     return torch.ops.npu.kv_quant_sparse_flash_attention(*args, **kwargs)
 
 
@@ -48,6 +48,7 @@ def kv_quant_sparse_flash_attention(
     scale_value: float,
     *,
     return_softmax_lse: bool = True,
+    sparse_mode: int = 0,
     impl: str = "auto",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run rank-local MLA sparse attention; auto selects ascendc.
@@ -55,17 +56,21 @@ def kv_quant_sparse_flash_attention(
     query is BF16 [T, H, 512]. query_rope is BF16 [T, H, 64] for
     656-byte KV rows, or [T, H, 0] for 528-byte rows. The latter store
     only the quantized latent followed by four FP32 scales at byte offset 512.
-    Ascend C uses int8 on A2/A3 and uint8 carrying E4M3 bytes on A5.
+    Ascend C accepts int8 on A2/A3 and A5, and uint8 carrying E4M3 on A5.
     Both use [pages, page_size, 1, row_bytes].
     sparse_indices is int32 [T, 1, K] with trailing -1 padding.
     block_table is int32 [B, max_pages]. actual_seq_lengths_query and
     actual_seq_lengths_kv are int32 [B] query prefix sums and valid KV lengths.
     Tensors are on the same device. scale_value is the softmax score multiplier.
     impl selects auto, ascendc or the torch_native accuracy reference.
-    Pass indices that already encode causal visibility for causal attention.
+    Mode 0 consumes prefiltered indices, including rank-local DCP positions.
+    Mode 3 applies a right-aligned causal mask. Put any future positions
+    after the visible indices and before trailing -1 padding.
     Returns BF16 attention [T, H, 512] and FP32 softmax max/sum [1, T, H]
     or empty softmax tensors when return_softmax_lse is false.
     """
+    if sparse_mode not in (0, 3):
+        raise ValueError("sparse_mode must be 0 or 3")
     return get_impl_by_name(_OP_NAME, impl)(
         query,
         query_rope,
@@ -76,4 +81,5 @@ def kv_quant_sparse_flash_attention(
         actual_seq_lengths_kv,
         scale_value,
         return_softmax_lse=return_softmax_lse,
+        sparse_mode=sparse_mode,
     )

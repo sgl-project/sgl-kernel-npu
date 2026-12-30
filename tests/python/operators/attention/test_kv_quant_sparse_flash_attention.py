@@ -97,8 +97,7 @@ def test_kv_quant_sparse_flash_attention(heads, kv_len, selected_counts, kv_dtyp
     )
     check_performance(
         executor,
-        enable_perf=kv_dtype == torch.uint8
-        and (heads, kv_len, selected_counts) in perf_shape,
+        enable_perf=(heads, kv_len, selected_counts) in perf_shape,
     )
 
 
@@ -169,3 +168,92 @@ def test_kv_quant_sparse_flash_attention_rope0_graph_replay(kv_dtype):
     graph.replay()
     torch.npu.synchronize()
     torch.testing.assert_close(output, run(), rtol=0, atol=0)
+
+
+@pytest.mark.extra_checks
+def test_qsfa_split_query_graph_replay():
+    from sgl_kernel_npu.operators.attention import kv_quant_sparse_flash_attention
+
+    require_test_impl(kv_quant_sparse_flash_attention, "ascendc")
+    data = generate_rank_local_data(12, _hardware_kv_dtype())
+    # Exercise independent strides and storage offsets in both inputs.
+    for name in ("query", "query_rope"):
+        src = data[name]
+        view = src.new_empty((*src.shape[:-1], src.size(-1) + 16))[..., 16:]
+        data[name] = view.copy_(src)
+
+    # Check both nonzero inputs against the reference before capturing the graph.
+    run = check_accuracy(
+        kv_quant_sparse_flash_attention, kwargs=data, standard=_STANDARD
+    )
+    before = run()[0]
+    torch.npu.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        output = run()
+    # Change one input at a time to detect stale copies of either graph input.
+    for name in ("query_rope", "query"):
+        data[name].neg_()
+        graph.replay()
+        torch.npu.synchronize()
+        expected = kv_quant_sparse_flash_attention(
+            **(data | {k: data[k].contiguous() for k in ("query", "query_rope")}),
+            impl="ascendc",
+        )
+        assert not torch.equal(before, expected[0]), name
+        torch.testing.assert_close(output, expected, rtol=0, atol=0)
+        before = expected[0]
+
+
+def generate_rank_local_data(heads, kv_dtype):
+    data = generate_data(heads, 260, (0, 0, 0, 0), device="cpu", kv_dtype=kv_dtype)
+    # Two requests with Q lengths 3 and 1. The first row must exclude
+    # positions 258 and 259 only for mode 3. Exercise descending physical
+    # page pairs, a partial tile and an entirely empty row.
+    data["block_table"] = torch.tensor(
+        [[2, 0, 1], [1, 0, 2]], dtype=torch.int32, device="cpu"
+    )
+    data["actual_seq_lengths_query"] = torch.tensor(
+        [3, 4], dtype=torch.int32, device="cpu"
+    )
+    data["actual_seq_lengths_kv"] = torch.tensor(
+        [260, 129], dtype=torch.int32, device="cpu"
+    )
+    indices = data["sparse_indices"]
+    indices[0, 0, :5] = torch.tensor([0, 128, 257, 258, 259], device="cpu")
+    indices[1, 0, :129] = torch.arange(129, device="cpu")
+    indices[3, 0, :3] = torch.tensor([0, 127, 128], device="cpu")
+    return {k: v.npu() if isinstance(v, torch.Tensor) else v for k, v in data.items()}
+
+
+@pytest.mark.parametrize(
+    "heads,lse",
+    [
+        pytest.param(64, False, id="causal-tail-no-stats"),
+        pytest.param(1, True, id="single-head-empty-row-stats"),
+        *[
+            pytest.param(
+                heads,
+                lse,
+                id=f"heads-{heads}-stats-{lse}",
+                marks=pytest.mark.extra_checks,
+            )
+            for heads in (1, 12, 24, 64, 96, 128)
+            for lse in (False, True)
+            if (heads, lse) not in ((64, False), (1, True))
+        ],
+    ],
+)
+@pytest.mark.parametrize("kv_dtype", [torch.int8, torch.uint8], ids=["int8", "e4m3"])
+@pytest.mark.parametrize("mode", [0, 3], ids=["rank-local", "causal"])
+def test_qsfa_causal_and_rank_local(heads, lse, kv_dtype, mode):
+    from sgl_kernel_npu.operators.attention import kv_quant_sparse_flash_attention
+
+    if kv_dtype == torch.uint8:
+        _require_kv_dtype(kv_dtype)
+    data = generate_rank_local_data(heads, kv_dtype)
+    data.update(sparse_mode=mode, return_softmax_lse=lse)
+    executor = check_accuracy(
+        kv_quant_sparse_flash_attention, kwargs=data, standard=_STANDARD
+    )
+    check_performance(executor, enable_perf=False)
