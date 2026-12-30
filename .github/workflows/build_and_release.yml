@@ -8,6 +8,12 @@ on:
   pull_request:
     branches:
       - main
+    # PR builds are label-gated: `labeled` starts a build when ready-for-ci is
+    # added, and later pushes/PR updates keep building while the label stays.
+    types:
+      - labeled
+      - synchronize
+      - reopened
     paths:
       - .github/workflows/build_and_release.yml
       - .github/scripts/release_kernel.sh
@@ -17,10 +23,19 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Adding an unrelated label must not cancel an in-progress build: the new
+  # run would be skipped by the job-level label gate below.
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' &&
+        (github.event.action != 'labeled' || github.event.label.name == 'ready-for-ci') }}
 
 jobs:
   build-and-release:
+    # Pull-request builds only run once the `ready-for-ci` label is present.
+    if: >-
+      github.event_name == 'release' ||
+      (contains(github.event.pull_request.labels.*.name, 'ready-for-ci') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ready-for-ci'))
     cache-mode: read
     defaults:
       run:
