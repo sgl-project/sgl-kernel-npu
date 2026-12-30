@@ -2,7 +2,7 @@
 
 [中文](csrc_operator_cmake_zh.md)
 
-This reference covers native operators under `csrc/` that the repository-root `setup.py --ops` can build. The build reads `sgl_register_operator()` declarations from registered domains and selects sources by operator ID and target architecture. DeepEP has a separate build target. The legacy `build.sh -a kernels` target builds implementations listed only in `cmake/legacy_kernels.cmake`.
+This reference covers native operators under `csrc/` that the repository-root `setup.py --ops` can build. The build reads `sgl_register_operator()` declarations from registered domains and selects sources by operator ID and target architecture. DeepEP has a separate build target.
 
 SGLang can also call operators supplied by its CANN runtime. For example, building an arch 2201 wheel with `--ops layer_norm` compiles this repository's host C++ wrapper and Torch adapter. At runtime the wrapper calls `aclnnLayerNormWithImplMode` provided by CANN. External operator libraries bundled in the wheel are selected separately through `--third-party` profiles. [LayerNorm wrapper](../../csrc/norm/layer_norm/layer_norm.cpp) · [Third-party libraries](../build.md#third-party-libraries)
 

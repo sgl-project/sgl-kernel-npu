@@ -4,8 +4,6 @@
 
 Use the [repository-root `setup.py`](../setup.py) to build the `sgl-kernel-npu` Python wheel or a native `.run` installer. Choose a wheel to call operators through Python or Torch. Choose `.run` to install the selected native resources, for example to call a CANN operator directly through ACLNN. The build writes the final path after `ARTIFACT:`.
 
-**Deprecated kernel packaging.** `bash build.sh -a kernels` builds the legacy `sgl-kernel-npu` wheel. Running `bash build.sh` without arguments selects `all`. On arch 2201 this builds the legacy wheel alongside the independent packages. Arch 3510 does not support `all`. Installing the legacy wheel replaces the current `sgl-kernel-npu` installation in the same Python environment. Use the repository-root `setup.py` for new operators. The legacy build still includes `catlass_matmul_basic` when `BUILD_CATLASS_MODULE=ON`.
-
 ## Build a wheel
 
 Start in the repository root on Linux. Initialize the CANN development toolkit installed on your build host. The example uses one common installation path. You need CMake 3.20 or newer and a host compiler that supports C++17 for PyTorch versions before 2.14 or C++20 for PyTorch 2.14 or newer. For a wheel, use a Python environment with matching PyTorch and `torch_npu`, Python development headers, `setuptools` and `wheel`. The [release workflow](../.github/workflows/build_and_release.yml) shows the project's build environment and dependency setup.
@@ -33,7 +31,7 @@ python3 setup.py --make-clean --arch-version 2201 \
 python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
-`--ops` selects IDs registered under `csrc/` in this repository. See the [CMake declaration reference for `csrc` operators](developer_guide/csrc_operator_cmake.md). The supported execution units are AI Core, AICPU, host C++ and direct-launch CCE. For example, `--ops apply_token_bitmask,add_example,transfer_mamba_state` selects one AI Core, one AICPU and one host C++ operator. Some declarations also select native dependencies. A CCE selection for arch 3510 uses the toolkit's `bisheng` compiler. The Python APIs, Python implementation sources and target-specific Python providers are staged into the wheel independently of `--ops`. A call to a compiled implementation requires its native code in the wheel.
+`--ops` selects IDs registered under `csrc/` in this repository. See the [CMake declaration reference for `csrc` operators](developer_guide/csrc_operator_cmake.md). The supported execution units are AI Core, AICPU, host C++ and direct-launch CCE. For example, `--ops apply_token_bitmask,add_example,transfer_mamba_state` selects one AI Core, one AICPU and one host C++ operator. Some declarations also select native dependencies. A CCE selection for arch 3510 uses the toolkit's `bisheng` compiler. The Python APIs and Python implementation sources are staged into the wheel independently of `--ops`. A call to a compiled implementation requires its native code in the wheel.
 
 ### Migrated attentions operators
 
@@ -48,8 +46,6 @@ With `--arch-version 2201 --ops all`, the main wheel includes the native impleme
 | `layernorm` | [`norm.layer_norm`](api/en/operators/norm/layer_norm.md) | `layer_norm` |
 
 The first three IDs select AI Core kernels. The last two select host adapters that call ACLNN operators provided by CANN.
-
-Applications that still import `attentions` and call `torch.ops.attentions.*` need the separate plugin wheel. The [release workflow](../.github/workflows/build_and_release.yml) continues to build it with `bash build.sh -a attentions`.
 
 ### Check the installed wheel
 
@@ -129,11 +125,13 @@ By default a release without matching profiles skips external builds. A profile 
 | `--ops all` or `--ops ID[,ID...]` | `all` | Select supported repository native operators. Use distinct IDs. Unknown IDs, unsupported targets and mixing `all` with IDs fail a build. |
 | `--artifact wheel` or `run` | `wheel` | Choose the Python package or native installer. |
 | `-j N`, `--jobs N` | `16` | Limit parallel compilation to a positive job count. |
+| `--ccache [PROGRAM]` | Off | Cache C/C++ and CANN AscendC kernel compilations with ccache. `PROGRAM` defaults to `ccache` on `PATH`; setup fails if the executable is missing. |
 | `--third-party NAME[,NAME...]` | All matching profiles | Select distinct profile names for a wheel. Independent of `--ops`. |
 | `--without-third-party` | Off | Skip external libraries. Mutually exclusive with `--third-party`. |
+| `--bin_deps all` or `--bin_deps NAME[,NAME...]` | Off | Prefer published third-party binaries for a wheel on Linux (alias `--bin-deps`). `all` covers every supported module; listed names must exist in the build plan and unlisted modules build from source. Unavailable archives fall back to source builds. Cannot combine `all` with names. |
 | `--plan` | Off | Print the third-party plan as JSON and exit before cloning or compiling. Native selection is resolved by CMake during an actual build. |
 | `--cann-version X.Y.Z` | Installed toolkit version | Override profile lookup for `--plan` only. |
 | `--make-clean` | Off | Alone, clear intermediates and exit. With build arguments, clear intermediates and rebuild. |
 | `-h`, `--help` | Off | Show the CLI options without an SDK or target architecture. |
 
-With the same configuration, the native and Torch steps reuse their CMake build trees in `build/cann` and `build/torch`. Each wheel build recreates `build/wheel` and stages the package again. If the architecture, native selection, toolkit location, or Python/Torch environment changes, add `--make-clean`. This removes all three directories and preserves `build/third_party`. Each build removes previous `output/sgl_kernel_npu-*.whl` or `output/sgl_kernel_npu-*.run` files of the requested artifact type. Copy artifacts you want to keep before rebuilding. Run builds sequentially in one checkout because the build entries share directories.
+With the same configuration, the native and Torch steps reuse their CMake build trees in `build/cann` and `build/torch`. Each wheel build recreates `build/wheel` and stages the package again. If the architecture, native selection, toolkit location, or Python/Torch environment changes, add `--make-clean`. Enabling, disabling, or changing the `--ccache` executable reconfigures `build/cann` and `build/torch` in place without `--make-clean`, keeping existing device kernel build outputs. This removes all three directories and preserves `build/third_party`. Each build removes previous `output/sgl_kernel_npu-*.whl` or `output/sgl_kernel_npu-*.run` files of the requested artifact type. Copy artifacts you want to keep before rebuilding. Run builds sequentially in one checkout because the build entries share directories.

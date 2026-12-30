@@ -4,8 +4,6 @@
 
 从[仓库根目录的 `setup.py`](../setup.py) 构建 `sgl-kernel-npu`。通过 Python 或 Torch 调用算子时选择 wheel。需要安装原生产物时选择 `.run`，例如 C++ 应用可以用它部署直接通过 ACLNN 调用的 CANN 算子。构建结束后，终端的 `ARTIFACT:` 一行会打印最终文件的路径。
 
-**旧 kernel 打包方式已弃用。** `bash build.sh -a kernels` 构建旧版 `sgl-kernel-npu` wheel。不带参数运行 `bash build.sh` 默认选择 `all`。该目标在 arch 2201 上会同时构建旧 wheel 和独立包，arch 3510 不支持该目标。在同一 Python 环境安装旧 wheel 会替换已安装的现行 `sgl-kernel-npu` 包。开发新算子请使用仓库根目录的 `setup.py`。旧构建在启用 `BUILD_CATLASS_MODULE=ON` 时仍会编入 `catlass_matmul_basic`。
-
 ## 构建 wheel
 
 在 Linux 上进入仓库根目录，加载本机安装的 CANN 开发工具包。以下命令使用一种常见的安装路径，请按实际位置调整。构建需要 CMake 3.20 或更高版本。PyTorch 低于 2.14 时，Host 编译器须支持 C++17。PyTorch 2.14 或更新版本需要支持 C++20 的 Host 编译器。构建 wheel 时，当前 Python 环境还需要配套的 PyTorch、`torch_npu`、Python 开发头文件、`setuptools` 和 `wheel`。项目使用的镜像与依赖安装步骤见[发布工作流](../.github/workflows/build_and_release.yml)。
@@ -33,7 +31,7 @@ python3 setup.py --make-clean --arch-version 2201 \
 python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 ```
 
-`--ops` 选择本仓库 `csrc/` 下登记的算子 ID。详见[`csrc` 算子的 CMake 声明](developer_guide/csrc_operator_cmake_zh.md)。可选的执行单元有 AI Core、AICPU、Host C++ 和直接启动内核的 CCE。比如 `--ops apply_token_bitmask,add_example,transfer_mamba_state` 会各选一个 AI Core、AICPU 和 Host C++ 算子。部分声明还会带入依赖的算子。arch 3510 的 CCE 内核使用工具包中的 `bisheng` 编译。wheel 中会包含 Python 接口、Python 实现源码和目标架构对应的 Python 模块，`--ops` 控制原生编译范围。若要调用某个编译实现，对应原生代码必须已打入 wheel。
+`--ops` 选择本仓库 `csrc/` 下登记的算子 ID。详见[`csrc` 算子的 CMake 声明](developer_guide/csrc_operator_cmake_zh.md)。可选的执行单元有 AI Core、AICPU、Host C++ 和直接启动内核的 CCE。比如 `--ops apply_token_bitmask,add_example,transfer_mamba_state` 会各选一个 AI Core、AICPU 和 Host C++ 算子。部分声明还会带入依赖的算子。arch 3510 的 CCE 内核使用工具包中的 `bisheng` 编译。wheel 中会包含 Python 接口和 Python 实现源码，`--ops` 控制原生编译范围。若要调用某个编译实现，对应原生代码必须已打入 wheel。
 
 ### 从 attentions 插件迁移
 
@@ -48,8 +46,6 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 | `layernorm` | [`norm.layer_norm`](api/zh/operators/norm/layer_norm.md) | `layer_norm` |
 
 前三个 ID 选择 AI Core 算子，后两个选择调用 CANN 内置 ACLNN 算子的 Host 适配。
-
-仍需导入 `attentions` 并调用 `torch.ops.attentions.*` 的应用使用独立插件 wheel。[发布工作流](../.github/workflows/build_and_release.yml)仍通过 `bash build.sh -a attentions` 构建该插件。
 
 ### 检查安装并运行测试
 
@@ -129,11 +125,13 @@ python3 setup.py --make-clean --arch-version 3510 \
 | `--ops all` 或 `--ops ID[,ID...]` | `all` | 选择当前架构支持的仓内原生算子。构建会拒绝未知、重复、不支持的 ID 以及 `all` 和具体 ID 混用。 |
 | `--artifact wheel` 或 `run` | `wheel` | 生成 Python wheel 或原生安装包。 |
 | `-j N`、`--jobs N` | `16` | 编译并行度，取正整数。 |
+| `--ccache [PROGRAM]` | 关闭 | 使用 ccache 缓存 C/C++ 编译和 CANN AscendC 内核编译，`PROGRAM` 缺省为 PATH 中的 `ccache`；找不到可执行文件会直接报错。 |
 | `--third-party NAME[,NAME...]` | 所有匹配的配置 | 为 wheel 选择第三方配置文件名，名称不能重复。与 `--ops` 独立。 |
 | `--without-third-party` | 关闭 | 跳过第三方库，与 `--third-party` 互斥。 |
+| `--bin_deps all` 或 `--bin_deps NAME[,NAME...]` | 关闭 | 在 Linux 构建 wheel 时优先使用已发布的第三方二进制（别名 `--bin-deps`）。`all` 表示全部支持的模块；指定名称时必须属于当前构建计划，未列出的模块仍从源码编译。压缩包不可用或校验失败时自动回退源码编译。`all` 不能与具体名称混用。 |
 | `--plan` | 关闭 | 输出第三方构建计划 JSON 后退出，省去下载和编译。仓内原生算子的最终选择由 CMake 在实际构建时解析。 |
 | `--cann-version X.Y.Z` | 已安装工具包的版本 | 仅在 `--plan` 中覆盖查找配置所用的版本。 |
 | `--make-clean` | 关闭 | 单独使用会清理中间产物后退出，与构建参数合用时先清理再构建。 |
 | `-h`、`--help` | 关闭 | 打印命令帮助，无需指定架构或安装工具包。 |
 
-配置相同的情况下，原生算子和 Torch 编译步骤会复用 `build/cann` 和 `build/torch` 中的 CMake 构建目录。每次构建 wheel 都会重建 `build/wheel` 并重新整理待打包文件。切换架构、原生算子集合、CANN 工具包位置或 Python/Torch 环境时，加上 `--make-clean`。它会清理这三个目录，并保留 `build/third_party`。重新构建时，程序会先移除 `output/` 下同类的旧 `sgl_kernel_npu-*.whl` 或 `sgl_kernel_npu-*.run`；需保留的产物请事先另存。不同构建入口共享部分目录，同一工作目录内请依次构建。
+配置相同的情况下，原生算子和 Torch 编译步骤会复用 `build/cann` 和 `build/torch` 中的 CMake 构建目录。每次构建 wheel 都会重建 `build/wheel` 并重新整理待打包文件。切换架构、原生算子集合、CANN 工具包位置或 Python/Torch 环境时，加上 `--make-clean`。开启、关闭或更换 `--ccache` 可执行文件会原地重新配置 `build/cann` 和 `build/torch`，无需 `--make-clean`，已有的设备内核构建产物会保留。它会清理这三个目录，并保留 `build/third_party`。重新构建时，程序会先移除 `output/` 下同类的旧 `sgl_kernel_npu-*.whl` 或 `sgl_kernel_npu-*.run`；需保留的产物请事先另存。不同构建入口共享部分目录，同一工作目录内请依次构建。

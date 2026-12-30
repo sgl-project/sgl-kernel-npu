@@ -62,9 +62,9 @@ sgl_register_operator(
 - `TORCH_ADAPTER` is compiled into `libsgl_kernel_npu.so` so Python can reach the
   operator through `torch.ops.npu`.
 
-The same file also shows the sources that are *not* here: no `include/` change and
-no edit to `csrc/pytorch_extensions.cpp`. Registration lives in the declaration,
-and the torch binding lives in `torch_adapter.cpp`.
+Registration lives in the CMake declaration, and the torch binding lives in
+`torch_adapter.cpp`—no separate global registration file or `include/` edit is
+needed.
 
 ## 3. Host side: OpDef and shape inference
 

@@ -81,8 +81,6 @@ No input tensor, weight or bias is modified. Each backend validates metadata wit
 
 Retains the kernel, deterministic pre-RoPE BF16 RNE helper and grid heuristic. Below wide_grid_min_tokens, columns are KV heads; at/above it, Q widths up to 8192 use the wide grid. Wider Q projections retain the per-head grid. head_dim must be a power of two. Positions and cache may be non-contiguous: the wrapper makes them contiguous. There is no host read of index values, so graph capture remains possible. Empty batches avoid a launch.
 
-The original script under `sgl_kernel_npu.norm` is unchanged. The checks documented here belong to the migrated implementation.
-
 ## torch_native backend
 
 Uses independent FP32 PyTorch normalization and rotation with explicit BF16 cast boundaries matching the fused kernel, rather than the legacy golden's lower-precision unfused sequence. No additional 1 is added to weights: MiniMax already passes its Gemma-adjusted multiplier. wide_grid_min_tokens is validated but affects only Triton's scheduling. The legacy golden also lacks the kernel's index clamping; this reference includes it.

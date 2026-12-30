@@ -11,8 +11,6 @@ sgl_register_operator(
     KERNEL_INCLUDE_DIRECTORIES
         op_kernel
         op_kernel/arch35
-        ../../sparse_flash_attention/op_kernel
-        ../../sparse_flash_attention/op_kernel/common
         ../../utils/kernel
     KERNEL_COMPILE_DEFINITIONS HAVE_WORKSPACE HAVE_TILING
     KERNEL_COMPILE_OPTIONS

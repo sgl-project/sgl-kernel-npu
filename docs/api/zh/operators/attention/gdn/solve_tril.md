@@ -31,7 +31,7 @@ $$
 提供 `cu_seqlens` 时，每个序列边界重新开始分块。
 
 这是 Gated DeltaNet 分块线性 attention 的三角求逆步骤，位于
-`sgl_kernel_npu.fla.chunk` 的 `chunk_scaled_dot_kkt_fwd` 与
+`sgl_kernel_npu.operators.attention.gdn` 的 `chunk_scaled_dot_kkt` 与
 `recompute_w_u_fwd` 之间。SGLang NPU 的 `TritonGDNKernel.extend`
 通过该 chunk 流程执行 GDN prefill/extend，例如 Qwen3-Next。
 在一个 chunk 内，$i>j$ 时 $A_{ij}=\beta_i\exp(G_i-G_j)k_i^\top k_j$，

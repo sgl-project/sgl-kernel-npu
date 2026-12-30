@@ -31,7 +31,8 @@ from typing import Optional
 import sgl_kernel_npu  # noqa: F401
 import torch
 import torch_npu  # noqa: F401
-from sgl_kernel_npu.sparsity_driven_kv_offload import create_shm_tensor, free_shm
+from sgl_kernel_npu.operators.mem_cache import create_shm_tensor, free_shm
+from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
 
 DEVICE = "npu"
 DTYPE_MAP = {
@@ -105,15 +106,27 @@ def make_valid_mask(max_copy, hit_rate, generator):
     return valid_cpu, hit_count
 
 
+def _uses_arch35_host_memory() -> bool:
+    return get_hardware().generation is Generation.ARCH35
+
+
 def copy_to_location(flat_cpu, shape, direction, role, device_id):
     tensor_cpu = flat_cpu.view(shape).contiguous()
     needs_cpu = (direction == "h2d" and role == "src") or (
         direction == "d2h" and role == "dst"
     )
     if needs_cpu:
-        host_tensor, _, dev_ptr = create_shm_tensor(
-            shape, tensor_cpu.dtype, device_id=device_id
-        )
+        if _uses_arch35_host_memory():
+            from sgl_kernel_npu.operators.mem_cache.memfabric.host_memory import (
+                register_acl_host_memory,
+            )
+
+            host_tensor = torch.empty_like(tensor_cpu)
+            dev_ptr = register_acl_host_memory(host_tensor).device_ptr
+        else:
+            host_tensor, _, dev_ptr = create_shm_tensor(
+                shape, tensor_cpu.dtype, device_id=device_id
+            )
         host_tensor.copy_(tensor_cpu)
         return host_tensor, dev_ptr
     return tensor_cpu.to(DEVICE).contiguous(), None
@@ -233,7 +246,14 @@ def release_case(case):
         return
     # Raw registered pointers must remain valid through stream completion.
     synchronize()
-    free_shm(case.device_id)
+    if _uses_arch35_host_memory():
+        from sgl_kernel_npu.operators.mem_cache.memfabric.host_memory import (
+            uninitialize_host_memory,
+        )
+
+        uninitialize_host_memory()
+    else:
+        free_shm(case.device_id)
     case.src_ptr = None
     case.dst_ptr = None
 
