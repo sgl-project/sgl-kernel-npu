@@ -127,6 +127,7 @@ def test_indexer_topk(rows, width, k):
     check_performance(executor, enable_perf=(rows, width, k) in topk_perf_shape)
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("capacity", [0, 15, 2064])
 def test_paged_sparse_capacity(capacity):
     from sgl_kernel_npu.operators.indexer import paged_sparse_mqa_logits_metadata
@@ -137,6 +138,7 @@ def test_paged_sparse_capacity(capacity):
         paged_sparse_mqa_logits_metadata(*rows, 128, blocks, 8)
 
 
+@pytest.mark.extra_checks
 def test_indexer_topk_limit():
     from sgl_kernel_npu.operators.indexer import indexer_topk
 

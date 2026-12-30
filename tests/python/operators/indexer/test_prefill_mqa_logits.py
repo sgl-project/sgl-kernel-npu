@@ -168,6 +168,7 @@ def test_prefill_sparse_unaligned_starts(size):
     )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("capacity,size", [(0, 8), (4097, 8), (4096, 16), (1, 4)])
 def test_prefill_sparse_capacity(capacity, size):
     from sgl_kernel_npu.operators.indexer import prefill_sparse_mqa_logits_metadata
@@ -178,6 +179,7 @@ def test_prefill_sparse_capacity(capacity, size):
         prefill_sparse_mqa_logits_metadata(starts, starts, 64, blocks, size)
 
 
+@pytest.mark.extra_checks
 def test_prefill_packed_inputs():
     from sgl_kernel_npu.operators.indexer import prefill_mqa_logits
 
