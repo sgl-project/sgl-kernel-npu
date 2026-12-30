@@ -171,7 +171,7 @@ if [[ -z "$WHEEL_PATH" ]]; then
     probe_status=0
     npu-smi info -t board -i 0 -c 0 2>&1 || probe_status=$?
     echo "npu-smi exit code: $probe_status"
-
+    export LD_LIBRARY_PATH="${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH}:${ASCEND_HOME_PATH}/$(arch)-linux/devlib"
     python3 setup.py --arch-version "$ARCH_VERSION" --artifact wheel
     kernel_wheels=(output/sgl_kernel_npu-*.whl)
 else

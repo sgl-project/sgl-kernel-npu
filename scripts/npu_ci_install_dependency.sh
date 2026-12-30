@@ -107,6 +107,22 @@ ${UV_PIP_INSTALL} \
 # GitCode 不支持通过 uv 下载
 ${PIP_INSTALL} "${TORCH_NPU_URL}"
 
+${PIP_INSTALL} apache-tvm-ffi==0.1.12 tilelang==0.1.15
+
+if [ "$(uname -m)" = "aarch64" ]; then
+    ${PIP_INSTALL} \
+        https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/sglang/deepinfer/deep_select-1.1.0%2Be90f113.20261222.63804-cp312-cp312-linux_aarch64.whl \
+        https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/sglang/deepinfer/flash_mla-1.0.0%2Bd19c68a-cp310-abi3-linux_aarch64.whl \
+        https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/sglang/deepinfer/sgl_deepgemm_ascend-0.1.6%2Bsgl.e6f54c1d3b4e.torch2.13.0.cann92.nosyrk-cp312-cp312-linux_aarch64.whl \
+        https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/sglang/deepinfer/aarch64/tile_kernels-2.2.0-py3-none-any.whl
+elif [ "$(uname -m)" = "x86_64" ]; then
+    ${PIP_INSTALL} \
+        https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/sglang/deepinfer/deep_select-1.1.0%2Baea8eca.20261229.83103-cp312-cp312-linux_x86_64.whl \
+        https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/sglang/deepinfer/flash_mla-1.0.0%2Bd2b6d3f-cp310-abi3-linux_x86_64.whl \
+        https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/sglang/deepinfer/sgl_deepgemm_ascend-0.1.6%2Bsgl.ee7cdcca806a.torch2.13.0.cann92.nosyrk-cp312-cp312-linux_x86_64.whl \
+        https://ascend-triton-open.obs.cn-north-4.myhuaweicloud.com/sglang/deepinfer/x86-64/tile_kernels-2.2.0-py3-none-any.whl
+fi
+
 
 ### Verify installed torch version
 ACTUAL_TORCH_VERSION="$(

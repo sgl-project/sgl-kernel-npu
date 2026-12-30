@@ -67,10 +67,17 @@ from .paged_attention_sink_decode import paged_attention_sink_decode
 from .paged_attention_sink_prefill import paged_attention_sink_prefill
 from .paged_mtp_attention import paged_mtp_attention_decode
 from .prepare_copy_sfa_metadata import prepare_copy_sfa_metadata
+from .prepare_hif8_qsmla import prepare_hif8_qsmla
+from .qsa_prefill import qsa_prefill
 from .qsa_sort_count_groups import qsa_sort_count_groups
 from .qsa_sparse_attention import qsa_sparse_attention
 from .quant_flash_attn import quant_flash_attn
 from .quant_flash_attn_metadata import quant_flash_attn_metadata
+from .quant_sparse_flash_mla import quant_sparse_flash_mla
+from .quant_sparse_flash_mla_metadata import (
+    get_quant_sparse_flash_mla_metadata_size,
+    quant_sparse_flash_mla_metadata,
+)
 from .rain_fusion_attention import rain_fusion_attention, rainfusionattention
 from .sparse_attn_sharedkv import sparse_attn_sharedkv
 from .sparse_block_estimate import sparse_block_estimate
@@ -118,6 +125,7 @@ __all__ = [
     "generic_block_sparse_attention",
     "generic_block_sparse_attention_metadata",
     "get_mixed_quant_sparse_flash_mla_metadata_size",
+    "get_quant_sparse_flash_mla_metadata_size",
     "get_sparse_flash_mla_metadata_size",
     "gqa_share_sparse_decode",
     "kv_quant_sparse_attn_sharedkv",
@@ -140,6 +148,8 @@ __all__ = [
     "paged_attention_sink_prefill",
     "paged_mtp_attention_decode",
     "prepare_copy_sfa_metadata",
+    "prepare_hif8_qsmla",
+    "qsa_prefill",
     "qsa_sort_count_groups",
     "qsa_sparse_attention",
     "quant_flash_attn",
@@ -149,6 +159,8 @@ __all__ = [
     "sparse_attn_sharedkv",
     "sparse_block_estimate",
     "sparse_flash_attention",
+    "quant_sparse_flash_mla",
+    "quant_sparse_flash_mla_metadata",
     "sparse_flash_mla",
     "sparse_flash_mla_metadata",
     "dash_prefill_scores",
