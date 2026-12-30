@@ -80,8 +80,6 @@ floating 指 float16、bfloat16 或 float32；参与运算的 tensor 须与输�
 
 保留原 kernel、RoPE 前确定性 BF16 RNE helper 和 grid 选择策略。低于 wide_grid_min_tokens 时按 KV head 分列；达到阈值且 Q 宽度不超过 8192 时使用 wide grid，超过该宽度仍按 head 分列。head_dim 必须为 2 的幂。允许非连续 positions/cache，wrapper 会转为连续存储。索引值不回读主机，保留图捕获能力。空 token 输入不启动 kernel。
 
-原 `sgl_kernel_npu.norm` 脚本保持不变；这里的输入检查属于迁移后的实现。
-
 ## torch_native 后端
 
 使用独立的 PyTorch FP32 归一化及旋转，并显式匹配 kernel 的 BF16 转换边界，而非照搬旧 golden 的低精度分步路径。不再额外给权重加 1：MiniMax 已传入 Gemma 调整后的乘数。wide_grid_min_tokens 只校验合法性，不改变数学计算。旧 golden 未处理 kernel 的索引截断，这里一并保留。

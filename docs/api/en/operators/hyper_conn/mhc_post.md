@@ -1,5 +1,7 @@
 # mhc_post
 
+**Autograd:** This inference-only operator detaches inputs requiring gradients before backend dispatch, even when gradient recording is enabled; gradients do not propagate through these inputs.
+
 ## Hardware support
 
 | Implementation | arch22 (A3) | arch35 (950DT) |
@@ -40,7 +42,7 @@ The facade forwards inputs without imposing additional dtype, stride, device, sh
 
 ## cann_ops_transformer
 
-Uses `sgl_kernel_npu._third_party.sgl_ops_transformer.ops.mhc_post` bundled in a wheel built with the matching CANN 9.1 or 9.2 third-party profile. A separately installed `cann_ops_transformer` package is not required. Imported and cached on first execution. Missing dependency and execution errors propagate; legacy custom_ops is never used. No additional architecture whitelist is imposed.
+Uses `sgl_kernel_npu._third_party.sgl_ops_transformer.ops.mhc_post` bundled in a wheel built with the matching CANN 9.1 or 9.2 third-party profile. CANN 9.3.x instead requires the system `cann_ops_transformer.ops.mhc_post` binding. Imported and cached on first execution. Missing dependency and execution errors propagate; legacy custom_ops is never used. No additional architecture whitelist is imposed.
 
 Argument order matches the vendor API: residual streams, residual matrix, layer output, post gates.
 

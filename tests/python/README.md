@@ -2,8 +2,7 @@
 
 ## Run tests
 
-Run from the repository root with the current `sgl_kernel_npu` installed,
-`torch_npu`, Triton-Ascend and an available NPU.
+Run from the repository root on an available NPU. Install the [`sgl_kernel_npu` wheel](../../docs/build.md) with the operators you want to test, matching `torch_npu`, and the dependencies of the selected implementations.
 
 ```bash
 # Accuracy only.

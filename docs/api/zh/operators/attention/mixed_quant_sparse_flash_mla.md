@@ -2,7 +2,7 @@
 
 ## 硬件支持
 
-| 实现 | ARCH22 / A3 | ARCH35 / A5 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 不支持 | 支持 |
 | `ops_transformers_cann910` | 不支持 | 支持 |
@@ -18,11 +18,11 @@ def mixed_quant_sparse_flash_mla(q, *, quant_mode=1, rope_head_dim=64, cmp_ratio
     ...
 ```
 
-`auto` 根据初始化的 CANN SDK 选择生产路径：9.1 使用旧绑定，9.2 使用正式绑定；不在执行失败后重试其他后端。
+`auto` 在 CANN 9.1 上使用旧绑定，在 9.2.x 和 9.3.x 上使用随包的 `cann_ops_transformers_cann920`。执行失败时直接返回错误。
 
 ## 说明
 
-仅 A5；迁移布局为 448 个 NoPE 和 64 个 RoPE 特征，reader 与 writer 必须使用同一 SDK 选择的打包格式。
+仅 arch35；迁移布局为 448 个 NoPE 和 64 个 RoPE 特征，reader 与 writer 必须使用同一 SDK 选择的打包格式。
 
 每 64 个 NoPE 值按 `K = payload × scale` 反量化，拼接未量化的 RoPE 尾部，再计算稀疏注意力。旧格式每行 640 字节、E8M0 scale；正式格式每行 608 字节、BF16 scale。
 
@@ -35,7 +35,7 @@ def mixed_quant_sparse_flash_mla(q, *, quant_mode=1, rope_head_dim=64, cmp_ratio
 | rope_head_dim | int | 64 | 64 RoPE features in the migrated mixed-quant layout |
 | cmp_ratio | int | 1 | Compression ratio for compressed-KV visibility |
 | softmax_scale | float | 1.0 | Multiplier on QK logits before softmax |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. |
 
 ### 关键字参数
 
@@ -65,7 +65,7 @@ def mixed_quant_sparse_flash_mla(q, *, quant_mode=1, rope_head_dim=64, cmp_ratio
 
 ## cann_ops_transformers_cann920
 
-使用 CANN 9.2 绑定，并拒绝不匹配的 SDK。auto 按缓存的 SDK 版本选择实现；A5 KV 格式也由同一版本确定。每个算子仅查找自身绑定。
+CANN 9.2.x 和 9.3.x 在 arch35 上使用相同的随包 DSV4 绑定和每行 608 字节的 KV 格式。
 
 ## ops_transformers_cann910
 
@@ -92,7 +92,7 @@ kw = dict(cu_seqlens_q=i32([0, 1]), seqused_ori_kv=i32([1]),
           ori_block_table=i32([[0]]), layout_q="TND", layout_kv="PA_BBND",
           ori_mask_mode=4, cmp_mask_mode=3, cmp_ratio=1)
 from sgl_kernel_npu.operators.mem_cache import get_npu_kv_quant_path, kv_compress_epilog
-path = get_npu_kv_quant_path()  # A5 only.
+path = get_npu_kv_quant_path()  # arch35 only.
 cache = torch.empty(1, 128, 1, path.packed_dim(448, 64), device="npu", dtype=torch.uint8)
 kv_compress_epilog(cache, q[:, 0], i32([0]), impl="auto")
 kw.update(quant_mode=1, rope_head_dim=64)

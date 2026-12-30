@@ -2,7 +2,7 @@
 
 ## 硬件支持
 
-| 实现 | ARCH22 / A3 | ARCH35 / A5 |
+| 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `cann_ops_transformers_cann920` | 支持 | 支持 |
 | `torch_native` | 支持 | 支持 |
@@ -17,11 +17,11 @@ def quant_lightning_indexer(q, k, weights, q_scale, k_scale, topk, quant_mode, *
     ...
 ```
 
-`auto` 根据初始化的 CANN SDK 选择生产路径：9.1 使用旧绑定，9.2 使用正式绑定；不在执行失败后重试其他后端。
+`auto` 在 CANN 9.1 上使用旧绑定，在 9.2.x 和 9.3.x 上使用随包的 `cann_ops_transformers_cann920`。执行失败时直接返回错误。
 
 ## 说明
 
-因果 TND 查询和 PA_BBND key；A3 用例使用 INT8、FP16 scale/weight，A5 用例使用 FP8、FP32 scale/weight。
+因果 TND 查询和 PA_BBND key；arch22 用例使用 INT8、FP16 scale/weight，arch35 用例使用 FP8、FP32 scale/weight。
 
 `score[j] = Σ_h weights[h] × ReLU(dot(dequant(Q[h]), dequant(K[j])))`，在因果前缀中选择压缩 key 的逻辑 Top-K；并列分数可能产生不同合法顺序。
 
@@ -36,7 +36,7 @@ def quant_lightning_indexer(q, k, weights, q_scale, k_scale, topk, quant_mode, *
 | k_scale | Tensor | 必填 | [pages,page_size,1,1], key scales |
 | topk | int | 必填 | Requested number of logical compressed keys |
 | quant_mode | int / str | 必填 | Indexer 1=FP8, 2=INT8; packed KV None selects SDK format |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. |
 
 ### 关键字参数
 
@@ -60,7 +60,7 @@ def quant_lightning_indexer(q, k, weights, q_scale, k_scale, topk, quant_mode, *
 
 ## cann_ops_transformers_cann920
 
-仅调用正式 CANN 9.2 绑定；旧 ABI 独立注册为 `CANN 9.1`。显式指定与当前 SDK 不符的实现会在执行前报错。
+CANN 9.2.x 和 9.3.x 均调用随包的 DSV4 绑定。旧 ABI 独立注册为 `CANN 9.1`。显式指定与当前 SDK 不符的实现会在执行前报错。
 
 ## ops_transformers_cann910
 

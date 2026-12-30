@@ -370,7 +370,7 @@ __aicore__ inline void MoeDistributeDispatchA5<TemplateMoeDistributeDispatchA5Ty
 
     InitBuf();
 
-    perTokenInSize_ = axisH_ * sizeof(XType);
+    perTokenInSize_ = Align128(axisH_) * sizeof(XType);
     perTokenOutSize_ = axisH_ * sizeof(ExpandXOutType);
     perTokenMergeSize_ = Align32(axisH_) * sizeof(ExpandXOutType);
     scaleInBytes_ =
@@ -444,7 +444,8 @@ __aicore__ inline void MoeDistributeDispatchA5<TemplateMoeDistributeDispatchA5Ty
     Abs(scalesLT_, tokenF32LT_, axisH_);
     ReduceMax(rowMaxLT_, scalesLT_, scalesLT_, axisH_, false);
     SyncFunc<AscendC::HardEvent::V_S>();
-    dynamicScale = static_cast<float>(maxVal / rowMaxLT_(0));
+    float rowMax = rowMaxLT_(0);
+    dynamicScale = rowMax > 0.0f ? static_cast<float>(maxVal / rowMax) : 1.0f;
     SyncFunc<AscendC::HardEvent::S_V>();
     Muls(tokenF32LT_, tokenF32LT_, dynamicScale, axisH_);
 

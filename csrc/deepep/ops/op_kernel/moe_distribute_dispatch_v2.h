@@ -679,6 +679,9 @@ __aicore__ inline void MoeDistributeDispatchV2<TemplateMC2TypeFunc>::SendToMoeEx
         int32_t curExpertCnt = 0;
         topKIndex = expertIdx % axisK_;
         dstExpertId = expertIdsTensor_(index);
+        if (dstExpertId < 0 || static_cast<uint32_t>(dstExpertId) >= moeExpertNum_) {
+            continue;
+        }
         if ((tokenIndex > 0) && (index > 0)) {
             CalTokenSendExpertCnt(dstExpertId, index, curExpertCnt);
         }
@@ -1035,7 +1038,8 @@ __aicore__ inline void MoeDistributeDispatchV2<TemplateMC2TypeFunc>::QuantProces
         ReduceMaxInplace(floatLocalAbsTemp, axisH_);
 
         SyncFunc<AscendC::HardEvent::V_S>();
-        dynamicScale = float(127.0) / floatLocalAbsTemp.GetValue(0);
+        float maxVal = floatLocalAbsTemp.GetValue(0);
+        dynamicScale = (maxVal != 0.0f) ? float(127.0) / maxVal : float(1.0);
         SyncFunc<AscendC::HardEvent::S_V>();
         Muls(floatLocalTemp, floatLocalTemp, dynamicScale, axisH_);
         PipeBarrier<PIPE_V>();
@@ -1105,7 +1109,8 @@ template <TemplateMC2TypeClass>
 __aicore__ inline void MoeDistributeDispatchV2<TemplateMC2TypeFunc>::BufferInit()
 {
     tpipe_->Reset();
-    uint32_t waitStatusBufSize = (((recStatusNumPerCore_ * UB_ALIGN) > 256) ? (recStatusNumPerCore_ * UB_ALIGN) : 256);
+    uint32_t waitStatusCnt = (recStatusNumPerCore_ > aivNum_) ? recStatusNumPerCore_ : aivNum_;
+    uint32_t waitStatusBufSize = (((waitStatusCnt * UB_ALIGN) > 256) ? (waitStatusCnt * UB_ALIGN) : 256);
     tpipe_->InitBuffer(waitStatusBuf_, waitStatusBufSize);  // 1024/24 * 32B = 43 * 32B
                                                             // 内存复用，取大
     uint64_t recStatusNumPerCoreSpace = Ceil(recStatusNumPerCore_ * sizeof(float), UB_ALIGN) * UB_ALIGN;

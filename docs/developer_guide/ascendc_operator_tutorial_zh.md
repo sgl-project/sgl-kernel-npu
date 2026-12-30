@@ -45,7 +45,7 @@ sgl_register_operator(
 )
 ```
 
-- `EXECUTION_UNIT` 选择执行单元：`AICORE`、`AICPU` 或 `HOST`。
+- ELU 使用 `EXECUTION_UNIT AICORE`。`AICORE`、`AICPU`、`HOST` 和 `CCE` 各自接受的字段见 [`csrc` 算子的 CMake 声明](csrc_operator_cmake_zh.md)。
 - `CANN_OP_TYPE` 是 GE 与生成的 ACLNN 接口使用的算子类型（`SglElu` 会生成
   `aclnnSglElu*` 和 `aclnn_sgl_elu.h`）。
 - `SUPPORTED_ARCHS` 将算子限定为真正验证过的架构。`2201` 对应
@@ -57,8 +57,7 @@ sgl_register_operator(
 - `TORCH_ADAPTER` 会被编译进 `libsgl_kernel_npu.so`，使 Python 可以通过
   `torch.ops.npu` 访问该算子。
 
-同一个文件也说明了*不需要*改动哪些源码：无需修改 `include/`，也无需修改
-`csrc/pytorch_extensions.cpp`。注册信息位于声明中，torch 绑定位于 `torch_adapter.cpp` 中。
+注册信息位于 CMake 声明中，torch 绑定位于 `torch_adapter.cpp` 中，无需修改单独的全局注册文件或 `include/`。
 
 ## 3. Host 侧：OpDef 与 shape 推导
 

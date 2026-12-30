@@ -1,0 +1,159 @@
+name: Refresh one third-party cache
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      cann:
+        type: string
+        required: true
+      device:
+        type: string
+        required: true
+      host:
+        type: string
+        required: true
+      image_version:
+        type: string
+        required: true
+      refresh:
+        description: Maintain the GitHub Actions cache of this target
+        type: boolean
+        required: true
+      publish_units:
+        description: Comma-separated units to package for OBS, empty to skip
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CANN_VERSION: ${{ inputs.cann }}
+  NPU_HARDWARE: ${{ inputs.device }}
+  ARCH_VERSION: ${{ inputs.device == '950' && '3510' || '2201' }}
+  EXPECTED_HOST: ${{ inputs.host }}
+  CACHE_PROFILE: release
+  # Match the release build schedule: ARM64 builds stay at -j16.
+  BUILD_JOBS: >-
+    ${{ (vars.KERNEL_RELEASE_SERIAL == 'true' ||
+        inputs.host == 'aarch64') && '16' || '32' }}
+
+jobs:
+  build:
+    if: >-
+      (inputs.refresh || inputs.publish_units != '') &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    cache-mode: write
+    runs-on: &runner [self-hosted, Linux, "${{ inputs.host == 'aarch64' && 'ARM64' || 'X64' }}", cpu]
+    container: &stock
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ inputs.image_version }}-${{ inputs.device }}-ubuntu22.04-py3.12
+    timeout-minutes: 360
+    outputs:
+      lock: ${{ steps.increment.outputs.lock }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - &install
+        name: Install the same dependencies as Release
+        shell: bash
+        run: |
+          test ! -e build/third_party && test ! -L build/third_party || exit 1
+          bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
+      - uses: ./.github/actions/restore-third-party
+        if: inputs.refresh
+        id: previous
+      - id: increment
+        name: Compile only missing units and export a complete manifest
+        if: inputs.refresh
+        shell: bash
+        env:
+          APPROVED_LOCK: ${{ steps.previous.outputs.lock }}
+          BUILD_ENV_ID: ${{ steps.previous.outputs.environment }}
+          LEGACY_ARTIFACT: ${{ steps.previous.outputs.legacy_artifact }}
+        run: python3 .github/scripts/third_party_cache_workflow.py refresh
+      - name: Publish new or repaired bundles
+        if: steps.increment.outputs.transfer == 'true'
+        uses: ./.third-party-ci/publish-bundles
+      - if: steps.increment.outputs.lock != ''
+        uses: ./.github/actions/publish-cache-entry
+        with:
+          key: sgl-ci-tp-candidate-v3-${{ steps.increment.outputs.lock }}
+          path: .third-party-ci/artifacts.json
+      - name: Package the units to publish and verify the archives
+        if: inputs.publish_units != ''
+        shell: bash
+        env:
+          UNITS: ${{ inputs.publish_units }}
+        run: |
+          args=()
+          for unit in ${UNITS//,/ }; do args+=(--unit "$unit"); done
+          bash .github/scripts/release_kernel.sh python3 scripts/third_party_publish.py \
+            --cann-version "$CANN_VERSION" --arch-version "$ARCH_VERSION" \
+            --jobs "$BUILD_JOBS" "${args[@]}"
+      - name: Keep the archives for the upload job
+        if: inputs.publish_units != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-binaries-${{ inputs.target }}
+          path: build/third_party/*.zip
+          if-no-files-found: error
+
+  verify:
+    needs: build
+    if: needs.build.outputs.lock != '' && vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true'
+    cache-mode: read
+    runs-on: *runner
+    container: *stock
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - *install
+      - uses: ./.github/actions/restore-third-party
+        id: restored
+        with:
+          candidate: ${{ needs.build.outputs.lock }}
+      - name: Require every hit, then assemble, install and load the wheel
+        id: smoke
+        shell: bash
+        env:
+          APPROVED_LOCK: ${{ needs.build.outputs.lock }}
+          BUILD_ENV_ID: ${{ steps.restored.outputs.environment }}
+        run: |
+          python3 .github/scripts/third_party_cache_workflow.py verify-restored
+          python3 .github/scripts/third_party_cache_workflow.py verify-wheel
+          echo "${APPROVED_LOCK#sha256:}  .third-party-ci/artifacts.json" | sha256sum -c -
+      # Publish bundles first. The manifest is the publication marker that
+      # tells consumers a complete same-run pair is available.
+      - name: Publish the verified bundles for subsequent workflows
+        if: steps.smoke.outputs.verified == needs.build.outputs.lock && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sgl-ci-tp-bundles-v3-${{ inputs.target }}
+          path: .third-party-ci/bundles
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 1
+          # The durable per-unit copies remain in Actions Cache.
+          retention-days: 90
+          overwrite: true
+      - name: Publish the verified manifest for subsequent workflows
+        if: steps.smoke.outputs.verified == needs.build.outputs.lock && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sgl-ci-tp-manifest-v3-${{ inputs.target }}
+          path: .third-party-ci/artifacts.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 90
+          overwrite: true

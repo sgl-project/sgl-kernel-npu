@@ -204,6 +204,9 @@ protected:
     GlobalTensor<T> convStatesGm;
     GlobalTensor<int64_t> queryStartLocGm;
     GlobalTensor<int64_t> cacheIndicesGm;
+    GlobalTensor<int32_t> queryStartLocInt32Gm;
+    GlobalTensor<int32_t> cacheIndicesInt32Gm;
+    bool useInt32Indices{false};
     GlobalTensor<int64_t> initialStateModeGm;
     GlobalTensor<int32_t> numAcceptedTokensGm;
     GlobalTensor<T> yGm;
@@ -844,8 +847,9 @@ __aicore__ inline bool CAUSAL_CONV1D_CLASS::ResolveSeqTaskWindowByMode(int32_t s
 {
     SeqTaskWindow window;
     if constexpr (kWindowMode == SEQ_TASK_WINDOW_MODE_VARLEN) {
-        const int32_t startVal = queryStartLocGm.GetValue(seq);
-        const int32_t endVal = queryStartLocGm.GetValue(seq + 1);
+        const bool useInt32 = kIsUpdateMode && useInt32Indices;
+        const int32_t startVal = useInt32 ? queryStartLocInt32Gm.GetValue(seq) : queryStartLocGm.GetValue(seq);
+        const int32_t endVal = useInt32 ? queryStartLocInt32Gm.GetValue(seq + 1) : queryStartLocGm.GetValue(seq + 1);
         window = BuildSeqTaskWindowVarlen(startVal, endVal);
     } else if constexpr (kWindowMode == SEQ_TASK_WINDOW_MODE_DECODE2D) {
         window = BuildSeqTaskWindowDecode2D(seq);
@@ -870,7 +874,8 @@ __aicore__ inline bool CAUSAL_CONV1D_CLASS::ResolveSeqCacheIndex(int32_t seq, bo
         return true;
     }
 
-    const int64_t cacheIdx64 = cacheIndicesGm.GetValue(seq);
+    const bool useInt32 = kIsUpdateMode && useInt32Indices;
+    const int64_t cacheIdx64 = useInt32 ? cacheIndicesInt32Gm.GetValue(seq) : cacheIndicesGm.GetValue(seq);
     if (cacheIdx64 == tilingData_->padSlotId) {
         return false;
     }

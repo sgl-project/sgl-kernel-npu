@@ -45,11 +45,12 @@ For request `r`, its packed query rows are `cu_seqlens[r]:cu_seqlens[r + 1]`. Le
 key positions `p = b * P + j`, where `0 <= j < P`. Index head `h` uses KV head
 `floor(h / gqa_group_size)`, where `gqa_group_size = num_idx_heads / num_kv_heads`.
 
-**Visible keys.** The current implementation scores keys satisfying `0 <= p < L_r` and
-`p <= t`, where `t` is the global packed query-row index. It neither subtracts the
-request's query offset nor adds its cached KV prefix length. `per_query_seq_lens` only
-affects subsequent block selection; it does not change this mask. With cached prefixes or multiple requests, this differs from standard
-causal attention based on request-local positions.
+**Visible keys.** Each request's queries correspond to the last
+`Q_r = cu_seqlens[r + 1] - cu_seqlens[r]` positions of its KV sequence.
+The cached prefix has length `L_r - Q_r`. For packed row `t`, the request-local
+query position is `L_r - Q_r + (t - cu_seqlens[r])`. Only keys from position
+zero through that position (inclusive) contribute to the block scores.
+`per_query_seq_lens` controls subsequent block selection only.
 
 For packed query row `t` and key position `p`, the log2-domain logit is
 
@@ -98,7 +99,7 @@ below list dimensions in their stored order.
 | `q` | `torch.Tensor` | `[total_q, num_idx_heads, head_dim]` | `float16`, `bfloat16` | Required | Index queries. The Triton backend requires an NPU tensor. `num_idx_heads` must be divisible by the number of KV heads (asserted). |
 | `k_cache_bnsd` | `torch.Tensor` | `[num_pages, page_size, num_kv_heads, head_dim]` | Same as `q` | Required | Paged index-key cache. `page_size == block_size_k`; page ids must be valid (caller convention). |
 | `cu_seqlens` | `torch.Tensor` | `[bs + 1]` | `int32` or `int64` | Required | Prefix sums delimiting each request's packed query rows; starts at zero, is non-decreasing, and ends at `total_q` (caller convention). |
-| `seq_lens` | `torch.Tensor` | `[bs]` | `int32` or `int64` | Required | Total KV length per request; determines the block count and the score width. Callers must ensure `bs > 0` and positive KV lengths for requests with queries. |
+| `seq_lens` | `torch.Tensor` | `[bs]` | `int32` or `int64` | Required | Total KV length per request; determines the block count and the score width. Callers must ensure `bs > 0`. If `Q_r > L_r`, both backends raise `ValueError` with the zero-based request index and both lengths. |
 | `req_to_token` | `torch.Tensor` | `[num_reqs, max_context]` | `int32` or `int64` | Required | Maps request token positions to token slots; used only when `qblock_mappings` is `None`. Logical block `b` maps to physical page `req_to_token[req_pool_indices[r], b * block_size_k] // block_size_k`; the table width must cover the block-start columns read. |
 | `req_pool_indices` | `torch.Tensor` | `[bs]` | `int32` or `int64` | Required | Row indices into `req_to_token`; used only when `qblock_mappings` is `None`. |
 | `block_size_q` | `int` | — | — | Required | Positive query grouping size. Non-powers of two are accepted. |
@@ -130,9 +131,10 @@ nonempty-query block selection.
 
 Triton computes block scores; block selection runs separately.
 The fused selection branch uses Triton; the fallback branch uses `torch.topk`.
-`MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP` sets the number of consecutive KV blocks processed
-per step. It defaults to `1`, accepts `1/2/4`, and asserts on other integer values; it does
-not change the operation semantics.
+`MINIMAX_NPU_PREFILL_SCORE_BLOCKS_PER_STEP` sets the maximum number of consecutive KV blocks
+per step. It defaults to `1` and accepts `1`, `2`, or `4`. Other integer values trigger an
+assertion. Triton reduces the number of blocks when a multi-page gather would exceed the
+local buffer budget. This does not change which keys are visible or how blocks are ranked.
 
 The public entry reads device scalars and synchronizes, so it cannot be used directly during
 graph capture. Supplying `qblock_mappings` does not remove all synchronization.

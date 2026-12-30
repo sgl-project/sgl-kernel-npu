@@ -80,8 +80,6 @@ No input tensor, weight or bias is modified. Each backend validates metadata wit
 
 Retains split_qkv_rmsnorm_rope_kernel and its per-KV-head column grid. Q/K normalization and RoPE are FP32; casts occur at output storage. No intermediate activation cast is added. Empty token batches avoid a launch.
 
-The original script under `sgl_kernel_npu.norm` is unchanged. The checks documented here belong to the migrated implementation.
-
 ## torch_native backend
 
 Uses independent PyTorch FP32 RMSNorm and rotary arithmetic. NeoX pairs the two halves; GPT-J pairs adjacent channels and repeats frequencies from the first half of each duplicated-half table. V is cloned, including when normalization is disabled.

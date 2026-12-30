@@ -19,7 +19,7 @@ def kv_compress_epilog_v2(
 ): ...
 ```
 
-默认的 `auto` 选择 `cann_recipes_infer`（bundled CANN 9.2.0 recipes kernel，需已初始化的 CANN 9.2.x SDK，仅 arch35）。
+在 arch35 上，CANN 9.2.x 和 9.3.x 的 `auto` 均选择随包提供的 `cann_recipes_infer` 内核。
 
 ## 功能说明
 
@@ -44,7 +44,7 @@ def kv_compress_epilog_v2(
 
 ## cann_recipes_infer 后端
 
-仅 arch35，要求初始化的 CANN SDK 为 9.2.x；kernel 由 wheel 内捆绑的 cann-recipes-infer vendor 提供（`torch.ops.sgl_cann_recipes_infer.kv_compress_epilog_v2`），缺失时给出明确错误，不回退其他后端。接口校验由该绑定完成；cache 行宽与块步长由 host tiling 校验。
+仅支持 arch35，要求已初始化 CANN 9.2.x 或 9.3.x。内核由 wheel 内捆绑的 cann-recipes-infer vendor 提供（`torch.ops.sgl_cann_recipes_infer.kv_compress_epilog_v2`），缺失时给出明确错误，不回退其他后端。接口校验由该绑定完成；cache 行宽与块步长由 host tiling 校验。
 
 ## torch_native 后端
 
@@ -73,6 +73,6 @@ python3 -m pytest tests/python/operators/mem_cache/test_kv_compress_epilog_v2.py
   --impl auto --impl-ref torch_native --skip-acc-check=false --enable-perf=false -v -s -rs
 ```
 
-该测试只在 CANN 9.2.x + arch35 上执行：版本不匹配时整文件跳过，arch22 上由注册表判定后跳过。
+该测试仅在使用 CANN 9.2.x 或 9.3.x 的 arch35 上执行。版本不匹配时整文件跳过，arch22 上由注册表判定后跳过。
 
 [上游算子仓库](https://gitcode.com/cann/cann-recipes-infer)

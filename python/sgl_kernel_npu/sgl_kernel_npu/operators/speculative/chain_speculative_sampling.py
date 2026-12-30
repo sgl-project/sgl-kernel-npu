@@ -47,6 +47,7 @@ def chain_speculative_sampling(
     threshold_single=1.0,
     threshold_acc=1.0,
     deterministic=True,
+    block_verification=False,
     *,
     impl="auto",
 ):
@@ -78,6 +79,8 @@ def chain_speculative_sampling(
         threshold_single (float): Ignored compatibility threshold. Defaults to 1.0.
         threshold_acc (float): Ignored compatibility threshold. Defaults to 1.0.
         deterministic (bool): Ignored compatibility flag. Defaults to True.
+        block_verification (bool): Use block verification instead of the linear
+            Leviathan/Chen scan. Defaults to False.
         impl (str): "auto", "triton", or "torch_native". Defaults to "auto".
 
     Returns:
@@ -98,4 +101,5 @@ def chain_speculative_sampling(
         threshold_single=threshold_single,
         threshold_acc=threshold_acc,
         deterministic=deterministic,
+        block_verification=block_verification,
     )

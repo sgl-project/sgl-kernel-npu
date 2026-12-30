@@ -2,7 +2,7 @@
 
 ## Hardware support
 
-| Implementation | ARCH22 / A3 | ARCH35 / A5 |
+| Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `auto` | Unsupported | Supported |
 | `cann_ops_transformers_cann920` | Unsupported | Supported |
@@ -18,11 +18,11 @@ def mixed_quant_sparse_flash_mla_metadata(*, impl='auto', **kwargs):
     ...
 ```
 
-`auto` selects the initialized SDK production path: original bindings on CANN 9.1, released bindings on CANN 9.2. Execution failures never trigger another backend.
+`auto` uses the original bindings on CANN 9.1 and the bundled `cann_ops_transformers_cann920` on CANN 9.2.x and 9.3.x. Execution failures propagate to the caller.
 
 ## Description
 
-A5 only; use matching packing and ABI for mixed_quant_sparse_flash_mla. On the CANN 9.1 DSpark path, metadata `impl="auto"` privately selects CPU scheduling paired with `ascendc` compute.
+arch35 only; use matching packing and ABI for mixed_quant_sparse_flash_mla. On the CANN 9.1 DSpark path, metadata `impl="auto"` privately selects CPU scheduling paired with `ascendc` compute.
 
 Prepare scheduling for mixed-quant attention. Explicit sparse visibility is translated to the vendor window convention inside the adapter.
 
@@ -30,7 +30,7 @@ Prepare scheduling for mixed-quant attention. Explicit sparse visibility is tran
 
 | Name | Type | Default | Contract |
 | --- | --- | --- | --- |
-| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native |
+| impl | str | 'auto' | Registered implementation; auto selects the SDK path; never falls back to torch_native. |
 
 ### Keyword arguments
 
@@ -62,7 +62,7 @@ Prepare scheduling for mixed-quant attention. Explicit sparse visibility is tran
 
 ## cann_ops_transformers_cann920
 
-Uses the CANN 9.2 binding and rejects a different initialized SDK. `auto` dispatches by the cached SDK version. A5 KV reader/writer formats are derived from the same version before allocation; each operator requires only its own binding.
+On CANN 9.2.x and 9.3.x, the bundled DSV4 binding returns 1024 int32 entries for the matching mixed-quant sparse MLA kernel.
 
 ## ops_transformers_cann910
 
@@ -75,7 +75,7 @@ original-KV inputs call the repository's CPU scheduler privately. It computes
 metadata on the host and copies the table to NPU. Supply existing CPU int32
 `cu_seqlens_q_cpu` and `seqused_ori_kv_cpu` mirrors. There is no separate `host`
 implementation name in this adapter; use `impl="auto"` for this path.
-On CANN 9.2, `auto` selects `cann_ops_transformers_cann920`.
+On CANN 9.2.x and 9.3.x, `auto` selects `cann_ops_transformers_cann920`.
 
 ## torch_native
 
@@ -94,7 +94,7 @@ kw = dict(cu_seqlens_q=i32([0, 1]), seqused_ori_kv=i32([1]),
           ori_block_table=i32([[0]]), layout_q="TND", layout_kv="PA_BBND",
           ori_mask_mode=4, cmp_mask_mode=3, cmp_ratio=1)
 from sgl_kernel_npu.operators.mem_cache import get_npu_kv_quant_path, kv_compress_epilog
-path = get_npu_kv_quant_path()  # A5 only.
+path = get_npu_kv_quant_path()  # arch35 only.
 cache = torch.empty(1, 128, 1, path.packed_dim(448, 64), device="npu", dtype=torch.uint8)
 kv_compress_epilog(cache, q[:, 0], i32([0]), impl="auto")
 kw.update(quant_mode=1, rope_head_dim=64)

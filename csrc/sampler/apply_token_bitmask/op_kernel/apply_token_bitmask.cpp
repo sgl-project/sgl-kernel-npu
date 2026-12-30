@@ -10,6 +10,7 @@
 
 #include "kernel_operator.h"
 #include "apply_token_bitmask_tiling.h"
+#include <type_traits>
 
 constexpr int32_t BUFFER_NUM = 2;
 constexpr uint32_t BITS_PER_INT32 = 32;
@@ -30,16 +31,10 @@ public:
         this->bitmaskStride = bitmaskStride;
         this->tileLength = tileLength;
         this->dtypeSize = dtypeSize;
-
-        // Evenly distribute rows: first extraCores cores get baseRows+1, rest get baseRows
-        uint32_t blockIdx = AscendC::GetBlockIdx();
-        if (blockIdx < extraCores) {
-            this->startRow = blockIdx * (baseRows + 1);
-            this->localRows = baseRows + 1;
-        } else {
-            this->startRow = extraCores * (baseRows + 1) + (blockIdx - extraCores) * baseRows;
-            this->localRows = baseRows;
-        }
+        this->blockIdx = AscendC::GetBlockIdx();
+        this->blockDim = blockDim;
+        (void)baseRows;
+        (void)extraCores;
 
         logitsGm.SetGlobalBuffer((__gm__ T *)logitsGmAddr);
         outputGm.SetGlobalBuffer((__gm__ T *)outputGmAddr);
@@ -61,20 +56,20 @@ public:
 
     __aicore__ inline void Process()
     {
-        for (uint32_t rowIdx = 0; rowIdx < this->localRows; rowIdx++) {
-            uint32_t batchId = this->startRow + rowIdx;
-            uint32_t numTiles = (this->vocabSize + this->tileLength - 1) / this->tileLength;
+        uint32_t numTiles = (this->vocabSize + this->tileLength - 1) / this->tileLength;
+        uint32_t totalWork = this->numRows * numTiles;
 
-            for (uint32_t tileIdx = 0; tileIdx < numTiles; tileIdx++) {
-                uint32_t offset = tileIdx * this->tileLength;
-                uint32_t curTileLen = this->tileLength;
-                if (offset + curTileLen > this->vocabSize) {
-                    curTileLen = this->vocabSize - offset;
-                }
-                CopyIn(batchId, offset, curTileLen);
-                Compute(curTileLen);
-                CopyOut(batchId, offset, curTileLen);
+        for (uint32_t workIdx = this->blockIdx; workIdx < totalWork; workIdx += this->blockDim) {
+            uint32_t batchId = workIdx / numTiles;
+            uint32_t tileIdx = workIdx % numTiles;
+            uint32_t offset = tileIdx * this->tileLength;
+            uint32_t curTileLen = this->tileLength;
+            if (offset + curTileLen > this->vocabSize) {
+                curTileLen = this->vocabSize - offset;
             }
+            CopyIn(batchId, offset, curTileLen);
+            Compute(curTileLen);
+            CopyOut(batchId, offset, curTileLen);
         }
     }
 
@@ -100,22 +95,23 @@ private:
         AscendC::LocalTensor<int32_t> bitmaskLocal = inQueueBitmask.DeQue<int32_t>();
         AscendC::LocalTensor<T> outLocal = outQueueLogits.AllocTensor<T>();
 
-        // Copy logits to output
-        AscendC::DataCopy(outLocal, logitsLocal, curTileLen);
-
-        // Apply bitmask: process one int32 (32 bits) at a time
-        // If bit is 0, set output to -inf
-        T negInf = static_cast<T>(-1.0f / 0.0f);
-        for (uint32_t intIdx = 0; intIdx < (curTileLen + BITS_PER_INT32 - 1) / BITS_PER_INT32; intIdx++) {
-            int32_t packed = bitmaskLocal.GetValue(intIdx);
-            if (packed == -1) continue;  // All bits are 1, no masking needed
-            for (uint32_t bitIdx = 0; bitIdx < BITS_PER_INT32; bitIdx++) {
-                uint32_t i = intIdx * BITS_PER_INT32 + bitIdx;
-                if (i >= curTileLen) break;
-                if (((packed >> static_cast<int32_t>(bitIdx)) & 1) == 0) {
-                    outLocal.SetValue(i, negInf);
-                }
-            }
+        // Vectorized bitmask selection: bit 1 keeps logits, bit 0 writes -inf.
+        // On little-endian Ascend, int32 bitmask has the exact same bit order as uint8 selMask.
+        auto maskU8 = bitmaskLocal.ReinterpretCast<uint8_t>();
+        if constexpr (std::is_same_v<T, bfloat16_t>) {
+            union {
+                uint16_t u16;
+                half f16;
+            } negInfBits;
+            negInfBits.u16 = 0xFF80u;  // -inf in bfloat16
+            auto logitsAsHalf = logitsLocal.template ReinterpretCast<half>();
+            auto outAsHalf = outLocal.template ReinterpretCast<half>();
+            AscendC::Select(outAsHalf, maskU8, logitsAsHalf, negInfBits.f16, AscendC::SELMODE::VSEL_TENSOR_SCALAR_MODE,
+                            curTileLen);
+        } else {
+            T negInf = static_cast<T>(-1.0f / 0.0f);
+            AscendC::Select(outLocal, maskU8, logitsLocal, negInf, AscendC::SELMODE::VSEL_TENSOR_SCALAR_MODE,
+                            curTileLen);
         }
 
         outQueueLogits.EnQue(outLocal);
@@ -151,8 +147,8 @@ private:
     uint32_t bitmaskStride;
     uint32_t tileLength;
     uint32_t dtypeSize;
-    uint32_t startRow;
-    uint32_t localRows;
+    uint32_t blockIdx;
+    uint32_t blockDim;
 };
 
 extern "C" __global__ __aicore__ void sgl_apply_token_bit_mask(GM_ADDR logits, GM_ADDR bitmask, GM_ADDR logitsRef,

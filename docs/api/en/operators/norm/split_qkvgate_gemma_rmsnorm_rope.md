@@ -77,8 +77,6 @@ No input tensor, weight or bias is modified. Each backend validates metadata wit
 
 Retains split_qkvgate_gemma_rmsnorm_rope_kernel. head_dim must be a power of two, as in the original wrapper. Each column handles one KV head and its associated Q/gate group. The required model cases use partial RoPE with D=256 and R=64. Empty token batches avoid a launch.
 
-The original script under `sgl_kernel_npu.norm` is unchanged. The checks documented here belong to the migrated implementation.
-
 ## torch_native backend
 
 Reshapes Q/gate to [N,Hq,2,D], then uses unbind to obtain the two independent head streams. FP32 normalization adds 1 to the raw weight exactly once. FP32 NeoX rotation preserves the non-rotary tail; V/gate are cloned into contiguous outputs.

@@ -32,7 +32,7 @@ The denominator does not take absolute values or add epsilon. This operation can
 
 | Parameter | Type | Shape | Dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- | --- |
-| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`, `torch.float16`, `torch.bfloat16` | Required | `H > 0`. Triton requires a contiguous NPU tensor and a power-of-two `H`. |
+| `input` | `torch.Tensor` | `[B, H]` | `torch.float32`, `torch.float16`, `torch.bfloat16` | Required | `H > 0`. Triton requires a contiguous NPU tensor. |
 | `impl` | `str` | — | — | `"auto"` | Keyword-only; accepts `"auto"`, `"triton"` or `"torch_native"`. |
 
 | Return value | Type | Shape | Dtype | Description |
@@ -43,8 +43,9 @@ The public entry point adds neither input validation nor contiguous copies. Trit
 
 ## triton backend
 
-- Uses `l1_norm_kernel` to sum and normalize each row, writing FP32 output.
-- Uses `tl.arange(0, H)`, requiring a power-of-two width.
+- Each program loads up to 8 rows at their original width, normalizes each row, and writes the results contiguously. Wider rows reduce the number of rows per program.
+- Row sums and division use FP32. The final tile masks out missing rows. Empty inputs return without launching a kernel.
+- Tests include routing widths of 10 and 13 to cover non-power-of-two expert counts.
 
 ## torch_native backend
 

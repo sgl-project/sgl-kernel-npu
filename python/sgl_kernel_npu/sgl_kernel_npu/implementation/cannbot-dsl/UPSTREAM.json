@@ -2,21 +2,21 @@
   "repository": "https://gitcode.com/cann/cannbot-dsl.git",
   "commit": "71ee7fdffa34c3e8a153fa55a0c970bb2d3a3231",
   "license": "CANN Open Software License Agreement Version 2.0",
-  "dsl_version": "0.8.0",
-  "target_cann_version": "9.2.0",
+  "dsl_version": "0.8.0-0.8.5",
+  "target_cann_version": "9.2.0, 9.3.0",
   "target_arch": "3510",
   "device_validation": "NOT_RUN",
   "files": [
     {
       "path": "samples/attention/indexer_prologue_k/indexer_prologue_k.py",
       "file": "indexer/indexer_prologue_k.py",
-      "sha256": "97b6a18b2b4c58f7754549912445424e175b18a6b742142cbcf7a8e4c2736eed",
+      "sha256": "759c44b43a2a4c94e8212ca25115310128442becf0fe761ffa9999ac1de26a07",
       "upstream_sha256": "132b87236afd8efcea3b0263a2a68e391e100a53ff32d2eddd255b99374a38b5"
     },
     {
       "path": "samples/attention/mixed_quant_sparse_flash_mla/mixed_quant_sparse_flash_mla.py",
       "file": "attention/mixed_quant_sparse_flash_mla.py",
-      "sha256": "222f0c5538f54aae96173929c63a3a8df8bfabb49cedc0fa5934680c4ca59427",
+      "sha256": "3090bca1029c8f3c1972a42411b3ec979a025752e0960f8a0666d7604ff99e42",
       "upstream_sha256": "75a84000763785e5db4211204357f33a46e2b19206a7dc72fdae9c6008cab43c"
     },
     {
@@ -28,7 +28,7 @@
     {
       "path": "samples/attention/quant_lightning_indexer/quant_lightning_indexer.py",
       "file": "indexer/quant_lightning_indexer.py",
-      "sha256": "9f521cb2671de55306c9dba29676f40bf268c44c663617f9152697715ea098c7",
+      "sha256": "dd644c5b48ae72a2f51190d8055b875db4f72cccba1105c82dba8c88f07190c0",
       "upstream_sha256": "e2dd446eabc64b051f2568aaf114eb91dc93bb807a5a60efd2b0df9a7faaecae"
     },
     {
@@ -40,7 +40,7 @@
     {
       "path": "samples/attention/quant_sparse_lightning_indexer/quant_sparse_lightning_indexer.py",
       "file": "indexer/quant_sparse_lightning_indexer.py",
-      "sha256": "7e81651f6290a91f4185b22af4a560c0e83bc15dcb87be963d7b5237614bece4",
+      "sha256": "54da47c117a92579c002e09e3a7c5e5e3d92918aa84d209a9f93662625516fd7",
       "upstream_sha256": "b4795059c3c016180431928e3ae0a9ae2cacbd7346145dc6fc26abc62ac13568"
     },
     {
@@ -67,6 +67,15 @@
         "indexer/quant_sparse_lightning_indexer_metadata.py"
       ],
       "description": "Align attention/indexer domains and apply repository formatting and local spelling annotations; executable AST is unchanged apart from import ordering."
+    },
+    {
+      "files": [
+        "attention/mixed_quant_sparse_flash_mla.py",
+        "indexer/indexer_prologue_k.py",
+        "indexer/quant_lightning_indexer.py",
+        "indexer/quant_sparse_lightning_indexer.py"
+      ],
+      "description": "Add capability-based compatibility for CANNBot-DSL 0.8.5 (CANN 9.3.0) while preserving <0.8.5 (CANN 9.2.0) support."
     }
   ]
 }

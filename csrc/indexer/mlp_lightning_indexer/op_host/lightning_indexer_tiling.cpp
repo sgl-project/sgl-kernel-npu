@@ -111,7 +111,8 @@ ge::graphStatus LIInfoParser::GetNpuInfo()
 
     socVersion_ = ascendcPlatform.GetSocVersion();
     if ((socVersion_ != platform_ascendc::SocVersion::ASCEND910B) &&
-        (socVersion_ != platform_ascendc::SocVersion::ASCEND910_93)) {
+        (socVersion_ != platform_ascendc::SocVersion::ASCEND910_93) &&
+        (socVersion_ != platform_ascendc::SocVersion::ASCEND950)) {
         OPS_LOG_E(opName_, "SOC Version[%d] is not support.", (int32_t)socVersion_);
         return GRAPH_FAILED;
     }
@@ -295,6 +296,10 @@ ge::graphStatus LIInfoParser::GetQueryKeyAndOutLayout()
     if (it != layoutMap.end()) {
         qLayout_ = it->second;
     }
+
+    // The kernel reads B+1 prefix boundaries, but BSND supplies only B lengths.
+    OPS_ERR_IF(socVersion_ == platform_ascendc::SocVersion::ASCEND950 && qLayout_ != DataLayout::TND,
+               OPS_LOG_E(opName_, "Ascend 950 requires layout_query=TND."), return ge::GRAPH_FAILED);
 
     std::string layoutKey(opParamInfo_.layOutKey);
     auto itKey = layoutMap.find(layoutKey);

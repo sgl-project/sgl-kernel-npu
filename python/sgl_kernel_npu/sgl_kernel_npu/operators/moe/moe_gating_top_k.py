@@ -35,14 +35,12 @@ def _filter_moe_gating_kwargs(op, kwargs, *, defaults):
 def _auto(x, k, **kwargs):
     cann_version = detect_cann_version()
     if cann_version.startswith("9.1."):
-        backend = "cann_recipes_infer_cann910"
-    elif cann_version.startswith("9.2."):
-        backend = "cann_ops_transformers_cann920"
-    else:
-        raise RuntimeError(
-            f"Unsupported CANN release {cann_version}; expected CANN 9.1.x or 9.2.x"
-        )
-    return get_impl_by_name("moe.moe_gating_top_k", backend)(x, k, **kwargs)
+        return _cann_9_1(x, k, **kwargs)
+    if cann_version.startswith(("9.2.", "9.3.")):
+        return _torch_npu(x, k, **kwargs)
+    raise RuntimeError(
+        f"Unsupported CANN release {cann_version}; expected CANN 9.1.x, 9.2.x, or 9.3.x"
+    )
 
 
 @register_impl("moe.moe_gating_top_k", "cann_ops_transformers_cann920")
@@ -63,9 +61,9 @@ def _torch_npu(
     eps=1e-20,
 ):
     cann_version = detect_cann_version()
-    if not cann_version.startswith("9.2."):
+    if not cann_version.startswith(("9.2.", "9.3.")):
         raise RuntimeError(
-            f"This implementation requires CANN 9.2.x, got {cann_version}"
+            f"This implementation requires CANN 9.2.x or 9.3.x, got {cann_version}"
         )
     try:
         op = torch.ops.npu.npu_moe_gating_top_k

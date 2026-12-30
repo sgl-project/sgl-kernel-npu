@@ -24,6 +24,11 @@ CASES = {
     "empty": ((0,), (0,), 16, 1, 1, 128, 16),
     "kv-tail": ((129,), (257,), 16, 1, 1, 128, 8),
     "tie": ((37,), (300,), 16, 1, 1, 16, 4),
+    "short": ((37,), (37,), 16, 1, 1, 16, 4),
+    # MiniMax M3.1 Flash: 768 of 946 tokens cached. Append a synthetic fresh request.
+    "prefix-packed": ((178, 129), (946, 129), 16, 1, 1, 128, 16),
+    # A single query sees one cached key and its own key.
+    "cached-pair": ((1,), (2,), 16, 1, 1, 128, 1),
 }
 
 
@@ -58,6 +63,17 @@ def generate_test_data(case, dtype=None, mode="encoded", topk=None):
         q.zero_()
     elif mode != "random":
         raise ValueError(f"unknown mode: {mode}")
+
+    if case == "prefix-packed":
+        # Mark the cached prefix and just the first key of the fresh request.
+        v.zero_()
+        v[: (seq_lens[0] - q_lens[0]) // page] = 1
+        v[blocks, 0] = 1
+    elif case == "cached-pair":
+        # With logits (0, -1), these values nearly cancel: 32 - 87 / e.
+        # This makes the output sensitive to rounding the softmax weights.
+        v[0, 0] = 32
+        v[0, 1] = -87
 
     req_to_token = torch.zeros(requests, blocks * page, dtype=torch.int32)
     # Nonidentity page mapping catches accidental use of logical page ids.
@@ -144,6 +160,8 @@ def test_fallback_without_per_query_seq_lens(topk):
     inputs = generate_test_data("tail", topk=topk)
     inputs.pop("per_query_seq_lens")
     executor = check_accuracy(flash_prefill_bnsd_indexer, kwargs=inputs)
+    if not executor.accuracy_checked:
+        return
     result = executor()
     assert result[1].shape == (1, 37, topk)
 
@@ -161,26 +179,77 @@ def test_prebuilt_qblock_mappings_match_built_in():
         flash_prefill_bnsd_indexer,
         kwargs={**inputs, "qblock_mappings": build_qblock_mappings(inputs)},
     )
-    built_in = flash_prefill_bnsd_indexer(**inputs, impl=executor.impl)
-    assert_accuracy(executor(), built_in)
+    if executor.accuracy_checked:
+        built_in = flash_prefill_bnsd_indexer(**inputs, impl=executor.impl)
+        assert_accuracy(executor(), built_in)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("score_type", ["max", "lse"])
+def test_cached_and_fresh_attention(score_type):
+    from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
+
+    # Zero logits give a uniform distribution over the request's visible keys.
+    inputs = generate_test_data("prefix-packed", mode="tie")
+    inputs["qblock_mappings"] = build_qblock_mappings(inputs)
+    inputs["score_type"] = score_type
+    executor = check_accuracy(flash_prefill_bnsd_indexer, kwargs=inputs)
+    if executor.accuracy_checked:
+        output = executor()[0]
+        # The first request sees the cached ones. The next request starts over
+        # with only its own first key, regardless of its packed offset.
+        for row, expected in ((177, 768 / 946), (178, 1.0), (306, 1 / 129)):
+            torch.testing.assert_close(
+                output[row], torch.full_like(output[row], expected)
+            )
+    check_performance(executor, enable_perf=False)
+
+
+@pytest.mark.extra_checks
+def test_lse_attention_with_one_cached_key():
+    """Changing the block ranking rule must preserve the attention output."""
+    from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
+
+    # The encoded first page has logits 0 and -1 at unit scale.
+    inputs = generate_test_data("cached-pair", dtype=torch.float16)
+    inputs["sm_scale"] = 1.0
+    executor = check_accuracy(
+        flash_prefill_bnsd_indexer, kwargs={**inputs, "score_type": "lse"}
+    )
+    if executor.accuracy_checked:
+        max_out, _ = flash_prefill_bnsd_indexer(**inputs, impl=executor.impl)
+        assert_accuracy(executor()[0], max_out, path="idx_o")
+    check_performance(executor, enable_perf=False)
 
 
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(
-    "mode,local_len,expected",
+    "case,mode,expected",
     [
-        ("tie", 300, [0, 1, 2, -1, 18]),  # Ties and unfilled slots.
-        ("encoded", 300, [2, 1, 0, -1, 18]),  # Append distant local block.
-        ("encoded", 37, [2, 1, 0, -1, -1]),  # Local already selected.
+        pytest.param("tie", "tie", [0, 1, 2, 3, 18], id="tie-append-local"),
+        pytest.param("tie", "encoded", [18, 17, 16, 15, -1], id="local-selected"),
+        pytest.param("short", "encoded", [2, 1, 0, -1, -1], id="unfilled-slots"),
     ],
 )
-def test_topk_contract(mode, local_len, expected):
+def test_topk_contract(case, mode, expected):
     from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
 
-    inputs = generate_test_data("tie", mode=mode)
-    inputs["per_query_seq_lens"][-1] = local_len
+    inputs = generate_test_data(case, mode=mode)
     executor = check_accuracy(flash_prefill_bnsd_indexer, kwargs=inputs)
-    assert executor()[1][0, 36].tolist() == expected
+    if executor.accuracy_checked:
+        assert executor()[1][0, -1].tolist() == expected
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("impl", ["triton", "torch_native"])
+def test_query_longer_than_kv(impl):
+    from sgl_kernel_npu.operators.indexer import flash_prefill_bnsd_indexer
+
+    inputs = generate_test_data("packed")
+    inputs["qblock_mappings"] = build_qblock_mappings(inputs)
+    inputs["seq_lens"][2] = 128
+    with pytest.raises(ValueError, match=r"request 2.*q_len=129.*seq_len=128"):
+        flash_prefill_bnsd_indexer(**inputs, impl=impl)
 
 
 @pytest.mark.extra_checks

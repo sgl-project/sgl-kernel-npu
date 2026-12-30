@@ -1,0 +1,29 @@
+name: Publish one cache entry and confirm its exact key
+description: Check that GitHub can locate the entry after a save without downloading it again.
+inputs:
+  key:
+    description: Exact immutable key
+    required: true
+  path:
+    description: Workspace-relative path used by both producer and consumer
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        key: ${{ inputs.key }}
+        path: ${{ inputs.path }}
+    - id: remote
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        key: ${{ inputs.key }}
+        path: ${{ inputs.path }}
+        lookup-only: true
+    - if: steps.remote.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        EXACT_KEY: ${{ inputs.key }}
+      run: |
+        echo "::error::GitHub cache did not confirm the exact key $EXACT_KEY. Check the save logs and cache quota."
+        exit 1
