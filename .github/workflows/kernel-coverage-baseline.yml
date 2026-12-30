@@ -241,7 +241,9 @@ jobs:
           PY
       - name: Build test case map
         # Pinned to a personal fork commit (EdwardXuy/precision-test) so the upstream tag cannot drift.
-        uses: EdwardXuy/precision-test@0bc0b0d0c3add07edb52312fa946e2d96b499268
+        # The pin includes the review fixes: torch_adapter*.cpp registration points, file-level
+        # fallback for files without function-body coverage, and per-path uncovered reporting.
+        uses: EdwardXuy/precision-test@e4e06bda7d448d4bf46c1efcfb6569207db14599
         with:
           repo: sglang-kernel
           build-map: true
