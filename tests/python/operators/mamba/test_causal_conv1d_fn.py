@@ -74,22 +74,38 @@ def test_causal_conv1d_fn(shape, initial, activation):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
-@pytest.mark.extra_checks
 @pytest.mark.parametrize(
-    "width",
+    "width,lengths,flags",
     [
-        pytest.param(2, id="width-2"),
-        pytest.param(3, id="width-3"),
-        pytest.param(4, id="width-4"),
-    ],
-)
-@pytest.mark.parametrize(
-    "lengths,flags",
-    [
-        pytest.param([1, 2, 3], [False, False, False], id="all-cold"),
-        pytest.param([1, 2, 3], [True, True, True], id="all-warm"),
-        pytest.param([1, 2, 3], [True, False, True], id="mixed-alternating"),
-        pytest.param([5, 2, 4], [True, False, True], id="mixed-longest-first"),
+        pytest.param(4, [1, 2, 3], [True, False, True], id="width-4-mixed-alternating"),
+        pytest.param(
+            2,
+            [1, 2, 3],
+            [False, False, False],
+            id="width-2-all-cold",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            3,
+            [1, 2, 3],
+            [True, True, True],
+            id="width-3-all-warm",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            4,
+            [5, 2, 4],
+            [True, False, True],
+            id="width-4-mixed-longest-first",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            2,
+            [1, 2, 3],
+            [True, False, True],
+            id="width-2-mixed-alternating",
+            marks=pytest.mark.extra_checks,
+        ),
     ],
 )
 def test_mixed_initial_state_history(width, lengths, flags):

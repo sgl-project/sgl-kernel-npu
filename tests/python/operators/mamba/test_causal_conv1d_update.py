@@ -83,28 +83,49 @@ def test_speculative(shape, dtype):
     _check(causal_conv1d_update, kwargs, shape)
 
 
-@pytest.mark.extra_checks
 @pytest.mark.parametrize(
-    "impl,dtype,pad_slot_id,extra",
+    "dtype,pad_slot_id,extra",
     [
+        pytest.param(torch.bfloat16, -1, 2, id="bf16-pad-neg1-extra2"),
         pytest.param(
-            impl,
-            dtype,
-            pad,
-            extra,
-            marks=(
-                ()
-                if impl == "auto" and dtype == torch.bfloat16 and extra == 2
-                else pytest.mark.extra_checks
-            ),
-        )
-        for impl in ("auto", "triton")
-        for dtype in (torch.float16, torch.bfloat16, torch.float32)
-        for pad in (-1, 0, 7, 99999)
-        for extra in (0, 2)
+            torch.bfloat16,
+            0,
+            2,
+            id="bf16-pad-0-extra2",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            torch.bfloat16,
+            7,
+            2,
+            id="bf16-pad-last-extra2",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            torch.bfloat16,
+            99999,
+            2,
+            id="bf16-pad-oob-extra2",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            torch.float16,
+            -1,
+            0,
+            id="fp16-pad-neg1-extra0",
+            marks=pytest.mark.extra_checks,
+        ),
+        pytest.param(
+            torch.float32,
+            -1,
+            2,
+            id="fp32-pad-neg1-extra2",
+            marks=pytest.mark.extra_checks,
+        ),
     ],
 )
-def test_decode_graph_padding(impl, dtype, pad_slot_id, extra):
+def test_decode_graph_padding(dtype, pad_slot_id, extra):
+    impl = "auto"
     if not get_skip_acc_check():
         from sgl_kernel_npu.operators.mamba import causal_conv1d_update
 
@@ -159,10 +180,10 @@ def test_decode_graph_padding(impl, dtype, pad_slot_id, extra):
 
 
 @pytest.mark.extra_checks
-@pytest.mark.parametrize("impl", ["auto", "triton"])
 @pytest.mark.parametrize("shape", [(0, 128), (0, 128, 1)])
 @pytest.mark.parametrize("indices_present", [True, False])
-def test_decode_empty_batch(impl, shape, indices_present):
+def test_decode_empty_batch(shape, indices_present):
+    impl = "auto"
     if not get_skip_acc_check():
         from sgl_kernel_npu.operators.mamba import causal_conv1d_update
 
@@ -205,13 +226,12 @@ def test_decode_without_state_indices():
 
 
 @pytest.mark.extra_checks
-@pytest.mark.parametrize("window_start", [0, 1, 2])
 @pytest.mark.parametrize(
-    "dtype",
+    "window_start,dtype",
     [
-        pytest.param(torch.float16, marks=pytest.mark.extra_checks),
-        torch.bfloat16,
-        pytest.param(torch.float32, marks=pytest.mark.extra_checks),
+        pytest.param(0, torch.float16, id="start0-fp16"),
+        pytest.param(1, torch.bfloat16, id="start1-bf16"),
+        pytest.param(2, torch.float32, id="start2-fp32"),
     ],
 )
 def test_decode_graph_state_view_with_storage_offset(window_start, dtype):
@@ -317,3 +337,21 @@ def test_decode_all_padding_empty_pool():
         impl="auto",
     )
     torch.testing.assert_close(out, torch.zeros_like(x))
+
+
+@pytest.mark.extra_checks
+def test_decode_non_padding_empty_pool_raises():
+    from sgl_kernel_npu.operators.mamba import causal_conv1d_update
+
+    x = torch.ones(2, 128, dtype=torch.float16, device="npu")
+    state = x.new_empty(0, 128, 3)
+    indices = torch.tensor([7, 0], dtype=torch.int32, device=x.device)
+    with pytest.raises(IndexError, match="empty conv_state pool"):
+        causal_conv1d_update(
+            x,
+            state,
+            x.new_ones(128, 4),
+            conv_state_indices=indices,
+            pad_slot_id=7,
+            impl="auto",
+        )

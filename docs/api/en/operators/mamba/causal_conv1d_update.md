@@ -49,7 +49,7 @@ All tensors must be on the same NPU device.
 | `bias` | Tensor or None | `None` | Optional [channels] convolution bias. |
 | `activation` | str, bool or None | `None` | Use `'silu'`, `'swish'`, or `True` for SiLU, or `None` or `False` to disable it. |
 | `cache_seqlens` | Tensor or None | `None` | Reserved [batch] metadata; this path does not implement circular-cache indexing. |
-| `conv_state_indices` | Tensor or None | `None` | Integer [batch] state slot mapping; ordinary decode with `auto`/`triton` uses the first B slots when None. |
+| `conv_state_indices` | Tensor or None | `None` | int32 or int64 [batch] state slot mapping (ordinary decode with `auto`/`triton` raises `TypeError` for other dtypes). When None, ordinary decode with `auto`/`triton` uses the first B slots; explicit `torch_native` does not support None. |
 | `num_accepted_tokens` | Tensor or None | `None` | Integer [batch]; speculative history starts at accepted_count-1. |
 | `intermediate_conv_window` | Tensor or None | `None` | Writable [pool,steps,channels,width-1] per-step history. |
 | `pad_slot_id` | int or None | `-1` | Padding sentinel; ordinary decode with `auto`/`triton` skips state updates for matching explicit indices. None disables masking. |
@@ -70,7 +70,7 @@ All tensors must be on the same NPU device.
 ## torch_native backend
 
 - For ordinary decode, concatenates history and new input, applies grouped conv1d in FP32, and converts to the input dtype before optional SiLU.
-- Ordinary decode indexes directly: it does not mask `pad_slot_id`, and an index of `-1` selects the last slot. The `auto`/`triton` default mapping does not apply to this backend.
+- Ordinary decode requires explicit indices (does not support `None`) and indexes directly: it does not mask `pad_slot_id`, and an index of `-1` selects the last slot.
 - The multi-token path selects history from the accepted position and updates output, state, and optional intermediate windows step by step with PyTorch.
 
 ## Example

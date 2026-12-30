@@ -29,7 +29,11 @@ def causal_conv1d_update_decode(
         raise TypeError("conv_state_indices must have dtype int32 or int64")
     # Only padding can reference an empty pool. Avoid redirecting it to slot 0.
     if pad_slot_id is not None and conv_state.shape[0] == 0:
-        return torch.zeros_like(x)
+        if bool(torch.all(conv_state_indices == pad_slot_id)):
+            return torch.zeros_like(x)
+        raise IndexError(
+            "conv_state_indices contains non-padding entries for an empty conv_state pool"
+        )
 
     indices = conv_state_indices.to(torch.int64)
     valid = None
