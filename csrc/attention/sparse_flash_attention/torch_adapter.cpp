@@ -132,6 +132,16 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> sparse_flash_attention_impl(
     c10::string_view layout_query, c10::string_view layout_kv, int64_t sparse_mode, int64_t pre_tokens,
     int64_t next_tokens, int64_t attention_mode, bool return_softmax_lse, bool packedKv)
 {
+    const bool packedBf16 = key.scalar_type() == at::kBFloat16 && key.dim() == kBsndDimensions &&
+                            key.size(3) == kSfaPackedKvDequantizedDim && layout_kv == "PA_BSND";
+    if (packedBf16) {
+        // The AIV gathers complete rows from key. Never materialize a second copy of the page pool.
+        TORCH_CHECK(key.is_contiguous() && value.is_contiguous() && key.sizes() == value.sizes() &&
+                        key.data_ptr() == value.data_ptr(),
+                    "Packed BF16 key and value must refer to the same contiguous [pages, page_size, 1, 576] cache");
+        TORCH_CHECK(query_rope.has_value() && !key_rope.has_value(),
+                    "Packed BF16 KV requires query_rope and no key_rope");
+    }
     const auto query_input = query.contiguous();
     const auto key_input = key.contiguous();
     const auto value_input = packedKv ? key_input : value.contiguous();

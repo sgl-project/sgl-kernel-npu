@@ -135,58 +135,26 @@ __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_AD
 #endif
 }
 
-extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
+template <int FLASH_DECODE, int PAGE_ATTENTION, int LAYOUT_T, int KV_LAYOUT_T, int TEMPLATE_MODE, int IS_SPLIT_G>
+__global__ __aicore__ void sgl_sparse_flash_attention(
     GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR sparseIndices, GM_ADDR blocktable, GM_ADDR actualSeqLengthsQuery,
     GM_ADDR actualSeqLengthsKV, GM_ADDR queryRope, GM_ADDR keyRope, GM_ADDR attentionOut, GM_ADDR softmaxMax,
     GM_ADDR softmaxSum, GM_ADDR workspace, GM_ADDR tiling)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    // Register the tiling struct so the framework records its size, then read
-    // the dispatch key through the standard macro. The kernels keep receiving
-    // the original tiling GM address, so the computation is unchanged.
     REGISTER_TILING_DEFAULT(SparseFlashAttentionTilingDataMla);
-    GET_TILING_DATA(tilingData, tiling);
-    const uint32_t dispatch_key = tilingData.baseParams.dispatchKey & 0xffffU;
-    const bool isBf16 = (tilingData.baseParams.dispatchKey & (1U << 16)) != 0;
 
-#define SFA_RUN(page, layout, kvLayout, mode, split, dtype)                                                          \
-    RunSparseFlashAttention<0, page, layout, kvLayout, mode, split, dtype>(                                          \
-        query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope, keyRope, \
-        attentionOut, softmaxMax, softmaxSum, workspace, tiling)
-#define SFA_CASE(base, page, layout, kvLayout)                \
-    case (base):                                              \
-    case (base) + (1U << 10):                                 \
-    case (base) + (1U << 14):                                 \
-    case (base) + (1U << 10) + (1U << 14):                    \
-        if (isBf16) {                                         \
-            if (dispatch_key == (base))                       \
-                SFA_RUN(page, layout, kvLayout, 0, 0, true);  \
-            else if (dispatch_key == (base) + (1U << 10))     \
-                SFA_RUN(page, layout, kvLayout, 1, 0, true);  \
-            else if (dispatch_key == (base) + (1U << 14))     \
-                SFA_RUN(page, layout, kvLayout, 0, 1, true);  \
-            else                                              \
-                SFA_RUN(page, layout, kvLayout, 1, 1, true);  \
-        } else {                                              \
-            if (dispatch_key == (base))                       \
-                SFA_RUN(page, layout, kvLayout, 0, 0, false); \
-            else if (dispatch_key == (base) + (1U << 10))     \
-                SFA_RUN(page, layout, kvLayout, 1, 0, false); \
-            else if (dispatch_key == (base) + (1U << 14))     \
-                SFA_RUN(page, layout, kvLayout, 0, 1, false); \
-            else                                              \
-                SFA_RUN(page, layout, kvLayout, 1, 1, false); \
-        }                                                     \
-        break
-
-    switch (dispatch_key) {
-        SFA_CASE(0U, 0, SFA_LAYOUT_BSND, SFA_LAYOUT_BSND);
-        SFA_CASE(130U, 1, SFA_LAYOUT_BSND, SFA_LAYOUT_PA_BSND);
-        SFA_CASE(68U, 0, SFA_LAYOUT_TND, SFA_LAYOUT_TND);
-        SFA_CASE(134U, 1, SFA_LAYOUT_TND, SFA_LAYOUT_PA_BSND);
-        default:
-            break;
+    // Quantized KV uses a BF16 query even when the cache element type is a byte.
+    constexpr bool isBf16 = std::is_same_v<DTYPE_QUERY, bfloat16_t>;
+    constexpr bool packed = TEMPLATE_MODE == SFA_MODE_PACKED_SMALL_G || TEMPLATE_MODE == SFA_MODE_PACKED_LARGE_G;
+#if (__CCE_AICORE__ == 310)
+    constexpr bool supportsPacked = std::is_same_v<DTYPE_KEY, bfloat16_t>;
+#else
+    constexpr bool supportsPacked = false;
+#endif
+    if constexpr (!packed || supportsPacked) {
+        RunSparseFlashAttention<FLASH_DECODE, PAGE_ATTENTION, LAYOUT_T, KV_LAYOUT_T, TEMPLATE_MODE, IS_SPLIT_G, isBf16>(
+            query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope, keyRope,
+            attentionOut, softmaxMax, softmaxSum, workspace, tiling);
     }
-#undef SFA_CASE
-#undef SFA_RUN
 }

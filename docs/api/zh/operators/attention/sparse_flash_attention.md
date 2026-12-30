@@ -60,7 +60,19 @@ attn_out  = softmax(logits) @ v[positions]
 lse       = logmax(logits) + log(sum(exp(logits - logmax(logits))))
 ```
 
-索引中的 `-1` 表示填充，遇到即停止选择；超出有效 KV 长度的位置会被忽略。
+有效索引放在前面，末尾用 `-1` 填充。调用方需要保证索引在可见 KV 范围内。
+
+### Ascend 950 BF16 合存
+
+使用 `impl="ascendc"` 或 `"auto"`，Query 采用 TND 布局，支持 8、16、32、64 个头。
+单独传入 64 维的 `query_rope`。指定 `layout_kv="PA_BSND"`，让 key 和 value
+指向同一块连续的 BF16 缓存 `[页数, 每页 Token 数, 1, 576]`，传入 `key_rope=None`。
+每页支持 16 到 1024 个 Token，页大小须为 16 的倍数。每行的前 512 维是
+Latent，后 64 维是 RoPE。输出只对 Latent 加权，末维为 512。
+
+使用 `sparse_block_size=1` 和 `attention_mode=2`。本地只选中部分 Token 或没有选中
+任何 Token 时，用 `sparse_mode=0`，有效索引放在前面，末尾用 `-1` 补齐。
+模式 3 应按因果可见长度与索引容量的较小值提供足量有效索引。
 
 ## 参数与返回值
 
@@ -72,15 +84,15 @@ AscendC Kernel 仅支持 `D = 512`、`D_rope = 64`、`N2 = 1`，且 `N1` 取值
 | 参数 | 形状 | 类型/默认值 | 说明 |
 | --- | --- | --- | --- |
 | `query` | `[T, N1, D]` 或 `[B, S1, N1, D]` | FP16 / BF16 | TND 或 BSND query。 |
-| `key` | `[Bn, Bs, N2, D]`、`[T, N2, D]` 或 `[B, S, N2, D]` | 同 `query` | 分页、TND 或 BSND KV。 |
-| `value` | 同 `key` | 同 `query` | KV value。 |
+| `key` | `[Bn, Bs, N2, D]`、`[T, N2, D]` 或 `[B, S, N2, D]` | 同 `query` | BF16 分页合存时形状为 `[Bn, Bs, 1, 576]`。 |
+| `value` | 同 `key` | 同 `query` | BF16 合存时与 `key` 共用同一块缓存。 |
 | `sparse_indices` | `[T, N2, K]` 或 `[B, S1, N2, K]` | INT32 | 选中的 KV 分块索引，`-1` 填充。 |
 | `scale_value` | — | float | softmax 缩放系数。 |
 | `block_table` | `[B, maxBlocks]` | INT32 / `None` | `PA_BSND` 必填，其余布局必须为 `None`。 |
 | `actual_seq_lengths_query` | `[B]` | INT32 / `None` | TND query 前缀和，`TND` 必填。 |
 | `actual_seq_lengths_kv` | `[B]` | INT32 / `None` | 有效 KV 长度（TND KV 为前缀和）。 |
 | `query_rope` | `[T, N1, D_rope]` 或 `[B, S1, N1, D_rope]` | 同 `query` | `attention_mode=2` 必填。 |
-| `key_rope` | `[Bn, Bs, N2, D_rope]`、`[T, N2, D_rope]` 或 `[B, S, N2, D_rope]` | 同 `query` | `attention_mode=2` 必填。 |
+| `key_rope` | `[Bn, Bs, N2, D_rope]`、`[T, N2, D_rope]` 或 `[B, S, N2, D_rope]` | 同 `query` | 分存 MLA 必填，BF16 合存时省略。 |
 | `sparse_block_size` | — | int / `1` | 每个索引对应的 KV 位置数。 |
 | `layout_query` | — | `"BSND"` | `BSND` 或 `TND`。 |
 | `layout_kv` | — | `"BSND"` | `BSND`、`TND` 或 `PA_BSND`。 |

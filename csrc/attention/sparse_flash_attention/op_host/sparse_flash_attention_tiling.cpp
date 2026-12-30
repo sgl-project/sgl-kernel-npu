@@ -198,18 +198,11 @@ ge::graphStatus SFAMlaTiling::GetPlatformInfo()
 
 void SFAMlaTiling::GenTilingKey()
 {
-    uint32_t inputQType = static_cast<uint32_t>(sfaInfo_->inputQType);
-    uint32_t inputKvType = static_cast<uint32_t>(sfaInfo_->inputKvType);
-    uint32_t outputType = static_cast<uint32_t>(sfaInfo_->outputType);
-    uint32_t layoutQuery = static_cast<uint32_t>(sfaInfo_->qLayout);
-    uint32_t layoutKV = static_cast<uint32_t>(sfaInfo_->kvLayout);
-    uint32_t pageAttention = 0U;
-    if (sfaInfo_->kvLayout == SFALayout::PA_BSND) {
-        pageAttention = 1U;
-    }
-
-    tilingKey_ = GET_TPL_TILING_KEY(0U, pageAttention, layoutQuery, layoutKV, perfMode_ == SFAPerfMode::V_TEMPLATE_MODE,
-                                    static_cast<uint32_t>(sfaInfo_->gSize > 64));  // N1 > 128时核间切G
+    const uint32_t layoutQuery = static_cast<uint32_t>(sfaInfo_->qLayout);
+    const uint32_t layoutKV = static_cast<uint32_t>(sfaInfo_->kvLayout);
+    const uint32_t pageAttention = sfaInfo_->kvLayout == SFALayout::PA_BSND;
+    tilingKey_ = GET_TPL_TILING_KEY(0U, pageAttention, layoutQuery, layoutKV, static_cast<uint32_t>(perfMode_),
+                                    static_cast<uint32_t>(sfaInfo_->gSize > 64));
 
     OP_LOGI(sfaInfo_->opName, "SFA tilingKey_: %lu.", tilingKey_);
 }
@@ -234,7 +227,10 @@ static bool IsPackedKv(ge::DataType dtype)
 void SFAMlaTiling::InitParams()
 {
     const bool packedKv = IsPackedKv(sfaInfo_->opParamInfo.key.desc->GetDataType());
-    if (packedKv || (sfaInfo_->s2Size != 0 && sfaInfo_->sparseBlockSize <= 4)) {
+    if (sfaInfo_->packedBf16Pa) {
+        perfMode_ = sfaInfo_->n1Size <= 16 ? SFAPerfMode::PACKED_BF16_SMALL_HEADS
+                                          : SFAPerfMode::PACKED_BF16_LARGE_HEADS;
+    } else if (packedKv || (sfaInfo_->s2Size != 0 && sfaInfo_->sparseBlockSize <= 4)) {
         perfMode_ = SFAPerfMode::V_TEMPLATE_MODE;
     } else {
         perfMode_ = SFAPerfMode::C_TEMPLATE_MODE;
@@ -396,6 +392,10 @@ void SFAMlaTiling::GetWorkspaceSize()
     uint32_t actCoreNum = coreNum_;
     if (sfaInfo_->isA5) {
         workspaceSize_ = libapiSize_;
+        if (sfaInfo_->packedBf16Pa) {
+            // Vec0 sends the gathered NZ tile directly to L1.
+            return;
+        }
         constexpr uint32_t TRIPLE_BUFFER_NUM = 3;
         constexpr uint32_t S2_BASE_SIZE = 128;  // S2轴基本块大小
         constexpr uint32_t D_SIZE = 576;
@@ -462,6 +462,7 @@ ge::graphStatus SFAMlaTiling::DoOpTiling(SFATilingInfo *sfaInfo)
     CalcBlockDim();
     GetWorkspaceSize();
     GenTilingKey();
+    // Preserve the existing tiling data layout for consumers of dispatchKey.
     const uint32_t dtypeBit = (sfaInfo_->inputQType == ge::DT_BF16) ? (1U << 16) : 0U;
     tilingData_.baseParams.set_dispatchKey(static_cast<uint32_t>(tilingKey_) | dtypeBit);
 
@@ -726,7 +727,15 @@ ge::graphStatus SFATilingCheck::CheckRopeExistence()
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(*opParamInfo_.attentionMode != 2, OP_LOGE(opName_, "attentionMode only support 2."),
                 return ge::GRAPH_FAILED);
-    if (IsPackedKv(inputKvType_)) {
+    if (sfaInfo_.packedBf16Pa) {
+        OP_CHECK_IF(!isA5_ || qLayout_ != SFALayout::TND || inputQType_ != ge::DT_BF16 ||
+                        sparseBlockSize_ != 1 || opParamInfo_.queryRope.tensor == nullptr,
+                    OP_LOGE(opName_, "Packed BF16 KV requires A5, BF16 TND query, query_rope and sparse_block_size=1"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(n1Size_ != 8 && n1Size_ != 16 && n1Size_ != 32 && n1Size_ != 64,
+                    OP_LOGE(opName_, "Packed BF16 KV supports 8, 16, 32 or 64 query heads"), return ge::GRAPH_FAILED);
+    }
+    if (IsPackedKv(inputKvType_) || sfaInfo_.packedBf16Pa) {
         return CheckNotExists(opParamInfo_.keyRope.tensor, KEY_ROPE_NAME);
     }
     OP_CHECK_IF((opParamInfo_.queryRope.tensor != nullptr && opParamInfo_.keyRope.tensor == nullptr),
@@ -864,7 +873,7 @@ void SFATilingCheck::SetSFAShapeCompare()
     valueShapeCmp_ = opParamInfo_.value.shape->GetStorageShape();
     attenOutShapeCmp_ = opParamInfo_.attenOut.shape->GetStorageShape();
     queryRopeShapeCmp_ = opParamInfo_.queryRope.tensor->GetStorageShape();
-    if (!IsPackedKv(inputKvType_)) {
+    if (!IsPackedKv(inputKvType_) && !sfaInfo_.packedBf16Pa) {
         keyRopeShapeCmp_ = opParamInfo_.keyRope.tensor->GetStorageShape();
     }
     softmaxMaxShapeCmp_ = opParamInfo_.softmaxMax.shape->GetStorageShape();
@@ -1097,6 +1106,13 @@ ge::graphStatus SFATilingCheck::CheckVAndKRopeShapeForPageAttention()
         shapeParams.D = rowBytes;
         return CompareShape(shapeParams, keyShapeCmp_, kvLayout_, KEY_NAME);
     }
+    if (sfaInfo_.packedBf16Pa) {
+        shapeParams.D = kSfaPackedKvDequantizedDim;
+        if (CompareShape(shapeParams, keyShapeCmp_, kvLayout_, KEY_NAME) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+        return CompareShape(shapeParams, valueShapeCmp_, kvLayout_, VALUE_NAME);
+    }
     if (CompareShape(shapeParams, valueShapeCmp_, kvLayout_, VALUE_NAME) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
@@ -1126,7 +1142,7 @@ ge::graphStatus SFATilingCheck::CheckVAndKRopeShape()
 ge::graphStatus SFATilingCheck::CheckVAndKRope()
 {
     if (ge::GRAPH_SUCCESS != CheckDTypeConsistency(opParamInfo_.value.desc->GetDataType(), inputKvType_, VALUE_NAME) ||
-        (!IsPackedKv(inputKvType_) &&
+        (!IsPackedKv(inputKvType_) && !sfaInfo_.packedBf16Pa &&
          ge::GRAPH_SUCCESS !=
              CheckDTypeConsistency(opParamInfo_.keyRope.desc->GetDataType(), inputKvType_, KEY_ROPE_NAME)) ||
         ge::GRAPH_SUCCESS != CheckVAndKRopeShape()) {
@@ -1897,7 +1913,10 @@ void SFAInfoParser::GenerateInfo(SFATilingInfo &sfaInfo)
     sfaInfo.s2Size = s2Size_;
     sfaInfo.gSize = gSize_;
     sfaInfo.qkHeadDim = qkHeadDim_;
-    sfaInfo.vHeadDim = vHeadDim_;
+    // Packed rows contain both the latent and RoPE. Only the latent is used by BMM2.
+    sfaInfo.packedBf16Pa = inputKvType_ == ge::DT_BF16 && kvLayout_ == SFALayout::PA_BSND &&
+                           keyShape_.GetDimNum() == DIM_NUM_FOUR && keyShape_.GetDim(3) == kSfaPackedKvDequantizedDim;
+    sfaInfo.vHeadDim = sfaInfo.packedBf16Pa ? kSfaPackedKvLatentDim : vHeadDim_;
     sfaInfo.ropeHeadDim = ropeHeadDim_;
     sfaInfo.qTSize = qTSize_;
     sfaInfo.kvTSize = kvTSize_;
@@ -2008,7 +2027,7 @@ static ge::graphStatus TilingSglSparseFlashAttention(gert::TilingContext *contex
     tilingData.SaveToBuffer(raw->GetData(), tilingSize);
     raw->SetDataSize(tilingSize);
     context->SetBlockDim(tiling.GetBlockDim());
-    context->SetTilingKey(0);
+    context->SetTilingKey(tiling.GetTilingKey());
     platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());
     workspace[0] = static_cast<uint64_t>(platform.GetLibApiWorkSpaceSize()) + tiling.GetWorkspaceSizeBytes();
     return ge::GRAPH_SUCCESS;

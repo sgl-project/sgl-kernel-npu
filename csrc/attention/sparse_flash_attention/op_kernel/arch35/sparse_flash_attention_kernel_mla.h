@@ -80,6 +80,7 @@ private:
     const SparseFlashAttentionTilingDataMla *__restrict tilingData;
     static constexpr uint64_t SYNC_MODE = 4;
     static constexpr uint32_t PRELOAD_NUM = 2;
+    using KvConfig = SfaPackedKv::Config<TEMPLATE_MODE>;
     /* 核间通道 */
     BufferManager<BufferType::GM> gmBufferManager;
 
@@ -333,8 +334,7 @@ __aicore__ inline void
 SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType>::InitMMResBuf(__gm__ uint8_t *workspace)
 {
     uint32_t mm1ResultSize = constInfo.s1BaseSize / CV_RATIO * constInfo.s2BaseSize * sizeof(T);
-    uint32_t mm2ResultSize = constInfo.s1BaseSize / CV_RATIO * 512 * sizeof(T);
-    uint32_t mm2LeftSize = constInfo.s1BaseSize * constInfo.s2BaseSize * sizeof(Q_T);
+    uint32_t mm2ResultSize = KvConfig::MAX_HEADS_PER_AIV * 512 * sizeof(T);
     uint32_t mm1RightSize = constInfo.s2BaseSize * 576 * sizeof(Q_T);
     l1BufferManager.Init(pipe, 524288);  // 512 * 1024
     // 保存p结果的L1内存必须放在第一个L1 policy上，保证和vec申请的地址相同
@@ -367,6 +367,14 @@ SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType>::InitMMResBuf(__gm__ 
         bmm1Buffers.Get().SetCrossCore();
     }
 
+    if constexpr (KvConfig::ENABLED) {
+        if ASCEND_IS_AIC {
+            for (uint32_t slot = 0; slot < SfaPackedKv::L1_SLOTS; ++slot) {
+                SfaPackedKv::ReleaseSlot(slot);
+            }
+        }
+        return;
+    }
     uint32_t v0ResSize = constInfo.s2BaseSize * 576U * sizeof(Q_T);
     int64_t totalOffset;
     if constexpr (IS_SPLIT_G) {
@@ -479,6 +487,14 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     }
 
     ProcessMainLoop();
+    if constexpr (KvConfig::ENABLED) {
+        if ASCEND_IS_AIV {
+            for (uint32_t slot = 0; slot < SfaPackedKv::L1_SLOTS; ++slot) {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SfaPackedKv::EMPTY_BASE + slot);
+            }
+            vecBlock.UninitPackedBuffer();
+        }
+    }
 }
 
 template <typename CubeBlockType, typename VecBlockType>
@@ -560,8 +576,7 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                     ComputeParamS1<TEMPLATE_INTF_ARGS>(runParam, this->constInfo, gS1Index, this->actualSeqQlenAddr);
                 // s1和s2有任意一个不需要算, 则continue, 如果是当前核最后一次循环，则补充计算taskIdx+2的部分
                 bool s2NoNeedCalc = ComputeS2LoopInfo<TEMPLATE_INTF_ARGS>(runParam, this->constInfo);
-                if (!s1NoNeedCalc && !s2NoNeedCalc && constInfo.sparseMode == 0 &&
-                    (sharedParams.returnSoftmaxLse || constInfo.packedKvBytes != 0)) {
+                if (!s1NoNeedCalc && !s2NoNeedCalc && constInfo.sparseMode == 0) {
                     // Valid indices form a prefix. DCP can leave fewer selected
                     // tokens than min(local KV length, sparse index capacity).
                     int64_t queryOffset = runParam.boIdx * constInfo.s1Size;
@@ -571,6 +586,10 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                     int64_t indexOffset = (queryOffset + runParam.s1oIdx) * constInfo.sparseBlockCount;
                     int64_t first = 0;
                     int64_t last = runParam.s2LineEndIdx;
+                    // Full selections need one read. Padding must be excluded even without LSE.
+                    if (last > 0 && sparseIndicesGm.GetValue(indexOffset + last - 1) >= 0) {
+                        first = last;
+                    }
                     while (first < last) {
                         int64_t middle = first + (last - first) / 2;
                         if (sparseIndicesGm.GetValue(indexOffset + middle) >= 0) {
@@ -598,11 +617,15 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                 if (notLastTwoLoop) {
                     RunInfo &runInfo1 = runInfo[taskId % 3];
                     this->SetRunInfo(runInfo1, runParam, taskId, s2LoopCount, s2LoopLimit, multiCoreInnerIdx);
+                    Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> *staging = nullptr;
+                    if constexpr (!KvConfig::ENABLED) {
+                        staging = &v0ResGmBuffers.Get();
+                    }
                     if ASCEND_IS_AIC {
                         this->cubeBlock.IterateBmm1(this->bmm1Buffers.Get(), this->l1RightBuffers.Get(),
-                                                    v0ResGmBuffers.Get(), runInfo1, this->constInfo);
+                                                    staging, runInfo1, this->constInfo);
                     } else {
-                        this->vecBlock.ProcessVec0(this->l1RightBuffers.Get(), v0ResGmBuffers.Get(), runInfo1,
+                        this->vecBlock.ProcessVec0(this->l1RightBuffers.Get(), staging, runInfo1,
                                                    this->constInfo, 0);
                     }
                 } else {
