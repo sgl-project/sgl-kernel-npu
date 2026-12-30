@@ -75,39 +75,45 @@ def dspark_static_accept_tail(
 
     Args:
         candidates (torch.Tensor): Anchor + draft token IDs of shape ``[bs, T]``
-            with unit inner stride.
-        target_predict (torch.Tensor): Flattened target argmax IDs of shape
-            ``[bs * T]``.
-        seq_lens (torch.Tensor): Current sequence lengths of shape ``[>= bs]``.
-        verify_lens (torch.Tensor): Per-request verify lengths of shape ``[>= bs]``.
-        gate (torch.Tensor): Scalar/1-element int32 gate tensor (``0`` or ``1``).
-        correct_len_out (torch.Tensor): Output buffer for accepted draft counts
-            (rows ``[:bs]``).
-        bonus_out (torch.Tensor): Output buffer for bonus token IDs (rows ``[:bs]``).
-        cap_trim_lens_out (torch.Tensor): Output buffer for cap-trim lengths
-            (zero-filled for rows ``[:bs]``).
-        commit_lens_out (torch.Tensor): Output buffer for commit lengths
-            (``correct + 1``, rows ``[:bs]``).
-        new_seq_lens_out (torch.Tensor): Output buffer for updated sequence
-            lengths (rows ``[:bs]``).
-        out_tokens_out (torch.Tensor): Output buffer of shape ``[>= bs, T]``
-            with unit inner stride for committed tokens.
+            (int32 or int64) with unit inner stride.
+        target_predict (torch.Tensor): Contiguous 1D flattened target argmax IDs
+            of shape ``[bs * T]`` (int32 or int64).
+        seq_lens (torch.Tensor): Contiguous 1D current sequence lengths of shape
+            ``[>= bs]`` (int32 or int64).
+        verify_lens (torch.Tensor): Contiguous 1D per-request verify lengths of
+            shape ``[>= bs]`` (int32 or int64).
+        gate (torch.Tensor): 1-element int32 gate tensor (``0`` or ``1``).
+        correct_len_out (torch.Tensor): Contiguous 1D output buffer of shape
+            ``[>= bs]`` (int32 or int64) for accepted draft counts (rows ``[:bs]``).
+        bonus_out (torch.Tensor): Contiguous 1D output buffer of shape ``[>= bs]``
+            (int64) for bonus token IDs (rows ``[:bs]``).
+        cap_trim_lens_out (torch.Tensor): Contiguous 1D output buffer of shape
+            ``[>= bs]`` (int32) for cap-trim lengths (zero-filled for rows ``[:bs]``).
+        commit_lens_out (torch.Tensor): Contiguous 1D output buffer of shape
+            ``[>= bs]`` (int32) for commit lengths (``correct + 1``, rows ``[:bs]``).
+        new_seq_lens_out (torch.Tensor): Contiguous 1D output buffer of shape
+            ``[>= bs]`` (int64) for updated sequence lengths (rows ``[:bs]``).
+        out_tokens_out (torch.Tensor): 2D output buffer of shape ``[>= bs, T]``
+            (int64) with unit inner stride for committed tokens.
         simulated_correct_len (torch.Tensor, optional): 1-element tensor
-            overriding the per-row accepted draft count.
+            (int32 or int64) overriding the per-row accepted draft count.
         bonus_parts (tuple[torch.Tensor, torch.Tensor, int], optional):
-            ``(part_val [bs, NSPLIT], part_idx [bs, NSPLIT], vocab)`` for
-            in-graph simulated bonus reduction.
-        gated_commit_lens_out (torch.Tensor, optional): Output buffer for
+            ``(part_val [bs, NSPLIT] floating, part_idx [bs, NSPLIT] int32/int64, vocab)``
+            with contiguous 2D tensors and power-of-2 ``NSPLIT`` for in-graph
+            simulated bonus reduction.
+        gated_commit_lens_out (torch.Tensor, optional): Contiguous 1D output
+            buffer of shape ``[>= bs]`` (int32) for
             ``min(commit, verify_len) * gate`` (rows ``[:bs]``).
-        block_accept_lens_out (torch.Tensor, optional): Output buffer for
-            block accept lengths (equals ``commit``, rows ``[:bs]``).
+        block_accept_lens_out (torch.Tensor, optional): Contiguous 1D output
+            buffer of shape ``[>= bs]`` (int32) for block accept lengths
+            (equals ``commit``, rows ``[:bs]``).
         req_pool_indices (torch.Tensor, optional): Contiguous 1D request pool
-            slots (all-or-none with ``future_seq_lens_out`` and
-            ``future_tokens_out``).
+            slots of shape ``[>= bs]`` (int32 or int64; all-or-none with
+            ``future_seq_lens_out`` and ``future_tokens_out``).
         future_seq_lens_out (torch.Tensor, optional): Contiguous 1D FutureMap
-            sequence length relay table.
+            sequence length relay table of shape ``[M]`` (int32 or int64).
         future_tokens_out (torch.Tensor, optional): Contiguous 1D FutureMap
-            bonus token relay table.
+            bonus token relay table of shape ``[M]`` (int32 or int64).
         impl (str): Implementation name: ``"auto"``, ``"triton"``, or
             ``"torch_native"``. Defaults to ``"auto"``.
     """

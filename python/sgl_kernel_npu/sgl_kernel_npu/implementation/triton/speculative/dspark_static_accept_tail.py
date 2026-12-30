@@ -93,6 +93,23 @@ def _static_accept_tail_kernel(
         tl.store(gated_out_ptr + row, gated)
 
 
+_INT_DTYPES = (torch.int32, torch.int64)
+
+
+def _check_1d_tensor(
+    name: str,
+    tensor: torch.Tensor,
+    min_len: int,
+    dtypes: tuple[torch.dtype, ...],
+) -> None:
+    if tensor.ndim != 1 or not tensor.is_contiguous():
+        raise ValueError(f"{name} must be a contiguous 1D tensor")
+    if tensor.numel() < min_len:
+        raise ValueError(f"{name} must have at least {min_len} elements")
+    if tensor.dtype not in dtypes:
+        raise ValueError(f"{name} must have dtype in {dtypes}, got {tensor.dtype}")
+
+
 def _validate_relay_inputs(
     *,
     bs: int,
@@ -110,6 +127,8 @@ def _validate_relay_inputs(
             raise ValueError("future relay tensors must be contiguous vectors")
         if req_pool_indices.numel() < bs:
             raise ValueError("request indices must cover every candidate row")
+        if any(t.dtype not in _INT_DTYPES for t in relay):
+            raise ValueError("future relay tensors must have dtype int32 or int64")
 
 
 def dspark_static_accept_tail(
@@ -135,6 +154,10 @@ def dspark_static_accept_tail(
 ) -> None:
     if candidates.ndim != 2:
         raise ValueError("candidates must be a 2D tensor of shape [bs, T]")
+    if candidates.dtype not in _INT_DTYPES:
+        raise ValueError(
+            f"candidates must have dtype int32 or int64, got {candidates.dtype}"
+        )
     bs, T = candidates.shape
     _validate_relay_inputs(
         bs=bs,
@@ -146,8 +169,62 @@ def dspark_static_accept_tail(
         return
     if T < 1:
         raise ValueError("candidates must have at least 1 column")
+    if (
+        out_tokens_out.ndim != 2
+        or out_tokens_out.shape[0] < bs
+        or out_tokens_out.shape[1] != T
+    ):
+        raise ValueError(f"out_tokens_out must have shape [>= {bs}, {T}]")
+    if out_tokens_out.dtype != torch.int64:
+        raise ValueError(
+            f"out_tokens_out must have dtype int64, got {out_tokens_out.dtype}"
+        )
     if candidates.stride(1) != 1 or out_tokens_out.stride(1) != 1:
         raise ValueError("candidates and out_tokens_out must have unit inner stride")
+
+    _check_1d_tensor("target_predict", target_predict, bs * T, _INT_DTYPES)
+    _check_1d_tensor("seq_lens", seq_lens, bs, _INT_DTYPES)
+    _check_1d_tensor("verify_lens", verify_lens, bs, _INT_DTYPES)
+    if gate.numel() < 1 or gate.dtype != torch.int32:
+        raise ValueError("gate must be a non-empty int32 tensor")
+    _check_1d_tensor("correct_len_out", correct_len_out, bs, _INT_DTYPES)
+    _check_1d_tensor("bonus_out", bonus_out, bs, (torch.int64,))
+    _check_1d_tensor("cap_trim_lens_out", cap_trim_lens_out, bs, (torch.int32,))
+    _check_1d_tensor("commit_lens_out", commit_lens_out, bs, (torch.int32,))
+    _check_1d_tensor("new_seq_lens_out", new_seq_lens_out, bs, (torch.int64,))
+    if simulated_correct_len is not None and (
+        simulated_correct_len.numel() < 1
+        or simulated_correct_len.dtype not in _INT_DTYPES
+    ):
+        raise ValueError("simulated_correct_len must be a non-empty int32/int64 tensor")
+    if gated_commit_lens_out is not None:
+        _check_1d_tensor(
+            "gated_commit_lens_out", gated_commit_lens_out, bs, (torch.int32,)
+        )
+    if block_accept_lens_out is not None:
+        _check_1d_tensor(
+            "block_accept_lens_out", block_accept_lens_out, bs, (torch.int32,)
+        )
+    if bonus_parts is not None:
+        part_val, part_idx, _ = bonus_parts
+        if (
+            part_val.ndim != 2
+            or part_idx.ndim != 2
+            or not part_val.is_contiguous()
+            or not part_idx.is_contiguous()
+        ):
+            raise ValueError("bonus_parts tensors must be contiguous 2D tensors")
+        if part_val.shape[0] < bs or part_idx.shape != part_val.shape:
+            raise ValueError(
+                f"bonus_parts tensors must have matching shape [>= {bs}, NSPLIT]"
+            )
+        nsplit = part_val.shape[1]
+        if nsplit < 1 or (nsplit & (nsplit - 1)) != 0:
+            raise ValueError(f"bonus_parts NSPLIT must be a power of 2, got {nsplit}")
+        if part_idx.dtype not in _INT_DTYPES:
+            raise ValueError(
+                f"bonus_parts part_idx must have dtype int32 or int64, got {part_idx.dtype}"
+            )
 
     dummy = seq_lens
     sim = simulated_correct_len

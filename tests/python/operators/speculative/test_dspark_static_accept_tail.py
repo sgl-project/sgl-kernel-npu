@@ -42,10 +42,11 @@ def generate_test_data(
     capacity = bs + 3
     token_base = 2**40 if input_dtype == torch.int64 else 1000
     target = torch.arange(bs * stride, dtype=input_dtype).view(bs, stride) + token_base
-    candidates = torch.full((bs, stride + 2), -1, dtype=input_dtype)[:, :stride]
+    cand_storage = torch.full((bs, stride + 2), -1, dtype=input_dtype, device=device)
+    candidates = cand_storage[:, :stride]
     if bs > 0:
         candidates[:, 0] = 42
-        candidates[:, 1:] = target[:, :-1]
+        candidates[:, 1:] = target[:, :-1].to(device)
         for row in range(bs):
             count = row % stride
             if count < stride - 1:
@@ -76,7 +77,7 @@ def generate_test_data(
         outputs.pop("block_accept_lens_out")
 
     kwargs = dict(
-        candidates=candidates.to(device),
+        candidates=candidates,
         target_predict=target.flatten().to(device),
         seq_lens=seq_lens.to(device),
         verify_lens=verify_lens.to(device),
@@ -106,7 +107,8 @@ def generate_test_data(
         )
     meta = {
         "target": target,
-        "candidates": candidates,
+        "candidates": candidates.cpu(),
+        "cand_storage": cand_storage,
         "seq_lens": seq_lens,
         "verify_lens": verify_lens,
         "req_ids": req_ids,
@@ -202,6 +204,8 @@ def test_dspark_static_accept_tail_contract(
 
     for value in meta["outputs"].values():
         assert bool((value[bs:].cpu() == _SENTINEL).all())
+    assert kwargs["candidates"].stride(0) == stride + 2
+    assert bool((meta["cand_storage"][:, stride:].cpu() == -1).all())
     assert bool((meta["token_storage"][:, stride:].cpu() == _SENTINEL).all())
     if extras:
         torch.testing.assert_close(meta["future_seq"].cpu(), expected_future_seq)
@@ -245,3 +249,30 @@ def test_dspark_static_accept_tail_invalid_relay_raises(backend, invalid):
 
     with pytest.raises(ValueError):
         dspark_static_accept_tail(**kwargs, impl=backend)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "invalid",
+    ["short_target", "wrong_bonus_dtype", "wrong_gate_dtype", "non_pow2_nsplit"],
+)
+def test_dspark_static_accept_tail_triton_validation_raises(invalid):
+    from sgl_kernel_npu.operators.speculative import dspark_static_accept_tail
+
+    require_test_impl(dspark_static_accept_tail, "triton")
+    kwargs, _ = generate_test_data(3, 4, device="cpu", extras=False)
+    if invalid == "short_target":
+        kwargs["target_predict"] = kwargs["target_predict"][:-1]
+    elif invalid == "wrong_bonus_dtype":
+        kwargs["bonus_out"] = kwargs["bonus_out"].to(torch.int32)
+    elif invalid == "wrong_gate_dtype":
+        kwargs["gate"] = kwargs["gate"].to(torch.int64)
+    else:
+        kwargs["bonus_parts"] = (
+            torch.zeros((3, 3), dtype=torch.float32),
+            torch.zeros((3, 3), dtype=torch.int32),
+            1000,
+        )
+
+    with pytest.raises(ValueError):
+        dspark_static_accept_tail(**kwargs, impl="triton")
