@@ -18,11 +18,12 @@ def l1_norm_kernel(
     row_end = tl.minimum((pid + 1) * block_size, batch_size)
     for row_idx in range(row_begin, row_end):
         cols = tl.arange(0, hidden_size)
-        buffered_values = tl.load(input_ptr + row_idx * hidden_size + cols)
-        buffered_values /= tl.sum(buffered_values)
-        tl.store(
-            output_ptr + row_idx * hidden_size + cols, buffered_values.to(tl.float32)
+        # Sum and divide in FP32: an FP16 row sum overflows to inf past 65504.
+        buffered_values = tl.load(input_ptr + row_idx * hidden_size + cols).to(
+            tl.float32
         )
+        buffered_values /= tl.sum(buffered_values)
+        tl.store(output_ptr + row_idx * hidden_size + cols, buffered_values)
 
 
 def l1_norm(input):
