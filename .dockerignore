@@ -1,0 +1,12 @@
+# buildkitd 构建上下文精简：排除 VCS/agent 元数据与构建产物，
+# 保留 scripts/、.github/scripts/、third_party/、csrc/ 等构建所需源码。
+.git
+.opencode/
+output/
+build/
+csrc/build/
+csrc/**/build_out/
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/dist/
