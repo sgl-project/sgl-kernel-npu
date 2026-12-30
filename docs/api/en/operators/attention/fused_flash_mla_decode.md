@@ -17,7 +17,42 @@ fused_flash_mla_decode(q, k_cache, indices, topk_length, positions, cos_sin_cach
 
 ## Description
 
-Apply optional per-head RMS normalization, interleaved RoPE on the last 64 channels, and sparse attention over both pools. Each selected row supplies both K and V. A sink adds one logit with a zero value. Apply inverse RoPE to the result and group heads. For every 32 channels, divide by `2^ceil(log2(max(amax, 1e-4)/448))` and round to E4M3. Zero both outputs for rows with no valid indices in either pool's prefix or with `live_rows=False`.
+Let $T$ be the number of query rows, $H$ the heads per row, and $G$ the number of output groups, each containing $H/G$ consecutive heads. $K$ and $K_{extra}$ are the index widths of the main and extra pools, and $L$ is the number of rows in the rotary table. For row $t$ and head $h$, let $p=\text{positions}[t]$ with $0\le p<L$. The following equations describe one head.
+
+**Query normalization and rotation.** With `enable_q_norm=True`, use $\epsilon=$ `rms_norm_eps` to compute the reciprocal RMS of the raw query $q$. Otherwise set $r=1$. The fused kernel applies $r$ to the attention logits.
+
+$$
+r=\left(\frac{1}{512}\sum_{i=0}^{511}q_i^2+\epsilon\right)^{-1/2}.
+$$
+
+The rotation $R_p$ preserves the first 448 channels. For each adjacent pair $(a,b)=(x_{448+2j},x_{449+2j})$ in the last 64 channels, $0\le j<32$, read $c_j,s_j$ from columns $j$ and $32+j$ of row $p$ in `cos_sin_cache`.
+
+$$
+R_p(a,b)=(a c_j-b s_j,\ a s_j+b c_j),\qquad
+R_p^{-1}(a,b)=(a c_j+b s_j,\ b c_j-a s_j).
+$$
+
+**Sparse attention.** Let $I_t$ contain all nonnegative entries in the valid prefixes of both pools, counting duplicates. Each unpacked row $v_i$ serves as both key and value. Let $s=$ `softmax_scale`. When present, the sink contributes the logit `sinks[h]` with a zero value vector, so its contribution $B_h$ appears only in the denominator.
+
+$$
+\ell_i=s\,r\,\langle\operatorname{BF16}(R_p(q)),v_i\rangle,\qquad
+B_h=\begin{cases}\exp(\mathrm{sinks}[h]) & \text{with sinks},\\0 & \text{otherwise}.\end{cases}
+$$
+
+$$
+y_{t,h}=R_p^{-1}\left(\frac{\sum_{i\in I_t}\exp(\ell_i)v_i}
+{\sum_{i\in I_t}\exp(\ell_i)+B_h}\right).
+$$
+
+**Grouped quantization.** Concatenate heads within each group and split the result into blocks $x$ of 32 consecutive channels. Compute one exponent $e$ per block and emit E4M3 data and a UE8M0 scale byte. Pack each consecutive pair of scale bytes into one int16 in order.
+
+$$
+e=\left\lceil\log_2\frac{\max(\max_i |x_i|,10^{-4})}{448}\right\rceil,\qquad
+u_i=\operatorname{E4M3}\left(\operatorname{clip}(x_i/2^e,-448,448)\right),\qquad
+\mathrm{sf}=e+127.
+$$
+
+If $I_t$ is empty or `live_rows[t]=False`, zero both the FP8 payload and packed scales for that row, even when sinks are present.
 
 ## Parameters
 

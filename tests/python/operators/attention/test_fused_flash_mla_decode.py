@@ -174,7 +174,10 @@ def test_partial_extra_pool():
         fused_flash_mla_decode(**kwargs, extra_k_cache=kwargs["k_cache"])
 
 
-@pytest.mark.parametrize("extra_width", [0, 288])
+@pytest.mark.parametrize(
+    "extra_width",
+    [pytest.param(0, id="main-only"), pytest.param(288, id="fp4-extra")],
+)
 def test_unused_cache_row_does_not_affect_reference(extra_width):
     from sgl_kernel_npu.implementation.torch_native.attention.fused_flash_mla_decode import (
         fused_flash_mla_decode as reference,

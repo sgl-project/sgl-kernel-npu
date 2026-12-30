@@ -17,7 +17,42 @@ fused_flash_mla_decode(q, k_cache, indices, topk_length, positions, cos_sin_cach
 
 ## 功能说明
 
-按需逐头做 RMS 归一化，对最后 64 维执行交错 RoPE，再对两个池的有效行做稀疏注意力。每个选中行同时作为 K 和 V。Sink 提供一个值为零的额外注意力项。输出做逆 RoPE 并按头分组。每 32 个通道除以 `2^ceil(log2(max(amax, 1e-4)/448))` 后舍入到 E4M3。当两个池的有效前缀中均无有效索引，或该行的 `live_rows` 为 False 时，两个输出均清零。
+令 $T$ 为查询行数，$H$ 为每行的头数，$G$ 为输出分组数，每组包含 $H/G$ 个连续的头。$K$ 和 $K_{extra}$ 分别为主池和额外池的索引列数，$L$ 为旋转位置表的行数。对查询行 $t$ 和头 $h$，取 $p=\text{positions}[t]$，其中 $0\le p<L$。以下公式描述单个头的计算。
+
+**Q 归一化与旋转。** 当 `enable_q_norm=True` 时，令 $\epsilon=$ `rms_norm_eps`，按下式计算原始查询 $q$ 的逆均方根。关闭时令 $r=1$。融合内核将 $r$ 乘到注意力分数上。
+
+$$
+r=\left(\frac{1}{512}\sum_{i=0}^{511}q_i^2+\epsilon\right)^{-1/2}.
+$$
+
+旋转 $R_p$ 保留前 448 维。对最后 64 维的第 $j$ 对相邻通道，$0\le j<32$，令 $(a,b)=(x_{448+2j},x_{449+2j})$。从 `cos_sin_cache` 第 $p$ 行的第 $j$ 和 $32+j$ 列读取 $c_j,s_j$。
+
+$$
+R_p(a,b)=(a c_j-b s_j,\ a s_j+b c_j),\qquad
+R_p^{-1}(a,b)=(a c_j+b s_j,\ b c_j-a s_j).
+$$
+
+**稀疏注意力。** $I_t$ 包含两个池各自有效前缀内的所有非负索引项，保留重复项。每项解包后得到的 $v_i$ 同时用作键和值。令 $s=$ `softmax_scale`。若提供 `sinks`，额外的 logit 为 `sinks[h]`，对应的 value 向量为零，因此只在分母中加入 $B_h$。
+
+$$
+\ell_i=s\,r\,\langle\operatorname{BF16}(R_p(q)),v_i\rangle,\qquad
+B_h=\begin{cases}\exp(\mathrm{sinks}[h]) & \text{with sinks},\\0 & \text{otherwise}.\end{cases}
+$$
+
+$$
+y_{t,h}=R_p^{-1}\left(\frac{\sum_{i\in I_t}\exp(\ell_i)v_i}
+{\sum_{i\in I_t}\exp(\ell_i)+B_h}\right).
+$$
+
+**分组量化。** 将各组内的头按顺序拼接，每 32 个连续通道组成一块 $x$。对每块计算指数 $e$，输出 E4M3 数据和 UE8M0 缩放字节。相邻两个缩放字节按顺序打包为一个 int16。
+
+$$
+e=\left\lceil\log_2\frac{\max(\max_i |x_i|,10^{-4})}{448}\right\rceil,\qquad
+u_i=\operatorname{E4M3}\left(\operatorname{clip}(x_i/2^e,-448,448)\right),\qquad
+\mathrm{sf}=e+127.
+$$
+
+若 $I_t$ 为空或 `live_rows[t]=False`，该行的 FP8 数据和打包缩放因子均清零，无论是否提供 sink。
 
 ## 参数
 
