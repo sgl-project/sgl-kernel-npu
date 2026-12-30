@@ -62,5 +62,35 @@ def test_ties_keep_the_lower_index():
     assert torch.equal(argmax, torch.full((4,), 100, dtype=torch.int64, device="npu"))
 
 
+def test_leading_masked_tile_does_not_poison_the_sum():
+    """Grammar / top-k masking can set the first vocab tile entirely to -inf
+    while finite logits follow in later tiles; the online-softmax sum must
+    survive that prefix instead of turning into NaN."""
+    logits = torch.full((2, 157184), float("-inf"), dtype=torch.bfloat16, device="npu")
+    logits[0, 16384 + 42] = 6.0
+    logits[0, 16384 + 100] = 2.0
+    logits[1, 40000] = 5.0
+
+    ref_argmax, ref_prob = argmax_softmax_prob_golden(logits)
+    argmax, prob = argmax_softmax_prob_fused(logits)
+
+    assert torch.equal(argmax, ref_argmax)
+    assert torch.isfinite(prob).all()
+    torch.testing.assert_close(prob, ref_prob, rtol=1e-5, atol=1e-6)
+
+
+def test_fully_masked_row_returns_nan_like_torch():
+    """A row with no finite logit has an undefined softmax; torch gives NaN
+    there, so the fused kernel must not report +inf."""
+    logits = torch.full((3, 4096), float("-inf"), dtype=torch.float32, device="npu")
+
+    ref_argmax, ref_prob = argmax_softmax_prob_golden(logits)
+    argmax, prob = argmax_softmax_prob_fused(logits)
+
+    assert torch.equal(argmax, ref_argmax)
+    assert torch.isnan(ref_prob).all()
+    assert torch.isnan(prob).all()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-q"])
