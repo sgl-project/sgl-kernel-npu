@@ -1,5 +1,6 @@
 from .add_rms_norm import add_rms_norm
 from .add_rmsnorm_bias import add_rmsnorm_bias
+from .fused_gdn_rmsnorm_gated_quant import fused_gdn_rmsnorm_gated_quant
 from .fused_split_qk_norm import fused_split_qk_norm
 from .gemma_rmsnorm import gemma_rmsnorm
 from .grouped_gemma_rmsnorm import can_use_grouped_gemma_rmsnorm, grouped_gemma_rmsnorm
@@ -23,6 +24,7 @@ from .split_qkv_rmsnorm_rope_pos_cache_half_npu import (
 from .split_qkv_tp_rmsnorm_rope import split_qkv_tp_rmsnorm_rope
 
 __all__ = [
+    "fused_gdn_rmsnorm_gated_quant",
     "rms_norm",
     "add_rms_norm",
     "add_rmsnorm_bias",
