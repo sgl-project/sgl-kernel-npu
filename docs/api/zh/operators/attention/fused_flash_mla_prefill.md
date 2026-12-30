@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| flash_mla | 不支持 | 未验证 |
-| torch_native | 未验证 | 未验证 |
+| flash_mla | 不支持 | 已验证 |
+| torch_native | 已实测（3/4 通过） | 已验证 |
 
 ## 接口签名
 
