@@ -31,7 +31,9 @@ jobs:
       actions: read
     strategy:
       fail-fast: false
-      # 共享 buildkitd worker，限制并发避免压垮 worker 与 SWR（同 triton 口径）
+      # matrix 共 8 组合（amd64/arm64 各 4），dispatcher buildsPerReplica=2
+      # （一台 worker 跑 2 构建，3 个会 OOM 128Gi 节点）。max-parallel 4 把
+      # 8 个 job 按架构分两批，单批只需 2 台节点（KEDA scaleStep=4 整批拉起）。
       max-parallel: 4
       matrix:
         arch: [x86_64, aarch64]
