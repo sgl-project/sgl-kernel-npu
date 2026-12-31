@@ -13,9 +13,9 @@ from tests.python.utils.performance import check_performance
 from tests.python.utils.standards import AccuracyStandard
 
 perf_shape = [
-    (1, 4, 128, 128, True, torch.float32, torch.bfloat16),
-    (8, 4, 128, 128, True, torch.float32, torch.bfloat16),
-    (16, 8, 128, 128, True, torch.float32, torch.bfloat16),
+    (1, 4, 128, 128, False, torch.float32, torch.bfloat16),
+    (8, 4, 128, 128, False, torch.float32, torch.bfloat16),
+    (16, 8, 128, 128, False, torch.float32, torch.bfloat16),
 ]
 exact = {
     str(dtype): AccuracyStandard(0, 0)
@@ -65,31 +65,31 @@ def generate_data(
 @pytest.mark.parametrize(
     "num_sequences,num_heads,dim_v,dim_k,transposed,src_dtype,dst_dtype,pad_mode,strided_indices",
     [
-        # GLM-5.3-Flash CP16/TP16 single-sequence extend state writeback.
+        # GLM-5.3-Flash CP16/TP16 single-sequence extend state writeback (contiguous pool).
         pytest.param(
             1,
             4,
             128,
             128,
-            True,
+            False,
             torch.float32,
             torch.bfloat16,
             "none",
             False,
-            id="glm53-flash-tp16-bs1-transposed",
+            id="glm53-flash-tp16-bs1",
         ),
-        # GLM-5.3-Flash CP16/TP16 concurrent extend state writeback (bs=8).
+        # GLM-5.3-Flash CP16/TP16 concurrent extend state writeback (bs=8, contiguous pool).
         pytest.param(
             8,
             4,
             128,
             128,
-            True,
+            False,
             torch.float32,
             torch.bfloat16,
             "none",
             False,
-            id="glm53-flash-tp16-bs8-transposed",
+            id="glm53-flash-tp16-bs8",
         ),
         # Borrowed Kimi-Linear TP4 head/state dims (H=8, V=K=128) with synthetic N=16.
         pytest.param(
@@ -97,25 +97,25 @@ def generate_data(
             8,
             128,
             128,
-            True,
+            False,
             torch.float32,
             torch.bfloat16,
             "none",
             False,
-            id="kimi-linear-tp4-bs16-transposed",
+            id="kimi-linear-tp4-bs16",
         ),
-        # Contiguous (non-transposed) pool layout fast path with FP32 -> BF16 cast.
+        # Transposed (-1, -2) pool layout fallback with FP32 -> BF16 cast.
         pytest.param(
             4,
             8,
             128,
             128,
-            False,
+            True,
             torch.float32,
             torch.bfloat16,
             "none",
             False,
-            id="contiguous-fp32-to-bf16",
+            id="transposed-fp32-to-bf16",
         ),
         # Edge case: mixed -1 padded slots with non-contiguous int64 indices, same dtype.
         pytest.param(
@@ -302,7 +302,7 @@ def test_scatter_final_ssm_state_graph():
         pytest.skip("Graph replay is supported by the Triton implementation")
 
     ssm_states, final_state, source_indices = generate_data(
-        2, 4, 128, 128, True, torch.float32, torch.bfloat16, pad_mode="none"
+        2, 4, 128, 128, False, torch.float32, torch.bfloat16, pad_mode="none"
     )
     before = ssm_states.clone()
 
@@ -331,7 +331,7 @@ def test_scatter_final_ssm_state_graph():
 
 
 @pytest.mark.extra_checks
-def test_contiguous_large_batch_loop():
+def test_large_batch_mixed_pad():
     from sgl_kernel_npu.operators.mamba import scatter_final_ssm_state
 
     args = generate_data(

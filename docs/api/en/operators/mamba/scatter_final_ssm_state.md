@@ -46,7 +46,7 @@ All tensors must be on the same device; the `triton` backend requires NPU tensor
 ## triton backend
 
 - Checks `source_indices[seq_id] < 0` on device without `nonzero()` D2H synchronization.
-- Specializes contiguous and transposed `(-1, -2)` `(V, K)` layouts for coalesced memory access and falls back to a general strided 2D kernel for arbitrary layouts.
+- Uses a coalesced 1D fast path for contiguous `(H, V, K)` pools and falls back to a V/K-tiled 2D strided kernel for transposed or arbitrary layouts.
 
 ## torch_native backend
 
@@ -60,7 +60,7 @@ import torch_npu
 
 from sgl_kernel_npu.operators.mamba import scatter_final_ssm_state
 
-pool = torch.zeros(16, 4, 128, 128, device="npu", dtype=torch.bfloat16).transpose(-1, -2)
+pool = torch.zeros(16, 4, 128, 128, device="npu", dtype=torch.bfloat16)
 final_state = torch.randn(2, 4, 128, 128, device="npu", dtype=torch.float32)
 slots = torch.tensor([3, -1], device="npu", dtype=torch.int64)
 scatter_final_ssm_state(pool, final_state, slots, impl="triton")

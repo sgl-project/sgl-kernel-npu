@@ -46,7 +46,7 @@ def scatter_final_ssm_state(
 ## triton 后端
 
 - 在设备端判断 `source_indices[seq_id] < 0`，消除 `nonzero()` D2H 同步。
-- 针对连续布局与 `(-1, -2)` 转置 `(V, K)` 布局提供特化合并访存路径，其余布局回退到通用 2D 跨步核。
+- 针对连续 `(H, V, K)` 状态池使用合并 1D 访存快路径，转置或任意非连续布局回退到按 V/K 分块的通用 2D 跨步核。
 
 ## torch_native 后端
 
@@ -60,7 +60,7 @@ import torch_npu
 
 from sgl_kernel_npu.operators.mamba import scatter_final_ssm_state
 
-pool = torch.zeros(16, 4, 128, 128, device="npu", dtype=torch.bfloat16).transpose(-1, -2)
+pool = torch.zeros(16, 4, 128, 128, device="npu", dtype=torch.bfloat16)
 final_state = torch.randn(2, 4, 128, 128, device="npu", dtype=torch.float32)
 slots = torch.tensor([3, -1], device="npu", dtype=torch.int64)
 scatter_final_ssm_state(pool, final_state, slots, impl="triton")
