@@ -1,0 +1,704 @@
+name: Kernel Coverage Baseline
+
+# Daily baseline: collect coverage for the operator modules (tests/python/operators +
+# tests/python/framework), build test_case_map.json and publish it to OBS so that the
+# PR-side precision testing can download it.
+# One leg per chip and CANN version; baselines are stored per CANN version and chip
+# (obs://sglang-npu/kernel/coverage/{cann}/{chip}). To add a CANN version, add entries to
+# both matrix include blocks below.
+# OBS publishing runs in a separate job (publish-obs) that only starts on schedule or a
+# manual upload_obs dispatch, so the credentials never reach the job that runs the test
+# suite. It reuses obsutil with static AK/SK (OBS_ACCESS_KEY_PRECISION /
+# OBS_SECRET_ACCESS_KEY_PRECISION): when these two secrets are missing, only Actions
+# artifacts are produced and nothing is written to OBS.
+
+on:
+  schedule:
+    # UTC 01:00 = 09:00 Beijing time, after daily-test-kernels.yml (UTC 18:00, up to 360 min)
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      upload_obs:
+        description: Publish the baseline to OBS (overwrites existing files)
+        type: boolean
+        default: false
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/kernel-coverage-baseline.yml'
+      - 'scripts/ci/precision/collect_python_coverage.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per ref: PR pushes can be cancelled without dropping a queued nightly run.
+  group: kernel-coverage-baseline-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GITHUB_PROXY_URL: "https://gh-proxy.test.osinfra.cn/"
+  # Kept in sync with KERNEL_TEST_SKIP in daily-test-kernels.yml.
+  # The collector matches CANN|HARDWARE|path exactly, so each leg only skips its own entries.
+  KERNEL_TEST_SKIP: |
+    9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
+    9.3.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
+    9.3.0|950|tests/python/operators/lora/test_sgemmc_expand.py   # AICore 507015 on arch35 (known issue, see #1151)
+    9.3.0|950|tests/python/operators/lora/test_sgemmc_shrink.py   # AICore 507015 on arch35 (known issue, see #1151)
+
+jobs:
+  trigger-path-guard:
+    name: trigger path guard
+    # Static check on pull_request only: this workflow and the kernel gate workflow
+    # (pr-test-kernels.yml) must not be triggerable by the same changed file.
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Check pull_request trigger paths
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          try:
+              import yaml
+          except ModuleNotFoundError:
+              subprocess.run(
+                  [sys.executable, "-m", "pip", "install", "--quiet", "pyyaml"], check=True
+              )
+              import yaml
+
+          WORKFLOWS = (
+              ".github/workflows/kernel-coverage-baseline.yml",
+              ".github/workflows/pr-test-kernels.yml",
+          )
+          # GitHub default pull_request types when `types` is not given.
+          DEFAULT_TYPES = ("opened", "synchronize", "reopened")
+          # Paths that a workflow without any path filter would still accept.
+          SENTINELS = ("README.md", "csrc/sentinel.cpp", ".github/workflows/sentinel.yml")
+          MAX_VARIANTS = 64
+
+          REGEXES = {}
+
+
+          def as_list(value):
+              if value is None:
+                  return None
+              if isinstance(value, str):
+                  return [value]
+              return [str(item) for item in value]
+
+
+          def pull_request_trigger(workflow):
+              data = yaml.safe_load(Path(workflow).read_text(encoding="utf-8")) or {}
+              # PyYAML follows YAML 1.1 and reads the `on` key as the boolean True.
+              triggers = data.get("on", data.get(True))
+              if not isinstance(triggers, dict):
+                  return None
+              trigger = triggers.get("pull_request")
+              if trigger is None:
+                  return None
+              if not isinstance(trigger, dict):
+                  trigger = {}
+              return {
+                  "types": as_list(trigger.get("types")) or list(DEFAULT_TYPES),
+                  "branches": as_list(trigger.get("branches")),
+                  "paths": as_list(trigger.get("paths")),
+                  "paths_ignore": as_list(trigger.get("paths-ignore")),
+              }
+
+
+          def glob_regex(pattern):
+              out = []
+              index = 0
+              while index < len(pattern):
+                  if pattern.startswith("**/", index):
+                      out.append("(?:.*/)?")
+                      index += 3
+                  elif pattern.startswith("**", index):
+                      out.append(".*")
+                      index += 2
+                  elif pattern[index] == "*":
+                      out.append("[^/]*")
+                      index += 1
+                  elif pattern[index] == "?":
+                      out.append("[^/]")
+                      index += 1
+                  elif pattern[index] == "[":
+                      end = pattern.find("]", index + 1)
+                      if end == -1:
+                          out.append(re.escape("["))
+                          index += 1
+                      else:
+                          body = pattern[index + 1 : end]
+                          if body.startswith("!"):
+                              body = "^" + body[1:]
+                          out.append("[" + body + "]")
+                          index = end + 1
+                  else:
+                      out.append(re.escape(pattern[index]))
+                      index += 1
+              return re.compile("^" + "".join(out) + "$")
+
+
+          def matches(pattern, path):
+              if pattern not in REGEXES:
+                  REGEXES[pattern] = glob_regex(pattern)
+              return REGEXES[pattern].match(path) is not None
+
+
+          def accepts(trigger, path):
+              # `paths` wins when both filters are present; inside `paths` the last matching
+              # entry decides, so a trailing `!` entry excludes what an earlier entry matched.
+              if trigger["paths"] is not None:
+                  included = False
+                  for raw in trigger["paths"]:
+                      negate = raw.startswith("!")
+                      if matches(raw[1:] if negate else raw, path):
+                          included = not negate
+                  return included
+              if trigger["paths_ignore"] is not None:
+                  return not any(matches(pattern, path) for pattern in trigger["paths_ignore"])
+              return True
+
+
+          def instantiate(pattern):
+              variants = [""]
+              index = 0
+              while index < len(pattern):
+                  if pattern.startswith("**/", index):
+                      choices = ("a/b/", "")
+                      index += 3
+                  elif pattern.startswith("**", index):
+                      choices = ("a/b", "x")
+                      index += 2
+                  elif pattern[index] == "*":
+                      choices = ("x", "file.py")
+                      index += 1
+                  elif pattern[index] == "?":
+                      choices = ("x",)
+                      index += 1
+                  elif pattern[index] == "[":
+                      end = pattern.find("]", index + 1)
+                      if end == -1:
+                          choices = ("[",)
+                          index += 1
+                      else:
+                          body = pattern[index + 1 : end].lstrip("!")
+                          choices = (body[0] if body else "x",)
+                          index = end + 1
+                  else:
+                      choices = (pattern[index],)
+                      index += 1
+                  variants = [prefix + choice for prefix in variants for choice in choices]
+                  variants = variants[:MAX_VARIANTS]
+              return variants
+
+
+          def candidates(trigger):
+              found = set(SENTINELS)
+              for raw in list(trigger["paths"] or []) + list(trigger["paths_ignore"] or []):
+                  pattern = raw[1:] if raw.startswith("!") else raw
+                  found.update(instantiate(pattern))
+              return sorted(found)
+
+
+          def branches_overlap(first, second):
+              if first is None or second is None:
+                  return True
+              samples = set()
+              for pattern in list(first) + list(second):
+                  samples.update(instantiate(pattern))
+              return any(
+                  any(matches(pattern, sample) for pattern in first)
+                  and any(matches(pattern, sample) for pattern in second)
+                  for sample in samples
+              )
+
+
+          def main():
+              triggers = {}
+              for workflow in WORKFLOWS:
+                  if not Path(workflow).is_file():
+                      print(f"::error::{workflow} is missing; the trigger guard cannot run")
+                      return 1
+                  trigger = pull_request_trigger(workflow)
+                  if trigger is None:
+                      print(f"::notice::{workflow} has no pull_request trigger; nothing to compare")
+                      return 0
+                  triggers[workflow] = trigger
+
+              first, second = (triggers[workflow] for workflow in WORKFLOWS)
+              shared_types = sorted(set(first["types"]) & set(second["types"]))
+              if not shared_types:
+                  print("::notice::the two workflows listen to disjoint pull_request event types")
+                  return 0
+              if not branches_overlap(first["branches"], second["branches"]):
+                  print("::notice::the two workflows listen to disjoint pull_request branches")
+                  return 0
+
+              shared = [
+                  path
+                  for path in sorted(set(candidates(first)) | set(candidates(second)))
+                  if accepts(first, path) and accepts(second, path)
+              ]
+              if not shared:
+                  print(
+                      "pull_request trigger paths of the two workflows are disjoint "
+                      f"(checked {len(set(candidates(first)) | set(candidates(second)))} candidate paths)"
+                  )
+                  return 0
+
+              print(
+                  f"::error::{WORKFLOWS[0]} and {WORKFLOWS[1]} can both be triggered by the same "
+                  f"changed file (for example {shared[0]}); their pull_request path filters must "
+                  "stay disjoint. Otherwise one PR runs two independent wheel builds (4 + 4 legs) "
+                  "through the shared reusable workflow pr-build-kernel-wheel.yml, and when the "
+                  "gate workflow matches, its get-changed-files job falls back to "
+                  "selected = active, i.e. up to 96 gate jobs. Keep this workflow limited to "
+                  "files the gate does not watch."
+              )
+              print(f"shared paths found: {shared[:10]}")
+              return 1
+
+
+          sys.exit(main())
+          PY
+
+  # Note: the build and coverage matrices must stay in sync.
+  # PR runs only keep the 9.2.0 + a3 leg: a3 runners have been stable while a5 lost
+  # communication three times; 9.2.0 uses a fixed image, whereas 9.3.0 depends on a
+  # daily-build image tag plus an extra install step, and 950 additionally installs
+  # TileLang. The nightly run still covers all four legs, and workflow_dispatch can
+  # still run the full matrix.
+  # A job-level `if` cannot read the matrix context on GitHub, so the single PR leg runs
+  # in the dedicated build-kernel-wheel-pr / coverage-pr jobs below instead of a
+  # per-combination `if`; the four-leg matrices stay untouched.
+  build-kernel-wheel:
+    name: build wheel (CANN ${{ matrix.cann_version }}, ${{ matrix.npu_hardware }})
+    if: ${{ github.event_name != 'pull_request' }}
+    # The called workflow requests actions: read in its nested jobs (third-party cache
+    # lookup and wheel build), so the caller has to grant it explicitly.
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - npu_hardware: a3
+            cann_version: '9.2.0'
+          - npu_hardware: '950'
+            cann_version: '9.2.0'
+          - npu_hardware: a3
+            cann_version: '9.3.0'
+          - npu_hardware: '950'
+            cann_version: '9.3.0'
+    uses: ./.github/workflows/pr-build-kernel-wheel.yml
+    with:
+      cann_version: ${{ matrix.cann_version }}
+      npu_hardware: ${{ matrix.npu_hardware }}
+
+  build-kernel-wheel-pr:
+    name: build wheel (CANN 9.2.0, a3)
+    if: ${{ github.event_name == 'pull_request' }}
+    # The called workflow requests actions: read in its nested jobs (third-party cache
+    # lookup and wheel build), so the caller has to grant it explicitly.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/pr-build-kernel-wheel.yml
+    with:
+      cann_version: '9.2.0'
+      npu_hardware: a3
+
+  coverage:
+    name: coverage (CANN ${{ matrix.cann_version }}, ${{ matrix.chip }})
+    needs: build-kernel-wheel
+    # Schedule and workflow_dispatch run all four legs; pull_request uses coverage-pr.
+    if: ${{ github.event_name != 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - npu_hardware: a3
+            cann_version: '9.2.0'
+            chip: a3
+            runner: linux-aarch64-a3-800t-2
+          - npu_hardware: '950'
+            cann_version: '9.2.0'
+            chip: a5
+            runner: linux-amd64-a5-1
+          - npu_hardware: a3
+            cann_version: '9.3.0'
+            chip: a3
+            runner: linux-aarch64-a3-800t-2
+          - npu_hardware: '950'
+            cann_version: '9.3.0'
+            chip: a5
+            runner: linux-amd64-a5-1
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    container: &coverage-container
+      # 9.2.0 uses the packaged kernel-* image. 9.3.0 has no packaged image yet, so the base
+      # CANN daily image 9.3.0.P250 is used (same mapping as daily-test-kernels.yml);
+      # cannbot-dsl and MemFabric are installed by the step below.
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ matrix.cann_version == '9.3.0' && format('9.3.0.P250-{0}', matrix.npu_hardware) || format('kernel-{0}-{1}', matrix.cann_version, matrix.chip) }}-ubuntu22.04-py3.12
+    env: &coverage-env
+      CANN_VERSION: ${{ matrix.cann_version }}
+      NPU_HARDWARE: ${{ matrix.npu_hardware }}
+      # Same as scripts/run_kernel_tests.sh (ACL_OP_SELECT_IMPL_MODE) and
+      # daily-test-kernels.yml / pr-test-kernel-group.yml (TORCH_EXTENSIONS_DIR), so the
+      # collected cases take the same code paths as the gate.
+      ACL_OP_SELECT_IMPL_MODE: high_precision
+      TORCH_EXTENSIONS_DIR: /tmp/torch_extensions
+    steps: &coverage-steps
+      - name: Clean git config
+        run: |
+          CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'
+          git config --global --unset "$CONFIG_KEY" || true
+      - name: Clean workspace
+        run: |
+          sudo rm -rf --one-file-system "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.* 2>/dev/null || true
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          clean: true
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          pip install uv
+          bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
+      - name: Download kernel wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-wheel-${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-${{ github.sha }}
+          path: .ci-wheel
+      - name: Set up test dependencies and install kernel wheel
+        run: bash scripts/prepare_kernel_tests.sh --wheel .ci-wheel/sgl_kernel_npu-*.whl
+      - name: Install TileLang (Ascend 950 / arch35)
+        if: ${{ matrix.npu_hardware == '950' }}
+        run: bash scripts/install_tilelang.sh 0.1.16
+      - name: Install kernel image extras (CANN 9.3.0)
+        if: ${{ matrix.cann_version == '9.3.0' }}
+        shell: bash
+        run: |
+          # The 9.3.0 base image lacks the two packages preinstalled in the kernel-* image:
+          # cannbot-dsl (needed by DSL operator cases) and MemFabric (needed by mem_cache cases).
+          # cannbot-dsl is pinned to 0.8.5 per third_party/profiles/cann-9.3.0/python_deps.json (#1298);
+          # no `pip show` guard, so another version in the base image cannot silently win.
+          pip install --no-cache-dir cannbot-dsl==0.8.5
+          if ! command -v mfcli >/dev/null 2>&1; then
+            pip install --no-cache-dir "memfabric-hybrid==1.5.0.dev20261220" -i https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/
+          fi
+      - name: Install MemFabric kernels
+        # Same as daily-test-kernels.yml: only the a3 leg needs and provides mfcli.
+        if: ${{ matrix.npu_hardware == 'a3' }}
+        shell: bash
+        run: |
+          if ! command -v mfcli >/dev/null; then
+            echo "::error::mfcli is missing; install the matching MemFabric Hybrid wheel in the test image."
+            exit 1
+          fi
+
+          mfcli kernel install --soc-version A3
+      - name: Install coverage
+        run: pip install coverage
+      - name: Collect per-file coverage
+        # Keep going so "Validate collection" can report an interrupted collection instead of
+        # the job dying on a bare exit code; the validation step still fails the job.
+        continue-on-error: true
+        env:
+          HCCL_BUFFSIZE: 4096
+        run: |
+          python3 scripts/ci/precision/collect_python_coverage.py \
+            --output-dir coverage-out \
+            --per-file-timeout 1800
+      - name: Build covstub
+        run: |
+          mkdir -p covstub
+          cp -r python/sgl_kernel_npu/sgl_kernel_npu covstub/
+      - name: Validate collection
+        if: always()
+        env:
+          # Calibrated on run 52514592714: 251-252 test files produced coverage.
+          MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '200' }}
+          # Newline or comma separated test paths whose collection failure is tolerated, for
+          # example a temporary upstream regression. Empty means every failure blocks publishing.
+          ALLOWED_FAILED_TESTS: ${{ vars.PRECISION_ALLOWED_FAILED_TESTS }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          output = pathlib.Path("coverage-out")
+          report_path = output / "collection_report.json"
+          if not report_path.is_file():
+              run_log_path = output / "run_log.json"
+              executed = 0
+              if run_log_path.is_file():
+                  run_log = json.loads(run_log_path.read_text(encoding="utf-8"))
+                  executed = len(run_log.get("returncodes", {}))
+              print(
+                  "::error::collection_report.json is missing, so the collector did not finish "
+                  f"(test files executed before the interruption: {executed}); baseline not published. "
+                  "Re-run this workflow; if it keeps failing, check the self-hosted runner."
+              )
+              sys.exit(1)
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          minimum = int(os.environ.get("MIN_COVERAGE_CASES", "200"))
+          cases = report["test_files_with_coverage"]
+          print(
+              f"test files with coverage: {cases}, data files: {report['data_files']}, "
+              f"failed test files: {len(report['failed_test_files'])}"
+          )
+          allowed = {
+              entry.strip()
+              for entry in os.environ.get("ALLOWED_FAILED_TESTS", "")
+              .replace(",", "\n")
+              .splitlines()
+              if entry.strip()
+          }
+          unexpected = sorted(
+              name for name in report["failed_test_files"] if name not in allowed
+          )
+          if unexpected:
+              print(
+                  f"::error::{len(unexpected)} test files failed during collection ({unexpected[:5]}); "
+                  "a failed case can still import the measured package and leave a nonempty map "
+                  "entry, so the baseline is not published. Fix the failures or list them in "
+                  "vars.PRECISION_ALLOWED_FAILED_TESTS"
+              )
+              sys.exit(1)
+          if cases < minimum:
+              print(f"::error::only {cases} test files produced coverage, below the minimum {minimum}; baseline not published")
+              sys.exit(1)
+          xml = output / "coverage.xml"
+          if not xml.is_file() or xml.stat().st_size == 0:
+              print("::error::coverage.xml is missing or empty; baseline not published")
+              sys.exit(1)
+          PY
+      - name: Build test case map
+        # Pinned to a personal fork commit (EdwardXuy/precision-test) so the upstream tag cannot drift.
+        # The pin includes the review fixes: torch_adapter*.cpp registration points, file-level
+        # fallback for files without function-body coverage, and per-path uncovered reporting.
+        uses: EdwardXuy/precision-test@e4e06bda7d448d4bf46c1efcfb6569207db14599
+        with:
+          repo: sglang-kernel
+          build-map: true
+          source-dir: ${{ github.workspace }}/covstub
+          coverage-dir: ${{ github.workspace }}/coverage-out
+          map-file: ${{ github.workspace }}/coverage-out/test_case_map.json
+      - name: Validate test case map
+        env:
+          # Calibrated on run 52514592714: 251-252 test cases, 11-12 of them without covered files.
+          MIN_COVERAGE_CASES: ${{ vars.PRECISION_MIN_CASES || '200' }}
+          MAX_EMPTY_CASES: ${{ vars.PRECISION_MAX_EMPTY_CASES || '25' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          path = pathlib.Path("coverage-out/test_case_map.json")
+          if not path.is_file() or path.stat().st_size == 0:
+              print("::error::test_case_map.json is missing or empty; baseline not published")
+              sys.exit(1)
+
+          test_case_map = json.loads(path.read_text(encoding="utf-8"))
+          # The plugin keeps its own metadata under __meta__; it is not a test case.
+          cases = {name: entry for name, entry in test_case_map.items() if name != "__meta__"}
+          minimum = int(os.environ.get("MIN_COVERAGE_CASES", "200"))
+          if len(cases) < minimum:
+              print(f"::error::map holds {len(cases)} test cases, below the minimum {minimum}; baseline not published")
+              sys.exit(1)
+
+          prefixed = sorted(
+              {
+                  name
+                  for entry in cases.values()
+                  for name in entry.get("files", {})
+                  if name.startswith("sgl_kernel_npu/")
+              }
+          )
+          if prefixed:
+              print(
+                  "::error::map paths still carry the sgl_kernel_npu/ prefix "
+                  f"(coverage must come from the installed wheel, not the repo sources): {prefixed[:5]}"
+              )
+              sys.exit(1)
+
+          empty = sorted(name for name, entry in cases.items() if not entry.get("files"))
+          maximum_empty = int(os.environ.get("MAX_EMPTY_CASES", "25"))
+          if len(empty) > maximum_empty:
+              print(
+                  f"::error::{len(empty)} test cases in the map have no covered files, above the limit {maximum_empty} "
+                  "(the collection scope may be broken); baseline not published"
+              )
+              sys.exit(1)
+          if empty:
+              print(
+                  f"::warning::{len(empty)} test cases in the map have no covered files "
+                  f"(the gate still runs them, so the recommend stage must treat them as always-run): {empty[:5]}"
+              )
+
+          lines = sum(entry.get("line_count", 0) for entry in cases.values())
+          print(f"map test cases: {len(cases)}, covered lines: {lines}")
+          PY
+      - name: Package baseline
+        run: tar -czf coverage.tar.gz coverage-out covstub
+      - name: Upload baseline artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-coverage-${{ matrix.cann_version }}-${{ matrix.chip }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            coverage.tar.gz
+            coverage-out/test_case_map.json
+            coverage-out/collection_report.json
+            coverage-out/run_log.json
+            coverage-out/coverage.xml
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload diagnostics
+        # Keep the evidence when a guard fails: without this step a failed validation would
+        # discard run_log.json / collection_report.json / test_case_map.json.
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-coverage-diagnostics-${{ matrix.cann_version }}-${{ matrix.chip }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            coverage-out/run_log.json
+            coverage-out/collection_report.json
+            coverage-out/test_case_map.json
+            coverage-out/coverage.xml
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Kernel coverage baseline (${{ matrix.chip }}, CANN ${{ matrix.cann_version }})"
+            echo "- commit: $GITHUB_SHA"
+            echo "- map: coverage-out/test_case_map.json"
+            echo "- report: coverage-out/collection_report.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  coverage-pr:
+    name: coverage (CANN ${{ matrix.cann_version }}, ${{ matrix.chip }})
+    needs: build-kernel-wheel-pr
+    # Single PR leg (see the note above build-kernel-wheel); container, env and steps are
+    # shared with the full-matrix coverage job through YAML anchors.
+    if: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - npu_hardware: a3
+            cann_version: '9.2.0'
+            chip: a3
+            runner: linux-aarch64-a3-800t-2
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    container: *coverage-container
+    env: *coverage-env
+    steps: *coverage-steps
+
+  publish-obs:
+    name: publish OBS (CANN ${{ matrix.cann_version }}, ${{ matrix.chip }})
+    needs: coverage
+    # Publishing only happens on schedule or a manual dispatch; PR runs never touch OBS and
+    # the credentials stay out of the job that runs the test suite.
+    if: ${{ github.event_name == 'schedule' || inputs.upload_obs }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cann_version: '9.2.0'
+            chip: a3
+          - cann_version: '9.2.0'
+            chip: a5
+          - cann_version: '9.3.0'
+            chip: a3
+          - cann_version: '9.3.0'
+            chip: a5
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Download baseline artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-coverage-${{ matrix.cann_version }}-${{ matrix.chip }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: baseline
+      - name: Check OBS configuration
+        id: obs
+        shell: bash
+        env:
+          OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_PRECISION }}
+          OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY_PRECISION }}
+        run: |
+          if [ -n "${OBS_ACCESS_KEY_ID:-}" ] && [ -n "${OBS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::OBS_ACCESS_KEY_PRECISION / OBS_SECRET_ACCESS_KEY_PRECISION are not configured; this run only produces Actions artifacts"
+          fi
+      - name: Install obsutil
+        if: ${{ steps.obs.outputs.enabled == 'true' }}
+        shell: bash
+        env:
+          # Optional checksum pin; without it the downloaded tarball is not verified.
+          OBSUTIL_SHA256: ${{ vars.PRECISION_OBSUTIL_SHA256_AMD64 }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 5 --retry-all-errors \
+            "https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/obsutil_linux_amd64.tar.gz" \
+            -o "$RUNNER_TEMP/obsutil.tar.gz"
+          if [ -n "${OBSUTIL_SHA256:-}" ]; then
+            echo "$OBSUTIL_SHA256  $RUNNER_TEMP/obsutil.tar.gz" | sha256sum -c -
+          else
+            echo "::warning::PRECISION_OBSUTIL_SHA256_AMD64 is not set, so the obsutil tarball is not checksum-verified"
+          fi
+          mkdir -p "$RUNNER_TEMP/obsutil-extract" "$RUNNER_TEMP/obsutil-bin"
+          tar -xzf "$RUNNER_TEMP/obsutil.tar.gz" -C "$RUNNER_TEMP/obsutil-extract"
+          OBSUTIL="$(find "$RUNNER_TEMP/obsutil-extract" -type f -name obsutil -print -quit)"
+          test -n "$OBSUTIL"
+          install -m 0755 "$OBSUTIL" "$RUNNER_TEMP/obsutil-bin/obsutil"
+      - name: Publish baseline to OBS
+        if: ${{ steps.obs.outputs.enabled == 'true' }}
+        shell: bash
+        env:
+          OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_PRECISION }}
+          OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY_PRECISION }}
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/obsutil-bin:$PATH"
+          OBS_ENDPOINT="obs.cn-southwest-2.myhuaweicloud.com"
+          OBS_DEST="obs://sglang-npu/kernel/coverage/${{ matrix.cann_version }}/${{ matrix.chip }}"
+          FILES=(baseline/coverage.tar.gz baseline/coverage-out/test_case_map.json)
+          for file in "${FILES[@]}"; do
+            test -s "$file"
+          done
+          obsutil config -i="$OBS_ACCESS_KEY_ID" -k="$OBS_SECRET_ACCESS_KEY" -e="$OBS_ENDPOINT"
+          for file in "${FILES[@]}"; do
+            # No -acl=public-read: the baseline is read back with the same credentials.
+            obsutil cp "$file" "$OBS_DEST/${file##*/}" -f
+          done
+      - name: Clean up obsutil credentials
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$HOME/.obsutilconfig" "$HOME/.obsutilconfig.bak" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/obsutil-extract" "$RUNNER_TEMP/obsutil-bin" "$RUNNER_TEMP/obsutil.tar.gz" 2>/dev/null || true
