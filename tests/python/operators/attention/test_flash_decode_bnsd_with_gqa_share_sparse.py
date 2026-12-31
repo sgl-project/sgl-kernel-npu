@@ -236,6 +236,53 @@ def test_masked_slots_may_hold_nan():
     assert torch.isfinite(out).all()
 
 
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("batch", [4, 8, 32, 64])
+def test_verify_graph_replays_sparse_tails(batch):
+    """A later page after a hole must survive changes to the replay lengths."""
+    from sgl_kernel_npu.operators.attention import (
+        flash_decode_bnsd_with_gqa_share_sparse,
+    )
+
+    kwargs = build_inputs(
+        seq_lens=(0, 16, 128, 129, 257, 2048, 2049, 8192) * batch,
+        shared_requests=batch,
+        sanitize=True,
+        num_topk_chunks=1,
+    )
+    topk = kwargs["topk_idx"]
+    topk.fill_(-1)
+    topk[0, :, 0] = 0
+    # Even if the local page is forced for an empty row, all keys are masked.
+    topk[0, ::8, 0] = -1
+    topk[0, ::8, -1] = 0
+    # A short row can have only one additional block at the last slot.
+    topk[0, 3::8, -1] = 1
+    topk[0, 4::8, 3] = 1
+    topk[0, 4::8, -1] = 2
+    topk[0, 5::8, 8] = 15
+    topk[0, 6::8, -1] = 16
+    topk[0, 7::8, -1] = 63
+
+    execute = check_accuracy(flash_decode_bnsd_with_gqa_share_sparse, kwargs=kwargs)
+    execute()
+    torch.npu.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        actual = execute()
+
+    for _ in range(2):
+        topk.copy_(topk.flip(1))
+        lengths = kwargs["seq_lens"]
+        lengths.copy_(lengths.flip(0))
+        graph.replay()
+        if execute.accuracy_checked:
+            expected = flash_decode_bnsd_with_gqa_share_sparse(
+                **kwargs, impl=execute.impl_ref
+            )
+            assert_accuracy(actual, expected)
+
+
 def test_uniform_kv_returns_v():
     """Constant K/V: the softmax weights sum to one, so the output is V."""
     from sgl_kernel_npu.operators.attention import (
