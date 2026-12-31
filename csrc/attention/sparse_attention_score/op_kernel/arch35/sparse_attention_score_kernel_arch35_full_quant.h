@@ -102,7 +102,11 @@ public:
 
         // Write identity index [0] to workspace so SparseKL1TileNLoad does contiguous read
 #ifdef __DAV_CUBE__
-        gIdentityIdx.SetValue(0, 0);
+        if (coreIdx == 0) {
+            gIdentityIdx.SetValue(0, 0);
+            AscendC::DataCacheCleanAndInvalid<int32_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
+                                              AscendC::DcciDst::CACHELINE_OUT>(gIdentityIdx);
+        }
 #endif
         AscendC::SyncAll<false>();
 #ifdef __DAV_CUBE__
