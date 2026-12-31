@@ -15,11 +15,8 @@ on:
       - "tests/python/utils/**"
       - "tests/__init__.py"
       - "pytest.ini"
-      - "build.sh"
       - "setup.py"
       - "config.ini"
-      - "include/**/*.h"
-      - "include/**/*.hpp"
       - "cmake/**"
       - "scripts/npu_ci_install_dependency.sh"
       - "scripts/prepare_kernel_tests.sh"
@@ -144,6 +141,7 @@ jobs:
                       "csrc/deepep/",
                       "tests/python/framework/build_framework/",
                   )) or path in {
+                      "build.sh",
                       ".github/workflows/pr-test-build-framework.yml",
                       ".github/scripts/third_party_refresh_targets.py",
                   }:

@@ -6,8 +6,12 @@ on:
     branches: [main]
     paths:
       - 'tests/python/framework/build_framework/**'
+      - 'build.sh'
       - 'setup.py'
+      - 'config.ini'
+      - 'csrc/cmake/architectures.json'
       - 'python/sgl_kernel_npu/build_tools/**'
+      - 'python/sgl_kernel_npu/sgl_kernel_npu/**'
       - 'third_party/*.py'
       - 'third_party/profiles/**'
       - 'third_party/*/build.py'
@@ -36,6 +40,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.10'
+      - name: Install build test dependencies
+        run: python -m pip install setuptools wheel
       - name: Test packaging and third-party cache
         run: python -B -m unittest discover -s tests/python/framework/build_framework -v
       - name: Guard against import-time sys.path mutation
