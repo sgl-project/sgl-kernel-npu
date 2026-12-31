@@ -70,10 +70,8 @@ def _paged_mtp_kernel(
         q_index = rows // GROUP
         q_head = kv_head * GROUP + rows % GROUP
         dims = tl.arange(0, BLOCK_D)
-        # Row bounds stay quotient-based for the Q load and score mask: on A5
-        # Triton 3.2.0 the equivalent flat rows < GAMMA * GROUP form
-        # miscompiles when the tile is exactly full, producing NaNs. The output
-        # stores keep the flat form to avoid tail writes past the request.
+        # Keep quotient-based bounds for the Q load. On A5 Triton 3.2.0,
+        # flat bounds can miscompile a full tile and produce NaNs.
         # Preserve A5 query addressing; packed Q only changes the input layout.
         if PACKED_QUERY:
             q = tl.load(
@@ -93,6 +91,13 @@ def _paged_mtp_kernel(
                 mask=(q_index[:, None] < GAMMA) & (dims[None, :] < DIM),
                 other=0.0,
             )
+        if GROUP & (GROUP - 1):
+            # For non-power-of-two groups, sharing the Q-load row predicate
+            # with the score mask leaves a strided i1 gather that the CANN 9.2
+            # A5 vector layout pass cannot lower.
+            valid_score_rows = rows[:, None] < GAMMA * GROUP
+        else:
+            valid_score_rows = q_index[:, None] < GAMMA
         maximum = tl.full((Q_TILE,), float("-inf"), tl.float32)
         denominator = tl.zeros((Q_TILE,), tl.float32)
         acc = tl.zeros((Q_TILE, BLOCK_D), tl.float32)
@@ -131,11 +136,9 @@ def _paged_mtp_kernel(
             scores = tl.dot(q, keys) * scale
             kv_positions = start + tl.arange(0, BLOCK_N)
             if KV_BLOCK < BLOCK_N:
-                allowed = (tl.arange(0, BLOCK_N)[None, :] < count) & (
-                    q_index[:, None] < GAMMA
-                )
+                allowed = (tl.arange(0, BLOCK_N)[None, :] < count) & valid_score_rows
             else:
-                allowed = (kv_positions[None, :] < kv_end) & (q_index[:, None] < GAMMA)
+                allowed = (kv_positions[None, :] < kv_end) & valid_score_rows
             if CAUSAL:
                 allowed = allowed & (
                     kv_positions[None, :] <= kv_len - GAMMA + q_index[:, None]
