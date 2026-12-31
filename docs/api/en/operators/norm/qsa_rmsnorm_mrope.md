@@ -12,7 +12,10 @@
 ```python
 from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
 
-qsa_rmsnorm_mrope(tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions=None, *, impl="auto")
+qsa_rmsnorm_mrope(
+    tensor, weight, cos_sin, eps, mrope_section, rope_dim, positions=None,
+    *, output_dtype=None, cache=None, cache_slots=None, impl="auto",
+)
 ```
 
 The default, `auto`, selects `triton`.
@@ -36,19 +39,23 @@ All tensors are on the same NPU.
 | `mrope_section` | list[int] | Three section widths for interleaved axes. Ignored for text rows. |
 | `rope_dim` | int | R, a power of two between 2 and D inclusive. |
 | `positions` | int32/int64 [3, T] or None | Default None uses pregathered rows. For lookup supply three axes with indices in [-P, P). |
+| `output_dtype` | `None` or `torch.float8_e4m3fn` | `None` keeps BF16. E4M3 output requires arch35, uses unit scale and saturates finite overflow at ±448. |
+| `cache` | E4M3 [S,1,D] | Writable contiguous key cache with S > 0 and H = 1. Requires cache_slots and FP8 output. |
+| `cache_slots` | int32/int64 [T] | Contiguous IDs. Slots outside [0,S) are skipped. Slot zero is valid. Only dummy slots may repeat. |
 | `impl` | str | Keyword-only, one of `"auto"`, `"triton"`, `"torch_native"`. |
 
 | Return value | Meaning |
 | --- | --- |
-| BF16 [T, H, D] | Normalized features with the rotary prefix replaced. |
+| BF16 / FP8 E4M3 [T, H, D] | Normalized features with the rotary prefix replaced. |
+| FP8 E4M3 [S, 1, D] | With cache, returns the same cache after in-place updates. |
 
 ## triton backend
 
-Normalizes and rotates together. When looking up positions, table values are rounded to BF16 first.
+Normalizes and rotates together. When looking up positions, table values are rounded to BF16 first. For FP8 output, Triton preserves the BF16 rounding of the normalized and rotated features and converts them to E4M3 at the final store.
 
 ## torch_native backend
 
-Uses independent PyTorch reductions and split-half rotation.
+Uses independent PyTorch reductions and split-half rotation. For FP8 output it clamps the BF16 result to [-448, 448] before casting.
 
 ## Example
 
@@ -63,4 +70,9 @@ cache = torch.cat((angles.cos(), angles.sin()), dim=1)
 pos = torch.tensor([[0, 1], [2, 3], [4, 5]], device=x.device)
 y = qsa_rmsnorm_mrope(x, w, cache, 1e-6, [11, 11, 10], 64, pos)
 assert y.shape == x.shape
+
+# Optional on arch35
+y_fp8 = qsa_rmsnorm_mrope(
+    x, w, cache, 1e-6, [11, 11, 10], 64, pos, output_dtype=torch.float8_e4m3fn
+)
 ```
