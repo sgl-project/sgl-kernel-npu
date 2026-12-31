@@ -78,8 +78,7 @@ def _run_deepselect(
     return values, indices
 
 
-@register_impl(_OP, "torch_native")
-@register_impl(_OP, "auto", excluded_generations=_ARCH35)
+@register_impl(_OP, "torch_native", supported_generations=_ARCH35)
 def _torch_native_impl(
     scores: torch.Tensor, k: int, *, sorted: bool = True
 ) -> tuple[torch.Tensor, torch.Tensor]:

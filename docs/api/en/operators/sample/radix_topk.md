@@ -5,7 +5,7 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `deepselect` | Unsupported | Supported |
-| `torch_native` | Unverified | Supported |
+| `torch_native` | Unsupported | Supported |
 
 ## Signature
 

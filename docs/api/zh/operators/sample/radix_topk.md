@@ -5,7 +5,7 @@
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
 | `deepselect` | 不支持 | 支持 |
-| `torch_native` | 未验证 | 支持 |
+| `torch_native` | 不支持 | 支持 |
 
 ## 接口签名
 
