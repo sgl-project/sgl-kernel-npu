@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
 """Row-wise top-k selection backed by DeepSelect on NPU arch35."""
 
 from __future__ import annotations
@@ -6,8 +5,8 @@ from __future__ import annotations
 from functools import cache
 
 import torch
-from packaging.version import InvalidVersion, Version
 
+from ..._dep_check import _parse_pep440
 from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
@@ -15,9 +14,23 @@ _OP = "sample.radix_topk"
 _ARCH35 = {Generation.ARCH35}
 _MAX_DEEPSELECT_K = 4096
 _MAX_DEEPSELECT_VOCAB = 2**21
-_MIN_DEEPSELECT_VERSION = Version("1.1.0")
+_MIN_DEEPSELECT_VERSION = "1.1.0"
+_MIN_DEEPSELECT_KEY = _parse_pep440(_MIN_DEEPSELECT_VERSION)[1]
 
 _torch_native_fn = None
+
+
+def _is_supported_deepselect_version(version: object) -> bool:
+    if not isinstance(version, str):
+        return False
+    parsed = _parse_pep440(version)
+    if parsed is None:
+        return False
+    _, key = parsed
+    # key layout from _dep_check._parse_pep440:
+    # (epoch, norm_release, primary, pre_rank, pre_num, post_flag, post_num, dev_flag, dev_num)
+    # primary < 0 rejects pre-release (-1) and dev (-2); dev_flag != 0 rejects post.dev (-1).
+    return key[2] >= 0 and key[7] == 0 and key >= _MIN_DEEPSELECT_KEY
 
 
 @cache
@@ -29,14 +42,7 @@ def _get_deep_select():
         return None
     # FP32 + sorted + int64 indices support was added in DeepSelect 1.1.0;
     # older 1.0.0 builds expose topk/get_stride_requirement but reject FP32 in C++.
-    version = getattr(deep_select, "__version__", None)
-    if not isinstance(version, str):
-        return None
-    try:
-        parsed = Version(version)
-    except InvalidVersion:
-        return None
-    if parsed < _MIN_DEEPSELECT_VERSION or parsed.is_prerelease or parsed.is_devrelease:
+    if not _is_supported_deepselect_version(getattr(deep_select, "__version__", None)):
         return None
     return deep_select
 

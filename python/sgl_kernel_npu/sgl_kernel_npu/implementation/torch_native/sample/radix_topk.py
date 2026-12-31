@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
 """PyTorch reference implementation for row-wise radix_topk."""
 
 import torch

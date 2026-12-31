@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
 """Tests for sample.radix_topk (DeepSelect on NPU arch35 + torch_native fallback)."""
 
 from __future__ import annotations
@@ -133,6 +132,7 @@ def test_radix_topk_nan_and_inf_rows_clamp_without_trap():
     torch.testing.assert_close(idx_ds[keep], idx_ref[keep], rtol=0, atol=0)
 
 
+@pytest.mark.extra_checks
 def test_radix_topk_sentinel_index_clamped_on_nan_row():
     scores = torch.arange(2 * 256, dtype=torch.float32, device="npu").reshape(2, 256)
     expected = scores.topk(5, dim=-1, sorted=True)
@@ -161,6 +161,7 @@ def test_radix_topk_sentinel_index_clamped_on_nan_row():
     assert ((indices[1] >= 0) & (indices[1] < 256)).all()
 
 
+@pytest.mark.extra_checks
 def test_radix_topk_view_contiguity_policy():
     class _NoCopyTensor(torch.Tensor):
         def contiguous(self, *args, **kwargs):
@@ -213,7 +214,10 @@ def test_radix_topk_view_contiguity_policy():
     torch.testing.assert_close(indices, expected_padded.indices)
 
 
-@pytest.mark.parametrize("bad_version", ["1.0.0", "1.1.0rc1", "1.1.0.dev0", "invalid"])
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "bad_version", ["1.0.0", "1.1.0rc1", "1.1.0.dev0", "1.1.0.post1.dev0", "invalid"]
+)
 def test_radix_topk_rejects_old_or_prerelease_deepselect(monkeypatch, bad_version):
     scores = torch.arange(2 * 256, dtype=torch.float32, device="npu").reshape(2, 256)
     expected = scores.topk(5, dim=-1, sorted=True)
@@ -237,6 +241,7 @@ def test_radix_topk_rejects_old_or_prerelease_deepselect(monkeypatch, bad_versio
     torch.testing.assert_close(indices, expected.indices)
 
 
+@pytest.mark.extra_checks
 def test_radix_topk_auto_fallback_on_incompatible_inputs():
     backend = Mock()
     backend.get_stride_requirement.return_value = (32, 32)
@@ -260,6 +265,7 @@ def test_radix_topk_auto_fallback_on_incompatible_inputs():
     backend.topk.assert_not_called()
 
 
+@pytest.mark.extra_checks
 def test_radix_topk_strict_deepselect_validation():
     if get_hardware().generation != Generation.ARCH35:
         pytest.skip("deepselect impl is registered only on arch35")
@@ -318,6 +324,7 @@ def test_radix_topk_strict_deepselect_validation():
             )
 
 
+@pytest.mark.extra_checks
 @pytest.mark.parametrize("exc_cls", [ImportError, OSError, RuntimeError])
 def test_radix_topk_handles_deepselect_import_failures(monkeypatch, exc_cls):
     real_import = __import__
