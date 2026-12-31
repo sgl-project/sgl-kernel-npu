@@ -101,7 +101,7 @@ def _hc_mix_auto_arch35(x, down, up, hc, hs, return_extra_rows=0):
         mod = _get_tilelang_mod()
         if mod.can_run_mix(x, down, up, hc, hs):
             return mod.mix(x, down, up, hc, hs)
-    return _hc_mix_triton(x, down, up, hc, hs, return_extra_rows=return_extra_rows)
+    return _mix_general(x, down, up, hc, hs, return_extra_rows)
 
 
 @register_impl(
@@ -120,12 +120,30 @@ def _hc_mix_tilelang(x, down, up, hc, hs, return_extra_rows=0):
     "auto",
     supported_generations={Generation.ARCH22},
 )
+def _hc_mix_auto_arch22(x, down, up, hc, hs, return_extra_rows=0):
+    return _mix_general(x, down, up, hc, hs, return_extra_rows)
+
+
 @register_impl(
     "hyper_conn.hc_mix",
     "triton",
     supported_generations={Generation.ARCH22, Generation.ARCH35},
 )
 def _hc_mix_triton(x, down, up, hc, hs, return_extra_rows=0):
+    if (
+        not return_extra_rows
+        and (hc, hs) == (4, 2048)
+        and x.shape[0] in (8, 16, 32, 64)
+        and down.shape[0] == 256
+        and all(torch_npu.get_npu_format(t) in (ND_FORMAT, "ND") for t in (x, down))
+    ):
+        from ...implementation.triton.hyper_conn.hc_core import mix
+
+        return mix(x, down, up, hc, hs, use_cube=True)
+    return _mix_general(x, down, up, hc, hs, return_extra_rows)
+
+
+def _mix_general(x, down, up, hc, hs, return_extra_rows=0):
     global _hc_mix_triton_fn
     if _hc_mix_triton_fn is None:
         from ...implementation.triton.hyper_conn.hc import mix

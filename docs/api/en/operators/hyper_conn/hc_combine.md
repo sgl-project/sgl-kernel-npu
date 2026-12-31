@@ -59,6 +59,12 @@ fuses the next-layer `hc × hs` Grouped Gemma RMSNorm on the BF16 combined
 residual and returns `(output, output_normed)`. When optional `precomputed_gates`
 (`BF16/FP32 [R, hc]`) is provided, the gate projection is skipped.
 
+On A3, the Triton path handles `(R, hc, hs) = (64, 4, 2048)` in a single
+kernel when `norm_weight` is present and `precomputed_gates` is absent.
+Each program computes one branch's gate in FP32, applies the residual update,
+and normalizes the BF16 result. The caller can pass the normalized output to
+the next mix if no intervening operation changes the residual or row order.
+
 All tensors are on the same NPU. Inputs are not modified; zero rows return empty
 output.
 

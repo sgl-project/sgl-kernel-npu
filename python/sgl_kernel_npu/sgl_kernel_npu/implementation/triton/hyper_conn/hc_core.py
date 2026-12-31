@@ -400,11 +400,18 @@ def _use_pow2_arch22(tensor: torch.Tensor, hc: int, hs: int) -> bool:
     )
 
 
-def _mix_project(x, down, up, hc, out, extra_out=None, return_extra_rows: int = 0):
+def _mix_project(
+    x, down, up, hc, out, extra_out=None, return_extra_rows: int = 0, *, use_cube=False
+):
     hs = out.shape[1]
     hc_pad = _hc_pad(hc)
     lowrank = up.shape[1]
-    proj = F.linear(x, down)
+    if use_cube:
+        from .hc_cube import project
+
+        proj = project(x, down)
+    else:
+        proj = F.linear(x, down)
     extra = None
     if return_extra_rows > 0:
         extra = proj[:, lowrank : lowrank + return_extra_rows]
@@ -448,9 +455,11 @@ def _mix_project(x, down, up, hc, out, extra_out=None, return_extra_rows: int = 
     return extra
 
 
-def mix(x, down, up, hc, hs, return_extra_rows: int = 0):
+def mix(x, down, up, hc, hs, return_extra_rows: int = 0, *, use_cube=False):
     y = x.new_empty((x.shape[0], hs))
-    extra = _mix_project(x, down, up, hc, y, return_extra_rows=return_extra_rows)
+    extra = _mix_project(
+        x, down, up, hc, y, return_extra_rows=return_extra_rows, use_cube=use_cube
+    )
     if return_extra_rows > 0:
         return y, extra
     return y
@@ -672,6 +681,46 @@ def _combine_norm_project(
         )
 
 
+@triton.jit
+def _gate_combine_norm(
+    B,
+    R,
+    X,
+    W,
+    NW,
+    Y,
+    YN,
+    EPS: tl.constexpr,
+    HC: tl.constexpr,
+    HS: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
+    # Match _combine_gate_full's FP32 accumulation order.
+    pid = tl.program_id(0)
+    row = pid // HC
+    head = pid % HC
+    width: tl.constexpr = HC * HS
+    k = tl.arange(0, BLOCK_K)
+    acc = tl.full((BLOCK_K,), 0.0, tl.float32)
+    for start in tl.static_range(0, width, BLOCK_K):
+        x = tl.load(X + row * width + start + k).to(tl.float32)
+        w = tl.load(W + head * width + start + k).to(tl.float32)
+        acc += w * x
+    gate = 2.0 * tl.sigmoid(tl.sum(acc, axis=0) * (1.0 / HC))
+    cols = tl.arange(0, HS)
+    block = tl.load(B + row * HS + cols).to(tl.float32)
+    offsets = head * HS + cols
+    residual = tl.load(R + row * width + offsets).to(tl.float32)
+    y = (block * gate + residual).to(tl.bfloat16)
+    tl.store(Y + row * width + offsets, y)
+
+    # Normalize the BF16-rounded residual consumed by the next layer.
+    yf = y.to(tl.float32)
+    rstd = 1.0 / tl.sqrt(tl.sum(yf * yf, axis=0) / HS + EPS)
+    nw = tl.load(NW + offsets).to(tl.float32) + 1.0
+    tl.store(YN + row * width + offsets, (yf * rstd * nw).to(tl.bfloat16))
+
+
 def combine_and_norm(
     block,
     residual,
@@ -685,6 +734,31 @@ def combine_and_norm(
 ):
     y = torch.empty_like(residual)
     y_normed = torch.empty_like(residual)
+    rows = residual.shape[0]
+    # Smaller batches use split-K gates. Keep full, aligned tiles here.
+    if (
+        precomputed_gates is None
+        and 16 < rows <= 128
+        and hc in (1, 2, 4, 8)
+        and 256 <= hs <= 4096
+        and hs & (hs - 1) == 0
+    ):
+        block_k = min(hc * hs, 2048, 8192 // hc)
+        _gate_combine_norm[(rows * hc,)](
+            block,
+            residual,
+            normed,
+            weight,
+            norm_weight,
+            y,
+            y_normed,
+            float(norm_eps),
+            hc,
+            hs,
+            block_k,
+            enable_fp_fusion=False,
+        )
+        return y, y_normed
     _combine_norm_project(
         block,
         residual,

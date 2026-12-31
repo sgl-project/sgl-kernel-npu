@@ -73,13 +73,16 @@ with TileLang SimdVF kernels (rounding between stages). Explicit `impl="tilelang
 
 ## triton backend
 
-Runs BF16 `F.linear` down/up projections with fused FP32-internal scaled-SiLU and
-weighted-sum reduction kernels. Between stages, `proj = F.linear(x, down)`, the
-scaled-SiLU output `activated`, and `gates = F.linear(activated, up)` are each
-rounded to BF16; only the internal scaled-SiLU evaluation and final weighted-sum
-reduction stay in FP32 before rounding the final output to BF16. Checks input
-metadata before launch. Supports arbitrary positive `(hc, hs, low_rank)`, optional
-`return_extra_rows`, graph capture, and replay after in-place input updates.
+On A3, `impl="triton"` uses a tiled down projection for 8, 16, 32 or 64 rows
+with contiguous BF16 ND inputs, `hc=4`, `hs=2048`, low rank 256 and no extra rows.
+It accumulates in FP32 and reads the current weight on each graph replay.
+Other supported shapes and layouts use the standard projection. The `auto`
+selection is unchanged.
+
+The down and up projections and the scaled-SiLU output are rounded to BF16.
+The activation and final weighted sum use FP32 internally. The backend supports
+arbitrary positive `(hc, hs, low_rank)`, optional `return_extra_rows`, graph
+capture and replay after in-place input updates.
 
 ## ascendc backend
 
