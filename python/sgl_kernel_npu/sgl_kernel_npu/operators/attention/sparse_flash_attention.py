@@ -33,6 +33,7 @@ def _cce_impl(
     next_tokens=9223372036854775807,
     attention_mode=2,
     return_softmax_lse=False,
+    return_fp32_out=False,
 ):
     """Raw CCE kernel: fixed DSA prefill contract (arch35 only).
 
@@ -58,6 +59,8 @@ def _cce_impl(
         raise ValueError("cce backend requires scale_value=1/24")
     if query_rope is None or key_rope is None:
         raise ValueError("cce backend requires query_rope and key_rope")
+    if return_fp32_out:
+        raise ValueError("cce backend does not support return_fp32_out")
     return torch.ops.cce.sparse_flash_attention(
         query, query_rope, key, key_rope, sparse_indices
     )
@@ -85,6 +88,7 @@ def _ascendc_impl(
     next_tokens=9223372036854775807,
     attention_mode=2,
     return_softmax_lse=False,
+    return_fp32_out=False,
 ):
     return torch.ops.npu.sgl_sparse_flash_attention(
         query,
@@ -105,11 +109,12 @@ def _ascendc_impl(
         next_tokens=next_tokens,
         attention_mode=attention_mode,
         return_softmax_lse=return_softmax_lse,
+        return_fp32_out=return_fp32_out,
     )
 
 
 @register_impl("attention.sparse_flash_attention", "torch_native")
-def _torch_native_impl(*args, **kwargs):
+def _torch_native_impl(query, key, *args, return_fp32_out=False, **kwargs):
     global _torch_native_fn
     if _torch_native_fn is None:
         from ...implementation.torch_native.attention.sparse_flash_attention import (
@@ -117,7 +122,10 @@ def _torch_native_impl(*args, **kwargs):
         )
 
         _torch_native_fn = torch_native_sparse_flash_attention
-    return _torch_native_fn(*args, **kwargs)
+    if return_fp32_out and not (query.dtype == key.dtype == torch.bfloat16):
+        raise ValueError("return_fp32_out requires BF16 query and key inputs")
+    output_dtype = torch.float32 if return_fp32_out else query.dtype
+    return _torch_native_fn(query, key, *args, output_dtype=output_dtype, **kwargs)
 
 
 @register_operator("attention.sparse_flash_attention")
@@ -141,13 +149,17 @@ def sparse_flash_attention(
     next_tokens=9223372036854775807,
     attention_mode=2,
     return_softmax_lse=False,
+    return_fp32_out=False,
     impl="auto",
 ):
     """Return (attention_out, softmax_max, softmax_sum); auto selects ascendc.
 
     ``sparse_mode=0`` with ``layout_kv='PA_BSND'``/``'TND'`` is the DSA path
     used by production. ``softmax_max``/``softmax_sum`` are empty unless
-    ``return_softmax_lse`` is true.
+    ``return_softmax_lse`` is true. Set ``return_fp32_out=True`` to request
+    float32 attention output for BF16 inputs on ascendc or torch_native;
+    otherwise the output matches the query dtype. See the SFA API reference
+    for shapes and constraints.
     """
     return get_impl_by_name("attention.sparse_flash_attention", impl)(
         query,
@@ -168,4 +180,5 @@ def sparse_flash_attention(
         next_tokens=next_tokens,
         attention_mode=attention_mode,
         return_softmax_lse=return_softmax_lse,
+        return_fp32_out=return_fp32_out,
     )

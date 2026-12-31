@@ -33,6 +33,7 @@ def sparse_flash_attention(
     next_tokens=9223372036854775807,
     attention_mode=2,
     return_softmax_lse=False,
+    return_fp32_out=False,
     impl="auto",
 ):
     ...
@@ -55,9 +56,13 @@ AscendC 注册名为 `torch.ops.npu.sgl_sparse_flash_attention`，CCE 注册名�
 
 ```text
 positions = pad_truncate(sparse_indices * sparse_block_size, sparse_block_size)
-logits    = q @ k[positions].T * scale_value
+q_full    = concat(q, q_rope)
+k_full    = concat(k, k_rope)
+logits    = q_full @ k_full[positions].T * scale_value
 attn_out  = softmax(logits) @ v[positions]
-lse       = logmax(logits) + log(sum(exp(logits - logmax(logits))))
+row_max   = max(logits)
+row_sum   = sum(exp(logits - row_max))
+lse       = row_max + log(row_sum)
 ```
 
 索引中的 `-1` 表示填充，遇到即停止选择；超出有效 KV 长度的位置会被忽略。
@@ -68,6 +73,8 @@ lse       = logmax(logits) + log(sum(exp(logits - logmax(logits))))
 为 query/KV head 数，`D` 为非 rope head 维度，`D_rope` 为 rope 维度。
 AscendC Kernel 仅支持 `D = 512`、`D_rope = 64`、`N2 = 1`，且 `N1` 取值
 `1..64` 或 `128`。
+
+### 参数
 
 | 参数 | 形状 | 类型/默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -88,11 +95,14 @@ AscendC Kernel 仅支持 `D = 512`、`D_rope = 64`、`N2 = 1`，且 `N1` 取值
 | `pre_tokens`、`next_tokens` | — | int / `INT64_MAX` | 因果窗口边界。 |
 | `attention_mode` | — | int / `2` | 仅支持 `2`（MLA）。 |
 | `return_softmax_lse` | — | `False` | 是否返回 softmax max/sum。 |
+| `return_fp32_out` | — | `False` | 在 `ascendc` 或 `torch_native` 上为 BF16 输入返回 FP32 的 `attention_out`；CCE 不支持。 |
 | `impl` | — | `"auto"` | 仅关键字参数：`auto`、`ascendc`、`cce`、`torch_native`。 |
+
+### 返回值
 
 | 返回值 | 形状 | 类型 |
 | --- | --- | --- |
-| `attention_out` | 同 `query` | 同 `query` |
+| `attention_out` | 同 `query` | 默认与 `query` 相同；`ascendc` 或 `torch_native` 的 BF16 输入在 `return_fp32_out=True` 时返回 FP32。 |
 | `softmax_max` | `[N2, T, N1/N2]`（TND）或 `[B, N2, S1, N1/N2]`（BSND） | FP32 |
 | `softmax_sum` | 同 `softmax_max` | FP32 |
 
@@ -101,13 +111,60 @@ AscendC Kernel 仅支持 `D = 512`、`D_rope = 64`、`N2 = 1`，且 `N1` 取值
 - 所有张量必须在同一张 NPU 上且连续。
 - 对 `ascendc` 和 `torch_native`，`return_softmax_lse` 为 false 时 `softmax_max`/`softmax_sum` 为空张量；
   `softmax_max + log(softmax_sum)` 即自然对数 LSE。
-- `torch_native` 参考实现覆盖 `sparse_mode=0`、`attention_mode=2`，即 DSA
-  生产链路使用的组合。
+- `return_fp32_out=True` 可在 DCP 打包和按 LSE 加权合并期间保留 FP32 局部注意力结果；合并完成后、
+  进入下游投影前，应转换回模型数据类型。
+
+## AscendC 后端
+
+`auto` 默认使用此后端。输出默认与 query 类型相同。对于 BF16 输入，
+`return_fp32_out=True` 时所有受支持布局都返回 FP32 注意力输出，开启和关闭
+softmax 统计时均如此。用于 DCP 时，调用方可以按 LSE 合并各 rank 的局部结果，
+再转换归并后的结果类型。
+
+### FP32 局部输出示例
+
+在装有对应算子 wheel 的受支持 Ascend NPU 上运行。
+
+```python
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.attention import sparse_flash_attention
+
+device = "npu"
+options = {"device": device, "dtype": torch.bfloat16}
+query = torch.randn(1, 12, 512, **options)
+query_rope = torch.randn(1, 12, 64, **options)
+kv = torch.randn(2, 128, 1, 512, **options)
+key_rope = torch.randn(2, 128, 1, 64, **options)
+indices = torch.arange(128, device=device, dtype=torch.int32).view(1, 1, 128)
+pages = torch.tensor([[0, 1]], device=device, dtype=torch.int32)
+q_lengths = torch.tensor([1], device=device, dtype=torch.int32)
+kv_lengths = torch.tensor([129], device=device, dtype=torch.int32)
+
+out, softmax_max, softmax_sum = sparse_flash_attention(
+    query, kv, kv, indices, 1.0 / 24.0,
+    block_table=pages,
+    actual_seq_lengths_query=q_lengths,
+    actual_seq_lengths_kv=kv_lengths,
+    query_rope=query_rope, key_rope=key_rope,
+    layout_query="TND", layout_kv="PA_BSND", sparse_mode=0,
+    return_softmax_lse=True, return_fp32_out=True, impl="ascendc",
+)
+torch.npu.synchronize()
+assert out.dtype == torch.float32
+```
+
+## torch_native 后端
+
+使用独立的 PyTorch 计算作为正确性参考。支持 `attention_mode=2` 和
+`sparse_mode=0`，也支持因果窗口采用默认值时的 `sparse_mode=3`。
+在 `return_fp32_out=True` 时按与 AscendC 后端相同的 BF16 条件返回 FP32
+局部输出；否则输出类型与 query 相同。
 
 ## CCE 后端（仅 arch35）
 
 CCE prefill 实现沿用公开函数签名，但输入范围更窄。输出为 BF16，softmax
-统计量为 FP32。
+统计量为 FP32。CCE 不接受 `return_fp32_out=True`。
 
 | 输入/设置 | CCE 要求 |
 | --- | --- |
