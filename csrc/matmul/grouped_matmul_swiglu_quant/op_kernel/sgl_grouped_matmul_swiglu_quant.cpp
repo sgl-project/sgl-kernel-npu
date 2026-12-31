@@ -38,9 +38,9 @@ using namespace SGL_GROUPED_MATMUL_SWIGLU_QUANT;
         computeOp.Process(); \
     } while (0)
 
-#define GMM_CV_SPLIT_IMP_A8W4_MSD(computeClass) \
+#define GMM_CV_SPLIT_IMP_A8W4_MSD(computeClass, aFormat) \
     do { \
-        using xType = MatmulType<TPosition::GM, CubeFormat::ND, int4b_t, false>; \
+        using xType = MatmulType<TPosition::GM, aFormat, int4b_t, false>; \
         using weightType = MatmulType<TPosition::GM, CubeFormat::NZ, int4b_t, false>; \
         using yType = MatmulType<TPosition::GM, CubeFormat::ND, half, false>; \
         using matmulType = MMImplType<xType, weightType, yType>; \
@@ -76,7 +76,10 @@ extern "C" __global__ __aicore__ void sgl_grouped_matmul_swiglu_quant(GM_ADDR x,
 #elif defined(GMM_SWIGLU_QUANT_A8W4_MSD)
     if (TILING_KEY_IS(2)) {
         KERNEL_TASK_TYPE(2, KERNEL_TYPE_MIX_AIC_1_2);
-        GMM_CV_SPLIT_IMP_A8W4_MSD(GMMSwigluQuantPipelineSchedule);
+        GMM_CV_SPLIT_IMP_A8W4_MSD(GMMSwigluQuantPipelineSchedule, CubeFormat::ND);
+    } else if (TILING_KEY_IS(6)) {
+        KERNEL_TASK_TYPE(6, KERNEL_TYPE_MIX_AIC_1_2);
+        GMM_CV_SPLIT_IMP_A8W4_MSD(GMMSwigluQuantPipelineSchedule, CubeFormat::NZ);
     }
 #endif
 }

@@ -30,10 +30,13 @@ constexpr int64_t BLOCK_BYTE = 32;
 constexpr int64_t SWIGLU_REDUCE_FACTOR = 2;
 constexpr int64_t DOUBLE_BUFFER = 2;
 constexpr int64_t DOUBLE_ROW = 2;
+constexpr int64_t A8W4_MSD_NZ_TILING_KEY_MODE = 6;
 constexpr int64_t A8W4_MSD_TILING_KEY_MODE = 2;
 constexpr int64_t SPLITWORKSPACE_TILING_KEY_MODE = 1;
 constexpr int64_t COMMON_TILING_KEY_MODE = 0;
 constexpr int64_t A8W4_BASEM = 128;
 constexpr int64_t A8W4_BASEK = 256;
 constexpr int64_t A8W4_BASEN = 256;
+constexpr int64_t A8W4_PRE_NZ_BASEM = 256;
+constexpr int64_t A8W4_PRE_NZ_BASEN = 128;
 } // namespace SglGroupedMatmulSwigluQuantTiling

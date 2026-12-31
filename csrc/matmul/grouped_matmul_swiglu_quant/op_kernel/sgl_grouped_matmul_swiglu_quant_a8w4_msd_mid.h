@@ -83,7 +83,8 @@ public:
     __aicore__ inline void Process(WorkSpaceSplitConfig& workspaceSplitConfig, int64_t workspaceSplitLoopIdx);
 
 private:
-    __aicore__ inline void MMCompute(uint32_t groupIdx, MNConfig& mnConfig, WorkSpaceSplitConfig& workspaceSplitConfig);
+    __aicore__ inline void MMCompute(uint32_t groupIdx, MNConfig& mnConfig, WorkSpaceSplitConfig& workspaceSplitConfig,
+                                     uint32_t chunkMAlign16);
     __aicore__ inline void SetMNConfig(const int32_t splitValue, MNConfig& mnConfig);
     __aicore__ inline void UpdateMnConfig(MNConfig& mnConfig);
 
@@ -175,6 +176,13 @@ __aicore__ inline void GMMA8W4MidProcess<mmType>::Process(WorkSpaceSplitConfig& 
         mnConfig.k = gmmBaseParams->K; // tilingData
         mnConfig.n = gmmBaseParams->N; // tilingData
         mnConfig.blockDimN = Ceil(mnConfig.n, mnConfig.singleN);
+        uint32_t chunkM = workspaceSplitLoopIdx < workspaceSplitConfig.loopCount - 1
+                              ? static_cast<uint32_t>(workspaceSplitConfig.notLastTaskSize)
+                              : static_cast<uint32_t>(workspaceSplitConfig.lastLoopTaskSize);
+        uint32_t chunkMAlign16 = AlignUp<8>(chunkM) * 2;
+        if constexpr (mmType::AT::format == CubeFormat::NZ) {
+            mm.SetOrgShape(chunkMAlign16, mnConfig.n, mnConfig.k);
+        }
         int32_t prevSplitValue = workspaceSplitLoopIdx * workspaceSplitConfig.notLastTaskSize;
         for (uint32_t groupIdx = workspaceSplitConfig.rightMatrixExpertStartIndex, preCount = 0;
              groupIdx <= workspaceSplitConfig.rightMatrixExpertEndIndex; ++groupIdx) {
@@ -192,13 +200,16 @@ __aicore__ inline void GMMA8W4MidProcess<mmType>::Process(WorkSpaceSplitConfig& 
                 continue;
             }
             mnConfig.blockDimM = Ceil(mnConfig.m, mnConfig.singleM);
-            mm.SetOrgShape(mnConfig.m, mnConfig.n, mnConfig.k);
+            if constexpr (mmType::AT::format != CubeFormat::NZ) {
+                mm.SetOrgShape(mnConfig.m, mnConfig.n, mnConfig.k);
+            }
             uint32_t curCount = preCount + mnConfig.blockDimN * mnConfig.blockDimM;
             uint32_t curBlock = coreIdx >= preCount ? coreIdx : coreIdx + gmmBaseParams->coreNum;
             while (curBlock < curCount) {
-                mnConfig.mIdx = (curBlock - preCount) / mnConfig.blockDimN;
-                mnConfig.nIdx = (curBlock - preCount) % mnConfig.blockDimN;
-                MMCompute(groupIdx, mnConfig, workspaceSplitConfig);
+                uint32_t localBlock = curBlock - preCount;
+                mnConfig.nIdx = localBlock / mnConfig.blockDimM;
+                mnConfig.mIdx = localBlock % mnConfig.blockDimM;
+                MMCompute(groupIdx, mnConfig, workspaceSplitConfig, chunkMAlign16);
                 curBlock += gmmBaseParams->coreNum;
             }
             preCount = curCount % gmmBaseParams->coreNum;
@@ -208,7 +219,8 @@ __aicore__ inline void GMMA8W4MidProcess<mmType>::Process(WorkSpaceSplitConfig& 
 
 template <typename mmType>
 __aicore__ inline void GMMA8W4MidProcess<mmType>::MMCompute(uint32_t groupIdx, MNConfig& mnConfig,
-                                                            WorkSpaceSplitConfig& workspaceSplitConfig)
+                                                            WorkSpaceSplitConfig& workspaceSplitConfig,
+                                                            uint32_t chunkMAlign16)
 {
     uint32_t tailN = mnConfig.nIdx * mnConfig.singleN;
     uint32_t curSingleN = mnConfig.singleN;
@@ -230,8 +242,16 @@ __aicore__ inline void GMMA8W4MidProcess<mmType>::MMCompute(uint32_t groupIdx, M
     uint64_t outOffset = mnConfig.mIdx * mnConfig.singleM * mnConfig.n + tailN;
     mnConfig.workSpaceOffset = outOffset + mnConfig.yBaseOffset;
     for (uint32_t loopK = 0; loopK < gmmBaseParams->quantGroupNum; loopK++) {
-        mm.SetTensorA(
-            xGM[mnConfig.xBaseOffset + mnConfig.mIdx * mnConfig.k * mnConfig.singleM + loopK * quantGroupSize]);
+        if constexpr (mmType::AT::format == CubeFormat::NZ) {
+            uint64_t xOffset = (static_cast<uint64_t>(mnConfig.mAxisBaseOffset) +
+                                static_cast<uint64_t>(mnConfig.mIdx) * mnConfig.singleM) *
+                                   64 +
+                               static_cast<uint64_t>(loopK) * quantGroupSize * chunkMAlign16;
+            mm.SetTensorA(xGM[xOffset]);
+        } else {
+            mm.SetTensorA(
+                xGM[mnConfig.xBaseOffset + mnConfig.mIdx * mnConfig.k * mnConfig.singleM + loopK * quantGroupSize]);
+        }
         if constexpr (mmType::BT::format == CubeFormat::NZ) {
             weightSlice = weightGM[weightOffset + loopK * quantGroupSize * 64];
         } else {

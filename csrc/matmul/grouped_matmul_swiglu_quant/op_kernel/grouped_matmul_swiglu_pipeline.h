@@ -39,7 +39,7 @@ private:
     // 记录GM_ADDR的结构体
     GMAddrParams gmAddrParams;
     // 前处理GMMA8W4PreProcess类
-    GMMA8W4PreProcess preProcess;
+    GMMA8W4PreProcess<mmType::AT::format> preProcess;
     // 中间处理GMMA8W4MidProcess类
     GMMA8W4MidProcess<mmType> midProcess;
     // 后处理GMMA8W4PostProcess类
@@ -103,6 +103,7 @@ __aicore__ inline void GMMSwigluQuantPipelineSchedule<mmType>::Process()
         // 更新workspaceSplitConfig
         UpdateWorkSpaceSplitConfig(workspaceSplitConfig, workspaceSplitLoopIdx);
         if ASCEND_IS_AIV {
+            PipeBarrier<PIPE_ALL>();
             pipe->Reset();
         }
 
@@ -112,21 +113,25 @@ __aicore__ inline void GMMSwigluQuantPipelineSchedule<mmType>::Process()
 
         preProcess.Process(workspaceSplitConfig, workspaceSplitLoopIdx + 1, pipe);
         if ASCEND_IS_AIV {
+            PipeBarrier<PIPE_ALL>();
             pipe->Reset();
-            GmmsqAllCorePipelineWorkspaceBarrier();
         }
         postProcess.Process(tempWorkspaceSplitConfig, workspaceSplitLoopIdx - 1, pipe);
         // 3.第n-1次后处理需要保留第n次的切分数据
         tempWorkspaceSplitConfig = workspaceSplitConfig;
         // reset
         if ASCEND_IS_AIV {
+            PipeBarrier<PIPE_ALL>();
             pipe->Reset();
         }
-        GmmsqAllCorePipelineStageBarrier();
-        // 3.前一次后处理 && 后一次MM 并行
+        // Mid reads X[i%2] and writes C[i%2]. Pre writes the opposite X half,
+        // while Post reads the opposite C half. Local barriers protect UB reuse.
+        // The next loop-head SyncAll protects workspace reuse, and the final
+        // SyncAll makes the last Matmul result visible to Post.
     }
     // reset
     if ASCEND_IS_AIV {
+        PipeBarrier<PIPE_ALL>();
         pipe->Reset();
     }
     GmmsqAllCorePipelineStageBarrier();
