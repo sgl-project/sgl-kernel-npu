@@ -73,7 +73,7 @@ def fused_quant_scatter_copy_sparse_flash_attention_v2(
 AscendC 要求所有张量连续存放。`dram_kv_bytes` 可位于查询所在的 NPU 或已注册的 CPU 内存，其余张量均须位于查询所在的 NPU。`dram_kv_dev_ptr` 须为 DRAM 缓冲区的有效设备可见地址，且大于零。
 
 - 两个查询张量及 `attention_out` 的类型须一致，均为 BF16 或 FP16。`H` 可取 8、16、32、64 或 128。对于 `B > 0` 个请求，查询行数须满足 `B ≤ T ≤ 16B`。两个 KV 缓冲区均为 INT8，物理页数均大于零。行数 `T` 和物理页数均须能用 `uint32` 表示。`scale_value` 转换为 FP32 后须为有限值。
-- 两个块表均为 INT32，形状为 `[B,P]`，各有 1–2048 列。TopK 槽位和源 ID 为 INT32，形状为 `[T,1,2048]`，计数形状为 `[T]`。请求长度、容量和缺失计数均为 INT32，形状为 `[B]`。两个请求级缺失列表均为 INT32，形状为 `[B,32768]`。
+- HBM 和 DRAM 块表均为 INT32，形状分别为 `[B,P_hbm]` 和 `[B,P_dram]`，列数独立且均大于零。`P_hbm * 128` 和 `P_dram` 均须能用 `uint32` 表示。每个有效槽位和源 ID 都须映射到有效的物理页。TopK 槽位和源 ID 为 INT32，形状为 `[T,1,2048]`，计数形状为 `[T]`。请求长度、容量和缺失计数均为 INT32，形状为 `[B]`。两个请求级缺失列表均为 INT32，形状为 `[B,32768]`。
 - 驻留预置要求同时提供六个可选张量，包括 INT8 的 `current[T,656]`、INT64 的 `positions[T]`、BOOL 的 `current_valid[T]`，以及 INT32 的 `request_slots[B]`、`req_to_token[R,S]` 和 `resident_end[R]`。行列数须满足 `2 ≤ R ≤ UINT32_MAX`、`1 ≤ S ≤ UINT32_MAX`。
 
 | 返回值 | 类型 | 说明 |

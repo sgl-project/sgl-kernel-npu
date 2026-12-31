@@ -90,10 +90,8 @@ ge::graphStatus TilingFusedQuantScatterCopySparseFlashAttention(gert::TilingCont
         d.GetDim(1) != fused_quant_scatter_copy_sfa::CACHE_BLOCK_SIZE ||
         d.GetDim(2) != fused_quant_scatter_copy_sfa::KV_HEAD_COUNT ||
         d.GetDim(3) != fused_quant_scatter_copy_sfa::PACKED_KV_ROW_BYTES || ht.GetDim(0) <= 0 || ht.GetDim(1) <= 0 ||
-        ht.GetDim(1) > fused_quant_scatter_copy_sfa::MAX_BLOCKS_PER_REQUEST || dt.GetDim(0) != ht.GetDim(0) ||
-        dt.GetDim(1) <= 0 || dt.GetDim(1) > fused_quant_scatter_copy_sfa::MAX_BLOCKS_PER_REQUEST ||
-        n.GetDim(0) != ht.GetDim(0) || n.GetDim(0) > UINT32_MAX || q.GetDim(0) < n.GetDim(0) ||
-        q.GetDim(0) > fused_quant_scatter_copy_sfa::MAX_QUERY_COUNT * n.GetDim(0)) {
+        dt.GetDim(0) != ht.GetDim(0) || dt.GetDim(1) <= 0 || n.GetDim(0) != ht.GetDim(0) || n.GetDim(0) > UINT32_MAX ||
+        q.GetDim(0) < n.GetDim(0) || q.GetDim(0) > fused_quant_scatter_copy_sfa::MAX_QUERY_COUNT * n.GetDim(0)) {
         return ge::GRAPH_FAILED;
     }
     const auto validVector = [](const auto &shape, int64_t size) {
@@ -118,7 +116,8 @@ ge::graphStatus TilingFusedQuantScatterCopySparseFlashAttention(gert::TilingCont
     const auto *nativeLimPlan = attrs->GetBool(1);
     if (!scale || !nativeLimPlan || (*nativeLimPlan && !splitQuery) ||
         q.GetDim(0) > std::numeric_limits<uint32_t>::max() || q.GetDim(1) > UINT32_MAX || h.GetDim(0) > UINT32_MAX ||
-        d.GetDim(0) > UINT32_MAX || ht.GetDim(1) > UINT32_MAX || dt.GetDim(1) > UINT32_MAX) {
+        d.GetDim(0) > UINT32_MAX || ht.GetDim(1) > UINT32_MAX / fused_quant_scatter_copy_sfa::CACHE_BLOCK_SIZE ||
+        dt.GetDim(1) > UINT32_MAX) {
         return ge::GRAPH_FAILED;
     }
     if (splitQuery) {
