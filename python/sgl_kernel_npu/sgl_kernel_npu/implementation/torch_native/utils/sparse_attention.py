@@ -5,7 +5,7 @@ covers explicit top-k selection with sparse mode 0 or bottom-right causal mode 3
 (MLA/DeepSeek sparse attention) and ``sparse_block_size`` blocks, which is the
 path used by the legacy operator tests. Intermediates use FP32, with optional
 BF16 rounding of the weights before multiplying by V. The attention output
-is cast back to the query dtype.
+is cast to ``output_dtype``, which defaults to the query dtype.
 """
 
 import math
@@ -55,6 +55,7 @@ def sparse_flash_attention(
     attention_mode: int = 2,
     return_softmax_lse: bool = False,
     round_weights_to_bf16: bool = False,
+    output_dtype: Optional[torch.dtype] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Return (attention_out, softmax_max, softmax_sum) for sparse attention."""
     if layout_query not in ("BSND", "TND"):
@@ -72,7 +73,7 @@ def sparse_flash_attention(
     if layout_kv == "PA_BSND" and block_table is None:
         raise ValueError("layout_kv='PA_BSND' requires block_table")
 
-    dtype = query.dtype
+    dtype = query.dtype if output_dtype is None else output_dtype
     device = query.device
     scale = float(scale_value)
     query_cpu = query.detach().cpu().float()

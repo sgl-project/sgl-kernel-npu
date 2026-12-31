@@ -108,16 +108,22 @@ __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_AD
                                                GM_ADDR blocktable, GM_ADDR actualSeqLengthsQuery,
                                                GM_ADDR actualSeqLengthsKV, GM_ADDR queryRope, GM_ADDR keyRope,
                                                GM_ADDR attentionOut, GM_ADDR softmaxMax, GM_ADDR softmaxSum,
-                                               GM_ADDR workspace, GM_ADDR tiling)
+                                               GM_ADDR workspace, GM_ADDR tiling, bool fp32Out)
 {
     TPipe tPipe;
     __gm__ uint8_t *user = GetUserWorkspace(workspace);
 
 #if (__CCE_AICORE__ == 310)
     if constexpr (is_bf16) {
-        SFA_OP_IMPL(BaseApi::SparseFlashAttentionKernelMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t,
-                    float, bfloat16_t, flash_decode, page_attention, static_cast<SFA_LAYOUT>(layout_t),
-                    static_cast<SFA_LAYOUT>(kv_layout_t), static_cast<SFATemplateMode>(template_mode), split_g);
+        if (fp32Out) {
+            SFA_OP_IMPL(BaseApi::SparseFlashAttentionKernelMla, SparseFlashAttentionTilingDataMla, bfloat16_t,
+                        bfloat16_t, float, float, flash_decode, page_attention, static_cast<SFA_LAYOUT>(layout_t),
+                        static_cast<SFA_LAYOUT>(kv_layout_t), static_cast<SFATemplateMode>(template_mode), split_g);
+        } else {
+            SFA_OP_IMPL(BaseApi::SparseFlashAttentionKernelMla, SparseFlashAttentionTilingDataMla, bfloat16_t,
+                        bfloat16_t, float, bfloat16_t, flash_decode, page_attention, static_cast<SFA_LAYOUT>(layout_t),
+                        static_cast<SFA_LAYOUT>(kv_layout_t), static_cast<SFATemplateMode>(template_mode), split_g);
+        }
     } else {
         SFA_OP_IMPL(BaseApi::SparseFlashAttentionKernelMla, SparseFlashAttentionTilingDataMla, half, half, float, half,
                     flash_decode, page_attention, static_cast<SFA_LAYOUT>(layout_t),
@@ -128,9 +134,15 @@ __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_AD
         SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, half, half, half, flash_decode,
                     static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t), template_mode);
     } else {  // bf16
-        SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t, bfloat16_t,
-                    flash_decode, static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t),
-                    template_mode);
+        if (fp32Out) {
+            SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t, float,
+                        flash_decode, static_cast<SFA_LAYOUT>(layout_t), static_cast<SFA_LAYOUT>(kv_layout_t),
+                        template_mode);
+        } else {
+            SFA_OP_IMPL(SparseFlashAttentionMla, SparseFlashAttentionTilingDataMla, bfloat16_t, bfloat16_t,
+                        bfloat16_t, flash_decode, static_cast<SFA_LAYOUT>(layout_t),
+                        static_cast<SFA_LAYOUT>(kv_layout_t), template_mode);
+        }
     }
 #endif
 }
@@ -145,10 +157,14 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
     // the dispatch key through the standard macro. The kernels keep receiving
     // the original tiling GM address, so the computation is unchanged.
     REGISTER_TILING_DEFAULT(SparseFlashAttentionTilingDataMla);
+    GET_TILING_DATA(tilingData, tiling);
+    const uint32_t dispatch_key = tilingData.baseParams.dispatchKey & 0xffffU;
+    const bool isBf16 = (tilingData.baseParams.dispatchKey & (1U << 16)) != 0;
+    const bool fp32Out = (tilingData.baseParams.dispatchKey & SFA_FP32_OUT_BIT) != 0;
 #define SFA_RUN(page, layout, kvLayout, mode, split, dtype)                                                          \
     RunSparseFlashAttention<0, page, layout, kvLayout, mode, split, dtype>(                                          \
         query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope, keyRope, \
-        attentionOut, softmaxMax, softmaxSum, workspace, tiling)
+        attentionOut, softmaxMax, softmaxSum, workspace, tiling, fp32Out)
 #define SFA_CASE(base, page, layout, kvLayout)                \
     case (base):                                              \
     case (base) + (1U << 10):                                 \
@@ -202,10 +218,6 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
         return;
     }
 #endif
-    GET_TILING_DATA(tilingData, tiling);
-    const uint32_t dispatch_key = tilingData.baseParams.dispatchKey & 0xffffU;
-    const bool isBf16 = (tilingData.baseParams.dispatchKey & (1U << 16)) != 0;
-
     switch (dispatch_key) {
         SFA_CASE(0U, 0, SFA_LAYOUT_BSND, SFA_LAYOUT_BSND);
         SFA_CASE(130U, 1, SFA_LAYOUT_BSND, SFA_LAYOUT_PA_BSND);
