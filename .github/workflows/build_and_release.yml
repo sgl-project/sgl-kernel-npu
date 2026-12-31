@@ -12,6 +12,8 @@ on:
       - .github/workflows/build_and_release.yml
       - .github/scripts/release_kernel.sh
       - .github/scripts/release_build_resources.py
+      - .github/scripts/third_party_profile_changes.py
+      - scripts/apply_ops_pr.py
       - config.ini
       - build.sh
 
@@ -69,7 +71,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
+          fetch-depth: ${{ github.event_name != 'pull_request' && 1 || 0 }}
           submodules: recursive
+
+      - name: Configure git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Ensure full history for PR
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            git fetch --unshallow
+          fi
+          # 2. 确保 base 提交可达；不带 --depth，避免重新引入 shallow 边界
+          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch origin "$BASE_REF"
+
+          git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null || {
+            echo "merge-base failed: BASE=$BASE_SHA HEAD=$HEAD_SHA"
+            echo "shallow=$(git rev-parse --is-shallow-repository)"
+            exit 1
+          }
+
+      - name: Detect changed third-party profile configs (PR only)
+        id: profile_changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 .github/scripts/third_party_profile_changes.py \
+            --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --cann-version "$CANN_VERSION" --github-output
 
       - name: Install dependency
         run: |
@@ -91,6 +127,11 @@ jobs:
             options=(--third-party-workers 2 --overlap-native)
           fi
           echo "Kernel build: --jobs $BUILD_JOBS ${options[*]}"
+          profile_changes="${{ steps.profile_changes.outputs.profiles }}"
+          if [[ -n "$profile_changes" ]]; then
+            python3 scripts/apply_ops_pr.py \
+              --cann-version "$CANN_VERSION" $profile_changes
+          fi
           # Preserve the build's output and exit code. The monitor sees EOF when the build ends.
           {
             meter=.github/scripts/release_build_resources.py
