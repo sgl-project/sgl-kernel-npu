@@ -1,5 +1,10 @@
 """Mixture-of-Experts operator interfaces."""
 
+from .deepgemm_mega_moe import (
+    deepgemm_mega_moe,
+    get_deepgemm_mega_moe_buffer,
+    transform_weights_for_mega_moe,
+)
 from .grouped_matmul_swiglu_quant import grouped_matmul_swiglu_quant
 from .lplb import dispatch_probability, lp_post, lp_prep, solve_ipm
 from .mega_moe import get_symm_buffer_for_mega_moe, mega_moe
@@ -13,6 +18,9 @@ __all__ = [
     "lp_post",
     "lp_prep",
     "mega_moe",
+    "deepgemm_mega_moe",
+    "get_deepgemm_mega_moe_buffer",
+    "transform_weights_for_mega_moe",
     "moe_gating_top_k",
     "solve_ipm",
     "zero_experts_compute_identity",
