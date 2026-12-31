@@ -3,6 +3,7 @@
 from .deepgemm_mega_moe import (
     deepgemm_mega_moe,
     get_deepgemm_mega_moe_buffer,
+    get_deepgemm_mega_moe_capabilities,
     transform_weights_for_mega_moe,
 )
 from .grouped_matmul_swiglu_quant import grouped_matmul_swiglu_quant
@@ -20,6 +21,7 @@ __all__ = [
     "mega_moe",
     "deepgemm_mega_moe",
     "get_deepgemm_mega_moe_buffer",
+    "get_deepgemm_mega_moe_capabilities",
     "transform_weights_for_mega_moe",
     "moe_gating_top_k",
     "solve_ipm",

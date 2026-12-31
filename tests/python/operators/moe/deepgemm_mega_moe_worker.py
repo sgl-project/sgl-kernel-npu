@@ -100,6 +100,10 @@ def main():
     try:
         group = dist.group.WORLD
         assert group.size() in (1, 8)
+        # DeepSeek V4.1 Flash EP8 projection widths and local experts.
+        # EP1 keeps one shard. The 512-row workspace bounds this test.
+        caps = moe.get_deepgemm_mega_moe_capabilities(impl=args.impl)
+        assert caps.num_cores > 0 and caps.supports_post_scale
         h, mid, local = 5120, 2304, 48
         # Pack before the first collective workspace allocation.
         down, scales = projection((local, h, mid), False)

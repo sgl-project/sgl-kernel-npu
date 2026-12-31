@@ -210,6 +210,7 @@
 | [flash_decode_bnsd_with_topk_idx](operators/indexer/flash_decode_bnsd_with_topk_idx.md) | `triton`, `torch_native` |
 | [deepgemm_mega_moe](operators/moe/deepgemm_mega_moe.md) | `deep_gemm` (ARCH35) |
 | [get_deepgemm_mega_moe_buffer](operators/moe/deepgemm_mega_moe.md) | `deep_gemm` (ARCH35) |
+| [get_deepgemm_mega_moe_capabilities](operators/moe/deepgemm_mega_moe.md) | `deep_gemm` (ARCH35) |
 | [transform_weights_for_mega_moe](operators/moe/deepgemm_mega_moe.md) | `deep_gemm` (ARCH35) |
 | [mega_moe](operators/moe/mega_moe.md) | `ascendc` (ARCH22), `cann_ops_transformer` |
 | [get_symm_buffer_for_mega_moe](operators/moe/get_symm_buffer_for_mega_moe.md) | `cann_ops_transformer` |
