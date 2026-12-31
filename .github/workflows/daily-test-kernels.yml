@@ -48,7 +48,7 @@ jobs:
           - cann_version: "9.3.0"
             npu_hardware: "950"
             runner: linux-amd64-a5-1
-            image: ascend-gy-4bm1ft.swr-pro.myhuaweicloud.com/base_image/ascend-ci/cann:9.3.0-a3-ubuntu22.04-py3.12-int-nightly
+            image: ascend-gy-4bm1ft.swr-pro.myhuaweicloud.com/base_image/ascend-ci/cann:9.3.0-950-ubuntu22.04-py3.12-int-nightly
     env:
       CANN_VERSION: "${{ matrix.cann_version }}"
       NPU_HARDWARE: "${{ matrix.npu_hardware }}"
