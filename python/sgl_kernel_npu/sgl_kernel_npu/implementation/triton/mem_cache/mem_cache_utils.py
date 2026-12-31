@@ -28,8 +28,14 @@ def _copy_rows(
     layer = tl.program_id(2).to(tl.int64)
     rows = tl.program_id(1)
     cols = tl.program_id(0) * COL_BLOCK + tl.arange(0, COL_BLOCK)
-    ac = tl.where(cols < A_WIDTH, cols, 0)
-    bc = tl.where(cols < B_WIDTH, cols, 0)
+    # Keep complete row tiles affine so the NPU compiler can emit block copies.
+    # Preserve the existing clamped offsets for partial and unequal rows.
+    if A_WIDTH == B_WIDTH and A_WIDTH % COL_BLOCK == 0:
+        ac = cols
+        bc = cols
+    else:
+        ac = tl.where(cols < A_WIDTH, cols, 0)
+        bc = tl.where(cols < B_WIDTH, cols, 0)
     am = cols < A_WIDTH
     bm = cols < B_WIDTH
     original = tl.load(source + rows * SOURCE_STRIDE).to(tl.int64)
