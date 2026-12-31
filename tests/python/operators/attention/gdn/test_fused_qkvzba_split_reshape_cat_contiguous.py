@@ -58,6 +58,42 @@ def test_fused_qkvzba_split_reshape_cat_contiguous(shape, dtype, ba_dtype):
     )
 
 
+@pytest.mark.parametrize("rows", [1, 2])
+@pytest.mark.parametrize(
+    "dtype,ba_dtype",
+    [
+        (torch.float32, torch.float32),
+        (torch.float16, torch.float16),
+        (torch.bfloat16, torch.bfloat16),
+        (torch.bfloat16, torch.float32),
+    ],
+)
+def test_torch_native_materializes_ba(rows, dtype, ba_dtype):
+    from sgl_kernel_npu.operators.attention.gdn import (
+        fused_qkvzba_split_reshape_cat_contiguous,
+    )
+
+    mixed_qkvz, mixed_ba = generate_test_data((rows, 2, 4), dtype, ba_dtype)
+    original_qkvz, original_ba = mixed_qkvz.clone(), mixed_ba.clone()
+    mixed_qkv, z, b, a = fused_qkvzba_split_reshape_cat_contiguous(
+        mixed_qkvz, mixed_ba, 2, 4, HEAD, HEAD, impl="torch_native"
+    )
+    for actual, expected in (
+        (mixed_qkv, original_qkvz[:, : 8 * HEAD]),
+        (z, original_qkvz[:, 8 * HEAD :].reshape(rows, 4, HEAD)),
+        (b, original_ba[:, :4]),
+        (a, original_ba[:, 4:]),
+    ):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    assert b.is_contiguous() and a.is_contiguous()
+
+    # Single-row slices are already contiguous, but still need their own storage.
+    b.fill_(5)
+    a.fill_(7)
+    torch.testing.assert_close(mixed_ba, original_ba, atol=0, rtol=0)
+    torch.testing.assert_close(mixed_qkvz, original_qkvz, atol=0, rtol=0)
+
+
 @pytest.mark.extra_checks
 @pytest.mark.parametrize(
     "case,match",
