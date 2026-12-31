@@ -49,7 +49,7 @@ fused_flash_mla_prefill(q, kv, indices, positions, cos_sin_cache, *, softmax_sca
 
 该实现首次调用时加载外部 FlashMLA 包中的 `flash_mla.fused_norm_rope_attn_rope_cast.prefill`。算子只读输入并分配两个输出。
 
-在 CANN 9.3.0 P250 环境中，可从 [1229-kernel-ci 的 wheels 目录](https://github.com/vstone-w/sglang-cann93-p250-wheels/tree/1229-kernel-ci/wheels) 下载并单独安装 `flash_mla` 版本 `1.0.0+d2b6d3f`（[FlashMLA 构建源码](https://github.com/vstone-w/FlashMLA/commit/d2b6d3f56a2d1ce2749945600aba1a618bedfe02)）。按主机 CPU 架构选择 `aarch64` 或 `x86_64` 子目录。同一主机架构下，28 核和 32 核 Ascend 950 共用同一个 wheel。
+此实现需要支持融合 Prefill 的 Ascend 版 `flash_mla`。
 
 ## torch_native
 
