@@ -1,4 +1,4 @@
-﻿# API Index
+# API Index
 
 | API | Supported backends |
 | --- | --- |
@@ -199,6 +199,11 @@
 | [fused_gdn_verify_rmsnorm](operators/attention/gdn/fused_gdn_verify_rmsnorm.md) | `tilelang` (ARCH35), `torch_native` |
 | [fused_gdn_commit](operators/attention/gdn/fused_gdn_commit.md) | `tilelang` (ARCH35), `torch_native` |
 | [gqa_share_sparse_decode](operators/attention/gqa_share_sparse_decode.md) | `triton`, `torch_native` |
+| [dash_sparse_attn_prefill](operators/attention/dash_sparse_attn_prefill.md) | `torch_native` |
+| [dash_sparse_attn_decode](operators/attention/dash_sparse_attn_decode.md) | `triton`, `torch_native` |
+| [dash_route_entmax](operators/attention/dash_route_entmax.md) | `triton`, `torch_native` |
+| [dash_prefill_scores](operators/attention/dash_prefill_scores.md) | `torch_native` |
+| [dash_prefill_score_geometry](operators/attention/dash_prefill_score_geometry.md) | `torch_native` |
 | [mhc_pre_sinkhorn](operators/hyper_conn/mhc_pre_sinkhorn.md) | `cann_ops_transformer`, `torch_native` |
 | [mhc_post](operators/hyper_conn/mhc_post.md) | `cann_ops_transformer`, `torch_native` |
 | [hc_post](operators/hyper_conn/hc_post.md) | `cann_recipes_infer_cann910`, `torch_native` |
@@ -207,6 +212,7 @@
 | [sgemmc_expand](operators/lora/sgemmc_expand.md) | `ascendc`, `torch_native` |
 | [sgemmc_shrink](operators/lora/sgemmc_shrink.md) | `ascendc`, `torch_native` |
 | [flatten_patches](operators/multimodal/flatten_patches.md) | `torch_native` |
+| [patch_embed](operators/multimodal/patch_embed.md) | `torch_native` |
 | [flash_decode_bnsd_with_topk_idx](operators/indexer/flash_decode_bnsd_with_topk_idx.md) | `triton`, `torch_native` |
 | [mega_moe](operators/moe/mega_moe.md) | `ascendc` (ARCH22), `cann_ops_transformer` |
 | [get_symm_buffer_for_mega_moe](operators/moe/get_symm_buffer_for_mega_moe.md) | `cann_ops_transformer` |

@@ -87,6 +87,13 @@ from .sparse_flash_mla_metadata import (
     get_sparse_flash_mla_metadata_size,
     sparse_flash_mla_metadata,
 )
+from .unlimited_ocr_dash import (
+    dash_prefill_score_geometry,
+    dash_prefill_scores,
+    dash_route_entmax,
+    dash_sparse_attn_decode,
+    dash_sparse_attn_prefill,
+)
 
 __all__ = [
     "QSAFIAMaskWorkspace",
@@ -157,4 +164,9 @@ __all__ = [
     "quant_sparse_flash_mla_metadata",
     "sparse_flash_mla",
     "sparse_flash_mla_metadata",
+    "dash_prefill_score_geometry",
+    "dash_prefill_scores",
+    "dash_route_entmax",
+    "dash_sparse_attn_decode",
+    "dash_sparse_attn_prefill",
 ]
