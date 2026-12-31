@@ -84,7 +84,7 @@ Resolves registered Host device addresses through the operator-local host-memory
 
 Build the CANN operator with `python3 setup.py --arch-version 2201 --ops kv_exchange` for A3 or use `--arch-version 3510` for A5.
 
-For MemFabric, create a `memfabric_hybrid.offload.Offload` instance, initialize `Scene.LOCAL` with `alloc_size == reserve_size`, publish it with `host_memory.set_memfabric_pool`, allocate Host buffers with `pool.empty`, and call `host_memory.register_host_memory` once per full allocation before passing its views to the transfer APIs. For ACL, allocate CPU tensors and call `host_memory.register_acl_host_memory` once per full allocation.
+For MemFabric, initialize an Offload instance in `Scene.LOCAL` with `alloc_size == reserve_size`. Allocate each Host buffer with `pool.empty` and call `host_memory.register_host_memory_for_pool(tensor, pool)` once before passing views to the transfer APIs. For a default pool published with `host_memory.set_memfabric_pool`, use `host_memory.register_host_memory(tensor)`. For ACL, call `host_memory.register_acl_host_memory` once per full CPU allocation.
 
 ## memfabric_aicpu
 
@@ -102,13 +102,17 @@ Records are ordered by component, page, and layer. The compact component
 description is an ACLNN integer array attribute, so it needs no staging tensor or
 separate H2D copy. CANN serializes and delivers the task parameters.
 
-Python passes the initialized pool's `sparse_copy` method, published through
-`host_memory.set_memfabric_pool`, to a Host C++ submission entry. On the caller's
-current stream, this entry submits AICPU metadata generation, calls back into the
-same pool's `sparse_copy`, then records the internal transfer completion event.
-If no pool was published, it uses the initialized legacy module-level
-`offload.sparse_copy`. Internal event management moves to C++; the event is retained,
-and the caller's completion events are unchanged.
+For H2D, `auto` checks all active Host components (K, V, Indexer and scale).
+They must all use ACL or belong to the same MemFabric pool.
+With explicit `impl="memfabric_aicpu"`, register all active components with
+one MemFabric pool. Partial registration is rejected. If all components are
+unregistered, the operator uses the published default pool or the initialized
+module-level `offload` when no default is set.
+
+Python passes the owning pool's `sparse_copy` method to the Host C++ entry.
+On the caller's current stream, this entry submits AICPU metadata generation,
+calls `sparse_copy`, then records the internal transfer completion event.
+The caller's completion events are unchanged.
 
 The device AICPU builds the address tables from the NPU indices. The installed
 MemFabric package selects the execution unit for `sparse_copy`.
