@@ -41,29 +41,31 @@ namespace optiling {
 static int64_t CalMaxRowInUb_A8W4(const uint64_t ubSize, const uint64_t n)
 {
     const uint64_t ALIGNMENT = 8;
-    const float WEIGHT_FACTOR = 8.5;
-    const uint64_t ALIGNMENT_TERM_FACTOR = 4;
+    const float WEIGHT_FACTOR = 8.5f;
     const uint64_t LINEAR_TERM_FACTOR = 6;
     const uint64_t CONSTANT_TERM = 64;
-    const uint64_t MIN_ROW_THRESHOLD = 1;
+    const int64_t MIN_ROW_THRESHOLD = 1;
 
-    // 表达式：8.5 * row * n + 4 * alignUp(row, 8) + 6n + 64 <= ubSize
+    // Match the 32-byte-aligned post-process InitBuffer allocations:
+    // mmOutQueue, quantOutQueue, quantScaleOutQueue, perTokenScaleBuf,
+    // weightAuxiliaryMatrixInQueue, and reduceWorkspace.
+    auto calcUbBytes = [&](uint64_t row) -> uint64_t {
+        uint64_t mmOutBytes = AlignUp<uint64_t>(2U * row * n * FP32_DTYPE_SIZE, BLOCK_BYTE);
+        uint64_t quantOutBytes = AlignUp<uint64_t>((row * n) / SWIGLU_REDUCE_FACTOR, BLOCK_BYTE);
+        uint64_t scaleBytes = AlignUp<uint64_t>(row, ALIGNMENT) * FP32_DTYPE_SIZE;
+        uint64_t auxBytes = AlignUp<uint64_t>(n * FP32_DTYPE_SIZE, BLOCK_BYTE);
+        uint64_t reduceWsBytes =
+            AlignUp<uint64_t>((n / SWIGLU_REDUCE_FACTOR) * FP32_DTYPE_SIZE + CONSTANT_TERM, BLOCK_BYTE);
+        return mmOutBytes + quantOutBytes + 2U * scaleBytes + auxBytes + reduceWsBytes;
+    };
 
     // 忽略对齐项的初始估计
     int64_t maxRowEstimate =
         (ubSize - CONSTANT_TERM - LINEAR_TERM_FACTOR * n) / static_cast<int64_t>(WEIGHT_FACTOR * n);
 
-    // 考虑对齐影响
-    uint64_t alignedRow = (maxRowEstimate + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT;
-    uint64_t totalSize = static_cast<uint64_t>(WEIGHT_FACTOR * maxRowEstimate * n) +
-                         ALIGNMENT_TERM_FACTOR * alignedRow + LINEAR_TERM_FACTOR * n + CONSTANT_TERM;
-
-    // 如果超过UB大小，逐步减少row直到满足条件
-    while (totalSize > ubSize && maxRowEstimate > 0) {
+    // 按各 InitBuffer 实际 32B 对齐后的总占用逐步收敛
+    while (maxRowEstimate > 0 && calcUbBytes(static_cast<uint64_t>(maxRowEstimate)) > ubSize) {
         maxRowEstimate--;
-        alignedRow = (maxRowEstimate + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT;
-        totalSize = static_cast<uint64_t>(WEIGHT_FACTOR * maxRowEstimate * n) + ALIGNMENT_TERM_FACTOR * alignedRow +
-                    LINEAR_TERM_FACTOR * n + CONSTANT_TERM;
     }
 
     if (maxRowEstimate < MIN_ROW_THRESHOLD) {
@@ -92,10 +94,10 @@ static int64_t CalMaxRowInUb(const uint64_t ubSize, const uint64_t n)
     return maxRowInUb;
 }
 
-static void SetTilingKey(gert::TilingContext* context, bool isSplitWorkSpace, bool isA8W4MSD)
+static void SetTilingKey(gert::TilingContext* context, bool isSplitWorkSpace, bool isA8W4MSD, bool useA8W4PreNz)
 {
-    if (isA8W4MSD) { // A8W4 MSD uses tiling key 2
-        context->SetTilingKey(A8W4_MSD_TILING_KEY_MODE);
+    if (isA8W4MSD) { // A8W4 MSD uses tiling key 6 (PreNZ) or 2 (ND fallback)
+        context->SetTilingKey(useA8W4PreNz ? A8W4_MSD_NZ_TILING_KEY_MODE : A8W4_MSD_TILING_KEY_MODE);
         context->SetScheduleMode(BATCH_MODE_SCHEDULE);
     } else if (isSplitWorkSpace) {
         context->SetTilingKey(SPLITWORKSPACE_TILING_KEY_MODE);
@@ -127,6 +129,15 @@ static graphStatus TilingGMMSwigluQuant(gert::TilingContext* context)
     const int64_t groupNum = groupList->GetOriginShape().GetDim(0);
     const int64_t quantGroupNum = scaleShape.GetDimNum() == 3 ? scaleShape.GetDim(1) : 1;
     const bool isA8W4MSD = weightDesc->GetDataType() == ge::DT_INT4;
+    // PreNZ packs 64-element INT4 K-blocks in NZ layout. For per-group quantization (quantGroupNum > 1),
+    // the repeated per-group K-slice loads with chunkMAlign16 NZ stride regress 3-10% on A3 vs ND, so
+    // restrict PreNZ to per-channel (quantGroupNum == 1) where K reduction runs in a single pass.
+    const bool useA8W4PreNz = isA8W4MSD && (quantGroupNum == 1) && (k % 64 == 0);
+    // 256x128 doubles weight L1 reuse when average INT4 rows per expert exceed 128; otherwise 128x256
+    // avoids doubling N-tiles on small-M decode.
+    const bool usePreNz256x128 = useA8W4PreNz && (2 * m > A8W4_BASEM * groupNum);
+    const int64_t baseM = usePreNz256x128 ? A8W4_PRE_NZ_BASEM : A8W4_BASEM;
+    const int64_t baseN = usePreNz256x128 ? A8W4_PRE_NZ_BASEN : A8W4_BASEN;
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platform);
     const auto aicNum = ascendcPlatform.GetCoreNumAic();
     uint64_t ubSize = 0;
@@ -152,8 +163,8 @@ static graphStatus TilingGMMSwigluQuant(gert::TilingContext* context)
     tilingData.gmmSwigluBaseParams.K = k;
     tilingData.gmmSwigluBaseParams.N = n;
     tilingData.gmmSwigluBaseParams.M = m;
-    tilingData.gmmSwigluBaseParams.baseM = A8W4_BASEM;
-    tilingData.gmmSwigluBaseParams.baseN = A8W4_BASEN;
+    tilingData.gmmSwigluBaseParams.baseM = baseM;
+    tilingData.gmmSwigluBaseParams.baseN = baseN;
     tilingData.gmmSwiglu.maxProcessRowNum = row;
     tilingData.gmmSwiglu.groupListLen = groupNum;
     tilingData.gmmSwiglu.tokenLen = n;
@@ -163,21 +174,26 @@ static graphStatus TilingGMMSwigluQuant(gert::TilingContext* context)
     using namespace matmul_tiling;
 
     MatmulApiTiling tiling(ascendcPlatform);
-    tiling.SetAType(TPosition::GM, CubeFormat::ND, matmul_tiling::DataType::DT_INT4);
+    tiling.SetAType(TPosition::GM, useA8W4PreNz ? CubeFormat::NZ : CubeFormat::ND, matmul_tiling::DataType::DT_INT4);
     tiling.SetBType(TPosition::GM, CubeFormat::NZ, matmul_tiling::DataType::DT_INT4);
     tiling.SetCType(TPosition::GM, CubeFormat::ND, matmul_tiling::DataType::DT_FLOAT16);
     tiling.SetBias(false);
-    tiling.SetShape(A8W4_BASEM, A8W4_BASEN, k);
-    tiling.SetFixSplit(A8W4_BASEM, A8W4_BASEN, A8W4_BASEK);
+    tiling.SetShape(baseM, baseN, k);
+    tiling.SetFixSplit(baseM, baseN, A8W4_BASEK);
     tiling.SetOrgShape(m, n, k);
     tiling.SetBufferSpace(-1, -1, -1);
     if (tiling.GetTiling(tilingData.mmTilingData) == -1) {
         return GRAPH_FAILED;
     }
     if (isA8W4MSD) {
-        tilingData.mmTilingData.baseM = A8W4_BASEM;
-        tilingData.mmTilingData.baseN = A8W4_BASEN;
+        tilingData.mmTilingData.baseM = baseM;
+        tilingData.mmTilingData.baseN = baseN;
         tilingData.mmTilingData.baseK = A8W4_BASEK;
+        if (usePreNz256x128) {
+            tilingData.mmTilingData.singleCoreM = baseM;
+            tilingData.mmTilingData.singleCoreN = baseN;
+            tilingData.mmTilingData.dbL0A = DOUBLE_BUFFER;
+        }
         tilingData.mmTilingData.dbL0B = DOUBLE_BUFFER;
         tilingData.mmTilingData.stepKa = NUM_FOUR;
         tilingData.mmTilingData.stepKb = NUM_FOUR;
@@ -191,6 +207,9 @@ static graphStatus TilingGMMSwigluQuant(gert::TilingContext* context)
     int64_t mLimit = 0;
     if (isA8W4MSD) {
         mLimit = ((usrWorkspaceLimit / DOUBLE_WORKSPACE_SPLIT) / (k * sizeof(int8_t) + DOUBLE_ROW * n * sizeof(uint16_t)));
+        if (useA8W4PreNz && mLimit >= 16) {
+            mLimit = (mLimit / 16) * 16;
+        }
     } else {
         mLimit = ((usrWorkspaceLimit / DOUBLE_WORKSPACE_SPLIT) / INT32_DTYPE_SIZE) / n;
     }
@@ -199,7 +218,8 @@ static graphStatus TilingGMMSwigluQuant(gert::TilingContext* context)
     }
     tilingData.gmmSwigluBaseParams.mLimit = mLimit;
     if (isA8W4MSD) {
-        int workSpaceMTemp = mLimit * DOUBLE_WORKSPACE_SPLIT;
+        int64_t workSpaceMTemp =
+            (useA8W4PreNz ? AlignUp(mLimit, static_cast<int64_t>(8)) : mLimit) * DOUBLE_WORKSPACE_SPLIT;
         tilingData.gmmSwigluBaseParams.workSpaceOffset1 = workSpaceMTemp * k * sizeof(int8_t);
         tilingData.gmmSwigluBaseParams.workSpaceOffset2 = 2 * workSpaceMTemp * n * sizeof(uint16_t);
         workspaceSizes[0] =
@@ -214,7 +234,7 @@ static graphStatus TilingGMMSwigluQuant(gert::TilingContext* context)
         workspaceSizes[0] = SYS_WORKSPACE_SIZE + (workSpaceMTemp * n * sizeof(int32_t));
     }
     bool isSplitWorkSpace = m > mLimit * DOUBLE_WORKSPACE_SPLIT;
-    SetTilingKey(context, isSplitWorkSpace, isA8W4MSD);
+    SetTilingKey(context, isSplitWorkSpace, isA8W4MSD, useA8W4PreNz);
     auto *raw = context->GetRawTilingData();
     if (raw->GetCapacity() < sizeof(tilingData)) {
         return GRAPH_FAILED;

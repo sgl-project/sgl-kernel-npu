@@ -74,6 +74,7 @@ private:
     TQue<QuePosition::VECOUT, 1> quantOutQueue;
     TQue<QuePosition::VECOUT, 1> quantScaleOutQueue;
     TBuf<TPosition::VECCALC> reduceWorkspace;
+    TBuf<TPosition::VECIN> perTokenScaleBuf;
     uint32_t blockIdx = 0;
     int64_t aicCoreNum = 0;
     int64_t aivCoreNum = 0;
@@ -112,7 +113,13 @@ __aicore__ inline void GMMA8W4PostProcess::customDataCopyIn(uint32_t outLoopIdx,
     DataCopyExtParams copyParams_0{1, static_cast<uint32_t>(processNum * sizeof(half)), 0, 0, 0};
     DataCopyPadExtParams<half> padParams_0{false, 0, 0, 0};
     DataCopyPad(mmLocal_fp16[processNum], mmOutGM[vecConfig.curOffset * DOUBLE_ROW], copyParams_0, padParams_0);
+    LocalTensor<float> perTokenScaleLocal = perTokenScaleBuf.Get<float>();
+    DataCopyExtParams scaleCp{1, static_cast<uint32_t>(vecConfig.innerLoopNum * sizeof(float)), 0, 0, 0};
+    DataCopyPadExtParams<float> scalePad{false, 0, 0, 0};
+    DataCopyPad(perTokenScaleLocal,
+                perTokenScaleGM[workspaceSplitConfig.leftMatrixStartIndex + vecConfig.startIdx], scaleCp, scalePad);
     GmmsqSetWaitFlag<HardEvent::MTE2_V>();
+    GmmsqSetWaitFlag<HardEvent::MTE2_S>();
 
     mmOutQueue.EnQue(mmLocal_fp16);
     mmLocal_fp16 = mmOutQueue.DeQue<half>();
@@ -161,7 +168,8 @@ __aicore__ inline void GMMA8W4PostProcess::MergeAuxiliaryMatrix(uint32_t loopIdx
 __aicore__ inline void GMMA8W4PostProcess::MulPertokenScale(uint32_t loopIdx, VecConfig& vecConfig,
                                                             WorkSpaceSplitConfig& workspaceSplitConfig)
 {
-    float scale = perTokenScaleGM.GetValue(loopIdx + workspaceSplitConfig.leftMatrixStartIndex + vecConfig.startIdx);
+    LocalTensor<float> perTokenScaleLocal = perTokenScaleBuf.Get<float>();
+    float scale = perTokenScaleLocal.GetValue(loopIdx);
     GmmsqSetWaitFlag<HardEvent::S_V>();
     Muls(mmLocal_fp32[loopIdx * gmmSwiglu->tokenLen], mmLocal_fp32[loopIdx * gmmSwiglu->tokenLen], scale,
          gmmSwiglu->tokenLen);
@@ -279,6 +287,7 @@ __aicore__ inline void GMMA8W4PostProcess::UpdateVecConfig(uint32_t blockIdx, Ve
     // two 32 byte buffer for reduceMax calculation in Quant.
     pipe->InitBuffer(reduceWorkspace, gmmSwiglu->tokenLen / SWIGLU_REDUCE_FACTOR * sizeof(float) + UB_BLOCK_UNIT_SIZE +
                                           UB_BLOCK_UNIT_SIZE);
+    pipe->InitBuffer(perTokenScaleBuf, AlignUp<int32_t>(gmmSwiglu->maxProcessRowNum, ALIGN_8_ELE) * sizeof(float));
 }
 
 __aicore__ inline void GMMA8W4PostProcess::PreLoadAuxiliaryMatrix(VecConfig& vecConfig)

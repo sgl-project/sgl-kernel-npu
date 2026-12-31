@@ -148,3 +148,98 @@ def test_native_rejects_unaligned_n(n, scale_groups, alignment, internal_format)
     args, kwargs = _inputs((1, 2, 64, n), (2,), 10.0, scale_groups)
     with pytest.raises(RuntimeError, match=f"N must be a multiple of {alignment}"):
         grouped_matmul_swiglu_quant(*args, **kwargs, impl=impl)
+
+
+@pytest.mark.parametrize(
+    "hidden,width,counts,limit",
+    [
+        pytest.param(
+            576,
+            512,
+            (7, 0, 0, 8, 7169, 7160, 7177, 0),
+            0.0,
+            id="prenz-key6-4-splits-unclipped",
+        ),
+        pytest.param(
+            576,
+            512,
+            (7, 0, 0, 8, 7169, 7160, 7177, 0),
+            7.0,
+            id="prenz-key6-4-splits-clipped",
+        ),
+        pytest.param(
+            576,
+            64,
+            (7, 0, 0, 8, 30825, 9, 0, 0),
+            0.0,
+            id="prenz-key6-2-splits-tight-ub",
+        ),
+        pytest.param(
+            544,
+            256,
+            (7, 0, 0, 8, 1, 1, 0, 0),
+            0.0,
+            id="nd-fallback-key2-unaligned-k544",
+        ),
+    ],
+)
+def test_w4a8_msd_prenz_and_fallback(hidden, width, counts, limit, internal_format):
+    impl, _ = get_test_impls()
+    if get_skip_acc_check() or impl not in _GRAPH_IMPLS:
+        pytest.skip("Requires native CANN validation")
+    with torch.device("cpu"):
+        groups = torch.tensor(counts, dtype=torch.int64)
+        tokens = int(groups.sum())
+        expert_ids = torch.arange(len(counts)).repeat_interleave(groups)
+        group_list = groups.cumsum(0)
+
+        rows = torch.arange(tokens)
+        x = ((rows[:, None] + torch.arange(hidden)) % 5 - 2).to(torch.int8)
+        tail_start = hidden - width
+        x[rows, tail_start + (rows * 73 + 11) % width] = (rows % 5 + 3).to(torch.int8)
+        x_scale = torch.tensor([0.5, 1.0, 2.0])[rows % 3]
+
+        columns = (
+            tail_start
+            + (torch.arange(width) + 13 * torch.arange(len(counts))[:, None]) % width
+        )
+        factor = torch.arange(1, len(counts) + 1, dtype=torch.int8) % 7 + 1
+        matrix = (
+            torch.eye(hidden, dtype=torch.int8)[columns].repeat(1, 2, 1).transpose(1, 2)
+            * factor[:, None, None]
+        )
+        packed = (matrix[..., ::2] & 15) | (matrix[..., 1::2] << 4)
+        weight_scale = torch.ones(len(counts), 2 * width).view(torch.int32).long()
+        assist = (8 * factor.float())[:, None].repeat(1, 2 * width)
+    weight = (
+        torch_npu.npu_format_cast(packed.contiguous().npu(), 29)
+        .view(torch.int32)
+        .contiguous()
+    )
+
+    codes, scales = grouped_matmul_swiglu_quant(
+        x.npu(),
+        weight,
+        weight_scale.npu(),
+        x_scale.npu(),
+        group_list.npu(),
+        limit,
+        weight_assist_matrix=assist.npu(),
+        impl=impl,
+    )
+
+    projected = (
+        x.gather(1, columns[expert_ids]).float()
+        * factor[expert_ids, None]
+        * x_scale[:, None]
+    )
+    gate = projected
+    up = projected
+    if limit > 0.0:
+        gate = gate.clamp(max=limit)
+        up = up.clamp(min=-limit, max=limit)
+    expected = torch.nn.functional.silu(gate) * up
+    expected_scales = expected.abs().amax(dim=1) / 127.0
+    expected_codes = (expected / expected_scales[:, None]).round().to(torch.int8)
+    torch.testing.assert_close(scales.cpu(), expected_scales, rtol=1e-3, atol=1e-6)
+    torch.testing.assert_close(codes.cpu(), expected_codes, rtol=0, atol=0)
