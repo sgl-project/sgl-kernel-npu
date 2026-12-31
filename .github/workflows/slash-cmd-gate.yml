@@ -123,6 +123,101 @@ jobs:
 
 
   ###
+  # /run_ci command -> add the `ready-for-ci` label and rerun both PR CI workflows.
+  # Same effect as a reviewer adding the label by hand: the CI workflows gate
+  # themselves by querying live PR labels, and GITHUB_TOKEN label events start
+  # no `labeled` run, so this job labels the PR and reruns the existing
+  # pull_request runs for the current head SHA.
+  ###
+  run-ci:
+    name: Handle run_ci Command
+    needs: cmd-gate
+    runs-on: ubuntu-latest
+    if: |
+      needs.cmd-gate.outputs.is_pull_request == 'true' &&
+      needs.cmd-gate.outputs.is_authorized == 'true' &&
+      (needs.cmd-gate.outputs.command == 'run_ci' || needs.cmd-gate.outputs.command == 'run-ci')
+
+    # GITHUB_TOKEN checks the target of the API call: adding labels to and
+    # commenting on a PR need `pull-requests: write`; `issues: write` alone is
+    # not accepted for a PR target (it covers repo labels and issues).
+    permissions:
+      actions: write
+      issues: write
+      pull-requests: write
+
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.issue.number }}
+
+    steps:
+      - name: Ensure ready-for-ci label exists
+        run: |
+          set -euo pipefail
+          gh api "repos/${REPO}/labels/ready-for-ci" >/dev/null 2>&1 \
+            || gh label create ready-for-ci --repo "${REPO}" --color "1D76DB" \
+                 --description "Run PR build and kernel tests"
+
+      - name: Add ready-for-ci label
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/labels" \
+            -f 'labels[]=ready-for-ci' >/dev/null
+          echo "Added label ready-for-ci to PR #${PR_NUMBER}."
+
+      - name: Rerun PR CI workflows
+        id: rerun
+        run: |
+          set -euo pipefail
+          head_sha="$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json headRefOid --jq '.headRefOid')"
+          echo "PR #${PR_NUMBER} head: ${head_sha}"
+
+          summary=""
+          for workflow in pr-test-kernels.yml build_and_release.yml; do
+            run_id=""
+            # A run for this head SHA may still be at the gate (created by
+            # `opened` / `synchronize`); wait briefly for it to finish.
+            for attempt in $(seq 1 10); do
+              run_ids="$(gh api \
+                "repos/${REPO}/actions/workflows/${workflow}/runs?event=pull_request&per_page=100" \
+                --jq ".workflow_runs[]
+                       | select(any(.pull_requests[]?; .number == ${PR_NUMBER} and .head.sha == \"${head_sha}\"))
+                       | select(.status == \"completed\")
+                       | .id")"
+              run_id="$(printf '%s\n' "${run_ids}" | sed '/^$/d' | sort -n | tail -n 1)"
+              if [[ -n "${run_id}" ]]; then
+                break
+              fi
+              echo "${workflow}: waiting for a completed run for ${head_sha} (attempt ${attempt}/10)"
+              sleep 5
+            done
+            if [[ -z "${run_id}" ]]; then
+              echo "${workflow}: no run found for ${head_sha}; skipping"
+              summary="${summary}- \`${workflow}\`: no run for \`${head_sha}\` (PR diff does not match its \`paths\` filter), skipped"$'\n'
+              continue
+            fi
+            echo "${workflow}: rerunning run ${run_id}"
+            gh api --method POST "repos/${REPO}/actions/runs/${run_id}/rerun" >/dev/null
+            summary="${summary}- \`${workflow}\`: [run ${run_id}](${GITHUB_SERVER_URL}/${REPO}/actions/runs/${run_id}) rerun triggered"$'\n'
+          done
+
+          {
+            echo "summary<<EOF"
+            printf '%s' "${summary}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Comment result
+        if: steps.rerun.outputs.summary != ''
+        env:
+          SUMMARY: ${{ steps.rerun.outputs.summary }}
+        run: |
+          set -euo pipefail
+          body="$(printf 'Added the `ready-for-ci` label and retriggered PR CI:\n\n%s' "${SUMMARY}")"
+          gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body "${body}"
+
+  ###
   # Command Template
   #
   # <cmd>:
