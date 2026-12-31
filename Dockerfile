@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # 在 buildkitd worker 上构建 sgl-kernel-npu 的 wheel 产物。
 # .github/workflows/build_and_release.yml 用 docker/build-push-action@v7
 # 把本文件交给 buildkitd 执行（job pod postStart 已配好 buildx remote builder）。
