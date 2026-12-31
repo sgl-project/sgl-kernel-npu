@@ -11,6 +11,9 @@ on:
         type: string
 
 jobs:
+  # Same-repository pull requests locate the cache only when the variable is
+  # enabled. Fork pull requests always do, because the variable may be
+  # unavailable in their context; they only ever read, never publish.
   locate-third-party-cache:
     if: >-
       github.event_name == 'pull_request' &&
