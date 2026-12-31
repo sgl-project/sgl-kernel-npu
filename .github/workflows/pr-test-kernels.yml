@@ -2,9 +2,10 @@ name: PR Test - Kernel Operators (Ascend NPU)
 # Build one wheel per environment and share it across operator test groups.
 on:
   pull_request:
-    # PR tests are label-gated: `labeled` starts the tests when ready-for-ci is
-    # added, and later pushes/PR updates keep testing while the label stays.
-    types: [labeled, synchronize, reopened, ready_for_review]
+    # Do not listen to `labeled`: it fires for every label and would create
+    # skipped runs that overwrite previous check results. PR tests are gated
+    # by the live label check in get-changed-files below.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - "csrc/**"
@@ -50,22 +51,19 @@ on:
 
 concurrency:
   group: pr-test-kernels-${{ github.ref }}
-  # Adding an unrelated label must not cancel an in-progress run: the new run
-  # would be skipped by the label gate in get-changed-files.
-  cancel-in-progress: >-
-    ${{ github.event_name == 'workflow_dispatch' ||
-        github.event.action != 'labeled' ||
-        github.event.label.name == 'ready-for-ci' }}
+  cancel-in-progress: true
 
 jobs:
   get-changed-files:
-    # Pull-request runs only start once the `ready-for-ci` label is present.
-    if: >-
-      ${{ github.event_name == 'workflow_dispatch' ||
-          (!github.event.pull_request.draft &&
-           contains(github.event.pull_request.labels.*.name, 'ready-for-ci') &&
-           (github.event.action != 'labeled' || github.event.label.name == 'ready-for-ci')) }}
+    # Draft PRs do not start tests. Label gating happens inside the job so the
+    # live PR labels can be queried via the API (event payload can be stale on
+    # reruns).
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     outputs:
       has_tests: ${{ steps.select.outputs.has_tests }}
       speculative: ${{ steps.select.outputs.speculative }}
@@ -93,11 +91,34 @@ jobs:
       operator_framework: ${{ steps.select.outputs.operator_framework }}
       testing_framework: ${{ steps.select.outputs.testing_framework }}
     steps:
+      - name: Check ready-for-ci label on the pull request
+        id: label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          # Query live labels instead of the event payload so reruns triggered
+          # after the label was added observe the current state.
+          labels="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/labels" --jq '.[].name')"
+          if printf '%s\n' "${labels}" | grep -qx 'ready-for-ci'; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "ready-for-ci label is not present; skipping PR tests."
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+          fi
       - uses: actions/checkout@v4
+        if: steps.label.outputs.present == 'true'
         with:
           fetch-depth: 0
       - name: Select test groups
         id: select
+        if: steps.label.outputs.present == 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -563,12 +584,7 @@ jobs:
       timeout_minutes: 240
 
   finish:
-    if: >-
-      ${{ always() &&
-          (github.event_name == 'workflow_dispatch' ||
-           (!github.event.pull_request.draft &&
-            contains(github.event.pull_request.labels.*.name, 'ready-for-ci') &&
-            (github.event.action != 'labeled' || github.event.label.name == 'ready-for-ci'))) }}
+    if: ${{ always() }}
     needs:
       - get-changed-files
       - build-kernel-wheel

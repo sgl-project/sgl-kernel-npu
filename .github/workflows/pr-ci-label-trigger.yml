@@ -1,0 +1,46 @@
+name: Trigger PR CI on ready-for-ci Label
+
+# Reruns the PR CI workflows after a reviewer adds the `ready-for-ci` label.
+#
+# The CI workflows do not listen to `labeled` themselves: that event fires for
+# every label and would create skipped runs that overwrite previous check
+# results. Their gate jobs query the live PR labels via the API, so a rerun
+# started here observes `ready-for-ci` and proceeds.
+#
+# This workflow uses `pull_request_target` and never checks out PR code.
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  rerun-pr-ci:
+    if: github.event.label.name == 'ready-for-ci'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Rerun latest completed PR CI run for the PR head
+        run: |
+          set -euo pipefail
+          for workflow in pr-test-kernels.yml build_and_release.yml; do
+            run_ids="$(gh api \
+              "repos/${REPO}/actions/workflows/${workflow}/runs?event=pull_request&per_page=100" \
+              --jq ".workflow_runs[]
+                     | select(any(.pull_requests[]?; .number == ${PR_NUMBER} and .head.sha == \"${HEAD_SHA}\"))
+                     | select(.status == \"completed\")
+                     | .id")"
+            run_id="$(printf '%s\n' "${run_ids}" | sed '/^$/d' | sort -n | tail -n 1)"
+            if [[ -z "${run_id}" ]]; then
+              echo "${workflow}: no completed PR run found for ${HEAD_SHA}; skipping"
+              continue
+            fi
+            echo "${workflow}: rerunning run ${run_id}"
+            gh api --method POST "repos/${REPO}/actions/runs/${run_id}/rerun"
+          done

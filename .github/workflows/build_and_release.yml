@@ -8,12 +8,9 @@ on:
   pull_request:
     branches:
       - main
-    # PR builds are label-gated: `labeled` starts a build when ready-for-ci is
-    # added, and later pushes/PR updates keep building while the label stays.
-    types:
-      - labeled
-      - synchronize
-      - reopened
+    # Do not listen to `labeled`: it fires for every label and would create
+    # skipped runs that overwrite previous check results. PR builds are gated
+    # by the `gate` job below, which queries the live PR labels via the API.
     paths:
       - .github/workflows/build_and_release.yml
       - .github/scripts/release_kernel.sh
@@ -23,19 +20,42 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  # Adding an unrelated label must not cancel an in-progress build: the new
-  # run would be skipped by the job-level label gate below.
-  cancel-in-progress: >-
-    ${{ github.event_name == 'pull_request' &&
-        (github.event.action != 'labeled' || github.event.label.name == 'ready-for-ci') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: read
+      pull-requests: read
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - name: Check ready-for-ci label on the pull request
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            echo "should_run=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          # Query live labels instead of the event payload so reruns triggered
+          # after the label was added observe the current state.
+          labels="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/labels" --jq '.[].name')"
+          if printf '%s\n' "${labels}" | grep -qx 'ready-for-ci'; then
+            echo "should_run=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "ready-for-ci label is not present; skipping PR build."
+            echo "should_run=false" >> "${GITHUB_OUTPUT}"
+          fi
+
   build-and-release:
-    # Pull-request builds only run once the `ready-for-ci` label is present.
-    if: >-
-      github.event_name == 'release' ||
-      (contains(github.event.pull_request.labels.*.name, 'ready-for-ci') &&
-       (github.event.action != 'labeled' || github.event.label.name == 'ready-for-ci'))
+    needs: gate
+    if: ${{ needs.gate.outputs.should_run == 'true' }}
     cache-mode: read
     defaults:
       run:
