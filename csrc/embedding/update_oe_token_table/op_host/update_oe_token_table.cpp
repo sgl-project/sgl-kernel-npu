@@ -6,6 +6,8 @@
 #include "tiling/platform/platform_ascendc.h"
 
 constexpr int64_t BLOCK_SIZE = 32;
+// One vector repeat of int32, which the kernel's CompareScalar rounds a tile up to.
+constexpr int64_t REPEAT_SIZE = 256;
 constexpr int64_t DOUBLE_BUFEER = 2;
 constexpr int64_t TILING_KEY = 10000;
 constexpr int64_t WORKSPACE_SIZE = 16 * 1024;
@@ -53,7 +55,7 @@ static ge::graphStatus TilingFunc(gert::TilingContext *context)
     int64_t reqLenUbSize = CeilAlign(static_cast<int64_t>(batch_size * sizeof(int32_t)), BLOCK_SIZE);
     int64_t reserveUbSize = ubSize - ignoreUbSize - reqLenUbSize;
     int32_t ubFactor =
-        FloorAlign(reserveUbSize / (DOUBLE_BUFEER * 4), BLOCK_SIZE) / sizeof(int32_t);  // 4: 计算需要4个tensor
+        FloorAlign(reserveUbSize / (DOUBLE_BUFEER * 4), REPEAT_SIZE) / sizeof(int32_t);  // 4: 计算需要4个tensor
 
     context->SetBlockDim(usedCoreNum);
     tiling.set_batchSize(batch_size);

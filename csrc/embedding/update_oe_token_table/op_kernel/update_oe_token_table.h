@@ -112,7 +112,7 @@ private:
     __aicore__ inline void IsIgnoreToken(const LocalTensor<int32_t> &isIgnoreTensor, const uint32_t count)
     {
         auto tokenTensor = tokenQue_.DeQue<int32_t>();
-        auto alignCnt = CeilDiv(count, BLOCK_SIZE) * BLOCK_SIZE;
+        auto alignCnt = CeilDiv(count, BLOCK_ELE_NUM) * BLOCK_ELE_NUM;
         auto minusTensor = minusQue_.Get<int32_t>();
         Duplicate(minusTensor, static_cast<int32_t>(-1), count);
         PipeBarrier<PIPE_V>();
@@ -154,7 +154,8 @@ private:
     }
 
 private:
-    constexpr static int64_t BLOCK_SIZE = 32;
+    // 32-byte UB block, in int32 elements
+    constexpr static int64_t BLOCK_ELE_NUM = 32 / sizeof(int32_t);
     constexpr static int64_t DOUBLE_BUFF = 2;
     constexpr static int64_t ONE_REPEAT_ELE_NUM = 256 / sizeof(int32_t);
     TPipe *pipe_ = nullptr;
