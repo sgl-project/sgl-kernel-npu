@@ -572,30 +572,29 @@ def _merge_topk_attn_out_bnsd_kernel(
 
 @triton.jit
 def _native_sanitize_topk_kernel(
-    sel_ptr,  # [num_kv_heads, batch, SLOTS] int32 (in-place OUT)
+    topk_ptr,  # [num_kv_heads, batch, SLOTS] (IN)
+    sel_ptr,  # [num_kv_heads, batch, SLOTS] contiguous int32 (OUT)
     select_num_idx_ptr,  # [num_kv_heads, batch] int32 (OUT)
     seq_lens_ptr,  # [batch] int32
     stride_sel_h,
     stride_sel_b,
     stride_sel_s,
-    stride_sn_h,
-    stride_sn_b,
+    batch_size,
     block_size: tl.constexpr,
     SLOTS: tl.constexpr,
 ):
-    """Sanitize the native op's select_idx/select_num_idx in one launch.
-    sel >= cdiv(seq_len, block_size) -> -1; select_num_idx = count of valid."""
+    """Count valid blocks before replacing invalid indices with safe page zero."""
     pid_h = tl.program_id(0)
     pid_b = tl.program_id(1)
     seq_len = tl.load(seq_lens_ptr + pid_b)
     nblocks = tl.cdiv(seq_len, block_size)
     off = tl.arange(0, SLOTS)
     base = pid_h * stride_sel_h + pid_b * stride_sel_b
-    sel = tl.load(sel_ptr + base + off * stride_sel_s)  # [SLOTS]
-    sel = tl.where(sel >= nblocks, -1, sel)  # sanitize OOB
-    count = tl.sum((sel >= 0).to(tl.int32), axis=0)  # scalar
-    tl.store(sel_ptr + base + off * stride_sel_s, sel)
-    tl.store(select_num_idx_ptr + pid_h * stride_sn_h + pid_b * stride_sn_b, count)
+    sel = tl.load(topk_ptr + base + off * stride_sel_s).to(tl.int32)
+    valid = (sel >= 0) & (sel < nblocks)
+    row = pid_h * batch_size + pid_b
+    tl.store(sel_ptr + row * SLOTS + off, tl.where(valid, sel, 0))
+    tl.store(select_num_idx_ptr + row, tl.sum(valid.to(tl.int32), axis=0))
 
 
 @torch.no_grad()

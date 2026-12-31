@@ -105,7 +105,8 @@ at::Tensor sparse_attention_score(const at::Tensor &query, const at::Tensor &key
                                  scale_value, block_size, top_k, inner_precise, outDesc.get(), lseDesc.get(),
                                  &workspaceSize, &executor);
     TORCH_CHECK(status == ACL_SUCCESS, "sparse_attention_score workspace query failed: ", aclGetRecentErrMsg());
-    auto workspace = at::zeros({static_cast<int64_t>(workspaceSize)}, query.options().dtype(at::kByte));
+    // The kernel initializes its scratch buffers. Skipped rows still need zeroed outputs.
+    auto workspace = at::empty({static_cast<int64_t>(workspaceSize)}, query.options().dtype(at::kByte));
     inputs.insert(inputs.end(), {out, lse, workspace});
     descriptors.insert(descriptors.end(), {outDesc, lseDesc});
     const auto stream = c10_npu::getCurrentNPUStream();
