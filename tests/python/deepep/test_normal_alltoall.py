@@ -25,6 +25,36 @@ env = os.environ.copy()
 os.environ["DEEP_USE_MODE"] = "alltoall"
 
 
+def _check_empty_mx_receive(buffer, x, num_experts, config, quant_kwargs):
+    # Each rank sends one token to expert 0. Only rank 0 receives any rows,
+    # but all ranks must get their full-width token back at combine.
+    token = x.new_ones((1, x.size(1)))
+    token[0, buffer.rank % x.size(1)] = 2
+    ids = x.new_zeros((1, 1), dtype=torch.int64)
+    weights = x.new_ones((1, 1), dtype=torch.float32)
+    per_rank, _, per_expert, mask, _ = buffer.get_dispatch_layout(ids, num_experts)
+    (values, scales), _, _, counts, handle, _ = buffer.dispatch(
+        x=token,
+        num_tokens_per_rank=per_rank,
+        num_tokens_per_expert=per_expert,
+        is_token_in_rank=mask,
+        topk_idx=ids,
+        topk_weights=weights,
+        config=config,
+        **quant_kwargs,
+    )
+    rows = buffer.group_size if buffer.rank == 0 else 0
+    assert counts == [rows] + [0] * (num_experts // buffer.group_size - 1)
+    width = x.size(1) // 2 if quant_kwargs["use_mxfp4"] else x.size(1)
+    scale_pairs = (x.size(1) + 63) // 64
+    assert values.shape == (rows, width)
+    assert scales.shape in ((rows, scale_pairs * 2), (rows, scale_pairs, 2))
+    output, _, _ = buffer.combine(
+        per_token_cast_back(values, scales), handle, config=config
+    )
+    torch.testing.assert_close(output, token)
+
+
 # noinspection PyShadowingNames
 def test_main(
     args: argparse.Namespace,
@@ -385,6 +415,9 @@ def test_main(
             flush=True,
         )
         print("", flush=True)
+
+    if num_ranks > 1 and experts_per_rank > 1 and (args.use_mxfp4 or args.use_mxfp8):
+        _check_empty_mx_receive(buffer, x, num_experts, config, quant_dispatch_kwargs)
 
 
 # noinspection PyUnboundLocalVariable,PyShadowingNames

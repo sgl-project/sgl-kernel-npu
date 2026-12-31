@@ -165,6 +165,11 @@ def _fp8e8m0_to_float32_lookup(bits: torch.Tensor) -> torch.Tensor:
 
 def per_token_cast_back(x_fp8: torch.Tensor, x_scales: torch.Tensor):
     if x_fp8.numel() == 0:
+        if x_fp8.dtype == getattr(torch, "float4_e2m1fn_x2", None):
+            # Combine still receives full-width rows from peers on an empty rank.
+            return x_fp8.new_empty(
+                (*x_fp8.shape[:-1], x_fp8.size(-1) * 2), dtype=torch.bfloat16
+            )
         return x_fp8.to(torch.bfloat16)
 
     # x_scales 现在是 FP8 E8M0 格式（uint8 或 int8 存储）
