@@ -88,6 +88,7 @@ from .sparse_flash_mla_metadata import (
     sparse_flash_mla_metadata,
 )
 from .unlimited_ocr_dash import (
+    dash_prefill_score_geometry,
     dash_prefill_scores,
     dash_route_entmax,
     dash_sparse_attn_decode,
@@ -163,6 +164,7 @@ __all__ = [
     "quant_sparse_flash_mla_metadata",
     "sparse_flash_mla",
     "sparse_flash_mla_metadata",
+    "dash_prefill_score_geometry",
     "dash_prefill_scores",
     "dash_route_entmax",
     "dash_sparse_attn_decode",

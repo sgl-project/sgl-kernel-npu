@@ -67,7 +67,7 @@ def dash_sparse_attn_prefill(
 | `cu_seqlens_q` | Tensor `[num_requests + 1]`；INT32/INT64 | 各请求 query 长度的累积和。 |
 | `seq_lens` | Tensor `[num_requests]`；INT32/INT64 | 各请求有效 KV 长度。 |
 | `prefix_lens` | Tensor `[num_requests]`；INT32/INT64 | 查询前的 prefix 长度。 |
-| `max_query_len` | int | 单请求 query 长度上界。 |
+| `max_query_len` | int | 单请求 query 长度上界。为保持与 SGLang 接口一致而保留；当前 `torch_native` 实现从 `cu_seqlens_q` 和 `prefix_lens` 推导 query 范围，不使用该参数。 |
 | `num_kv_heads` | int | KV head 数；必须等于 `num_heads`。 |
 | `sm_scale` | float | Softmax 缩放系数。 |
 | `output` | Tensor `[total_q, num_heads, head_dim]`；与 `q` 同 dtype | 原地写入的输出。 |

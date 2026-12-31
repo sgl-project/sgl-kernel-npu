@@ -70,7 +70,7 @@ router row.
 | `cu_seqlens_q` | Tensor `[num_requests + 1]`; INT32/INT64 | Cumulative query lengths. |
 | `seq_lens` | Tensor `[num_requests]`; INT32/INT64 | Live KV lengths. |
 | `prefix_lens` | Tensor `[num_requests]`; INT32/INT64 | Prefix lengths before the query. |
-| `max_query_len` | int | Upper bound of query length per request. |
+| `max_query_len` | int | Upper bound of query length per request. Accepted for SGLang interface parity; the current `torch_native` implementation derives query ranges from `cu_seqlens_q` and `prefix_lens` and does not use this argument. |
 | `num_kv_heads` | int | KV head count; must equal `num_heads`. |
 | `sm_scale` | float | Softmax scale. |
 | `output` | Tensor `[total_q, num_heads, head_dim]`; `q.dtype` | Output written in place. |

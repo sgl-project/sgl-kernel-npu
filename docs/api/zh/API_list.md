@@ -203,6 +203,7 @@
 | [dash_sparse_attn_decode](operators/attention/dash_sparse_attn_decode.md) | `triton`, `torch_native` |
 | [dash_route_entmax](operators/attention/dash_route_entmax.md) | `triton`, `torch_native` |
 | [dash_prefill_scores](operators/attention/dash_prefill_scores.md) | `torch_native` |
+| [dash_prefill_score_geometry](operators/attention/dash_prefill_score_geometry.md) | `torch_native` |
 | [mhc_pre_sinkhorn](operators/hyper_conn/mhc_pre_sinkhorn.md) | `cann_ops_transformer`, `torch_native` |
 | [mhc_post](operators/hyper_conn/mhc_post.md) | `cann_ops_transformer`, `torch_native` |
 | [hc_post](operators/hyper_conn/hc_post.md) | `cann_recipes_infer_cann910`、`torch_native` |

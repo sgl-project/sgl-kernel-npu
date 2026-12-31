@@ -2,8 +2,9 @@
 
 Each program selects the top-M blocks of ROWS query rows by a bounded number of
 argmax passes and solves 1.5-entmax over those M values in registers. This
-replaces the torch topk + sort + cumsum chain, whose per-op launch cost, not
-its arithmetic, dominates a decode step on the vector cores.
+matches the official HF inference / vLLM router order (top-M, then entmax,
+then top-K) and replaces the torch topk + sort + cumsum chain, whose per-op
+launch cost, not its arithmetic, dominates a decode step on the vector cores.
 
 The M passes are serial and a row is only BLOCK lanes wide, so one row per
 program leaves the vector cores under-filled: rows are tiled ROWS to a program,
@@ -145,12 +146,15 @@ def launch_entmax_npu(
         return False
 
     # Wide row counts fill the cores with a deeper tile; narrow ones (decode)
-    # are latency-bound and prefer fewer rows per program. The tile is also
-    # capped by column count: bishengir rejects the wide specialisation with a
-    # UB overflow (rows=8, block=4096 needs 5.7 MB of the 1.5 MB UB).
+    # are latency-bound and prefer fewer rows per program. On A3/CANN 9.2.0
+    # (M=16), ROWS*BLOCK <= 4096 fits the 1.5 MB UB while 8192 overflows
+    # (e.g. rows=8, block=1024 needs about 1.84 MB). Reject a padded width
+    # that cannot fit even one row so auto can fall back to torch_native.
     blk = triton.next_power_of_2(n)
+    if blk > 4096:
+        return False
     rows_cap = 16 if rows >= 512 else 8
-    rows_per_program = max(1, min((8192 if blk <= 1024 else 4096) // blk, rows_cap))
+    rows_per_program = min(4096 // blk, rows_cap)
     _dash_route_tail_npu_kernel[(triton.cdiv(rows, rows_per_program),)](
         scores,
         img if has_img else scores,

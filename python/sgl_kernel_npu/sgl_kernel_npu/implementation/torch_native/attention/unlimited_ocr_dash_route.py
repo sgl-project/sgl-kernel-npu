@@ -80,7 +80,7 @@ def dash_route_entmax(
     has_win: bool,
     rel: bool,
 ) -> None:
-    """Torch route: entmax over the candidate blocks, top-K, centered bias."""
+    """Torch route: top-M candidates, entmax over those M, top-K, centered bias."""
     n_rows = rows
     dev = scores.device
     n = min(int(block_w), int(scores.shape[1]))

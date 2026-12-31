@@ -182,6 +182,11 @@ def dash_sparse_attn_decode_npu(
     n_slots = topk_idx.shape[-1]
     if real_topk is not None:
         n_slots = min(n_slots, int(real_topk))
+    # The kernel unrolls one static_range iteration per router slot. On
+    # A3/CANN 9.2.0, 64 slots compiles/runs; 128 slots exceeds the practical
+    # compile budget, so reject before launch and let auto use torch_native.
+    if n_slots > 64:
+        return False
     has_bias = blk_bias is not None
     bias = blk_bias if has_bias else topk_idx
 

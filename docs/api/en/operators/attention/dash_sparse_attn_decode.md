@@ -51,9 +51,11 @@ softmax across the selected remote and local keys and written in place into
 
 The Triton path requires one query head per KV head (MHA), a power-of-two
 `head_dim` in `[32, 256]`, `sparse_block_size == 32`, `decode_query_len == 1`
-and router rows shared across heads (`topk_idx.stride(0) == 0`). The
-`torch_native` path supports GQA and is the fallback for shapes outside those
-limits.
+and router rows shared across heads (`topk_idx.stride(0) == 0`). It also
+requires at most 64 router slots (after the optional `real_topk` clamp);
+wider router widths fall back to `torch_native` or raise for explicit
+`impl="triton"`. The `torch_native` path supports GQA and is the fallback for
+shapes outside those limits.
 
 ## Parameters and return values
 
@@ -82,7 +84,8 @@ The operator returns `None` and writes `output`.
 One program per `(request, KV head)` streams the selected pages with Ascend
 vector cores and folds the local window into the online-softmax accumulator.
 The Triton launch checks the source strides, MHA layout, head dimension, block
-size and router sharing before starting the kernel.
+size, router sharing and the router-slot limit before starting the kernel; the
+kernel statically unrolls one iteration per router slot.
 
 ## torch_native backend
 

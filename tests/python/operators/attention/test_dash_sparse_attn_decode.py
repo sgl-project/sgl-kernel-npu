@@ -30,12 +30,24 @@ def generate_data(batch, heads, dim, seq_len, with_bias, local_blocks, topk):
     for r in range(batch):
         valid = min(pages_per_req, topk)
         slots[r, :valid] = torch.arange(valid, dtype=torch.int32)
-    topk_idx = slots.unsqueeze(0).expand(heads, batch, topk)
+    # The Triton decode path requires shared router rows. Build the head view
+    # with an explicit zero stride even when heads == 1, where expand() would
+    # keep a nonzero stride and make auto fall back to torch_native.
+    topk_idx = torch.as_strided(
+        slots,
+        (heads, batch, topk),
+        (0, slots.stride(0), slots.stride(1)),
+    )
+    assert topk_idx.stride(0) == 0
     bias = None
     if with_bias:
-        bias = torch.randn(1, batch, topk, dtype=torch.float32).expand(
-            heads, batch, topk
+        bias_slots = torch.randn(batch, topk, dtype=torch.float32)
+        bias = torch.as_strided(
+            bias_slots,
+            (heads, batch, topk),
+            (0, bias_slots.stride(0), bias_slots.stride(1)),
         )
+        assert bias.stride(0) == 0
     output = torch.empty_like(q)
     return (
         q,
@@ -97,3 +109,31 @@ def test_dash_sparse_attn_decode(batch, heads, dim, seq_len, with_bias):
         mutable_kwargs=("output",),
     )
     check_performance(executor, enable_perf=perf_shape_entry in perf_shape)
+
+
+@pytest.mark.extra_checks
+def test_dash_sparse_attn_decode_rejects_triton_topk_above_limit():
+    from sgl_kernel_npu.operators.attention import dash_sparse_attn_decode
+
+    batch, heads, dim, seq_len, topk = 1, 1, 32, 128, 65
+    local_blocks = 1
+    q, k, v, topk_idx, bias, block_table, seq_lens, output, _, _, _ = generate_data(
+        batch, heads, dim, seq_len, False, local_blocks, topk
+    )
+    with pytest.raises(ValueError):
+        dash_sparse_attn_decode(
+            q,
+            k,
+            v,
+            topk_idx,
+            bias,
+            block_table,
+            seq_lens,
+            heads,
+            dim**-0.5,
+            output,
+            1,
+            local_blocks=local_blocks,
+            sparse_block_size=32,
+            impl="triton",
+        )

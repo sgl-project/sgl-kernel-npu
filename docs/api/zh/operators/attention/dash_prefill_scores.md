@@ -57,7 +57,7 @@ score[q, b] = clamp(idx_q[q] @ k_bar[page(b)].T * inv_sqrt_d, -1e4, 1e4)
 | `idx_q` | Tensor `[total_q, D]`；FP16/BF16 | Query 索引向量。 |
 | `k_bar` | Tensor `[num_pages, D]`；FP32 | Page summary key。 |
 | `block_table` | Tensor `[num_requests, max_blocks]`；INT32/INT64 | 逻辑块到物理页的映射。 |
-| `req` | Tensor `[total_q]`；INT32/INT64 | 每行 query 所属请求编号。 |
+| `req` | Tensor `[total_q]`；INT32/INT64 | 每行 query 所属请求编号。为保持与 SGLang 接口一致而保留；当前 `torch_native` 实现按 `cu_seqlens_q_host` 分段，不使用该张量。 |
 | `keep` | Tensor `[total_q, W]`；bool | 因果远端且有效长度的块掩码。 |
 | `out` | Tensor `[n, W]`；FP32 | 原地写入的分数缓冲。 |
 | `off` | int | 当前分块的第一行 query。 |

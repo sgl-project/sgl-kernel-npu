@@ -49,8 +49,10 @@ def dash_sparse_attn_decode(
 
 Triton 路径要求每个 KV head 对应一个 query head（MHA）、`head_dim` 为
 `[32, 256]` 内的 2 的幂、`sparse_block_size == 32`、`decode_query_len == 1`，
-且各 head 共享 router 行（`topk_idx.stride(0) == 0`）。`torch_native` 支持 GQA，
-并作为超出上述约束形状的回退实现。
+且各 head 共享 router 行（`topk_idx.stride(0) == 0`）。它还要求 router 槽位数
+（经过可选的 `real_topk` 截断后）不超过 64；更宽的 router 宽度回退
+`torch_native`，显式 `impl="triton"` 则报错。`torch_native` 支持 GQA，并作为
+超出上述约束形状的回退实现。
 
 ## 参数与返回值
 
@@ -78,7 +80,8 @@ Triton 路径要求每个 KV head 对应一个 query head（MHA）、`head_dim` 
 
 每个 `(request, KV head)` 对应一个 program，使用 Ascend 向量核流式读取选中的
 page，并将本地窗口合并到 online-softmax 累加器。启动 kernel 前会检查源 stride、
-MHA 布局、head 维度、block size 和 router 共享约束。
+MHA 布局、head 维度、block size、router 共享约束和 router 槽位上限；kernel
+会按 router 槽位数做静态展开。
 
 ## torch_native 后端
 

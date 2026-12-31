@@ -59,7 +59,7 @@ as the `-1e9` sentinel.
 | `idx_q` | Tensor `[total_q, D]`; FP16/BF16 | Query index vectors. |
 | `k_bar` | Tensor `[num_pages, D]`; FP32 | Page-summary keys. |
 | `block_table` | Tensor `[num_requests, max_blocks]`; INT32/INT64 | Logical-to-physical page table. |
-| `req` | Tensor `[total_q]`; INT32/INT64 | Request index per query row. |
+| `req` | Tensor `[total_q]`; INT32/INT64 | Request index per query row. Accepted for SGLang interface parity; the current `torch_native` implementation segments rows from `cu_seqlens_q_host` and does not use this tensor. |
 | `keep` | Tensor `[total_q, W]`; bool | Causal-remote and live-length block mask. |
 | `out` | Tensor `[n, W]`; FP32 | Score destination written in place. |
 | `off` | int | First query row of this chunk. |

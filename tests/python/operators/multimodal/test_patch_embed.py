@@ -47,6 +47,9 @@ def reference_patch_embed(x, weight, bias, kernel):
     [
         pytest.param((1, 3, 64, 64), 16, 768, torch.bfloat16, False, id="ocr-stem"),
         pytest.param(
+            (6, 3, 640, 640), 16, 768, torch.bfloat16, False, id="sam-stem-640"
+        ),
+        pytest.param(
             (1, 3, 1024, 1024), 16, 768, torch.bfloat16, False, id="ocr-global"
         ),
         pytest.param((2, 3, 32, 32), 2, 8, torch.float16, False, id="small-fp16"),
@@ -92,6 +95,7 @@ def test_patch_embed(shape, kernel, out_channels, dtype, noncontiguous):
         pytest.param((1, 3, 32, 32), (8, 3, 2, 4), 2, id="non-square-kernel"),
     ],
 )
+@pytest.mark.extra_checks
 def test_patch_embed_rejects_invalid_inputs(shape, weight_shape, kernel):
     from sgl_kernel_npu.operators.multimodal import patch_embed
 

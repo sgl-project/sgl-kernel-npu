@@ -13,6 +13,7 @@ _PREFILL = "attention.unlimited_ocr_dash_prefill"
 _DECODE = "attention.unlimited_ocr_dash_decode"
 _ENTMAX = "attention.unlimited_ocr_dash_route_entmax"
 _PREFILL_SCORES = "attention.unlimited_ocr_dash_prefill_scores"
+_PREFILL_GEOMETRY = "attention.unlimited_ocr_dash_prefill_score_geometry"
 
 _prefill_torch_fn = None
 _decode_torch_fn = None
@@ -20,6 +21,7 @@ _decode_triton_fn = None
 _entmax_torch_fn = None
 _entmax_triton_fn = None
 _prefill_scores_fn = None
+_prefill_geometry_fn = None
 
 
 def _get_prefill_torch_fn():
@@ -112,6 +114,24 @@ def _get_prefill_scores_fn():
     return _prefill_scores_fn
 
 
+def _get_prefill_geometry_fn():
+    global _prefill_geometry_fn
+    if _prefill_geometry_fn is None:
+        from ...implementation.torch_native.attention.unlimited_ocr_dash_route import (
+            dash_prefill_score_geometry,
+        )
+
+        _prefill_geometry_fn = dash_prefill_score_geometry
+    return _prefill_geometry_fn
+
+
+@register_impl(_PREFILL_GEOMETRY, "auto")
+@register_impl(_PREFILL_GEOMETRY, "torch_native")
+def _prefill_geometry_torch(**kwargs):
+    return _get_prefill_geometry_fn()(**kwargs)
+
+
+@register_operator(_PREFILL_GEOMETRY)
 def dash_prefill_score_geometry(
     *,
     row2req,
@@ -121,13 +141,28 @@ def dash_prefill_score_geometry(
     W: int,
     block_size: int,
     local_blocks: int,
+    impl: str = "auto",
 ):
-    """Per-row ``(req, keep)`` geometry for the torch prefill score path."""
-    from ...implementation.torch_native.attention.unlimited_ocr_dash_route import (
-        dash_prefill_score_geometry as impl,
-    )
+    """Per-row ``(req, keep)`` geometry for the NPU torch prefill score path.
 
-    return impl(
+    Returns ``req`` (per-row request index) and ``keep`` (causal-remote and
+    live-length block mask). The geometry depends only on batch metadata, so
+    callers can compute it once per prefill step and reuse it for every DASH
+    layer and score chunk. ``auto`` aliases ``torch_native``.
+
+    Args:
+        row2req: ``[total_q]`` INT32/INT64 request index per query row.
+        cu_seqlens_q: ``[num_requests + 1]`` INT32/INT64 cumulative query
+            lengths.
+        context_lens: ``[num_requests]`` INT32/INT64 prefix lengths.
+        seq_lens: ``[num_requests]`` INT32/INT64 live KV lengths.
+        W: Logical block width.
+        block_size: Tokens per sparse block.
+        local_blocks: Number of local window blocks.
+        impl: Keyword-only ``"auto"`` or ``"torch_native"``; ``auto`` aliases
+            ``torch_native``.
+    """
+    return get_impl_by_name(_PREFILL_GEOMETRY, impl)(
         row2req=row2req,
         cu_seqlens_q=cu_seqlens_q,
         context_lens=context_lens,
@@ -273,7 +308,10 @@ def dash_sparse_attn_prefill(
             lengths.
         seq_lens: ``[num_requests]`` INT32/INT64 live KV lengths.
         prefix_lens: ``[num_requests]`` INT32/INT64 prefix lengths.
-        max_query_len: Upper bound of the per-request query length.
+        max_query_len: Upper bound of the per-request query length. Accepted
+            for SGLang interface parity; the NPU ``torch_native`` implementation
+            derives query ranges from ``cu_seqlens_q``/``prefix_lens`` and does
+            not use it.
         num_kv_heads: KV head count; must equal ``num_heads``.
         sm_scale: Softmax scale.
         output: ``[total_q, num_heads, head_dim]`` destination written in
@@ -396,6 +434,11 @@ def dash_route_entmax(
 ) -> None:
     """Select DASH blocks with 1.5-entmax and write indices and biases.
 
+    The operator follows the official HF inference / vLLM router order: select
+    the top-M candidate scores, solve 1.5-entmax over those M values, then keep
+    the hard top-k selection. The training forward instead solves 1.5-entmax over
+    all candidate blocks before applying top-k.
+
     ``auto`` uses the NPU Triton tail for the full-width window-free route when
     ``M <= min(block_w, scores.shape[1])`` and otherwise ``torch_native``;
     requesting ``impl="triton"`` rejects unsupported shapes. Outputs are
@@ -416,8 +459,10 @@ def dash_route_entmax(
         idx_scale: Scale applied to scores before entmax.
         prior_floor: Lower bound for the entmax prior in the log.
         sigma: Positive denominator for the centered log-prior bias.
-        budget: Hard top-k budget (clamped by ``M`` and the row width).
-        M: Number of output slots; Triton requires ``M <= min(block_w, W)``.
+        budget: Hard top-k budget applied to the top-M candidates (clamped by
+            ``M`` and the row width).
+        M: Number of top-M entmax candidates and output slots; Triton requires
+            ``M <= min(block_w, W)``.
         block_w: Row width used by the Triton kernel, usually
             ``next_power_of_2(W)``.
         has_win: Windowed score mode (``torch_native`` only).
@@ -476,7 +521,9 @@ def dash_prefill_scores(
         idx_q: ``[total_q, D]`` FP16/BF16 query index vectors.
         k_bar: ``[num_pages, D]`` FP32 page summaries.
         block_table: ``[num_requests, max_blocks]`` INT32/INT64 page table.
-        req: ``[total_q]`` INT32/INT64 request index per query row.
+        req: ``[total_q]`` INT32/INT64 request index per query row. Accepted for
+            SGLang interface parity; the NPU ``torch_native`` implementation
+            segments rows from ``cu_seqlens_q_host`` and does not use it.
         keep: ``[total_q, W]`` bool mask of causal-remote live blocks.
         out: ``[n, W]`` FP32 destination written in place.
         off: First query row of this chunk.
