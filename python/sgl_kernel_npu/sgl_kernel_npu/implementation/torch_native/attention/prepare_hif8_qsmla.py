@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Eager reference for the fixed-width GLM KPool inputs."""
 
 import torch

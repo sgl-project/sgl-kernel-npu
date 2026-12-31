@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Public paged DSpark GQA accuracy, FIA parity and mutable graph regressions."""
 
 import math

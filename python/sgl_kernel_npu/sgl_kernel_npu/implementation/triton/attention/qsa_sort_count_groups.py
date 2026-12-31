@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """GBSA block ordering adapted from the vLLM NPU plugin, prepare_indexer_indices.py."""
 

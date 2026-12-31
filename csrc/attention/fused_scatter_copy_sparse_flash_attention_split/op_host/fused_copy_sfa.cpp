@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// Licensed under the BSD 3-Clause License.
+// SPDX-License-Identifier: MIT
 
 #include "fused_copy_sfa.h"
 #include <c10/core/DeviceGuard.h>

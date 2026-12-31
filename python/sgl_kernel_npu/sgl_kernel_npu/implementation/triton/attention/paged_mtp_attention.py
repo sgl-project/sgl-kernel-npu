@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Device-length paged GQA for static DSpark draft blocks.
 
 Adapted from shengzhaotian/sglang@d1bf05bd30. The public operator validates

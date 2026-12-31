@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// Licensed under the BSD 3-Clause License.
+// SPDX-License-Identifier: MIT
 
 #ifndef SGLANG_NPU_COPY_SFA_ADDRESS_MATH_H
 #define SGLANG_NPU_COPY_SFA_ADDRESS_MATH_H

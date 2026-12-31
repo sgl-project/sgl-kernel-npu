@@ -345,5 +345,5 @@ def setup_refactor():
             "torch_npu==" + torch_npu.__version__.split("+")[0],
         ],
         url="https://github.com/sgl-project/sgl-kernel-npu/",
-        license="BSD 3 License",
+        license="MIT",
     )

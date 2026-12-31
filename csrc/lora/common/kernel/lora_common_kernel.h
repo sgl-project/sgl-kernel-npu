@@ -1,4 +1,4 @@
-// BSD 3-Clause License
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 
 #ifndef SGL_KERNEL_NPU_LORA_COMMON_KERNEL_H

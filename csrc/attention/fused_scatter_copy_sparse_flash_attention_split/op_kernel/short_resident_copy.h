@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// Licensed under the BSD 3-Clause License.
+// SPDX-License-Identifier: MIT
 #ifndef SGL_KERNEL_NPU_SHORT_RESIDENT_COPY_H
 #define SGL_KERNEL_NPU_SHORT_RESIDENT_COPY_H
 

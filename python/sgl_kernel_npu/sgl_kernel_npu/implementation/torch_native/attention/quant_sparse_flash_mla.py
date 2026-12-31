@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Independent eager reference for GLM's per-tensor HiF8 sparse MLA."""
 
 import torch

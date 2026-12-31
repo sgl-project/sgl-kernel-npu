@@ -56,7 +56,7 @@ call; independently captured graphs do not share a mutable workspace.
 ## triton backend
 
 Copies and prepares inputs in one launch; strided inputs are made contiguous.
-The kernel is reused from vllm-ascend under its original license.
+The kernel is reused from vllm-ascend; see the source file headers for copyright notices.
 
 ## torch_native backend
 

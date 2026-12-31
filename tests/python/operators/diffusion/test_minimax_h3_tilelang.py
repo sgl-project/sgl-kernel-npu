@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Unit and numerical parity tests for Ascend 950 (arch35) MiniMax-H3 TileLang ops."""
 
 from __future__ import annotations
