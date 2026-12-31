@@ -3,6 +3,7 @@ from .build_pooled_page_table import build_pooled_page_table
 from .candidate_block_max import candidate_block_max
 from .expand_causal_seqlens import expand_causal_seqlens
 from .expand_kpool_group_and_tail_to_topk import expand_kpool_group_and_tail_to_topk
+from .fill_window_and_cmp_lengths import fill_window_and_cmp_lengths
 from .flash_decode_bnsd_with_topk_idx import flash_decode_bnsd_with_topk_idx
 from .flash_prefill_bnsd_indexer import flash_prefill_bnsd_indexer
 from .flash_prefill_bnsd_with_topk_idx import flash_prefill_bnsd_with_topk_idx
@@ -43,6 +44,7 @@ from .quant_sparse_lightning_indexer_metadata_dsl import (
 from .sparse_lightning_indexer import sparse_lightning_indexer
 
 __all__ = [
+    "fill_window_and_cmp_lengths",
     "lightning_indexer",
     "lightning_indexer_ratio4_prefill",
     "lightning_indexer_v2",

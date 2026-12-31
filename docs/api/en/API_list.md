@@ -68,6 +68,8 @@
 | [compute_n_gram_ids](operators/embedding/compute_n_gram_ids.md) | `ascendc`, `torch_native` |
 | [update_oe_token_table](operators/embedding/update_oe_token_table.md) | `ascendc`, `torch_native` |
 | [mapped_engram_gather](operators/embedding/mapped_engram_gather.md) | `triton`, `torch_native` |
+| [engram_offload_dequant](operators/embedding/engram_offload_dequant.md) | `triton` (ARCH35), `torch_native` (ARCH35) |
+| [engram_offload_encode](operators/embedding/engram_offload_encode.md) | `triton` (ARCH35), `torch_native` (ARCH35) |
 | [mlp_lightning_indexer](operators/indexer/mlp_lightning_indexer.md) | `ascendc`, `torch_native` |
 | [chunk_kda_fwd](operators/attention/kda/chunk_kda_fwd.md) | `ascendc`, `torch_native` |
 | [chunk_fwd_o](operators/attention/gdn/chunk_o.md) | `triton`, `torch_native` |
@@ -178,6 +180,7 @@
 | [kpool_indexer_prepare_decode_input](operators/indexer/kpool_indexer_prepare_decode_input.md) | `triton`, `torch_native` |
 | [build_pooled_page_table](operators/indexer/build_pooled_page_table.md) | `torch_native` |
 | [candidate_block_max](operators/indexer/candidate_block_max.md) | `tilelang` (ARCH35), `torch_native` |
+| [fill_window_and_cmp_lengths](operators/indexer/fill_window_and_cmp_lengths.md) | `triton` (ARCH35), `torch_native` (ARCH35) |
 | [adler32_strided_checksum](operators/mem_cache/checksum.md) | `triton`, `torch_native` |
 | [kpool_assemble_softmax_rotate_write_cache](operators/mem_cache/kpool_assemble_softmax_rotate_write_cache.md) | `triton`, `torch_native` |
 | [kpool_decode_update_and_maybe_write_cache](operators/mem_cache/kpool_decode_update_and_maybe_write_cache.md) | `triton`, `torch_native` |
