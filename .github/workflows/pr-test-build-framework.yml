@@ -17,6 +17,8 @@ on:
       - 'third_party/*/build.py'
       - 'scripts/third_party_*.py'
       - '.github/scripts/third_party_*.py'
+      - 'scripts/*.py'
+      - '.github/scripts/*.py'
       - '.github/workflows/pr-test-build-framework.yml'
       - '.github/workflows/third-party-refresh*.yml'
       - '.github/actions/*third-party*/action.yml'
