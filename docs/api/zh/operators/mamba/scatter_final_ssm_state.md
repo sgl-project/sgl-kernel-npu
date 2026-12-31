@@ -4,8 +4,8 @@
 
 | 实现 | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | 支持 | 支持 |
-| `torch_native` | 支持 | 支持 |
+| `triton` | 支持 | 未验证 |
+| `torch_native` | 支持 | 未验证 |
 
 ## 函数签名
 
@@ -30,13 +30,13 @@ def scatter_final_ssm_state(
 
 ## 参数与返回值
 
-所有张量须位于同一设备。
+所有张量须位于同一设备；`triton` 后端要求输入位于 NPU 设备。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `ssm_states` | Tensor | `Required` | 可写浮点持久状态池 `[pool, H, V, K]`。 |
-| `final_state` | Tensor | `Required` | Prefill/Extend 产出的浮点末态 `[N, H, V, K]`。 |
-| `source_indices` | Tensor | `Required` | `int32` 或 `int64` 目标槽位索引 `[N]`；负值跳过对应序列。 |
+| `ssm_states` | Tensor | `Required` | 可写 `float16`/`bfloat16`/`float32` 持久状态池 `[pool, H, V, K]`。 |
+| `final_state` | Tensor | `Required` | Prefill/Extend 产出的 `float16`/`bfloat16`/`float32` 末态 `[N, H, V, K]`。 |
+| `source_indices` | Tensor | `Required` | `int32` 或 `int64` 目标槽位索引 `[N]`；负值跳过对应序列，非负值须互不重复且位于 `[0, pool)` 内。 |
 | `impl` | str | `'auto'` | `auto` 选择 `triton`；可显式选择后端。 |
 
 | 返回值 | 类型 | 说明 |

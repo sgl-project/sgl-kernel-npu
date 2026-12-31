@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Supported | Supported |
-| `torch_native` | Supported | Supported |
+| `triton` | Supported | Unverified |
+| `torch_native` | Supported | Unverified |
 
 ## Signature
 
@@ -30,13 +30,13 @@ Scatters `[N, H, V, K]` final recurrent states into `ssm_states[source_indices]`
 
 ## Parameters and return value
 
-All tensors must be on the same device.
+All tensors must be on the same device; the `triton` backend requires NPU tensors.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `ssm_states` | Tensor | `Required` | Writable floating-point `[pool, H, V, K]` persistent state pool. |
-| `final_state` | Tensor | `Required` | Floating-point `[N, H, V, K]` final recurrent states from prefill/extend. |
-| `source_indices` | Tensor | `Required` | `int32` or `int64` `[N]` destination slot indices; negative entries skip that sequence. |
+| `ssm_states` | Tensor | `Required` | Writable `float16`/`bfloat16`/`float32` `[pool, H, V, K]` persistent state pool. |
+| `final_state` | Tensor | `Required` | `float16`/`bfloat16`/`float32` `[N, H, V, K]` final recurrent states from prefill/extend. |
+| `source_indices` | Tensor | `Required` | `int32` or `int64` `[N]` destination slot indices; negative entries skip that sequence. Non-negative entries must be distinct among active sequences and within `[0, pool)`. |
 | `impl` | str | `'auto'` | `auto` selects `triton`; explicit backend selection. |
 
 | Return | Type | Description |

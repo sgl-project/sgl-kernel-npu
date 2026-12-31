@@ -6,11 +6,29 @@ import triton.language as tl
 
 from ..utils.triton_utils import get_device_properties
 
+# Tiling and UB budget constants (sized for arch22's 192 KiB UB per AIV).
+# Contiguous loop: 8192 elems = 32 KiB FP32 + 16 KiB BF16 = 48 KiB/stage,
+# leaving ample room for double-buffered num_stages=2.
 _CONTIG_LOOP_BLOCK_ELEM = 8192
+# Contiguous small-batch split: 16384 elems = 64 KiB FP32 + 32 KiB BF16 = 96 KiB
+# single-stage tile to improve core utilization when N is small.
 _CONTIG_SPLIT_BLOCK_ELEM = 16384
+# Transposed full-head tl.trans path: cap at 128x128 elems / 64 KiB FP32 source
+# tile so cast-before-transpose stays within UB without spilling.
 _TRANS_MAX_FULL_TILE_ELEMS = 128 * 128
 _TRANS_MAX_FULL_TILE_BYTES = 128 * 128 * 4
+# Small-batch transposed K-split: split K into 64-wide chunks when K >= 128 to
+# double active cores while preserving full dim_v contiguous MTE3 row width.
+_TRANS_KSPLIT_BLOCK_K = 64
+_TRANS_KSPLIT_MIN_K = 128
+# Enable num_stages=2 on transposed persistent loop only when src+dst tile
+# bytes fit in half of 192 KiB UB (96 KiB = 98304 B), keeping FP32->FP32 single-stage.
+_TRANS_MULTISTAGE_MAX_BYTES = 98304
+# Generic strided fallback: 32 x 64 = 2048 elems. Non-unit strided int64
+# loads/stores materialize extra temporaries in BiShengIR (32 x 128 overflowed
+# 192 KiB UB on arch22 at 256 KiB).
 _GENERIC_BLOCK_V = 32
+_GENERIC_MAX_BLOCK_K = 64
 
 
 @triton.jit
@@ -224,8 +242,6 @@ def _scatter_final_ssm_state_generic_kernel(
         + tl.cast(head_id, tl.int64) * tl.cast(dst_h_stride, tl.int64)
     )
 
-    k_offsets = tl.arange(0, BLOCK_K)
-    k_mask = k_offsets < dim_k
     s_v = tl.cast(src_v_stride, tl.int64)
     s_k = tl.cast(src_k_stride, tl.int64)
     d_v = tl.cast(dst_v_stride, tl.int64)
@@ -235,17 +251,20 @@ def _scatter_final_ssm_state_generic_kernel(
     for v_start in range(0, dim_v, BLOCK_V):
         v_offsets = v_start + tl.arange(0, BLOCK_V)
         v_mask = v_offsets < dim_v
-        mask = v_mask[:, None] & k_mask[None, :]
-        src_tile = tl.load(
-            src_base + v_offsets[:, None] * s_v + k_offsets[None, :] * s_k,
-            mask=mask,
-            other=0,
-        )
-        tl.store(
-            dst_base + v_offsets[:, None] * d_v + k_offsets[None, :] * d_k,
-            src_tile.to(dst_dtype),
-            mask=mask,
-        )
+        for k_start in range(0, dim_k, BLOCK_K):
+            k_offsets = k_start + tl.arange(0, BLOCK_K)
+            k_mask = k_offsets < dim_k
+            mask = v_mask[:, None] & k_mask[None, :]
+            src_tile = tl.load(
+                src_base + v_offsets[:, None] * s_v + k_offsets[None, :] * s_k,
+                mask=mask,
+                other=0,
+            )
+            tl.store(
+                dst_base + v_offsets[:, None] * d_v + k_offsets[None, :] * d_k,
+                src_tile.to(dst_dtype),
+                mask=mask,
+            )
 
 
 def _is_contig_hvk(shape, strides) -> bool:
@@ -338,12 +357,12 @@ def scatter_final_ssm_state(
             total_heads < max(1, num_vector_cores // 2)
             and dim_v == block_v
             and dim_k == block_k
-            and dim_k >= 128
-            and dim_k % 64 == 0
+            and dim_k >= _TRANS_KSPLIT_MIN_K
+            and dim_k % _TRANS_KSPLIT_BLOCK_K == 0
             and inner_fits_i32
         ):
             _scatter_final_ssm_state_trans_ksplit_kernel[
-                (num_sequences, num_heads, dim_k // 64)
+                (num_sequences, num_heads, dim_k // _TRANS_KSPLIT_BLOCK_K)
             ](
                 ssm_states,
                 final_state,
@@ -356,11 +375,16 @@ def scatter_final_ssm_state(
                 int(src_strides[2]),
                 idx_stride,
                 BLOCK_V=block_v,
-                BLOCK_K=64,
+                BLOCK_K=_TRANS_KSPLIT_BLOCK_K,
             )
             return ssm_states
 
-        stages = 2 if (tile_src_bytes + tile_elems * dst_elem_bytes) <= 98304 else 1
+        stages = (
+            2
+            if (tile_src_bytes + tile_elems * dst_elem_bytes)
+            <= _TRANS_MULTISTAGE_MAX_BYTES
+            else 1
+        )
         _scatter_final_ssm_state_trans_pers_kernel[
             (min(num_vector_cores, total_heads),)
         ](
@@ -403,6 +427,6 @@ def scatter_final_ssm_state(
         dim_v,
         dim_k,
         BLOCK_V=_GENERIC_BLOCK_V,
-        BLOCK_K=block_k,
+        BLOCK_K=min(_GENERIC_MAX_BLOCK_K, block_k),
     )
     return ssm_states

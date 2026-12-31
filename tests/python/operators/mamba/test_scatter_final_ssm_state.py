@@ -65,6 +65,7 @@ def generate_data(
 @pytest.mark.parametrize(
     "num_sequences,num_heads,dim_v,dim_k,transposed,src_dtype,dst_dtype,pad_mode,strided_indices",
     [
+        # GLM-5.3-Flash CP16/TP16 single-sequence extend state writeback.
         pytest.param(
             1,
             4,
@@ -77,6 +78,7 @@ def generate_data(
             False,
             id="glm53-flash-tp16-bs1-transposed",
         ),
+        # GLM-5.3-Flash CP16/TP16 concurrent extend state writeback (bs=8).
         pytest.param(
             8,
             4,
@@ -89,6 +91,7 @@ def generate_data(
             False,
             id="glm53-flash-tp16-bs8-transposed",
         ),
+        # Borrowed Kimi-Linear TP4 head/state dims (H=8, V=K=128) with synthetic N=16.
         pytest.param(
             16,
             8,
@@ -101,6 +104,7 @@ def generate_data(
             False,
             id="kimi-linear-tp4-bs16-transposed",
         ),
+        # Contiguous (non-transposed) pool layout fast path with FP32 -> BF16 cast.
         pytest.param(
             4,
             8,
@@ -113,6 +117,7 @@ def generate_data(
             False,
             id="contiguous-fp32-to-bf16",
         ),
+        # Edge case: mixed -1 padded slots with non-contiguous int64 indices, same dtype.
         pytest.param(
             6,
             4,
@@ -125,6 +130,7 @@ def generate_data(
             True,
             id="mixed-pad-strided-idx",
         ),
+        # Edge case: non-power-of-two V/K dims, mixed -1 padding, FP32 -> FP16 cast.
         pytest.param(
             5,
             3,
@@ -269,6 +275,22 @@ def test_invalid_inputs():
         scatter_final_ssm_state(
             ssm_states.to(torch.int32), final_state, source_indices, impl=impl
         )
+    # NPU .to(torch.float64) silently downgrades to float32, so test float64 on CPU.
+    with pytest.raises(ValueError, match="float16, bfloat16, or float32"):
+        scatter_final_ssm_state(
+            ssm_states.cpu(),
+            torch.zeros((2, 4, 16, 16), dtype=torch.float64, device="cpu"),
+            source_indices.cpu(),
+            impl=impl,
+        )
+    if impl in ("auto", "triton"):
+        with pytest.raises(ValueError, match="requires NPU tensors"):
+            scatter_final_ssm_state(
+                ssm_states.cpu(),
+                final_state.cpu(),
+                source_indices.cpu(),
+                impl=impl,
+            )
 
 
 @pytest.mark.extra_checks
@@ -282,10 +304,6 @@ def test_scatter_final_ssm_state_graph():
     ssm_states, final_state, source_indices = generate_data(
         2, 4, 128, 128, True, torch.float32, torch.bfloat16, pad_mode="none"
     )
-    device = torch.device("npu")
-    ssm_states = ssm_states.to(device)
-    final_state = final_state.to(device)
-    source_indices = source_indices.to(device)
     before = ssm_states.clone()
 
     stream = torch.npu.Stream()
@@ -341,9 +359,10 @@ def test_generic_strided_fallback():
     from sgl_kernel_npu.operators.mamba import scatter_final_ssm_state
 
     torch.manual_seed(42)
-    backing = torch.randn(8, 4, 32, 64, dtype=torch.bfloat16)
+    # Non-unit K stride with dim_k=256 exercises generic fallback K-tiling.
+    backing = torch.randn(8, 4, 32, 512, dtype=torch.bfloat16)
     ssm_states = backing[:, :, :, ::2]
-    final_state = torch.randn(6, 4, 32, 32, dtype=torch.float32)
+    final_state = torch.randn(6, 4, 32, 256, dtype=torch.float32)
     source_indices = torch.tensor([5, -1, 1, -1, 7, 2], dtype=torch.int64)
     before = backing.clone()
     ref_backing = backing.clone()
