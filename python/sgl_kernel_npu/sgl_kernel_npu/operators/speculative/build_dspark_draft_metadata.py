@@ -1,5 +1,7 @@
 """Public build_dspark_draft_metadata operator and backend registration."""
 
+import torch
+
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
@@ -70,6 +72,10 @@ def _validate_inputs(
     t = int(positions.numel())
     if positions.ndim != 1 or t % draft_width_i != 0:
         raise ValueError("positions must be 1D with length divisible by draft_width")
+    if t > 65535:
+        raise ValueError(
+            f"positions length {t} exceeds Ascend Triton 1D grid limit 65535"
+        )
     bs = t // draft_width_i
     if not (0 <= num_reqs_i <= bs):
         raise ValueError(f"num_reqs must be in [0, {bs}], got {num_reqs_i}")
@@ -86,6 +92,12 @@ def _validate_inputs(
         )
     if valid_from is not None and valid_from.ndim != 1:
         raise ValueError("valid_from must be 1D")
+    inputs = (positions, seq_lens, final_lens, req_pool, valid_from)
+    if any(x is not None and x.dtype not in (torch.int32, torch.int64) for x in inputs):
+        raise ValueError("input tensors must have dtype int32 or int64")
+    outs = (start_pos, seqused, actual_kv, sparse_indices, sparse_lengths, page_table)
+    if any(x.dtype != torch.int32 for x in outs) or swa_loc.dtype != torch.int64:
+        raise ValueError("output buffers must be int32 (and swa_loc int64)")
     for name, buf, min_rows in (
         ("start_pos", start_pos, bs),
         ("seqused", seqused, bs),
@@ -96,15 +108,16 @@ def _validate_inputs(
             raise ValueError(
                 f"{name} must be contiguous 1D with at least {min_rows} elements"
             )
+    min_sparse_width = window_i + draft_width_i
     if (
         sparse_indices.ndim not in (2, 3)
         or (sparse_indices.ndim == 3 and sparse_indices.shape[1] != 1)
         or sparse_indices.shape[0] < t
-        or sparse_indices.shape[-1] <= 0
+        or sparse_indices.shape[-1] < min_sparse_width
         or not sparse_indices.is_contiguous()
     ):
         raise ValueError(
-            f"sparse_indices must be contiguous [>= {t}, (1,) W>0], "
+            f"sparse_indices must be contiguous [>= {t}, (1,) W>={min_sparse_width}], "
             f"got {tuple(sparse_indices.shape)}"
         )
     if (

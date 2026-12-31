@@ -56,14 +56,14 @@ def build_dspark_draft_metadata(
 
 | 参数 | 类型 | Shape / dtype | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- |
-| `positions` | `torch.Tensor` | `[T]`，int32 或 int64 | 必填 | 展平后的逐 token 位置（`T = B * draft_width`）。 |
+| `positions` | `torch.Tensor` | `[T]`，int32 或 int64 | 必填 | 展平后的逐 token 位置（`T = B * draft_width <= 65535`）。 |
 | `seq_lens` | `torch.Tensor` | `[B]`，int32 或 int64 | 必填 | 每条请求的前缀长度。 |
 | `final_lens` | `torch.Tensor` | `[B]`，int32 或 int64 | 必填 | 每条请求的最终序列长度（`prefix + draft_width`）。 |
 | `req_pool` | `torch.Tensor` | `[B]`，int32 或 int64 | 必填 | 每条请求的状态池槽位索引。 |
 | `start_pos` | `torch.Tensor` | `[>= B]`，`torch.int32` | 必填 | 连续的原地输出缓冲区，写入每条请求的起始位置。 |
 | `seqused` | `torch.Tensor` | `[>= B]`，`torch.int32` | 必填 | 连续的原地输出缓冲区，写入每条请求的草稿查询长度。 |
 | `actual_kv` | `torch.Tensor` | `[>= B]`，`torch.int32` | 必填 | 连续的原地输出缓冲区，写入每条请求截断到 `>= 1` 的 KV 长度。 |
-| `sparse_indices` | `torch.Tensor` | `[>= T, 1, W]` 或 `[>= T, W]`，`torch.int32` | 必填 | 连续的原地输出缓冲区，写入 SWA 环形稀疏 KV 索引（`W > 0`）。 |
+| `sparse_indices` | `torch.Tensor` | `[>= T, 1, W]` 或 `[>= T, W]`，`torch.int32` | 必填 | 连续的原地输出缓冲区，写入 SWA 环形稀疏 KV 索引（`W >= window + draft_width`）。 |
 | `sparse_lengths` | `torch.Tensor` | `[>= T, 1]` 或 `[>= T]`，`torch.int32` | 必填 | 连续的原地输出缓冲区，写入每行有效稀疏 KV 长度。 |
 | `swa_loc` | `torch.Tensor` | `[>= T]`，`torch.int64` | 必填 | 连续的原地输出缓冲区，写入逐 token SWA 环形槽位位置。 |
 | `page_table` | `torch.Tensor` | `[>= B, P]`，`torch.int32` | 必填 | 末维步长为 1 的原地输出缓冲区（`P > 0`）；仅更新前 `num_reqs` 行。 |

@@ -75,14 +75,14 @@ For a batch of `B` requests (`T = B * draft_width` flattened token rows, where
 
 | Parameter | Type | Shape / dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- |
-| `positions` | `torch.Tensor` | `[T]`, int32 or int64 | Required | Flattened token positions (`T = B * draft_width`). |
+| `positions` | `torch.Tensor` | `[T]`, int32 or int64 | Required | Flattened token positions (`T = B * draft_width <= 65535`). |
 | `seq_lens` | `torch.Tensor` | `[B]`, int32 or int64 | Required | Per-request prefix lengths. |
 | `final_lens` | `torch.Tensor` | `[B]`, int32 or int64 | Required | Per-request final sequence lengths (`prefix + draft_width`). |
 | `req_pool` | `torch.Tensor` | `[B]`, int32 or int64 | Required | Per-request state pool slot indices. |
 | `start_pos` | `torch.Tensor` | `[>= B]`, `torch.int32` | Required | Contiguous in-place output buffer for per-request start positions. |
 | `seqused` | `torch.Tensor` | `[>= B]`, `torch.int32` | Required | Contiguous in-place output buffer for per-request draft query lengths. |
 | `actual_kv` | `torch.Tensor` | `[>= B]`, `torch.int32` | Required | Contiguous in-place output buffer for per-request clamped KV lengths (`>= 1`). |
-| `sparse_indices` | `torch.Tensor` | `[>= T, 1, W]` or `[>= T, W]`, `torch.int32` | Required | Contiguous in-place output buffer for wrapped SWA sparse KV indices (`W > 0`). |
+| `sparse_indices` | `torch.Tensor` | `[>= T, 1, W]` or `[>= T, W]`, `torch.int32` | Required | Contiguous in-place output buffer for wrapped SWA sparse KV indices (`W >= window + draft_width`). |
 | `sparse_lengths` | `torch.Tensor` | `[>= T, 1]` or `[>= T]`, `torch.int32` | Required | Contiguous in-place output buffer for per-row valid sparse KV lengths. |
 | `swa_loc` | `torch.Tensor` | `[>= T]`, `torch.int64` | Required | Contiguous in-place output buffer for per-token SWA ring slot locations. |
 | `page_table` | `torch.Tensor` | `[>= B, P]`, `torch.int32` | Required | In-place output buffer with unit last-dim stride (`P > 0`); rows `< num_reqs` are updated. |

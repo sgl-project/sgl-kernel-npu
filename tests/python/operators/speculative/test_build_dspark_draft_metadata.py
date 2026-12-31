@@ -430,3 +430,29 @@ def test_build_dspark_draft_metadata_validation():
         build_dspark_draft_metadata(
             **{**base, "page_table": base["page_table"].transpose(0, 1)}, impl="triton"
         )
+    with pytest.raises(ValueError, match="input tensors"):
+        build_dspark_draft_metadata(
+            **{**base, "positions": base["positions"].to(torch.float32)}, impl="triton"
+        )
+    with pytest.raises(ValueError, match="output buffers"):
+        build_dspark_draft_metadata(
+            **{**base, "swa_loc": base["swa_loc"].to(torch.int32)}, impl="triton"
+        )
+    with pytest.raises(ValueError, match="W>=12"):
+        build_dspark_draft_metadata(
+            **{
+                **base,
+                "sparse_indices": torch.zeros(
+                    (16, 1, 8), dtype=torch.int32, device=device
+                ),
+            },
+            impl="triton",
+        )
+    with pytest.raises(ValueError, match="65535"):
+        build_dspark_draft_metadata(
+            **{
+                **base,
+                "positions": torch.zeros(65536, dtype=torch.int64, device=device),
+            },
+            impl="triton",
+        )
