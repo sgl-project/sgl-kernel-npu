@@ -17,6 +17,7 @@ _cann_910_fn = None
 _reference_metadata_type = None
 _torch_native_dspark_fn = None
 _torch_native_standard_fn = None
+_cannbot_dsl_exports_ready = False
 
 
 class _CANNBotDslLogCompat:
@@ -32,6 +33,10 @@ class _CANNBotDslLogCompat:
 
 def _ensure_cannbot_dsl_exports():
     """Bridge cannbot-dsl exports expected by ops-transformer DSL code."""
+    global _cannbot_dsl_exports_ready
+    if _cannbot_dsl_exports_ready:
+        return
+
     try:
         import cannbotdsl
 
@@ -57,14 +62,14 @@ def _ensure_cannbot_dsl_exports():
                     return input.view(math.prod(input.shape))
 
     except ImportError:
+        _cannbot_dsl_exports_ready = True
         return
     if not hasattr(cannbotdsl, "from_tensor"):
         cannbotdsl.from_tensor = from_tensor
 
-    # The CANN 9.2 register API uses a separate cursor initializer for the
-    # unaligned store sequence.  The arch35 DSL calls the newer initializer
-    # without its legacy ``mask`` argument, so map it before the vendor module
-    # imports ``reg``.
+    # The CANN 9.2 register API splits squeeze and store into two calls, while
+    # the arch35 DSL uses a mask-bearing store call.  Dispatch by call shape so
+    # both the vendor DSL and in-repo legacy DSL implementations keep working.
     try:
         from cannbotdsl.ops import reg
 
@@ -75,17 +80,30 @@ def _ensure_cannbot_dsl_exports():
         ):
             legacy_squeeze_init = reg.vsqueeze_and_storeunalign_init
             legacy_squeeze_store = reg.vsqueeze_and_storeunalign
-            reg.vsqueeze_and_storeunalign_init = reg.vstore_unalign_begin
 
-            def squeeze_and_storeunalign(tensor, offset, src, ureg, *, mask):
+            def squeeze_and_storeunalign_init(tensor, *args, **kwargs):
+                if "mask" in kwargs:
+                    return legacy_squeeze_init(tensor, *args, **kwargs)
+                return reg.vstore_unalign_begin(tensor, *args, **kwargs)
+
+            def squeeze_and_storeunalign(tensor, offset, src, ureg, *args, **kwargs):
+                if "mask" not in kwargs:
+                    return legacy_squeeze_store(
+                        tensor, offset, src, ureg, *args, **kwargs
+                    )
+                mask = kwargs.pop("mask")
                 squeezed = legacy_squeeze_init(src, mask=mask)
-                return legacy_squeeze_store(tensor, offset, squeezed, ureg)
+                return legacy_squeeze_store(
+                    tensor, offset, squeezed, ureg, *args, **kwargs
+                )
 
+            reg.vsqueeze_and_storeunalign_init = squeeze_and_storeunalign_init
             reg.vsqueeze_and_storeunalign = squeeze_and_storeunalign
     except (ImportError, AttributeError, TypeError, ValueError):
         pass
 
     if hasattr(cannbotdsl, "log"):
+        _cannbot_dsl_exports_ready = True
         return
 
     # CANN 9.2's cannbot-dsl package contains the log module but does not
@@ -98,6 +116,7 @@ def _ensure_cannbot_dsl_exports():
     ):
         try:
             cannbotdsl.log = importlib.import_module(module_name)
+            _cannbot_dsl_exports_ready = True
             return
         except ImportError:
             pass
@@ -109,6 +128,7 @@ def _ensure_cannbot_dsl_exports():
             cannbotdsl.log = importlib.import_module(
                 f"{cannbotdsl.__name__}.{module.name}"
             )
+            _cannbot_dsl_exports_ready = True
             return
         except ImportError:
             pass
@@ -117,6 +137,7 @@ def _ensure_cannbot_dsl_exports():
     # Its report helper raises the legacy validation error when no template
     # reports an ACL error, so a no-op template preserves that fallback.
     cannbotdsl.log = _CANNBotDslLogCompat()
+    _cannbot_dsl_exports_ready = True
 
 
 @register_impl(
@@ -160,6 +181,9 @@ def _cann_sparse_flash_mla(q, **kwargs):
         for key, value in kwargs.items()
         if key not in ("cu_seqlens_q_cpu", "seqused_ori_kv_cpu")
     }
+    # Modes 0 and 3 ignore window bounds.  The arch35 binding rejects bounds
+    # other than -1 outside sliding-window mode, so normalize both generations
+    # before calling the shared CANN 9.2/9.3 sparse MLA binding.
     if args.get("ori_mask_mode", 4) != 4:
         args["ori_win_left"] = -1
         args["ori_win_right"] = -1
