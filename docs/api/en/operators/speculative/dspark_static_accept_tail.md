@@ -5,11 +5,9 @@
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
 | `triton` | Unsupported | Supported |
-| `torch_native` | Unverified | Supported |
+| `torch_native` | Unsupported | Supported |
 
 The default `impl="auto"` selects the same implementation as `"triton"`.
-Registration does not establish hardware validation; the table records the
-currently verified status.
 
 ## Signature
 

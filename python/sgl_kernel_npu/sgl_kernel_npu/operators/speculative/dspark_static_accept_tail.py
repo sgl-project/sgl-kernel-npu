@@ -28,7 +28,11 @@ def _triton_impl(**kwargs):
     return _triton_fn(**kwargs)
 
 
-@register_impl("speculative.dspark_static_accept_tail", "torch_native")
+@register_impl(
+    "speculative.dspark_static_accept_tail",
+    "torch_native",
+    supported_generations={Generation.ARCH35},
+)
 def _torch_native_impl(**kwargs):
     global _torch_native_fn
     if _torch_native_fn is None:
