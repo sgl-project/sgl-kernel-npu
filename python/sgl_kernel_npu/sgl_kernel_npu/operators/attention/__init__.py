@@ -8,6 +8,7 @@ from .build_ngram_attention_mask import build_ngram_attention_mask
 from .build_qsa_fia_mask import QSAFIAMaskWorkspace, build_qsa_fia_mask
 from .compressor import compressor
 from .compressor_v2 import compressor_v2
+from .convert_kv_index import convert_kv_index
 from .copy_qsa_fia_output import copy_qsa_fia_output
 from .fia_prep import fia_prep
 from .flash_attn import flash_attn
@@ -99,6 +100,7 @@ __all__ = [
     "chunk_kda_fwd",
     "compressor",
     "compressor_v2",
+    "convert_kv_index",
     "copy_qsa_fia_output",
     "fia_prep",
     "flash_attn",

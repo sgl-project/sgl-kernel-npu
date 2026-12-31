@@ -158,6 +158,7 @@
 | [verify_tree_greedy](operators/speculative/verify_tree_greedy.md) | `triton`, `torch_native` |
 | [build_ragged_verify_window_triton](operators/speculative/build_ragged_verify_window_triton.md) | `triton`, `torch_native` |
 | [build_ring_commit_inject_layout](operators/speculative/build_ring_commit_inject_layout.md) | `triton`, `torch_native` |
+| [build_draft_swa_slots](operators/speculative/build_draft_swa_slots.md) | `triton` (ARCH35), `torch_native` (ARCH35) |
 | [reconstruct_indices_from_tree_mask](operators/speculative/reconstruct_indices_from_tree_mask.md) | `triton`, `torch_native` |
 | [verify_ngram_tree_greedy](operators/speculative/verify_ngram_tree_greedy.md) | `triton`, `torch_native` |
 | [markov_greedy_step_triton](operators/sample/markov_greedy_step_triton.md) | `triton`, `torch_native` |
@@ -216,6 +217,10 @@
 | [swiglu_oai_quant](operators/activation/swiglu_oai_quant.md) | `triton`, `torch_native` |
 | [fused_indexer_q_rope_hadamard_quant](operators/indexer/fused_indexer_q_rope_hadamard_quant.md) | `triton`, `torch_native` |
 | [fused_indexer_k_norm_rope_hadamard_quant](operators/indexer/fused_indexer_k_norm_rope_hadamard_quant.md) | `triton`, `torch_native` |
+| [store_kv_cache](operators/mem_cache/store_kv_cache.md) | `tilelang` (ARCH35), `torch_native` (ARCH35) |
+| [load_paged_kv_cache](operators/mem_cache/load_paged_kv_cache.md) | `tilelang` (ARCH35), `torch_native` (ARCH35) |
+| [fused_norm_rope_cast_store_kvcache](operators/mem_cache/fused_norm_rope_cast_store_kvcache.md) | `tilelang` (ARCH35), `torch_native` (ARCH35) |
+| [convert_kv_index](operators/attention/convert_kv_index.md) | `tilelang` (ARCH35), `torch_native` (ARCH35) |
 
 ## Batch-invariant operators
 

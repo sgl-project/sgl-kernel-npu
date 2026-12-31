@@ -1,3 +1,4 @@
+from .build_draft_swa_slots import DraftSWAReplay, build_draft_swa_slots
 from .build_ragged_verify_window import build_ragged_verify_window_triton
 from .build_ring_commit_inject_layout import build_ring_commit_inject_layout
 from .build_tree import build_tree
@@ -8,6 +9,8 @@ from .verify_ngram_tree_greedy import verify_ngram_tree_greedy
 from .verify_tree_greedy import verify_tree_greedy
 
 __all__ = [
+    "DraftSWAReplay",
+    "build_draft_swa_slots",
     "build_ragged_verify_window_triton",
     "build_ring_commit_inject_layout",
     "build_tree",
