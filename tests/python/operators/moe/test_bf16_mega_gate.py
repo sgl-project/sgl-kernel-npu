@@ -28,7 +28,15 @@ def generate_data(shape):
     return (x, weight, k), bias
 
 
-@pytest.mark.parametrize("shape", [*perf_shape, (7, 5120, 384, 6)])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(perf_shape[0], id="decode-no-bias"),
+        pytest.param(perf_shape[1], id="prefill-bias"),
+        pytest.param((7, 5120, 384, 6), id="mixed-fixed-image-padding"),
+        pytest.param((2, 5120, 384, 32), id="topk-32"),
+    ],
+)
 def test_bf16_mega_gate(shape):
     if get_hardware().generation != Generation.ARCH35:
         pytest.skip("MegaGate requires arch35")
@@ -65,7 +73,20 @@ def test_bf16_mega_gate(shape):
     check_performance(executor, enable_perf=shape in perf_shape)
 
 
+@pytest.mark.extra_checks
 def test_unpaired_image_bias():
     args, bias = generate_data(perf_shape[0])
     with pytest.raises(ValueError, match="image_token_mask"):
         bf16_mega_gate(*args, image_bias=bias)
+
+
+@pytest.mark.extra_checks
+def test_overlapping_logical_and_output_ids():
+    args, _ = generate_data(perf_shape[0])
+    ids = torch.empty(7, dtype=torch.int64)
+    with pytest.raises(ValueError, match="overlap"):
+        bf16_mega_gate(
+            *args,
+            unmapped_topk_idx=ids[:6].view(1, 6),
+            out=(ids[1:].view(1, 6), torch.empty(1, 6)),
+        )

@@ -31,7 +31,7 @@ bf16_mega_gate(x, weight, topk, *, bias=None, routed_scaling_factor=1.0, mask=No
 
 | 参数 | 类型、形状和约束 |
 | --- | --- |
-| `x`、`weight` | BF16 `[T,H]`、`[E,H]`。H 为 128 的正倍数，E 为 4 的正倍数且不超过 512，T ≤ 2²⁰ |
+| `x`、`weight` | BF16 `[T,H]`、`[E,H]`。H 为 128 的正倍数，E 为 4 的正倍数且不超过 512，0 ≤ T ≤ 2²⁰ |
 | `topk` | 整数 K，1 至 min(E, 32) |
 | `bias`、`routed_scaling_factor` | 可选 FP32 `[E]`，默认无偏置。有限浮点系数，默认 1 |
 | `mask` | 可选 bool `[T]`，真表示有效 |
@@ -43,7 +43,7 @@ bf16_mega_gate(x, weight, topk, *, bias=None, routed_scaling_factor=1.0, mask=No
 
 ## deep_gemm
 
-使用 `bf16_mega_gate`，共享专家由调用方另行处理。相同分数在选择边界处的顺序未定义。固定路由的 ID 必须有效。
+使用 `bf16_mega_gate`，共享专家由调用方另行处理。相同分数在选择边界处的顺序未定义。固定路由的 ID 必须有效。逻辑 ID 缓冲区与输出 ID 不能重叠，否则映射后无法同时保留两个结果。
 
 ## torch_native
 

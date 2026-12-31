@@ -48,7 +48,7 @@
 | [mrope](operators/rope/mrope.md) | `ops-transformer`, `torch_native` |
 | [rotary_mul](operators/rope/rotary_mul.md) | `ops-transformer`, `torch_native` |
 | [top_k_top_p](operators/sampler/top_k_top_p.md) | `ops-nn`, `torch_native` |
-| [bf16_mega_gate](operators/moe/bf16_mega_gate.md) | `deep_gemm`, `torch_native` |
+| [bf16_mega_gate](operators/moe/bf16_mega_gate.md) | `deep_gemm` (ARCH35)、`torch_native` (ARCH35) |
 | [moe_gating_top_k](operators/moe/moe_gating_top_k.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |
 | [grouped_matmul_swiglu_quant](operators/moe/grouped_matmul_swiglu_quant.md) | `ascendc`, `torch_native` |
 | [inplace_partial_rotary_mul](operators/rope/inplace_partial_rotary_mul.md) | `cann_ops_transformers_cann920`, `cann_recipes_infer_cann910`, `torch_native` |

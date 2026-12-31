@@ -4,9 +4,9 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `auto` | No | `deep_gemm` |
-| `deep_gemm` | No | Yes |
-| `torch_native` | No | Yes |
+| `auto` | Unsupported | `deep_gemm` |
+| `deep_gemm` | Unsupported | Supported |
+| `torch_native` | Unsupported | Supported |
 
 ## Function signatures
 
@@ -31,7 +31,7 @@ Use contiguous tensors on one NPU. T counts rows, H is the hidden width, E count
 
 | Parameter | Type, shape and constraints |
 | --- | --- |
-| `x`, `weight` | BF16 `[T,H]`, `[E,H]`. H is a positive multiple of 128, E a positive multiple of 4 up to 512 and T ≤ 2²⁰ |
+| `x`, `weight` | BF16 `[T,H]`, `[E,H]`. H is a positive multiple of 128, E a positive multiple of 4 up to 512 and 0 ≤ T ≤ 2²⁰ |
 | `topk` | Integer K in [1, min(E, 32)] |
 | `bias`, `routed_scaling_factor` | Optional FP32 `[E]`, default no bias. Finite float scale, default 1 |
 | `mask` | Optional bool `[T]`, true for valid rows |
@@ -43,7 +43,7 @@ Use contiguous tensors on one NPU. T counts rows, H is the hidden width, E count
 
 ## deep_gemm
 
-Calls `bf16_mega_gate` with shared experts excluded. Ties at the selection boundary are unspecified. Supply valid IDs on fixed rows.
+Calls `bf16_mega_gate` with shared experts excluded. Ties at the selection boundary are unspecified. Supply valid IDs on fixed rows. Keep the logical ID buffer separate from the ID output so both results survive remapping.
 
 ## torch_native
 
