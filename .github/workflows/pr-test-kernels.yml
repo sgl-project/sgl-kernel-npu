@@ -53,6 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       has_tests: ${{ steps.select.outputs.has_tests }}
+      selected_matrix: ${{ steps.select.outputs.selected_matrix }}
       speculative: ${{ steps.select.outputs.speculative }}
       matmul: ${{ steps.select.outputs.matmul }}
       mamba: ${{ steps.select.outputs.mamba }}
@@ -89,6 +90,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python3 - <<'PY'
+          import json
           import os
           import subprocess
           from pathlib import Path
@@ -157,10 +159,56 @@ jobs:
                   if group in active:
                       selected.add(group)
 
+          job_names = {
+              "speculative": "test-speculative-ops",
+              "matmul": "test-matmul-ops",
+              "mamba": "test-mamba-ops",
+              "moe": "test-moe-ops",
+              "embedding": "test-embedding-ops",
+              "data_move": "test-data_move-ops",
+              "activation": "test-activation-ops",
+              "diffusion": "test-diffusion-ops",
+              "attention": "test-attention-ops",
+              "batch_invariant": "test-batch-invariant-ops",
+              "elementwise": "test-elementwise-ops",
+              "examples": "test-examples-ops",
+              "hyper_conn": "test-hyper-conn-ops",
+              "indexer": "test-indexer-ops",
+              "lora": "test-lora-ops",
+              "mem_cache": "test-mem-cache-ops",
+              "multimodal": "test-multimodal-ops",
+              "norm": "test-norm-ops",
+              "quant": "test-quant-ops",
+              "rope": "test-rope-ops",
+              "sample": "test-sample-ops",
+              "sampler": "test-sampler-ops",
+              "operator_framework": "test-operator-framework-ops",
+              "testing_framework": "test-testing-framework-ops",
+          }
+          assert set(job_names) == set(directories), "job_names and directories are out of sync"
+
+          # Keep in sync with the *cann_versions anchor of build-kernel-wheel.
+          hardware = ["a3", "950"]
+          cann_versions = ["9.2.0", "9.3.0"]
+          matrix = {
+              "include": [
+                  {
+                      "group": group,
+                      "job_name": job_names[group],
+                      "npu_hardware": npu_hardware,
+                      "cann_version": cann_version,
+                  }
+                  for group in sorted(selected)
+                  for npu_hardware in hardware
+                  for cann_version in cann_versions
+              ]
+          }
+
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"has_tests={str(bool(selected)).lower()}", file=output)
               for group in directories:
                   print(f"{group}={str(group in selected).lower()}", file=output)
+              print("selected_matrix=" + json.dumps(matrix, separators=(",", ":")), file=output)
           PY
 
   build-kernel-wheel:
@@ -175,408 +223,48 @@ jobs:
         npu_hardware: [a3, '950']
         # CANN 版本矩阵：与上游 sglang 保持一致。
         # 9.3.0 先用日构建镜像（tag 映射见 pr-build-kernel-wheel.yml / pr-test-kernel-group.yml），
-        # 正式版镜像发布后另提 PR 替换；其余 job 通过 YAML 锚点 *cann_versions 引用同一份列表。
-        cann_version: &cann_versions ['9.2.0', '9.3.0']
+        # 正式版镜像发布后另提 PR 替换；test-kernel-groups 的矩阵由 get-changed-files 生成，
+        # 其中的 cann_versions 列表需与此处保持一致。
+        cann_version: ['9.2.0', '9.3.0']
     uses: ./.github/workflows/pr-build-kernel-wheel.yml
     with:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
 
-  test-attention-ops:
+  # One caller job for every group x chip x CANN combination. The 24 near-identical
+  # jobs this replaces started up to 96 self-hosted runners at once. max-parallel caps
+  # that concurrency without lengthening a full run: the slowest group (attention on
+  # 950, about 60 min) already dominates the wall clock, and the total work of a full
+  # run is about 10 runner-hours.
+  test-kernel-groups:
+    name: ${{ matrix.job_name }} (${{ matrix.npu_hardware }}, ${{ matrix.cann_version }})
     needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.attention == 'true' }}
+    if: ${{ !cancelled() && needs.get-changed-files.outputs.has_tests == 'true' }}
     strategy:
       fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
+      # Tunable through the KERNEL_TEST_MAX_PARALLEL repository variable.
+      max-parallel: ${{ fromJSON(vars.KERNEL_TEST_MAX_PARALLEL || '12') }}
+      matrix: ${{ fromJSON(needs.get-changed-files.outputs.selected_matrix) }}
     uses: ./.github/workflows/pr-test-kernel-group.yml
     with:
-      group: attention
+      group: ${{ matrix.group }}
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
       timeout_minutes: 240
+      # Full quarantine list (same entries as daily-test-kernels.yml). An entry only
+      # matches its own CANN|hardware|path combination, so it is inert for other groups.
       skip_tests: |
         9.2.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
         9.3.0|a3|tests/python/operators/attention/test_paged_attention_sink_prefill.py   # A3 not supported (A5/arch35 only)
-
-  test-batch-invariant-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.batch_invariant == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: batch_invariant
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-elementwise-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.elementwise == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: elementwise
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-examples-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.examples == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: examples
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-hyper-conn-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.hyper_conn == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: hyper_conn
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-indexer-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.indexer == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: indexer
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-lora-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.lora == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: lora
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-      skip_tests: |
         9.3.0|950|tests/python/operators/lora/test_sgemmc_expand.py   # AICore 507015 on arch35 (known issue, see #1151)
         9.3.0|950|tests/python/operators/lora/test_sgemmc_shrink.py   # AICore 507015 on arch35 (known issue, see #1151)
-
-  test-mem-cache-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.mem_cache == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: mem_cache
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-multimodal-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.multimodal == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: multimodal
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-norm-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.norm == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: norm
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-quant-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.quant == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: quant
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-rope-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.rope == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: rope
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-sample-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.sample == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: sample
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-sampler-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.sampler == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: sampler
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-operator-framework-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.operator_framework == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: operator_framework
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-testing-framework-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.testing_framework == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: testing_framework
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-activation-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.activation == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: activation
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-diffusion-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.diffusion == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: diffusion
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-data_move-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.data_move == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: data_move
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-embedding-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.embedding == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: embedding
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-matmul-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.matmul == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: matmul
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-speculative-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.speculative == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: speculative
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-mamba-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.mamba == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: mamba
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
-
-  test-moe-ops:
-    needs: [get-changed-files, build-kernel-wheel]
-    if: ${{ !cancelled() && needs.get-changed-files.outputs.moe == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        npu_hardware: [a3, '950']
-        cann_version: *cann_versions
-    uses: ./.github/workflows/pr-test-kernel-group.yml
-    with:
-      group: moe
-      cann_version: ${{ matrix.cann_version }}
-      npu_hardware: ${{ matrix.npu_hardware }}
-      timeout_minutes: 240
 
   finish:
     if: ${{ always() }}
     needs:
       - get-changed-files
       - build-kernel-wheel
-      - test-speculative-ops
-      - test-mamba-ops
-      - test-moe-ops
-      - test-matmul-ops
-      - test-embedding-ops
-      - test-data_move-ops
-      - test-activation-ops
-      - test-diffusion-ops
-      - test-attention-ops
-      - test-batch-invariant-ops
-      - test-elementwise-ops
-      - test-examples-ops
-      - test-hyper-conn-ops
-      - test-indexer-ops
-      - test-lora-ops
-      - test-mem-cache-ops
-      - test-multimodal-ops
-      - test-norm-ops
-      - test-quant-ops
-      - test-rope-ops
-      - test-sample-ops
-      - test-sampler-ops
-      - test-operator-framework-ops
-      - test-testing-framework-ops
+      - test-kernel-groups
     runs-on: ubuntu-latest
     steps:
       - name: Check kernel test results
