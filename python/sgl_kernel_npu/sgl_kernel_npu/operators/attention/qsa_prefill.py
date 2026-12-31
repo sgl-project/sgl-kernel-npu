@@ -103,19 +103,43 @@ def _pack_and_merge():
 def _native_launch(q, k, v, blocks, request_table, request_row, length, base, scale):
     """Run one native launch for a layout in NATIVE_HEAD_LAYOUTS.
 
-    Query packing, the selection equality check and the per-query causal tail
-    merge are Triton kernels; the QK, online-softmax, PV and rescale pipeline
-    and the physical run preparation are CANN/ACLNN Ascend C operators. No
-    device-to-host metadata read happens here.
+    The compact path verifies block mappings with Triton and packs Q in
+    Ascend C. The general path packs and compares selections in Triton.
+    All paths keep metadata on device and merge each row's causal tail.
     """
     pack_queries, merge_causal_tail = _pack_and_merge()
-    packed, counts = pack_queries(q, blocks, k.shape[1])
-    starts, runs, counts = torch.ops.npu.qsa_prefill_prepare(
-        blocks, request_table, request_row, counts, length, base, k.shape[0]
-    )
+    if (
+        q.shape[0] >= 256
+        and q.shape[1] == 8 * k.shape[1]
+        and length <= 65536
+        and k.shape[0] <= 0x0FFFFFFF
+    ):
+        from ...implementation.triton.attention.qsa_prefill import block_slots
+
+        codes = block_slots(request_table, request_row, length, k.shape[0])
+        starts, runs, counts, packed = torch.ops.npu.qsa_prefill_prepare(
+            blocks, request_table, request_row, codes, length, base, k.shape[0], q
+        )
+        if k.shape[1] == 1 and q.shape[0] % 16 == 0:
+            packed = q.view(q.shape[0] // 16, 16 * q.shape[1], HEAD_DIM)
+    else:
+        packed, counts = pack_queries(q, blocks, k.shape[1])
+        starts, runs, counts = torch.ops.npu.qsa_prefill_prepare(
+            blocks, request_table, request_row, counts, length, base, k.shape[0]
+        )
     base_out, lse = torch.ops.npu.qsa_prefill_runs(
         packed, k, v, starts, runs, counts, scale
     )
+    if (
+        q.shape[0] >= 256
+        and q.shape[1] == 8 * k.shape[1]
+        and base >= 0
+        and base % 4 == 0
+        and hasattr(torch.ops.npu, "qsa_prefill_merge")
+    ):
+        return torch.ops.npu.qsa_prefill_merge(
+            q, k, v, request_table, request_row, base_out, lse, length, base, scale
+        )
     return merge_causal_tail(
         q, k, v, request_table, request_row, base_out, lse, length, base, scale
     )
@@ -241,3 +265,7 @@ def qsa_prefill(
     _check_inputs(q, k, v, blocks, request_table, request_row, length, base, scale)
     impl_fn = get_impl_by_name("attention.qsa_prefill", impl)
     return impl_fn(q, k, v, blocks, request_table, request_row, length, base, scale)
+
+
+# Allow consumers to distinguish the union kernel from exact-only wheels.
+qsa_prefill.supports_block_union = True

@@ -30,6 +30,11 @@ public:
             .DataType({ge::DT_INT32})
             .Format({ge::FORMAT_ND})
             .UnknownShapeFormat({ge::FORMAT_ND});
+        this->Input("query")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_BF16})
+            .Format({ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND});
         this->Output("slots")
             .ParamType(REQUIRED)
             .DataType({ge::DT_INT32})
@@ -43,6 +48,11 @@ public:
         this->Output("counts")
             .ParamType(REQUIRED)
             .DataType({ge::DT_INT32})
+            .Format({ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND});
+        this->Output("packed")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_BF16})
             .Format({ge::FORMAT_ND})
             .UnknownShapeFormat({ge::FORMAT_ND});
         this->Attr("table_stride").AttrType(OPTIONAL).Int(0);

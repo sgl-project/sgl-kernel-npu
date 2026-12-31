@@ -43,7 +43,9 @@ ge::graphStatus TilingQsaPrefillRuns(gert::TilingContext *context)
     const int64_t kvHeads = k.GetDim(1);
     const int64_t rows = slots.GetDim(0);
     constexpr int64_t kHeadDim = 256;
-    constexpr int64_t kTopK = 2064;
+    const int64_t kTopK = slots.GetDim(1);
+    if (kTopK != 2064 && (kTopK != 2112 || packedHeads != 128 * kvHeads || capacity > 0x0fffffff))
+        return ge::GRAPH_FAILED;
     if (groups <= 0 || q.GetDim(2) != kHeadDim || capacity <= 0 || k.GetDim(2) != kHeadDim || v.GetDim(0) != capacity ||
         v.GetDim(1) != kvHeads || v.GetDim(2) != kHeadDim) {
         return ge::GRAPH_FAILED;
@@ -52,9 +54,8 @@ ge::graphStatus TilingQsaPrefillRuns(gert::TilingContext *context)
         packedHeads / kvHeads > 128) {
         return ge::GRAPH_FAILED;
     }
-    if (rows <= 0 || rows > std::numeric_limits<int32_t>::max() / 16 || slots.GetDim(1) != kTopK ||
-        (rows + 15) / 16 != groups || runs.GetDim(0) != rows || runs.GetDim(1) != kTopK ||
-        counts.GetDim(0) != rows * 16) {
+    if (rows <= 0 || rows > std::numeric_limits<int32_t>::max() / 16 || (rows + 15) / 16 != groups ||
+        runs.GetDim(0) != rows || runs.GetDim(1) != kTopK || counts.GetDim(0) != rows * 16) {
         return ge::GRAPH_FAILED;
     }
     if (groups > std::numeric_limits<int32_t>::max() / 2 || capacity > std::numeric_limits<int32_t>::max()) {

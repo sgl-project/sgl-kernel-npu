@@ -14,7 +14,20 @@ static ge::graphStatus InferShapeQsaPrefillPrepare(gert::InferShapeContext *cont
         return ge::GRAPH_FAILED;
     }
     const int64_t rows = blocks->GetDim(0);
-    constexpr int64_t kOutWidth = 2064;
+    const auto *query = context->GetInputShape(4);
+    auto *packed = context->GetOutputShape(3);
+    if (!query || !packed) return ge::GRAPH_FAILED;
+    const bool compact = query->GetDimNum() == 3;
+    const int64_t kOutWidth = compact ? 2112 : 2064;
+    if (compact && (query->GetDim(1) != 8 || rows % 16 != 0)) {
+        packed->SetDimNum(3);
+        packed->SetDim(0, (rows + 15) / 16);
+        packed->SetDim(1, query->GetDim(1) * 16);
+        packed->SetDim(2, 256);
+    } else {
+        packed->SetDimNum(1);
+        packed->SetDim(0, 1);
+    }
     slots->SetDimNum(2);
     slots->SetDim(0, rows);
     slots->SetDim(1, kOutWidth);
@@ -30,6 +43,7 @@ static ge::graphStatus InferDataTypeQsaPrefillPrepare(gert::InferDataTypeContext
 {
     context->SetOutputDataType(0, ge::DT_INT32);
     context->SetOutputDataType(1, ge::DT_INT32);
+    context->SetOutputDataType(3, ge::DT_BF16);
     context->SetOutputDataType(2, ge::DT_INT32);
     return ge::GRAPH_SUCCESS;
 }

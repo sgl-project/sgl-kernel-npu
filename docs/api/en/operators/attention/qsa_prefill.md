@@ -17,7 +17,7 @@ CANN operators declare `SUPPORTED_ARCHS 2201`, which compiles binaries for both
 A2 is marked `Unverified` because hardware CI covers A3 only. On arch35
 (Ascend950), `auto` and `ascendc` are rejected by the operator registry with
 `UnsupportedGenerationError` before any native binding is accessed; native
-`qsa_prefill_prepare` and `qsa_prefill_runs` are also excluded from
+`qsa_prefill_prepare`, `qsa_prefill_runs` and `qsa_prefill_merge` are also excluded from
 `--arch-version 3510` wheels.
 
 Hardware validation used Ascend910_9382 and Ascend910_9362 (910C) with
@@ -115,10 +115,16 @@ four are supported. For a 16 Q / 2 KV model such as Whittle-Next they are
   preparation are Ascend C, registered as `torch.ops.npu.qsa_prefill_prepare`
   and `torch.ops.npu.qsa_prefill_runs`. These are internal helpers; pass only
   metadata produced by this operator, not hand-written run descriptors.
-- Query packing, the full 512-entry selection equality check and the per-query
-  causal tail merge are Triton NPU kernels, so this backend needs both
-  runtimes. Base attention is shared only within exact 16/8/4/2/1 query groups
-  whose selected block lists are equal entry by entry, in the same order.
+- This backend uses both Triton NPU and Ascend C. With at least 256 rows,
+  eight query heads per KV head, length up to 65536 and capacity below 2^28,
+  the prepare kernel packs Q and groups up to 16 queries sharing at most 4096
+  distinct blocks. It splits larger unions and uses explicit slots for rows
+  with duplicates or nonconsecutive mappings within a block.
+- Other shapes use exact 16/8/4/2/1 groups or a 16-row union of up to 1024
+  blocks at lengths up to 131072. Per-token masks preserve each selection.
+- For at least 256 rows and eight query heads per KV head with a nonnegative
+  base divisible by four, the internal `torch.ops.npu.qsa_prefill_merge`
+  can share tail reads across four queries. Other cases use the Triton merge.
 - Base output and LSE stay in float32 through the tail merge. Results are not
   bitwise equal to other attention implementations.
 - A 16-query sharing group occupies `16 * (H / KV)` rows of the per-stage GM
@@ -131,7 +137,7 @@ four are supported. For a 16 Q / 2 KV model such as Whittle-Next they are
   copies each KV head once, so these two layouts are slower than a layout the
   kernel takes directly.
 - Native tiling and execution run through CANN's generated ACLNN interfaces
-  (`SglQsaPrefillPrepare` and `SglQsaPrefillRuns`). Warm a shape before
+  (`SglQsaPrefillPrepare`, `SglQsaPrefillRuns` and `SglQsaPrefillMerge`). Warm a shape before
   capturing it in an NPU graph.
 - Long shared prefills are considerably faster than independent-query
   evaluation; short or fully unshared selections can be slower. This operator

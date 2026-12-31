@@ -359,7 +359,7 @@ def test_qsa_prefill_queued_multi_launch(shapes, impl_pair):
                 else pytest.mark.extra_checks
             ),
         )
-        for shape, shape_id in _ALL_LAYOUT_ROWS_17
+        for shape, shape_id in [*_ALL_LAYOUT_ROWS_17, ((257, 16, 2), "compact")]
         for replay_mode, replay_id in (
             ("fragmented", "replay-fragmented"),
             ("shared", "replay-shared-after-capture"),
@@ -553,3 +553,103 @@ def test_qsa_prefill_rejects_invalid_arguments(invalid, message):
         raise ValueError(f"Unknown invalid case: {invalid}")
     with pytest.raises(ValueError, match=message):
         qsa_prefill(q, k, v, blocks, table, request_row, length, base, scale)
+
+
+@pytest.mark.parametrize(
+    "heads,kv_heads",
+    [
+        pytest.param(
+            heads,
+            kv_heads,
+            id=f"{heads}x{kv_heads}",
+            marks=(
+                ()
+                if (heads, kv_heads) in _DEFAULT_REGRESSION_HEADS
+                else pytest.mark.extra_checks
+            ),
+        )
+        for heads, kv_heads in [
+            (16, 2),
+            (8, 1),
+            (6, 1),
+            (3, 1),
+            (2, 1),
+            (24, 2),
+            (12, 1),
+        ]
+    ],
+)
+@pytest.mark.parametrize("case", ["partial", "limit", "overflow", "duplicate", "empty"])
+def test_qsa_prefill_block_union(heads, kv_heads, case):
+    from sgl_kernel_npu.operators.attention import qsa_prefill
+
+    require_test_impl(qsa_prefill, "ascendc")
+    rows, length = 17, 8192
+    inputs = generate_data((rows, heads, kv_heads), "shared", length)
+    _, k, _, blocks, table, request = inputs
+    # The second half can have a fully masked first tile. Include the high
+    # membership bit, an incomplete final group and fragmented physical slots.
+    ids = torch.randperm(1800, device="cpu").int()
+    shift = {"limit": 512, "overflow": 513}.get(case, 32)
+    blocks[:8] = ids[:512].npu()
+    blocks[8:16] = ids[shift : shift + 512].npu()
+    blocks[1] = blocks[0].flip(0)
+    table[:, ::13] = -1
+    if case == "overflow":
+        blocks[1, 0] = ids[512].item()
+    if case == "duplicate":
+        blocks[15, 0] = blocks[15, 1]
+    elif case == "empty":
+        blocks[15].fill_(-1)
+
+    flags = torch.zeros(rows * 16, device=blocks.device, dtype=torch.int32)
+    _, _, counts = torch.ops.npu.qsa_prefill_prepare(
+        blocks, table, request, flags, length, length - rows, k.shape[0]
+    )
+    assert (counts.flatten()[1].item() == 2) == (case in ("partial", "limit"))
+    executor = check_accuracy(qsa_prefill, args=(*inputs, length, length - rows))
+    check_performance(executor, enable_perf=False)
+
+
+@pytest.mark.parametrize("heads,kv", [(16, 2), (8, 1)])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "shared_tiles",
+        "split",
+        "duplicate",
+        "holes",
+        "empty",
+        "unaligned",
+        "partial_block",
+    ],
+)
+def test_qsa_prefill_compact(heads, kv, case):
+    """Exercise compact descriptors, raw slots and a partial final group."""
+    from sgl_kernel_npu.operators.attention import qsa_prefill
+
+    rows = 256 if case == "shared_tiles" else 257
+    base = 32768 if case != "unaligned" else 32769
+    length = base + rows
+    q, k, v, blocks, table, request = generate_data((rows, heads, kv), "shared", length)
+    ids = torch.randperm(8192, device="cpu")
+    step = 512 if case == "split" else 2
+    offsets = (torch.arange(rows, device="cpu") % 16) * step
+    blocks.copy_(ids[offsets[:, None] + torch.arange(512, device="cpu")].int().npu())
+    if case == "duplicate":
+        blocks[::5, 3] = blocks[::5, 0]
+    elif case == "holes":
+        table[:, ::17] = -1
+        table[:, ::31] = k.shape[0]
+    elif case == "empty":
+        blocks[::3].fill_(-1)
+    elif case == "partial_block":
+        blocks[::8, 4] = length // 4
+    # Exercise the request offset and nontrivial table stride on both passes.
+    table = torch.cat((table, table[:, :7]), 1).repeat(2, 1)[:, :length]
+    table[0].fill_(-1)
+    request.fill_(1)
+    executor = check_accuracy(
+        qsa_prefill, args=(q, k, v, blocks, table, request, length, base)
+    )
+    check_performance(executor, enable_perf=False)
