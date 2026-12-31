@@ -97,6 +97,8 @@
 | [mixed_quant_sparse_flash_mla_dsl](operators/attention/mixed_quant_sparse_flash_mla_dsl.md) | `cannbot_dsl`, `torch_native` |
 | [mixed_quant_sparse_flash_mla_metadata_dsl](operators/attention/mixed_quant_sparse_flash_mla_metadata_dsl.md) | `cannbot_dsl` |
 | [batch_matmul_transpose](operators/matmul/batch_matmul_transpose.md) | `ascendc`、`torch_native` |
+| [bf16_gemm_nt](operators/matmul/bf16_gemm_nt.md) | `deepgemm`、`torch_native` |
+| [fp8_gemm_nt](operators/matmul/fp8_gemm_nt.md) | `deepgemm`、`torch_native` |
 | [softfp8_w8a16_matmul](operators/matmul/softfp8_w8a16_matmul.md) | `ascendc`（ARCH22）、`torch_native` |
 | [softfp8_w8a16_grouped_matmul](operators/matmul/softfp8_w8a16_grouped_matmul.md) | `ascendc`（ARCH22）、`torch_native` |
 | [chunk_gated_delta_rule](operators/attention/gdn/chunk_gated_delta_rule.md) | `ascendc`、`torch_native` |
