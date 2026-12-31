@@ -277,9 +277,12 @@ jobs:
   # daily-build image tag plus an extra install step, and 950 additionally installs
   # TileLang. The nightly run still covers all four legs, and workflow_dispatch can
   # still run the full matrix.
+  # A job-level `if` cannot read the matrix context on GitHub, so the single PR leg runs
+  # in the dedicated build-kernel-wheel-pr / coverage-pr jobs below instead of a
+  # per-combination `if`; the four-leg matrices stay untouched.
   build-kernel-wheel:
     name: build wheel (CANN ${{ matrix.cann_version }}, ${{ matrix.npu_hardware }})
-    if: ${{ github.event_name != 'pull_request' || (matrix.cann_version == '9.2.0' && matrix.npu_hardware == 'a3') }}
+    if: ${{ github.event_name != 'pull_request' }}
     # The called workflow requests actions: read in its nested jobs (third-party cache
     # lookup and wheel build), so the caller has to grant it explicitly.
     permissions:
@@ -302,11 +305,24 @@ jobs:
       cann_version: ${{ matrix.cann_version }}
       npu_hardware: ${{ matrix.npu_hardware }}
 
+  build-kernel-wheel-pr:
+    name: build wheel (CANN 9.2.0, a3)
+    if: ${{ github.event_name == 'pull_request' }}
+    # The called workflow requests actions: read in its nested jobs (third-party cache
+    # lookup and wheel build), so the caller has to grant it explicitly.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/pr-build-kernel-wheel.yml
+    with:
+      cann_version: '9.2.0'
+      npu_hardware: a3
+
   coverage:
     name: coverage (CANN ${{ matrix.cann_version }}, ${{ matrix.chip }})
     needs: build-kernel-wheel
-    # Same PR-only leg filter as build-kernel-wheel; schedule and workflow_dispatch run all legs.
-    if: ${{ github.event_name != 'pull_request' || (matrix.cann_version == '9.2.0' && matrix.npu_hardware == 'a3') }}
+    # Schedule and workflow_dispatch run all four legs; pull_request uses coverage-pr.
+    if: ${{ github.event_name != 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
@@ -329,12 +345,12 @@ jobs:
             runner: linux-amd64-a5-1
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
-    container:
+    container: &coverage-container
       # 9.2.0 uses the packaged kernel-* image. 9.3.0 has no packaged image yet, so the base
       # CANN daily image 9.3.0.P250 is used (same mapping as daily-test-kernels.yml);
       # cannbot-dsl and MemFabric are installed by the step below.
       image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ matrix.cann_version == '9.3.0' && format('9.3.0.P250-{0}', matrix.npu_hardware) || format('kernel-{0}-{1}', matrix.cann_version, matrix.chip) }}-ubuntu22.04-py3.12
-    env:
+    env: &coverage-env
       CANN_VERSION: ${{ matrix.cann_version }}
       NPU_HARDWARE: ${{ matrix.npu_hardware }}
       # Same as scripts/run_kernel_tests.sh (ACL_OP_SELECT_IMPL_MODE) and
@@ -342,7 +358,7 @@ jobs:
       # collected cases take the same code paths as the gate.
       ACL_OP_SELECT_IMPL_MODE: high_precision
       TORCH_EXTENSIONS_DIR: /tmp/torch_extensions
-    steps:
+    steps: &coverage-steps
       - name: Clean git config
         run: |
           CONFIG_KEY='http.https://gh-proxy.test.osinfra.cn/.extraheader'
@@ -576,6 +592,26 @@ jobs:
             echo "- map: coverage-out/test_case_map.json"
             echo "- report: coverage-out/collection_report.json"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  coverage-pr:
+    name: coverage (CANN ${{ matrix.cann_version }}, ${{ matrix.chip }})
+    needs: build-kernel-wheel-pr
+    # Single PR leg (see the note above build-kernel-wheel); container, env and steps are
+    # shared with the full-matrix coverage job through YAML anchors.
+    if: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - npu_hardware: a3
+            cann_version: '9.2.0'
+            chip: a3
+            runner: linux-aarch64-a3-800t-2
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    container: *coverage-container
+    env: *coverage-env
+    steps: *coverage-steps
 
   publish-obs:
     name: publish OBS (CANN ${{ matrix.cann_version }}, ${{ matrix.chip }})
