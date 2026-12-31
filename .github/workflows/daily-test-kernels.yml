@@ -20,20 +20,35 @@ concurrency:
 jobs:
   run-daily-kernel-tests:
     name: Kernel Tests (CANN ${{ matrix.cann_version }}, ${{ matrix.npu_hardware }})
-    runs-on: ${{ matrix.npu_hardware == '950' && 'linux-amd64-a5-1' || 'linux-aarch64-a3-800t-2' }}
+    runs-on: ${{ matrix.runner }}
     container:
-      # 9.2.0 使用打包镜像 kernel-9.2.0-*（基础 CANN 镜像 + cannbot-dsl + MemFabric）。
-      # 9.3.0 暂无 kernel-* 打包镜像，先用基础 CANN 日构建镜像 9.3.0.P250（与 build_and_release.yml 一致），
-      # cannbot-dsl 与 MemFabric 由下方步骤补装；正式版镜像发布后另提 PR 替换。
-      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ matrix.cann_version == '9.3.0' && format('9.3.0.P250-{0}', matrix.npu_hardware) || format('kernel-{0}-{1}', matrix.cann_version, matrix.npu_hardware == '950' && 'a5' || matrix.npu_hardware) }}-ubuntu22.04-py3.12
+      image: ${{ matrix.image }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        # CANN 版本矩阵：与上游 sglang 保持一致。
-        # 9.3.0 先用日构建镜像（见上方 tag 映射），正式版镜像发布后另提 PR 替换。
-        cann_version: ['9.2.0', '9.3.0']
-        npu_hardware: [a3, '950']
+        include:
+          # CANN 9.2.0：使用 kernel-* 打包镜像
+          - cann_version: "9.2.0"
+            npu_hardware: "a3"
+            runner: linux-aarch64-a3-800t-2
+            image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:kernel-9.2.0-a3-ubuntu22.04-py3.12
+
+          - cann_version: "9.2.0"
+            npu_hardware: "950"
+            runner: linux-amd64-a5-1
+            image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:kernel-9.2.0-a5-ubuntu22.04-py3.12
+
+          # CANN 9.3.0：暂时使用日构建镜像
+          - cann_version: "9.3.0"
+            npu_hardware: "a3"
+            runner: linux-aarch64-a3-800t-2
+            image: ascend-gy-4bm1ft.swr-pro.myhuaweicloud.com/base_image/ascend-ci/cann:9.3.0-a3-ubuntu22.04-py3.12-int-nightly
+
+          - cann_version: "9.3.0"
+            npu_hardware: "950"
+            runner: linux-amd64-a5-1
+            image: ascend-gy-4bm1ft.swr-pro.myhuaweicloud.com/base_image/ascend-ci/cann:9.3.0-a3-ubuntu22.04-py3.12-int-nightly
     env:
       CANN_VERSION: "${{ matrix.cann_version }}"
       NPU_HARDWARE: "${{ matrix.npu_hardware }}"

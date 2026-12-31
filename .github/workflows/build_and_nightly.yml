@@ -42,7 +42,7 @@ jobs:
       - ${{ matrix.runner_arch }}
       - cpu
     container:
-      image: quay.io/huangxiaojun/cann:${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-ubuntu22.04-py3.12-nightly
+      image: ascend-gy-4bm1ft.swr-pro.myhuaweicloud.com/base_image/ascend-ci/cann:${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-ubuntu22.04-py3.12-int-nightly
     env:
       CACHE_PROFILE: release
       # Keep ARM64 builds at -j16, matching build_and_release.yml. ARM64/A3
@@ -124,3 +124,4 @@ jobs:
         run: |
           obsutil config -i=${OBS_ACCESS_KEY} -k=${OBS_SECRET_KEY} -e=obs.cn-southwest-2.myhuaweicloud.com
           obsutil cp output/*.zip "obs://sglang-npu/kernel-npu/$(date +%Y%m%d)/" -f
+          obsutil chattri obs://sglang-npu/kernel-npu/$(date +%Y%m%d)/ -r -f -acl=public-read
