@@ -55,6 +55,10 @@ def fused_gdn_decode(
     q and k are [B,T,H,K], v and output are [B,T,HV,V]. State is addressed
     in [slot,HV,V,K] order and updated in place when contiguous. auto is Triton.
     """
+    if q.shape != k.shape:
+        raise ValueError(
+            f"q and k must have matching shapes, got q={tuple(q.shape)}, k={tuple(k.shape)}"
+        )
     return get_impl_by_name("attention.gdn.fused_gdn_decode", impl)(
         A_log,
         a,

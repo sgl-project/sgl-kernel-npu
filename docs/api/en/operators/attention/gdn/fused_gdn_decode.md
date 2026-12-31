@@ -35,7 +35,7 @@ Triton tensor inputs should share one NPU and use contiguous layouts; outputs re
 | `softplus_beta` | float | `—` | Required | Positive softplus slope. |
 | `softplus_threshold` | float | `—` | Required | Use linear softplus above this threshold. |
 | `q` | Tensor | `[B,T,H,K]; float16/bfloat16` | Required | Queries; one token per sequence. |
-| `k` | Tensor | `[B,T,Hg,K]; float16/bfloat16` | Required | Grouped key heads; H must be divisible by Hg. |
+| `k` | Tensor | `[B,T,H,K]; float16/bfloat16` | Required | Keys; shape must match q. |
 | `v` | Tensor | `[B,T,HV,V]; q.dtype` | Required | Value heads; HV must be divisible by H. |
 | `b` | Tensor | `[N,HV]; q.dtype` | Required | Sigmoid update gate inputs. |
 | `initial_state_source` | Tensor | `[slots,HV,V,K]; float32` | Required | Contiguous state pool, updated in place; noncontiguous inputs are copied. |
