@@ -84,26 +84,34 @@ def _dequantize(result):
 
 
 @pytest.mark.parametrize(
-    "shape,norm",
+    "shape,norm,groups",
     [
-        pytest.param((8, 64, 128, 288), False, id="v41-64h-window-fp4-extra"),
-        pytest.param((8, 64, 128, 0), False, id="window-8-no-mask"),
-        pytest.param((16, 64, 128, 0), False, id="window-16-aligned-no-mask"),
-        pytest.param((1, 64, 128, 0), False, id="v41-window-only"),
+        pytest.param((8, 64, 128, 288), False, 8, id="v41-64h-window-fp4-extra"),
+        pytest.param((8, 64, 128, 0), False, 8, id="window-8-no-mask"),
+        pytest.param((16, 64, 128, 0), False, 8, id="window-16-aligned-no-mask"),
+        pytest.param((1, 64, 128, 0), False, 8, id="v41-window-only"),
+        pytest.param(
+            (2, 64, 128, 0),
+            False,
+            4,
+            id="window-64h-4-groups",
+            marks=pytest.mark.extra_checks,
+        ),
         pytest.param(
             (5, 128, 64, 528),
             True,
+            8,
             id="extra-fp8-norm-tail",
             marks=pytest.mark.extra_checks,
         ),
     ],
 )
-def test_fused_flash_mla_decode(shape, norm):
+def test_fused_flash_mla_decode(shape, norm, groups):
     from sgl_kernel_npu.operators.attention import fused_flash_mla_decode
 
     _require_decode(fused_flash_mla_decode)
     kwargs = generate_data(shape)
-    kwargs.update(enable_q_norm=norm, rms_norm_eps=1e-4)
+    kwargs.update(enable_q_norm=norm, rms_norm_eps=1e-4, n_wv_group=groups)
     # Compare decoded values across exponent boundaries, using FlashMLA's
     # sparse decode E4M3 tolerance (one mantissa step plus a small zero floor).
     executor = check_accuracy(
@@ -113,8 +121,10 @@ def test_fused_flash_mla_decode(shape, norm):
         standard={"torch.float32": AccuracyStandard(1.1e-3, 1.01 / 8)},
     )
     out, sf = executor()
-    assert out.shape == (shape[0], 8, shape[1] * 64)
-    assert sf.shape == (shape[0], 8, shape[1])
+    rows, heads, dim = kwargs["q"].shape
+    width = heads * dim // groups
+    assert out.shape == (rows, groups, width)
+    assert sf.shape == (rows, groups, width // 64)
     if shape[0] > 2 and kwargs["live_rows"] is not None:
         for t in (-3, -1):
             assert not out[t].view(torch.uint8).any()
@@ -179,9 +189,7 @@ def test_partial_extra_pool():
     [pytest.param(0, id="main-only"), pytest.param(288, id="fp4-extra")],
 )
 def test_unused_cache_row_does_not_affect_reference(extra_width):
-    from sgl_kernel_npu.implementation.torch_native.attention.fused_flash_mla_decode import (
-        fused_flash_mla_decode as reference,
-    )
+    from sgl_kernel_npu.operators.attention import fused_flash_mla_decode
 
     with torch.device("cpu"):
         data = generate_data((1, 64, 64, extra_width))
@@ -193,20 +201,12 @@ def test_unused_cache_row_does_not_affect_reference(extra_width):
             data["extra_indices"].fill_(-1)
             data["extra_indices"][0, 0] = 1
             data["extra_topk_length"].fill_(1)
-        else:
-            data.update(
-                extra_k_cache=None,
-                extra_indices=None,
-                extra_topk_length=None,
-                sinks=None,
-            )
-        data.update(enable_q_norm=False, rms_norm_eps=0.0, n_wv_group=8)
-        expected = reference(**data)
+        expected = fused_flash_mla_decode(**data, impl="torch_native")
         if extra_width:
             data["extra_k_cache"][0, 0, 0, 256] = 0x7F
         else:
             data["k_cache"][0, 0, 0, 0] = 0x7F
-        actual = reference(**data)
+        actual = fused_flash_mla_decode(**data, impl="torch_native")
         assert torch.isfinite(_dequantize(actual)).all()
         for a, b in zip(actual, expected):
             assert torch.equal(
@@ -225,3 +225,26 @@ def test_decode_cache_scale_boundaries():
         cache[0, 1, 0, 512:517] = torch.tensor([0, 1, 224, 225, 255])
         kv, _ = _gather(cache, torch.tensor([[1]]), torch.tensor([1]))
         assert kv[0, 0, :160:32].tolist() == [0, 2**-126, 2**97, 2**97, 2**97]
+
+
+def test_decode_scale_one_changes_attention():
+    from sgl_kernel_npu.operators.attention import fused_flash_mla_decode
+
+    with torch.device("cpu"):
+        data = generate_data((1, 64, 64, 0))
+        data["q"].zero_()
+        data["q"][..., 0] = 2.0**120
+        cache = data["k_cache"].zero_()
+        cache[..., 512:] = 127
+        cache[0, 1, 0, 0] = 0x68  # E4M3 64
+        cache[0, 2, 0, 32] = 0x38  # E4M3 one
+        data["indices"].fill_(-1)
+        data["indices"][0, 0, :2] = torch.tensor([1, 2], dtype=torch.int32)
+        data["topk_length"].fill_(2)
+        data["softmax_scale"] = 1.0
+        # Direct FP8 output rounds both scales to zero. The two KV logits
+        # are [0, 0] or [1, 0], so channel 32 exposes the second probability.
+        for byte, expected in ((0, 0.5), (1, 0.28125)):
+            cache[0, 1, 0, 512] = byte
+            result = fused_flash_mla_decode(**data, impl="torch_native")
+            assert (_dequantize(result)[..., 32] == expected).all()
