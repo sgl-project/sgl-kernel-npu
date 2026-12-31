@@ -26,7 +26,7 @@ def scatter_final_ssm_state(
 
 ## Description
 
-Scatters `[N, H, V, K]` final recurrent states into `ssm_states[source_indices]` in place, honoring real destination and source strides (including transposed `(-1, -2)` views) and casting `final_state` to `ssm_states.dtype`. Negative entries in `source_indices` are skipped on device so prefill avoids per-layer `nonzero()` D2H stream synchronizations and remains graph-capture safe.
+Scatters `[N, H, V, K]` final recurrent states into `ssm_states[source_indices]` in place, honoring real destination and source strides (including transposed `(-1, -2)` views) and casting `final_state` to `ssm_states.dtype`. Negative entries in `source_indices` skip that sequence; use the `triton` backend (default for `auto`) to skip them on device without per-layer `nonzero()` D2H stream synchronizations and to stay graph-capture safe.
 
 ## Parameters and return value
 
@@ -45,12 +45,13 @@ All tensors must be on the same device; the `triton` backend requires NPU tensor
 
 ## triton backend
 
-- Checks `source_indices[seq_id] < 0` on device without `nonzero()` D2H synchronization.
+- Checks `source_indices[seq_id] < 0` on device without `nonzero()` D2H stream synchronizations, keeping the operator graph-capture safe.
 - Uses a coalesced 1D fast path for contiguous `(H, V, K)` pools and falls back to a V/K-tiled 2D strided kernel for transposed or arbitrary layouts.
 
 ## torch_native backend
 
 - Filters negative slots with `nonzero()`, gathers active entries with `index_select()`, casts to `ssm_states.dtype`, and commits via `index_copy_()`.
+- Use the Triton implementation for NPU graph capture and sync-free prefill because PyTorch `nonzero()` index selection has a data-dependent output size and triggers a D2H stream synchronization.
 
 ## Example
 

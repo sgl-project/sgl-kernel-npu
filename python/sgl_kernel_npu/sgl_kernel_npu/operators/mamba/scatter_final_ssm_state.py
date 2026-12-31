@@ -99,8 +99,10 @@ def scatter_final_ssm_state(
 
     Updates ``ssm_states`` in place, honoring real destination and source strides
     (including transposed ``(-1, -2)`` views) and converting ``final_state`` to
-    ``ssm_states.dtype``. Negative entries in ``source_indices`` are skipped on
-    device so prefill avoids per-layer ``nonzero()`` D2H stream synchronizations.
+    ``ssm_states.dtype``. Negative entries in ``source_indices`` skip that
+    sequence; the ``triton`` backend (default for ``auto``) skips them on device
+    to avoid per-layer ``nonzero()`` D2H stream synchronizations and remain
+    graph-capture safe, whereas ``torch_native`` filters with ``nonzero()``.
 
     Args:
         ssm_states (Tensor): Writable float16/bfloat16/float32 [pool, H, V, K]

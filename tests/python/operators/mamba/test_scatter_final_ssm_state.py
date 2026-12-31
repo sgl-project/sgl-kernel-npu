@@ -143,6 +143,19 @@ def generate_data(
             False,
             id="non-pow2-transposed-fp32-to-fp16",
         ),
+        # Edge case: contiguous non-multiple of 16384 (EVEN=False masked path) with heaviest fp32 -> fp32 tile.
+        pytest.param(
+            3,
+            3,
+            96,
+            80,
+            False,
+            torch.float32,
+            torch.float32,
+            "mixed",
+            False,
+            id="non-pow2-contig-fp32-to-fp32",
+        ),
     ],
 )
 def test_scatter_final_ssm_state(

@@ -26,7 +26,7 @@ def scatter_final_ssm_state(
 
 ## 功能描述
 
-将 `[N, H, V, K]` 的末态递推状态原地写入 `ssm_states[source_indices]`，按真实源/目标步幅寻址（支持 `(-1, -2)` 转置视图）并自动将 `final_state` 转换为 `ssm_states.dtype`。`source_indices` 中的负值在设备端跳过，避免 Prefill 每层触发 `nonzero()` D2H 流同步，且支持图捕获与回放。
+将 `[N, H, V, K]` 的末态递推状态原地写入 `ssm_states[source_indices]`，按真实源/目标步幅寻址（支持 `(-1, -2)` 转置视图）并自动将 `final_state` 转换为 `ssm_states.dtype`。`source_indices` 中的负值跳过对应序列；使用 `triton` 后端（`auto` 默认）可在设备端跳过负索引，避免 Prefill 每层触发 `nonzero()` D2H 流同步，且支持图捕获与回放。
 
 ## 参数与返回值
 
@@ -45,12 +45,13 @@ def scatter_final_ssm_state(
 
 ## triton 后端
 
-- 在设备端判断 `source_indices[seq_id] < 0`，消除 `nonzero()` D2H 同步。
+- 在设备端判断 `source_indices[seq_id] < 0`，消除 `nonzero()` D2H 流同步并支持图捕获与回放。
 - 针对连续 `(H, V, K)` 状态池使用合并 1D 访存快路径，转置或任意非连续布局回退到按 V/K 分块的通用 2D 跨步核。
 
 ## torch_native 后端
 
 - 使用 `nonzero()` 筛选有效槽位，通过 `index_select()` 收集并转换 dtype 后调用 `index_copy_()` 写回。
+- 由于 PyTorch `nonzero()` 的输出尺寸依赖数据内容并会触发 D2H 流同步，NPU 图捕获与无同步 Prefill 请使用 `triton` 实现。
 
 ## 示例
 
