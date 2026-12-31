@@ -58,14 +58,30 @@ def bf16_mega_gate(
     out=None,
     impl="auto",
 ):
-    """Select topk routed experts from BF16 x [T,H] and weight [E,H].
+    """Select K routed experts per token and normalize their scores.
 
-    auto uses DeepGEMM on arch35. FP32 bias and image_bias [E] affect
-    selection only. Boolean row masks [T] control validity, image bias and
-    fixed routes. Optional int64 unmapped_topk_idx [T,K] is read/write.
-    Map IDs via int32 to_physical_map [E,R] and logical_count [E] with
-    integer ep_rank. Return (int64 IDs, FP32 scaled weights) [T,K] in out
-    when supplied. Masked rows have IDs -1 and zero weights.
+    Args:
+        x (torch.Tensor): BF16 activations [T, H].
+        weight (torch.Tensor): BF16 router weights [E, H].
+        topk (int): Number K of routes per token, at most min(E, 32).
+        bias (torch.Tensor | None): FP32 selection bias [E].
+        routed_scaling_factor (float): Multiplier after normalization. Defaults to 1.
+        mask (torch.Tensor | None): Boolean validity mask [T].
+        image_bias (torch.Tensor | None): FP32 selection bias [E] for image rows.
+        image_token_mask (torch.Tensor | None): Boolean image mask [T] paired with image_bias.
+        fix_routing_mask (torch.Tensor | None): Boolean mask [T] for fixed routes.
+        unmapped_topk_idx (torch.Tensor | None): Int64 logical IDs [T, K].
+            Read on fixed rows, then written for all rows before physical remapping.
+        to_physical_map (torch.Tensor | None): Int32 physical IDs [E, R].
+        logical_count (torch.Tensor | None): Int32 replica counts [E] paired with the map.
+        ep_rank (int): Expert-parallel rank for replica selection. Defaults to 0.
+        out (tuple | None): Optional contiguous ID and weight buffers on the same NPU.
+        impl (str): "auto" (default) selects "deep_gemm" on arch35.
+            Use "torch_native" for the PyTorch reference.
+
+    Returns:
+        A pair of int64 IDs and FP32 weights, both [T, K]. Invalid rows
+        contain -1 and 0 respectively. Reuses out when supplied.
     """
     if x.dtype != torch.bfloat16 or weight.dtype != torch.bfloat16:
         raise TypeError("x and weight must be BF16")

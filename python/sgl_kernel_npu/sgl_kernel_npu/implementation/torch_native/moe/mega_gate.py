@@ -40,6 +40,7 @@ def bf16_mega_gate(
     if to_physical_map is not None:
         # DeepGEMM chooses the replica before applying the padding sentinel.
         row = torch.arange(x.size(0), device=x.device)[:, None]
+        # Keep 23333 in sync with the DeepGEMM-Ascend replica selection in mega_gate.hpp.
         replica = (row * 23333 + ep_rank) % logical_count[ids]
         ids = to_physical_map[ids, replica].long()
     if mask is not None:

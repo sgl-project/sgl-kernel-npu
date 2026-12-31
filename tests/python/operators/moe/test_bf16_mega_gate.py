@@ -53,10 +53,11 @@ def test_bf16_mega_gate(shape):
             image_token_mask=row % 2 == 1,
             fix_routing_mask=(row == 2) | (row == 6),
             unmapped_topk_idx=torch.arange(k).repeat(rows, 1),
-            to_physical_map=torch.arange(experts * 2, dtype=torch.int32).view(
-                experts, 2
+            to_physical_map=torch.arange(experts * 3, dtype=torch.int32).view(
+                experts, 3
             ),
-            logical_count=torch.full((experts,), 2, dtype=torch.int32),
+            # Two replicas alone cannot distinguish odd replica multipliers.
+            logical_count=2 + torch.arange(experts, dtype=torch.int32) % 2,
             ep_rank=1,
             out=(torch.empty((rows, k), dtype=torch.int64), torch.empty((rows, k))),
         )

@@ -4,11 +4,11 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `auto` | Unsupported | `deep_gemm` |
+| `auto` | Unsupported | Supported |
 | `deep_gemm` | Unsupported | Supported |
 | `torch_native` | Unsupported | Supported |
 
-## Function signatures
+## Signature
 
 ```python
 from sgl_kernel_npu.operators.moe import bf16_mega_gate
@@ -19,27 +19,40 @@ bf16_mega_gate(x, weight, topk, *, bias=None, routed_scaling_factor=1.0, mask=No
     out=None, impl='auto')
 ```
 
-`auto` loads the separately installed DeepGEMM-Ascend package on first use.
+On arch35, `auto` selects `deep_gemm` and loads the separately installed DeepGEMM-Ascend package on first use.
 
-## Semantics
+## Description
 
 Compute `s = sqrt(softplus(x @ weight.T))`. Select K experts by `s + bias`, substituting `image_bias` on image rows. Fixed routes read logical IDs directly. For selected scores `v`, return `v / (sum(v) + 1e-20) * routed_scaling_factor`. Invalid rows override all modes and return IDs of -1 and zero weights.
 
-## Parameters and returns
+## Parameters and return value
 
-Use contiguous tensors on one NPU. T counts rows, H is the hidden width, E counts experts and R is the replica limit.
+Use contiguous tensors on one NPU. T is the token count, H the hidden width, E the expert count and R the maximum replica count.
 
-| Parameter | Type, shape and constraints |
-| --- | --- |
-| `x`, `weight` | BF16 `[T,H]`, `[E,H]`. H is a positive multiple of 128, E a positive multiple of 4 up to 512 and 0 ≤ T ≤ 2²⁰ |
-| `topk` | Integer K in [1, min(E, 32)] |
-| `bias`, `routed_scaling_factor` | Optional FP32 `[E]`, default no bias. Finite float scale, default 1 |
-| `mask` | Optional bool `[T]`, true for valid rows |
-| `image_bias`, `image_token_mask` | Optional pair of FP32 `[E]` and bool `[T]` |
-| `fix_routing_mask`, `unmapped_topk_idx` | Optional bool `[T]`. Fixed rows read logical IDs from int64 `[T,K]`. When provided, this buffer receives logical IDs for all rows before remapping |
-| `to_physical_map`, `logical_count`, `ep_rank` | Optional int32 pair `[E,R]`, `[E]` with counts in [1,R]. Nonnegative EP rank, default 0 |
-| `out` and result | Optional output pair. Returns int64 IDs then FP32 weights, both `[T,K]`. Writes directly into `out` when given |
-| `impl` | String, default `auto` |
+| Parameter | Default | Type, shape and constraints |
+| --- | --- | --- |
+| `x` | Required | BF16 NPU tensor `[T,H]`. T ≤ 2²⁰ and H is a positive multiple of 128. |
+| `weight` | Required | BF16 router matrix `[E,H]`. E is a multiple of 4 from 4 to 512. |
+| `topk` | Required | Integer K in `[1, min(E, 32)]`. |
+| `bias` | `None` | FP32 tensor `[E]` for selection only. |
+| `routed_scaling_factor` | `1.0` | Finite float applied after normalization. |
+| `mask` | `None` | Boolean tensor `[T]`. True marks a valid token. |
+| `image_bias` | `None` | FP32 tensor `[E]` replacing `bias` on image rows. |
+| `image_token_mask` | `None` | Boolean tensor `[T]`. Supply together with `image_bias`. |
+| `fix_routing_mask` | `None` | Boolean tensor `[T]`. True selects fixed IDs from `unmapped_topk_idx`. |
+| `unmapped_topk_idx` | `None` | Int64 tensor `[T,K]`. Required for fixed routing. Receives logical IDs for all rows before remapping. |
+| `to_physical_map` | `None` | Int32 tensor `[E,R]` mapping logical experts to physical replicas. |
+| `logical_count` | `None` | Int32 tensor `[E]` of replica counts in `[1,R]`. Supply together with `to_physical_map`. |
+| `ep_rank` | `0` | Nonnegative integer expert-parallel rank for replica selection. |
+| `out` | `None` | Pair of preallocated tensors matching the return values. The ID buffer must not overlap `unmapped_topk_idx`. |
+| `impl` | `"auto"` | String selecting `auto`, `deep_gemm` or `torch_native`. |
+
+Returns `(ids, weights)` in this order. When supplied, `out` holds both results.
+
+| Return value | Type | Shape | Dtype | Description |
+| --- | --- | --- | --- | --- |
+| `ids` | `torch.Tensor` | `[T,K]` | `torch.int64` | Logical expert IDs, or physical IDs when remapping is enabled. Invalid rows contain -1. |
+| `weights` | `torch.Tensor` | `[T,K]` | `torch.float32` | Normalized and scaled route weights. Invalid rows contain zeros. |
 
 ## deep_gemm
 
@@ -47,7 +60,7 @@ Calls `bf16_mega_gate` with shared experts excluded. Ties at the selection bound
 
 ## torch_native
 
-Computes an independent PyTorch reference. The replica is `(row * 23333 + ep_rank) % count` for each logical expert.
+The PyTorch reference uses `(row * 23333 + ep_rank) % count` to choose a replica. The multiplier matches DeepGEMM-Ascend’s `mega_gate.hpp` so both implementations select the same physical expert.
 
 ## Example
 
