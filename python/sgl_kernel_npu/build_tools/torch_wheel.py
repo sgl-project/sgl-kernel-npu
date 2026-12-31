@@ -4,6 +4,7 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import platform
 import shutil
 import sys
 import zipfile
@@ -292,7 +293,58 @@ def build_wheel(package, *, source_root=PROJECT_ROOT):
     return wheels[0]
 
 
-def setup_refactor():
+def _resolve_wheel_url(package, urls, machine, pytag):
+    template = urls.get(f"{pytag}-{machine}") or urls.get(machine) or urls.get("any")
+    if not template:
+        raise ValueError(
+            "No matching wheel URL in python_deps for {} ({}-{})".format(
+                package, pytag, machine
+            )
+        )
+    return template.replace("{pytag}", pytag).replace("{arch}", machine)
+
+
+def wheel_python_requirements(manifest, *, machine=None, pytag=None):
+    """Derive wheel install_requires and extras_require from a build manifest."""
+    required = []
+    extras = {}
+    dependencies = (
+        manifest.get("python_dependencies", {}) if isinstance(manifest, dict) else {}
+    )
+    if not isinstance(dependencies, dict):
+        return required, extras
+    host_machine = (machine or platform.machine()).lower()
+    host_pytag = pytag or f"cp{sys.version_info[0]}{sys.version_info[1]}"
+    for package, rule in sorted(dependencies.items()):
+        if not isinstance(rule, dict):
+            continue
+        mode = rule.get("install", "none")
+        if mode not in ("required", "optional"):
+            continue
+        urls = rule.get("urls")
+        if isinstance(urls, dict) and urls:
+            resolved_url = _resolve_wheel_url(package, urls, host_machine, host_pytag)
+            requirement = f"{package} @ {resolved_url}"
+        else:
+            spec = rule.get("spec", "").strip()
+            if not spec:
+                continue
+            requirement = f"{package}{spec}"
+        if mode == "required":
+            required.append(requirement)
+        else:
+            extra = rule.get("extra")
+            if not extra:
+                raise ValueError(
+                    "Optional wheel dependency requires an extra name: " + package
+                )
+            extras.setdefault(extra, []).append(requirement)
+    if extras:
+        extras["all"] = sorted({req for reqs in extras.values() for req in reqs})
+    return required, extras
+
+
+def setup_refactor(staged_package=None):
     """Internal packaging hook, called only after the Python coordinator builds."""
     import torch
     import torch_npu
@@ -300,7 +352,7 @@ def setup_refactor():
     from setuptools.command.install import install
     from setuptools.dist import Distribution
 
-    value = os.environ.get("SGL_REFACTOR_STAGED_PACKAGE")
+    value = staged_package or os.environ.get("SGL_REFACTOR_STAGED_PACKAGE")
     if not value:
         raise RuntimeError(
             "Use the repository-root setup.py --arch-version <2201|3510>"
@@ -310,6 +362,13 @@ def setup_refactor():
         raise RuntimeError("Missing staged Torch library: {}".format(package))
     config = ConfigParser()
     config.read(PROJECT_ROOT / "config.ini")
+    manifest_path = package / "_build_manifest.json"
+    manifest = (
+        json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest_path.is_file()
+        else {}
+    )
+    python_required, extras_require = wheel_python_requirements(manifest)
 
     class BinaryDistribution(Distribution):
         def has_ext_modules(self):
@@ -343,7 +402,9 @@ def setup_refactor():
         install_requires=[
             "torch==" + torch.__version__.split("+")[0],
             "torch_npu==" + torch_npu.__version__.split("+")[0],
+            *python_required,
         ],
+        extras_require=extras_require,
         url="https://github.com/sgl-project/sgl-kernel-npu/",
         license="BSD 3 License",
     )
