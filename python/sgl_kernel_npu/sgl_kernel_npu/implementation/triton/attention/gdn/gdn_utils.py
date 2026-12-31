@@ -73,13 +73,20 @@ def prepare_lens(cu_seqlens: torch.LongTensor) -> torch.LongTensor:
 def prepare_chunk_indices(
     cu_seqlens: torch.LongTensor, chunk_size: int
 ) -> torch.LongTensor:
-    indices = torch.cat(
-        [
-            torch.arange(n)
-            for n in triton.cdiv(prepare_lens(cu_seqlens), chunk_size).tolist()
-        ]
-    )
-    return torch.stack([indices.eq(0).cumsum(0) - 1, indices], 1).to(cu_seqlens)
+    offsets = cu_seqlens.tolist()
+    chunk_counts = []
+    for start, end in zip(offsets, offsets[1:]):
+        if end < start:
+            raise ValueError("cu_seqlens must be non-decreasing")
+        chunk_counts.append(triton.cdiv(end - start, chunk_size))
+    counts = torch.tensor(chunk_counts, dtype=torch.long, device="cpu")
+    # Each sequence ending at a chunk boundary advances the sequence ID,
+    # including empty sequences that share the same boundary.
+    ends = counts.cumsum(0)
+    sequence = ends.bincount().cumsum(0)[:-1]
+    start = (ends - counts).index_select(0, sequence)
+    chunk = torch.arange(sequence.numel(), device="cpu") - start
+    return torch.stack((sequence, chunk), dim=1).to(cu_seqlens)
 
 
 @tensor_cache
