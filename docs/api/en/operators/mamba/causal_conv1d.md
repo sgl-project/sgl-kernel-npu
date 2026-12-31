@@ -71,9 +71,10 @@ least `K-1` history rows per live slot. Sequences should use separate cache slot
 Padded sequences leave state unchanged and output rows uninitialized. The
 default slot mapping does not check `pad_slot_id`.
 
-For packed update, the Ascend C backend reads both index tensors directly when
-they are contiguous 1D int32 tensors. Other inputs follow the existing int64
-conversion.
+For packed prefill and update (`x` shaped `[T,D]`), Ascend C reads
+`query_start_loc` and `cache_indices` directly when both are nonempty,
+contiguous 1D int32 tensors. Otherwise it converts each present index tensor
+to int64.
 
 ## State updates
 

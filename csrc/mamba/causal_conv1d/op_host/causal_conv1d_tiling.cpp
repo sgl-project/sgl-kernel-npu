@@ -12,6 +12,7 @@
 // Original upstream path/import revision is unknown. Tiling formulas and layout are unchanged.
 
 #include "../op_kernel/causal_conv1d_tiling_data.h"
+#include "../op_kernel/causal_conv1d_tiling_key.h"
 #include "register/op_impl_registry.h"
 #include "tiling/platform/platform_ascendc.h"
 #include <algorithm>
@@ -27,15 +28,6 @@ constexpr int64_t MAX_DIM_TILE = 4096;
 constexpr int32_t MAX_WIDTH = 4;
 constexpr int32_t MIN_WIDTH = 2;
 constexpr int64_t ASCENDC_RESERVED_WORKSPACE = 16 * 1024 * 1024;
-
-constexpr uint32_t CAUSAL_CONV1D_TPL_RUN_MODE_FN = 0;
-constexpr uint32_t CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE = 1;
-constexpr uint32_t CAUSAL_CONV1D_TPL_WIDTH_2 = 1;
-constexpr uint32_t CAUSAL_CONV1D_TPL_WIDTH_3 = 2;
-constexpr uint32_t CAUSAL_CONV1D_TPL_WIDTH_4 = 3;
-constexpr uint32_t CAUSAL_CONV1D_TPL_FN_PLAN_INVALID = 0;
-constexpr uint32_t CAUSAL_CONV1D_TPL_FN_PLAN_CUTBS = 1;
-constexpr uint32_t CAUSAL_CONV1D_TPL_FN_PLAN_CUTBSD = 2;
 
 inline int64_t CeilDiv(int64_t x, int64_t y)
 {
@@ -102,11 +94,10 @@ UpdateDimTileChoice ChooseUpdateBaseDimChoice(int64_t batch, int64_t dim, int32_
 }
 
 void ComputeTilingData(int64_t dim, int64_t cuSeqlen, int64_t seqLen, int64_t batch, int64_t inputMode, int64_t width,
-                       int64_t stateLen, int64_t numCacheLines, int64_t activationMode, int64_t padSlotId, bool hasBias,
-                       bool hasCacheIndices, bool hasInitialState, bool hasNumAccept, bool isBf16, int32_t numCores,
-                       int64_t runMode, CausalConv1dTilingData &td)
+                       int64_t stateLen, int64_t activationMode, int64_t padSlotId, bool hasBias, bool hasCacheIndices,
+                       bool hasInitialState, bool hasNumAccept, int32_t numCores, int64_t runMode,
+                       CausalConv1dTilingData &td)
 {
-    (void)padSlotId;
     std::memset(&td, 0, sizeof(td));
 
     td.dim = dim;
@@ -115,7 +106,6 @@ void ComputeTilingData(int64_t dim, int64_t cuSeqlen, int64_t seqLen, int64_t ba
     td.inputMode = inputMode;
     td.width = width;
     td.stateLen = stateLen;
-    td.numCacheLines = numCacheLines;
     td.batch = batch;
     td.activationMode = activationMode;
     td.padSlotId = padSlotId;
@@ -125,8 +115,6 @@ void ComputeTilingData(int64_t dim, int64_t cuSeqlen, int64_t seqLen, int64_t ba
     td.hasInitStateWorkspace = hasInitialState ? 1 : 0;
     td.hasNumAcceptedTokens = hasNumAccept ? 1 : 0;
 
-    td.dtypeKey = isBf16 ? 0 : 1;
-    td.runModeKey = static_cast<uint32_t>(runMode);
     td.widthKey = (width == 2)   ? CAUSAL_CONV1D_TPL_WIDTH_2
                   : (width == 3) ? CAUSAL_CONV1D_TPL_WIDTH_3
                                  : CAUSAL_CONV1D_TPL_WIDTH_4;
@@ -236,7 +224,9 @@ ge::graphStatus TilingCausalConv1d(gert::TilingContext *context)
     const auto *mode = attrs ? attrs->GetAttrPointer<int64_t>(2) : nullptr;
     const int64_t activationMode = activation ? *activation : 0;
     const int64_t padSlotId = pad ? *pad : -1;
-    const int64_t runMode = mode ? *mode : 0;
+    // Only mode 1 selects Update. Every other value uses the Prefill key.
+    const bool isUpdate = mode && *mode == CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE;
+    const int64_t runMode = isUpdate ? CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE : CAUSAL_CONV1D_TPL_RUN_MODE_FN;
     const bool hasBias = HasElements(context, 3);
     const bool hasCacheIndices = HasElements(context, 5);
     const bool hasInitialState = HasElements(context, 6);
@@ -245,20 +235,17 @@ ge::graphStatus TilingCausalConv1d(gert::TilingContext *context)
     const auto *cacheDesc = context->GetOptionalInputDesc(5);
     const bool queryInt32 = queryDesc && HasElements(context, 4) && queryDesc->GetDataType() == ge::DT_INT32;
     const bool cacheInt32 = cacheDesc && hasCacheIndices && cacheDesc->GetDataType() == ge::DT_INT32;
-    if (queryInt32 != cacheInt32 || (queryInt32 && (inputMode != 0 || runMode != CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE))) {
+    if (queryInt32 != cacheInt32 || (queryInt32 && inputMode != 0)) {
         return ge::GRAPH_FAILED;
     }
 
     platform_ascendc::PlatformAscendC platform(context->GetPlatformInfo());
     const int32_t maxAivCore = static_cast<int32_t>(platform.GetCoreNumAiv());
     CausalConv1dTilingData tilingData;
-    ComputeTilingData(dim, cuSeqlen, seqLen, batch, inputMode, width, state.GetDim(1), state.GetDim(0), activationMode,
-                      padSlotId, hasBias, hasCacheIndices, hasInitialState, hasNumAccept, dtype == ge::DT_BF16,
-                      maxAivCore, runMode, tilingData);
+    ComputeTilingData(dim, cuSeqlen, seqLen, batch, inputMode, width, state.GetDim(1), activationMode, padSlotId,
+                      hasBias, hasCacheIndices, hasInitialState, hasNumAccept, maxAivCore, runMode, tilingData);
     tilingData.useInt32Indices = queryInt32;
-    const int64_t totalBlocks = runMode == CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE
-                                    ? tilingData.batch * tilingData.baseDimCnt
-                                    : tilingData.tokenBlockCnt * tilingData.baseDimCnt;
+    const int64_t totalBlocks = (isUpdate ? tilingData.batch : tilingData.tokenBlockCnt) * tilingData.baseDimCnt;
     int32_t blockDim = std::min(maxAivCore, static_cast<int32_t>(totalBlocks));
     if (blockDim <= 0) blockDim = 1;
 
@@ -273,7 +260,7 @@ ge::graphStatus TilingCausalConv1d(gert::TilingContext *context)
     std::memcpy(raw->GetData(), &tilingData, sizeof(tilingData));
     raw->SetDataSize(sizeof(tilingData));
     context->SetBlockDim(static_cast<uint32_t>(blockDim));
-    context->SetTilingKey(0);
+    context->SetTilingKey(runMode);
     workspace[0] = totalWorkspace;
     return ge::GRAPH_SUCCESS;
 }

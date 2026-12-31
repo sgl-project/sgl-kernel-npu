@@ -13,7 +13,7 @@
 
 /*!
  * \file causal_conv1d.cpp
- * \brief causal_conv1d kernel entry with runtime dispatch
+ * \brief causal_conv1d kernel entry with separate Prefill and Update tiling keys
  */
 
 #include "causal_conv1d_fn.h"
@@ -79,31 +79,20 @@ extern "C" __global__ __aicore__ void sgl_causal_conv1d(GM_ADDR x, GM_ADDR weigh
     }
 
     auto tilingData = reinterpret_cast<__gm__ CausalConv1dTilingData *>(tiling);
-    auto runModeKey = static_cast<uint32_t>(tilingData->runModeKey);
-    auto widthKey = static_cast<uint32_t>(tilingData->widthKey);
-    auto fnPlanKey = static_cast<uint32_t>(tilingData->fnPlanKey);
-    auto dtypeKey = static_cast<uint32_t>(tilingData->dtypeKey);
-
-    if (runModeKey == CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE) {
-        if (dtypeKey == 0) {
-            RunCausalConv1dUpdate<bfloat16_t>(x, weight, bias, convStates, queryStartLoc, cacheIndices,
-                                              initialStateMode, numAcceptedTokens, y, userWorkspace, tilingData);
-        } else {
-            RunCausalConv1dUpdate<half>(x, weight, bias, convStates, queryStartLoc, cacheIndices, initialStateMode,
-                                        numAcceptedTokens, y, userWorkspace, tilingData);
-        }
-        return;
-    }
-
-    if (dtypeKey == 0) {
-        uint32_t effectiveFnPlan =
+    // Keep both keys visible during discovery, but instantiate only the selected mode per key.
+    if (TILING_KEY_IS(CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE)) {
+#if !defined(TILING_KEY_VAR) || TILING_KEY_VAR == CAUSAL_CONV1D_TPL_RUN_MODE_UPDATE
+        RunCausalConv1dUpdate<DTYPE_X>(x, weight, bias, convStates, queryStartLoc, cacheIndices, initialStateMode,
+                                       numAcceptedTokens, y, userWorkspace, tilingData);
+#endif
+    } else if (TILING_KEY_IS(CAUSAL_CONV1D_TPL_RUN_MODE_FN)) {
+#if !defined(TILING_KEY_VAR) || TILING_KEY_VAR == CAUSAL_CONV1D_TPL_RUN_MODE_FN
+        auto widthKey = static_cast<uint32_t>(tilingData->widthKey);
+        auto fnPlanKey = static_cast<uint32_t>(tilingData->fnPlanKey);
+        const uint32_t effectiveFnPlan =
             (fnPlanKey == CAUSAL_CONV1D_TPL_FN_PLAN_CUTBSD) ? fnPlanKey : CAUSAL_CONV1D_TPL_FN_PLAN_CUTBS;
-        DispatchFn<bfloat16_t>(x, weight, bias, convStates, queryStartLoc, cacheIndices, initialStateMode,
-                               numAcceptedTokens, y, userWorkspace, tilingData, widthKey, effectiveFnPlan);
-    } else {
-        uint32_t effectiveFnPlan =
-            (fnPlanKey == CAUSAL_CONV1D_TPL_FN_PLAN_CUTBSD) ? fnPlanKey : CAUSAL_CONV1D_TPL_FN_PLAN_CUTBS;
-        DispatchFn<half>(x, weight, bias, convStates, queryStartLoc, cacheIndices, initialStateMode, numAcceptedTokens,
-                         y, userWorkspace, tilingData, widthKey, effectiveFnPlan);
+        DispatchFn<DTYPE_X>(x, weight, bias, convStates, queryStartLoc, cacheIndices, initialStateMode,
+                            numAcceptedTokens, y, userWorkspace, tilingData, widthKey, effectiveFnPlan);
+#endif
     }
 }

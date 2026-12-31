@@ -35,11 +35,12 @@ SEED = 20260326
 PERF_WARMUP = 5
 PERF_ACTIVE = 5
 
-# Original prefill shapes and the two confirmed speculative update shapes.
+# Prefill shapes and the two confirmed speculative update shapes.
 perf_shape = [
     (2, 6, 4096),
     (3, 4, 4096),
     (10, 4096),
+    (94, 4096),
     (2, 5, 1024),
     (3, 7, 2048),
     (13, 2048),
@@ -209,14 +210,32 @@ CASES = [
 ]
 
 
-EXTRA_DIMS = {"prefill-cutbsd": 4224}
+PACKED_T94 = replace(
+    CASES[2],
+    name="packed-prefill-t94",
+    batch=1,
+    lengths=[94],
+    state_len=3,
+    num_cache_lines=3,
+    cache_indices=[1],
+    has_initial_state=[False],
+    use_bias=False,
+)
+
+EXTRA_CASES = {
+    "prefill-t94-cold": PACKED_T94,
+    "prefill-t94-warm": replace(PACKED_T94, has_initial_state=[True]),
+    "prefill-cutbsd": replace(CASES[0], dim=4224),
+    # Cross token and channel tiles with mixed history, padding and a short tail.
+    "packed-prefill": replace(CASES[3], dim=4224, lengths=[31, 2, 60, 1]),
+}
 
 
 def generate_test_data(case_index, run_mode=0):
     """Keep the original CPU RNG stream and every declared input unchanged."""
     cases = CASES
     if isinstance(case_index, str):
-        cases = [replace(CASES[0], dim=EXTRA_DIMS[case_index])]
+        cases = [EXTRA_CASES[case_index]]
         case_index = 0
     if case_index < len(cases):
         with torch.random.fork_rng(devices=[]):
@@ -369,6 +388,8 @@ def check_result(actual_y, actual, reference_y, reference, original, label):
     [(0, index) for index in range(len(CASES))]
     + [(1, index) for index in range(len(UPDATE_CASE_NAMES))]
     + [
+        (0, "prefill-t94-cold"),
+        (0, "prefill-t94-warm"),
         pytest.param(0, "prefill-cutbsd", marks=pytest.mark.extra_checks),
     ],
     ids=[
@@ -379,7 +400,7 @@ def check_result(actual_y, actual, reference_y, reference, original, label):
         for case in CASES
     ]
     + UPDATE_CASE_NAMES[len(CASES) :]
-    + ["extra-prefill-cutbsd-b2-l6-d4224"],
+    + ["prefill-t94-cold", "prefill-t94-warm", "extra-prefill-cutbsd-b2-l6-d4224"],
 )
 def test_causal_conv1d(run_mode, case_index):
     from sgl_kernel_npu.operators.mamba import causal_conv1d
@@ -468,17 +489,71 @@ def test_causal_conv1d(run_mode, case_index):
     )
 
 
-@pytest.mark.extra_checks
-@pytest.mark.parametrize("tokens_per_seq", [1, 4], ids=["decode", "verify"])
-@pytest.mark.parametrize("indices", ["int32", "mixed", "strided"])
-def test_causal_conv1d_packed_update_indices(tokens_per_seq, indices):
+def _check_packed_indices(original, strided_key=None):
     from sgl_kernel_npu.operators.mamba import causal_conv1d
 
     impl, impl_ref = get_test_impls()
     if get_skip_acc_check() or "cce" in (impl, impl_ref):
-        pytest.skip("This packed update case checks K=4 accuracy")
+        pytest.skip("This packed index case checks K=4 accuracy")
     require_distinct_impls(causal_conv1d, impl, impl_ref)
 
+    actual = clone_test_data(original, "npu")
+    reference = clone_test_data(original, "npu")
+    if strided_key is not None:
+        for inputs in (actual, reference):
+            values = inputs[strided_key]
+            storage = torch.stack((values, torch.zeros_like(values)), dim=1)
+            inputs[strided_key] = storage[:, 0]
+            assert not inputs[strided_key].is_contiguous()
+
+    y_ref = causal_conv1d(**reference, impl=impl_ref)
+    state_ptr = actual["conv_states"].data_ptr()
+    y = causal_conv1d(**actual, impl=impl)
+    assert actual["conv_states"].data_ptr() == state_ptr
+    check_result(y, actual, y_ref, reference, original, f"{impl}-vs-{impl_ref}")
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize(
+    "query_dtype,cache_dtype,strided_key",
+    [
+        (torch.int32, torch.int32, None),
+        (torch.int64, torch.int64, None),
+        (torch.int64, torch.int32, None),
+        (torch.int32, torch.int64, None),
+        (torch.int32, torch.int32, "query_start_loc"),
+        (torch.int32, torch.int32, "cache_indices"),
+        (torch.int32, None, None),
+    ],
+)
+def test_causal_conv1d_packed_prefill_indices(query_dtype, cache_dtype, strided_key):
+    original = generate_test_data("packed-prefill")
+    original["query_start_loc"] = original["query_start_loc"].to(query_dtype)
+    original["cache_indices"] = (
+        original["cache_indices"].to(cache_dtype) if cache_dtype is not None else None
+    )
+    _check_packed_indices(original, strided_key)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("run_mode,index_dtype", [(0, torch.int64), (2, torch.int32)])
+def test_causal_conv1d_packed_prefill_without_history(run_mode, index_dtype):
+    # Only mode 1 selects Update, which would read the nonzero history.
+    original = generate_test_data("packed-prefill", run_mode)
+    original.update(
+        query_start_loc=torch.tensor(
+            [0, len(original["x"])], dtype=index_dtype, device="cpu"
+        ),
+        cache_indices=torch.tensor([1], dtype=index_dtype, device="cpu"),
+        has_initial_state=None,
+    )
+    _check_packed_indices(original)
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("tokens_per_seq", [1, 4], ids=["decode", "verify"])
+@pytest.mark.parametrize("indices", ["int32", "mixed", "strided"])
+def test_causal_conv1d_packed_update_indices(tokens_per_seq, indices):
     original = generate_test_data(0, run_mode=1)
     x = original["x"]
     original.update(
@@ -500,15 +575,4 @@ def test_causal_conv1d_packed_update_indices(tokens_per_seq, indices):
     if indices == "mixed":
         original["cache_indices"] = original["cache_indices"].to(torch.int64)
 
-    actual = clone_test_data(original, "npu")
-    reference = clone_test_data(original, "npu")
-    if indices == "strided":
-        for inputs in (actual, reference):
-            slots = inputs["cache_indices"]
-            slot_storage = torch.stack((slots, torch.zeros_like(slots)), dim=1)
-            inputs["cache_indices"] = slot_storage[:, 0]
-            assert not inputs["cache_indices"].is_contiguous()
-
-    y_ref = causal_conv1d(**reference, impl=impl_ref)
-    y = causal_conv1d(**actual, impl=impl)
-    check_result(y, actual, y_ref, reference, original, f"{impl}-vs-{impl_ref}")
+    _check_packed_indices(original, "cache_indices" if indices == "strided" else None)

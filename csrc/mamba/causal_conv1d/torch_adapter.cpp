@@ -99,8 +99,8 @@ at::Tensor causal_conv1d(const at::Tensor &x, const at::Tensor &weight, const at
     const bool hasInitial = HasElements(has_initial_state);
     const bool hasAccepted = HasElements(num_accepted_tokens);
     // A strided int32 view must still follow the legacy conversion before raw-pointer access.
-    const bool useInt32Indices = inputMode == 0 && run_mode == 1 && hasQuery && hasCache &&
-                                 IsContiguousInt32Index(*query_start_loc) && IsContiguousInt32Index(*cache_indices);
+    const bool useInt32Indices = inputMode == 0 && hasQuery && hasCache && IsContiguousInt32Index(*query_start_loc) &&
+                                 IsContiguousInt32Index(*cache_indices);
     auto y = at::empty_like(x);
     at::Tensor biasTensor, queryTensor, cacheTensor, initialTensor, acceptedTensor;
     if (hasBias) biasTensor = *bias;

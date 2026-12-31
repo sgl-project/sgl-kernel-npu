@@ -144,9 +144,9 @@ def causal_conv1d(
 
     All tensors share a device (NPU for ascendc). Empty optional tensors count
     as absent. State writes store raw input/history, preserving unused rows.
-    For packed update on ascendc, both index tensors are read directly when
-    they are contiguous 1D int32 tensors. On its general path, ascendc converts
-    present index tensors to int64. Optional ascendc metadata and bias use
+    For packed prefill and update, ascendc reads query_start_loc and cache_indices
+    directly when both are nonempty, contiguous 1D int32 tensors. Otherwise it
+    converts present index tensors to int64. Optional ascendc metadata and bias use
     dense physical spans after any dtype conversion.
     See the API page for speculative history selection and writeback.
     """
