@@ -87,6 +87,7 @@ from .sparse_flash_mla_metadata import (
     get_sparse_flash_mla_metadata_size,
     sparse_flash_mla_metadata,
 )
+from .sparse_mla_with_sink import sparse_mla_with_sink
 
 __all__ = [
     "QSAFIAMaskWorkspace",
@@ -157,4 +158,5 @@ __all__ = [
     "quant_sparse_flash_mla_metadata",
     "sparse_flash_mla",
     "sparse_flash_mla_metadata",
+    "sparse_mla_with_sink",
 ]
