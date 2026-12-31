@@ -248,8 +248,8 @@ def _ascendc_impl(
     # Shared with the Triton path; imported here so importing this module does
     # not require Triton.
     from ...implementation.triton.attention.flash_decode_bnsd_with_gqa_share_sparse import (
-        _native_sanitize_topk_kernel,
         _normalize_topk_idx_for_gqa,
+        _pack_native_topk,
     )
 
     device = q.device
@@ -277,26 +277,9 @@ def _ascendc_impl(
             # so a stale map cannot make the two backends diverge.
             block_table_i32 = block_table_i32.clamp(min=0, max=int(num_pages) - 1)
 
-    select_idx = topk_idx.to(torch.int32).clone()
-    select_num_idx = torch.empty(
-        (num_kv_heads, batch_size), dtype=torch.int32, device=device
+    select_idx, select_num_idx, actual_kv = _pack_native_topk(
+        topk_idx, seq_lens, block_size
     )
-    _native_sanitize_topk_kernel[(num_kv_heads, batch_size)](
-        select_idx,
-        select_num_idx,
-        seq_lens.to(torch.int32),
-        select_idx.stride(0),
-        select_idx.stride(1),
-        select_idx.stride(2),
-        select_num_idx.stride(0),
-        select_num_idx.stride(1),
-        block_size=block_size,
-        SLOTS=select_idx.shape[-1],
-        num_warps=1,
-        num_stages=1,
-    )
-    # -1 sentinels must not reach the native op (block_table[-1] -> OOB -> NaN).
-    select_idx = torch.where(select_idx < 0, torch.zeros_like(select_idx), select_idx)
     return op(
         q,
         k_cache_bnsd,
@@ -305,7 +288,7 @@ def _ascendc_impl(
         block_table_i32,
         select_num_idx=select_num_idx,
         actual_seq_lengths=torch.ones(batch_size, dtype=torch.int32, device=device),
-        actual_seq_lengths_kv=seq_lens.to(torch.int32),
+        actual_seq_lengths_kv=actual_kv,
         num_key_value_heads=num_kv_heads,
         scale_value=sm_scale if sm_scale is not None else head_dim**-0.5,
         block_size=block_size,

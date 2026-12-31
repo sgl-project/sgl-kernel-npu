@@ -261,3 +261,33 @@ def test_empty_row_returns_zero():
     assert_accuracy(
         executor(), torch.zeros_like(q), {"torch.bfloat16": AccuracyStandard(0, 0)}
     )
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("page", ["table", "direct"])
+def test_ascendc_non_prefix_blocks(page):
+    """Empty or not-yet-visible slots must not displace later selected blocks."""
+    from sgl_kernel_npu.operators.attention import (
+        flash_decode_bnsd_with_gqa_share_sparse,
+    )
+
+    kwargs = build_inputs(seq_lens=(384, 257, 512, 128), topk=16, page=page)
+    idx = kwargs["topk_idx"].fill_(-1)
+    idx[0, 0, 1:3] = torch.tensor([2, 1])
+    idx[0, 1, :3] = torch.tensor([1, 3, 2])  # block 3 is in the map but not visible
+    idx[0, 2, :2] = torch.tensor([1, 2])
+    idx[0, 2, -1] = 1  # count duplicates and keep the last (local) slot
+    if page == "direct":
+        # arch22 consumes the packed indices as a dense array.
+        kwargs["topk_idx"] = idx.transpose(1, 2).contiguous().transpose(1, 2)
+        lengths = kwargs["seq_lens"]
+        kwargs["seq_lens"] = torch.stack((lengths, torch.zeros_like(lengths)), dim=1)[
+            :, 0
+        ]
+    # The final row has no selected blocks.
+    check_accuracy(
+        flash_decode_bnsd_with_gqa_share_sparse,
+        kwargs=kwargs,
+        impl="ascendc",
+        impl_ref="torch_native",
+    )

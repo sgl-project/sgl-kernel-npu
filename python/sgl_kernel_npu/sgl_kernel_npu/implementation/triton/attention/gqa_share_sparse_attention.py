@@ -11,8 +11,8 @@ import triton.language as tl
 
 from ..utils.triton_utils import _floor_power_of_2, get_device_properties
 from .flash_decode_bnsd_with_gqa_share_sparse import (
-    _native_sanitize_topk_kernel,
     _normalize_topk_idx_for_gqa,
+    _pack_native_topk,
 )
 
 # --- Native Ascend block-sparse attention (npu_sparse_attention_score) ---
@@ -80,33 +80,7 @@ def _native_decode_main(
         ]
         bt = (slots // block_size).to(torch.int32)
     num_kv_heads = topk_idx.shape[0]
-    batch_size = q.shape[0]
-    num_pages = k.shape[0]
-    # Sanitize OOB select_idx beyond per-query KV in one triton kernel (in-place;
-    # no host sync -> cuda-graph safe). No fold/cap needed.
-    sel = topk_idx.to(torch.int32).clone()
-    select_num_idx = torch.empty(
-        (num_kv_heads, batch_size), dtype=torch.int32, device=q.device
-    )
-    _native_sanitize_topk_kernel[(num_kv_heads, batch_size)](
-        sel,
-        select_num_idx,
-        seq_lens.to(torch.int32),
-        sel.stride(0),
-        sel.stride(1),
-        sel.stride(2),
-        select_num_idx.stride(0),
-        select_num_idx.stride(1),
-        block_size=block_size,
-        SLOTS=sel.shape[-1],
-        num_warps=1,
-        num_stages=1,
-    )
-    # -1 sentinels must not reach the C++ op (block_table[-1] OOB -> NaN); clamp to 0.
-    sel = torch.where(sel < 0, torch.zeros_like(sel), sel)
-    # bt valid for attended slots (sanitize ensures sel < nblocks). Do NOT MAX-pad
-    # actual_seq_lengths_kv -- causes OOB on replay.
-    actual_kv = seq_lens.to(torch.int32)
+    sel, select_num_idx, actual_kv = _pack_native_topk(topk_idx, seq_lens, block_size)
     out = op(
         q,
         k,
