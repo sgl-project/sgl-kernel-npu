@@ -16,7 +16,7 @@ registered by the metadata adapter. Those explicit inputs cannot also include
 compressed KV. CPU metadata requires the
 existing CPU int32 `cu_seqlens_q_cpu` and `seqused_ori_kv_cpu` mirrors.
 All production bindings are bundled in the wheel; no standalone operator wheel
-is required. arch35 uses the separate mixed-quant sparse APIs.
+is required. arch35 uses the same plain BF16/FP16 metadata API on CANN 9.2.x and 9.3.x.
 
 The migrated `torch_native` metadata API returns a reference descriptor, not
 native tiling bytes. Paired migrated tests build that descriptor independently.
@@ -27,14 +27,14 @@ SWA/CSA/HCA and BSND inputs; native metadata byte layouts are SDK-specific.
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `cann_ops_transformers_cann920` | Supported | Unsupported |
-| `auto` (SDK/input selection) | Supported | Unsupported |
+| `cann_ops_transformers_cann920` | Supported | Supported |
+| `auto` (SDK/input selection) | Supported | Supported |
 | `ops_transformers_cann910` (CANN 9.1 window inputs) | Supported | Unsupported |
 | `torch_native` (reference descriptor) | Supported | Supported |
 
 ## Signature
 
-On arch22, `auto` selects the matching CANN 9.1, 9.2, or 9.3 implementation. The expanded arguments below describe the shared 9.2/9.3 binding. Omitted arguments retain the selected binding's defaults.
+On arch22, `auto` selects the matching CANN 9.1, 9.2, or 9.3 implementation. On arch35, `auto` selects the bundled CANN 9.2/9.3 implementation. The expanded arguments below describe the shared 9.2/9.3 binding. Omitted arguments retain the selected binding's defaults.
 
 ```python
 from sgl_kernel_npu.operators.attention import sparse_flash_mla_metadata
