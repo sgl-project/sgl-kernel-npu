@@ -133,9 +133,10 @@ GQA 索引归一化时检查 topk 首维。Triton 另检查 cache 维度、batch
 
 ## triton 后端
 
-在选中块上计算在线 softmax。`num_topk_chunks` 将选块列表分片并行计算；单 chunk 省去合并
-launch，多 chunk 则需临时部分输出。中间量以 fp32 累加，softmax 权重在乘 V 前转换为 K/V
-的 dtype，部分输出以 `q.dtype` 保存，因此分块数可能影响浮点结果。
+Triton 在选中块上计算在线 softmax，使用 FP32 累加，并在乘 V 前将 softmax 权重转换为
+K/V 的 dtype。`num_topk_chunks=1` 时，内核直接以 `q.dtype` 写入最终输出。分成多个
+chunk 并行计算时，各 chunk 的部分输出以 FP32 保存，合并后再将结果转换为 `q.dtype`。
+改变分块数会改变归约顺序，因此仍可能影响浮点结果。
 
 `D=128, BS=128` 时，`topk_blocks_per_step=2` 超出已测试 A2/A3 的 UB 容量，编译会报
 `ub overflow`；Triton 下请保持为 1。`auto` 不会在编译失败后更换 launch 参数重试。

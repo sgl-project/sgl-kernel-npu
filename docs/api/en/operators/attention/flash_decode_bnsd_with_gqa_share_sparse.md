@@ -141,10 +141,11 @@ must satisfy the table and shared requirements for every backend.
 
 ## triton backend
 
-Uses online softmax over selected blocks. `num_topk_chunks` splits the topk list into parallel
-chunks; one chunk avoids a merge launch, while multiple chunks require temporary partial outputs.
-Accumulators are fp32; softmax weights are cast to the K/V dtype before multiplication by V,
-and partial outputs are stored in `q.dtype`. Chunking can therefore change floating-point results.
+Triton computes online softmax over the selected blocks and accumulates in FP32. It casts
+softmax weights to the K/V dtype before multiplying by V. With `num_topk_chunks=1`, the kernel
+writes directly to the output in `q.dtype`. With multiple chunks, Triton processes them in
+parallel, stores partial outputs in FP32 and casts the merged result to `q.dtype`. Changing
+the chunk count can still affect floating-point results by changing the reduction order.
 
 For `D=128, BS=128`, `topk_blocks_per_step=2` exceeds the tested A2/A3 UB capacity and fails
 compilation with `ub overflow`; keep this setting at 1 for Triton. `auto` does not retry with
