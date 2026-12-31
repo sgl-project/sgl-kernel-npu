@@ -47,9 +47,239 @@ env:
     9.3.0|950|tests/python/operators/lora/test_sgemmc_shrink.py   # AICore 507015 on arch35 (known issue, see #1151)
 
 jobs:
+  trigger-path-guard:
+    name: trigger path guard
+    # Static check on pull_request only: this workflow and the kernel gate workflow
+    # (pr-test-kernels.yml) must not be triggerable by the same changed file.
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Check pull_request trigger paths
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          try:
+              import yaml
+          except ModuleNotFoundError:
+              subprocess.run(
+                  [sys.executable, "-m", "pip", "install", "--quiet", "pyyaml"], check=True
+              )
+              import yaml
+
+          WORKFLOWS = (
+              ".github/workflows/kernel-coverage-baseline.yml",
+              ".github/workflows/pr-test-kernels.yml",
+          )
+          # GitHub default pull_request types when `types` is not given.
+          DEFAULT_TYPES = ("opened", "synchronize", "reopened")
+          # Paths that a workflow without any path filter would still accept.
+          SENTINELS = ("README.md", "csrc/sentinel.cpp", ".github/workflows/sentinel.yml")
+          MAX_VARIANTS = 64
+
+          REGEXES = {}
+
+
+          def as_list(value):
+              if value is None:
+                  return None
+              if isinstance(value, str):
+                  return [value]
+              return [str(item) for item in value]
+
+
+          def pull_request_trigger(workflow):
+              data = yaml.safe_load(Path(workflow).read_text(encoding="utf-8")) or {}
+              # PyYAML follows YAML 1.1 and reads the `on` key as the boolean True.
+              triggers = data.get("on", data.get(True))
+              if not isinstance(triggers, dict):
+                  return None
+              trigger = triggers.get("pull_request")
+              if trigger is None:
+                  return None
+              if not isinstance(trigger, dict):
+                  trigger = {}
+              return {
+                  "types": as_list(trigger.get("types")) or list(DEFAULT_TYPES),
+                  "branches": as_list(trigger.get("branches")),
+                  "paths": as_list(trigger.get("paths")),
+                  "paths_ignore": as_list(trigger.get("paths-ignore")),
+              }
+
+
+          def glob_regex(pattern):
+              out = []
+              index = 0
+              while index < len(pattern):
+                  if pattern.startswith("**/", index):
+                      out.append("(?:.*/)?")
+                      index += 3
+                  elif pattern.startswith("**", index):
+                      out.append(".*")
+                      index += 2
+                  elif pattern[index] == "*":
+                      out.append("[^/]*")
+                      index += 1
+                  elif pattern[index] == "?":
+                      out.append("[^/]")
+                      index += 1
+                  elif pattern[index] == "[":
+                      end = pattern.find("]", index + 1)
+                      if end == -1:
+                          out.append(re.escape("["))
+                          index += 1
+                      else:
+                          body = pattern[index + 1 : end]
+                          if body.startswith("!"):
+                              body = "^" + body[1:]
+                          out.append("[" + body + "]")
+                          index = end + 1
+                  else:
+                      out.append(re.escape(pattern[index]))
+                      index += 1
+              return re.compile("^" + "".join(out) + "$")
+
+
+          def matches(pattern, path):
+              if pattern not in REGEXES:
+                  REGEXES[pattern] = glob_regex(pattern)
+              return REGEXES[pattern].match(path) is not None
+
+
+          def accepts(trigger, path):
+              # `paths` wins when both filters are present; inside `paths` the last matching
+              # entry decides, so a trailing `!` entry excludes what an earlier entry matched.
+              if trigger["paths"] is not None:
+                  included = False
+                  for raw in trigger["paths"]:
+                      negate = raw.startswith("!")
+                      if matches(raw[1:] if negate else raw, path):
+                          included = not negate
+                  return included
+              if trigger["paths_ignore"] is not None:
+                  return not any(matches(pattern, path) for pattern in trigger["paths_ignore"])
+              return True
+
+
+          def instantiate(pattern):
+              variants = [""]
+              index = 0
+              while index < len(pattern):
+                  if pattern.startswith("**/", index):
+                      choices = ("a/b/", "")
+                      index += 3
+                  elif pattern.startswith("**", index):
+                      choices = ("a/b", "x")
+                      index += 2
+                  elif pattern[index] == "*":
+                      choices = ("x", "file.py")
+                      index += 1
+                  elif pattern[index] == "?":
+                      choices = ("x",)
+                      index += 1
+                  elif pattern[index] == "[":
+                      end = pattern.find("]", index + 1)
+                      if end == -1:
+                          choices = ("[",)
+                          index += 1
+                      else:
+                          body = pattern[index + 1 : end].lstrip("!")
+                          choices = (body[0] if body else "x",)
+                          index = end + 1
+                  else:
+                      choices = (pattern[index],)
+                      index += 1
+                  variants = [prefix + choice for prefix in variants for choice in choices]
+                  variants = variants[:MAX_VARIANTS]
+              return variants
+
+
+          def candidates(trigger):
+              found = set(SENTINELS)
+              for raw in list(trigger["paths"] or []) + list(trigger["paths_ignore"] or []):
+                  pattern = raw[1:] if raw.startswith("!") else raw
+                  found.update(instantiate(pattern))
+              return sorted(found)
+
+
+          def branches_overlap(first, second):
+              if first is None or second is None:
+                  return True
+              samples = set()
+              for pattern in list(first) + list(second):
+                  samples.update(instantiate(pattern))
+              return any(
+                  any(matches(pattern, sample) for pattern in first)
+                  and any(matches(pattern, sample) for pattern in second)
+                  for sample in samples
+              )
+
+
+          def main():
+              triggers = {}
+              for workflow in WORKFLOWS:
+                  if not Path(workflow).is_file():
+                      print(f"::error::{workflow} is missing; the trigger guard cannot run")
+                      return 1
+                  trigger = pull_request_trigger(workflow)
+                  if trigger is None:
+                      print(f"::notice::{workflow} has no pull_request trigger; nothing to compare")
+                      return 0
+                  triggers[workflow] = trigger
+
+              first, second = (triggers[workflow] for workflow in WORKFLOWS)
+              shared_types = sorted(set(first["types"]) & set(second["types"]))
+              if not shared_types:
+                  print("::notice::the two workflows listen to disjoint pull_request event types")
+                  return 0
+              if not branches_overlap(first["branches"], second["branches"]):
+                  print("::notice::the two workflows listen to disjoint pull_request branches")
+                  return 0
+
+              shared = [
+                  path
+                  for path in sorted(set(candidates(first)) | set(candidates(second)))
+                  if accepts(first, path) and accepts(second, path)
+              ]
+              if not shared:
+                  print(
+                      "pull_request trigger paths of the two workflows are disjoint "
+                      f"(checked {len(set(candidates(first)) | set(candidates(second)))} candidate paths)"
+                  )
+                  return 0
+
+              print(
+                  f"::error::{WORKFLOWS[0]} and {WORKFLOWS[1]} can both be triggered by the same "
+                  f"changed file (for example {shared[0]}); their pull_request path filters must "
+                  "stay disjoint. Otherwise one PR runs two independent wheel builds (4 + 4 legs) "
+                  "through the shared reusable workflow pr-build-kernel-wheel.yml, and when the "
+                  "gate workflow matches, its get-changed-files job falls back to "
+                  "selected = active, i.e. up to 96 gate jobs. Keep this workflow limited to "
+                  "files the gate does not watch."
+              )
+              print(f"shared paths found: {shared[:10]}")
+              return 1
+
+
+          sys.exit(main())
+          PY
+
   # Note: the build and coverage matrices must stay in sync.
+  # PR runs only keep the 9.2.0 + a3 leg: a3 runners have been stable while a5 lost
+  # communication three times; 9.2.0 uses a fixed image, whereas 9.3.0 depends on a
+  # daily-build image tag plus an extra install step, and 950 additionally installs
+  # TileLang. The nightly run still covers all four legs, and workflow_dispatch can
+  # still run the full matrix.
   build-kernel-wheel:
     name: build wheel (CANN ${{ matrix.cann_version }}, ${{ matrix.npu_hardware }})
+    if: ${{ github.event_name != 'pull_request' || (matrix.cann_version == '9.2.0' && matrix.npu_hardware == 'a3') }}
     # The called workflow requests actions: read in its nested jobs (third-party cache
     # lookup and wheel build), so the caller has to grant it explicitly.
     permissions:
@@ -75,6 +305,8 @@ jobs:
   coverage:
     name: coverage (CANN ${{ matrix.cann_version }}, ${{ matrix.chip }})
     needs: build-kernel-wheel
+    # Same PR-only leg filter as build-kernel-wheel; schedule and workflow_dispatch run all legs.
+    if: ${{ github.event_name != 'pull_request' || (matrix.cann_version == '9.2.0' && matrix.npu_hardware == 'a3') }}
     strategy:
       fail-fast: false
       matrix:
@@ -317,6 +549,7 @@ jobs:
             coverage.tar.gz
             coverage-out/test_case_map.json
             coverage-out/collection_report.json
+            coverage-out/run_log.json
             coverage-out/coverage.xml
           retention-days: 7
           if-no-files-found: error

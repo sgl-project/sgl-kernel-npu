@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # scripts/ci/precision/collect_python_coverage.py -> repository root
@@ -131,12 +132,14 @@ def collect(output_dir: Path, per_file_timeout: int) -> dict:
     skipped: list[str] = []
     returncodes: dict[str, int] = {}
     timed_out: list[str] = []
+    durations: dict[str, float] = {}
 
     def flush() -> dict:
         run_log = {
             "skipped_test_files": sorted(skipped),
             "returncodes": returncodes,
             "timed_out_test_files": sorted(timed_out),
+            "durations": durations,
         }
         (output_dir / "run_log.json").write_text(
             json.dumps(run_log, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -148,8 +151,10 @@ def collect(output_dir: Path, per_file_timeout: int) -> dict:
         if prefix + relative in entries or (hardware, relative) in GATE_EXTRA_SKIPS:
             skipped.append(relative)
             continue
+        started = time.monotonic()
         returncode, is_timeout = run_test_file(test_file, output_dir, per_file_timeout)
         returncodes[relative] = returncode
+        durations[relative] = round(time.monotonic() - started, 3)
         if is_timeout:
             timed_out.append(relative)
         # Flush after every file so an interrupted collection still records how far it got.
