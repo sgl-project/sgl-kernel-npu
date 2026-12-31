@@ -38,3 +38,108 @@ jobs:
           python-version: '3.10'
       - name: Test packaging and third-party cache
         run: python -B -m unittest discover -s tests/python/framework/build_framework -v
+      - name: Guard against import-time sys.path mutation
+        run: |
+          python -B - <<'PY'
+          import ast
+          import pathlib
+          import sys
+
+          # build_tools is included because the framework tests load it from the
+          # source tree with python/sgl_kernel_npu on sys.path, so a module-level
+          # mutation there shadows the installed wheel the same way.
+          ROOTS = ("scripts", ".github/scripts", "python/sgl_kernel_npu/build_tools")
+          # Module-level sys.path mutation that is still tolerated. Every entry
+          # needs a reason plus a follow-up. scripts/third_party_ci_cache.py is
+          # only imported inside tests today, so it cannot shadow the installed
+          # wheel for the NPU conftest session fixture.
+          ALLOW = {
+              "scripts/third_party_ci_cache.py",
+          }
+          MUTATORS = {"insert", "append", "extend", "remove", "pop", "clear"}
+
+
+          def is_sys_path(node):
+              return (
+                  isinstance(node, ast.Attribute)
+                  and node.attr == "path"
+                  and isinstance(node.value, ast.Name)
+                  and node.value.id == "sys"
+              )
+
+
+          def is_main_guard(node):
+              test = node.test
+              return (
+                  isinstance(test, ast.Compare)
+                  and isinstance(test.left, ast.Name)
+                  and test.left.id == "__name__"
+                  and any(isinstance(op, ast.Eq) for op in test.ops)
+                  and any(
+                      isinstance(c, ast.Constant) and c.value == "__main__"
+                      for c in test.comparators
+                  )
+              )
+
+
+          def walk_module_level(nodes):
+              # Module-level statements only: functions, classes and
+              # `if __name__ == "__main__":` bodies are skipped, matching the
+              # setup.py convention third_party_publish.py moved to (#1394).
+              for node in nodes:
+                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                      continue
+                  if isinstance(node, ast.If) and is_main_guard(node):
+                      continue
+                  yield node
+                  for field in ("body", "orelse", "finalbody"):
+                      yield from walk_module_level(getattr(node, field, []) or [])
+                  if isinstance(node, ast.Try):
+                      for handler in node.handlers:
+                          yield from walk_module_level(handler.body)
+
+
+          def mutates(node):
+              if isinstance(node, ast.Assign):
+                  targets = node.targets
+              elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                  targets = [node.target]
+              else:
+                  targets = []
+              for target in targets:
+                  if is_sys_path(target) or (
+                      isinstance(target, ast.Subscript) and is_sys_path(target.value)
+                  ):
+                      return True
+              if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                  func = node.value.func
+                  if (
+                      isinstance(func, ast.Attribute)
+                      and func.attr in MUTATORS
+                      and is_sys_path(func.value)
+                  ):
+                      return True
+              return False
+
+
+          failures = []
+          for root in ROOTS:
+              for path in sorted(pathlib.Path(root).rglob("*.py")):
+                  rel = path.as_posix()
+                  if rel in ALLOW:
+                      continue
+                  tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=rel)
+                  failures += [
+                      f"{rel}:{n.lineno}" for n in walk_module_level(tree.body) if mutates(n)
+                  ]
+
+          if failures:
+              print("Import-time sys.path mutation is not allowed in scripts under test:")
+              print("\n".join(f"  {f}" for f in failures))
+              print(
+                  'Move it under `if __name__ == "__main__":` (see #1394) '
+                  "or add a reviewed ALLOW entry."
+              )
+              sys.exit(1)
+          print("No import-time sys.path mutation found.")
+          PY
