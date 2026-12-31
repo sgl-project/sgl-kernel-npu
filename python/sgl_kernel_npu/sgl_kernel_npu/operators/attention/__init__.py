@@ -9,6 +9,7 @@ from .build_qsa_fia_mask import QSAFIAMaskWorkspace, build_qsa_fia_mask
 from .compressor import compressor
 from .compressor_v2 import compressor_v2
 from .copy_qsa_fia_output import copy_qsa_fia_output
+from .dsv41_mla_prolog import dsv41_mla_prolog
 from .fia_prep import fia_prep
 from .flash_attn import flash_attn
 from .flash_attn_metadata import flash_attn_metadata
@@ -100,6 +101,7 @@ __all__ = [
     "compressor",
     "compressor_v2",
     "copy_qsa_fia_output",
+    "dsv41_mla_prolog",
     "fia_prep",
     "flash_attn",
     "flash_attn_metadata",
