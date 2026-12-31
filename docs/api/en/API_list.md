@@ -273,6 +273,7 @@ installation steps; see
 | [causal_conv1d_update](operators/mamba/causal_conv1d_update.md) | `triton`, `torch_native` |
 | [move_intermediate_cache](operators/mamba/move_intermediate_cache.md) | `triton`, `torch_native` |
 | [move_intermediate_cache_kda](operators/mamba/move_intermediate_cache_kda.md) | `triton`, `torch_native` |
+| [scatter_final_ssm_state](operators/mamba/scatter_final_ssm_state.md) | `triton`, `torch_native` |
 | [conv_state_rollback](operators/mamba/conv_state_rollback.md) | `triton`, `torch_native` |
 | [copy_tracked_conv_states](operators/mamba/copy_tracked_conv_states.md) | `triton`, `torch_native` |
 | [speculative_state_scatter](operators/mamba/speculative_state_scatter.md) | `triton`, `torch_native` |

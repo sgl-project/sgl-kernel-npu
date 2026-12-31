@@ -1,0 +1,67 @@
+# scatter_final_ssm_state
+
+## 硬件支持
+
+| 实现 | arch22 | arch35 |
+| --- | --- | --- |
+| `triton` | 支持 | 支持 |
+| `torch_native` | 支持 | 支持 |
+
+## 函数签名
+
+`auto` 选择 `triton`。
+
+```python
+from sgl_kernel_npu.operators.mamba import scatter_final_ssm_state
+
+
+def scatter_final_ssm_state(
+    ssm_states,
+    final_state,
+    source_indices,
+    *,
+    impl="auto"
+): ...
+```
+
+## 功能描述
+
+将 `[N, H, V, K]` 的末态递推状态原地写入 `ssm_states[source_indices]`，按真实源/目标步幅寻址（支持 `(-1, -2)` 转置视图）并自动将 `final_state` 转换为 `ssm_states.dtype`。`source_indices` 中的负值在设备端跳过，避免 Prefill 每层触发 `nonzero()` D2H 流同步，且支持图捕获与回放。
+
+## 参数与返回值
+
+所有张量须位于同一设备。
+
+| 参数 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `ssm_states` | Tensor | `Required` | 可写浮点持久状态池 `[pool, H, V, K]`。 |
+| `final_state` | Tensor | `Required` | Prefill/Extend 产出的浮点末态 `[N, H, V, K]`。 |
+| `source_indices` | Tensor | `Required` | `int32` 或 `int64` 目标槽位索引 `[N]`；负值跳过对应序列。 |
+| `impl` | str | `'auto'` | `auto` 选择 `triton`；可显式选择后端。 |
+
+| 返回值 | 类型 | 说明 |
+| --- | --- | --- |
+| result | Tensor | 原 `ssm_states` 张量，已原地更新。 |
+
+## triton 后端
+
+- 在设备端判断 `source_indices[seq_id] < 0`，消除 `nonzero()` D2H 同步。
+- 针对连续布局与 `(-1, -2)` 转置 `(V, K)` 布局提供特化合并访存路径，其余布局回退到通用 2D 跨步核。
+
+## torch_native 后端
+
+- 使用 `nonzero()` 筛选有效槽位，通过 `index_select()` 收集并转换 dtype 后调用 `index_copy_()` 写回。
+
+## 示例
+
+```python
+import torch
+import torch_npu
+
+from sgl_kernel_npu.operators.mamba import scatter_final_ssm_state
+
+pool = torch.zeros(16, 4, 128, 128, device="npu", dtype=torch.bfloat16).transpose(-1, -2)
+final_state = torch.randn(2, 4, 128, 128, device="npu", dtype=torch.float32)
+slots = torch.tensor([3, -1], device="npu", dtype=torch.int64)
+scatter_final_ssm_state(pool, final_state, slots, impl="triton")
+```
