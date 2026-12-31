@@ -131,6 +131,7 @@ def dash_sparse_attn_prefill(
 
             probs = torch.softmax(lg.view(H, C, U * bs), dim=-1).to(dt)
             out = torch.bmm(probs, v_u)  # [H, C, D]
+            out = out.masked_fill(empty[:, :, None], 0.0)
             output[c0:c1].copy_(out.permute(1, 0, 2).to(output.dtype))
 
 
@@ -148,18 +149,25 @@ def dash_sparse_attn_decode(
     decode_query_len: int,
     local_blocks: int,
     sparse_block_size: int,
+    real_topk: int | None = None,
 ) -> None:
     """Torch fallback for DASH decode on Ascend.
 
     Handles GQA and per-head router indices. Gathers the selected pages first
     and upcasts only those slices: converting the whole paged pool per layer
-    would dominate the step.
+    would dominate the step. Only the first ``real_topk`` router slots are read
+    when ``real_topk`` is given.
     """
     if decode_query_len != 1:
         raise NotImplementedError(
             "DASH decode fallback supports one query per request; got "
             f"decode_query_len={decode_query_len}"
         )
+    if real_topk is not None:
+        n_active = max(0, min(topk_idx.shape[-1], int(real_topk)))
+        topk_idx = topk_idx[..., :n_active]
+        if blk_bias is not None:
+            blk_bias = blk_bias[..., :n_active]
     total_q, num_heads, head_dim = q.shape
     gqa = num_heads // num_kv_heads
     bs = sparse_block_size

@@ -56,6 +56,8 @@ The union of the selected keys is normalized with softmax and multiplied by the
 paged values; the result is written in place into `output`. The current NPU
 implementation is MHA-only (`num_heads == num_kv_heads`) and reads the shared
 router row.
+If a query row has no visible key (for example, all remote slots are `-1`
+padding and `local_blocks == 0`), its output row is written as zeros.
 
 ## Parameters and return values
 

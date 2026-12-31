@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import torch
 
-# Finite sentinels matching the training route.
+# Finite score sentinel and clamp matching the training route.
 SCORE_NEG = -1.0e9
-ENTMAX_NEG = -1.0e4
 ACT_CLAMP = 1.0e4
 
 
@@ -27,22 +26,6 @@ def _torch_entmax15(x: torch.Tensor) -> torch.Tensor:
     return torch.clamp(y - tau_star, min=0) ** 2
 
 
-def _torch_entmax15_sorted(x: torch.Tensor) -> torch.Tensor:
-    """1.5-entmax over descending-sorted rows (a topk output)."""
-    m = x[..., :1]
-    y = (x - m) * 0.5
-    n = y.shape[-1]
-    rho = torch.arange(1, n + 1, device=x.device, dtype=x.dtype)
-    mean = y.cumsum(-1) / rho
-    mean_sq = (y * y).cumsum(-1) / rho
-    ss = rho * (mean_sq - mean * mean)
-    delta = torch.clamp((1 - ss) / rho, min=0)
-    tau = mean - torch.sqrt(delta)
-    support = (tau <= y).sum(-1, keepdim=True).clamp(min=1)
-    tau_star = tau.gather(-1, support - 1)
-    return torch.clamp(y - tau_star, min=0) ** 2
-
-
 def _topk_candidates(
     x: torch.Tensor, cand: torch.Tensor, m_eff: int
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -59,6 +42,19 @@ def _topk_candidates(
         rank[None, :, None] > rank[None, None, :]
     )
     return xv, xi, is_cand & ~dup.any(dim=-1)
+
+
+def _topk_entmax_input(xv: torch.Tensor, is_cand: torch.Tensor) -> torch.Tensor:
+    """Replace padding slots with a value below every selected candidate."""
+    min_cand = (
+        torch.where(is_cand, xv, torch.full_like(xv, float("inf")))
+        .min(dim=-1, keepdim=True)
+        .values
+    )
+    dummy = torch.where(
+        torch.isfinite(min_cand), min_cand - 4.0, torch.zeros_like(min_cand)
+    )
+    return torch.where(is_cand, xv, dummy)
 
 
 def dash_route_entmax(
@@ -92,20 +88,21 @@ def dash_route_entmax(
         and (img is None or img.shape[1] >= n)
     ):
         # The decode scan indexes columns directly: the gather and the validity
-        # mask of the general path are identities, and the candidate scale can
-        # be applied to the top-M values instead of every column.
+        # mask of the general path are identities.
         s = scores[:n_rows, :n]
         cand = s > (SCORE_NEG * 0.5)
         if has_img and img is not None:
             cand_img = cand & img[:n_rows, :n].to(torch.bool)
             empty = ~cand_img.any(dim=-1, keepdim=True)
             cand = torch.where(empty, cand, cand_img)
-        x = torch.where(cand, s, torch.full_like(s, ENTMAX_NEG))
-        x = torch.nan_to_num(x, nan=ENTMAX_NEG, posinf=ENTMAX_NEG, neginf=ENTMAX_NEG)
+        x = torch.where(cand, s * idx_scale, torch.full_like(s, float("-inf")))
+        finite = torch.isfinite(x)
+        cand = cand & finite
+        x = torch.where(finite, x, torch.full_like(x, float("-inf")))
         K = max(1, min(int(budget), M, n))
         M_eff = max(1, min(M, n))
         xv, xi, is_cand = _topk_candidates(x, cand, M_eff)
-        prior = _torch_entmax15_sorted(xv * idx_scale)
+        prior = _torch_entmax15(_topk_entmax_input(xv, is_cand))
         rank_ok = torch.arange(M_eff, device=dev)[None, :] < K
         keep = is_cand & rank_ok
 
@@ -146,13 +143,15 @@ def dash_route_entmax(
         empty = ~cand_img.any(dim=-1, keepdim=True)
         cand = torch.where(empty, cand, cand_img)
 
-    x = torch.where(cand, s * idx_scale, torch.full_like(s, ENTMAX_NEG))
-    x = torch.nan_to_num(x, nan=ENTMAX_NEG, posinf=ENTMAX_NEG, neginf=ENTMAX_NEG)
+    x = torch.where(cand, s * idx_scale, torch.full_like(s, float("-inf")))
+    finite = torch.isfinite(x)
+    cand = cand & finite
+    x = torch.where(finite, x, torch.full_like(x, float("-inf")))
 
     K = max(1, min(int(budget), M, n))
     M_eff = max(1, min(M, n))
     xv, xi, is_cand = _topk_candidates(x, cand, M_eff)
-    prior = _torch_entmax15(xv)
+    prior = _torch_entmax15(_topk_entmax_input(xv, is_cand))
     rank_ok = torch.arange(M_eff, device=dev)[None, :] < K
     keep = is_cand & rank_ok
 

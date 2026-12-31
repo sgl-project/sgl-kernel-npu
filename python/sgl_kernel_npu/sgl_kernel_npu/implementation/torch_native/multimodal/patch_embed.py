@@ -26,7 +26,7 @@ def patch_embed(x, weight, bias=None):
         .permute(0, 2, 4, 1, 3, 5)
         .reshape(n * gh * gw, c * k * k)
     )
-    wm = weight.reshape(o, c * k * k).t()
+    wm = weight.to(x.dtype).reshape(o, c * k * k).t()
     if bias is None:
         out = torch.matmul(pat, wm)
     else:

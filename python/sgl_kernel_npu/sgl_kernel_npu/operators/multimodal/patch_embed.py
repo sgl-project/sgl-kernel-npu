@@ -31,8 +31,25 @@ def patch_embed(
 ) -> torch.Tensor:
     """Embed non-overlapping patches as [N, H//K, W//K, O].
 
-    ``x`` is [N, C, H, W] with H and W divisible by K, ``weight`` is
-    [O, C, K, K], and ``bias`` is optional [O]. The stem must be
-    kernel == stride with no padding. auto selects torch native.
+    Equivalent to a conv stem with kernel == stride == K and no padding, returned
+    in channel-last order without a separate transpose. ``auto`` selects
+    ``torch_native``.
+
+    Args:
+        x (torch.Tensor): Input images of shape [N, C, H, W] on NPU; dtype FP32,
+            FP16, or BF16. H and W must be divisible by K. Noncontiguous inputs
+            are copied.
+        weight (torch.Tensor): Conv weight of shape [O, C, K, K] on the same NPU
+            device with square kernel K (channel count C matches ``x``); cast to
+            ``x.dtype``.
+        bias (torch.Tensor | None): Optional bias of shape [O] on the same device;
+            cast to ``x.dtype``. None disables bias. Defaults to None.
+        impl (str): Keyword-only implementation name, ``"auto"`` or
+            ``"torch_native"``; ``"auto"`` selects ``"torch_native"``.
+            Defaults to ``"auto"``.
+
+    Returns:
+        torch.Tensor: Embedded patches of shape [N, H//K, W//K, O] (contiguous,
+            channel-last) on the same device and with the same dtype as ``x``.
     """
     return get_impl_by_name(_OP_NAME, impl)(x, weight, bias)

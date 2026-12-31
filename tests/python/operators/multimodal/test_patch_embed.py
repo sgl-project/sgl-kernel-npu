@@ -16,7 +16,9 @@ from tests.python.utils.performance import check_performance
 perf_shape = [(6, 3, 640, 640), (1, 3, 1024, 1024)]
 
 
-def generate_data(shape, out_channels, kernel, dtype, noncontiguous):
+def generate_data(
+    shape, out_channels, kernel, dtype, noncontiguous, use_bias=True, weight_dtype=None
+):
     # Distinct neighbouring values expose patch-order and channel-order errors.
     n, c, h, w = shape
     x = torch.arange(n * c * h * w, dtype=torch.float32).reshape(shape) % 97
@@ -24,11 +26,11 @@ def generate_data(shape, out_channels, kernel, dtype, noncontiguous):
         x = x.transpose(-1, -2).contiguous().transpose(-1, -2)
         assert not x.is_contiguous()
     weight = torch.randn(out_channels, c, kernel, kernel) / (c * kernel * kernel)
-    bias = torch.randn(out_channels)
+    bias = torch.randn(out_channels) if use_bias else None
     return (
         x.to(dtype),
-        weight.to(dtype),
-        bias.to(dtype),
+        weight.to(dtype if weight_dtype is None else weight_dtype),
+        bias.to(dtype) if bias is not None else None,
     )
 
 
@@ -43,25 +45,64 @@ def reference_patch_embed(x, weight, bias, kernel):
 
 
 @pytest.mark.parametrize(
-    "shape,kernel,out_channels,dtype,noncontiguous",
+    "shape,kernel,out_channels,dtype,noncontiguous,use_bias,weight_dtype",
     [
-        pytest.param((1, 3, 64, 64), 16, 768, torch.bfloat16, False, id="ocr-stem"),
         pytest.param(
-            (6, 3, 640, 640), 16, 768, torch.bfloat16, False, id="sam-stem-640"
+            (1, 3, 64, 64), 16, 768, torch.bfloat16, False, True, None, id="ocr-stem"
         ),
         pytest.param(
-            (1, 3, 1024, 1024), 16, 768, torch.bfloat16, False, id="ocr-global"
+            (6, 3, 640, 640),
+            16,
+            768,
+            torch.bfloat16,
+            False,
+            True,
+            None,
+            id="sam-stem-640",
         ),
-        pytest.param((2, 3, 32, 32), 2, 8, torch.float16, False, id="small-fp16"),
-        pytest.param((1, 2, 30, 42), 3, 5, torch.float32, False, id="fp32"),
-        pytest.param((1, 3, 40, 40), 8, 4, torch.bfloat16, True, id="strided-input"),
+        pytest.param(
+            (1, 3, 1024, 1024),
+            16,
+            768,
+            torch.bfloat16,
+            False,
+            True,
+            None,
+            id="ocr-global",
+        ),
+        pytest.param(
+            (2, 3, 32, 32), 2, 8, torch.float16, False, True, None, id="small-fp16"
+        ),
+        pytest.param((1, 2, 30, 42), 3, 5, torch.float32, False, True, None, id="fp32"),
+        pytest.param(
+            (1, 3, 40, 40), 8, 4, torch.bfloat16, True, True, None, id="strided-input"
+        ),
+        pytest.param(
+            (2, 3, 32, 32), 4, 8, torch.float16, False, False, None, id="no-bias-fp16"
+        ),
+        pytest.param(
+            (1, 3, 32, 32),
+            8,
+            16,
+            torch.bfloat16,
+            False,
+            True,
+            torch.float32,
+            id="fp32-weight-cast",
+        ),
     ],
 )
-def test_patch_embed(shape, kernel, out_channels, dtype, noncontiguous):
+def test_patch_embed(
+    shape, kernel, out_channels, dtype, noncontiguous, use_bias, weight_dtype
+):
     from sgl_kernel_npu.operators.multimodal import patch_embed
 
-    x, weight, bias = generate_data(shape, out_channels, kernel, dtype, noncontiguous)
-    x, weight, bias = (t.to("npu") for t in (x, weight, bias))
+    x, weight, bias = generate_data(
+        shape, out_channels, kernel, dtype, noncontiguous, use_bias, weight_dtype
+    )
+    x = x.to("npu")
+    weight = weight.to("npu")
+    bias = bias.to("npu") if bias is not None else None
     args = (x, weight, bias)
     impl, _ = get_test_impls()
     require_test_impl(patch_embed, impl)

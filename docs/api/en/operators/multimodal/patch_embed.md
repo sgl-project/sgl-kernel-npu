@@ -21,24 +21,22 @@ def patch_embed(x, weight, bias=None, *, impl="auto"):
 
 Embed non-overlapping image patches with a convolution stem whose kernel equals its stride and has no padding. The patch matrix is produced by one layout copy and projected with a single matmul; the result is returned in channel-last order, so no separate transpose is needed. Use it for vision-tower stems where the framework convolution would pick a slow path on this device.
 
-## Parameters
+## Parameters and return value
 
 | Parameter | Type | Description and constraints |
 | --- | --- | --- |
 | `x` | Tensor `[N,C,H,W]` | NPU image tensor; FP32, FP16 or BF16. `H` and `W` must be divisible by `K`. Noncontiguous inputs are copied. |
-| `weight` | Tensor `[O,C,K,K]` | Stem weight with square kernel `K`; `C` must match `x`. |
-| `bias` | Tensor `[O]` or None | Optional per-channel bias, cast to the input dtype. |
-| `impl` | str | `auto` (default) or `torch_native`. |
-
-## Return value
+| `weight` | Tensor `[O,C,K,K]` | NPU stem weight on the same device as `x` with square kernel `K`; `C` must match `x`. Cast to `x.dtype` before the matmul. |
+| `bias` | Tensor `[O]` or None, default None | Optional per-channel bias on the same device as `x`, cast to `x.dtype`; None disables bias. |
+| `impl` | str, keyword-only, default `"auto"` | `"auto"` (selects `torch_native`) or `"torch_native"`. |
 
 | Value | Type | Description |
 | --- | --- | --- |
 | `patch_embed` | Tensor `[N,H//K,W//K,O]` | Same dtype and device as `x`, contiguous, patch rows ordered by (channel, kernel row, kernel col). |
 
-## torch_native
+## torch_native backend
 
-Views the image as `[N, C, H//K, K, W//K, K]`, permutes to `[N, H//K, W//K, C, K, K]`, flattens to the patch matrix, and multiplies by the flattened weight with the bias fused via `addmm`.
+Views the image as `[N, C, H//K, K, W//K, K]`, permutes to `[N, H//K, W//K, C, K, K]`, flattens to the patch matrix, and multiplies by the flattened weight (cast to `x.dtype`) with the bias fused via `addmm`.
 
 ## Example
 

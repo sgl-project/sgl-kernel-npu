@@ -50,9 +50,10 @@ def dash_sparse_attn_decode(
 Triton 路径要求每个 KV head 对应一个 query head（MHA）、`head_dim` 为
 `[32, 256]` 内的 2 的幂、`sparse_block_size == 32`、`decode_query_len == 1`，
 且各 head 共享 router 行（`topk_idx.stride(0) == 0`）。它还要求 router 槽位数
-（经过可选的 `real_topk` 截断后）不超过 64；更宽的 router 宽度回退
-`torch_native`，显式 `impl="triton"` 则报错。`torch_native` 支持 GQA，并作为
-超出上述约束形状的回退实现。
+（经过可选的 `real_topk` 截断后）在 `[1, 64]` 内。给定 `real_topk` 时，
+包括 `torch_native` 在内的所有实现都只读取前 `real_topk` 个 router 槽位。
+更宽的 router 宽度回退 `torch_native`，显式 `impl="triton"` 则报错。
+`torch_native` 支持 GQA，并作为超出上述约束形状的回退实现。
 
 ## 参数与返回值
 
@@ -71,7 +72,7 @@ Triton 路径要求每个 KV head 对应一个 query head（MHA）、`head_dim` 
 | `decode_query_len` | int | 每个请求的 query token 数；当前仅支持 `1`。 |
 | `local_blocks` | int，默认 `0` | 本地窗口块数。 |
 | `sparse_block_size` | int，默认 `32` | 每页 token 数 / 稀疏块大小。 |
-| `real_topk` | int 或 None | 可选的 Triton 有效 router 槽位数。 |
+| `real_topk` | int 或 None，默认 None | 可选的所有实现共同生效的有效 router 槽位数（忽略索引 `>= real_topk` 的槽位）；Triton 要求截断后槽位数在 `[1, 64]` 内。 |
 | `impl` | str，仅限关键字，默认 `"auto"` | `auto`、`triton` 或 `torch_native`。 |
 
 算子返回 `None`，结果原地写入 `output`。
@@ -79,9 +80,10 @@ Triton 路径要求每个 KV head 对应一个 query head（MHA）、`head_dim` 
 ## triton 后端
 
 每个 `(request, KV head)` 对应一个 program，使用 Ascend 向量核流式读取选中的
-page，并将本地窗口合并到 online-softmax 累加器。启动 kernel 前会检查源 stride、
-MHA 布局、head 维度、block size、router 共享约束和 router 槽位上限；kernel
-会按 router 槽位数做静态展开。
+page，并将本地窗口合并到 online-softmax 累加器。启动时直接向 kernel 传入各张量
+stride（包括 `v_cache` 和 `seq_lens` 的 stride），并检查 router 行 stride、
+MHA 布局、`v_cache` 与 `k_cache` 形状一致、head 维度、block size、router 共享约束
+和有效槽位上限；kernel 按有效 router 槽位数做静态展开。
 
 ## torch_native 后端
 

@@ -52,10 +52,12 @@ softmax across the selected remote and local keys and written in place into
 The Triton path requires one query head per KV head (MHA), a power-of-two
 `head_dim` in `[32, 256]`, `sparse_block_size == 32`, `decode_query_len == 1`
 and router rows shared across heads (`topk_idx.stride(0) == 0`). It also
-requires at most 64 router slots (after the optional `real_topk` clamp);
-wider router widths fall back to `torch_native` or raise for explicit
-`impl="triton"`. The `torch_native` path supports GQA and is the fallback for
-shapes outside those limits.
+requires an active router slot count in `[1, 64]` after the optional
+`real_topk` clamp. When given, `real_topk` limits all implementations,
+including `torch_native`, to the first `real_topk` router slots. Wider router
+widths fall back to `torch_native` or raise for explicit `impl="triton"`. The
+`torch_native` path supports GQA and is the fallback for shapes outside those
+limits.
 
 ## Parameters and return values
 
@@ -74,7 +76,7 @@ shapes outside those limits.
 | `decode_query_len` | int | Query tokens per request; must be `1`. |
 | `local_blocks` | int, default `0` | Number of local window blocks. |
 | `sparse_block_size` | int, default `32` | Tokens per KV page / sparse block. |
-| `real_topk` | int or None | Optional number of active router slots for Triton. |
+| `real_topk` | int or None, default None | Optional number of active router slots read by all implementations (slots `>= real_topk` are ignored); Triton requires the active count in `[1, 64]`. |
 | `impl` | str, keyword-only, default `"auto"` | `auto`, `triton` or `torch_native`. |
 
 The operator returns `None` and writes `output`.
@@ -83,9 +85,11 @@ The operator returns `None` and writes `output`.
 
 One program per `(request, KV head)` streams the selected pages with Ascend
 vector cores and folds the local window into the online-softmax accumulator.
-The Triton launch checks the source strides, MHA layout, head dimension, block
-size, router sharing and the router-slot limit before starting the kernel; the
-kernel statically unrolls one iteration per router slot.
+The Triton launch passes tensor strides directly (including `v_cache` and
+`seq_lens` strides) and checks router row strides, MHA layout, `v_cache` shape
+match with `k_cache`, head dimension, block size, router sharing and the active
+slot limit before starting the kernel; the kernel statically unrolls one
+iteration per active router slot.
 
 ## torch_native backend
 

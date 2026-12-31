@@ -10,9 +10,10 @@ The M passes are serial and a row is only BLOCK lanes wide, so one row per
 program leaves the vector cores under-filled: rows are tiled ROWS to a program,
 which is the same work at 1/ROWS of the waves.
 
-Coverage: the decode scan only (no windowed or relative score columns), a row
-width no larger than the packed top-M buffer, and one block score per column.
-Anything else keeps the torch path.
+Coverage: the decode scan only (no windowed or relative score columns). A row
+scans n = min(block_w, scores.shape[1]) columns (must satisfy n <= W,
+1 <= M <= n, M a power of two no larger than 64, and next_power_of_2(n) <= 4096
+so register tiles fit UB). Anything else keeps the torch path.
 """
 
 from __future__ import annotations
@@ -28,17 +29,18 @@ def _dash_route_tail_npu_kernel(
     oi_ptr,
     ob_ptr,
     n_rows,
+    out_wi,
+    out_wb,
     stride_sc,
     stride_img,
     stride_oi,
     stride_ob,
-    W,
+    N,
     idx_scale,
     floor,
     inv_sigma,
     K,
     score_neg,
-    entmax_neg,
     HAS_IMG: tl.constexpr,
     M: tl.constexpr,
     BLOCK: tl.constexpr,
@@ -47,7 +49,7 @@ def _dash_route_tail_npu_kernel(
     row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
     offs = tl.arange(0, BLOCK)
     live = row < n_rows
-    in_w = (offs[None, :] < W) & live[:, None]
+    in_w = (offs[None, :] < N) & live[:, None]
     s = tl.load(
         sc_ptr + row[:, None] * stride_sc + offs[None, :], mask=in_w, other=score_neg
     )
@@ -61,15 +63,20 @@ def _dash_route_tail_npu_kernel(
         # unmasked candidates, matching the torch route.
         any_img = tl.sum(cand_img.to(tl.int32), axis=1) > 0
         cand = tl.where(any_img[:, None], cand_img, cand)
-    x = tl.where(cand, s, entmax_neg)
+    # Non-candidates must never compete with real scores during top-M selection;
+    # a finite sentinel can tie with a real score at the score clamp boundary.
+    x = tl.where(cand, s * idx_scale, -float("inf"))
+    finite = (x == x) & (x > -float("inf")) & (x < float("inf"))
+    cand = cand & finite
+    x = tl.where(finite, x, -float("inf"))
 
     # Top-M by repeated argmax; M is 16, so the scans stay vector-sized and the
     # selection needs no sort.
     mo = tl.arange(0, M)
-    xv = tl.full((ROWS, M), entmax_neg, tl.float32)
+    xv = tl.full((ROWS, M), -float("inf"), tl.float32)
     xi = tl.full((ROWS, M), -1, tl.int32)
-    # Candidacy is tracked separately: a real score clamped to the same value
-    # as the sentinel must still count as a candidate.
+    # Candidacy is tracked separately; selected padding slots are neutralized
+    # before entmax so they cannot affect the threshold.
     candv = tl.zeros((ROWS, M), tl.int32)
     for k in tl.static_range(M):
         m = tl.max(x, axis=1)
@@ -81,12 +88,18 @@ def _dash_route_tail_npu_kernel(
         xv = tl.where(sel, m[:, None], xv)
         xi = tl.where(sel, idx[:, None], xi)
         candv = tl.where(sel, is_cand[:, None], candv)
-        x = tl.where(offs[None, :] == idx[:, None], entmax_neg, x)
+        x = tl.where(offs[None, :] == idx[:, None], -float("inf"), x)
         # Clear the chosen column so an exhausted row's repeated argmax over
         # sentinel ties (column 0) cannot keep it as a duplicate candidate.
         cand = cand & (offs[None, :] != idx[:, None])
 
-    xs = xv * idx_scale
+    # Put padding slots below every selected candidate and outside the entmax
+    # support (the 1.5-entmax threshold is always at least max - 1 in y-space,
+    # and this is a 4-point margin in score space).
+    min_scaled = tl.min(tl.where(candv > 0, xv, float("inf")), axis=1)
+    any_cand = tl.sum(candv, axis=1) > 0
+    dummy = tl.where(any_cand, min_scaled - 4.0, 0.0)
+    xs = tl.where(candv > 0, xv, dummy[:, None])
     y = (xs - tl.max(xs, axis=1)[:, None]) * 0.5
     rho = (mo + 1).to(tl.float32)[None, :]
     cs = tl.cumsum(y, axis=1)
@@ -115,6 +128,27 @@ def _dash_route_tail_npu_kernel(
     )
     tl.store(ob_ptr + row[:, None] * stride_ob + mo[None, :], bias, mask=store_mask)
 
+    # Clear any columns beyond M up to the caller's buffer width so wider
+    # scratch buffers carry the same -1 / 0 padding as torch_native.
+    pad_i = tl.full((ROWS, BLOCK), -1, tl.int32)
+    pad_b = tl.zeros((ROWS, BLOCK), tl.float32)
+    for start in range(M, out_wi, BLOCK):
+        cols_o = start + offs[None, :]
+        msk = live[:, None] & (cols_o < out_wi)
+        tl.store(
+            oi_ptr + row[:, None] * stride_oi + cols_o,
+            pad_i,
+            mask=msk,
+        )
+    for start in range(M, out_wb, BLOCK):
+        cols_b = start + offs[None, :]
+        msk = live[:, None] & (cols_b < out_wb)
+        tl.store(
+            ob_ptr + row[:, None] * stride_ob + cols_b,
+            pad_b,
+            mask=msk,
+        )
+
 
 def launch_entmax_npu(
     *,
@@ -133,12 +167,30 @@ def launch_entmax_npu(
     block_w: int,
 ) -> bool:
     """Launch the fused router tail; False when the shape needs the torch path."""
+    if rows <= 0:
+        return True
+    if scores.ndim != 2 or out_idx.ndim != 2 or out_bias.ndim != 2:
+        return False
+    if has_img and (img is None or img.ndim != 2):
+        return False
     n = min(int(block_w), int(scores.shape[1]))
-    if n > W or n > scores.shape[1]:
+    if n <= 0 or n > W or n > scores.shape[1]:
+        return False
+    if (
+        scores.shape[0] < rows
+        or out_idx.shape[0] < rows
+        or out_bias.shape[0] < rows
+        or out_idx.shape[1] < M
+        or out_bias.shape[1] < M
+    ):
         return False
     if scores.stride(-1) != 1 or out_idx.stride(-1) != 1 or out_bias.stride(-1) != 1:
         return False
-    if has_img and (img is None or img.shape[1] < n or img.stride(-1) != 1):
+    if has_img and (img.shape[1] < n or img.stride(-1) != 1 or img.shape[0] < rows):
+        return False
+    # tl.arange(0, M) and the (ROWS, M) tiles require a power-of-two width;
+    # keep the statically unrolled top-M pass within a conservative 64 slots.
+    if M < 1 or (M & (M - 1)) != 0 or M > 64:
         return False
     # The kernel writes the full M columns; a narrower row falls back to the
     # torch path so both paths emit the same -1 padding.
@@ -161,17 +213,18 @@ def launch_entmax_npu(
         out_idx,
         out_bias,
         rows,
+        out_idx.shape[1],
+        out_bias.shape[1],
         scores.stride(0),
         img.stride(0) if has_img else 0,
         out_idx.stride(0),
         out_bias.stride(0),
-        int(W),
+        int(n),
         float(idx_scale),
         float(prior_floor),
         1.0 / float(sigma),
         max(1, min(int(budget), M, n)),
         -1.0e9,
-        -1.0e4,
         HAS_IMG=bool(has_img),
         M=int(M),
         BLOCK=blk,

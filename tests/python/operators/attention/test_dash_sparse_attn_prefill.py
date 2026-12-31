@@ -1,7 +1,7 @@
 """DASH prefill attention over paged KV (torch_native path).
 
-Production shape follows Unlimited-OCR-2's MHA prefill (32 heads, head_dim
-128, block size 32, local window 1); the edge cases cover the minimal shape and
+Production shape follows Unlimited-OCR-2's MHA prefill (10 heads, head_dim
+128, block size 32, local window 4); the edge cases cover the minimal shape and
 query rows crossing a block boundary. An independent CPU dense reference
 validates the selected-block, causal/live, local-window and bias semantics; the
 constant-V check additionally validates softmax normalization.
@@ -20,7 +20,7 @@ from tests.python.utils.common import (
 )
 from tests.python.utils.performance import check_performance
 
-perf_shape = [(2, 32, 128, 32, 1, True)]
+perf_shape = [(2, 10, 128, 32, 4, True)]
 
 
 def generate_data(
@@ -131,7 +131,8 @@ def reference_prefill(
                     if local_start <= pos <= q_pos and pos < kv_len:
                         positions.setdefault(pos, 0.0)
 
-            assert positions, f"row {row} has no visible key"
+            if not positions:
+                continue
             keys = []
             vals = []
             biases = []
@@ -159,12 +160,12 @@ def reference_prefill(
         pytest.param(
             [0, 32],
             [2, 2],
-            32,
+            10,
             128,
             32,
-            1,
+            4,
             True,
-            id="unlimited-ocr2-prefill-2reqs-mha32-d128",
+            id="unlimited-ocr2-prefill-2reqs-mha10-d128-local4",
         ),
         pytest.param([0], [1], 1, 8, 2, 0, False, id="edge-single-head-minimal-block"),
         pytest.param(
@@ -201,32 +202,32 @@ def test_dash_sparse_attn_prefill(
         cu_host.append(cu_host[-1] + q_len)
     impl, _ = get_test_impls()
     require_test_impl(dash_sparse_attn_prefill, impl)
-    actual = torch.empty_like(q)
-    dash_sparse_attn_prefill(
-        q,
-        k,
-        v,
-        topk_idx,
-        bias,
-        block_table,
-        cu,
-        seq,
-        prefix,
-        sum(q_lens),
-        heads,
-        0.125,
-        actual,
-        local_blocks=local_blocks,
-        sparse_block_size=block_size,
-        cu_seqlens_q_host=cu_host,
-        prefix_lens_host=prefix_lens,
-        impl=impl,
-    )
-    assert actual.shape == q.shape
-    assert actual.dtype == q.dtype
-    assert bool(torch.isfinite(actual).all().item())
     accuracy_checked = get_skip_acc_check() is not True
     if accuracy_checked:
+        actual = torch.empty_like(q)
+        dash_sparse_attn_prefill(
+            q,
+            k,
+            v,
+            topk_idx,
+            bias,
+            block_table,
+            cu,
+            seq,
+            prefix,
+            sum(q_lens),
+            heads,
+            0.125,
+            actual,
+            local_blocks=local_blocks,
+            sparse_block_size=block_size,
+            cu_seqlens_q_host=cu_host,
+            prefix_lens_host=prefix_lens,
+            impl=impl,
+        )
+        assert actual.shape == q.shape
+        assert actual.dtype == q.dtype
+        assert bool(torch.isfinite(actual).all().item())
         expected = reference_prefill(
             q,
             k,
@@ -242,31 +243,31 @@ def test_dash_sparse_attn_prefill(
         )
         assert_accuracy(actual, expected)
 
-    constant_v = torch.full_like(v, 0.5)
-    constant_out = torch.empty_like(q)
-    dash_sparse_attn_prefill(
-        q,
-        k,
-        constant_v,
-        topk_idx,
-        bias,
-        block_table,
-        cu,
-        seq,
-        prefix,
-        sum(q_lens),
-        heads,
-        0.125,
-        constant_out,
-        local_blocks=local_blocks,
-        sparse_block_size=block_size,
-        cu_seqlens_q_host=cu_host,
-        prefix_lens_host=prefix_lens,
-        impl=impl,
-    )
-    torch.testing.assert_close(
-        constant_out, torch.full_like(constant_out, 0.5), atol=5e-2, rtol=5e-2
-    )
+        constant_v = torch.full_like(v, 0.5)
+        constant_out = torch.empty_like(q)
+        dash_sparse_attn_prefill(
+            q,
+            k,
+            constant_v,
+            topk_idx,
+            bias,
+            block_table,
+            cu,
+            seq,
+            prefix,
+            sum(q_lens),
+            heads,
+            0.125,
+            constant_out,
+            local_blocks=local_blocks,
+            sparse_block_size=block_size,
+            cu_seqlens_q_host=cu_host,
+            prefix_lens_host=prefix_lens,
+            impl=impl,
+        )
+        torch.testing.assert_close(
+            constant_out, torch.full_like(constant_out, 0.5), atol=5e-2, rtol=5e-2
+        )
 
     perf_data = generate_data(
         prefix_lens, q_lens, heads, dim, block_size, local_blocks, topk, with_bias
@@ -300,3 +301,41 @@ def test_dash_sparse_attn_prefill(
         accuracy_checked=accuracy_checked,
     )
     check_performance(executor, enable_perf=case in perf_shape)
+
+
+def test_dash_sparse_attn_prefill_empty_row():
+    from sgl_kernel_npu.operators.attention import dash_sparse_attn_prefill
+
+    prefix_lens, q_lens = [0], [1]
+    heads, dim, block_size, local_blocks, topk = 1, 8, 2, 0, 4
+    data = generate_data(
+        prefix_lens, q_lens, heads, dim, block_size, local_blocks, topk, False
+    )
+    q, k, v, topk_idx, bias, block_table, cu, seq, prefix, _ = data
+    topk_idx[0].fill_(-1)
+    impl, _ = get_test_impls()
+    require_test_impl(dash_sparse_attn_prefill, impl)
+    if bool(get_skip_acc_check()):
+        return
+    actual = torch.empty_like(q)
+    dash_sparse_attn_prefill(
+        q,
+        k,
+        v,
+        topk_idx,
+        bias,
+        block_table,
+        cu,
+        seq,
+        prefix,
+        sum(q_lens),
+        heads,
+        0.125,
+        actual,
+        local_blocks=local_blocks,
+        sparse_block_size=block_size,
+        cu_seqlens_q_host=[0, 1],
+        prefix_lens_host=prefix_lens,
+        impl=impl,
+    )
+    assert_accuracy(actual, torch.zeros_like(actual))

@@ -53,6 +53,8 @@ def dash_sparse_attn_prefill(
 所有被选中的 key 一起做 softmax 归一化后与分页 value 相乘，结果原地写入
 `output`。当前 NPU 实现仅支持 MHA（`num_heads == num_kv_heads`），并读取各头共享
 的 router 行。
+若某条 query 行没有任何可见 key（例如远端槽位全为 `-1` padding 且
+`local_blocks == 0`），该输出行写为零。
 
 ## 参数与返回值
 

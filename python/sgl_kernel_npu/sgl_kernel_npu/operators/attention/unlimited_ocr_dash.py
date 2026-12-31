@@ -199,7 +199,6 @@ def _decode_triton(**kwargs):
 
 @register_impl(_DECODE, "torch_native")
 def _decode_torch(**kwargs):
-    kwargs.pop("real_topk", None)
     return _get_decode_torch_fn()(**kwargs)
 
 
@@ -248,8 +247,11 @@ def _entmax_triton(
         rel=rel,
     ):
         raise ValueError(
-            "Unlimited-OCR-2 DASH NPU entmax only supports the full-width "
-            "window-free route"
+            "Unlimited-OCR-2 DASH triton entmax requires has_win=False, "
+            "rel=False, n = min(block_w, scores.shape[1]) <= W, "
+            "1 <= M <= n with M a power of two no larger than 64, "
+            "next_power_of_2(n) <= 4096, unit last-dim input strides, and "
+            "output buffers with shape [>=rows, >=M]"
         )
     return None
 
@@ -291,7 +293,8 @@ def dash_sparse_attn_prefill(
 
     Each query attends to the remote logical blocks in ``topk_idx`` (with
     optional per-slot ``blk_bias``) and to its local window blocks without
-    bias. ``auto`` selects ``torch_native``.
+    bias. ``auto`` selects ``torch_native``. A query row with no visible key
+    is written as zeros.
 
     Args:
         q: ``[total_q, num_heads, head_dim]`` FP16/BF16 query (MHA).
@@ -389,7 +392,10 @@ def dash_sparse_attn_decode(
         decode_query_len: Query tokens per request; only ``1`` is supported.
         local_blocks: Number of local window blocks.
         sparse_block_size: Tokens per KV page / sparse block.
-        real_topk: Optional number of active router slots for Triton.
+        real_topk: Optional number of active router slots; slots at index
+            ``>= real_topk`` are ignored by all implementations. Triton requires
+            the resulting active slot count to be in ``[1, 64]``. None uses all
+            slots. Defaults to None.
         impl: Keyword-only ``"auto"``, ``"triton"`` or ``"torch_native"``;
             ``auto`` prefers Triton and falls back to ``torch_native``.
     """
@@ -439,10 +445,16 @@ def dash_route_entmax(
     the hard top-k selection. The training forward instead solves 1.5-entmax over
     all candidate blocks before applying top-k.
 
-    ``auto`` uses the NPU Triton tail for the full-width window-free route when
-    ``M <= min(block_w, scores.shape[1])`` and otherwise ``torch_native``;
-    requesting ``impl="triton"`` rejects unsupported shapes. Outputs are
-    written in place with ``-1`` / ``0`` padding.
+    ``auto`` uses the NPU Triton tail for the window-free, non-relative route
+    when ``M`` is a power of two no larger than 64,
+    ``1 <= M <= min(block_w, scores.shape[1])``,
+    ``min(block_w, scores.shape[1]) <= W``,
+    ``next_power_of_2(min(block_w, scores.shape[1])) <= 4096``, and the last-dim
+    strides of ``scores``, ``out_idx``, ``out_bias`` (and ``img`` when
+    ``has_img``) are 1; otherwise it uses ``torch_native``. Requesting
+    ``impl="triton"`` raises when any of those constraints is not met. Outputs
+    are written in place with ``-1`` / ``0`` padding in every unused slot,
+    including columns beyond ``M`` up to the output buffer width.
 
     Args:
         rows: Number of query rows to process.
@@ -453,16 +465,19 @@ def dash_route_entmax(
             back to all remote candidates per row.
         base: ``[>=rows]`` INT32/INT64 base column per row for windowed mode
             (unused when ``has_win`` is false).
-        out_idx: ``[>=rows, >=M]`` INT32 destination written in place.
-        out_bias: ``[>=rows, >=M]`` FP32 destination written in place.
+        out_idx: ``[>=rows, >=M]`` INT32 destination written in place; every
+            unused entry (including columns ``>= M``) is set to ``-1``.
+        out_bias: ``[>=rows, >=M]`` FP32 destination written in place; every
+            unused entry (including columns ``>= M``) is set to ``0``.
         W: Logical block width.
-        idx_scale: Scale applied to scores before entmax.
+        idx_scale: Scale applied to candidate scores before selection and entmax.
         prior_floor: Lower bound for the entmax prior in the log.
         sigma: Positive denominator for the centered log-prior bias.
         budget: Hard top-k budget applied to the top-M candidates (clamped by
             ``M`` and the row width).
-        M: Number of top-M entmax candidates and output slots; Triton requires
-            ``M <= min(block_w, W)``.
+        M: Number of top-M entmax candidates and output slots (integer >= 1;
+            Triton requires a power of two no larger than 64 and
+            ``1 <= M <= min(block_w, scores.shape[1])``).
         block_w: Row width used by the Triton kernel, usually
             ``next_power_of_2(W)``.
         has_win: Windowed score mode (``torch_native`` only).

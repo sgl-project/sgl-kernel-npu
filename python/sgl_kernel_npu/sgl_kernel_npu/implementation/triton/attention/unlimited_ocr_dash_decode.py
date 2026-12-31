@@ -35,10 +35,15 @@ def _dash_dec_npu_kernel(
     stride_kn,
     stride_kh,
     stride_kd,
+    stride_vp,
+    stride_vn,
+    stride_vh,
+    stride_vd,
     stride_on,
     stride_oh,
     stride_od,
     stride_bt,
+    stride_s,
     stride_tt,
     stride_btk,
     stride_bn,
@@ -51,7 +56,7 @@ def _dash_dec_npu_kernel(
 ):
     row = tl.program_id(0)
     head = tl.program_id(1)
-    seq_len = tl.load(seq_ptr + row)
+    seq_len = tl.load(seq_ptr + row * stride_s)
     q_pos = seq_len - 1
     local_start = tl.maximum(0, q_pos - LB * BK + 1)
     od = tl.arange(0, D)
@@ -92,10 +97,10 @@ def _dash_dec_npu_kernel(
         alpha = tl.exp(m_i - m_new)
         v = tl.load(
             v_ptr
-            + page * stride_kp
-            + ok[:, None] * stride_kn
-            + head * stride_kh
-            + od[None, :] * stride_kd,
+            + page * stride_vp
+            + ok[:, None] * stride_vn
+            + head * stride_vh
+            + od[None, :] * stride_vd,
             mask=mask[:, None],
             other=0.0,
         ).to(tl.float32)
@@ -127,10 +132,10 @@ def _dash_dec_npu_kernel(
         alpha = tl.exp(m_i - m_new)
         v = tl.load(
             v_ptr
-            + page * stride_kp
-            + ok[:, None] * stride_kn
-            + head * stride_kh
-            + od[None, :] * stride_kd,
+            + page * stride_vp
+            + ok[:, None] * stride_vn
+            + head * stride_vh
+            + od[None, :] * stride_vd,
             mask=mask[:, None],
             other=0.0,
         ).to(tl.float32)
@@ -163,7 +168,11 @@ def dash_sparse_attn_decode_npu(
     real_topk: int | None = None,
 ) -> bool:
     """Launch the vector-core decode attend; False when the shape is unsupported."""
-    if decode_query_len != 1 or topk_idx.stride(0) != 0:
+    if decode_query_len != 1 or topk_idx.ndim != 3 or topk_idx.stride(0) != 0:
+        return False
+    if seq_lens.ndim != 1 or k_cache.ndim != 4 or v_cache.ndim != 4:
+        return False
+    if v_cache.shape != k_cache.shape:
         return False
     total_q, num_heads, head_dim = q.shape
     if num_heads != num_kv_heads:
@@ -181,11 +190,11 @@ def dash_sparse_attn_decode_npu(
 
     n_slots = topk_idx.shape[-1]
     if real_topk is not None:
-        n_slots = min(n_slots, int(real_topk))
+        n_slots = max(0, min(n_slots, int(real_topk)))
     # The kernel unrolls one static_range iteration per router slot. On
     # A3/CANN 9.2.0, 64 slots compiles/runs; 128 slots exceeds the practical
     # compile budget, so reject before launch and let auto use torch_native.
-    if n_slots > 64:
+    if n_slots < 1 or n_slots > 64:
         return False
     has_bias = blk_bias is not None
     bias = blk_bias if has_bias else topk_idx
@@ -207,10 +216,15 @@ def dash_sparse_attn_decode_npu(
         k_cache.stride(1),
         k_cache.stride(2),
         k_cache.stride(3),
+        v_cache.stride(0),
+        v_cache.stride(1),
+        v_cache.stride(2),
+        v_cache.stride(3),
         output.stride(0),
         output.stride(1),
         output.stride(2),
         block_table.stride(0),
+        seq_lens.stride(0),
         topk_idx.stride(1),
         topk_idx.stride(2),
         bias.stride(1),
