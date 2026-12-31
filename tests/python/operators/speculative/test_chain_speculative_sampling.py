@@ -7,6 +7,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from tests.python.operators.speculative.speculative_utils import make_sparse_tail_case
 from tests.python.utils.accuracy import assert_accuracy
 from tests.python.utils.common import (
     get_skip_acc_check,
@@ -480,3 +481,22 @@ def test_chain_speculative_sampling_block_invalid_bonus_q():
         results[impl] = {name: value.cpu() for name, value in outputs.items()}
     for name, value in results["triton"].items():
         assert value.tolist() == results["torch_native"][name].tolist(), name
+
+
+@pytest.mark.extra_checks
+@pytest.mark.parametrize("block_verification", [False, True])
+def test_chain_sparse_tail(block_verification):
+    from sgl_kernel_npu.operators.speculative import chain_speculative_sampling
+
+    require_test_impl(chain_speculative_sampling, "triton")
+    inputs, expected = make_sparse_tail_case()
+    draft = torch.zeros_like(inputs["target_probs"][:, :1])
+    draft[:, 0, 1] = 1.0
+    chain_speculative_sampling(
+        **inputs,
+        draft_probs=draft,
+        block_verification=block_verification,
+        impl="triton",
+    )
+    assert inputs["accept_token_num"].cpu().eq(0).all()
+    assert inputs["predicts"][::2].cpu().eq(expected).all()
