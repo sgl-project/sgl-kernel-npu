@@ -12,8 +12,8 @@
 ```python
 from sgl_kernel_npu.operators.rope import split_qkv_rope
 
-def split_qkv_rope(projection, cos, sin, *, out, impl="auto"):
-    ...
+
+def split_qkv_rope(projection, cos, sin, *, out, head_first=False, impl="auto"): ...
 ```
 
 `auto` selects `triton`.
@@ -30,7 +30,8 @@ Use contiguous tensors on the same NPU. Dimensions must be positive and the inpu
 | --- | --- | --- |
 | `projection` | BF16 Tensor `[T,P*H*D]` | P = 2 (KV) or 3 (QKV). H heads of size D ≥ 4. H*D must be a power of two ≤ 1024. |
 | `cos, sin` | FP32 Tensor `[T,D/2]` or `[T,D]` | Same shape. Use the first D/2 columns of both tables. |
-| `out` | tuple of P BF16 Tensors `[T,H,D]` | Preallocated buffers in projection order. |
+| `out` | tuple of P BF16 Tensors `[T,H,D]` or `[H,T,D]` | Preallocated buffers in projection order. |
+| `head_first` | bool | Defaults to `False`. Set `True` to write contiguous `[H,T,D]` buffers, one sequence per head. Projection and rotary table layouts stay unchanged. |
 | `impl` | str | Default `auto`. Also accepts `triton` and `torch_native`. |
 
 ## Return value
@@ -56,7 +57,12 @@ from sgl_kernel_npu.operators.rope import split_qkv_rope
 
 projection = torch.randn(32, 3072, device="npu", dtype=torch.bfloat16)
 angle = torch.randn(32, 32, device="npu", dtype=torch.float32)
+cos, sin = angle.cos(), angle.sin()
 out = tuple(projection.new_empty(32, 16, 64) for _ in range(3))
-q, k, v = split_qkv_rope(projection, angle.cos(), angle.sin(), out=out, impl="triton")
-assert v.shape == (32, 16, 64)
+q, k, v = split_qkv_rope(projection, cos, sin, out=out)
+
+by_head = tuple(projection.new_empty(16, 32, 64) for _ in range(3))
+split_qkv_rope(projection, cos, sin, out=by_head, head_first=True)
+for actual, token_first in zip(by_head, (q, k, v)):
+    torch.testing.assert_close(actual, token_first.transpose(0, 1), atol=0, rtol=0)
 ```

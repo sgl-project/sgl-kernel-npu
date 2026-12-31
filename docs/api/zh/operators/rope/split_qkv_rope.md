@@ -12,8 +12,8 @@
 ```python
 from sgl_kernel_npu.operators.rope import split_qkv_rope
 
-def split_qkv_rope(projection, cos, sin, *, out, impl="auto"):
-    ...
+
+def split_qkv_rope(projection, cos, sin, *, out, head_first=False, impl="auto"): ...
 ```
 
 `auto` 选择 `triton`。
@@ -30,7 +30,8 @@ def split_qkv_rope(projection, cos, sin, *, out, impl="auto"):
 | --- | --- | --- |
 | `projection` | BF16 Tensor `[T,P*H*D]` | P 为 2（KV）或 3（QKV），H 为头数，头维度 D ≥ 4。H*D 必须是 2 的幂且不超过 1024。 |
 | `cos, sin` | FP32 Tensor `[T,D/2]` or `[T,D]` | 两张表形状相同，仅读取各自的前 D/2 列。 |
-| `out` | tuple of P BF16 Tensors `[T,H,D]` | 按投影顺序预分配各输出张量。 |
+| `out` | P 个 BF16 张量，形状为 `[T,H,D]` 或 `[H,T,D]` | 按投影顺序预分配各输出张量。 |
+| `head_first` | bool | 默认按 token 排列。设为 `True` 时，按注意力头排列并写入连续的 `[H,T,D]` 缓冲区。投影和旋转表的布局保持不变。 |
 | `impl` | str | 默认 `auto`，也可选择 `triton` 或 `torch_native`。 |
 
 ## 返回值
@@ -56,7 +57,12 @@ from sgl_kernel_npu.operators.rope import split_qkv_rope
 
 projection = torch.randn(32, 3072, device="npu", dtype=torch.bfloat16)
 angle = torch.randn(32, 32, device="npu", dtype=torch.float32)
+cos, sin = angle.cos(), angle.sin()
 out = tuple(projection.new_empty(32, 16, 64) for _ in range(3))
-q, k, v = split_qkv_rope(projection, angle.cos(), angle.sin(), out=out, impl="triton")
-assert v.shape == (32, 16, 64)
+q, k, v = split_qkv_rope(projection, cos, sin, out=out)
+
+by_head = tuple(projection.new_empty(16, 32, 64) for _ in range(3))
+split_qkv_rope(projection, cos, sin, out=by_head, head_first=True)
+for actual, token_first in zip(by_head, (q, k, v)):
+    torch.testing.assert_close(actual, token_first.transpose(0, 1), atol=0, rtol=0)
 ```
