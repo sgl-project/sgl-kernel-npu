@@ -196,3 +196,51 @@ def test_chunk_gated_delta_rule_npu(
     for name, original in saved.items():
         torch.testing.assert_close(data[name], original, atol=0, rtol=0)
     check_performance(executor, enable_perf=fixed_length == 2048)
+
+
+@pytest.mark.parametrize("keep_matrix", [True, False])
+def test_wy_tensor_lifetime(monkeypatch, keep_matrix):
+    """Check the Python orchestration without launching any device kernels."""
+    import contextlib
+    import importlib
+    import weakref
+
+    op = importlib.import_module(
+        "sgl_kernel_npu.operators.attention.gdn.chunk_gated_delta_rule_npu"
+    )
+    refs = {}
+
+    def recompute(*, A, k, v, **kwargs):
+        w, u = torch.empty_like(k), torch.empty_like(v)
+        refs.update(A=weakref.ref(A), w=weakref.ref(w), u=weakref.ref(u))
+        return w, u
+
+    def update(*, w, u, **kwargs):
+        assert (refs["A"]() is not None) == keep_matrix
+        assert refs["w"]() is w and refs["u"]() is u
+        return torch.empty(1), torch.empty_like(u), None
+
+    def output(*, v, **kwargs):
+        assert refs["w"]() is None and refs["u"]() is None
+        return v
+
+    monkeypatch.setattr(op, "chunk_local_cumsum", lambda g, **kw: g)
+    monkeypatch.setattr(op, "chunk_scaled_dot_kkt_fwd", lambda **kw: torch.empty(1))
+    monkeypatch.setattr(op, "solve_tril", lambda **kw: torch.empty(1))
+    monkeypatch.setattr(op, "recompute_w_u_fwd", recompute)
+    monkeypatch.setattr(op, "chunk_gated_delta_rule_fwd_h", update)
+    monkeypatch.setattr(op, "chunk_fwd_o", output)
+
+    q = torch.ones(1, 8, 1, 16, dtype=torch.bfloat16)
+    g = torch.zeros(1, 8, 1)
+    if keep_matrix:
+        result = op.chunk_gated_delta_rule_fwd(q, q, q, g, g, 1.0, None, False)
+        assert result[2] is refs["A"]()
+    else:
+        monkeypatch.setattr(
+            op, "custom_device_ctx", lambda index: contextlib.nullcontext()
+        )
+        o, final, h = op._run_chunk_gated_delta_rule_npu(
+            q, q, q, g, g, output_final_state=False
+        )
+        assert o.shape == q.shape and final is None and h is not None
