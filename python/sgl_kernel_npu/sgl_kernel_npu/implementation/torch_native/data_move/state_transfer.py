@@ -1,4 +1,5 @@
-"""PyTorch references adapted from SGLang's MambaPoolHost (Apache-2.0).
+# SPDX-License-Identifier: MIT
+"""PyTorch references adapted from SGLang's MambaPoolHost.
 
 Source: sgl-project/sglang@6b13469f91d6ce72d64c1760f37475626926c077,
 python/sglang/srt/mem_cache/pool_host/mamba.py:

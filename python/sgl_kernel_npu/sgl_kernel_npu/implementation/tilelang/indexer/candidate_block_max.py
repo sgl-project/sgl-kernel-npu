@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Block maximum for C1 dense scores.
 
 The BF16 group reduction follows DeepInfer's Ascend candidate_blocks.py.

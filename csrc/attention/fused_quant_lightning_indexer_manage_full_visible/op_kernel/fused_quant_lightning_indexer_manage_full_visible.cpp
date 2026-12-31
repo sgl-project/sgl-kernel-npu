@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 #include "kernel_operator.h"
 #if (__CCE_AICORE__ == 310)
 #include "arch35/fused_quant_lightning_indexer_manage_impl.h"

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Mapped INT8/FP8 engram lookup with packed E8M0 scales.
 
 Gathers dequantized engram rows through per-owner base addresses: the table
@@ -15,7 +16,7 @@ the ids device (the mapped-host contract, Triton only), or the uint8 table
 storage ``[num_owners, rows_per_owner, entry_bytes]`` (both implementations;
 converted to addresses here).
 
-Source: ``sglang.kernels.ops.embeddings.engram_mapped_gather`` (Apache License 2.0).
+Source: ``sglang.kernels.ops.embeddings.engram_mapped_gather``.
 """
 
 import torch

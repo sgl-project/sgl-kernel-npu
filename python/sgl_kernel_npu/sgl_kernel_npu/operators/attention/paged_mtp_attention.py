@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Public device-length paged attention for fixed-width DSpark draft blocks."""
 
 import math

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """TileLang Ascend 950 (arch35 / dav-3510) fused DiT kernels for MiniMax-H3 MXFP8.
 
 This module defines the DaVinci v5 (``arch35``) TileLang kernels exposed through

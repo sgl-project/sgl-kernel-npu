@@ -53,7 +53,7 @@ CANN 调用后裁掉新增输出行，再用原始 positions 和 query ends 调�
 ## triton 后端
 
 一次 launch 完成拷贝和准备，非连续输入先转为连续布局。
-Kernel 沿用 vllm-ascend 实现并保留原许可声明。
+Kernel 沿用 vllm-ascend 实现；版权声明见源文件头。
 
 ## torch_native 后端
 

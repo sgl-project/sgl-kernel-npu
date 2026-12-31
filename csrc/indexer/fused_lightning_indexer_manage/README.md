@@ -85,7 +85,6 @@ add full-visible causal score masking, rewritten-resident refresh, and bounded
 eviction with explicit vector-tail padding. See the [original device sources](https://github.com/vllm-project/vllm-ascend/tree/3326f350c0de30a5170b86ecfce851322e3216e6/csrc/attention/fused_lightning_indexer_manage/op_kernel)
 for the imported paths and Git history.
 The new host path replaces the aclnn adapter,
-generated operator package, and generated tiling registration. The imported files retain their copyright notices. See the
-[upstream Apache-2.0 license](https://github.com/vllm-project/vllm-ascend/blob/3326f350c0de30a5170b86ecfce851322e3216e6/LICENSE)
-and the [CANN Open Software License Agreement 2.0](https://github.com/hicann/ops-transformer/blob/91de0d9959ab57be7fcbef8b0592d16c242c5955/LICENSE)
-named in the Lightning Indexer headers.
+generated operator package, and generated tiling registration. The imported files retain their copyright notices and
+are distributed under the repository MIT License, except where a header names the
+[CANN Open Software License Agreement 2.0](https://github.com/hicann/ops-transformer/blob/91de0d9959ab57be7fcbef8b0592d16c242c5955/LICENSE).

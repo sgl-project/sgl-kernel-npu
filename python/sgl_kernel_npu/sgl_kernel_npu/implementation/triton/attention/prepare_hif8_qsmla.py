@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Prepare the TND length inputs consumed by HiF8 QuantSparseFlashMlaMetadata."""
 
 import triton

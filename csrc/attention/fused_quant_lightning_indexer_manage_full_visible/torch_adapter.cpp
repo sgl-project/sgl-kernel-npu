@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 #include <algorithm>
 #include <limits>
 #include "op_kernel/arch35/lim_payload_layout.h"

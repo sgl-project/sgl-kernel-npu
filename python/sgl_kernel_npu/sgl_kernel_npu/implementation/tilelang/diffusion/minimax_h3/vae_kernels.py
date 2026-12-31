@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """TileLang Ascend 950 (arch35 / dav-3510) fused VAE kernels for MiniMax-H3.
 
 Provides three fused kernel families targeting DaVinci v5 (``arch35``):

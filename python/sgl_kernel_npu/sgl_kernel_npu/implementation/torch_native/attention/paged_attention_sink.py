@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Independent PyTorch reference for paged attention with sink logits.
 
 The kernels under test are never called. Each request gathers its K/V pages

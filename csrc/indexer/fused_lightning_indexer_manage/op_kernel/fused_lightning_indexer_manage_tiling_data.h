@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// Licensed under the Apache License, Version 2.0.
+// SPDX-License-Identifier: MIT
 #ifndef SGL_KERNEL_NPU_LIM_TILING_DATA_H
 #define SGL_KERNEL_NPU_LIM_TILING_DATA_H
 

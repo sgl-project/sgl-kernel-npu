@@ -1,4 +1,4 @@
-// BSD 3-Clause License
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 //
 // Migrated from csrc/lora/op_kernel/sgemmc_expand_kernel.cpp. The computation

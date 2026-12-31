@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """PyTorch reference implementations for MiniMax-H3 DiT and VAE operators."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Public Ascend 950 (arch35) TileLang MiniMax-H3 DiT & VAE diffusion operators."""
 
 from __future__ import annotations

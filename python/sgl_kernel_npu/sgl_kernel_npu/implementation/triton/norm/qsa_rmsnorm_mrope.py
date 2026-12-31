@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Adapted from the vLLM NPU plugin, linearnorm/qsa_rmsnorm_mrope.py."""
 
 import torch

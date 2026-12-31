@@ -1,5 +1,5 @@
 # Adapted from: https://github.com/sgl-project/sglang/blob/main/python/sglang/kernels/ops/mamba/triton_ops/mamba_ssm.py
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 
 # Copyright (c) 2024, Tri Dao, Albert Gu.
 # Ascend adaptation for sgl-kernel-npu:

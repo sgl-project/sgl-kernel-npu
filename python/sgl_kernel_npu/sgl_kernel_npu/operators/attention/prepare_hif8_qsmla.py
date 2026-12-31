@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Prepare a fixed-width HiF8 QSMLA plan from packed KPool indices."""
 
 from ..utils.registry import get_impl_by_name, register_impl, register_operator

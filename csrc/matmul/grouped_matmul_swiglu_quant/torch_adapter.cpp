@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 #include "aclnn_runtime.h"
 #include "aclnn_sgl_grouped_matmul_swiglu_quant.h"
 

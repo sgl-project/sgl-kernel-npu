@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 
 #include "sgl_operator_config.h"
 #include "../op_kernel/fused_quant_copy_sfa_tiling_data.h"

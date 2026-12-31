@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Paged grouped-query attention with learned per-head sink logits.
 
 Migrated from the internal ``fa_sink.py`` prototype. The public operators

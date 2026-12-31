@@ -1,4 +1,4 @@
-// BSD 3-Clause License
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2024, Huawei Technologies Co., Ltd. All rights reserved.
 
 #include "../op_kernel/apply_token_bitmask_tiling.h"

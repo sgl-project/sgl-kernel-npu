@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Independent FP32 PyTorch reference for fixed-width paged GQA."""
 
 import torch
