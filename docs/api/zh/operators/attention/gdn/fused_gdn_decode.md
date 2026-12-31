@@ -25,7 +25,7 @@ def fused_gdn_decode(A_log, a, dt_bias, softplus_beta, softplus_threshold, q, k,
 
 ## 参数与返回值
 
-Triton 张量输入应位于同一 NPU 并采用连续布局；输出位于输入设备。
+Triton 的输入张量应位于同一张 NPU 上。Q、K、V 可以是从同一个投影结果切分出的视图。当每个 token 内的头和特征连续存储，且相邻 token 的步长不小于行宽时，内核直接读取视图。其他布局的 Q、K、V 会先复制为连续张量。输出位于输入设备。
 
 | 参数 | 类型 | 形状 / 数据类型 | 默认值 | 描述与约束 |
 | --- | --- | --- | --- | --- |

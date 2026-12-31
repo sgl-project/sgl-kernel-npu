@@ -25,7 +25,7 @@ With optional q/k normalization, compute decay $d=\exp(-\exp(A_{log})\,softplus(
 
 ## Parameters and return values
 
-Triton tensor inputs should share one NPU and use contiguous layouts; outputs reside on the input device.
+Triton inputs should share one NPU. Q, K and V can be views split from a packed projection. The kernel reads each token directly when its heads and features are contiguous and the token stride is at least the row width. Other Q/K/V layouts are copied to contiguous storage. Outputs reside on the input device.
 
 | Parameter | Type | Shape / dtype | Default | Description and constraints |
 | --- | --- | --- | --- | --- |
