@@ -1,6 +1,7 @@
 """Public attention operators with explicit implementation selection."""
 
 from .ada_block_sparse_attention import ada_block_sparse_attention
+from .append_window_to_topk import append_window_to_topk
 from .attention_sinks import attention_sinks
 from .attention_sinks_prefill import attention_sinks_prefill
 from .attention_update import attention_update
@@ -91,6 +92,7 @@ from .sparse_flash_mla_metadata import (
 __all__ = [
     "QSAFIAMaskWorkspace",
     "ada_block_sparse_attention",
+    "append_window_to_topk",
     "attention_sinks",
     "attention_sinks_prefill",
     "attention_update",
