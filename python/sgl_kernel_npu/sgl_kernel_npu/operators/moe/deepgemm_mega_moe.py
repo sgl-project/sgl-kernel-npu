@@ -45,9 +45,12 @@ def _capabilities():
 def get_deepgemm_mega_moe_capabilities(*, impl="auto"):
     """Query the active device and installed MegaMoE API after device selection.
 
-    impl (str) defaults to "auto", which selects "deep_gemm" on arch35.
-    Returns the AI core count (int) and support flags (bool) for an explicit
-    core count and routed post-scaling. Cached for one device per process.
+    Args:
+        impl (str): "auto" (default) selects "deep_gemm" on arch35.
+
+    Returns:
+        A named tuple with num_cores (int), supports_num_ai_cores (bool)
+        and supports_post_scale (bool), cached for one device per process.
     """
     return get_impl_by_name(_CAPABILITIES, impl)()
 
@@ -71,14 +74,24 @@ def get_deepgemm_mega_moe_buffer(
     base=None,
     impl="auto",
 ):
-    """Allocate a DeepGEMM symmetric buffer collectively before graph capture.
+    """Allocate an EP workspace collectively before graph capture.
 
-    group is the HCCL ProcessGroup. All ranks must agree on the integer
-    dimensions: num_experts (global), num_max_tokens_per_rank (capacity),
-    num_topk (routes per row), hidden (H), intermediate_hidden (I) and
-    num_shared_experts (0, 1 or 2). An optional live SymmBuffer base supplies
-    storage. impl (str) defaults to "auto" (deep_gemm on arch35).
-    Returns a SymmBuffer owned by the caller.
+    All ranks must agree on the buffer dimensions.
+
+    Args:
+        group (torch.distributed.ProcessGroup): Initialized HCCL group.
+        num_experts (int): Global routed expert count, evenly split across ranks.
+        num_max_tokens_per_rank (int): Maximum number of local token rows.
+        num_topk (int): Routed experts per token, from 1 to 32.
+        hidden (int): Hidden width H, a positive multiple of 512.
+        intermediate_hidden (int): Expert width I, a multiple of 256 and at least 512.
+        num_shared_experts (int): Replicated shared experts, 0 (default), 1 or 2.
+        base (SymmBuffer | None): Optional live buffer providing storage.
+            Use the same group and serialize accesses to the shared storage.
+        impl (str): "auto" (default) selects "deep_gemm" on arch35.
+
+    Returns:
+        A caller-owned SymmBuffer. Keep it alive through all graph replays.
     """
     if not 1 <= num_topk <= 32:
         raise ValueError("num_topk must be in [1, 32]")
@@ -113,13 +126,23 @@ def _pack(l1_weights, l2_weights):
 
 @register_operator(_PACK)
 def transform_weights_for_mega_moe(l1_weights, l2_weights, *, impl="auto"):
-    """Pack (weight, scale) pairs for DeepGEMM before buffer allocation.
+    """Pack contiguous NPU (weight, scale) pairs before EP allocation.
 
-    l1_weights (gate/up) and l2_weights (down) are contiguous NPU tensor
-    pairs. Routed FP4 weights use int8 [L,2I,H/2] and [L,H,I/2]. Shared
-    E4M3 weights use [2I,H] and [H,I]. Each int16 scale pair covers 64
-    input channels. impl (str) defaults to "auto" (deep_gemm on arch35).
-    Returns both transformed (weight, scale) pairs in the same order.
+    L is the local routed expert count. H and I are the hidden and expert
+    widths. For shared weights, S is the combined shared intermediate width.
+    Each int8 holds two E2M1 values and each int16 holds two E8M0 scales.
+
+    Args:
+        l1_weights (tuple): Gate/up weights and scales. Routed shapes are
+            int8 [L, 2I, H/2] and int16 [L, 2I, H/64]. Shared shapes are
+            E4M3 [2S, H] and int16 [2S, H/64].
+        l2_weights (tuple): Down weights and scales. Routed shapes are
+            int8 [L, H, I/2] and int16 [L, H, I/64]. Shared shapes are
+            E4M3 [H, S] and int16 [H, S/64].
+        impl (str): "auto" (default) selects "deep_gemm" on arch35.
+
+    Returns:
+        Packed gate/up and down (weight, scale) pairs in input order.
     """
     return get_impl_by_name(_PACK, impl)(l1_weights, l2_weights)
 
@@ -142,16 +165,24 @@ def deepgemm_mega_moe(
     impl="auto",
     **kwargs,
 ):
-    """Dispatch staged routes, execute experts and combine into y [T,H].
+    """Dispatch staged routes, execute experts and combine into y in place.
 
-    y is a contiguous BF16 or FP32 NPU tensor. l1_weights and l2_weights
-    are the packed gate/up and down pairs from transform_weights_for_mega_moe.
-    sym_buffer is a live SymmBuffer with staged activations and routes.
-    shared_routed_post_scale (float) selects Combine scaling. num_ai_cores
-    (int) overrides the launch grid. None omits either backend option.
-    impl (str) defaults to "auto" (deep_gemm on arch35). Optional kwargs
-    include shared_l1_weights and shared_l2_weights (packed pairs) and
-    low_latency (bool). Returns None.
+    Args:
+        y (torch.Tensor): Contiguous BF16 or FP32 NPU output [T, H].
+        l1_weights (tuple): Packed routed gate/up pair from transform_weights_for_mega_moe.
+        l2_weights (tuple): Packed routed down pair from the same call.
+        sym_buffer (SymmBuffer): Live workspace with T rows of activations,
+            scales, route IDs and weights staged on this rank.
+        shared_routed_post_scale (float | None): Scale the routed sum before
+            adding shared output. Requires shared weights and num_topk < 32.
+            None (default) omits the option.
+        num_ai_cores (int | None): Override the launch grid. None uses the backend default.
+        impl (str): "auto" (default) selects "deep_gemm" on arch35.
+        **kwargs: Backend options including shared_l1_weights and
+            shared_l2_weights (packed shared pairs) and low_latency (bool).
+
+    Returns:
+        None. The result is written to y.
     """
     if shared_routed_post_scale is not None:
         if sym_buffer.num_topk == 32:

@@ -4,7 +4,7 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `auto` | Unsupported | Supported (`deep_gemm`) |
+| `auto` | Unsupported | Supported |
 | `deep_gemm` | Unsupported | Supported |
 
 ## Signature
@@ -25,7 +25,7 @@ get_deepgemm_mega_moe_buffer(group, num_experts, num_max_tokens_per_rank, num_to
 transform_weights_for_mega_moe(l1_weights, l2_weights, *, impl='auto')
 ```
 
-`auto` loads the separately installed DeepGEMM-Ascend package on first use.
+On arch35, `auto` selects `deep_gemm` and loads the separately installed DeepGEMM-Ascend package on first use.
 
 ## Description
 
@@ -33,20 +33,34 @@ Use MXFP8 activations, FP4 routed experts and optional FP8 shared experts. Pack 
 
 ## Parameters and return value
 
-E and L count global and local experts. T counts active rows, H and I are the hidden and intermediate widths and K is the number of routes per row. Use one NPU per process.
+Use one NPU per process. T is the local token count, L the number of local routed experts and S the combined intermediate width of all shared experts.
 
-| Parameter | Type, shape and constraints |
-| --- | --- |
-| `group` | Initialized HCCL process group. Allocate and launch in the same order on all ranks |
-| `num_experts`, `num_max_tokens_per_rank`, `num_topk` | E must divide evenly across ranks. Use a positive capacity, 0 ≤ T ≤ capacity and 1 ≤ K ≤ 32 |
-| `hidden`, `intermediate_hidden`, `num_shared_experts` | H is a positive multiple of 512. I is a multiple of 256 and at least 512. Shared count is 0 (default), 1 or 2 |
-| `base` | Optional live buffer on the same group with sufficient storage. Serialize views and refill inputs between uses |
-| `l1_weights`, `l2_weights` | Contiguous gate/up and down `(weight, scale)` pairs before packing. Routed int8 weights store two E2M1 values per byte in `[L,2I,H/2]` and `[L,H,I/2]`. One shared expert uses E4M3 `[2I,H]` and `[H,I]` |
-| Scales | int16 pairs of E8M0 values. One scale per 32 logical input elements, last dimension equal to logical input width divided by 64 |
-| `sym_buffer` | DeepGEMM workspace. Stage E4M3 activations in `x`, paired scales in `x_sf` and the first `[T,K]` int64 IDs and FP32 weights in `topk_idx` and `topk_weights` |
-| `y` | Caller-owned contiguous BF16 or FP32 `[T,H]` output written in place |
-| `shared_routed_post_scale`, `num_ai_cores` | Optional float scale and integer grid size. Both default to `None`, leaving the backend option unset. |
-| `impl`, `**kwargs` | `impl` defaults to `auto`. Extra options include packed `shared_l1_weights`, `shared_l2_weights` and bool `low_latency`. |
+| Parameter | Default | Type, shape and constraints |
+| --- | --- | --- |
+| `group` | Required | Initialized HCCL process group. All ranks allocate and launch in the same order. |
+| `num_experts` | Required | Integer E, the global routed expert count. Split evenly across ranks. |
+| `num_max_tokens_per_rank` | Required | Positive integer capacity per rank, at least T. |
+| `num_topk` | Required | Integer K in `[1,32]`. |
+| `hidden` | Required | Integer H, a positive multiple of 512. |
+| `intermediate_hidden` | Required | Integer I, a multiple of 256 and at least 512. |
+| `num_shared_experts` | `0` | Integer number of replicated shared experts (0, 1 or 2). |
+| `base` | `None` | Live `SymmBuffer` on the same group with sufficient storage. Serialize uses and refill the inputs. |
+| `l1_weights`, `l2_weights` | Required | Gate/up and down tensor pairs. Supply the raw pairs below to the packing function and its packed outputs to the launch function. |
+| `sym_buffer` | Required | Live `SymmBuffer`. Stage E4M3 activations in `x`, paired scales in `x_sf` and `[T,K]` int64 IDs and FP32 weights in `topk_idx` and `topk_weights`. |
+| `y` | Required | Contiguous BF16 or FP32 NPU tensor `[T,H]` written in place. |
+| `shared_routed_post_scale` | `None` | Float scaling the routed sum before the shared addition. Leave unset for the backend default. |
+| `num_ai_cores` | `None` | Integer launch grid size. Leave unset for the backend default. |
+| `impl` | `"auto"` | String selecting `auto` or `deep_gemm`. |
+| `**kwargs` | Optional | Optional backend arguments include packed pairs `shared_l1_weights` and `shared_l2_weights` and the boolean `low_latency`. |
+
+Before packing, each `(weight, scale)` pair contains contiguous tensors on the same NPU. Each int8 stores two E2M1 values. Each int16 stores two E8M0 scales covering 64 input channels.
+
+| Expert | Projection | Weight dtype and shape | Scale dtype and shape |
+| --- | --- | --- | --- |
+| Routed | gate/up | int8 `[L,2I,H/2]` | int16 `[L,2I,H/64]` |
+| Routed | down | int8 `[L,H,I/2]` | int16 `[L,H,I/64]` |
+| Shared | gate/up | E4M3 `[2S,H]` | int16 `[2S,H/64]` |
+| Shared | down | E4M3 `[H,S]` | int16 `[H,S/64]` |
 
 | Function | Return value |
 | --- | --- |
