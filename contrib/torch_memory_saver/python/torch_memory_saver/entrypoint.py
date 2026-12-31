@@ -99,12 +99,23 @@ class _TorchMemorySaverImpl:
         self._binary_wrapper = BinaryWrapper(
             path_binary=self._hook_util.get_path_binary()
         )
-        self._mem_pool = torch.npu.MemPool(allocator=self._hook_util.get_allocator())
+        # Segments cached in a pool keep the tag and backup flag they were
+        # created with, so each (tag, enable_cpu_backup, device) needs its own
+        # pool to keep TMS metadata exact.
+        self._mem_pools = {}
         _sanity_checks()
+
+    def _get_mem_pool(self, tag: str, enable_cpu_backup: bool):
+        key = (tag, enable_cpu_backup, torch.npu.current_device())
+        mem_pool = self._mem_pools.get(key)
+        if mem_pool is None:
+            mem_pool = torch.npu.MemPool(allocator=self._hook_util.get_allocator())
+            self._mem_pools[key] = mem_pool
+        return mem_pool
 
     @contextmanager
     def region(self, tag: str, enable_cpu_backup: bool):
-        with torch.npu.use_mem_pool(self._mem_pool):
+        with torch.npu.use_mem_pool(self._get_mem_pool(tag, enable_cpu_backup)):
             with self._with_region_config(tag=tag, enable_cpu_backup=enable_cpu_backup):
                 yield
 
