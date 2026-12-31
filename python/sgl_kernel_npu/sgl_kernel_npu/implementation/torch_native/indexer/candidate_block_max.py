@@ -20,10 +20,18 @@ def candidate_block_max(logits, lengths, block_size):
         maxima = logits.view(rows, full, block_size).amax(-1)
     # DeepSelect takes an exclusive end per row. Only the newest live block
     # can include masked logits; it always wins, even at an exact block end.
-    counts = torch.div(lengths + block_size - 1, block_size, rounding_mode="floor")
-    cols = torch.arange(maxima.shape[1], device=logits.device, dtype=counts.dtype)
+    # Avoid overflowing int32 lengths on unusually wide rows.
+    if width > 2**31 - block_size:
+        counts = torch.div(lengths - 1, block_size, rounding_mode="floor").add_(1)
+    else:
+        counts = torch.div(
+            lengths + (block_size - 1), block_size, rounding_mode="floor"
+        )
+    cols = torch.arange(
+        1, maxima.shape[1] + 1, device=logits.device, dtype=counts.dtype
+    )
     maxima.clamp_max_(torch.finfo(logits.dtype).max)
-    maxima.masked_fill_(cols == counts[:, None] - 1, torch.inf)
+    maxima.masked_fill_(cols == counts[:, None], torch.inf)
     alignment = 1024 // logits.element_size()
     pad = -maxima.shape[1] % alignment
     if pad:
