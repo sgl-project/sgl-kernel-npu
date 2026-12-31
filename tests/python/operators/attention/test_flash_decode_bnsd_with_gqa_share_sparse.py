@@ -223,6 +223,29 @@ def test_ascendc_rejects_unsupported(overrides):
 
 
 @pytest.mark.extra_checks
+@pytest.mark.parametrize("page", ["direct", "table"])
+def test_prefetch_single_slot(page):
+    """The second loop iteration must not introduce an unselected page 0."""
+    from sgl_kernel_npu.operators.attention import (
+        flash_decode_bnsd_with_gqa_share_sparse,
+    )
+
+    kwargs = build_inputs(seq_lens=(256, 256), topk=1, num_topk_chunks=1, page=page)
+    kwargs["q"].zero_()
+    kwargs["k_cache_bnsd"].zero_()
+    kwargs["v_cache_bnsd"][0].fill_(-1)
+    kwargs["v_cache_bnsd"][1].fill_(1)
+    kwargs["topk_idx"][:, 0].fill_(1)
+    kwargs["topk_idx"][:, 1].fill_(-1)
+    out = flash_decode_bnsd_with_gqa_share_sparse(
+        **kwargs, prefetch_idx=True, impl="triton"
+    )
+    expected = torch.zeros_like(out)
+    expected[0].fill_(1)
+    torch.testing.assert_close(out, expected, atol=0, rtol=0)
+
+
+@pytest.mark.extra_checks
 def test_masked_slots_may_hold_nan():
     """K/V are loaded under the position mask, so unused slots may be junk."""
     from sgl_kernel_npu.operators.attention import (
