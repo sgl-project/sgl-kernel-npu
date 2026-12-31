@@ -23,13 +23,14 @@ def kv_quant_sparse_flash_attention(
     scale_value,
     *,
     return_softmax_lse=True,
+    sparse_mode=0,
     impl="auto",
 ):
     ...
 ```
 
-在 arch22 和 arch35 上，`auto` 选择 `ascendc`。SGLang 使用
-`torch.ops.npu.kv_quant_sparse_flash_attention` 原生绑定，使用相同的 Tensor 与注意力参数。
+在 arch22 和 arch35 上，`auto` 选择 `ascendc`。原生绑定
+`torch.ops.npu.kv_quant_sparse_flash_attention` 接受相同的张量与注意力参数，返回三个张量。
 
 ## 功能说明
 
@@ -38,7 +39,9 @@ RoPE64 的每条 KV 记录依次存放 512 字节 INT8 或 E4M3 FP8 latent、128
 以及从第 640 字节开始的四个 FP32 scale。每个 scale 对应连续的 128 个
 latent 元素。latent 在 FP32 中乘 scale，再舍入到 BF16 后参与 Attention。
 RoPE0 的 KV 行长为 528 字节，四个 scale 从字节偏移 512 开始，query_rope 的末维为空。
-计算因果注意力时，传入已经按可见范围筛选的索引。
+模式 0 要求上游已按可见范围筛选索引。arch35 的模式 3 还会按每行的右下对齐因果长度限制索引数量。
+设请求内的查询行号 `i` 从 0 开始，数量上限为 `min(K, max(0, kv_len - query_len + i + 1))`。
+draft decode 复用旧索引时，有效索引数量可以更少。有效位置必须可见，并且集中在行首，尾部以 `-1` 填充。
 
 ```text
 latent[d] = BF16(FP32(quantized_latent[d]) * scale[d // 128])
@@ -60,13 +63,14 @@ LSE = maximum + log(total)
 | --- | --- | --- |
 | `query` | BF16 `[T, H, 512]` | TND 查询 latent。`H` 为 1～64 或 128。 |
 | `query_rope` | BF16 `[T, H, 64]` 或 `[T, H, 0]` | 查询 RoPE。 |
-| `packed_kv` | INT8 或 UINT8 `[pages, page_size, 1, 656 或 528]` | PA_BSND 打包 KV，只有一个 KV 头。页大小为不超过 1024 的正 16 倍数。 |
+| `packed_kv` | INT8、UINT8 或 FP8 E4M3FN `[pages, page_size, 1, 656 或 528]` | PA_BSND 打包 KV，只有一个 KV 头。页大小为不超过 1024 的正 16 倍数。 |
 | `sparse_indices` | INT32 `[T, 1, K]` | 每个请求中选中的逻辑位置，尾部用 `-1` 填充。 |
 | `block_table` | INT32 `[B, max_pages]` | 从逻辑页映射到物理页。 |
 | `actual_seq_lengths_query` | INT32 `[B]` | 查询长度的累加值，无开头的零。 |
 | `actual_seq_lengths_kv` | INT32 `[B]` | 每个请求在本 rank 的有效 KV token 数。 |
 | `scale_value` | float | Softmax 前的分数缩放系数。 |
 | `return_softmax_lse` | bool，默认 `True` | 仅限关键字，用于控制是否返回 softmax 统计量。 |
+| `sparse_mode` | int，默认 `0` | 模式 3 仅支持 arch35、656 字节的 FP8 KV 和 RoPE64。 |
 | `impl` | str，默认 `"auto"` | 仅限关键字的实现选择。 |
 
 | 返回值 | 类型与形状 | 说明 |
@@ -110,5 +114,16 @@ table = torch.tensor([[0]], dtype=torch.int32, device=device)
 lengths = torch.tensor([1], dtype=torch.int32, device=device)
 out, maximum, total = kv_quant_sparse_flash_attention(
     query, query_rope, packed, indices, table, lengths, lengths, 1 / 24, impl="ascendc"
+)
+```
+
+A5 的 RoPE64 因果注意力可直接传入分开的 query 和 query_rope。
+模式 3 接受 E4M3FN 缓存或其 UINT8 字节视图。关闭统计量后，后两个返回值是空的 FP32 张量。
+
+```python
+out, _, _ = kv_quant_sparse_flash_attention(
+    query, query_rope, packed, indices, table, lengths, lengths, 1 / 24,
+    sparse_mode=3,
+    return_softmax_lse=False,
 )
 ```

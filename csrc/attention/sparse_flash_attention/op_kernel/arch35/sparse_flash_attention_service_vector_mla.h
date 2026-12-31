@@ -37,6 +37,61 @@ using namespace matmul;
 
 namespace BaseApi {
 
+// TND lengths are cumulative. Repeated entries denote empty requests.
+__aicore__ inline uint32_t FindQueryLane(const __gm__ int32_t *prefix, uint32_t token, uint32_t first, uint32_t upper)
+{
+    while (first < upper) {
+        const uint32_t mid = first + (upper - first) / 2;
+        if (prefix[mid] <= token) {
+            first = mid + 1;
+        } else {
+            upper = mid;
+        }
+    }
+    return first;
+}
+
+// With packed KV, clearing and layout depend only on tiling. Both
+// processors can derive the same values without an AIV-to-AIC barrier.
+template <bool pageAttention, typename Params>
+__aicore__ inline void LoadSfaParams(CVSharedParams &sharedParams, Params tiling)
+{
+    auto &sparseAttnSharedkvBaseParams = tiling->baseParams;
+    sharedParams.bSize = sparseAttnSharedkvBaseParams.batchSize;
+    sharedParams.n2Size = 1;
+    sharedParams.gSize = sparseAttnSharedkvBaseParams.nNumOfQInOneGroup;
+    sharedParams.s1Size = sparseAttnSharedkvBaseParams.qSeqSize;
+    sharedParams.s2Size = sparseAttnSharedkvBaseParams.seqSize;
+    sharedParams.sparseBlockCount = sparseAttnSharedkvBaseParams.sparseBlockCount;
+    sharedParams.cmpRatio = 1;  // 走sparse， 但不压缩
+    sharedParams.oriMaskMode = sparseAttnSharedkvBaseParams.sparseMode;
+    sharedParams.oriWinLeft = -1;
+    sharedParams.oriWinRight = 0;
+    sharedParams.layoutType = sparseAttnSharedkvBaseParams.outputLayout;
+    sharedParams.dSizeRope = 64;
+    sharedParams.softmaxScale = sparseAttnSharedkvBaseParams.scaleValue;
+    sharedParams.dSize = 512;
+    sharedParams.dSizeVInput = 512;
+    sharedParams.usedCoreNum = tiling->singleCoreParams.usedCoreNum;
+
+    // pageAttention, rope在C侧搬运时使用
+    if constexpr (pageAttention) {
+        sharedParams.oriBlockSize = sparseAttnSharedkvBaseParams.blockSize;
+        sharedParams.oriMaxBlockNumPerBatch = sparseAttnSharedkvBaseParams.maxBlockNumPerBatch;
+    }
+
+    // actQ->TND, actKV pa场景任意layout均有
+    sharedParams.isActualSeqLengthsNull = sparseAttnSharedkvBaseParams.isActualLenDimsNull;
+    sharedParams.isActualSeqLengthsKVNull = sparseAttnSharedkvBaseParams.isActualLenDimsKVNull;
+    sharedParams.returnSoftmaxLse = sparseAttnSharedkvBaseParams.returnSoftmaxLse;
+    sharedParams.packedKvBytes = sparseAttnSharedkvBaseParams.packedKvBytes;
+    // A query can have no selected local keys even when its KV cache is nonempty.
+    // Leave zero output and max/sum = 0 (LSE = -inf) for skipped queries.
+    sharedParams.needInit =
+        (sharedParams.oriMaskMode == 0 && (sharedParams.returnSoftmaxLse || sharedParams.packedKvBytes != 0)) ||
+        (sharedParams.packedKvBytes != 0 && sharedParams.returnSoftmaxLse);
+}
+
 TEMPLATES_DEF
 class SFAVectorService
 {
@@ -51,6 +106,7 @@ public:
     static constexpr uint32_t dTemplateAlign64 = Align64Func(dVTemplateType);
     static constexpr uint32_t dVTemplateTypeInput = 576;
     // CANN compiles a separate binary for each key dtype in the OpDef.
+    static constexpr bool kCausalOutput = TEMPLATE_MODE == SFATemplateMode::PACKED_CAUSAL_OUTPUT;
     static constexpr bool kPackedKv = std::is_same_v<DTYPE_KEY, uint8_t>;
     static constexpr uint32_t packedKvStride = (kSfaPackedKvBytes + 31U) / 32U * 32U;
     static constexpr float R0 = 1.0f;
@@ -80,7 +136,7 @@ public:
     __aicore__ inline void InitLocalBuffer(TPipe *pipe, ConstInfo &constInfo);
     // 初始化attentionOutGM
     __aicore__ inline void CleanOutput(__gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax,
-                                       __gm__ uint8_t *softmaxSum, ConstInfo &constInfo);
+                                       __gm__ uint8_t *softmaxSum, __gm__ uint8_t *indices, ConstInfo &constInfo);
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t *key, __gm__ uint8_t *value, __gm__ uint8_t *keyRope,
                                             __gm__ uint8_t *sparseIndices, __gm__ uint8_t *blockTable,
                                             __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum);
@@ -105,6 +161,13 @@ private:
                                              int64_t s2StartIdx, const RunInfo &runInfo, ConstInfo &constInfo);
     __aicore__ inline uint32_t CopyInKvSparse(LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t token0Idx,
                                               int64_t token1Idx, const RunInfo &runInfo, ConstInfo &constInfo);
+    __aicore__ inline int64_t PackedOffset(int64_t table, int32_t id)
+    {
+        const uint32_t page = blockSize == 128 ? id >> 7 : id / blockSize;
+        const uint32_t offset = id - page * blockSize;
+        return static_cast<int64_t>(blockTableGm.GetValue(table + page)) * blockSize + offset;
+    }
+    __aicore__ inline void ProcessCausalKv(LocalTensor<Q_T> dst, const RunInfo &runInfo, const ConstInfo &info);
     __aicore__ inline uint32_t CopyInPackedKv(LocalTensor<uint8_t> kvInUb, int64_t startRow, int64_t token0Idx,
                                               int64_t token1Idx, const RunInfo &runInfo, ConstInfo &constInfo);
     __aicore__ inline void DequantizePackedKv(LocalTensor<Q_T> output, LocalTensor<uint8_t> input, uint32_t rows,
@@ -370,6 +433,129 @@ __simd_vf__ inline void UnpackSfaLatent(__ubuf__ Q_T *output, __ubuf__ uint8_t *
     }
 }
 
+// Store each group of 128 FP8 values directly in Cube NZ order. A 17th
+// row separates adjacent 16-row tiles in UB to avoid bank conflicts.
+template <typename Q_T>
+__simd_vf__ inline void UnpackCausalKvNZ(__ubuf__ Q_T *output, __ubuf__ uint8_t *input, uint16_t rows)
+{
+    constexpr uint32_t stride = 672;
+    constexpr uint32_t tile = kSfaPackedKvQuantBlockSize;
+    auto fp32Mask = MicroAPI::CreateMask<float, MicroAPI::MaskPattern::ALL>();
+    auto outMask = MicroAPI::CreateMask<Q_T, MicroAPI::MaskPattern::ALL>();
+    MicroAPI::RegTensor<fp8_e4m3fn_t> lo, hi;
+    MicroAPI::RegTensor<float> a, b, scale;
+    MicroAPI::RegTensor<Q_T> x, y, packed, unused;
+    for (uint16_t j = 0; j < kSfaPackedKvLatentDim / tile; ++j) {
+        auto src = reinterpret_cast<__ubuf__ int8_t *>(input) + j * tile;
+        auto scales = reinterpret_cast<__ubuf__ float *>(input + kSfaPackedKvBytes - kSfaPackedKvScaleBytes) + j;
+        auto dst = output + j * tile * 17;
+        for (uint16_t r = 0; r < rows; ++r) {
+            MicroAPI::LoadAlign<int8_t, MicroAPI::PostLiteral::POST_MODE_UPDATE, MicroAPI::LoadDist::DIST_UNPACK4_B8>(
+                reinterpret_cast<MicroAPI::RegTensor<int8_t> &>(lo), src, tile / 2);
+            MicroAPI::LoadAlign<int8_t, MicroAPI::PostLiteral::POST_MODE_UPDATE, MicroAPI::LoadDist::DIST_UNPACK4_B8>(
+                reinterpret_cast<MicroAPI::RegTensor<int8_t> &>(hi), src, stride - tile / 2);
+            MicroAPI::LoadAlign<float, MicroAPI::PostLiteral::POST_MODE_UPDATE, MicroAPI::LoadDist::DIST_BRC_B32>(
+                scale, scales, stride / sizeof(float));
+            MicroAPI::Cast<float, fp8_e4m3fn_t, castTraitFp8_1>(a, lo, fp32Mask);
+            MicroAPI::Cast<float, fp8_e4m3fn_t, castTraitFp8_1>(b, hi, fp32Mask);
+            MicroAPI::Mul<float, MicroAPI::MaskMergeMode::ZEROING>(a, a, scale, fp32Mask);
+            MicroAPI::Mul<float, MicroAPI::MaskMergeMode::ZEROING>(b, b, scale, fp32Mask);
+            MicroAPI::Cast<Q_T, float, castTraitFp8_3>(x, a, fp32Mask);
+            MicroAPI::Cast<Q_T, float, castTraitFp8_3>(y, b, fp32Mask);
+            MicroAPI::DeInterleave(packed, unused, x, y);
+            MicroAPI::StoreAlign<Q_T, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                dst, packed, 17, 1, outMask);
+        }
+    }
+    // The rotary channels are already BF16. Pack them into the same NZ tile.
+    auto rotary = reinterpret_cast<__ubuf__ Q_T *>(input + kSfaPackedKvLatentDim);
+    auto rotaryOut = output + kSfaPackedKvLatentDim * 17;
+    uint32_t count = kSfaPackedKvRopeDim;
+    auto ropeMask = MicroAPI::UpdateMask<Q_T>(count);
+    for (uint16_t r = 0; r < rows; ++r) {
+        MicroAPI::LoadAlign<Q_T, MicroAPI::PostLiteral::POST_MODE_UPDATE>(x, rotary, stride / sizeof(Q_T));
+        MicroAPI::StoreAlign<Q_T, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            rotaryOut, x, 17, 1, ropeMask);
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::ProcessCausalKv(LocalTensor<Q_T> dst,
+                                                                                                 const RunInfo &runInfo,
+                                                                                                 const ConstInfo &info)
+{
+    // ComputeS2LoopInfo and the prefix trim already bounded this slice.
+    const int64_t prefix = runInfo.boIdx == 0 ? 0 : cuSeqlensQGm.GetValue(runInfo.boIdx - 1);
+    const int64_t base = (prefix + runInfo.s1oIdx) * info.sparseBlockCount + runInfo.s2LoopCount * s2BaseSize;
+    const int64_t table = runInfo.boIdx * maxBlockNumPerBatch;
+    // Prefetch the next set of sparse positions while the current tile is
+    // dequantized. The last tile can have fewer than 64 positions.
+    if (runInfo.s2LoopCount < runInfo.s2LoopLimit &&
+        (runInfo.s2LoopCount + 1) * s2BaseSize + sparseS2Start < info.sparseBlockCount) {
+        GlobalTensor<uint64_t> line;
+        line.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t *>(
+            const_cast<__gm__ int32_t *>(sparseIndicesGm.GetPhyAddr()) + base + s2BaseSize + sparseS2Start));
+        DataCachePreload(line, int64_t(0));
+    }
+    constexpr uint32_t width = kSfaPackedKvBytes;
+    const DataCopyPadExtParams<uint8_t> pad{true, 0, packedKvStride - width, 0};
+    const DataCopyExtParams single{1, width, 0, 0, 0};
+    uint32_t slot = 0;
+    for (int64_t start = sparseS2Start; start < sparseS2End; start += 16, slot ^= 1) {
+        const uint16_t rows = Min(16, sparseS2End - start);
+        auto input = packedKvBuf[slot].template Get<uint8_t>();
+        auto output = stage0OutBuf[slot].template Get<Q_T>();
+        WaitFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[slot]);
+        // Coalesce an entire run only after verifying all indices are contiguous
+        // and the run stays within one physical page. TopK need not be sorted.
+        const int64_t pos = base + start;
+        const int32_t first = sparseIndicesGm.GetValue(pos);
+        bool linear = rows == 16 && first % 16 == 0 && sparseIndicesGm.GetValue(pos + 15) == first + 15;
+        if (linear) {
+#pragma unroll
+            for (int i = 1; i < 15; ++i) {
+                linear &= sparseIndicesGm.GetValue(pos + i) == first + i;
+            }
+        }
+        if (linear) {
+            const DataCopyExtParams run{16, width, 0, 0, 0};
+            DataCopyPad(input, packedKvGm[PackedOffset(table, first) * width], run, pad);
+        } else {
+            for (uint16_t i = 0; i + 1 < rows; i += 2) {
+                const int64_t a = PackedOffset(table, sparseIndicesGm.GetValue(base + start + i));
+                const int64_t b = PackedOffset(table, sparseIndicesGm.GetValue(base + start + i + 1));
+                // Both rows are valid. Reordering a whole K/V pair preserves
+                // their association, even if physical pages are out of order.
+                const int64_t lower = a < b ? a : b;
+                const int64_t upper = a < b ? b : a;
+                const int64_t gap = (upper - lower - 1) * width;
+                if (gap >= 0 && gap < INT32_MAX) {
+                    const DataCopyExtParams pair{2, width, static_cast<uint32_t>(gap), 0, 0};
+                    DataCopyPad(input[i * packedKvStride], packedKvGm[lower * width], pair, pad);
+                } else {
+                    DataCopyPad(input[i * packedKvStride], packedKvGm[a * width], single, pad);
+                    DataCopyPad(input[(i + 1) * packedKvStride], packedKvGm[b * width], single, pad);
+                }
+            }
+            if (rows & 1) {
+                const int64_t a = PackedOffset(table, sparseIndicesGm.GetValue(base + start + rows - 1));
+                DataCopyPad(input[(rows - 1) * packedKvStride], packedKvGm[a * width], single, pad);
+            }
+        }
+        SetFlag<HardEvent::MTE2_V>(mte2ToV);
+        WaitFlag<HardEvent::MTE2_V>(mte2ToV);
+        UnpackCausalKvNZ<Q_T>((__ubuf__ Q_T *)output.GetPhyAddr(), (__ubuf__ uint8_t *)input.GetPhyAddr(), rows);
+        SetFlag<HardEvent::V_MTE3>(packedVToMte3);
+        WaitFlag<HardEvent::V_MTE3>(packedVToMte3);
+        DataCopyParams nz;
+        nz.blockCount = kSfaPackedKvDequantizedDim / 16;
+        nz.blockLen = rows;
+        nz.srcGap = 17 - rows;
+        nz.dstGap = Align16Func(runInfo.s2RealSize) - rows;
+        DataCopy(dst[start * 16], output, nz);
+        SetFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[slot]);
+    }
+}
+
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::DequantizePackedKv(
     LocalTensor<Q_T> output, LocalTensor<uint8_t> input, uint32_t rows, uint32_t rowBytes)
 {
@@ -424,7 +610,7 @@ __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::CopyOutKvUb2Gm(
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::CalSparseCalSize(const RunInfo &runInfo, ConstInfo &constInfo)
 {
-    if constexpr (IS_SPLIT_G) {
+    if constexpr (IS_SPLIT_G && !IsPackedCausal<TEMPLATE_MODE>) {
         uint32_t aicIdx = constInfo.aivIdx >> 1U;
         uint32_t v0S2SizeFirstCore = CeilDiv(runInfo.s2RealSize, 2);
         uint32_t v0S2SizeSecondCore = runInfo.s2RealSize - v0S2SizeFirstCore;
@@ -447,11 +633,12 @@ __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::CalSparseCalSize(const R
         }
         sparseS2End = sparseS2Start + sparseCalSize;
     } else {
-        int64_t s2PerVecLoop = 2LL;
-        int64_t vecNum = 2LL;
-        int64_t s2Loops = CeilDiv(CeilDiv(runInfo.s2RealSize, vecNum), s2PerVecLoop);
-        sparseS2Start = GetSubBlockIdx() == 0 ? 0 : Min(s2Loops * s2PerVecLoop, runInfo.s2RealSize);
-        sparseS2End = GetSubBlockIdx() == 0 ? Min(s2Loops * s2PerVecLoop, runInfo.s2RealSize) : runInfo.s2RealSize;
+        // Align the second start to a whole DMA tile when both vectors have work.
+        const uint32_t n = runInfo.s2RealSize;
+        const uint32_t split = IsPackedCausal<TEMPLATE_MODE> && n > 16 ? ((n + 31) / 32) * 16 : ((n + 3) / 4) * 2;
+        const uint32_t mid = split < n ? split : n;
+        sparseS2Start = GetSubBlockIdx() == 0 ? 0 : mid;
+        sparseS2End = GetSubBlockIdx() == 0 ? mid : n;
         sparseCalSize = sparseS2End - sparseS2Start;
     }
 }
@@ -466,12 +653,14 @@ SFAVectorService<TEMPLATE_ARGS>::ProcessVec0(Buffer<BufferType::L1, SyncType::CR
 
     CalSparseCalSize(runInfo, constInfo);
     ProcessSparseKv(outputL1, v0ResGm, runInfo, constInfo, startPos);
-    if constexpr (IS_SPLIT_G) {
+    if constexpr (IS_SPLIT_G && !IsPackedCausal<TEMPLATE_MODE>) {
         CrossCoreSetFlag<0, PIPE_MTE3>(15);
         CrossCoreWaitFlag<0, PIPE_MTE3>(15);
     }
     outputL1.SetCrossCore();
-    v0ResGm.SetCrossCore();
+    if constexpr (!IsPackedCausal<TEMPLATE_MODE>) {
+        v0ResGm.SetCrossCore();
+    }
 }
 
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void
@@ -480,6 +669,10 @@ SFAVectorService<TEMPLATE_ARGS>::ProcessSparseKv(Buffer<BufferType::L1, SyncType
                                                  const RunInfo &runInfo, ConstInfo &constInfo, int32_t startPos)
 {
     if (sparseCalSize == 0) {
+        return;
+    }
+    if constexpr (IsPackedCausal<TEMPLATE_MODE>) {
+        ProcessCausalKv(outputL1.GetTensor<Q_T>(), runInfo, constInfo);
         return;
     }
     bool meetEnd = false;
@@ -604,8 +797,32 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     if (runInfo.s2LoopCount != 0) {
         SFAUpdateExpSumAndExpMax<T>(sumUb, maxUb, expUb, sumUb, maxUb, apiTmpBuffer, runInfo.halfMRealSize);
     }
-    if (constInfo.returnSoftmaxLse && runInfo.s2LoopCount == runInfo.s2LoopLimit) {
+    if (!kCausalOutput && constInfo.returnSoftmaxLse && runInfo.s2LoopCount == runInfo.s2LoopLimit) {
         CopyFALseToGm(runInfo, constInfo);
+    }
+}
+
+// Match the BF16 conversion used by the multi-tile path.
+static constexpr MicroAPI::CastTrait packedOutputCast = {MicroAPI::RegLayout::ZERO, MicroAPI::SatMode::NO_SAT,
+                                                         MicroAPI::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
+
+// One KV tile needs no FP32 accumulator across iterations. Normalize the
+// Cube result in registers and write the final BF16 values directly.
+template <typename Out>
+__simd_vf__ inline void NormalizePackedTile(__ubuf__ Out *out, __ubuf__ float *pv, __ubuf__ float *sum, uint16_t rows)
+{
+    auto mask = MicroAPI::CreateMask<float, MicroAPI::MaskPattern::ALL>();
+    MicroAPI::RegTensor<float> weights, values, normalized;
+    MicroAPI::RegTensor<Out> result;
+    for (uint16_t i = 0; i < rows; ++i) {
+        MicroAPI::LoadAlign<float, MicroAPI::LoadDist::DIST_BRC_B32>(weights, sum + i * REDUCE_SIZE);
+        for (uint16_t j = 0; j < kSfaPackedKvLatentDim / 64; ++j) {
+            const uint32_t offset = i * kSfaPackedKvLatentDim + j * 64;
+            MicroAPI::LoadAlign(values, pv + offset);
+            MicroAPI::Div(normalized, values, weights, mask);
+            MicroAPI::Cast<Out, float, packedOutputCast>(result, normalized, mask);
+            MicroAPI::DataCopy<Out, MicroAPI::StoreDist::DIST_PACK_B32>(out + offset, result, mask);
+        }
     }
 }
 
@@ -626,6 +843,18 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     LocalTensor<T> mmRes = bmm2ResBuf.template GetTensor<T>();
 
     WaitFlag<HardEvent::MTE3_V>(mte3ToVAttnOutId);
+    if constexpr (IsPackedCausal<TEMPLATE_MODE>) {
+        if (runInfo.s2LoopLimit == 0) {
+            auto sums = softmaxSumBuf[runInfo.multiCoreIdxMod2].template Get<float>();
+            NormalizePackedTile<OUTPUT_T>((__ubuf__ OUTPUT_T *)vec2ResUb.GetPhyAddr(),
+                                          (__ubuf__ float *)mmRes.GetPhyAddr(), (__ubuf__ float *)sums.GetPhyAddr(),
+                                          runInfo.vec2MRealSize);
+            bmm2ResBuf.SetCrossCore();
+            this->CopyOutAttentionOut(runInfo, constInfo, vec2ResUb, 0, vec2CalcSize);
+            SetFlag<HardEvent::MTE3_V>(mte3ToVAttnOutId);
+            return;
+        }
+    }
     if (unlikely(runInfo.s2LoopCount == 0)) {
         DataCopy(vec2ResUb, mmRes, vec2CalcSize);
     } else {
@@ -663,7 +892,9 @@ __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::Bmm2DataCopyOut(RunInfo 
     int64_t dSizeAligned64 = (int64_t)dTemplateAlign64;
 
     attenOut.SetAddr(vec2ResUb.address_);
-    Cast(attenOut, vec2ResUb, RoundMode::CAST_ROUND, vec2CalcSize);
+    if (!IsPackedCausal<TEMPLATE_MODE> || runInfo.s2LoopLimit != 0) {
+        Cast(attenOut, vec2ResUb, RoundMode::CAST_ROUND, vec2CalcSize);
+    }
     SetFlag<HardEvent::V_MTE3>(vToMte3AttnOutId);
     WaitFlag<HardEvent::V_MTE3>(vToMte3AttnOutId);
 
@@ -708,7 +939,7 @@ SFAVectorService<TEMPLATE_ARGS>::InitOutputSingleCore(ConstInfo &constInfo)
         }
     }
 
-    if (constInfo.returnSoftmaxLse) {
+    if (!kCausalOutput && constInfo.returnSoftmaxLse) {
         uint64_t totalReturnSoftmaxSize = 0;
         if constexpr (LAYOUT_T == SFA_LAYOUT::BSND) {
             totalReturnSoftmaxSize = constInfo.bSize * constInfo.n2Size * constInfo.s1Size * constInfo.gSize;
@@ -731,15 +962,35 @@ SFAVectorService<TEMPLATE_ARGS>::InitOutputSingleCore(ConstInfo &constInfo)
     SyncAll();
 }
 
-TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::CleanOutput(
-    __gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum, ConstInfo &constInfo)
+TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void
+SFAVectorService<TEMPLATE_ARGS>::CleanOutput(__gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax,
+                                             __gm__ uint8_t *softmaxSum, __gm__ uint8_t *indices, ConstInfo &constInfo)
 {
     if ASCEND_IS_AIV {
         this->attentionOutGm.SetGlobalBuffer((__gm__ OUTPUT_T *)attentionOut);
         this->softmaxSumGm.SetGlobalBuffer((__gm__ float *)(softmaxSum));
         this->softmaxMaxGm.SetGlobalBuffer((__gm__ float *)(softmaxMax));
-        if (constInfo.needInit == 1) {
+        if (!kCausalOutput && constInfo.needInit == 1) {
             InitOutputSingleCore(constInfo);
+        } else if constexpr (kCausalOutput) {
+            // Only empty TND rows skip the pipeline. The other rows overwrite
+            // their entire output, so they need neither a clear nor a barrier.
+            const auto &base = tilingData->baseParams;
+            const uint64_t stride = constInfo.gSize * constInfo.dSizeV;
+            sparseIndicesGm.SetGlobalBuffer((__gm__ int32_t *)indices);
+            uint32_t lane = 0;
+            const uint32_t groups = GetBlockNum() >> IS_SPLIT_G;
+            const uint32_t perGroup = (constInfo.s1Size + groups - 1) / groups;
+            const uint32_t group = constInfo.aivIdx >> (1 + IS_SPLIT_G);
+            const uint32_t laneWidth = CV_RATIO << IS_SPLIT_G;
+            const uint32_t start = group * perGroup + constInfo.aivIdx % laneWidth;
+            for (uint64_t t = start; t < constInfo.s1Size && t < (group + 1) * perGroup; t += laneWidth) {
+                lane = FindQueryLane(cuSeqlensQGm.GetPhyAddr(), t, lane, constInfo.bSize);
+                if (lane == constInfo.bSize || t + actualSeqLengthsKVGm.GetValue(lane) < cuSeqlensQGm.GetValue(lane) ||
+                    sparseIndicesGm.GetValue(t * base.sparseBlockCount) < 0) {
+                    matmul::InitOutput<OUTPUT_T>(attentionOutGm[t * stride], stride, 0);
+                }
+            }
         }
     }
 }
@@ -829,11 +1080,14 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     tPipe->InitBuffer(lseBuf, 512);      // lseBuf内存申请512B
     lseUb = this->lseBuf.template Get<float>();
 
-    tPipe->InitBuffer(stage0OutBuf[0], 576 * 16 * sizeof(KV_T));
-    tPipe->InitBuffer(stage0OutBuf[1], 576 * 16 * sizeof(KV_T));
+    tPipe->InitBuffer(stage0OutBuf[0], 576 * (IsPackedCausal<TEMPLATE_MODE> ? 17 : 16) * sizeof(KV_T));
+    tPipe->InitBuffer(stage0OutBuf[1], 576 * (IsPackedCausal<TEMPLATE_MODE> ? 17 : 16) * sizeof(KV_T));
     if constexpr (kPackedKv) {
-        tPipe->InitBuffer(packedKvBuf[0], packedKvStride * 16);
-        tPipe->InitBuffer(packedKvBuf[1], packedKvStride * 16);
+        // The final masked rotary load reads one 256-byte register starting at byte 512.
+        constexpr uint32_t bytes =
+            IsPackedCausal<TEMPLATE_MODE> ? packedKvStride * 15 + kSfaPackedKvLatentDim + 256 : packedKvStride * 16;
+        tPipe->InitBuffer(packedKvBuf[0], bytes);
+        tPipe->InitBuffer(packedKvBuf[1], bytes);
         packedVToMte3 = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
     }
 
@@ -861,41 +1115,9 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::InitCubeVecSharedParams(
     CVSharedParams &sharedParams, int32_t aicIdx, uint8_t subBlockIdx)
 {
-    // TODO参数整改
-    auto &sparseAttnSharedkvBaseParams = this->tilingData->baseParams;
-    sharedParams.bSize = sparseAttnSharedkvBaseParams.batchSize;
-    sharedParams.n2Size = 1;
-    sharedParams.gSize = sparseAttnSharedkvBaseParams.nNumOfQInOneGroup;
-    sharedParams.s1Size = sparseAttnSharedkvBaseParams.qSeqSize;
-    sharedParams.s2Size = sparseAttnSharedkvBaseParams.seqSize;
-    sharedParams.sparseBlockCount = sparseAttnSharedkvBaseParams.sparseBlockCount;
-    sharedParams.cmpRatio = 1;  // 走sparse， 但不压缩
-    sharedParams.oriMaskMode = sparseAttnSharedkvBaseParams.sparseMode;
-    sharedParams.oriWinLeft = -1;
-    sharedParams.oriWinRight = 0;
-    sharedParams.layoutType = sparseAttnSharedkvBaseParams.outputLayout;
-    sharedParams.dSizeRope = 64;
-    sharedParams.softmaxScale = sparseAttnSharedkvBaseParams.scaleValue;
-    sharedParams.dSize = 512;
-    sharedParams.dSizeVInput = 512;
-    sharedParams.usedCoreNum = this->tilingData->singleCoreParams.usedCoreNum;
-
-    // pageAttention, rope在C侧搬运时使用
-    if constexpr (isPa) {
-        sharedParams.oriBlockSize = sparseAttnSharedkvBaseParams.blockSize;
-        sharedParams.oriMaxBlockNumPerBatch = sparseAttnSharedkvBaseParams.maxBlockNumPerBatch;
-    }
-
-    // actQ->TND, actKV pa场景任意layout均有
-    sharedParams.isActualSeqLengthsNull = sparseAttnSharedkvBaseParams.isActualLenDimsNull;
-    sharedParams.isActualSeqLengthsKVNull = sparseAttnSharedkvBaseParams.isActualLenDimsKVNull;
-    sharedParams.returnSoftmaxLse = sparseAttnSharedkvBaseParams.returnSoftmaxLse;
-    sharedParams.packedKvBytes = sparseAttnSharedkvBaseParams.packedKvBytes;
-    // A query can have no selected local keys even when its KV cache is nonempty.
-    // Leave zero output and max/sum = 0 (LSE = -inf) for skipped queries.
-    sharedParams.needInit =
-        sharedParams.oriMaskMode == 0 && (sharedParams.returnSoftmaxLse || sharedParams.packedKvBytes != 0);
-    for (uint32_t bIdx = 0; bIdx < sharedParams.bSize; bIdx++) {
+    LoadSfaParams<isPa>(sharedParams, this->tilingData);
+    if constexpr (kPackedKv) return;
+    for (uint32_t bIdx = 0; !kPackedKv && bIdx < sharedParams.bSize; bIdx++) {
         int64_t s2Size;
         if constexpr (KV_LAYOUT_T == SFA_LAYOUT::TND) {
             s2Size = bIdx == 0 ? actualSeqLengthsKVGm.GetValue(bIdx)
@@ -948,7 +1170,7 @@ TEMPLATES_DEF class SFAVectorServiceDummy
 public:
     __aicore__ inline SFAVectorServiceDummy(){};
     __aicore__ inline void CleanOutput(__gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax,
-                                       __gm__ uint8_t *softmaxSum, ConstInfo &constInfo)
+                                       __gm__ uint8_t *softmaxSum, __gm__ uint8_t *indices, ConstInfo &constInfo)
     {}
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t *key, __gm__ uint8_t *value, __gm__ uint8_t *keyRope,
                                             __gm__ uint8_t *sparseIndices, __gm__ uint8_t *blockTable,
