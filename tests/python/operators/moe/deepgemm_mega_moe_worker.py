@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run with torchrun on one or eight NPUs. All ranks use the same launch mode."""
 
+import argparse
 import os
 import statistics
 import time
@@ -14,7 +15,7 @@ perf_shape = [1, 288]
 
 
 def projection(shape, shared):
-    # Both projections select the first coordinate. Pack E2M1 pairs low nibble first.
+    # Start with unit projections. Pack E2M1 pairs low nibble first.
     rows, cols = shape[-2:]
     batch = shape[:-2]
     if shared:
@@ -42,12 +43,12 @@ def generate_data(buf, rows):
     buf.x_sf[:rows].fill_(0x7F7F)
     buf.topk_idx[:rows].copy_(ids)
     weights = (slots + 1) / 32
-    buf.topk_weights[:rows].copy_(weights.repeat(rows, 1))
-    return weights.cumsum(0)[active - 1]
+    buf.topk_weights[:rows].copy_(weights.expand(rows, -1))
+    return ids, weights
 
 
-def check(buf, routed, shared, rows):
-    routed_weight = generate_data(buf, rows)
+def check(buf, routed, shared, rows, args):
+    ids, weights = generate_data(buf, rows)
     y = torch.empty((rows, buf.hidden), dtype=torch.bfloat16, device="npu")
 
     def run(scale):
@@ -59,18 +60,19 @@ def check(buf, routed, shared, rows):
             shared_l2_weights=shared[1],
             shared_routed_post_scale=scale,
             low_latency=False,
+            impl=args.impl,
         )
 
-    # Each projection selects coordinate zero. SiLU(1) rounds to FP8 0.75.
-    # Scale the routed sum only. The shared contribution is always 0.75.
-    for scale in (0.0, 1.5):
-        run(scale)
-        expected = (0.75 + 0.75 * routed_weight * scale).bfloat16()
-        torch.testing.assert_close(
-            y.cpu(), expected[:, None].expand_as(y), rtol=0, atol=0
-        )
+    # SiLU(1) rounds to FP8 0.75. Expert i contributes only to column i.
+    if not args.skip_acc_check:
+        row, slot = torch.where(ids >= 0)
+        for scale in (0.0, 1.5):
+            run(scale)
+            expected = torch.full((rows, buf.hidden), 0.75)
+            expected[row, ids[row, slot]] += 0.75 * weights[slot] * scale
+            torch.testing.assert_close(y.cpu(), expected.bfloat16(), rtol=0, atol=0)
 
-    if rows in perf_shape:
+    if rows in perf_shape and not args.no_perf:
         for _ in range(5):
             run(1.5)
         torch.npu.synchronize()
@@ -87,6 +89,11 @@ def check(buf, routed, shared, rows):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--impl", default="auto")
+    parser.add_argument("--no-perf", action="store_true")
+    parser.add_argument("--skip-acc-check", action="store_true")
+    args = parser.parse_args()
     rank = int(os.environ["LOCAL_RANK"])
     torch.npu.set_device(rank)
     dist.init_process_group("hccl")
@@ -95,23 +102,36 @@ def main():
         assert group.size() in (1, 8)
         h, mid, local = 5120, 2304, 48
         # Pack before the first collective workspace allocation.
+        down, scales = projection((local, h, mid), False)
+        # Distinguish a wrong rank or local expert even if the weight sum matches.
+        columns = rank * local + torch.arange(local)
+        down[..., 0].copy_(torch.nn.functional.one_hot(columns, h).to(torch.int8) * 2)
         routed = moe.transform_weights_for_mega_moe(
-            projection((local, 2 * mid, h), False), projection((local, h, mid), False)
+            projection((local, 2 * mid, h), False), (down, scales), impl=args.impl
         )
         shared = moe.transform_weights_for_mega_moe(
-            projection((2 * mid, h), True), projection((h, mid), True)
+            projection((2 * mid, h), True), projection((h, mid), True), impl=args.impl
         )
         group._get_backend(torch.device("npu", rank)).get_hccl_comm_name(
             rank, init_comm=True
         )
         buf = moe.get_deepgemm_mega_moe_buffer(
-            group, local * group.size(), 512, 6, h, mid, num_shared_experts=1
+            group,
+            local * group.size(),
+            512,
+            6,
+            h,
+            mid,
+            num_shared_experts=1,
+            impl=args.impl,
         )
         try:
             for rows in perf_shape:
-                check(buf, routed, shared, rows)
+                check(buf, routed, shared, rows, args)
+            if group.size() > 1 and not args.skip_acc_check:
+                check(buf, routed, shared, 0 if rank == 0 else 7, args)
             dist.barrier()
-            if rank == 0:
+            if rank == 0 and not args.skip_acc_check:
                 print("DeepGEMM MegaMoE matched the BF16 reference exactly")
         finally:
             torch.npu.synchronize()

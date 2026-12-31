@@ -43,6 +43,19 @@ def get_deepgemm_mega_moe_buffer(
     All ranks in the HCCL group must agree on the integer dimensions and
     shared expert count. Pass a live base buffer to reuse its storage.
     """
+    if not 1 <= num_topk <= 32:
+        raise ValueError("num_topk must be in [1, 32]")
+    if num_shared_experts not in (0, 1, 2):
+        raise ValueError("num_shared_experts must be 0, 1 or 2")
+    if (
+        hidden <= 0
+        or hidden % 512
+        or intermediate_hidden < 512
+        or intermediate_hidden % 256
+    ):
+        raise ValueError(
+            "hidden must be a positive multiple of 512 and intermediate_hidden a multiple of 256 >= 512"
+        )
     return get_impl_by_name(_ALLOCATE, impl)(
         group,
         num_experts,
@@ -85,4 +98,6 @@ def deepgemm_mega_moe(y, l1_weights, l2_weights, sym_buffer, *, impl="auto", **k
     DeepGEMM buffer. Forward optional shared weights, low_latency,
     shared_routed_post_scale and num_ai_cores unchanged. Returns None.
     """
+    if kwargs.get("shared_routed_post_scale") is not None and sym_buffer.num_topk == 32:
+        raise ValueError("shared_routed_post_scale requires num_topk < 32")
     return get_impl_by_name(_RUN, impl)(y, l1_weights, l2_weights, sym_buffer, **kwargs)

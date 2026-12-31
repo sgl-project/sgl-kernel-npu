@@ -4,8 +4,8 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
-| `auto` | No | `deep_gemm` |
-| `deep_gemm` | No | Yes |
+| `auto` | Unsupported | `deep_gemm` |
+| `deep_gemm` | Unsupported | Supported |
 
 ## Function signatures
 
@@ -35,8 +35,8 @@ E and L count global and local experts. T counts active rows, H and I are the hi
 | Parameter | Type, shape and constraints |
 | --- | --- |
 | `group` | Initialized HCCL process group. Allocate and launch in the same order on all ranks |
-| `num_experts`, `num_max_tokens_per_rank`, `num_topk` | Positive integers E, capacity per rank and K. T must fit the capacity |
-| `hidden`, `intermediate_hidden`, `num_shared_experts` | Positive integers H and I. Shared count defaults to 0. Tested with H=5120, I=2304 and one shared expert |
+| `num_experts`, `num_max_tokens_per_rank`, `num_topk` | E must divide evenly across ranks. Use a positive capacity, 0 ≤ T ≤ capacity and 1 ≤ K ≤ 32 |
+| `hidden`, `intermediate_hidden`, `num_shared_experts` | H is a positive multiple of 512. I is a multiple of 256 and at least 512. Shared count is 0 (default), 1 or 2 |
 | `base` | Optional live buffer on the same group with sufficient storage. Serialize views and refill inputs between uses |
 | `l1_weights`, `l2_weights` | Contiguous gate/up and down `(weight, scale)` pairs before packing. Routed int8 weights store two E2M1 values per byte in `[L,2I,H/2]` and `[L,H,I/2]`. One shared expert uses E4M3 `[2I,H]` and `[H,I]` |
 | Scales | int16 pairs of E8M0 values. One scale per 32 logical input elements, last dimension equal to logical input width divided by 64 |
@@ -47,7 +47,7 @@ E and L count global and local experts. T counts active rows, H and I are the hi
 
 ## deep_gemm
 
-Allocate collectively before graph capture. Agree on launch mode and scale across ranks. Use `low_latency=False` for the general path. Low latency has extra row and expert uniqueness limits. Wait for all calls and graph replays before `buf.destroy()`. Keep DeepGEMM and CANN workspaces and packed weights separate.
+Allocate collectively before graph capture. Agree on launch mode and scale across ranks. Use `low_latency=False` for the general path. Low latency requires at most 4,096 local rows and distinct experts per token. Use general Combine for repeated routes. `shared_routed_post_scale` requires shared weights and K < 32 because the shared result uses one mask bit. Empty ranks still call the operator with `y` of shape `[0,H]`. Wait for all calls and graph replays before `buf.destroy()`. Keep DeepGEMM and CANN workspaces and packed weights separate.
 
 ## Example
 

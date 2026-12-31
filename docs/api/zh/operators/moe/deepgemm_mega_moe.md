@@ -35,8 +35,8 @@ E 是全局专家数，L 是本地专家数，T 是当前行数，H 和 I 分别
 | 参数 | 类型、形状和约束 |
 | --- | --- |
 | `group` | 已初始化的 HCCL 进程组。所有 rank 的分配和执行顺序一致 |
-| `num_experts`、`num_max_tokens_per_rank`、`num_topk` | 正整数 E、每 rank 容量上限、K。T 不超过上限 |
-| `hidden`、`intermediate_hidden`、`num_shared_experts` | 正整数 H、I，共享专家数默认 0。实测 H=5120、I=2304、共享专家数 1 |
+| `num_experts`、`num_max_tokens_per_rank`、`num_topk` | E 能被进程组大小整除。每个 rank 的容量为正，0 ≤ T ≤ 容量，1 ≤ K ≤ 32 |
+| `hidden`、`intermediate_hidden`、`num_shared_experts` | H 是 512 的正倍数。I 为 256 的倍数且不小于 512。共享专家数为 0（默认）、1 或 2 |
 | `base` | 默认空。复用同组、容量足够的现有工作区，依次使用各视图并重新填写输入 |
 | `l1_weights`、`l2_weights` | 打包前分别为 gate/up 和 down 的连续 `(权重, scale)` 对。路由权重为 int8 `[L,2I,H/2]` 和 `[L,H,I/2]`，每字节两个 E2M1。单个共享专家为 E4M3 `[2I,H]` 和 `[H,I]` |
 | scale | int16，每项两个 E8M0，沿逻辑输入维度每 32 个值一个比例，最后一维为逻辑宽度除以 64 |
@@ -47,7 +47,7 @@ E 是全局专家数，L 是本地专家数，T 是当前行数，H 和 I 分别
 
 ## deep_gemm
 
-首次分配是集合操作，应在捕图前执行。所有 rank 统一选择模式和缩放参数。`low_latency=False` 选择通用路径。低延迟模式对每 rank 行数和专家去重有额外要求。等待所有调用和图回放完成后再执行 `buf.destroy()`。CANN 工作区和打包后的权重不能在此接口复用。
+首次分配是集合操作，应在捕图前执行。所有 rank 统一选择模式和缩放参数。`low_latency=False` 选择通用路径。低延迟模式要求每个 rank 最多 4,096 行，且同一 token 内专家 ID 不重复。重复路由使用通用模式。`shared_routed_post_scale` 要求提供共享权重且 K < 32，因共享输出占用一位掩码。空 rank 也要用形状为 `[0,H]` 的 `y` 参与调用。等待所有调用和图回放完成后再执行 `buf.destroy()`。CANN 工作区和打包后的权重不能在此接口复用。
 
 ## 调用示例
 
