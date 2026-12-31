@@ -9,7 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tests.python.utils.accuracy import check_accuracy
+from tests.python.utils.accuracy import assert_accuracy, check_accuracy
 from tests.python.utils.performance import check_performance
 
 BLOCK = 128
@@ -168,6 +168,84 @@ def test_lse():
 )
 def test_edges(params):
     run_case(**params)
+
+
+@pytest.mark.parametrize(
+    "batch",
+    [
+        4,
+        pytest.param(8, marks=pytest.mark.extra_checks),
+        pytest.param(32, marks=pytest.mark.extra_checks),
+        pytest.param(64, marks=pytest.mark.extra_checks),
+    ],
+)
+def test_packed_verify_graph_keeps_tied_pages(batch):
+    from sgl_kernel_npu.operators.indexer import flash_decode_bnsd_with_topk_idx
+    from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+    if get_hardware().generation is not Generation.ARCH35:
+        pytest.skip("Wide packed score programs require arch35")
+
+    # Eight causal queries per request. Include empty rows, a pack
+    # crossing the 16-page limit and the last page in the capture capacity.
+    groups = [
+        (0,) * 8,
+        tuple(range(2042, 2050)),
+        tuple(range(2169, 2177)),
+        tuple(range(16505, 16513)),
+        tuple(range(121, 129)),
+        tuple(range(2041, 2049)),
+        tuple(range(8185, 8193)),
+        tuple(range(16377, 16385)),
+    ]
+    groups = (groups * max(1, batch // len(groups)))[:batch]
+    kwargs = build_inputs(
+        batch=batch,
+        q_heads=8,
+        seq_lens=tuple(length for group in groups for length in group),
+        max_seqlen=129 * BLOCK,
+        packed=True,
+    )
+    kwargs.update(
+        score_blocks_per_chunk=8,
+        score_max_chunks=64,
+        runtime_score_short_max_blocks=256,
+        runtime_score_short_chunks=16,
+        sanitize_page_ids=True,
+    )
+    # Pages 0 and 1 tie at the cutoff after the higher-scoring page 16
+    # arrives. The original fill-only path keeps page 0 in this shape.
+    kwargs["q"].zero_()
+    kwargs["q"][:, :, 0] = 1
+    keys = kwargs["k_cache_bnsd"].zero_()
+    keys[:2, :, :, 0] = 1
+    for page in range(2, 17):
+        keys[page, :, :, 0] = page
+
+    # Leave a winning score in the final slot before replaying shorter packs.
+    keys[-1, :, :, 0] = 32
+    execute = check_accuracy(flash_decode_bnsd_with_topk_idx, kwargs=kwargs)
+    execute()
+    torch.npu.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph):
+        _, actual = execute()
+
+    if execute.impl in ("auto", "triton"):
+        # SGLang consumes the packed result in request-major order.
+        assert actual.transpose(0, 1).is_contiguous()
+
+    full = [groups[3]] * batch
+    crossing = [groups[1]] * batch
+    for ordering in (full, crossing, groups[::-1], groups):
+        lengths = [length for group in ordering for length in group]
+        kwargs["seq_lens"].copy_(torch.tensor(lengths, dtype=torch.int32))
+        graph.replay()
+        if execute.accuracy_checked:
+            _, expected = flash_decode_bnsd_with_topk_idx(
+                **kwargs, impl=execute.impl_ref
+            )
+            assert_accuracy(actual, expected)
 
 
 @pytest.mark.extra_checks
