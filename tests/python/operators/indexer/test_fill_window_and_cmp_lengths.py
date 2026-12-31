@@ -48,7 +48,9 @@ def generate_data(rows, width, ratios, masked, raw):
         pytest.param(
             (2,), True, True, id="masked-raw-c2", marks=pytest.mark.extra_checks
         ),
-        pytest.param((), False, False, id="window-only", marks=pytest.mark.extra_checks),
+        pytest.param(
+            (), False, False, id="window-only", marks=pytest.mark.extra_checks
+        ),
     ],
 )
 def test_fill_window_and_cmp_lengths(rows, width, ratios, masked, raw):
@@ -138,9 +140,7 @@ def test_window_graph_replay(impl_pair):
 
 
 @pytest.mark.extra_checks
-@pytest.mark.parametrize(
-    "width", [0, 1025], ids=["zero-width", "above-max-width"]
-)
+@pytest.mark.parametrize("width", [0, 1025], ids=["zero-width", "above-max-width"])
 def test_invalid_width(width):
     from sgl_kernel_npu.operators.indexer import fill_window_and_cmp_lengths
 
