@@ -69,8 +69,8 @@ def dispatch_probability(
     On CANN 9.2.x and 9.3.x, impl="auto" selects triton_cann920.
     Other releases use triton.
 
-    Rows of ``log2phy_prob`` that sum to zero fall back to a
-    uniform choice over the valid replicas (``log2phy_map != -1``).
+    Only valid replicas contribute to the CDF. If their probabilities sum
+    to zero, sample them uniformly. Rows with no valid replica return ``-1``.
 
     Args:
         topk_ids (torch.Tensor): Integer int32/int64 logical expert ids of any

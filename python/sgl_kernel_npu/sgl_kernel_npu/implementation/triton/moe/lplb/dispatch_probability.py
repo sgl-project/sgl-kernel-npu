@@ -2,10 +2,10 @@
 
 Collapses the torch reference
 
-    topk_probs = log2phy_prob[topk_ids]
+    valid      = log2phy_map[topk_ids] >= 0
+    topk_probs = where(valid, log2phy_prob[topk_ids], 0.0)
     row_sums   = topk_probs.sum(dim=-1)
-    fallback   = (log2phy_map[topk_ids] >= 0).float()
-    topk_probs = where(row_sums > 0, topk_probs, fallback)
+    topk_probs = where(row_sums > 0, topk_probs, valid.float())
     chosen     = multinomial(topk_probs, 1)
     out        = log2phy_map[topk_ids, chosen]
 
@@ -72,14 +72,16 @@ def dispatch_probability_kernel(
         tl.load(map_ptr + tab_off, mask=tmask, other=-1).to(tl.int32),
         (MCD, NLD),
     )
+    # Exclude unused copies before both the zero-row check and the scan.
+    valid = mt >= 0
+    p = tl.where(valid, p, 0.0)
     # Probabilities are nonnegative, so "row sum > 0" is independent of the
     # summation order and a tree reduction is enough to detect a zero row.
     has_p = tl.sum(p, axis=0) > 0.0
-    valid = (mt >= 0).to(tl.float32)
     # A zero-probability row falls back to uniform sampling over valid copies:
     # the scan source becomes 0/1 valid, so one cumsum covers both the
     # probability CDF and the valid-copy prefix count.
-    src = tl.where(has_p[None, :], p, valid)
+    src = tl.where(has_p[None, :], p, valid.to(tl.float32))
     cum = tl.cumsum(src, axis=0)
     # Use the last scanned column as the total to keep row_sum == cum_last,
     # avoiding a 1-ulp boundary flip between tl.sum and the cumsum order.
@@ -120,7 +122,8 @@ def dispatch_probability(topk_ids, log2phy_prob, log2phy_map, random_vals=None):
     Args:
         topk_ids (torch.Tensor): Integer logical expert ids of any shape.
         log2phy_prob (torch.Tensor): LP probabilities [num_logical, max_copies],
-            float32. A row that sums to zero falls back to a uniform choice.
+            float32. Only valid copies contribute to the row sum. A zero
+            sum falls back to a uniform choice over those copies.
         log2phy_map (torch.Tensor): Physical ids [num_logical, max_copies],
             int32/int64; ``-1`` marks an unused replica.
         random_vals (torch.Tensor | None): Optional [numel(topk_ids)] float32
@@ -221,14 +224,16 @@ def dispatch_probability_kernel_cann92(
     f = tl.arange(0, NL * MC)
     p = tl.trans(tl.reshape(tl.load(prob_ptr + f), (NL, MC)))
     mt = tl.trans(tl.reshape(tl.load(map_ptr + f), (NL, MC)).to(tl.int32))
+    # Exclude unused copies before both the zero-row check and the scan.
+    valid = mt >= 0
+    p = tl.where(valid, p, 0.0)
     # Probabilities are nonnegative, so "row sum > 0" is independent of the
     # summation order and a tree reduction is enough to detect a zero row.
     has_p = tl.sum(p, axis=0) > 0.0
-    valid = (mt >= 0).to(tl.float32)
     # A zero-probability row falls back to uniform sampling over valid copies:
     # the scan source becomes 0/1 valid, so one cumsum covers both the
     # probability CDF and the valid-copy prefix count.
-    src = tl.where(has_p[None, :], p, valid)
+    src = tl.where(has_p[None, :], p, valid.to(tl.float32))
     cum = tl.cumsum(src, axis=0)
     # Use the last scanned column as the total to keep row_sum == cum_last,
     # avoiding a 1-ulp boundary flip between tl.sum and the cumsum order.
