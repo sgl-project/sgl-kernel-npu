@@ -66,8 +66,10 @@ jobs:
         run: |
           test ! -e build/third_party && test ! -L build/third_party || exit 1
           bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
+      # The publish step reuses the verified records this action writes under
+      # build/third_party, so a target that only repackages needs the restore too.
       - uses: ./.github/actions/restore-third-party
-        if: inputs.refresh
+        if: inputs.refresh || inputs.publish_units != ''
         id: previous
       - id: increment
         name: Compile only missing units and export a complete manifest
