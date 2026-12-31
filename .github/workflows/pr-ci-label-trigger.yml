@@ -1,16 +1,18 @@
 name: Trigger PR CI on ready-for-ci Label
 
-# Reruns the PR CI workflows after a reviewer adds the `ready-for-ci` label.
+# Reacts to the reviewer-controlled `ready-for-ci` label:
+#   - labeled   -> rerun the latest completed PR CI run for the current head
+#   - unlabeled -> cancel the PR CI runs that are still queued or in progress
 #
 # The CI workflows do not listen to `labeled` themselves: that event fires for
 # every label and would create skipped runs that overwrite previous check
 # results. Their gate jobs query the live PR labels via the API, so a rerun
-# started here observes `ready-for-ci` and proceeds.
+# started here observes the current label state and proceeds (or skips).
 #
 # This workflow uses `pull_request_target` and never checks out PR code.
 on:
   pull_request_target:
-    types: [labeled]
+    types: [labeled, unlabeled]
 
 permissions:
   actions: write
@@ -18,7 +20,7 @@ permissions:
 
 jobs:
   rerun-pr-ci:
-    if: github.event.label.name == 'ready-for-ci'
+    if: github.event.action == 'labeled' && github.event.label.name == 'ready-for-ci'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -43,4 +45,34 @@ jobs:
             fi
             echo "${workflow}: rerunning run ${run_id}"
             gh api --method POST "repos/${REPO}/actions/runs/${run_id}/rerun"
+          done
+
+  cancel-pr-ci:
+    if: github.event.action == 'unlabeled' && github.event.label.name == 'ready-for-ci'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Cancel queued and in-progress PR CI runs
+        run: |
+          set -euo pipefail
+          for workflow in pr-test-kernels.yml build_and_release.yml; do
+            run_ids="$(gh api \
+              "repos/${REPO}/actions/workflows/${workflow}/runs?event=pull_request&per_page=100" \
+              --jq ".workflow_runs[]
+                     | select(any(.pull_requests[]?; .number == ${PR_NUMBER}))
+                     | select(.status != \"completed\")
+                     | .id")"
+            if [[ -z "${run_ids//[[:space:]]/}" ]]; then
+              echo "${workflow}: no active PR run to cancel"
+              continue
+            fi
+            while read -r run_id; do
+              [[ -z "${run_id}" ]] && continue
+              echo "${workflow}: cancelling run ${run_id}"
+              gh api --method POST "repos/${REPO}/actions/runs/${run_id}/cancel" >/dev/null \
+                || echo "${workflow}: failed to cancel run ${run_id} (it may have finished already)"
+            done <<< "${run_ids}"
           done
