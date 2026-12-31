@@ -4,8 +4,8 @@
 
 | Implementation | arch22 | arch35 |
 | --- | --- | --- |
-| `triton` | Unsupported | Supported |
-| `torch_native` | Unsupported | Supported |
+| `triton` | Supported | Supported |
+| `torch_native` | Supported | Supported |
 
 The default `impl="auto"` selects the same implementation as `"triton"`.
 

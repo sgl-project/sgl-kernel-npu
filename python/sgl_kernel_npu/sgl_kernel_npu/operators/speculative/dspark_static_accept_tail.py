@@ -1,22 +1,13 @@
 """Public dspark_static_accept_tail operator and backend registration."""
 
-from ..utils.generation import Generation
 from ..utils.registry import get_impl_by_name, register_impl, register_operator
 
 _triton_fn = None
 _torch_native_fn = None
 
 
-@register_impl(
-    "speculative.dspark_static_accept_tail",
-    "auto",
-    supported_generations={Generation.ARCH35},
-)
-@register_impl(
-    "speculative.dspark_static_accept_tail",
-    "triton",
-    supported_generations={Generation.ARCH35},
-)
+@register_impl("speculative.dspark_static_accept_tail", "auto")
+@register_impl("speculative.dspark_static_accept_tail", "triton")
 def _triton_impl(**kwargs):
     global _triton_fn
     if _triton_fn is None:
@@ -28,11 +19,7 @@ def _triton_impl(**kwargs):
     return _triton_fn(**kwargs)
 
 
-@register_impl(
-    "speculative.dspark_static_accept_tail",
-    "torch_native",
-    supported_generations={Generation.ARCH35},
-)
+@register_impl("speculative.dspark_static_accept_tail", "torch_native")
 def _torch_native_impl(**kwargs):
     global _torch_native_fn
     if _torch_native_fn is None:

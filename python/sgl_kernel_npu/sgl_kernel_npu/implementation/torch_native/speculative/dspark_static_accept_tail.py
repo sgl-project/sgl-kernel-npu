@@ -12,8 +12,9 @@ def _simulated_bonus_select_partials(
 ) -> torch.Tensor:
     """Select the largest value per row, breaking ties to the lowest token index."""
     top = part_val.max(dim=1, keepdim=True).values
-    sentinel = torch.full_like(part_idx, vocab)
-    return torch.where(part_val == top, part_idx, sentinel).min(dim=1).values.long()
+    part_idx_i64 = part_idx.to(torch.int64)
+    sentinel = torch.full_like(part_idx_i64, vocab)
+    return torch.where(part_val == top, part_idx_i64, sentinel).min(dim=1).values
 
 
 def _validate_relay_inputs(

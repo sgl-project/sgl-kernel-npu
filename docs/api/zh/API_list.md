@@ -158,7 +158,7 @@
 | [verify_tree_greedy](operators/speculative/verify_tree_greedy.md) | `triton`、`torch_native` |
 | [build_ragged_verify_window_triton](operators/speculative/build_ragged_verify_window_triton.md) | `triton`、`torch_native` |
 | [build_ring_commit_inject_layout](operators/speculative/build_ring_commit_inject_layout.md) | `triton`、`torch_native` |
-| [dspark_static_accept_tail](operators/speculative/dspark_static_accept_tail.md) | `triton` (ARCH35)、`torch_native` (ARCH35) |
+| [dspark_static_accept_tail](operators/speculative/dspark_static_accept_tail.md) | `triton`、`torch_native` |
 | [reconstruct_indices_from_tree_mask](operators/speculative/reconstruct_indices_from_tree_mask.md) | `triton`、`torch_native` |
 | [verify_ngram_tree_greedy](operators/speculative/verify_ngram_tree_greedy.md) | `triton`、`torch_native` |
 | [markov_greedy_step_triton](operators/sample/markov_greedy_step_triton.md) | `triton`、`torch_native` |
