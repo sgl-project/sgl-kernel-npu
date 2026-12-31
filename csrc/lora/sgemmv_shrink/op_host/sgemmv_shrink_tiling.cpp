@@ -79,15 +79,10 @@ static ge::graphStatus TilingSglSgemmvShrink(gert::TilingContext *context)
     if (aivNum <= 0) {
         return ge::GRAPH_FAILED;
     }
-    const uint64_t numTokensPerCore =
-        (static_cast<uint64_t>(batchSize) + static_cast<uint64_t>(aivNum) - 1) / static_cast<uint64_t>(aivNum);
-    // The legacy handler rejected batch == 0 through this same check.
-    if (numTokensPerCore == 0) {
-        return ge::GRAPH_FAILED;
-    }
-    const uint64_t totalBlocks = static_cast<uint64_t>(batchSize) * static_cast<uint64_t>(sliceCount);
-    const uint64_t blockDim = (totalBlocks + numTokensPerCore - 1) / numTokensPerCore;
-    if (blockDim == 0 || blockDim > maxU32) {
+    uint32_t numTokensPerCore = 0;
+    uint32_t blockDim = 0;
+    if (!ComputeSgemmvShrinkLaunch(static_cast<uint64_t>(batchSize), static_cast<uint64_t>(sliceCount),
+                                   static_cast<uint64_t>(aivNum), numTokensPerCore, blockDim)) {
         return ge::GRAPH_FAILED;
     }
 
@@ -105,12 +100,14 @@ static ge::graphStatus TilingSglSgemmvShrink(gert::TilingContext *context)
     tiling->loraRanksSize = static_cast<uint32_t>(loraRanksSize);
     tiling->loraScalesSize = static_cast<uint32_t>(loraScalesSize);
     tiling->batchSize = static_cast<uint32_t>(batchSize);
-    tiling->numTokensPerCore = static_cast<uint32_t>(numTokensPerCore);
+    tiling->numTokensPerCore = numTokensPerCore;
     tiling->inputHiddenDim = static_cast<uint32_t>(inputHiddenDim);
     tiling->maxLoRARank = static_cast<uint32_t>(maxLoRARank);
     tiling->slicesCount = static_cast<uint32_t>(sliceCount);
     raw->SetDataSize(sizeof(SglSgemmvShrinkTilingData));
-    context->SetBlockDim(static_cast<uint32_t>(blockDim));
+    if (context->SetBlockDim(blockDim) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     context->SetTilingKey(0);
     // The legacy Kernel needed no scratch memory beyond the system workspace.
     workspace[0] = 0;

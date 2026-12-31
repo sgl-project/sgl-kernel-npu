@@ -18,7 +18,7 @@ public:
     using Y_T = float;
 
     static constexpr uint64_t BUFFER_NUM = 1;
-    static constexpr uint64_t TILE_LENGTH = 11776;  // optimal performance tile length
+    static constexpr uint64_t TILE_LENGTH = optiling::SGEMMV_SHRINK_TILE_LENGTH;  // optimal performance tile length
 
 public:
     __aicore__ inline KernelSgemmvShrink(AscendC::TPipe *pipe) : pipe_(pipe) {}
@@ -33,7 +33,7 @@ public:
         inputHiddenDim_ = inputHiddenDim;
         maxLoRARank_ = maxLoRARank;
         slicesCount_ = slicesCount;
-        singleLoRAWeightLen_ = inputHiddenDim_ * maxLoRARank_ * slicesCount_;
+        singleLoRAWeightLen_ = optiling::ComputeSingleLoRAWeightLen(inputHiddenDim_, maxLoRARank_, slicesCount_);
         incremental_ = inputHiddenDim_ > TILE_LENGTH;
 
         xGm_.SetGlobalBuffer(reinterpret_cast<__gm__ X_T *>(x));
@@ -85,7 +85,9 @@ public:
             }
 
             reqLoRAScale_ = loraScalesGm_.GetValue(reqLoRAIndex_);
-            reqLoRAWeightOffset_ = reqLoRAIndex_ * singleLoRAWeightLen_ + reqSlice_ * reqLoRARank_ * inputHiddenDim_;
+            reqLoRAWeightOffset_ = optiling::ComputeReqLoRAWeightOffset(
+                static_cast<uint32_t>(reqLoRAIndex_), singleLoRAWeightLen_, static_cast<uint32_t>(reqSlice_),
+                static_cast<uint32_t>(reqLoRARank_), inputHiddenDim_);
 
             if (incremental_) {
                 ProcessImpl<true>(idx);
@@ -136,7 +138,10 @@ private:
     __aicore__ inline void CopyInW(int32_t rowIdx, int32_t colIdx, int32_t numElements = TILE_LENGTH)
     {
         AscendC::LocalTensor<W_T> wLocal = inQueueW_.AllocTensor<W_T>();
-        DataCopy(wLocal, wGm_[reqLoRAWeightOffset_ + rowIdx * inputHiddenDim_ + colIdx * TILE_LENGTH], numElements);
+        DataCopy(wLocal,
+                 wGm_[optiling::ComputeWeightTileOffset(reqLoRAWeightOffset_, static_cast<uint32_t>(rowIdx),
+                                                        inputHiddenDim_, static_cast<uint32_t>(colIdx), TILE_LENGTH)],
+                 numElements);
         inQueueW_.EnQue(wLocal);
     }
 
@@ -219,7 +224,7 @@ private:
     uint32_t inputHiddenDim_;
     uint32_t maxLoRARank_;
     uint32_t slicesCount_;
-    uint32_t singleLoRAWeightLen_;
+    uint64_t singleLoRAWeightLen_;
 
     uint64_t reqLoRAWeightOffset_;
     int32_t reqLoRAIndex_;
