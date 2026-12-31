@@ -148,8 +148,16 @@ def _ops_transformer_impl(q, k, sequence_length, group4):
         indices = (result[0] if isinstance(result, tuple) else result).reshape(
             batch * span, width
         )[phase : phase + rows]
-        ranks = torch.arange(width, device=q.device).unsqueeze(0)
-        indices = torch.where(ranks < counts.unsqueeze(1), indices, -1)
+        # Row i already has a full selection when
+        # sequence_length - rows + i + 1 >= COMPRESSION_RATIO * width.
+        # Only the leading rows can need padding. The indexer owns fresh
+        # output storage, so mask that slice without copying the full result.
+        short = min(
+            rows, max(0, COMPRESSION_RATIO * width - (sequence_length - rows + 1))
+        )
+        if short:
+            ranks = torch.arange(width, dtype=counts.dtype, device=q.device)
+            indices[:short].masked_fill_(ranks >= counts[:short, None], -1)
         if width < SELECTED_KEYS:
             indices = torch.nn.functional.pad(
                 indices, (0, SELECTED_KEYS - width), value=-1
