@@ -94,3 +94,147 @@ def test_cached_launchers_graph_replay_and_alignment():
                 confidence=confidence.cpu(), budget=1, cfg=cfg, impl="torch_native"
             )
             assert torch.equal(actual.cpu(), expected)
+
+
+def _compiled_kernel_count(kernel) -> int:
+    if hasattr(kernel, "device_caches"):
+        return sum(len(entry[0]) for entry in kernel.device_caches.values())
+    return sum(len(entries) for entries in kernel.cache.values())
+
+
+@pytest.mark.parametrize(
+    "rows,gamma,max_len,budgets",
+    [
+        pytest.param(0, 6, 7, (0, 4), id="empty-batch"),
+        pytest.param(4, 0, 1, (0, 4), id="zero-cols"),
+        pytest.param(1, 5, 6, (0, 1, 3, 5, 10), id="dflash-b6-single"),
+        pytest.param(7, 9, 10, (0, 1, 8, 30, 100), id="dflash-b10-ragged"),
+        pytest.param(24, 8, 8, (0, 1, 16, 127, 128, 129, 192, 512), id="multi-tile"),
+        pytest.param(6, 15, 12, (0, 3, 18, 72, 120), id="dflash-b16-capped-maxlen"),
+    ],
+)
+def test_schedule_verify_lens_parity_varied_shapes_and_edge_cases(
+    rows, gamma, max_len, budgets
+):
+    from sgl_kernel_npu.operators.sample import schedule_verify_lens_topk_triton
+
+    torch.manual_seed(123)
+    confidence = torch.rand((rows, gamma), dtype=torch.float32)
+    cfg = ScheduleConfig(gamma=gamma, min_verify_len=1, max_verify_len=max_len)
+    for budget in budgets:
+        actual = schedule_verify_lens_topk_triton(
+            confidence=confidence, budget=budget, cfg=cfg, impl="triton"
+        )
+        expected = schedule_verify_lens_topk_triton(
+            confidence=confidence.cpu(), budget=budget, cfg=cfg, impl="torch_native"
+        )
+        assert actual.dtype == torch.int32
+        assert torch.equal(actual.cpu(), expected)
+
+
+def test_schedule_verify_lens_deterministic_ties_and_eps_boundary():
+    from sgl_kernel_npu.operators.sample import schedule_verify_lens_topk_triton
+
+    # Exact dyadic floats ensure identical float32 survival across both
+    # same-position ties and cross-position ties (0.5 * 0.5 == 0.25) and hit
+    # the exact survival_eps boundary.
+    cases = [
+        (
+            torch.tensor(
+                [
+                    [0.5, 0.5, 1.0, 1.0],
+                    [0.25, 1.0, 1.0, 1.0],
+                    [0.5, 0.5, 0.5, 0.5],
+                    [0.25, 0.5, 1.0, 1.0],
+                ],
+                dtype=torch.float32,
+            ),
+            0.25,
+        ),
+        (
+            torch.full((6, 8), 0.5, dtype=torch.float32),
+            1e-6,
+        ),
+        (
+            torch.zeros((4, 6), dtype=torch.float32),
+            1e-6,
+        ),
+    ]
+    for confidence, eps in cases:
+        rows, gamma = confidence.shape
+        cfg = ScheduleConfig(gamma=gamma, min_verify_len=1, survival_eps=eps)
+        for budget in (
+            0,
+            1,
+            2,
+            3,
+            5,
+            7,
+            rows * gamma - 1,
+            rows * gamma,
+            rows * gamma + 8,
+        ):
+            actual = schedule_verify_lens_topk_triton(
+                confidence=confidence, budget=budget, cfg=cfg, impl="triton"
+            )
+            expected = schedule_verify_lens_topk_triton(
+                confidence=confidence.cpu(),
+                budget=budget,
+                cfg=cfg,
+                impl="torch_native",
+            )
+            assert torch.equal(actual.cpu(), expected)
+
+
+def test_schedule_verify_lens_zero_recompile_across_dynamic_shapes():
+    from sgl_kernel_npu.implementation.triton.sample import (
+        schedule_verify_lens_topk as impl_mod,
+    )
+    from sgl_kernel_npu.operators.sample import schedule_verify_lens_topk_triton
+
+    kernels = (
+        impl_mod._schedule_topk_prep_kernel,
+        impl_mod._schedule_topk_selected_extra_kernel,
+        impl_mod._schedule_topk_finalize_kernel,
+    )
+
+    torch.manual_seed(7)
+    # Warm up all three kernels once inside the G_P2=8 bucket.
+    warm_conf = torch.rand((2, 6), dtype=torch.float32)
+    warm_cfg = ScheduleConfig(gamma=6, min_verify_len=1, max_verify_len=7)
+    schedule_verify_lens_topk_triton(
+        confidence=warm_conf, budget=4, cfg=warm_cfg, impl="triton"
+    )
+    before = tuple(_compiled_kernel_count(k) for k in kernels)
+    assert all(count >= 1 for count in before)
+
+    # Varying num_requests (including ==1, non-div-16, div-16, and n > BLOCK_CP),
+    # gamma/cols within G_P2=8, budget, min_verify_len, max_len, and survival_eps
+    # must reuse the compiled kernels with zero recompilation.
+    for rows in (1, 3, 8, 16, 24):
+        for gamma, max_len in ((5, 6), (6, 7), (8, 6)):
+            conf = torch.rand((rows, gamma), dtype=torch.float32)
+            for min_len in (0, 1, 2):
+                for eps in (0.0, 1e-6, 0.5):
+                    cfg = ScheduleConfig(
+                        gamma=gamma,
+                        min_verify_len=min_len,
+                        survival_eps=eps,
+                        max_verify_len=max_len,
+                    )
+                    for budget in (1, 3, 16, 64, 512):
+                        actual = schedule_verify_lens_topk_triton(
+                            confidence=conf, budget=budget, cfg=cfg, impl="triton"
+                        )
+                        expected = schedule_verify_lens_topk_triton(
+                            confidence=conf.cpu(),
+                            budget=budget,
+                            cfg=cfg,
+                            impl="torch_native",
+                        )
+                        assert torch.equal(actual.cpu(), expected)
+
+    after = tuple(_compiled_kernel_count(k) for k in kernels)
+    assert after == before, (
+        f"Unexpected Triton recompilation: before={before}, after={after}"
+    )

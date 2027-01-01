@@ -5,13 +5,13 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["gamma", "cols"])
 def _schedule_topk_prep_kernel(
     confidence_ptr,
     survival_ptr,
     selected_extra_ptr,
-    gamma: tl.constexpr,
-    cols: tl.constexpr,
+    gamma,
+    cols,
     G_P2: tl.constexpr,
 ):
     row = tl.program_id(0)
@@ -24,14 +24,14 @@ def _schedule_topk_prep_kernel(
     tl.store(selected_extra_ptr + row, 0)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["min_verify_len", "lower_bound", "max_len", "bs"])
 def _schedule_topk_finalize_kernel(
     selected_extra_ptr,
     out_ptr,
-    min_verify_len: tl.constexpr,
-    lower_bound: tl.constexpr,
-    max_len: tl.constexpr,
-    bs: tl.constexpr,
+    min_verify_len,
+    lower_bound,
+    max_len,
+    bs,
     BLOCK: tl.constexpr,
 ):
     offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -43,13 +43,13 @@ def _schedule_topk_finalize_kernel(
     tl.store(out_ptr + offs, lens, mask=mask)
 
 
-@triton.jit(do_not_specialize=["budget", "survival_eps"])
+@triton.jit(do_not_specialize=["budget", "cols", "n", "survival_eps"])
 def _schedule_topk_selected_extra_kernel(
     survival_ptr,
     selected_extra_ptr,
     budget,
-    cols: tl.constexpr,
-    n: tl.constexpr,
+    cols,
+    n,
     survival_eps,
     BLOCK_C: tl.constexpr,
     BLOCK_CP: tl.constexpr,
@@ -63,7 +63,9 @@ def _schedule_topk_selected_extra_kernel(
     valid_c = sp >= survival_eps
     mp = tl.where(valid_c, sp, float("-inf"))
     rank = tl.zeros([BLOCK_C], dtype=tl.int32)
-    for cp0 in range(0, n, BLOCK_CP):
+    num_tiles = (n + BLOCK_CP - 1) // BLOCK_CP
+    for tile_idx in range(0, num_tiles):
+        cp0 = tile_idx * BLOCK_CP
         cp = cp0 + tl.arange(0, BLOCK_CP)
         cpmask = cp < n
         rp = cp // cols
@@ -79,8 +81,9 @@ def _schedule_topk_selected_extra_kernel(
         before = gt | (eq & (pos_lt | (pos_eq & req_lt)))
         before = before & cpmask[None, :]
         rank += tl.sum(before.to(tl.int32), axis=1)
-    selected = valid_c & (rank < budget)
-    tl.atomic_add(selected_extra_ptr + r, selected.to(tl.int32), mask=cmask)
+    selected = cmask & valid_c & (rank < budget)
+    safe_r = tl.where(cmask, r, 0)
+    tl.atomic_add(selected_extra_ptr + safe_r, selected.to(tl.int32), mask=cmask)
 
 
 def schedule_verify_lens_topk_triton(
@@ -98,34 +101,37 @@ def schedule_verify_lens_topk_triton(
     if num_requests == 0:
         return torch.empty((0,), dtype=torch.int32, device=device)
 
-    selected_extra = torch.empty(num_requests, dtype=torch.int32, device=device)
-    survival = torch.empty((num_requests, cols), dtype=torch.float32, device=device)
     verify_lens = torch.empty(num_requests, dtype=torch.int32, device=device)
-    confidence = confidence.contiguous()
-    # Each program computes one request's prefix products. Pad gamma to a
-    # power of two for the scan and mask the padded lanes.
-    _schedule_topk_prep_kernel[(num_requests,)](
-        confidence,
-        survival,
-        selected_extra,
-        gamma,
-        cols,
-        G_P2=triton.next_power_of_2(max(gamma, 1)),
-    )
-    if budget > 0 and n > 0:
-        # Keep the original 16-by-128 rank tile from #913. Each program ranks
-        # 16 candidates and scans 128 opponents at a time, limiting the live
-        # pairwise comparison to 2048 elements.
-        _schedule_topk_selected_extra_kernel[(triton.cdiv(n, 16),)](
+    if cols <= 0:
+        selected_extra = torch.zeros(num_requests, dtype=torch.int32, device=device)
+    else:
+        selected_extra = torch.empty(num_requests, dtype=torch.int32, device=device)
+        survival = torch.empty((num_requests, cols), dtype=torch.float32, device=device)
+        confidence = confidence.contiguous()
+        # Each program computes one request's prefix products. Pad gamma to a
+        # power of two for the scan and mask the padded lanes.
+        _schedule_topk_prep_kernel[(num_requests,)](
+            confidence,
             survival,
             selected_extra,
-            min(int(budget), n),
+            gamma,
             cols,
-            n,
-            float(cfg.survival_eps),
-            BLOCK_C=16,
-            BLOCK_CP=128,
+            G_P2=triton.next_power_of_2(max(gamma, 1)),
         )
+        if budget > 0 and n > 0:
+            # Keep the original 16-by-128 rank tile from #913. Each program ranks
+            # 16 candidates and scans 128 opponents at a time, limiting the live
+            # pairwise comparison to 2048 elements.
+            _schedule_topk_selected_extra_kernel[(triton.cdiv(n, 16),)](
+                survival,
+                selected_extra,
+                min(int(budget), n),
+                cols,
+                n,
+                float(cfg.survival_eps),
+                BLOCK_C=16,
+                BLOCK_CP=128,
+            )
     # The #913 finalize tile groups 256 independent lengths (1 KiB of int32
     # output) per program and masks any tail requests.
     _schedule_topk_finalize_kernel[(triton.cdiv(num_requests, 256),)](
