@@ -48,10 +48,13 @@ aclError TorchMemorySaver::free(void *ptr) {
   static constexpr int32_t kSyncTimeoutMs = 3000;
   int ret = aclrtSynchronizeDeviceWithTimeout(kSyncTimeoutMs);
   SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtSynchronizeDeviceWithTimeout failed.");
-  ret = aclrtUnmapMem(ptr);
-  SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtUnmapMem failed.");
-  ret = aclrtFreePhysical(metadata.allocHandle);
-  SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtFreePhysical failed.");
+  // A paused graph has already released its physical allocation.
+  if (metadata.allocHandle != nullptr) {
+    ret = aclrtUnmapMem(ptr);
+    SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtUnmapMem failed.");
+    ret = aclrtFreePhysical(metadata.allocHandle);
+    SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtFreePhysical failed.");
+  }
   ret = aclrtReleaseMemAddress(ptr);
   SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtReleaseMemAddress failed.");
 
@@ -79,7 +82,7 @@ void TorchMemorySaver::pause(const std::string &tag) {
        ++it) {
     void *ptr = it->first;
     AllocationMetadata &metadata = it->second;
-    if (!tag.empty() && metadata.tag != tag) {
+    if (metadata.allocHandle == nullptr || (!tag.empty() && metadata.tag != tag)) {
       continue;
     }
     if (debug_stats) {
@@ -101,6 +104,7 @@ void TorchMemorySaver::pause(const std::string &tag) {
     SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtUnmapMem failed.");
     ret = aclrtFreePhysical(metadata.allocHandle);
     SIMPLE_CHECK(ret == ACL_SUCCESS, "aclrtFreePhysical failed.");
+    metadata.allocHandle = nullptr;
 
 #ifdef TMS_DEBUG_LOG
     std::cout << "[torch_memory_saver.cpp] TorchMemorySaver.pause"
@@ -149,7 +153,7 @@ void TorchMemorySaver::resume(const std::string &tag) {
     void *ptr = it->first;
     AllocationMetadata &metadata = it->second;
 
-    if (!tag.empty() && metadata.tag != tag) {
+    if (metadata.allocHandle != nullptr || (!tag.empty() && metadata.tag != tag)) {
       continue;
     }
     if (debug_stats) {

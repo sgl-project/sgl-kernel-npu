@@ -3,6 +3,7 @@ import logging
 import os
 from contextlib import contextmanager
 from typing import Optional
+from weakref import WeakValueDictionary
 
 import torch
 import torch_npu
@@ -100,6 +101,7 @@ class _TorchMemorySaverImpl:
             path_binary=self._hook_util.get_path_binary()
         )
         self._mem_pool = torch.npu.MemPool(allocator=self._hook_util.get_allocator())
+        self._graph_pools = WeakValueDictionary()
         _sanity_checks()
 
     @contextmanager
@@ -119,9 +121,18 @@ class _TorchMemorySaverImpl:
         enable_cpu_backup: bool,
         auto_dispatch_capture: bool = False,
     ):
-        assert (
-            self._hook_mode == "preload"
-        ), "Only hook_mode=preload supports pauseable CUDA Graph currently"
+        if self._hook_mode == "torch":
+            # Share only across graphs that explicitly share a pool and backup
+            # policy. Never reuse cached weight or KV blocks for graph scratch.
+            key = (torch.npu.current_device(), pool, tag, enable_cpu_backup)
+            graph_pool = self._graph_pools.get(key) if pool is not None else None
+            if graph_pool is None:
+                graph_pool = torch.npu.MemPool(allocator=self._hook_util.get_allocator())
+                if pool is not None:
+                    self._graph_pools[key] = graph_pool
+            # Keep the pool alive until the last graph using it is destroyed.
+            cuda_graph._tms_pool = graph_pool
+
         with torch.npu.graph(
             cuda_graph,
             pool=pool,
@@ -129,8 +140,13 @@ class _TorchMemorySaverImpl:
             capture_error_mode=capture_error_mode,
             auto_dispatch_capture=auto_dispatch_capture,
         ):
+            # The innermost allocation scope wins during NPU graph capture.
             with self._with_region_config(tag=tag, enable_cpu_backup=enable_cpu_backup):
-                yield
+                if self._hook_mode == "torch":
+                    with torch.npu.use_mem_pool(graph_pool):
+                        yield
+                else:
+                    yield
 
     @contextmanager
     def _with_region_config(self, tag: str, enable_cpu_backup: bool):
