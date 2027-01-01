@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "acl/acl.h"
+#include "sgl_kernel_npu/logging.h"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -848,6 +849,8 @@ const HostTopology &ResolveHostTopology()
     static const HostTopology cached = [] {
         int32_t device = 0;
         if (aclrtGetDevice(&device) != ACL_SUCCESS) {
+            SGL_LOG_WARN("sparse_attn_sharedkv_metadata_host")
+                << "aclrtGetDevice failed, falling back to device 0";
             device = 0;  // fall back to device 0
         }
         int64_t aic = 0;
@@ -876,6 +879,10 @@ at::Tensor sparse_attn_sharedkv_metadata_host(int64_t num_heads_q, int64_t num_h
                                               int64_t cmp_mask_mode, int64_t ori_win_left, int64_t ori_win_right,
                                               bool has_ori_kv, bool has_cmp_kv)
 {
+    SGL_LOG_DEBUG("sparse_attn_sharedkv_metadata_host")
+        << "entry batch_size=" << batch_size << " num_heads_q=" << num_heads_q
+        << " num_heads_kv=" << num_heads_kv << " head_dim=" << head_dim << " layout_q=" << layout_q
+        << " layout_kv=" << layout_kv;
     // Pinned staging so the final H2D can be enqueued asynchronously (see below).
     auto opts = at::TensorOptions().dtype(at::kInt).device(at::kCPU).pinned_memory(true);
     at::Tensor metaDataHost = at::zeros({static_cast<int64_t>(optiling::SAS_META_SIZE)}, opts);
