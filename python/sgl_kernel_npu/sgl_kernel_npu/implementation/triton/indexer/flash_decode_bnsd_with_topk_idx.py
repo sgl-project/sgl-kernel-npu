@@ -726,6 +726,15 @@ def _merge_topk_append_local_adaptive(
 # =============================================================================
 
 
+@triton.jit
+def _fill_topk_candidates(score_ptr, index_ptr, mask, pid_c, off_t, num_blocks_rows):
+    # The first chunk lists every visible page for a short request. Other
+    # chunks, including empty chunks of long requests, contribute no pages.
+    valid = (pid_c == 0) & (off_t[None, :] < num_blocks_rows[:, None])
+    tl.store(score_ptr, tl.where(valid, 0.0, float("-inf")), mask=mask)
+    tl.store(index_ptr, tl.where(valid, off_t[None, :], -1), mask=mask)
+
+
 @triton.heuristics(
     {
         "BLOCK_SIZE_H": lambda args: max(
@@ -788,6 +797,7 @@ def _decode_bnsd_score_topk_chunk_kernel(
     BLOCK_SIZE_T: tl.constexpr,
     USE_DIRECT_PAGE_LOOKUP: tl.constexpr,
     SANITIZE_PAGE_IDS: tl.constexpr,
+    PACKED_VERIFY: tl.constexpr,
     FILL_ONLY: tl.constexpr,
     RUNTIME_FILL_ONLY: tl.constexpr,
     RUNTIME_ADAPTIVE_SCORE_CHUNKS: tl.constexpr,
@@ -833,27 +843,6 @@ def _decode_bnsd_score_topk_chunk_kernel(
 
     top_scores = tl.full((BLOCK_SIZE_H, BLOCK_SIZE_T), float("-inf"), tl.float32)
     top_indices = tl.full((BLOCK_SIZE_H, BLOCK_SIZE_T), -1, tl.int32)
-    if num_blocks <= topk:
-        top_indices = tl.where(
-            (pid_c == 0) & (off_t[None, :] < num_blocks_rows[:, None]),
-            off_t[None, :] + tl.zeros((BLOCK_SIZE_H, BLOCK_SIZE_T), tl.int32),
-            top_indices,
-        )
-        top_scores = tl.where(
-            top_indices >= 0,
-            tl.zeros((BLOCK_SIZE_H, BLOCK_SIZE_T), tl.float32),
-            top_scores,
-        )
-        tl.store(
-            candidate_scores_ptr + candidate_offsets, top_scores, mask=candidate_mask
-        )
-        tl.store(
-            candidate_indices_ptr + candidate_index_offsets,
-            top_indices,
-            mask=candidate_mask,
-        )
-        return
-
     active_num_score_chunks = num_score_chunks
     if RUNTIME_ADAPTIVE_SCORE_CHUNKS:
         active_num_score_chunks = tl.where(
@@ -864,16 +853,24 @@ def _decode_bnsd_score_topk_chunk_kernel(
     chunk_size_blocks = tl.maximum(1, tl.cdiv(num_blocks, active_num_score_chunks))
     chunk_start_block = pid_c * chunk_size_blocks
     chunk_end_block = tl.minimum(chunk_start_block + chunk_size_blocks, num_blocks)
-    if chunk_start_block >= chunk_end_block:
-        tl.store(
-            candidate_scores_ptr + candidate_offsets, top_scores, mask=candidate_mask
-        )
-        tl.store(
-            candidate_indices_ptr + candidate_index_offsets,
-            top_indices,
-            mask=candidate_mask,
-        )
-        return
+    num_steps = chunk_end_block - chunk_start_block
+    fill_candidates = (num_blocks <= topk) | (num_steps <= 0)
+    if PACKED_VERIFY:
+        # On A3, packed graph replay can stall when some programs skip the
+        # dot loop. Run one step on page zero, then overwrite all its results.
+        chunk_start_block = tl.where(fill_candidates, 0, chunk_start_block)
+        num_steps = tl.where(fill_candidates, 1, num_steps)
+    else:
+        if fill_candidates:
+            _fill_topk_candidates(
+                candidate_scores_ptr + candidate_offsets,
+                candidate_indices_ptr + candidate_index_offsets,
+                candidate_mask,
+                pid_c,
+                off_t,
+                num_blocks_rows,
+            )
+            return
 
     off_d = tl.arange(0, BLOCK_SIZE_D)
     off_n = tl.arange(0, BLOCK_SIZE_N)
@@ -890,11 +887,12 @@ def _decode_bnsd_score_topk_chunk_kernel(
 
     sm_scale_log2e = sm_scale * 1.4426950409
     local_start_rows = tl.maximum(0, num_blocks_rows - local_blocks)
-    num_steps = chunk_end_block - chunk_start_block
     # req_idx is loop-invariant (pid_b constant) -- hoist the scalar load out of
     # the per-step loop instead of reloading it each iter.
     if USE_DIRECT_PAGE_LOOKUP:
         req_idx = tl.load(req_pool_indices_ptr + pid_b).to(tl.int64)
+        if PACKED_VERIFY:
+            req_idx = tl.where(fill_candidates, 0, req_idx)
     for step in tl.range(num_steps):
         logical_block = chunk_start_block + step
         if USE_DIRECT_PAGE_LOOKUP:
@@ -913,6 +911,8 @@ def _decode_bnsd_score_topk_chunk_kernel(
             physical_block = tl.load(
                 block_table_ptr + pid_b * stride_bt_b + logical_block * stride_bt_n
             ).to(tl.int64)
+        if PACKED_VERIFY:
+            physical_block = tl.where(fill_candidates, 0, physical_block)
         pos = logical_block * block_size + off_n
         # K is shared by all rows: load it with the row-max length, then apply
         # each row's own causal mask to qk so shorter packed rows keep -inf.
@@ -1001,6 +1001,18 @@ def _decode_bnsd_score_topk_chunk_kernel(
                 )
                 top_scores = tl.where(replace, score[:, None], top_scores)
                 top_indices = tl.where(replace, logical_block, top_indices)
+
+    if PACKED_VERIFY:
+        if fill_candidates:
+            _fill_topk_candidates(
+                candidate_scores_ptr + candidate_offsets,
+                candidate_indices_ptr + candidate_index_offsets,
+                candidate_mask,
+                pid_c,
+                off_t,
+                num_blocks_rows,
+            )
+            return
 
     # FILL_ONLY wrote each block straight to the candidate output inside the loop
     # (store-per-block); the register tiles are stale, so skip this end-store for it.
@@ -1656,6 +1668,9 @@ def flash_decode_bnsd_with_topk_idx(
             topk=topk,
             USE_DIRECT_PAGE_LOOKUP=use_direct_page_lookup,
             SANITIZE_PAGE_IDS=sanitize_page_ids,
+            PACKED_VERIFY=(
+                packed_seq_lens and use_direct_page_lookup and max_seqblock > topk
+            ),
             FILL_ONLY=(
                 ((max_seqblock + num_score_chunks - 1) // num_score_chunks) <= topk
             ),
@@ -1668,7 +1683,11 @@ def flash_decode_bnsd_with_topk_idx(
         )
         if fused_append_local:
             assert max_num_blocks is not None and max_num_blocks > 0
-            if use_runtime_adaptive_score_chunks:
+            # Equal chunk counts need only one merge for both row lengths.
+            if (
+                use_runtime_adaptive_score_chunks
+                and runtime_score_short_chunks < num_score_chunks
+            ):
                 topk_indices = _merge_topk_append_local_adaptive(
                     candidate_scores,
                     candidate_indices,
