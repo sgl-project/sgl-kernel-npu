@@ -8,6 +8,9 @@ def move_intermediate_cache(
     src_indices_tensor,
     last_steps_tensor,
     h_block_size=2,
+    *,
+    track_indices_tensor=None,
+    track_steps_tensor=None,
 ):
     assert len(dst_indices_tensor) == len(
         last_steps_tensor
@@ -15,6 +18,17 @@ def move_intermediate_cache(
     assert len(src_indices_tensor) == len(
         last_steps_tensor
     ), "Source indices lengths must match"
+    if (track_indices_tensor is None) != (track_steps_tensor is None):
+        raise ValueError(
+            "track_indices_tensor and track_steps_tensor must both be provided or both be None"
+        )
+    if track_indices_tensor is not None:
+        assert len(track_indices_tensor) == len(
+            last_steps_tensor
+        ), "Track indices lengths must match"
+        assert len(track_steps_tensor) == len(
+            last_steps_tensor
+        ), "Track steps lengths must match"
     valid = last_steps_tensor >= 0
     dst = dst_indices_tensor[valid].long()
     src = src_indices_tensor[valid].long()
@@ -26,6 +40,12 @@ def move_intermediate_cache(
         (ssm_states.stride(0), ssm_states.stride(1), vdim * kdim, kdim, 1),
     )
     physical[:, dst] = intermediate_state_cache[:, src, steps]
+    if track_indices_tensor is not None:
+        trk_valid = track_steps_tensor >= 0
+        trk_dst = track_indices_tensor[trk_valid].long()
+        trk_src = src_indices_tensor[trk_valid].long()
+        trk_steps = track_steps_tensor[trk_valid].long()
+        physical[:, trk_dst] = intermediate_state_cache[:, trk_src, trk_steps]
     return ssm_states
 
 
