@@ -67,9 +67,15 @@ def test_candidate_block_max(rows, width, block_size):
 
 @pytest.mark.parametrize("block_size", [8, 16])
 @pytest.mark.extra_checks
-@pytest.mark.parametrize("impl", ["torch_native", "tilelang"])
+@pytest.mark.parametrize("impl", ["torch_native", "triton", "tilelang"])
 def test_candidate_block_max_replay(block_size, impl):
     from sgl_kernel_npu.operators.indexer import candidate_block_max
+
+    if impl == "triton":
+        from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware
+
+        if get_hardware().generation is not Generation.ARCH22:
+            pytest.skip("requires Triton backend on arch22")
 
     if impl == "tilelang":
         from sgl_kernel_npu.operators.utils.generation import Generation, get_hardware

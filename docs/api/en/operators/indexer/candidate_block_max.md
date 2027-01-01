@@ -4,10 +4,11 @@
 
 | impl | arch22 | arch35 |
 | --- | --- | --- |
+| `triton` | Supported | Unsupported |
 | `tilelang` | Unsupported | Supported |
 | `torch_native` | Supported | Supported |
 
-The default `impl="auto"` uses TileLang-Ascend with SimdVF on arch35 when available. It selects `torch_native` on arch22 or when TileLang is disabled or unavailable.
+The default `impl="auto"` uses Triton on arch22 and TileLang-Ascend with SimdVF on arch35 when available. It falls back to `torch_native` when TileLang is disabled or unavailable on arch35.
 
 ## Signature
 
@@ -24,7 +25,7 @@ Reduce each visible block to its maximum for C1 candidate selection. The newest 
 | `logits` | torch.Tensor | [R, W] | BF16 | Required | NPU tensor with contiguous columns. Gaps between rows are allowed. |
 | `lengths` | torch.Tensor | [R] | INT32 | Required | Contiguous on the same NPU. The caller must ensure each length is in [0, W]. |
 | `block_size` | int | — | — | Required | 8 or 16 |
-| `impl` | str | — | — | `"auto"` | Keyword only. May also be `tilelang` or `torch_native`. |
+| `impl` | str | — | — | `"auto"` | Keyword only. May also be `triton`, `tilelang`, or `torch_native`. |
 
 ## Returns
 
