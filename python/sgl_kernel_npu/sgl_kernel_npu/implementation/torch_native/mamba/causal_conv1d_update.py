@@ -12,16 +12,55 @@ PAD_SLOT_ID = -1
 
 
 def causal_conv1d_update_decode(
-    x, conv_state, weight, bias, activation, conv_state_indices
+    x,
+    conv_state,
+    weight,
+    bias,
+    activation,
+    conv_state_indices,
+    pad_slot_id: Optional[int] = PAD_SLOT_ID,
 ):
-    conv_state_update = conv_state[conv_state_indices]
-    out, conv_state[conv_state_indices] = torch_causal_conv1d_update_npu(
-        x,
-        conv_state_update,
-        weight,
-        bias=bias,
-        activation=activation,
-    )
+    batch = x.shape[0]
+    width = weight.shape[1]
+    history_len = width - 1
+    if conv_state_indices is None:
+        selected = conv_state[:batch, :, :history_len]
+        out, updated = torch_causal_conv1d_update_npu(
+            x,
+            selected,
+            weight,
+            bias=bias,
+            activation=activation,
+        )
+        conv_state[:batch, :, :history_len] = updated
+        return out
+
+    if pad_slot_id is None:
+        selected = conv_state[conv_state_indices, :, :history_len]
+        out, updated = torch_causal_conv1d_update_npu(
+            x,
+            selected,
+            weight,
+            bias=bias,
+            activation=activation,
+        )
+        conv_state[conv_state_indices, :, :history_len] = updated
+        return out
+
+    valid_mask = conv_state_indices != pad_slot_id
+    out = x.clone()
+    if torch.any(valid_mask):
+        valid_slots = conv_state_indices[valid_mask]
+        selected = conv_state[valid_slots, :, :history_len]
+        valid_out, updated = torch_causal_conv1d_update_npu(
+            x[valid_mask],
+            selected,
+            weight,
+            bias=bias,
+            activation=activation,
+        )
+        conv_state[valid_slots, :, :history_len] = updated
+        out[valid_mask] = valid_out
     return out
 
 
@@ -98,17 +137,58 @@ def causal_conv1d_update(
         assert cache_seqlens is None  # not needed for vLLM - circular buffer
 
     if cache_seqlens is None and num_accepted_tokens is None:
-        selected = conv_state[conv_state_indices]
-        signal = torch.cat((selected, x), -1).to(weight.dtype)
-        conv_state[conv_state_indices] = signal[:, :, -selected.shape[-1] :]
-        out = F.conv1d(
-            signal.float(),
-            weight.float().unsqueeze(1),
-            bias.float() if bias is not None else None,
-            groups=dim,
-        ).to(x.dtype)
-        if activation in ("silu", "swish"):
-            out = F.silu(out)
+        history_len = width - 1
+        effective_state_len = history_len + seqlen - 1
+        if conv_state_indices is None:
+            selected = conv_state[:batch, :, :history_len]
+            signal = torch.cat((selected, x), -1).to(weight.dtype)
+            conv_state[:batch, :, :effective_state_len] = signal[
+                :, :, -effective_state_len:
+            ]
+            out = F.conv1d(
+                signal.float(),
+                weight.float().unsqueeze(1),
+                bias.float() if bias is not None else None,
+                groups=dim,
+            ).to(x.dtype)
+            if activation in ("silu", "swish"):
+                out = F.silu(out)
+            return out.squeeze(-1) if unsqueeze else out
+
+        if pad_slot_id is None:
+            selected = conv_state[conv_state_indices, :, :history_len]
+            signal = torch.cat((selected, x), -1).to(weight.dtype)
+            conv_state[conv_state_indices, :, :effective_state_len] = signal[
+                :, :, -effective_state_len:
+            ]
+            out = F.conv1d(
+                signal.float(),
+                weight.float().unsqueeze(1),
+                bias.float() if bias is not None else None,
+                groups=dim,
+            ).to(x.dtype)
+            if activation in ("silu", "swish"):
+                out = F.silu(out)
+            return out.squeeze(-1) if unsqueeze else out
+
+        valid_mask = conv_state_indices != pad_slot_id
+        out = x.clone()
+        if torch.any(valid_mask):
+            valid_slots = conv_state_indices[valid_mask]
+            selected = conv_state[valid_slots, :, :history_len]
+            signal = torch.cat((selected, x[valid_mask]), -1).to(weight.dtype)
+            conv_state[valid_slots, :, :effective_state_len] = signal[
+                :, :, -effective_state_len:
+            ]
+            valid_out = F.conv1d(
+                signal.float(),
+                weight.float().unsqueeze(1),
+                bias.float() if bias is not None else None,
+                groups=dim,
+            ).to(x.dtype)
+            if activation in ("silu", "swish"):
+                valid_out = F.silu(valid_out)
+            out[valid_mask] = valid_out
         return out.squeeze(-1) if unsqueeze else out
     original = x.clone()
     state_len = width - 1 + seqlen - 1

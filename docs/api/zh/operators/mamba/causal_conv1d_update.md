@@ -63,13 +63,13 @@ def causal_conv1d_update(
 
 ## triton 后端
 
-- cache_seqlens 和 num_accepted_tokens 都为 None 时，使用 PyTorch 处理普通 decode；带相关元数据时进入 Triton 更新分支。
-- Triton 分支从选定历史位置读取窗口，逐 token 卷积并原地写入 x；同时更新状态，并可保存每步中间窗口。
+- 普通 decode 与多 token 投机更新均直接分发至 Triton 内核（`impl="auto"` 与 `impl="triton"` 保持一致）。
+- 从选定历史位置读取窗口，跳过 `conv_state_indices` 等于 `pad_slot_id` 的补齐请求，逐 token 卷积并原地写入 `x`；同时更新 `conv_state` 与可选中间窗口。
 
 ## torch_native 后端
 
-- 普通 decode 将历史窗口与新输入拼接，通过 FP32 分组 conv1d 计算，转回输入 dtype 后应用可选 SiLU。
-- 多 token 分支用 PyTorch 按接受位置选取历史并逐步更新输出、状态及可选中间窗口。
+- 普通 decode 跳过匹配 `pad_slot_id` 的补齐请求（不修改任何缓存槽），将有效历史窗口与新输入拼接，通过 FP32 分组 `conv1d` 计算并转回输入 dtype 后应用可选 SiLU；返回新张量（不原地修改 `x`）。
+- 多 token 分支用 PyTorch 按接受位置选取历史、跳过补齐请求，并逐步更新输出、状态及可选中间窗口。
 
 ## 示例
 

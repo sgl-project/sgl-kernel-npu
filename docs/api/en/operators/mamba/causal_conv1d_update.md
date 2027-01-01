@@ -63,13 +63,13 @@ All tensors must be on the same NPU device.
 
 ## triton backend
 
-- Uses PyTorch for ordinary decode when both cache_seqlens and num_accepted_tokens are None; otherwise dispatches to the Triton update path.
-- The Triton path reads the selected history window, convolves each token, and writes x in place. It also updates the state and can save an intermediate window after each step.
+- Dispatches both ordinary decode and speculative multi-token update to the Triton kernel (`impl="auto"` and `impl="triton"`).
+- Reads the selected history window, skips requests whose `conv_state_indices` equals `pad_slot_id`, convolves each token, and writes `x` in-place. Also updates `conv_state` and optional `intermediate_conv_window`.
 
 ## torch_native backend
 
-- For ordinary decode, concatenates history and new input, applies grouped conv1d in FP32, and converts to the input dtype before optional SiLU.
-- The multi-token path selects history from the accepted position and updates output, state, and optional intermediate windows step by step with PyTorch.
+- For ordinary decode, skips padded requests matching `pad_slot_id` without modifying any cache slot, concatenates valid history and new input, applies grouped `conv1d` in FP32, converts to the input dtype, and applies optional SiLU; returns a new tensor (does not mutate `x` in-place).
+- The multi-token path selects history from the accepted position, skips padded requests, and updates output, state, and optional intermediate windows step by step with PyTorch.
 
 ## Example
 
