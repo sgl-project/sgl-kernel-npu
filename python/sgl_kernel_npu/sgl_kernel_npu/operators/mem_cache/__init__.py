@@ -17,6 +17,7 @@ from .kpool_write_tail_and_maybe_compress import kpool_write_tail_and_maybe_comp
 from .kv_compress_epilog import kv_compress_epilog
 from .kv_compress_epilog_v2 import kv_compress_epilog_v2
 from .kv_rmsnorm_rope_cache import kv_rmsnorm_rope_cache
+from .load_paged_kv_cache import load_paged_kv_cache
 from .memfabric.kv_transfer import (
     transfer_kv_all_layer_kv_split,
     transfer_kv_all_layer_kv_split_lf_pf,
@@ -57,6 +58,7 @@ __all__ = [
     "kv_compress_epilog",
     "kv_compress_epilog_v2",
     "kv_rmsnorm_rope_cache",
+    "load_paged_kv_cache",
     "move_kv_cache_rows",
     "move_mla_kv_cache",
     "prefill_plan",

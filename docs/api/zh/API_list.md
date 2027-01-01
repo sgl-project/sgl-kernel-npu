@@ -10,6 +10,8 @@
 | [flash_attn](operators/attention/flash_attn.md) | `cann_ops_transformer`, `torch_native` |
 | [flash_attn_metadata](operators/attention/flash_attn_metadata.md) | `cann_ops_transformer` |
 | [flash_attention_qlens](operators/attention/flash_attention_qlens.md) | `ascend-transformer-boost`, `torch_native` |
+| [flash_mla_sparse_prefill](operators/attention/flash_mla_prefill.md) | `flash_mla`（ARCH35）、`torch_native` |
+| [fused_flash_mla_prefill](operators/attention/flash_mla_prefill.md) | `flash_mla`（ARCH35）、`torch_native` |
 | [fused_infer_attention_score](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |
 | [fused_infer_attention_score_out](operators/attention/fused_infer_attention_score.md) | `ops-transformer`, `torch_native` |
 | [fused_infer_attention_score_get_max_workspace](operators/attention/fused_infer_attention_score.md) | `ops-transformer` |
@@ -31,6 +33,7 @@
 | [transpose_quant_batchmatmul](operators/matmul/transpose_quant_batchmatmul.md) | `ops-nn`, `torch_native` |
 | [weight_quant_batchmatmul](operators/matmul/weight_quant_batchmatmul.md) | `ops-nn`, `torch_native` |
 | [kv_rmsnorm_rope_cache](operators/mem_cache/kv_rmsnorm_rope_cache.md) | `ops-transformer`, `torch_native` |
+| [load_paged_kv_cache](operators/mem_cache/load_paged_kv_cache.md) | `tilelang`（ARCH35）、`torch_native` |
 | [reshape_and_cache](operators/mem_cache/reshape_and_cache.md) | `ascend-transformer-boost`, `torch_native` |
 | [copy_rows_metadata](operators/mem_cache/copy_rows_metadata.md) | `triton`, `torch_native` |
 | [move_kv_cache_rows](operators/mem_cache/move_kv_cache_rows.md) | `triton`、`torch_native` |
