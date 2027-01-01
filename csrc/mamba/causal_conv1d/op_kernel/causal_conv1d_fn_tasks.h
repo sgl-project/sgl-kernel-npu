@@ -101,7 +101,6 @@ __aicore__ inline void CAUSAL_CONV1D_CLASS::InitRingSeqSplit(int32_t seq, int32_
                                                              int32_t seqStart, int32_t tileStart, int32_t tileLen,
                                                              int32_t channelStart, int32_t baseDim, int32_t dim)
 {
-    const int32_t stateLen = tilingData_->stateLen;
     const int32_t width = static_cast<int32_t>(tilingData_->width);
     const int32_t historyCount = width - 1;
     const int32_t ringStart = MAX_WIDTH - width;
@@ -109,7 +108,7 @@ __aicore__ inline void CAUSAL_CONV1D_CLASS::InitRingSeqSplit(int32_t seq, int32_
     LocalTensor<T> ring = inBuf.Get<T>();
     bool hasGmHistoryCopy = false;
     bool hasVectorInit = false;
-    const int64_t stateBaseOffset = static_cast<int64_t>(cacheIdx) * stateLen * dim + channelStart;
+    const int64_t stateBaseOffset = cacheIdx * tilingData_->stateSlotStride + channelStart;
     int64_t xHistoryOffset = static_cast<int64_t>(historyStartTok) * dim + channelStart;
 
     for (int32_t i = 0; i < ringStart; ++i) {
@@ -212,7 +211,7 @@ __aicore__ inline void CAUSAL_CONV1D_CLASS::PrefetchInitStatesToWorkspace(int32_
             continue;
         }
 
-        const int64_t stateBaseOffset = static_cast<int64_t>(cacheIdx) * tilingData_->stateLen * dim + channelStart;
+        const int64_t stateBaseOffset = cacheIdx * tilingData_->stateSlotStride + channelStart;
         const int64_t snapshotBaseOffset = static_cast<int64_t>(seq) * historyCount * dim + channelStart;
         for (int32_t statePos = 0; statePos < historyCount; ++statePos) {
             const int64_t stateOffset = stateBaseOffset + static_cast<int64_t>(statePos) * dim;

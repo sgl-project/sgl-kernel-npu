@@ -121,7 +121,9 @@ def causal_conv1d(
     Args:
         x: Contiguous BF16/FP16 Tensor [T,D] or [B,L,D], token-major inputs.
         weight: Contiguous Tensor [K,D], same dtype as x; K is 2, 3 or 4.
-        conv_states: Mutable contiguous Tensor [slots,S,D], same dtype as x;
+        conv_states: Mutable Tensor [slots,S,D], same dtype as x. AscendC prefill
+            accepts dense slots separated by a multiple of 16 elements.
+            Update requires contiguous state. In both modes,
             each live slot holds at least K-1 history rows.
         bias: Optional Tensor [D], same dtype as x; defaults to None.
         query_start_loc: Optional Tensor [B+1] of packed token boundaries.
@@ -163,3 +165,6 @@ def causal_conv1d(
         pad_slot_id,
         run_mode,
     )
+
+
+causal_conv1d.supports_strided_state = True
