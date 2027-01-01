@@ -14,6 +14,8 @@ on:
       - .github/scripts/release_build_resources.py
       - config.ini
       - build.sh
+      - Dockerfile
+      - .dockerignore
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -21,7 +23,6 @@ concurrency:
 
 jobs:
   build-and-release:
-    cache-mode: read
     defaults:
       run:
         shell: bash
@@ -30,6 +31,10 @@ jobs:
       actions: read
     strategy:
       fail-fast: false
+      # matrix 共 8 组合（amd64/arm64 各 4），dispatcher buildsPerReplica=2
+      # （一台 worker 跑 2 构建，3 个会 OOM 128Gi 节点）。max-parallel 4 把
+      # 8 个 job 按架构分两批，单批只需 2 台节点（KEDA scaleStep=4 整批拉起）。
+      max-parallel: 4
       matrix:
         arch: [x86_64, aarch64]
         npu_hardware: [a3, '950']
@@ -39,31 +44,19 @@ jobs:
             image_version: '9.3.0.P250'
           - cann_version: '9.2.0'
             image_version: '9.2.0'
-          - arch: x86_64
-            runner_arch: X64
-            release_label: release-x86
-          - arch: aarch64
-            runner_arch: ARM64
-            release_label: release-arm
 
-    runs-on:
-      - self-hosted
-      - Linux
-      - ${{ matrix.runner_arch }}
-      - cpu
+    # buildkit 池（需部署侧为 sgl-project/sgl-kernel-npu 新建 cpu-4 buildkit pool，
+    # 照 triton 的 linux-{amd64,aarch64}-cpu-4 标签）
+    runs-on: ${{ matrix.arch == 'x86_64' && 'linux-amd64-cpu-4' || 'linux-aarch64-cpu-4' }}
     container:
-      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ matrix.image_version }}-${{ matrix.npu_hardware }}-ubuntu22.04-py3.12
+      # job 容器只做编排（checkout + docker buildx + 产物打包），编译在 buildkitd worker 上；
+      # 镜像需可被 amd64/arm64 节点同时拉取。
+      image: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann:9.3.0.P250-a3-ubuntu22.04-py3.12
     env:
-      CACHE_PROFILE: release
-      # Keep ARM64 builds at -j16. ARM64/A3 keeps native overlap with one
-      # third-party unit, while ARM64/950 retains the serial schedule.
-      BUILD_JOBS: >-
-        ${{ (vars.KERNEL_RELEASE_SERIAL == 'true' ||
-            matrix.arch == 'aarch64') && '16' || '32' }}
+      BUILD_JOBS: ${{ matrix.arch == 'aarch64' && '16' || '32' }}
       ARCH_VERSION: ${{ matrix.npu_hardware == '950' && '3510' || '2201' }}
-      EXPECTED_HOST: ${{ matrix.arch }}
-      CANN_VERSION: ${{ matrix.cann_version }}
-      NPU_HARDWARE: ${{ matrix.npu_hardware }}
+      BASE_IMAGE: swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/cann/cann:${{ matrix.image_version }}-${{ matrix.npu_hardware }}-ubuntu22.04-py3.12
+    timeout-minutes: 360
 
     steps:
       - name: Checkout repository
@@ -71,72 +64,38 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install dependency
-        run: |
-          bash scripts/npu_ci_install_dependency.sh --cann-version "$CANN_VERSION"
-
       - name: Restore verified third-party units
+        # 随 build context 进 worker，setup.py 跳过已验证的第三方构建单元（最贵部分）
         if: github.event_name == 'release' && vars.KERNEL_THIRD_PARTY_CACHE_ENABLED == 'true'
         uses: ./.github/actions/restore-third-party
         continue-on-error: true
 
-      - name: Build SGL-Kernel-NPU for ${{ matrix.npu_hardware }}
-        run: |
-          options=()
-          if [[ "${{ vars.KERNEL_RELEASE_SERIAL }}" != "true" &&
-                "${{ matrix.arch }}" == "aarch64" &&
-                "${{ matrix.npu_hardware }}" == "a3" ]]; then
-            options=(--overlap-native)
-          elif [[ "$BUILD_JOBS" == 32 ]]; then
-            options=(--third-party-workers 2 --overlap-native)
-          fi
-          echo "Kernel build: --jobs $BUILD_JOBS ${options[*]}"
-          # Preserve the build's output and exit code. The monitor sees EOF when the build ends.
-          {
-            meter=.github/scripts/release_build_resources.py
-            python3 -ISu "$meter" start >&2 || :
-            (
-              time -p bash .github/scripts/release_kernel.sh python3 setup.py \
-                --arch-version "$ARCH_VERSION" --ops all --artifact wheel \
-                --jobs "$BUILD_JOBS" "${options[@]}" >&3 3>&-
-              exit "$?"
-            ) | { python3 -ISu "$meter" >&2 || :; }
-            exit "${PIPESTATUS[0]}"
-          } 3>&1
-
-      - name: Build Torch-Memory-Saver
-        run: |
-          env -i PATH="${PATH}" bash --login -c "
-            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
-            ./build.sh -a memory-saver
-          "
-
-      - name: Build DeepEP for a3
-        if: matrix.npu_hardware == 'a3' && matrix.cann_version == '9.2.0'
-        run: |
-          env -i PATH="${PATH}" bash --login -c "
-            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
-            ./build.sh -a deepep
-          "
-
-      - name: Build DeepEP for 950
-        if: matrix.npu_hardware == '950' && matrix.cann_version == '9.2.0'
-        run: |
-          env -i PATH="${PATH}" bash --login -c "
-            export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/runtime/lib64/stub:${LD_LIBRARY_PATH} &&
-            ./build.sh -a deepep Ascend950
-          "
+      - name: Build wheels via buildkitd
+        # job pod postStart 已建好名为 buildkitd 的 buildx remote builder，
+        # 本 action 把 Dockerfile 交给 buildkitd worker 执行；
+        # push: false + type=local 把 worker 上的 wheel 拉回 job 容器 ./output。
+        # cache-from/to 走 SWR registry buildcache（同 triton 口径），按 matrix 维度隔离。
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/${{ matrix.arch == 'x86_64' && 'amd64' || 'arm64' }}
+          push: false
+          # 本地导出不需要 provenance attestation；不设会默认加 mode=max，浪费构建时间
+          provenance: false
+          outputs: type=local,dest=./output
+          cache-from: type=registry,ref=swr.cn-southwest-2.myhuaweicloud.com/modelfoundry/sgl-kernel-npu-buildcache:${{ matrix.arch }}-${{ matrix.cann_version }}-${{ matrix.npu_hardware }}
+          cache-to: type=registry,ref=swr.cn-southwest-2.myhuaweicloud.com/modelfoundry/sgl-kernel-npu-buildcache:${{ matrix.arch }}-${{ matrix.cann_version }}-${{ matrix.npu_hardware }},mode=max
+          build-args: |
+            BASE_IMAGE=${{ env.BASE_IMAGE }}
+            CANN_VERSION=${{ matrix.cann_version }}
+            ARCH_VERSION=${{ env.ARCH_VERSION }}
+            BUILD_JOBS=${{ env.BUILD_JOBS }}
 
       - name: Pack up packages
         run: |
-          export TORCH_DEVICE_BACKEND_AUTOLOAD=0
-          TORCH_VERSION="$(
-            python3 -c 'import torch; print(torch.__version__.split("+")[0])'
-          )"
-          PYTHON_VERSION="$(
-            python3 -c 'import platform; print(platform.python_version())' |
-              awk -F'.' '{print $1$2}'
-          )"
+          # torch/python 版本来自 build 阶段导出的 build_info.txt（job 容器未装 torch）
+          . ./output/build_info.txt
           PACKAGE_NAME="sgl-kernel-npu-${{ github.event.release.tag_name }}-torch${TORCH_VERSION}-py${PYTHON_VERSION}-cann${{ matrix.cann_version }}-${{ matrix.npu_hardware }}-${{ matrix.arch }}.zip"
           cd output/
           zip -v "${PACKAGE_NAME}" ./*.whl
