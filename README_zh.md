@@ -18,6 +18,8 @@ python3 -m pip install --force-reinstall --no-deps output/sgl_kernel_npu-*.whl
 
 arch 2201 的默认主 wheel 已包含从原 `attentions` 插件迁移的全部五个算子，可从 `sgl_kernel_npu.operators` 调用。见[新旧 API 对照](docs/build_zh.md#从-attentions-插件迁移)。
 
+**wheel 升级提示**：直接调用 `torch.ops.npu.chunk_gated_delta_rule` 时，从第 4 个参数起必须使用关键字传参。见[迁移示例](docs/api/zh/operators/attention/gdn/chunk_gated_delta_rule.md#直接调用-torch-算子的迁移示例)。
+
 预编译包可从[发布页](https://github.com/sgl-project/sgl-kernel-npu/releases)下载。选择时请核对 NPU、CPU 架构，以及 CANN、PyTorch 和 Python 版本。
 
 ### 加快 wheel 构建

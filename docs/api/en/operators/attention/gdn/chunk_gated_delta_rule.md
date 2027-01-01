@@ -40,6 +40,24 @@ An unavailable native implementation raises an error without switching backends.
 `beta`, `initial_state` and `actual_seq_lengths` are required despite their
 `None` defaults in the signature.
 
+### Migrating direct Torch calls
+
+After upgrading the wheel, `torch.ops.npu.chunk_gated_delta_rule` rejects positional
+arguments after `value`. Pass `beta`, `initial_state`, `actual_seq_lengths`, `scale`,
+`g` and `chunk_state` by keyword. The public Python wrapper already requires this.
+
+```python
+op = torch.ops.npu.chunk_gated_delta_rule
+
+# Before (no longer accepted)
+# out, final_state = op(query, key, value, beta, state, lengths)
+
+# After
+out, final_state = op(
+    query, key, value, beta=beta, initial_state=state, actual_seq_lengths=lengths
+)
+```
+
 ## Description
 
 Computes chunked Gated Delta Rule attention, returning per-token output and the

@@ -18,6 +18,8 @@ By default the wheel includes the Python package, all registered native operator
 
 The default arch 2201 main wheel includes all five operators migrated from the former `attentions` plugin. Use the public APIs in `sgl_kernel_npu.operators`. See the [API mapping](docs/build.md#migrated-attentions-operators).
 
+**Wheel upgrade:** If you call `torch.ops.npu.chunk_gated_delta_rule` directly, pass the fourth and subsequent arguments by keyword. See the [migration example](docs/api/en/operators/attention/gdn/chunk_gated_delta_rule.md#migrating-direct-torch-calls).
+
 Prebuilt packages are available on the [releases page](https://github.com/sgl-project/sgl-kernel-npu/releases). Match the archive to your NPU, CPU architecture, CANN, PyTorch and Python versions.
 
 ### Speed up wheel builds
