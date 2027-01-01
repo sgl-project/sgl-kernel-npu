@@ -51,10 +51,17 @@ def test_markov_sample(rows, vocab, dtype, precomputed_noise):
     "rows,vocab,dtype",
     [pytest.param(8, 129280, torch.bfloat16, id="deepseek-v4-flash-b8")],
 )
-def test_markov_sample_deepseek_v4_flash(rows, vocab, dtype):
+@pytest.mark.parametrize("greedy", [False, True], ids=["sampling", "greedy"])
+def test_markov_sample_deepseek_v4_flash(rows, vocab, dtype, greedy):
     from sgl_kernel_npu.operators.sample import markov_sample_step_triton
 
     # Full model vocabulary, BF16 logits and batch 8 as an example workload.
     kwargs = generate_test_data(rows, vocab, dtype, False, full_bias=True)
+    if greedy:
+        kwargs["temperatures"].zero_()
+        kwargs["has_sampled_rows"] = False
+        # Tied maxima on two different tiles, including the vocabulary tail.
+        kwargs["base_logits"][0, [4095, vocab - 1]] = 32
+        kwargs["bias"][0, [4095, vocab - 1]] = 0
     executor = check_accuracy(markov_sample_step_triton, kwargs=kwargs)
     check_performance(executor, enable_perf=(rows, vocab) in perf_shape)
