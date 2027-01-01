@@ -5,6 +5,7 @@ option(BUILD_PYTHON "build python SDK" ON)
 option(BUILD_TESTS  "build test or not" OFF)
 
 option(BUILD_DEEPEP_MODULE "build deepep" ON)
+option(BUILD_LOGGING_MODULE "build leveled logging module" ON)
 
 set(CMAKE_CXX_STANDARD 17)
 #set(CMAKE_VERBOSE_MAKEFILE ON)
@@ -48,6 +49,10 @@ if(CCACHE_PROGRAM)
 else()
     message(STATUS "ccache not found, proceeding with normal compilation")
 endif()
+
+if (BUILD_LOGGING_MODULE)
+    add_subdirectory(csrc/utils/logging)
+endif ()
 
 if (BUILD_DEEPEP_MODULE)
     add_subdirectory(csrc/deepep)

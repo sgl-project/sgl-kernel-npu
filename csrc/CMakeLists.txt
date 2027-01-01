@@ -88,6 +88,8 @@ if(NOT IS_DIRECTORY "$ENV{ASCEND_HOME_PATH}")
 endif()
 
 enable_language(CXX)
+# Leveled logging for host operator code; no torch/CANN dependency.
+add_subdirectory(utils/logging)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

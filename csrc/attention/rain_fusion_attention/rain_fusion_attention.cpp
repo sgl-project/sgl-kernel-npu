@@ -19,6 +19,7 @@
 #include <torch_npu/csrc/framework/utils/CalcuOpUtil.h>
 
 #include "aclnn_runtime.h"
+#include "sgl_kernel_npu/logging.h"
 
 namespace sglang::attention {
 namespace {
@@ -33,6 +34,13 @@ using ReleaseHugeMemFn = void (*)(void *, bool);
 
 void launch_rain_fusion_attention(const RainFusionAttentionArgs &args)
 {
+    SGL_LOG_DEBUG(kOpName) << "entry head_num=" << args.head_num << " mask_type=" << args.mask_type
+                           << " block_size=" << args.block_size << " scale=" << args.scale;
+    if (args.attn_mask == nullptr) {
+        // attn_mask=None is an optional default, not a fallback: DEBUG only,
+        // so the default WARN level stays silent on the normal path.
+        SGL_LOG_DEBUG(kOpName) << "no attn_mask provided, taking the unmasked path";
+    }
     static auto queryWorkspace = reinterpret_cast<decltype(&aclnnRainFusionAttentionGetWorkspaceSize)>(
         sgl_cann::op_api_symbol_with_fallback("aclnnRainFusionAttentionGetWorkspaceSize"));
     static auto execute =

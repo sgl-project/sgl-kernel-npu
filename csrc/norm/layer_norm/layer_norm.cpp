@@ -19,6 +19,7 @@
 #include <torch_npu/csrc/framework/utils/CalcuOpUtil.h>
 
 #include "aclnn_runtime.h"
+#include "sgl_kernel_npu/logging.h"
 
 namespace sglang::norm {
 namespace {
@@ -33,6 +34,9 @@ using ReleaseHugeMemFn = void (*)(void *, bool);
 
 void launch_layer_norm(const LayerNormArgs &args)
 {
+    SGL_LOG_DEBUG(kOpName) << "entry eps=" << args.eps << " impl_mode=" << args.impl_mode
+                           << " has_weight=" << (args.weight != nullptr)
+                           << " has_bias=" << (args.bias != nullptr);
     static auto queryWorkspace = reinterpret_cast<decltype(&aclnnLayerNormWithImplModeGetWorkspaceSize)>(
         sgl_cann::op_api_symbol_with_fallback("aclnnLayerNormWithImplModeGetWorkspaceSize"));
     static auto execute =
@@ -52,6 +56,9 @@ void launch_layer_norm(const LayerNormArgs &args)
     const auto status = queryWorkspace(args.input.get(), args.normalized_shape.get(), args.weight.get(),
                                        args.bias.get(), args.eps, args.out.get(), args.mean.get(), args.rstd.get(),
                                        static_cast<int32_t>(args.impl_mode), &workspaceSize, &executor);
+    if (status != ACL_SUCCESS) {
+        SGL_LOG_ERROR(kOpName) << "GetWorkspaceSize failed, status=" << status;
+    }
     TORCH_CHECK(status == ACL_SUCCESS, "call ", kOpName, "GetWorkspaceSize failed, detail:", aclGetRecentErrMsg());
 
     // The legacy workspace is allocated for the current NPU device type.
