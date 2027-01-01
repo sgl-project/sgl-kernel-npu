@@ -10,8 +10,171 @@ from typing import Optional, Union
 import torch
 import triton
 import triton.language as tl
+from sgl_kernel_npu.utils.triton_utils import get_device_properties
 
 PAD_SLOT_ID = -1
+
+
+def _select_decode_block_n(dim: int) -> int:
+    """Size BLOCK_N to occupy available vector cores in a single wave."""
+    _, num_vectorcore = get_device_properties()
+    target = max(1, (dim + num_vectorcore - 1) // num_vectorcore)
+    block_n = triton.next_power_of_2(target)
+    return max(64, min(block_n, 256))
+
+
+@triton.jit()
+def _causal_conv1d_update_decode_kernel(
+    x_ptr,  # (batch, dim, 1)
+    w_ptr,  # (dim, width)
+    bias_ptr,
+    conv_state_ptr,
+    conv_state_indices_ptr,
+    o_ptr,  # (batch, dim, 1)
+    batch,
+    dim: tl.constexpr,
+    stride_x_seq: tl.constexpr,
+    stride_x_dim: tl.constexpr,
+    stride_w_dim: tl.constexpr,
+    stride_w_width: tl.constexpr,
+    stride_conv_state_seq: tl.constexpr,
+    stride_conv_state_dim: tl.constexpr,
+    stride_conv_state_tok: tl.constexpr,
+    stride_state_indices: tl.constexpr,
+    stride_o_seq: tl.constexpr,
+    stride_o_dim: tl.constexpr,
+    pad_slot_id: tl.constexpr,
+    HAS_BIAS: tl.constexpr,
+    KERNEL_WIDTH: tl.constexpr,
+    SILU_ACTIVATION: tl.constexpr,
+    IS_CONTINUOUS_BATCHING: tl.constexpr,
+    USE_PAD_SLOT: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+):
+    """Weight-stationary single-token decode kernel.
+
+    Parallelizes across feature tiles (dim) and loops over batch so weights
+    and bias are loaded once per channel tile, eliminating batch-redundant
+    weight loads and the 2D state reload / debug_barrier on seqlen == 1.
+    """
+    idx_feats = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
+    mask_w = idx_feats < dim
+
+    if HAS_BIAS:
+        bias_val = tl.load(bias_ptr + idx_feats, mask=mask_w, other=0.0).to(tl.float32)
+    else:
+        bias_val = tl.zeros((BLOCK_N,), dtype=tl.float32)
+
+    w_base = w_ptr + idx_feats * stride_w_dim
+    if KERNEL_WIDTH >= 2:
+        w_col0 = tl.load(w_base + 0 * stride_w_width, mask=mask_w, other=0.0).to(
+            tl.float32
+        )
+        w_col1 = tl.load(w_base + 1 * stride_w_width, mask=mask_w, other=0.0).to(
+            tl.float32
+        )
+    if KERNEL_WIDTH >= 3:
+        w_col2 = tl.load(w_base + 2 * stride_w_width, mask=mask_w, other=0.0).to(
+            tl.float32
+        )
+    if KERNEL_WIDTH >= 4:
+        w_col3 = tl.load(w_base + 3 * stride_w_width, mask=mask_w, other=0.0).to(
+            tl.float32
+        )
+    if KERNEL_WIDTH == 5:
+        w_col4 = tl.load(w_base + 4 * stride_w_width, mask=mask_w, other=0.0).to(
+            tl.float32
+        )
+
+    for idx_seq in range(batch):
+        if IS_CONTINUOUS_BATCHING:
+            conv_state_batch_coord = tl.load(
+                conv_state_indices_ptr + idx_seq * stride_state_indices
+            ).to(tl.int64)
+        else:
+            conv_state_batch_coord = idx_seq
+
+        skip = False
+        if USE_PAD_SLOT:
+            skip = conv_state_batch_coord == pad_slot_id
+
+        if not skip:
+            cs_base = (
+                conv_state_ptr
+                + conv_state_batch_coord * stride_conv_state_seq
+                + idx_feats * stride_conv_state_dim
+            )
+            x_ptrs = x_ptr + idx_seq * stride_x_seq + idx_feats * stride_x_dim
+            x_val = tl.load(x_ptrs, mask=mask_w, other=0.0)
+
+            if KERNEL_WIDTH == 2:
+                col0 = tl.load(cs_base, mask=mask_w, other=0.0)
+                tl.store(cs_base, x_val, mask=mask_w)
+                acc = (
+                    bias_val
+                    + col0.to(tl.float32) * w_col0
+                    + x_val.to(tl.float32) * w_col1
+                )
+            elif KERNEL_WIDTH == 3:
+                col0 = tl.load(cs_base, mask=mask_w, other=0.0)
+                col1 = tl.load(
+                    cs_base + 1 * stride_conv_state_tok, mask=mask_w, other=0.0
+                )
+                tl.store(cs_base, col1, mask=mask_w)
+                tl.store(cs_base + 1 * stride_conv_state_tok, x_val, mask=mask_w)
+                acc = (
+                    bias_val
+                    + col0.to(tl.float32) * w_col0
+                    + col1.to(tl.float32) * w_col1
+                    + x_val.to(tl.float32) * w_col2
+                )
+            elif KERNEL_WIDTH == 4:
+                col0 = tl.load(cs_base, mask=mask_w, other=0.0)
+                col1 = tl.load(
+                    cs_base + 1 * stride_conv_state_tok, mask=mask_w, other=0.0
+                )
+                col2 = tl.load(
+                    cs_base + 2 * stride_conv_state_tok, mask=mask_w, other=0.0
+                )
+                tl.store(cs_base, col1, mask=mask_w)
+                tl.store(cs_base + 1 * stride_conv_state_tok, col2, mask=mask_w)
+                tl.store(cs_base + 2 * stride_conv_state_tok, x_val, mask=mask_w)
+                acc = (
+                    bias_val
+                    + col0.to(tl.float32) * w_col0
+                    + col1.to(tl.float32) * w_col1
+                    + col2.to(tl.float32) * w_col2
+                    + x_val.to(tl.float32) * w_col3
+                )
+            elif KERNEL_WIDTH == 5:
+                col0 = tl.load(cs_base, mask=mask_w, other=0.0)
+                col1 = tl.load(
+                    cs_base + 1 * stride_conv_state_tok, mask=mask_w, other=0.0
+                )
+                col2 = tl.load(
+                    cs_base + 2 * stride_conv_state_tok, mask=mask_w, other=0.0
+                )
+                col3 = tl.load(
+                    cs_base + 3 * stride_conv_state_tok, mask=mask_w, other=0.0
+                )
+                tl.store(cs_base, col1, mask=mask_w)
+                tl.store(cs_base + 1 * stride_conv_state_tok, col2, mask=mask_w)
+                tl.store(cs_base + 2 * stride_conv_state_tok, col3, mask=mask_w)
+                tl.store(cs_base + 3 * stride_conv_state_tok, x_val, mask=mask_w)
+                acc = (
+                    bias_val
+                    + col0.to(tl.float32) * w_col0
+                    + col1.to(tl.float32) * w_col1
+                    + col2.to(tl.float32) * w_col2
+                    + col3.to(tl.float32) * w_col3
+                    + x_val.to(tl.float32) * w_col4
+                )
+
+            if SILU_ACTIVATION:
+                acc = acc / (1.0 + tl.exp(-acc))
+
+            o_ptrs = o_ptr + idx_seq * stride_o_seq + idx_feats * stride_o_dim
+            tl.store(o_ptrs, acc, mask=mask_w)
 
 
 @triton.jit()
@@ -307,6 +470,44 @@ def causal_conv1d_update(
 
     stride_o_seq, stride_o_dim, stride_o_token = out.stride()
     stride_istate_seq, stride_istate_dim, stride_istate_token = conv_state.stride()
+
+    if (
+        seqlen == 1
+        and num_accepted_tokens is None
+        and intermediate_conv_window is None
+        and width in (2, 3, 4, 5)
+    ):
+        block_n = _select_decode_block_n(dim)
+        grid = (triton.cdiv(dim, block_n),)
+        _causal_conv1d_update_decode_kernel[grid](
+            x,
+            weight,
+            bias,
+            conv_state,
+            conv_state_indices,
+            out,
+            batch,
+            dim,
+            stride_x_seq,
+            stride_x_dim,
+            stride_w_dim,
+            stride_w_width,
+            stride_istate_seq,
+            stride_istate_dim,
+            stride_istate_token,
+            stride_state_indices,
+            stride_o_seq,
+            stride_o_dim,
+            pad_slot_id if pad_slot_id is not None else PAD_SLOT_ID,
+            HAS_BIAS=bias is not None,
+            KERNEL_WIDTH=width,
+            SILU_ACTIVATION=activation in ["silu", "swish"],
+            IS_CONTINUOUS_BATCHING=conv_state_indices is not None,
+            USE_PAD_SLOT=pad_slot_id is not None,
+            BLOCK_N=block_n,
+        )
+        return out
+
     state_len = width - 1 + (seqlen - 1)  # effective state_len needed
     np2_statelen = triton.next_power_of_2(state_len)
 
