@@ -86,6 +86,8 @@ Build the CANN operator with `python3 setup.py --arch-version 2201 --ops kv_exch
 
 For MemFabric, create a `memfabric_hybrid.offload.Offload` instance, initialize `Scene.LOCAL` with `alloc_size == reserve_size`, publish it with `host_memory.set_memfabric_pool`, allocate Host buffers with `pool.empty`, and call `host_memory.register_host_memory` once per full allocation before passing its views to the transfer APIs. For ACL, allocate CPU tensors and call `host_memory.register_acl_host_memory` once per full allocation.
 
+For per-pool ACL teardown, stop submitting transfers and call `host_memory.unregister_acl_host_memory(tensor)` once per registration on the original allocation. Interior views do not release the pool. The helper removes the lookup entry immediately, fences outstanding work on observed streams and retries deferred releases on later registration, release or shutdown. Keep captured graph inputs registered through the last replay. Fully covered ranges share an owned registration. Partial overlaps are rejected. Borrowed mappings remain externally owned. Storage finalization is a fallback. Reserve `uninitialize_host_memory()` for process-wide teardown.
+
 ## memfabric_aicpu
 
 The four APIs accept explicit `impl="memfabric_aicpu"` in wheels containing
@@ -139,6 +141,29 @@ AICPU enqueues metadata generation and MemFabric copy on the caller's current NP
 The AIV path requires eager execution. The AICPU path can capture metadata generation and `sparse_copy` on the capture stream with a graph-compatible MemFabric runtime. The caller keeps the index and KV tensors and the registered MF pool alive at fixed addresses for capture and replay. Update index values in place with unchanged shapes. The caller orders replays against other MemFabric submissions that share the pool, since captured transfers bypass input `record_stream()` calls and the eager per-device completion event.
 
 ## Example
+
+### ACL registration and release
+
+Register the allocation once and pass its views to AIV transfers. Stop submitting work before releasing the original tensor. Unregistering an interior slice has no effect. For a borrowed mapping, release only removes the local entry. For an owned mapping, explicit release retains storage while transfers on tracked streams are in flight. Synchronize before reading or reusing the buffer.
+
+```python
+import mmap
+
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.mem_cache.memfabric import host_memory
+
+torch.npu.current_device()
+host = torch.frombuffer(mmap.mmap(-1, mmap.PAGESIZE), dtype=torch.uint8)
+mapping = host_memory.register_acl_host_memory(host)
+try:
+    view = host[128:]
+    assert host_memory.resolve_host_dva(view) == mapping.device_ptr + 128
+finally:
+    host_memory.unregister_acl_host_memory(host)
+```
+
+### MemFabric transfer
 
 ```python
 import torch

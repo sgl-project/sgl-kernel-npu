@@ -86,6 +86,8 @@ A3 使用 `python3 setup.py --arch-version 2201 --ops kv_exchange` 构建，A5 �
 
 使用 MemFabric 时，创建 `memfabric_hybrid.offload.Offload` 实例，以 `Scene.LOCAL` 且 `alloc_size == reserve_size` 初始化，通过 `host_memory.set_memfabric_pool` 发布实例，用 `pool.empty` 分配 Host 缓冲区，并在传入切片前为每个完整分配调用一次 `host_memory.register_host_memory`。使用 ACL 时，分配 CPU 张量，并为每个完整分配调用一次 `host_memory.register_acl_host_memory`。
 
+单独销毁 ACL 池时，先停止提交传输，再对原始分配的张量调用 `host_memory.unregister_acl_host_memory(tensor)`，每次注册对应一次注销。内部切片不会释放池。注销时立即移除查询记录，等待已记录流上的传输完成，后续注册、注销或退出时会重试延迟释放。图捕获使用的输入需保持注册至最后一次回放结束。完全覆盖的区间共享已有注册，部分重叠的区间会被拒绝。借用的映射仍由外部管理。存储回收时会尝试自动清理。仅在全局退出时调用 `uninitialize_host_memory()`。
+
 ## memfabric_aicpu
 
 包含 `build_kv_sparse_metadata` 的 wheel 中，四个接口均可显式选择 `impl="memfabric_aicpu"`。
@@ -131,6 +133,29 @@ AICPU 在调用者的当前 NPU 流上提交构表和 MemFabric copy。普通异
 AIV 路径要求普通异步提交。使用支持图捕获的 MemFabric 运行时时，AICPU 路径可在捕获流上提交构表和 `sparse_copy`。调用方须在捕获和重放期间保留固定地址的索引张量、KV 张量及已注册的 MF 池，并以相同形状原地更新索引值。图内搬运跳过输入的 `record_stream()` 和普通提交的逐设备完成事件，调用方负责对共享同一 MF 池的重放与其他搬运建立顺序。
 
 ## 示例
+
+### ACL 注册与注销
+
+对整块内存注册一次，即可将切片传给 AIV 搬运接口。先停止提交新任务，再用原始张量注销。注销内部切片不会生效。对于借用的映射，注销仅移除本地记录。对于自有映射，显式注销会保留底层存储，直到已追踪流上的传输完成。读取或复用缓冲区前需同步。
+
+```python
+import mmap
+
+import torch
+import torch_npu
+from sgl_kernel_npu.operators.mem_cache.memfabric import host_memory
+
+torch.npu.current_device()
+host = torch.frombuffer(mmap.mmap(-1, mmap.PAGESIZE), dtype=torch.uint8)
+mapping = host_memory.register_acl_host_memory(host)
+try:
+    view = host[128:]
+    assert host_memory.resolve_host_dva(view) == mapping.device_ptr + 128
+finally:
+    host_memory.unregister_acl_host_memory(host)
+```
+
+### MemFabric 搬运
 
 ```python
 import torch
