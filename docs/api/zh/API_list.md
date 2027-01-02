@@ -3,6 +3,7 @@
 | 接口名称 | 支持的后端 |
 | --- | --- |
 | [fast_gelu](operators/activation/fast_gelu.md) | `ops-nn`, `torch_native` |
+| [gathered_shards_to_fp32](operators/activation/gathered_shards_to_fp32.md) | `triton`、`torch_native` |
 | [geglu](operators/activation/geglu.md) | `ops-nn`, `torch_native` |
 | [swiglu](operators/activation/swiglu.md) | `ops-nn`, `torch_native` |
 | [attention_update](operators/attention/attention_update.md) | `ops-transformer`, `torch_native` |
